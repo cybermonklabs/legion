@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The Dispatch OpenAPI documents hold the `/api/v2` lens routes, `POST /api/v2/issues/{key}/lenses`,
+  `GET /api/v2/lenses` (`on` or `chain`) and `GET /api/v2/lens-kinds`, with their schemas
+  (`LensRead`, `LensChain`, `NodeLenses`, `LensKindsRead` and the rest) and the refusal codes
+  `LENS_INPUT`, `LENS_KIND_REQUIRED` and `NODE_GONE`. `GraphNode`'s `kind` takes `result`, a
+  recorded check result, and the shared text-reference rows (`dispatch-text-references.ts`) read
+  `dispatch://result/<uuid>` as a reference to one.
+time: 2026-12-10T23:29:43Z
+custom:
+    Issue: pr8708

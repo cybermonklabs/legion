@@ -1,0 +1,14 @@
+kind: Added
+body: >-
+  `LegionClaimTaskRequest` and `LegionClaimTaskResponse` are the two bodies of the claim route
+  `POST /legion/v1/claims/task`: the claim token, session and secret, answered with `task`, the
+  task the daemon records for the claim's step, empty when there is nothing to start, and
+  `deliveryId`, present only when that task is the claim's pending delivery. The request takes two
+  optional words about an earlier answer, each naming its `deliveryId` and asking for no task:
+  `carried`, a turn of the agent holds that answer's text, and `forget`, the text did not reach the
+  agent. `POST /legion/v1/claims/turn-outcome` takes an optional `carried`, the `deliveryId` the
+  reported turn carried. The route and these fields arrive with their daemon API contract entry,
+  whose fixture is under `fixtures/daemon-api/contracts/`.
+time: 2026-12-22T02:07:59Z
+custom:
+  Issue: pr11965

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The controller skill says that an upgrade (a newer Legion release, worker image or other tool) takes no ask, also when it restarts the daemon or replaces pods: the controller chooses its apply window. Any other apply window is still a `dispatch ask`. The worker skill says that an upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.
+time: 2026-11-29T11:51:07Z
+custom:
+    Issue: INFRA-6594

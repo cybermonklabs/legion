@@ -1,0 +1,30 @@
+kind: Changed
+body: |-
+  A page of one priority's issues, `GET /api/v1/issues?advances=<id>` with no key but `open`,
+  `limit`, `offset` and `after`, no longer reads and sorts every member issue of the priority, as
+  the listing's text does: `priority_members` stores each member issue's `rank` and `created_at`
+  beside its status and close (migrations `20261206095642` to `20261206095645`), the index
+  `priority_members_order` holds each priority's members in the listing's order, and the page
+  reads that index in that order with no sort, from the priority's first entry at an offset or
+  from the row after its cursor, stops one row past the page, and counts its `total` from the same
+  index alone. At an offset it still reads the entries before the page, and a page of open issues
+  reads the closed entries it skips, so a page near the end of a priority's open issues can read
+  every closed entry after them. On a corpus of production's counts, the first and the next page
+  of 200 of the largest priority's open issues each read 201 rows of the index and sorted nothing,
+  under a custom and a generic plan alike, and the count was an index-only scan with no heap fetch.
+  It answers the same issues, in the same order and bytes, and the same `total` as the listing's
+  text, which every other request still sends, `/api/v2` included. The trigger
+  `issues_priority_members_rank` keeps the stored rank, taking the members' lock shared, and the
+  boot fill `api.RunPriorityMembersOrderFill` writes the two into the rows stored before; the page
+  sends its own statement once that fill and the fills of the membership and the fields are done.
+  The census of `priority_members` compares the two values too. Only once the page sends its own
+  statement does it answer `next_after`, the cursor of its last row, when more rows follow it;
+  until then a page that more rows follow carries none, so a caller pages by `total`, `limit` and
+  `offset`. `after=<next_after>` reads the page after that row and answers `offset` 0: its issues
+  are the rows after the cursor's row, not those at `[offset, offset+limit)`. `after` beside an
+  offset other than 0, on any other listing, at a past time, before the page sends its own
+  statement, or that is no cursor such a page answered is `400 INVALID_QUERY`, and `cursor` is
+  refused as before.
+time: 2026-12-06T10:32:27Z
+custom:
+    Issue: INFRA-5609

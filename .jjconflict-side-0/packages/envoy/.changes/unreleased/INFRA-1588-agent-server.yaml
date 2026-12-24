@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch can serve command-bar workers over a private Unix socket. It checks grants and leases
+  before sending typed decisions to the configured provider and cancels a decision when its run stops.
+  A worker claim ends the run if its grant has ended or its saved evidence can no longer be read.
+  Roster reads omit private sessions and claims the caller cannot see, and heartbeats alone do not
+  invalidate saved roster evidence.
+time: 2026-12-21T13:18:51Z

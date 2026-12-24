@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The claims-only list for a pause-held pod now matches each owed launch to its own claim.
+    An owed launch with no stored claim leaves the claims-only fields unset.
+    A retired sibling with no process or owed launch no longer prevents recognition of the waiting launch.
+time: 2026-12-10T11:15:09Z
+custom:
+    Issue: pr8635

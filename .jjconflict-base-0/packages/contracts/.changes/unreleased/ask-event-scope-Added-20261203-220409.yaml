@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The `ask.*` event payload schemas take `scope_artifact_id`, an optional string naming the
+  document whose question map the event changes (`askScopeFields`): the written schemas
+  (`WrittenAskEventPayloadSchema`, `AskAnsweredEventPayloadSchema`,
+  `WrittenAskEditEventPayloadSchema`, `WrittenAskFollowerEventPayloadSchema`) and the bus readers
+  (`AskEventPayloadSchema`, `AskEditEventPayloadSchema`, `AskFollowerEventPayloadSchema`) keep it,
+  and a payload without it reads as before. The `/api/v2` OpenAPI document carries it, optional, on
+  `AskV2`, `AskWriteV2` and `AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice`, and the `/api/v1`
+  document's description of `GET /api/v1/references/questions` states its sealed `ETag` and its
+  `304`.
+time: 2026-12-03T22:04:09Z
+custom:
+    Issue: ask-event-scope

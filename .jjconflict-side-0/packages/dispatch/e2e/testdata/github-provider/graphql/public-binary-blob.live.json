@@ -1,0 +1,31 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Ratelimit-Limit": "10000",
+    "X-Ratelimit-Remaining": "9231",
+    "X-Ratelimit-Used": "769",
+    "X-Ratelimit-Reset": "1796752591",
+    "X-Ratelimit-Resource": "graphql"
+  },
+  "body": {
+    "data": {
+      "repository": {
+        "id": "R_kgDORFy7dg",
+        "databaseId": 1146927990,
+        "visibility": "PUBLIC",
+        "c0": {
+          "oid": "dff85414b22a2d8dafb1d824efe10bcab13b8fde",
+          "file": {
+            "object": {
+              "byteSize": 35234,
+              "isBinary": true,
+              "isTruncated": false,
+              "text": null
+            }
+          }
+        }
+      }
+    }
+  }
+}

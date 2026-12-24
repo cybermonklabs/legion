@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The `worker-died` of an owner the daemon starts again at its acceptance no longer orders a
+  `backlog` write, and the one of an owner whose start is queued now says how to stop it: the
+  architect above stops an owner that fails at each start for a cause that stays with
+  `stop_task`, or, where that answers `PLAN_NOT_TAKEN`, asks a person whether to park the child,
+  and the controller's copy for a root asks whether to park the root.
+time: 2026-11-30T15:29:18Z
+custom:
+    Issue: INFRA-4382

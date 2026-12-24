@@ -1,0 +1,3253 @@
+package gcp_test
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	gcpsdk "github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp"
+	randomsdk "github.com/pulumi/pulumi-random/sdk/v4/go/random"
+	tailscalesdk "github.com/pulumi/pulumi-tailscale/sdk/go/tailscale"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+const (
+	dispatchType          = "envoy-infra:gcp:Dispatch"
+	randomProviderType    = "pulumi:providers:random"
+	tailscaleProviderType = "pulumi:providers:tailscale"
+
+	dispatchEnvoyImage     = "example.invalid/envoy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	dispatchTailscaleImage = "example.invalid/tailscale@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	dispatchProxyImage     = "example.invalid/cloud-sql-proxy@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	dispatchToolsImage     = "example.invalid/envoy@sha256:99887766554433221100ffeeddccbbaa99887766554433221100ffeeddccbbaa"
+
+	dispatchTailnetClientID      = "example-dispatch-client-id"
+	dispatchTailnetAudience      = "example-dispatch-audience"
+	dispatchTailnetGoogleAccount = "example-dispatch@example-project.iam.gserviceaccount.com"
+)
+
+func dispatchArgs() *gcp.DispatchArgs {
+	return &gcp.DispatchArgs{
+		Region:              "us-central1",
+		Hostname:            "example-dispatch",
+		TailnetDnsName:      "example-tailnet.ts.net",
+		Tags:                []string{"tag:example-dispatch"},
+		TailnetAuthKey:      pulumi.String("tskey-auth-example-0123456789"),
+		EnvoyImage:          dispatchEnvoyImage,
+		TailscaleImage:      dispatchTailscaleImage,
+		CloudSqlProxyImage:  dispatchProxyImage,
+		FrontDoorToolsImage: dispatchToolsImage,
+		NatsUrl:             pulumi.String("nats://example-hub.example-tailnet.ts.net:4222"),
+		NatsSeedSecret:      pulumi.String("projects/example-project/secrets/example-nats-seed"),
+		SignInClientId:      "example-client-id",
+		SignInClientSecret:  pulumi.String("example-client-secret"),
+		SignInDomain:        "example.com",
+	}
+}
+
+func dispatchTailnetIdentity() *gcp.TailnetIdentityArgs {
+	return &gcp.TailnetIdentityArgs{
+		ClientID: dispatchTailnetClientID, Audience: dispatchTailnetAudience, GoogleServiceAccount: dispatchTailnetGoogleAccount,
+	}
+}
+
+func useDispatchTailnetIdentity(a *gcp.DispatchArgs) *gcp.TailnetIdentityArgs {
+	a.TailnetAuthKey, a.TailnetIdentity = nil, dispatchTailnetIdentity()
+	return a.TailnetIdentity
+}
+
+func setApp(a *gcp.DispatchArgs) {
+	a.AppClientId = "example-app-client-id"
+	a.AppId = "123456"
+	a.AppPrivateKeySecretName = "example-app-key"
+	a.AppPrivateKeySecretKey = "private-key.b64"
+}
+
+const (
+	dispatchGitHubLinkSecretName = "example-github-link-oauth"
+	dispatchGitHubLinkSecretKey  = "link-key-not-a-secret"
+)
+
+func setGitHubLink(a *gcp.DispatchArgs) {
+	setApp(a)
+	a.GitHubLinkClientSecretName = dispatchGitHubLinkSecretName
+	a.GitHubLinkClientSecretKey = dispatchGitHubLinkSecretKey
+}
+
+const (
+	dispatchOidcAudience = "example-dispatch-audience"
+	dispatchOidcIssuer   = "https://container.googleapis.com/v1/projects/example-other/locations/us-central1/clusters/example-other-dispatch"
+)
+
+func dispatchBrokerAndAppArgs(t *testing.T) *gcp.DispatchArgs {
+	t.Helper()
+	args := dispatchArgs()
+	args.AgentSecretsUrl = "https://example-broker.internal.example"
+	args.AgentSecretsAudience = "example-broker-audience"
+	args.OidcAudience = dispatchOidcAudience
+	setApp(args)
+	return args
+}
+
+const (
+	inClusterNatsURL       = "nats://envoy-hub.envoy.svc.cluster.local:4222"
+	dispatchNatsReplicas   = 3
+	dispatchStreamMaxBytes = 64 << 20
+	dispatchSocks5Proxy    = "example-dispatch-tailnet.dispatch.svc.cluster.local:1055"
+	frontDoorPodURN        = "urn:pulumi:s::p::" + dispatchType + "$kubernetes:apps/v1:Deployment::example-dispatch-tailnet"
+	frontDoorServiceURN    = "urn:pulumi:s::p::" + dispatchType + "$kubernetes:core/v1:Service::example-dispatch-tailnet"
+)
+
+func setInClusterNats(a *gcp.DispatchArgs) {
+	yes := true
+	a.NatsInCluster = &yes
+	a.NatsUrl = pulumi.String(inClusterNatsURL)
+}
+
+func setNatsNumbers(a *gcp.DispatchArgs) {
+	a.NatsReplicas = pulumi.IntRef(dispatchNatsReplicas)
+	a.StreamMaxBytes = pulumi.IntRef(dispatchStreamMaxBytes)
+}
+
+const (
+	azureEmbedEndpoint  = "https://example-resource.services.ai.azure.com/models"
+	azureEmbedKeySecret = "projects/example-project/secrets/example-azure-embed-key"
+	azureTenantID       = "example-azure-tenant-id"
+	azureClientID       = "example-azure-client-id"
+	azureIssuer         = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch"
+)
+
+func setAzureEndpoint(a *gcp.DispatchArgs) {
+	a.AzureEmbedEndpoint = pulumi.String(azureEmbedEndpoint)
+	a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000)
+}
+
+func setAzureKey(a *gcp.DispatchArgs) {
+	setAzureEndpoint(a)
+	a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret)
+}
+
+func setAzureSignIn(a *gcp.DispatchArgs) {
+	a.AzureTenantId = pulumi.String(azureTenantID)
+	a.AzureClientId = pulumi.String(azureClientID)
+}
+
+func setAzureFederation(a *gcp.DispatchArgs) {
+	setAzureEndpoint(a)
+	a.AzureEmbedDeployment = pulumi.String("example-embed-deployment")
+	setAzureSignIn(a)
+}
+
+func runDispatch(t *testing.T, args *gcp.DispatchArgs, providers bool) (*pulumitest.Mocks, error) {
+	return runDispatchNamed(t, "example-dispatch", args, providers)
+}
+
+func runDispatchNamed(t *testing.T, name string, args *gcp.DispatchArgs, providers bool) (*pulumitest.Mocks, error) {
+	t.Helper()
+	if !providers {
+		return runDispatchWithProviders(t, name, args)
+	}
+	return runDispatchWithProviders(t, name, args, newGCPProvider, newRandomProvider, newTailscaleProvider)
+}
+
+func newGCPProvider(ctx *pulumi.Context) (pulumi.ProviderResource, error) {
+	return gcpsdk.NewProvider(ctx, "gcp-example", &gcpsdk.ProviderArgs{})
+}
+
+func newRandomProvider(ctx *pulumi.Context) (pulumi.ProviderResource, error) {
+	return randomsdk.NewProvider(ctx, "random-example", &randomsdk.ProviderArgs{})
+}
+
+func newTailscaleProvider(ctx *pulumi.Context) (pulumi.ProviderResource, error) {
+	return tailscalesdk.NewProvider(ctx, "tailscale-example", &tailscalesdk.ProviderArgs{})
+}
+
+func runDispatchWithProviders(t *testing.T, name string, args *gcp.DispatchArgs, providers ...func(*pulumi.Context) (pulumi.ProviderResource, error)) (*pulumitest.Mocks, error) {
+	t.Helper()
+	m := newMocks()
+	return m, runDispatchOnMocks(t, m, name, args, providers...)
+}
+
+func runDispatchOnMocks(t *testing.T, m *pulumitest.Mocks, name string, args *gcp.DispatchArgs, providers ...func(*pulumi.Context) (pulumi.ProviderResource, error)) error {
+	t.Helper()
+	return m.Run(func(ctx *pulumi.Context) error {
+		var declared []pulumi.ProviderResource
+		for _, newProvider := range providers {
+			provider, err := newProvider(ctx)
+			if err != nil {
+				return err
+			}
+			declared = append(declared, provider)
+		}
+		var opts []pulumi.ResourceOption
+		if len(declared) > 0 {
+			opts = append(opts, pulumi.Providers(declared...))
+		}
+		_, err := gcp.NewDispatch(ctx, name, args, opts...)
+		return err
+	})
+}
+
+func requireInputError(t *testing.T, err error, input string) {
+	t.Helper()
+	var refused *core.InputError
+	require.ErrorAs(t, err, &refused)
+	require.Equal(t, input, refused.Input, "%v", err)
+}
+
+func proxyContainer(t *testing.T, template map[string]any) map[string]any {
+	t.Helper()
+	return podInitContainer(t, template, "cloud-sql-proxy")
+}
+
+func TestDispatchAcceptsAppResourcesWithinAutopilotsBounds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ cpu, memory, proxyCPU, proxyMemory string }{
+		{"300m", "512Mi", "200m", "256Mi"},
+		{"300m", "256Mi", "200m", "256Mi"},
+		{"1.5", "6Gi", "200m", "256Mi"},
+		{"2", "8589934592", "200m", "256Mi"},
+		{"4", "16G", "200m", "256Mi"},
+		{"29800m", "112384Mi", "200m", "256Mi"},
+		{"2e0", "0.5e10", "200m", "256Mi"},
+		{"800m", "6400Mi", "200m", "256Mi"},
+		{"1", "4500000k", "200m", "256Mi"},
+		{"1000000000e-9", "0.000000004e18", "200m", "256Mi"},
+		{"29", "108Gi", "", ""},
+		{"1", "11Gi", "", ""},
+		{"100m", "256Mi", "", ""},
+		{"1", "4Gi", "250m", "1Gi"},
+		{"1", "4Gi", "4", "8Gi"},
+		{"1", "4Gi", "2500m", "1536Mi"},
+	} {
+		t.Run(row.cpu+"/"+row.memory+"/"+row.proxyCPU+"/"+row.proxyMemory, func(t *testing.T) {
+			args := dispatchArgs()
+			args.AppCpu = pulumi.StringRef(row.cpu)
+			args.AppMemory = pulumi.StringRef(row.memory)
+			if row.proxyCPU != "" {
+				args.ProxyCpu = pulumi.StringRef(row.proxyCPU)
+				args.ProxyMemory = pulumi.StringRef(row.proxyMemory)
+			}
+			settings, err := gcp.ResolveDispatch(args)
+			require.NoError(t, err)
+			require.Equal(t, row.cpu, settings.AppCPU)
+			require.Equal(t, row.memory, settings.AppMemory)
+		})
+	}
+}
+
+func TestDispatchRendersNoProfilerByDefault(t *testing.T) {
+	t.Parallel()
+	settings, err := gcp.ResolveDispatch(dispatchArgs())
+	require.NoError(t, err)
+	require.Zero(t, settings.PprofPort)
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	require.NotContains(t, containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")), "DISPATCH_PPROF_PORT")
+}
+
+func TestDispatchPprofPortReachesTheAppContainerAlone(t *testing.T) {
+	t.Parallel()
+	defaults, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	for _, port := range []int{1, 6060, 65535} {
+		t.Run(strconv.Itoa(port), func(t *testing.T) {
+			args := dispatchArgs()
+			args.PprofPort = pulumi.IntRef(port)
+			settings, err := gcp.ResolveDispatch(args)
+			require.NoError(t, err)
+			require.Equal(t, port, settings.PprofPort)
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+
+			got := deploymentPodTemplate(t, m, "example-dispatch")
+			require.Equal(t, strconv.Itoa(port), containerEnv(t, podContainer(t, got, "envoy-dispatch"))["DISPATCH_PPROF_PORT"])
+			want := deploymentPodTemplate(t, defaults, "example-dispatch")
+			app := podContainer(t, want, "envoy-dispatch")
+			app["env"] = append(app["env"].([]any), map[string]any{"name": "DISPATCH_PPROF_PORT", "value": strconv.Itoa(port)})
+			require.Equal(t, want, got)
+			requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")
+			requirePodGolden(t, m, "example-dispatch-tailnet", "dispatch-tailnet-pod.golden")
+		})
+	}
+}
+
+func TestDispatchRefusesAPprofPortBeforeRegistering(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	args.PprofPort = pulumi.IntRef(70000)
+	m, err := runDispatch(t, args, true)
+	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: pprofPort 70000 must be a port number 1-65535")
+	require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
+}
+
+func TestDispatchHostnameTakesLabelsTheReservedLabelRuleTakes(t *testing.T) {
+	t.Parallel()
+	for _, hostname := range []string{"xn--bcher-kva", "xn--p1ai", "abc--d"} {
+		t.Run(hostname, func(t *testing.T) {
+			args := dispatchArgs()
+			args.Hostname = hostname
+			_, err := gcp.ResolveDispatch(args)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestDispatchAppIdTakesTheLargestIdDispatchReads(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	setApp(args)
+	args.AppId = "9223372036854775807"
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	require.Equal(t, "9223372036854775807", appEnv(t, m)["DISPATCH_APP_ID"])
+}
+
+func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
+	t.Parallel()
+	identity := func(edit func(*gcp.TailnetIdentityArgs)) func(*gcp.DispatchArgs) {
+		return func(a *gcp.DispatchArgs) { edit(useDispatchTailnetIdentity(a)) }
+	}
+	cases := []struct {
+		name  string
+		input string
+		edit  func(*gcp.DispatchArgs)
+		err   []string
+	}{
+		{name: "an invalid hostname", input: "hostname", edit: func(a *gcp.DispatchArgs) { a.Hostname = "dispatch-" }, err: []string{"hostname", "^[a-z][a-z0-9-]{0,24}[a-z0-9]$"}},
+		{name: "a hostname of the reserved label form", input: "hostname", edit: func(a *gcp.DispatchArgs) { a.Hostname = "ex--dispatch" }, err: []string{`hostname: host label "ex--dispatch"`, "certificate authorities"}},
+		{name: "a hostname that is an xn-- label the IDNA lookup profile refuses", input: "hostname", edit: func(a *gcp.DispatchArgs) { a.Hostname = "xn--a" }, err: []string{`hostname: host label "xn--a"`, "Fake A-label"}},
+		{name: "a cluster-only hostname of the reserved label form", input: "hostname", edit: func(a *gcp.DispatchArgs) {
+			*a = *dispatchClusterOnlyArgs()
+			a.Hostname = "ex--dispatch"
+		}, err: []string{`hostname: host label "ex--dispatch"`}},
+		{name: "the merge bot runner's account as the hostname", input: "hostname", edit: func(a *gcp.DispatchArgs) { a.Hostname = "merge-bot-runner" }, err: []string{`hostname "merge-bot-runner"`, "merge bot runner's ServiceAccount"}},
+		{name: "the merge bot runner's account as a cluster-only hostname", input: "hostname", edit: func(a *gcp.DispatchArgs) {
+			*a = *dispatchClusterOnlyArgs()
+			a.Hostname = "merge-bot-runner"
+		}, err: []string{`hostname "merge-bot-runner"`, "merge bot runner's ServiceAccount"}},
+		{name: "an invalid tailnet DNS name", input: "tailnetDnsName", edit: func(a *gcp.DispatchArgs) { a.TailnetDnsName = "Example-Tailnet.ts.net" }, err: []string{"tailnetDnsName", "ts.net"}},
+		{name: "no tags", input: "tags", edit: func(a *gcp.DispatchArgs) { a.Tags = nil }, err: []string{"tags", "at least one"}},
+		{name: "an invalid tag", input: "tags", edit: func(a *gcp.DispatchArgs) { a.Tags = []string{"example-dispatch"} }, err: []string{"tags[0]", "tag:"}},
+		{name: "an unpinned Envoy image", input: "envoyImage", edit: func(a *gcp.DispatchArgs) { a.EnvoyImage = "example.invalid/envoy:latest" }, err: []string{"envoyImage", "@sha256:"}},
+		{name: "an unpinned Tailscale image", input: "tailscaleImage", edit: func(a *gcp.DispatchArgs) { a.TailscaleImage = "example.invalid/tailscale:latest" }, err: []string{"tailscaleImage", "@sha256:"}},
+		{name: "an unpinned Cloud SQL proxy image", input: "cloudSqlProxyImage", edit: func(a *gcp.DispatchArgs) { a.CloudSqlProxyImage = "example.invalid/cloud-sql-proxy:latest" }, err: []string{"cloudSqlProxyImage", "@sha256:"}},
+		{name: "an unpinned front-door tools image", input: "frontDoorToolsImage", edit: func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "example.invalid/envoy:latest" }, err: []string{"frontDoorToolsImage", "@sha256:"}},
+		{name: "no front-door tools image", input: "frontDoorToolsImage", edit: func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "" }, err: []string{"frontDoorToolsImage", "pinned by digest"}},
+		{name: "an unpinned merge window image", input: "mergeWindowImage", edit: func(a *gcp.DispatchArgs) { a.MergeWindowImage = "example.invalid/envoy-merge-window:latest" }, err: []string{"mergeWindowImage", "@sha256:"}},
+		{name: "a merge bot runner Google account that is a person's address", input: "mergeBotRunnerGoogleServiceAccount", edit: func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerGoogleServiceAccount = "reader@example.com"
+		}, err: []string{"mergeBotRunnerGoogleServiceAccount", "<account>@<project>.iam.gserviceaccount.com"}},
+		{name: "a merge bot runner Google account that is a Compute Engine default", input: "mergeBotRunnerGoogleServiceAccount", edit: func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerGoogleServiceAccount = "123456789012-compute@developer.gserviceaccount.com"
+		}, err: []string{"mergeBotRunnerGoogleServiceAccount", "<account>@<project>.iam.gserviceaccount.com"}},
+		{name: "no region", input: "region", edit: func(a *gcp.DispatchArgs) { a.Region = "" }, err: []string{"region", "required"}},
+		{name: "no sign-in client ID", input: "signInClientId", edit: func(a *gcp.DispatchArgs) { a.SignInClientId = "" }, err: []string{"signInClientId", "required"}},
+		{name: "an invalid sign-in domain", input: "signInDomain", edit: func(a *gcp.DispatchArgs) { a.SignInDomain = "Example.COM" }, err: []string{"signInDomain", "lowercase DNS name"}},
+		{name: "an empty database version", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("") }, err: []string{"databaseVersion", "empty"}},
+		{name: "a database version below PostgreSQL 17", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_16") }, err: []string{`databaseVersion "POSTGRES_16"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a PostgreSQL database version with a minor version", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_9_6") }, err: []string{`databaseVersion "POSTGRES_9_6"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a non-PostgreSQL database version", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("MYSQL_8_0") }, err: []string{`databaseVersion "MYSQL_8_0"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a database version with an extra suffix", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_17_1") }, err: []string{`databaseVersion "POSTGRES_17_1"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a database version with a signed major", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_+17") }, err: []string{`databaseVersion "POSTGRES_+17"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a database version with a leading zero", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_017") }, err: []string{`databaseVersion "POSTGRES_017"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "an empty database tier", input: "databaseTier", edit: func(a *gcp.DispatchArgs) { a.DatabaseTier = pulumi.StringRef("") }, err: []string{"databaseTier is empty", "leave it unset for db-custom-4-15360"}},
+		{name: "an invalid namespace", input: "namespace", edit: func(a *gcp.DispatchArgs) { a.Namespace = pulumi.StringRef("Dispatch") }, err: []string{"namespace", "DNS label"}},
+		{name: "an invalid allowed namespace", input: "allowedNamespaces", edit: func(a *gcp.DispatchArgs) { a.AllowedNamespaces = []string{"envoy", "Legion"} }, err: []string{"allowedNamespaces[1]", "DNS label"}},
+		{name: "a namespace longer than a DNS label", input: "namespace", edit: func(a *gcp.DispatchArgs) { a.Namespace = pulumi.StringRef(strings.Repeat("a", 64)) }, err: []string{"namespace", "DNS label"}},
+		{name: "an allowed namespace longer than a DNS label", input: "allowedNamespaces", edit: func(a *gcp.DispatchArgs) { a.AllowedNamespaces = []string{strings.Repeat("a", 64)} }, err: []string{"allowedNamespaces[0]", "DNS label"}},
+		{name: "no tailnet auth key", input: "tailnetAuthKey", edit: func(a *gcp.DispatchArgs) { a.TailnetAuthKey = nil }, err: []string{"tailnetAuthKey", "required"}},
+		{name: "both tailnet credentials", input: "tailnetIdentity", edit: func(a *gcp.DispatchArgs) { a.TailnetIdentity = dispatchTailnetIdentity() }, err: []string{"tailnetAuthKey", "tailnetIdentity", "cannot both be set"}},
+		{name: "empty tailnet client id", input: "tailnetIdentity.clientId", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.ClientID = "" }), err: []string{"tailnetIdentity.clientId"}},
+		{name: "tailnet client id with space", input: "tailnetIdentity.clientId", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.ClientID = "example client" }), err: []string{"tailnetIdentity.clientId"}},
+		{name: "tailnet client id with control character", input: "tailnetIdentity.clientId", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.ClientID = "example\x00client" }), err: []string{"tailnetIdentity.clientId"}},
+		{name: "tailnet client id with question mark", input: "tailnetIdentity.clientId", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.ClientID = "example?x" }), err: []string{"tailnetIdentity.clientId"}},
+		{name: "tailnet client id with ampersand", input: "tailnetIdentity.clientId", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.ClientID = "example&x" }), err: []string{"tailnetIdentity.clientId"}},
+		{name: "empty tailnet audience", input: "tailnetIdentity.audience", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.Audience = "" }), err: []string{"tailnetIdentity.audience"}},
+		{name: "tailnet audience with space", input: "tailnetIdentity.audience", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.Audience = "example audience" }), err: []string{"tailnetIdentity.audience"}},
+		{name: "tailnet audience with control character", input: "tailnetIdentity.audience", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.Audience = "example\x00audience" }), err: []string{"tailnetIdentity.audience"}},
+		{name: "tailnet Google account is a person's address", input: "tailnetIdentity.googleServiceAccount", edit: identity(func(i *gcp.TailnetIdentityArgs) { i.GoogleServiceAccount = "reader@example.com" }), err: []string{"tailnetIdentity.googleServiceAccount"}},
+		{name: "tailnet Google account is a Compute Engine default", input: "tailnetIdentity.googleServiceAccount", edit: identity(func(i *gcp.TailnetIdentityArgs) {
+			i.GoogleServiceAccount = "123456789012-compute@developer.gserviceaccount.com"
+		}), err: []string{"tailnetIdentity.googleServiceAccount"}},
+		{name: "no NATS URL", input: "natsUrl", edit: func(a *gcp.DispatchArgs) { a.NatsUrl = nil }, err: []string{"natsUrl", "required"}},
+		{name: "no NATS seed secret", input: "natsSeedSecret", edit: func(a *gcp.DispatchArgs) { a.NatsSeedSecret = nil }, err: []string{"natsSeedSecret", "required"}},
+		{name: "no sign-in client secret", input: "signInClientSecret", edit: func(a *gcp.DispatchArgs) { a.SignInClientSecret = nil }, err: []string{"signInClientSecret", "required"}},
+		{name: "an agent secrets URL with a path", input: "agentSecretsUrl", edit: func(a *gcp.DispatchArgs) {
+			a.AgentSecretsUrl = "https://example-broker.internal.example/v1"
+			a.AgentSecretsAudience = "example-broker-audience"
+		}, err: []string{"agentSecretsUrl", "no path"}},
+		{name: "an agent secrets URL without a scheme", input: "agentSecretsUrl", edit: func(a *gcp.DispatchArgs) {
+			a.AgentSecretsUrl = "example-broker.internal.example"
+			a.AgentSecretsAudience = "example-broker-audience"
+		}, err: []string{"agentSecretsUrl", "absolute http(s) URL"}},
+		{name: "an agent secrets URL with a user and password", input: "agentSecretsUrl", edit: func(a *gcp.DispatchArgs) {
+			a.AgentSecretsUrl = "https://user:example-pass@example-broker.internal.example"
+			a.AgentSecretsAudience = "example-broker-audience"
+		}, err: []string{"agentSecretsUrl", "no user, password, query or fragment", "(not echoed)"}},
+		{name: "an agent secrets URL with a user alone", input: "agentSecretsUrl", edit: func(a *gcp.DispatchArgs) {
+			a.AgentSecretsUrl = "https://user@example-broker.internal.example"
+			a.AgentSecretsAudience = "example-broker-audience"
+		}, err: []string{"agentSecretsUrl", "no user, password, query or fragment", "(not echoed)"}},
+		{name: "an agent secrets URL with a query", input: "agentSecretsUrl", edit: func(a *gcp.DispatchArgs) {
+			a.AgentSecretsUrl = "https://example-broker.internal.example?token=example-pass"
+			a.AgentSecretsAudience = "example-broker-audience"
+		}, err: []string{"agentSecretsUrl", "no user, password, query or fragment", "(not echoed)"}},
+		{name: "an agent secrets URL with an empty query", input: "agentSecretsUrl", edit: func(a *gcp.DispatchArgs) {
+			a.AgentSecretsUrl = "https://example-broker.internal.example?"
+			a.AgentSecretsAudience = "example-broker-audience"
+		}, err: []string{"agentSecretsUrl", "no user, password, query or fragment", "(not echoed)"}},
+		{name: "an agent secrets URL with a fragment", input: "agentSecretsUrl", edit: func(a *gcp.DispatchArgs) {
+			a.AgentSecretsUrl = "https://example-broker.internal.example#example-pass"
+			a.AgentSecretsAudience = "example-broker-audience"
+		}, err: []string{"agentSecretsUrl", "no user, password, query or fragment", "(not echoed)"}},
+		{name: "an agent secrets URL with an empty fragment", input: "agentSecretsUrl", edit: func(a *gcp.DispatchArgs) {
+			a.AgentSecretsUrl = "https://example-broker.internal.example#"
+			a.AgentSecretsAudience = "example-broker-audience"
+		}, err: []string{"agentSecretsUrl", "no user, password, query or fragment", "(not echoed)"}},
+		{name: "an agent secrets audience without its URL", input: "agentSecretsUrl", edit: func(a *gcp.DispatchArgs) {
+			a.AgentSecretsAudience = "example-broker-audience"
+		}, err: []string{"agentSecretsUrl", "required when agentSecretsAudience is set"}},
+		{name: "an agent secrets URL without its audience", input: "agentSecretsAudience", edit: func(a *gcp.DispatchArgs) {
+			a.AgentSecretsUrl = "https://example-broker.internal.example"
+		}, err: []string{"agentSecretsAudience", "required when agentSecretsUrl is set"}},
+		{name: "an app client ID alone", input: "appId", edit: func(a *gcp.DispatchArgs) { a.AppClientId = "example-app-client-id" }, err: []string{"appId, appPrivateKeySecretName, appPrivateKeySecretKey", "required when appClientId is set"}},
+		{name: "an app private key secret name alone", input: "appClientId", edit: func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretName = "example-app-key" }, err: []string{"appClientId, appId, appPrivateKeySecretKey", "required when appPrivateKeySecretName is set"}},
+		{name: "an app without its ID", input: "appId", edit: func(a *gcp.DispatchArgs) {
+			a.AppClientId = "example-app-client-id"
+			a.AppPrivateKeySecretName = "example-app-key"
+			a.AppPrivateKeySecretKey = "key.pem"
+		}, err: []string{"appId", "required when appClientId is set"}},
+		{name: "a non-numeric app ID", input: "appId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppId = "12ab" }, err: []string{"appId", "numeric"}},
+		{name: "a zero app ID", input: "appId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppId = "0" }, err: []string{"appId", "numeric"}},
+		{name: "an app ID past the largest int64", input: "appId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppId = "9223372036854775808" }, err: []string{"appId", "from 1 to 9223372036854775807", "(not echoed)"}},
+		{name: "an invalid app private key secret name", input: "appPrivateKeySecretName", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppPrivateKeySecretName = "Example_Key" }, err: []string{"appPrivateKeySecretName", "DNS subdomain"}},
+		{name: "an invalid app private key secret key", input: "appPrivateKeySecretKey", edit: func(a *gcp.DispatchArgs) { setApp(a); a.AppPrivateKeySecretKey = "bad/key" }, err: []string{"appPrivateKeySecretKey", "must match"}},
+		{name: "a link client secret name alone", input: "githubLinkClientSecretKey", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretKey = ""
+		}, err: []string{"githubLinkClientSecretKey required when githubLinkClientSecretName is set", "set together or not at all"}},
+		{name: "a link client secret key alone", input: "githubLinkClientSecretName", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretName = ""
+		}, err: []string{"githubLinkClientSecretName required when githubLinkClientSecretKey is set", "set together or not at all"}},
+		{name: "a link client secret without the App", input: "githubLinkClientSecretName", edit: func(a *gcp.DispatchArgs) {
+			a.GitHubLinkClientSecretName = dispatchGitHubLinkSecretName
+			a.GitHubLinkClientSecretKey = dispatchGitHubLinkSecretKey
+		}, err: []string{"githubLinkClientSecretName and githubLinkClientSecretKey need appClientId"}},
+		{name: "an invalid link client secret name", input: "githubLinkClientSecretName", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretName = "Example_Secret"
+		}, err: []string{"githubLinkClientSecretName", "DNS subdomain"}},
+		{name: "a blank link client secret name", input: "githubLinkClientSecretName", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretName = " "
+		}, err: []string{"githubLinkClientSecretName", "DNS subdomain"}},
+		{name: "a link client secret name with a label past 63 characters", input: "githubLinkClientSecretName", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretName = strings.Repeat("a", 64)
+		}, err: []string{"githubLinkClientSecretName", "DNS subdomain"}},
+		{name: "an invalid link client secret key", input: "githubLinkClientSecretKey", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretKey = "bad/key"
+		}, err: []string{"githubLinkClientSecretKey", "must match"}},
+		{name: "a dot as the link client secret key", input: "githubLinkClientSecretKey", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretKey = "."
+		}, err: []string{"githubLinkClientSecretKey", "must match"}},
+		{name: "a link client secret key starting with two dots", input: "githubLinkClientSecretKey", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretKey = "..link-key-not-a-secret"
+		}, err: []string{"githubLinkClientSecretKey", "must match"}},
+		{name: "a link client secret key past 253 characters", input: "githubLinkClientSecretKey", edit: func(a *gcp.DispatchArgs) {
+			setGitHubLink(a)
+			a.GitHubLinkClientSecretKey = strings.Repeat("a", 254)
+		}, err: []string{"githubLinkClientSecretKey", "must match"}},
+		{name: "a verdict App id without the App", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { a.VerdictAppId = pulumi.StringRef("5341240") }, err: []string{"verdictAppId is given without the GitHub App", "appClientId"}},
+		{name: "a blank verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(" ") }, err: []string{"verdictAppId is blank: give the verdict App's id, or leave it out"}},
+		{name: "a non-numeric verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("not-a-number") }, err: []string{`verdictAppId "not-a-number" is not a GitHub App id: a whole number above 0, with no leading zero`}},
+		{name: "a verdict App id with a leading zero", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("05341240") }, err: []string{`verdictAppId "05341240" is not a GitHub App id`}},
+		{name: "a zero verdict App id", input: "verdictAppId", edit: func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef("0") }, err: []string{`verdictAppId "0" is not a GitHub App id`}},
+		{name: "fewer than one replica", input: "replicas", edit: func(a *gcp.DispatchArgs) { a.Replicas = pulumi.IntRef(0) }, err: []string{"replicas", "at least 1"}},
+		{name: "fewer than one front-door replica", input: "frontDoorReplicas", edit: func(a *gcp.DispatchArgs) { a.FrontDoorReplicas = pulumi.IntRef(0) }, err: []string{"frontDoorReplicas 0", "at least 1"}},
+		{name: "fewer than one listener replica", input: "listenerReplicas", edit: func(a *gcp.DispatchArgs) { a.ListenerReplicas = pulumi.IntRef(-1) }, err: []string{"listenerReplicas -1", "at least 1"}},
+		{name: "no NATS copies", input: "natsReplicas", edit: func(a *gcp.DispatchArgs) { a.NatsReplicas = pulumi.IntRef(0) }, err: []string{"natsReplicas 0", "is below 1", "leave it unset for one copy"}},
+		{name: "a negative NATS copy count", input: "natsReplicas", edit: func(a *gcp.DispatchArgs) { a.NatsReplicas = pulumi.IntRef(-1) }, err: []string{"natsReplicas -1", "is below 1", "leave it unset for one copy"}},
+		{name: "more NATS copies than NATS keeps", input: "natsReplicas", edit: func(a *gcp.DispatchArgs) { a.NatsReplicas = pulumi.IntRef(6) }, err: []string{"natsReplicas 6", "is above 5, the most copies NATS keeps"}},
+		{name: "a stream byte limit of none", input: "streamMaxBytes", edit: func(a *gcp.DispatchArgs) { a.StreamMaxBytes = pulumi.IntRef(0) }, err: []string{"streamMaxBytes 0", "is below 1", "leave it unset for no limit"}},
+		{name: "a negative stream byte limit", input: "streamMaxBytes", edit: func(a *gcp.DispatchArgs) { a.StreamMaxBytes = pulumi.IntRef(-1) }, err: []string{"streamMaxBytes -1", "is below 1", "leave it unset for no limit"}},
+		{name: "a pprof port of 0", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(0) }, err: []string{"pprofPort 0", "1-65535", "leave it unset"}},
+		{name: "a negative pprof port", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(-1) }, err: []string{"pprofPort -1", "1-65535"}},
+		{name: "a pprof port past 65535", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(65536) }, err: []string{"pprofPort 65536", "1-65535"}},
+		{name: "a pprof port on envoy-dispatch's own port", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(8766) }, err: []string{"pprofPort 8766", "envoy-dispatch"}},
+		{name: "a pprof port on cloud-sql-proxy's port", input: "pprofPort", edit: func(a *gcp.DispatchArgs) { a.PprofPort = pulumi.IntRef(5432) }, err: []string{"pprofPort 5432", "cloud-sql-proxy"}},
+		{name: "an apiV1End that is a date alone", input: "apiV1End", edit: func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01" }, err: []string{`apiV1End "2027-01-01"`, "is not an RFC 3339 time", "leave it unset for no end of /api/v1"}},
+		{name: "an apiV1End with no offset", input: "apiV1End", edit: func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01T00:00:00" }, err: []string{`apiV1End "2027-01-01T00:00:00"`, "is not an RFC 3339 time"}},
+		{name: "an empty priority class", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("") }, err: []string{"priorityClassName is empty", "leave it unset for no priority class"}},
+		{name: "a priority class that is no DNS subdomain", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("Example_Priority") }, err: []string{`priorityClassName "Example_Priority"`, "DNS subdomain"}},
+		{name: "a priority class with trailing whitespace", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("example-priority ") }, err: []string{`priorityClassName "example-priority "`, "DNS subdomain"}},
+		{name: "a priority class longer than 253 characters", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef(strings.Repeat("a.", 127) + "a") }, err: []string{"priorityClassName", "DNS subdomain"}},
+		{name: "a system cluster-critical priority class", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("system-cluster-critical") }, err: []string{`priorityClassName "system-cluster-critical"`, "reserves for its own system components"}},
+		{name: "a system node-critical priority class", input: "priorityClassName", edit: func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef("system-node-critical") }, err: []string{`priorityClassName "system-node-critical"`, "reserves for its own system components"}},
+		{name: "a disruption budget of no pod", input: "appPdbMinAvailable", edit: func(a *gcp.DispatchArgs) { a.AppPdbMinAvailable = pulumi.IntRef(0) }, err: []string{"appPdbMinAvailable 0", "from 1 to replicas (1)", "leave it unset for no PodDisruptionBudget"}},
+		{name: "a negative disruption budget", input: "appPdbMinAvailable", edit: func(a *gcp.DispatchArgs) { a.AppPdbMinAvailable = pulumi.IntRef(-1) }, err: []string{"appPdbMinAvailable -1", "from 1 to replicas (1)"}},
+		{name: "a disruption budget above the default replica count", input: "appPdbMinAvailable", edit: func(a *gcp.DispatchArgs) { a.AppPdbMinAvailable = pulumi.IntRef(2) }, err: []string{"appPdbMinAvailable 2", "from 1 to replicas (1)"}},
+		{name: "a disruption budget above the replica count", input: "appPdbMinAvailable", edit: func(a *gcp.DispatchArgs) {
+			a.Replicas = pulumi.IntRef(3)
+			a.AppPdbMinAvailable = pulumi.IntRef(4)
+		}, err: []string{"appPdbMinAvailable 4", "from 1 to replicas (3)"}},
+		{name: "a front-door budget of no pod", input: "frontDoorPdbMinAvailable", edit: func(a *gcp.DispatchArgs) { a.FrontDoorPdbMinAvailable = pulumi.IntRef(0) }, err: []string{"frontDoorPdbMinAvailable 0", "from 1 to frontDoorReplicas (2)", "leave it unset for no PodDisruptionBudget"}},
+		{name: "a front-door budget above the default front-door count", input: "frontDoorPdbMinAvailable", edit: func(a *gcp.DispatchArgs) { a.FrontDoorPdbMinAvailable = pulumi.IntRef(3) }, err: []string{"frontDoorPdbMinAvailable 3", "from 1 to frontDoorReplicas (2)"}},
+		{name: "a front-door budget above the front-door count", input: "frontDoorPdbMinAvailable", edit: func(a *gcp.DispatchArgs) {
+			a.FrontDoorReplicas = pulumi.IntRef(1)
+			a.FrontDoorPdbMinAvailable = pulumi.IntRef(2)
+		}, err: []string{"frontDoorPdbMinAvailable 2", "from 1 to frontDoorReplicas (1)"}},
+		{name: "a front-door budget measured against the app's count", input: "frontDoorPdbMinAvailable", edit: func(a *gcp.DispatchArgs) {
+			a.Replicas = pulumi.IntRef(5)
+			a.FrontDoorPdbMinAvailable = pulumi.IntRef(4)
+		}, err: []string{"frontDoorPdbMinAvailable 4", "from 1 to frontDoorReplicas (2)"}},
+		{name: "a listener budget of no pod", input: "listenerPdbMinAvailable", edit: func(a *gcp.DispatchArgs) { a.ListenerPdbMinAvailable = pulumi.IntRef(0) }, err: []string{"listenerPdbMinAvailable 0", "from 1 to listenerReplicas (1)", "leave it unset for no PodDisruptionBudget"}},
+		{name: "a listener budget above the default listener count", input: "listenerPdbMinAvailable", edit: func(a *gcp.DispatchArgs) { a.ListenerPdbMinAvailable = pulumi.IntRef(2) }, err: []string{"listenerPdbMinAvailable 2", "from 1 to listenerReplicas (1)"}},
+		{name: "a listener budget above the listener count", input: "listenerPdbMinAvailable", edit: func(a *gcp.DispatchArgs) {
+			a.ListenerReplicas = pulumi.IntRef(3)
+			a.ListenerPdbMinAvailable = pulumi.IntRef(4)
+		}, err: []string{"listenerPdbMinAvailable 4", "from 1 to listenerReplicas (3)"}},
+		{name: "a lowercase database availability type", input: "databaseAvailabilityType", edit: func(a *gcp.DispatchArgs) { a.DatabaseAvailabilityType = pulumi.StringRef("regional") }, err: []string{`databaseAvailabilityType "regional"`, "ZONAL or REGIONAL"}},
+		{name: "an empty database availability type", input: "databaseAvailabilityType", edit: func(a *gcp.DispatchArgs) { a.DatabaseAvailabilityType = pulumi.StringRef("") }, err: []string{`databaseAvailabilityType ""`, "ZONAL or REGIONAL", "leave it unset for ZONAL"}},
+		{name: "an unknown database availability type", input: "databaseAvailabilityType", edit: func(a *gcp.DispatchArgs) { a.DatabaseAvailabilityType = pulumi.StringRef("MULTI_REGIONAL") }, err: []string{`databaseAvailabilityType "MULTI_REGIONAL"`, "ZONAL or REGIONAL"}},
+		{name: "an app CPU that is not a quantity", input: "appCpu", edit: func(a *gcp.DispatchArgs) { a.AppCpu = pulumi.StringRef("two") }, err: []string{`appCpu "two"`, "Kubernetes quantity"}},
+		{name: "an app CPU with a memory suffix in the wrong case", input: "appCpu", edit: func(a *gcp.DispatchArgs) { a.AppCpu = pulumi.StringRef("1gi") }, err: []string{`appCpu "1gi"`, "Kubernetes quantity"}},
+		{name: "an app memory that is not a quantity", input: "appMemory", edit: func(a *gcp.DispatchArgs) { a.AppMemory = pulumi.StringRef("4 GiB") }, err: []string{`appMemory "4 GiB"`, "Kubernetes quantity"}},
+		{name: "an empty app CPU", input: "appCpu", edit: func(a *gcp.DispatchArgs) { a.AppCpu = pulumi.StringRef("") }, err: []string{"appCpu is empty", "leave it unset for 1"}},
+		{name: "an empty app memory", input: "appMemory", edit: func(a *gcp.DispatchArgs) { a.AppMemory = pulumi.StringRef("") }, err: []string{"appMemory is empty", "leave it unset for 4Gi"}},
+		{name: "a negative app CPU", input: "appCpu", edit: func(a *gcp.DispatchArgs) { a.AppCpu = pulumi.StringRef("-1") }, err: []string{`appCpu "-1"`, "more than 0"}},
+		{name: "a zero app memory", input: "appMemory", edit: func(a *gcp.DispatchArgs) { a.AppMemory = pulumi.StringRef("0") }, err: []string{`appMemory "0"`, "more than 0"}},
+		{name: "an app CPU below Autopilot's pod floor with the proxy's", input: "appCpu", edit: func(a *gcp.DispatchArgs) {
+			a.AppCpu = pulumi.StringRef("250m")
+			a.ProxyCpu = pulumi.StringRef("200m")
+		}, err: []string{`appCpu "250m" and proxyCpu "200m"`, "at least 500m together", "Autopilot raises"}},
+		{name: "an app memory below Autopilot's pod floor with the proxy's", input: "appMemory", edit: func(a *gcp.DispatchArgs) {
+			a.AppCpu = pulumi.StringRef("500m")
+			a.AppMemory = pulumi.StringRef("128Mi")
+			a.ProxyMemory = pulumi.StringRef("256Mi")
+		}, err: []string{`appMemory "128Mi" and proxyMemory "256Mi"`, "at least 512Mi together", "Autopilot raises"}},
+		{name: "an app CPU above Autopilot's pod ceiling", input: "appCpu", edit: func(a *gcp.DispatchArgs) {
+			a.AppCpu = pulumi.StringRef("30")
+			a.AppMemory = pulumi.StringRef("64Gi")
+		}, err: []string{`appCpu "30" and proxyCpu "1"`, "at most 30 CPU together", "rejects"}},
+		{name: "an app CPU above Autopilot's pod ceiling only with the proxy's default", input: "appCpu", edit: func(a *gcp.DispatchArgs) {
+			a.AppCpu = pulumi.StringRef("29.5")
+			a.AppMemory = pulumi.StringRef("64Gi")
+		}, err: []string{`appCpu "29.5" and proxyCpu "1"`, "at most 30 CPU together", "rejects"}},
+		{name: "an app memory above Autopilot's pod ceiling", input: "appMemory", edit: func(a *gcp.DispatchArgs) {
+			a.AppCpu = pulumi.StringRef("20")
+			a.AppMemory = pulumi.StringRef("110Gi")
+		}, err: []string{`appMemory "110Gi" and proxyMemory "2Gi"`, "at most 110Gi together", "rejects"}},
+		{name: "an app memory above Autopilot's pod ceiling only with the proxy's default", input: "appMemory", edit: func(a *gcp.DispatchArgs) {
+			a.AppCpu = pulumi.StringRef("20")
+			a.AppMemory = pulumi.StringRef("109Gi")
+		}, err: []string{`appMemory "109Gi" and proxyMemory "2Gi"`, "at most 110Gi together", "rejects"}},
+		{name: "app CPU raised without memory to match", input: "appMemory", edit: func(a *gcp.DispatchArgs) { a.AppCpu = pulumi.StringRef("8") }, err: []string{`appCpu "8", appMemory "4Gi", proxyCpu "1" and proxyMemory "2Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
+		{name: "app memory raised without CPU to match", input: "appCpu", edit: func(a *gcp.DispatchArgs) { a.AppMemory = pulumi.StringRef("32Gi") }, err: []string{`appCpu "1", appMemory "32Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
+		{name: "app memory just above 6.5 GiB per CPU with the proxy's", input: "appCpu", edit: func(a *gcp.DispatchArgs) {
+			a.AppCpu = pulumi.StringRef("800m")
+			a.AppMemory = pulumi.StringRef("6401Mi")
+			a.ProxyCpu = pulumi.StringRef("200m")
+			a.ProxyMemory = pulumi.StringRef("256Mi")
+		}, err: []string{`appCpu "800m", appMemory "6401Mi", proxyCpu "200m" and proxyMemory "256Mi"`, "between 1 and 6.5 GiB of memory per CPU"}},
+		{name: "app memory just above 6.5 GiB per CPU with the proxy's default", input: "appCpu", edit: func(a *gcp.DispatchArgs) { a.AppMemory = pulumi.StringRef("11265Mi") }, err: []string{`appCpu "1", appMemory "11265Mi", proxyCpu "1" and proxyMemory "2Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
+		{name: "an app CPU with leading whitespace", input: "appCpu", edit: func(a *gcp.DispatchArgs) { a.AppCpu = pulumi.StringRef(" 1") }, err: []string{`appCpu " 1"`, "Kubernetes quantity"}},
+		{name: "an app CPU with trailing whitespace", input: "appCpu", edit: func(a *gcp.DispatchArgs) { a.AppCpu = pulumi.StringRef("1 ") }, err: []string{`appCpu "1 "`, "Kubernetes quantity"}},
+		{name: "an app memory with leading whitespace", input: "appMemory", edit: func(a *gcp.DispatchArgs) { a.AppMemory = pulumi.StringRef(" 4Gi") }, err: []string{`appMemory " 4Gi"`, "Kubernetes quantity"}},
+		{name: "an app memory with a trailing line break", input: "appMemory", edit: func(a *gcp.DispatchArgs) { a.AppMemory = pulumi.StringRef("4Gi\n") }, err: []string{`appMemory "4Gi\n"`, "Kubernetes quantity"}},
+		{name: "an app CPU whose exponent a small mantissa makes up for", input: "appCpu", edit: func(a *gcp.DispatchArgs) {
+			a.AppCpu = pulumi.StringRef("0.000000000000000000000000000000000001e38")
+		}, err: []string{`appCpu "0.000000000000000000000000000000000001e38"`, "decimal exponent outside e-9 to e18"}},
+		{name: "an app CPU of 4 written with a large exponent", input: "appCpu", edit: func(a *gcp.DispatchArgs) {
+			a.AppCpu = pulumi.StringRef("0.0000000000000000000000000000000000004e37")
+			a.AppMemory = pulumi.StringRef("6Gi")
+		}, err: []string{`appCpu "0.0000000000000000000000000000000000004e37"`, "decimal exponent outside e-9 to e18"}},
+		{name: "an app CPU whose negative exponent a long mantissa makes up for", input: "appCpu", edit: func(a *gcp.DispatchArgs) {
+			a.AppCpu = pulumi.StringRef("10000000000000000000000000000000000000000e-39")
+		}, err: []string{`appCpu "10000000000000000000000000000000000000000e-39"`, "decimal exponent outside e-9 to e18"}},
+		{name: "an app memory with an exponent past int's range", input: "appMemory", edit: func(a *gcp.DispatchArgs) { a.AppMemory = pulumi.StringRef("1e99999999999999999999") }, err: []string{`appMemory "1e99999999999999999999"`, "decimal exponent outside e-9 to e18"}},
+		{name: "a proxy CPU that is not a quantity", input: "proxyCpu", edit: func(a *gcp.DispatchArgs) { a.ProxyCpu = pulumi.StringRef("one") }, err: []string{`proxyCpu "one"`, "Kubernetes quantity"}},
+		{name: "a proxy memory that is not a quantity", input: "proxyMemory", edit: func(a *gcp.DispatchArgs) { a.ProxyMemory = pulumi.StringRef("2 GiB") }, err: []string{`proxyMemory "2 GiB"`, "Kubernetes quantity"}},
+		{name: "a proxy CPU with trailing whitespace", input: "proxyCpu", edit: func(a *gcp.DispatchArgs) { a.ProxyCpu = pulumi.StringRef("1 ") }, err: []string{`proxyCpu "1 "`, "Kubernetes quantity"}},
+		{name: "a proxy memory with an exponent outside the suffixes' range", input: "proxyMemory", edit: func(a *gcp.DispatchArgs) { a.ProxyMemory = pulumi.StringRef("2e19") }, err: []string{`proxyMemory "2e19"`, "decimal exponent outside e-9 to e18"}},
+		{name: "an empty proxy CPU", input: "proxyCpu", edit: func(a *gcp.DispatchArgs) { a.ProxyCpu = pulumi.StringRef("") }, err: []string{"proxyCpu is empty", "leave it unset for 1"}},
+		{name: "an empty proxy memory", input: "proxyMemory", edit: func(a *gcp.DispatchArgs) { a.ProxyMemory = pulumi.StringRef("") }, err: []string{"proxyMemory is empty", "leave it unset for 2Gi"}},
+		{name: "a negative proxy CPU", input: "proxyCpu", edit: func(a *gcp.DispatchArgs) { a.ProxyCpu = pulumi.StringRef("-100m") }, err: []string{`proxyCpu "-100m"`, "more than 0"}},
+		{name: "a zero proxy memory", input: "proxyMemory", edit: func(a *gcp.DispatchArgs) { a.ProxyMemory = pulumi.StringRef("0Mi") }, err: []string{`proxyMemory "0Mi"`, "more than 0"}},
+		{name: "a proxy CPU below Autopilot's pod floor with the app's", input: "appCpu", edit: func(a *gcp.DispatchArgs) {
+			a.AppCpu = pulumi.StringRef("300m")
+			a.AppMemory = pulumi.StringRef("512Mi")
+			a.ProxyCpu = pulumi.StringRef("100m")
+			a.ProxyMemory = pulumi.StringRef("256Mi")
+		}, err: []string{`appCpu "300m" and proxyCpu "100m"`, "at least 500m together", "Autopilot raises"}},
+		{name: "a proxy memory below Autopilot's pod floor with the app's", input: "appMemory", edit: func(a *gcp.DispatchArgs) {
+			a.AppCpu = pulumi.StringRef("300m")
+			a.AppMemory = pulumi.StringRef("256Mi")
+			a.ProxyCpu = pulumi.StringRef("200m")
+			a.ProxyMemory = pulumi.StringRef("255Mi")
+		}, err: []string{`appMemory "256Mi" and proxyMemory "255Mi"`, "at least 512Mi together", "Autopilot raises"}},
+		{name: "a proxy CPU above Autopilot's pod ceiling with the app's", input: "proxyCpu", edit: func(a *gcp.DispatchArgs) {
+			a.ProxyCpu = pulumi.StringRef("29001m")
+			a.ProxyMemory = pulumi.StringRef("60Gi")
+		}, err: []string{`appCpu "1" and proxyCpu "29001m"`, "at most 30 CPU together", "rejects"}},
+		{name: "a proxy memory above Autopilot's pod ceiling with the app's", input: "proxyMemory", edit: func(a *gcp.DispatchArgs) {
+			a.AppCpu = pulumi.StringRef("10")
+			a.ProxyCpu = pulumi.StringRef("10")
+			a.ProxyMemory = pulumi.StringRef("107Gi")
+		}, err: []string{`appMemory "4Gi" and proxyMemory "107Gi"`, "at most 110Gi together", "rejects"}},
+		{name: "proxy CPU raised without memory to match", input: "appMemory", edit: func(a *gcp.DispatchArgs) { a.ProxyCpu = pulumi.StringRef("8") }, err: []string{`appCpu "1", appMemory "4Gi", proxyCpu "8" and proxyMemory "2Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
+		{name: "proxy memory raised without CPU to match", input: "appCpu", edit: func(a *gcp.DispatchArgs) { a.ProxyMemory = pulumi.StringRef("10Gi") }, err: []string{`appCpu "1", appMemory "4Gi", proxyCpu "1" and proxyMemory "10Gi"`, "between 1 and 6.5 GiB of memory per CPU"}},
+		{name: "too little memory per CPU with only the proxy's memory set", input: "proxyMemory", edit: func(a *gcp.DispatchArgs) {
+			a.ProxyCpu = pulumi.StringRef("5")
+			a.ProxyMemory = pulumi.StringRef("512Mi")
+		}, err: []string{`appCpu "1", appMemory "4Gi", proxyCpu "5" and proxyMemory "512Mi"`, "between 1 and 6.5 GiB of memory per CPU"}},
+		{name: "an app ephemeral storage that is not a quantity", input: "appEphemeralStorage", edit: func(a *gcp.DispatchArgs) { a.AppEphemeralStorage = pulumi.StringRef("4 GiB") }, err: []string{`appEphemeralStorage "4 GiB"`, "Kubernetes quantity"}},
+		{name: "a proxy ephemeral storage with trailing whitespace", input: "proxyEphemeralStorage", edit: func(a *gcp.DispatchArgs) { a.ProxyEphemeralStorage = pulumi.StringRef("1Gi ") }, err: []string{`proxyEphemeralStorage "1Gi "`, "Kubernetes quantity"}},
+		{name: "an empty app ephemeral storage", input: "appEphemeralStorage", edit: func(a *gcp.DispatchArgs) { a.AppEphemeralStorage = pulumi.StringRef("") }, err: []string{"appEphemeralStorage is empty", "leave it unset for Autopilot's default of 1Gi"}},
+		{name: "an empty proxy ephemeral storage", input: "proxyEphemeralStorage", edit: func(a *gcp.DispatchArgs) { a.ProxyEphemeralStorage = pulumi.StringRef("") }, err: []string{"proxyEphemeralStorage is empty", "leave it unset for Autopilot's default of 1Gi"}},
+		{name: "a negative app ephemeral storage", input: "appEphemeralStorage", edit: func(a *gcp.DispatchArgs) { a.AppEphemeralStorage = pulumi.StringRef("-1Gi") }, err: []string{`appEphemeralStorage "-1Gi"`, "more than 0"}},
+		{name: "a zero proxy ephemeral storage", input: "proxyEphemeralStorage", edit: func(a *gcp.DispatchArgs) { a.ProxyEphemeralStorage = pulumi.StringRef("0") }, err: []string{`proxyEphemeralStorage "0"`, "more than 0"}},
+		{name: "an app ephemeral storage with an exponent past e18", input: "appEphemeralStorage", edit: func(a *gcp.DispatchArgs) { a.AppEphemeralStorage = pulumi.StringRef("0.0000000000000000000001e30") }, err: []string{`appEphemeralStorage "0.0000000000000000000001e30"`, "decimal exponent outside e-9 to e18"}},
+		{name: "ephemeral storage below Autopilot's pod floor", input: "appEphemeralStorage", edit: func(a *gcp.DispatchArgs) {
+			a.AppEphemeralStorage = pulumi.StringRef("5Mi")
+			a.ProxyEphemeralStorage = pulumi.StringRef("4Mi")
+		}, err: []string{`appEphemeralStorage "5Mi" and proxyEphemeralStorage "4Mi"`, "at least 10Mi together", "Autopilot raises"}},
+		{name: "an app ephemeral storage above Autopilot's pod ceiling beside the proxy's default", input: "appEphemeralStorage", edit: func(a *gcp.DispatchArgs) { a.AppEphemeralStorage = pulumi.StringRef("9217Mi") }, err: []string{`appEphemeralStorage "9217Mi" and proxyEphemeralStorage unset (Autopilot's 1Gi)`, "at most 10Gi together", "rejects"}},
+		{name: "a proxy ephemeral storage above Autopilot's pod ceiling beside the app's default", input: "proxyEphemeralStorage", edit: func(a *gcp.DispatchArgs) { a.ProxyEphemeralStorage = pulumi.StringRef("10Gi") }, err: []string{`appEphemeralStorage unset (Autopilot's 1Gi) and proxyEphemeralStorage "10Gi"`, "at most 10Gi together", "rejects"}},
+		{name: "an Azure endpoint without its quota", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			a.AzureEmbedTokensPerMinute = nil
+		}, err: []string{"azureEmbedTokensPerMinute is required when azureEmbedEndpoint is set"}},
+		{name: "a zero Azure quota", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setAzureKey(a); a.AzureEmbedTokensPerMinute = pulumi.IntRef(0) }, err: []string{"azureEmbedTokensPerMinute 0", "positive integer"}},
+		{name: "a negative Azure quota", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setAzureKey(a); a.AzureEmbedTokensPerMinute = pulumi.IntRef(-1) }, err: []string{"azureEmbedTokensPerMinute -1", "positive integer"}},
+		{name: "an Azure deployment without the endpoint", input: "azureEmbedDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedDeployment = pulumi.String("example-embed-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedDeployment is set"}},
+		{name: "an Azure quota without the endpoint", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }, err: []string{"azureEmbedEndpoint is required when azureEmbedTokensPerMinute is set"}},
+		{name: "an Azure key without the endpoint", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeySecret is set"}},
+		{name: "an Azure tenant without either endpoint", input: "azureTenantId", edit: func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureTenantId is set", "the Azure sign-in is shared"}},
+		{name: "an Azure client without either endpoint", input: "azureClientId", edit: func(a *gcp.DispatchArgs) { a.AzureClientId = pulumi.String(azureClientID) }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureClientId is set"}},
+		{name: "an Azure audience without either endpoint", input: "azureFederationAudience", edit: func(a *gcp.DispatchArgs) { a.AzureFederationAudience = pulumi.StringRef("api://example-audience") }, err: []string{"azureEmbedEndpoint or azureChatEndpoint is required when azureFederationAudience is set"}},
+		{name: "both Azure credential forms", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret)
+		}, err: []string{"azureEmbedKeySecret is set with azureTenantId or azureClientId", "exactly one"}},
+		{name: "an Azure endpoint without a credential", input: "azureEmbedEndpoint", edit: setAzureEndpoint, err: []string{"azureEmbedEndpoint needs one credential: azureEmbedKeySecret, or azureTenantId with azureClientId"}},
+		{name: "an Azure tenant without its client", input: "azureClientId", edit: func(a *gcp.DispatchArgs) {
+			setAzureEndpoint(a)
+			a.AzureTenantId = pulumi.String(azureTenantID)
+		}, err: []string{"azureClientId is required when azureTenantId is set"}},
+		{name: "an Azure client without its tenant", input: "azureTenantId", edit: func(a *gcp.DispatchArgs) {
+			setAzureEndpoint(a)
+			a.AzureClientId = pulumi.String(azureClientID)
+		}, err: []string{"azureTenantId is required when azureClientId is set"}},
+		{name: "an Azure audience with the key form", input: "azureFederationAudience", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			a.AzureFederationAudience = pulumi.StringRef("api://example-audience")
+		}, err: []string{"azureFederationAudience is set without azureTenantId and azureClientId"}},
+		{name: "an empty Azure audience", input: "azureFederationAudience", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureFederationAudience = pulumi.StringRef("")
+		}, err: []string{"azureFederationAudience is empty", "api://AzureADTokenExchange"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			args := dispatchArgs()
+			c.edit(args)
+			_, err := gcp.ResolveDispatch(args)
+			require.Error(t, err)
+			for _, want := range c.err {
+				require.ErrorContains(t, err, want)
+			}
+			require.NotContains(t, err.Error(), "example-pass", "a refusal never quotes the URL")
+			requireInputError(t, err, c.input)
+		})
+	}
+}
+
+func TestDispatchRefusesInvalidInputBeforeRegistering(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	args.Hostname = "dispatch-"
+	m, err := runDispatch(t, args, true)
+	require.ErrorContains(t, err, `envoy-infra:gcp:Dispatch example-dispatch: hostname`)
+	require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
+}
+
+func TestDispatchRequiresGCPAndRandomProvidersBeforeRegistering(t *testing.T) {
+	t.Parallel()
+	m := newMocks()
+	err := m.Run(func(ctx *pulumi.Context) error {
+		gcpProvider, err := gcpsdk.NewProvider(ctx, "gcp-example", &gcpsdk.ProviderArgs{})
+		if err != nil {
+			return err
+		}
+		_, err = gcp.NewDispatch(ctx, "example-dispatch", dispatchArgs(), pulumi.Providers(gcpProvider))
+		return err
+	})
+	require.ErrorContains(t, err, `envoy-infra:gcp:Dispatch needs a "random" provider in its providers option`)
+	require.Equal(t, []string{gcpProviderType}, m.Types())
+}
+
+func TestDispatchRequiresATailscaleProviderOnlyWithAFrontDoor(t *testing.T) {
+	t.Parallel()
+	t.Run("with a front door", func(t *testing.T) {
+		m, err := runDispatchWithProviders(t, "example-dispatch", dispatchArgs(), newGCPProvider, newRandomProvider)
+		require.ErrorContains(t, err, `envoy-infra:gcp:Dispatch needs a "tailscale" provider in its providers option`)
+		require.ElementsMatch(t, []string{gcpProviderType, randomProviderType}, m.Types(),
+			"the program's own two providers registered and nothing of the component's")
+	})
+	t.Run("a sandbox", func(t *testing.T) {
+		_, err := runDispatchWithProviders(t, "example-dispatch", dispatchSandboxArgs(), newGCPProvider, newRandomProvider)
+		require.NoError(t, err, "a sandbox declares no Tailscale Service, so it needs no tailscale provider")
+	})
+}
+
+func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	lower := strings.ToLower(seed)
+	digest := "@sha256:" + strings.Repeat("0", 64)
+	for _, row := range []struct {
+		name, input string
+		edit        func(*gcp.DispatchArgs)
+	}{
+		{"a seed as the region", "region", func(a *gcp.DispatchArgs) { a.Region = seed }},
+		{"a seed as the hostname", "hostname", func(a *gcp.DispatchArgs) { a.Hostname = seed }},
+		{"a hostname split by a hyphen", "hostname", func(a *gcp.DispatchArgs) { a.Hostname = splitSeed(lower, "-") }},
+		{"a seed inside the tailnet DNS name", "tailnetDnsName", func(a *gcp.DispatchArgs) { a.TailnetDnsName = lower + ".ts.net" }},
+		{"a seed as the tailnet client id", "tailnetIdentity.clientId", func(a *gcp.DispatchArgs) { useDispatchTailnetIdentity(a).ClientID = seed }},
+		{"a seed as the tailnet audience", "tailnetIdentity.audience", func(a *gcp.DispatchArgs) { useDispatchTailnetIdentity(a).Audience = seed }},
+		{"a seed in the tailnet Google service account", "tailnetIdentity.googleServiceAccount", func(a *gcp.DispatchArgs) {
+			useDispatchTailnetIdentity(a).GoogleServiceAccount = lower + "@example-project.iam.gserviceaccount.com"
+		}},
+		{"a seed in a tag", "tags[0]", func(a *gcp.DispatchArgs) { a.Tags = []string{"tag:" + seed} }},
+		{"a lowercase seed in a tag", "tags[0]", func(a *gcp.DispatchArgs) { a.Tags = []string{"tag:" + lower} }},
+		{"a seed in the Envoy image", "envoyImage", func(a *gcp.DispatchArgs) { a.EnvoyImage = "example.invalid/" + seed + digest }},
+		{"a seed in the Tailscale image", "tailscaleImage", func(a *gcp.DispatchArgs) { a.TailscaleImage = "example.invalid/" + seed + digest }},
+		{"a seed in the Cloud SQL proxy image", "cloudSqlProxyImage", func(a *gcp.DispatchArgs) { a.CloudSqlProxyImage = "example.invalid/" + seed + digest }},
+		{"a seed in the front-door tools image", "frontDoorToolsImage", func(a *gcp.DispatchArgs) { a.FrontDoorToolsImage = "example.invalid/" + seed + digest }},
+		{"a seed in the merge window image", "mergeWindowImage", func(a *gcp.DispatchArgs) { a.MergeWindowImage = "example.invalid/" + seed + digest }},
+		{"a seed in the merge bot runner's Google account", "mergeBotRunnerGoogleServiceAccount", func(a *gcp.DispatchArgs) {
+			a.MergeBotRunnerGoogleServiceAccount = lower + "@example-project.iam.gserviceaccount.com"
+		}},
+		{"a seed in a merge window repository", "mergeWindowRepos[0]", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/" + seed}
+		}},
+		{"a seed in a queue cap's repository", "mergeWindowQueueCaps", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeWindowQueueCaps = map[string]int{"owner-a/" + lower: 6}
+		}},
+		{"a seed in a merge bot mode's repository", "mergeBotModes", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotModes = map[string]string{"owner-a/" + lower: "print"}
+		}},
+		{"a seed as a merge bot mode's value", "mergeBotModes", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotModes = map[string]string{"owner-a/repo-a": lower}
+		}},
+		{"a seed in a merge bot group size's repository", "mergeBotGroupSizes", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotGroupSizes = map[string]int{"owner-a/" + lower: 4}
+		}},
+		{"a seed in a proven stack route's repository", "mergeBotStacks[1]", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeBotStacks = []string{"owner-a/repo-a", "owner-a/" + lower}
+		}},
+		{"a seed in a CI gate repository", "mergeWindowCIGateRepos[0]", func(a *gcp.DispatchArgs) {
+			a.MergeWindowImage = dispatchMergeWindowImage
+			a.MergeWindowRepos = []string{"owner-a/repo-a"}
+			a.MergeWindowCIGateRepos = []string{"owner-a/" + lower}
+		}},
+		{"a seed in a merge-group cancel entry", "mergeGroupCancels[1]", func(a *gcp.DispatchArgs) {
+			a.MergeGroupCancels = []string{"acme/widgets/ci.yaml", "acme/" + seed + "/ci.yaml"}
+		}},
+		{"a seed inside natsAudience", "natsAudience", func(a *gcp.DispatchArgs) { a.NatsAudience = "example-" + lower }},
+		{"a seed as the sign-in client ID", "signInClientId", func(a *gcp.DispatchArgs) { a.SignInClientId = seed }},
+		{"a seed inside the sign-in domain", "signInDomain", func(a *gcp.DispatchArgs) { a.SignInDomain = lower + ".example.com" }},
+		{"a seed inside a Workspace domain", "signInWorkspaceDomains[1]", func(a *gcp.DispatchArgs) {
+			a.SignInWorkspaceDomains = []string{"example.net", lower + ".example.org"}
+		}},
+		{"a seed as a parent-status rule project", "parentStatusRuleProjects[1]", func(a *gcp.DispatchArgs) {
+			a.ParentStatusRuleProjects = []string{"ACME", seed}
+		}},
+		{"a seed inside the public origin", "publicOrigin", func(a *gcp.DispatchArgs) { a.PublicOrigin = "https://" + lower + ".example.com" }},
+		{"a seed inside a served address", "servedOrigins[1]", func(a *gcp.DispatchArgs) {
+			a.ServedOrigins = []string{"https://b.example.com", "https://" + lower + ".example.com"}
+		}},
+		{"a seed inside a former address", "formerOrigins[0]", func(a *gcp.DispatchArgs) { a.FormerOrigins = []string{"https://" + lower + ".example.test"} }},
+		{"a seed inside a site that may frame the conversation page", "conversationFrameOrigins[1]", func(a *gcp.DispatchArgs) {
+			a.ConversationFrameOrigins = []string{"https://evals.example", "https://" + lower + ".example.com"}
+		}},
+		{"a seed in the database version", "databaseVersion", func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef(seed) }},
+		{"a seed in the database tier", "databaseTier", func(a *gcp.DispatchArgs) { a.DatabaseTier = pulumi.StringRef(seed) }},
+		{"a seed as the database availability type", "databaseAvailabilityType", func(a *gcp.DispatchArgs) { a.DatabaseAvailabilityType = pulumi.StringRef(seed) }},
+		{"a lowercase seed as the database's name", "databaseName", func(a *gcp.DispatchArgs) { a.DatabaseName = pulumi.StringRef(lower) }},
+		{"a lowercase seed inside the login's name", "databaseUser", func(a *gcp.DispatchArgs) { a.DatabaseUser = pulumi.StringRef("dispatch_" + lower) }},
+		{"a seed in rbacSecurityGroup", "rbacSecurityGroup", func(a *gcp.DispatchArgs) {
+			a.RbacSecurityGroup = pulumi.StringRef("gke-security-groups@" + lower + ".example.com")
+		}},
+		{"a seed as the app CPU", "appCpu", func(a *gcp.DispatchArgs) { a.AppCpu = pulumi.StringRef(seed) }},
+		{"a seed as the app memory", "appMemory", func(a *gcp.DispatchArgs) { a.AppMemory = pulumi.StringRef(seed) }},
+		{"a seed as the proxy CPU", "proxyCpu", func(a *gcp.DispatchArgs) { a.ProxyCpu = pulumi.StringRef(seed) }},
+		{"a lowercase seed as the proxy memory", "proxyMemory", func(a *gcp.DispatchArgs) { a.ProxyMemory = pulumi.StringRef(lower) }},
+		{"a seed as the app ephemeral storage", "appEphemeralStorage", func(a *gcp.DispatchArgs) { a.AppEphemeralStorage = pulumi.StringRef(seed) }},
+		{"a lowercase seed as the proxy ephemeral storage", "proxyEphemeralStorage", func(a *gcp.DispatchArgs) { a.ProxyEphemeralStorage = pulumi.StringRef(lower) }},
+		{"a seed as the priority class", "priorityClassName", func(a *gcp.DispatchArgs) { a.PriorityClassName = pulumi.StringRef(lower) }},
+		{"a seed as the namespace", "namespace", func(a *gcp.DispatchArgs) { a.Namespace = pulumi.StringRef(lower) }},
+		{"a seed in an allowed namespace", "allowedNamespaces[1]", func(a *gcp.DispatchArgs) { a.AllowedNamespaces = []string{"envoy", lower} }},
+		{"a seed inside the agent secrets URL", "agentSecretsUrl", func(a *gcp.DispatchArgs) { a.AgentSecretsUrl = "https://" + lower + ".internal.example" }},
+		{"a seed inside the agent secrets audience", "agentSecretsAudience", func(a *gcp.DispatchArgs) { a.AgentSecretsAudience = "https://" + lower + ".internal.example" }},
+		{"a seed inside the broker URL", "brokerUrl", func(a *gcp.DispatchArgs) { a.BrokerUrl = "https://" + lower + ".internal.example" }},
+		{"a seed inside the broker's proxy URL", "brokerProxyUrl", func(a *gcp.DispatchArgs) { a.BrokerProxyUrl = "http://" + lower + ".internal.example:3128" }},
+		{"a seed as the broker's certificate ConfigMap", "brokerCaConfigMap", func(a *gcp.DispatchArgs) { a.BrokerCaConfigMap = lower }},
+		{"a seed as the OIDC audience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = seed }},
+		{"a seed inside the OIDC issuer", "oidcIssuer", func(a *gcp.DispatchArgs) {
+			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "https://"+lower+".internal.example"
+		}},
+		{"a seed inside a session move consumer", "sessionMoveConsumers", func(a *gcp.DispatchArgs) {
+			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "other="+dispatchOidcIssuer
+			a.SessionMoveConsumers = []string{"system:serviceaccount:watch:" + lower + "=other"}
+		}},
+		{"a seed inside the project owner fallback", "projectOwnerFallback", func(a *gcp.DispatchArgs) { a.ProjectOwnerFallback = lower + "@example.com" }},
+		{"a seed as the app client ID", "appClientId", func(a *gcp.DispatchArgs) { a.AppClientId = seed }},
+		{"a seed as the app ID", "appId", func(a *gcp.DispatchArgs) { a.AppId = seed }},
+		{"a seed as the app private key secret name", "appPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretName = lower }},
+		{"a seed as the app private key secret key", "appPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretKey = seed }},
+		{"a seed as the link client secret name", "githubLinkClientSecretName", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretName = lower }},
+		{"a seed as the link client secret key", "githubLinkClientSecretKey", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretKey = seed }},
+		{"a lowercase seed inside apiV1End", "apiV1End", func(a *gcp.DispatchArgs) { a.ApiV1End = "2027-01-01T00:00:00Z" + lower }},
+		{"a seed as the verdict App id", "verdictAppId", func(a *gcp.DispatchArgs) { setApp(a); a.VerdictAppId = pulumi.StringRef(seed) }},
+		{"a seed as the cancel app client ID", "cancelAppClientId", func(a *gcp.DispatchArgs) { a.CancelAppClientId = seed }},
+		{"a seed as the cancel app ID", "cancelAppId", func(a *gcp.DispatchArgs) { a.CancelAppId = seed }},
+		{"a seed as the cancel app private key secret name", "cancelAppPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretName = lower }},
+		{"a seed as the cancel app private key secret key", "cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = seed }},
+		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
+		{"a seed as an outage grant's project", "issueCreateOutageProjects[0]", func(a *gcp.DispatchArgs) { a.IssueCreateOutageProjects = []string{seed} }},
+		{"a seed in the Azure federation audience", "azureFederationAudience", func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureFederationAudience = pulumi.StringRef("api://" + lower)
+		}},
+		{"a lowercase seed as the existing cluster's name", "existingCluster.name", func(a *gcp.DispatchArgs) {
+			a.ExistingCluster = &gcp.DispatchClusterArgs{Name: lower, Location: "us-central1"}
+		}},
+		{"a seed inside the existing cluster's location", "existingCluster.location", func(a *gcp.DispatchArgs) {
+			a.ExistingCluster = &gcp.DispatchClusterArgs{Name: "example-existing", Location: "us-" + lower + "1"}
+		}},
+		{"a lowercase seed as a connection budget role's name", "connectionBudget.roles", func(a *gcp.DispatchArgs) {
+			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121, lower: 1}}
+		}},
+		{"a seed inside a connection budget process's kind", "connectionBudget.otherProcesses[1].kind", func(a *gcp.DispatchArgs) {
+			a.ConnectionBudget = &gcp.DispatchConnectionBudgetArgs{MaxConnections: 800, Roles: map[string]int{"server": 121}, OtherProcesses: []gcp.DispatchProcessArgs{
+				{Kind: "census", Count: 1, Connections: 2}, {Kind: "backfill-" + seed, Count: 1, Connections: 1},
+			}}
+		}},
+		{"a lowercase seed inside the existing network's self link", "existingNetwork", func(a *gcp.DispatchArgs) {
+			a.ExistingCluster = exampleExistingCluster()
+			a.ExistingDatabaseInstance = pulumi.String(replicaConnectionName)
+			a.ExistingNetwork = pulumi.StringRef("projects/example-project/global/networks/" + lower)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			row.edit(args)
+			_, err := gcp.ResolveDispatch(args)
+			require.EqualError(t, err, row.input+" holds an nkey seed (not echoed)")
+			require.NotContains(t, strings.ToUpper(err.Error()), seed)
+			input, _, _ := strings.Cut(row.input, "[")
+			requireInputError(t, err, input)
+		})
+	}
+}
+
+func TestDispatchRefusesASeedInTheComponentName(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	for _, row := range []struct {
+		name     string
+		dispatch string
+	}{
+		{"a whole seed", seed},
+		{"a seed inside a longer name", "dispatch-" + seed},
+		{"a lowercase seed", strings.ToLower(seed)},
+		{"a seed split by a hyphen", splitSeed(seed, "-")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			m, err := runDispatchNamed(t, row.dispatch, dispatchArgs(), true)
+			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch: the component's name holds an nkey seed (not echoed)")
+			require.NotContains(t, strings.ToUpper(err.Error()), seed)
+			require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types(),
+				"nothing registered beyond the test's providers")
+		})
+	}
+}
+
+func TestDispatchRefusesABadNatsURLOnceItResolves(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	rows := []struct {
+		name, url, want string
+		inCluster       bool
+	}{
+		{name: "a loopback URL", url: "nats://127.0.0.1:4222", want: "natsUrl names a local NATS server"},
+		{name: "a URL holding a seed", url: "nats://example:" + seed + "@example-hub.example-tailnet.ts.net:4222", want: "natsUrl holds an nkey seed (not echoed)"},
+		{name: "a loopback URL with natsInCluster", url: "nats://127.0.0.1:4222", inCluster: true,
+			want: "natsUrl names a local NATS server; with natsInCluster the pods dial it directly"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			if !row.inCluster {
+				err := gcp.DispatchListenerEnvError("example-dispatch", row.url)
+				var input *core.InputError
+				require.ErrorAs(t, err, &input)
+				require.Equal(t, "natsUrl", input.Input)
+				require.ErrorContains(t, err, row.want)
+				require.NotContains(t, err.Error(), "natsUrls")
+				require.NotContains(t, err.Error(), "socks5Proxy")
+				require.NotContains(t, strings.ToUpper(err.Error()), seed)
+			}
+
+			args := dispatchArgs()
+			if row.inCluster {
+				setInClusterNats(args)
+			}
+			args.NatsUrl = pulumi.String(row.url)
+			_, err := runDispatch(t, args, true)
+			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+row.want)
+			require.NotContains(t, err.Error(), "natsUrls")
+			require.NotContains(t, err.Error(), "socks5Proxy")
+			require.NotContains(t, strings.ToUpper(err.Error()), seed)
+		})
+	}
+}
+
+func TestDispatchRefusesASeedInDatabaseWaitsFor(t *testing.T) {
+	t.Parallel()
+	seed, _ := testnats.User(t)
+	args := dispatchArgs()
+	args.DatabaseWaitsFor = pulumi.String(seed)
+
+	_, err := runDispatch(t, args, true)
+	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: databaseWaitsFor holds an nkey seed (not echoed)")
+	require.NotContains(t, strings.ToUpper(err.Error()), seed)
+	requireInputError(t, err, "databaseWaitsFor")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchSeedAccessorWaitsForTheCluster(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	clusterURN := "urn:pulumi:s::p::" + dispatchType + "$gcp:container/cluster:Cluster::example-dispatch"
+	for name, account := range map[string]string{
+		"example-dispatch-nats-seed-accessor":          "example-dispatch",
+		"example-dispatch-listener-nats-seed-accessor": "example-dispatch-listener",
+	} {
+		member := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", name)
+		require.Contains(t, member.RPC.GetDependencies(), clusterURN,
+			"%s is granted after the cluster that creates its principal's pool", name)
+		require.Contains(t, member.RPC.GetPropertyDependencies()["member"].GetUrns(), clusterURN,
+			"the principal is built from the cluster's own Workload Identity pool, so it resolves only once the pool exists")
+		require.Equal(t, "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/dispatch/sa/"+account,
+			member.Inputs.Mappable()["member"], "%s grants the seed to the account %s alone", name, account)
+	}
+}
+
+const dispatchPoolRoot = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog"
+
+var dispatchSeedAccessors = []string{
+	"example-dispatch-nats-seed-accessor", "example-dispatch-listener-nats-seed-accessor",
+	"example-dispatch-nats-seed-uid-accessor", "example-dispatch-listener-nats-seed-uid-accessor",
+}
+
+func requireSeedGrantByUID(t *testing.T, grant, account string) {
+	t.Helper()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	registration := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", grant)
+	inputs := registration.Inputs.Mappable()
+	byName := dispatchPoolRoot + "/subject/ns/dispatch/sa/" + account
+	require.NotEqual(t, byName, inputs["member"],
+		"%s names ServiceAccount dispatch/%s by its name, %s, which a ServiceAccount of that name in any cluster of the pool holds", grant, account, byName)
+	require.Equal(t, dispatchPoolRoot+"/kubernetes.serviceaccount.uid/"+mockServiceAccountUID(account), inputs["member"],
+		"%s names ServiceAccount dispatch/%s by the uid its API server gave it", grant, account)
+	require.Equal(t, "roles/secretmanager.secretAccessor", inputs["role"])
+	require.Equal(t, "projects/example-project/secrets/example-nats-seed", inputs["secretId"], "%s grants the NATS seed alone", grant)
+	accountURN := "urn:pulumi:s::p::" + dispatchType + "$kubernetes:core/v1:ServiceAccount::" + account
+	require.Contains(t, registration.RPC.GetPropertyDependencies()["member"].GetUrns(), accountURN,
+		"%s's member is the uid of ServiceAccount %s, so the grant registers after it", grant, account)
+	require.Contains(t, registration.RPC.GetDependencies(), "urn:pulumi:s::p::"+dispatchType+"$gcp:container/cluster:Cluster::example-dispatch",
+		"%s is granted after the cluster that creates its principal's pool", grant)
+}
+
+func TestTheDispatchSeedGrantNamesItsKSAByUID(t *testing.T) {
+	t.Parallel()
+	requireSeedGrantByUID(t, "example-dispatch-nats-seed-uid-accessor", "example-dispatch")
+}
+
+func TestTheDispatchListenerSeedGrantNamesItsKSAByUID(t *testing.T) {
+	t.Parallel()
+	requireSeedGrantByUID(t, "example-dispatch-listener-nats-seed-uid-accessor", "example-dispatch-listener")
+}
+
+func TestDispatchClusterUsesTheProjectsWorkloadPool(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	config := m.One(t, "gcp:container/cluster:Cluster").Inputs.Mappable()["workloadIdentityConfig"].(map[string]any)
+	require.Equal(t, "example-project.svc.id.goog", config["workloadPool"])
+}
+
+func TestDispatchClusterEnablesSecretSync(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	sync, ok := m.One(t, "gcp:container/cluster:Cluster").Inputs.Mappable()["secretSyncConfig"].(map[string]any)
+	require.True(t, ok, "the cluster registers secretSyncConfig")
+	require.Equal(t, true, sync["enabled"])
+	rotation, ok := sync["rotationConfig"].(map[string]any)
+	require.True(t, ok, "secretSyncConfig registers rotationConfig")
+	require.Equal(t, true, rotation["enabled"])
+}
+
+func countRegistrations(m *pulumitest.Mocks, typ string) int {
+	var n int
+	for _, registration := range m.Registrations() {
+		if registration.Type == typ {
+			n++
+		}
+	}
+	return n
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchExistingNamespaceRegistersNoNamespace(t *testing.T) {
+	t.Parallel()
+	defaults, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	args := dispatchArgs()
+	yes := true
+	args.ExistingNamespace = &yes
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	require.Zero(t, countRegistrations(m, "kubernetes:core/v1:Namespace"))
+
+	var want []string
+	for _, typ := range defaults.Types() {
+		if typ != "kubernetes:core/v1:Namespace" {
+			want = append(want, typ)
+		}
+	}
+	require.ElementsMatch(t, want, m.Types())
+}
+
+func TestDispatchCreatesItsNamespaceByDefault(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	require.Equal(t, 1, countRegistrations(m, "kubernetes:core/v1:Namespace"))
+}
+
+func TestDispatchListenerSecretHoldsOnlyItsAPIToken(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	secret := m.Named(t, "kubernetes:core/v1:Secret", "example-dispatch-listener")
+	require.Equal(t, "example-dispatch-listener", secret.Inputs.Mappable()["metadata"].(map[string]any)["name"])
+	data, _ := pulumitest.Plain(secret.Inputs["stringData"])
+	require.Equal(t, map[string]any{"ENVOY_API_TOKEN": "example-dispatch-listener-token-result"}, normalizedProperty(data))
+}
+
+const (
+	dispatchVAPIDKeyType       = "random:index/randomBytes:RandomBytes"
+	dispatchVAPIDFixtureBase64 = "+///MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
+)
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchWiresThePushVAPIDKey(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchSandboxArgs(), true)
+	require.NoError(t, err)
+	const (
+		name       = "example-dispatch-push-vapid-key"
+		setting    = "DISPATCH_PUSH_VAPID_KEY"
+		secretName = "example-dispatch-dispatch"
+	)
+	t.Run("stable key resource", func(t *testing.T) {
+		key := m.One(t, dispatchVAPIDKeyType)
+		require.Equal(t, name, key.Name)
+		require.Equal(t, map[string]any{"length": float64(32)}, normalizedProperty(resource.NewProperty(key.Inputs)),
+			"the key must not have any input that causes it to be regenerated")
+	})
+	t.Run("secret uses unpadded base64url", func(t *testing.T) {
+		data := m.Named(t, "kubernetes:core/v1:Secret", secretName).Inputs["stringData"]
+		encoded, exists := unwrappedProperty(data).ObjectValue()[setting]
+		require.True(t, exists, "the app's Secret must contain %s", setting)
+		encoded = unwrappedProperty(encoded)
+		require.True(t, encoded.IsString())
+		decoded, err := base64.RawURLEncoding.Strict().DecodeString(encoded.StringValue())
+		require.NoError(t, err)
+		want, err := base64.StdEncoding.DecodeString(dispatchVAPIDFixtureBase64)
+		require.NoError(t, err)
+		require.Equal(t, want, decoded)
+	})
+	t.Run("app environment and rollout", func(t *testing.T) {
+		require.Equal(t, map[string]any{"name": secretName, "key": setting}, appEnv(t, m)[setting])
+		pod := deploymentPodTemplate(t, m, "example-dispatch")
+		require.Equal(t, secretName+"-resource-version", dig(t, pod, "metadata", "annotations", "checksum/"+secretName))
+	})
+}
+
+var dispatchSigningKeySets = [][]int{{0}, {0, 1}, {1, 0}, {1}}
+
+func signingKeyName(generation int) string {
+	if generation == 0 {
+		return "example-dispatch-signing-key"
+	}
+	return "example-dispatch-signing-key-" + strconv.Itoa(generation)
+}
+
+func signingKeyResults(generations []int) string {
+	results := make([]string, 0, len(generations))
+	for _, generation := range generations {
+		results = append(results, signingKeyName(generation)+"-result")
+	}
+	return strings.Join(results, " ")
+}
+
+func dispatchSigningKey(t *testing.T, m *pulumitest.Mocks) string {
+	t.Helper()
+	value := unwrappedProperty(dispatchSecretData(t, m)["DISPATCH_SIGNING_KEY"])
+	require.True(t, value.IsString(), "DISPATCH_SIGNING_KEY resolved to a %s", value.TypeString())
+	return value.StringValue()
+}
+
+func registeredSigningKeys(m *pulumitest.Mocks) []pulumitest.Registration {
+	var out []pulumitest.Registration
+	for _, registration := range registrationsOf(m, "random:index/randomPassword:RandomPassword") {
+		if strings.HasPrefix(registration.Name, "example-dispatch-signing-key") {
+			out = append(out, registration)
+		}
+	}
+	return out
+}
+
+func TestDispatchRendersItsSigningKeySetInOrder(t *testing.T) {
+	t.Parallel()
+	for _, generations := range dispatchSigningKeySets {
+		t.Run(fmt.Sprint(generations), func(t *testing.T) {
+			args := dispatchArgs()
+			args.SigningKeyGenerations = generations
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			require.Equal(t, signingKeyResults(generations), dispatchSigningKey(t, m))
+		})
+	}
+}
+
+func TestDispatchRegistersASigningKeyPerGeneration(t *testing.T) {
+	t.Parallel()
+	for _, generations := range dispatchSigningKeySets {
+		t.Run(fmt.Sprint(generations), func(t *testing.T) {
+			args := dispatchArgs()
+			args.SigningKeyGenerations = generations
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+
+			want := make([]string, 0, len(generations))
+			for _, generation := range generations {
+				want = append(want, signingKeyName(generation))
+			}
+			got := make([]string, 0, len(want))
+			for _, registration := range registeredSigningKeys(m) {
+				got = append(got, registration.Name)
+			}
+			require.ElementsMatch(t, want, got, "exactly the named generations are registered, and no other signing key is")
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchDefaultSigningKeySetIsTodaysOneKey(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	keys := registeredSigningKeys(m)
+	require.Len(t, keys, 1)
+	require.Equal(t, "example-dispatch-signing-key", keys[0].Name)
+	require.Equal(t, map[string]any{"length": float64(64), "special": false},
+		normalizedProperty(resource.NewProperty(keys[0].Inputs)))
+	require.Equal(t, "example-dispatch-signing-key-result", dispatchSigningKey(t, m))
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchRefusesABadSigningKeyGeneration(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		name        string
+		generations []int
+		want        string
+	}{
+		{"negative", []int{0, -1}, "signingKeyGenerations[1] is generation -1, which names no resource: a generation is 0, the key a running deployment already holds, or a number above it"},
+		{"repeated", []int{0, 1, 0}, "signingKeyGenerations[2] repeats generation 0, which would render the same key twice; the server refuses a repeated DISPATCH_SIGNING_KEY entry at boot"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.SigningKeyGenerations = row.generations
+			_, err := gcp.ResolveDispatch(args)
+			require.EqualError(t, err, row.want)
+			var input *core.InputError
+			require.ErrorAs(t, err, &input)
+			require.Equal(t, "signingKeyGenerations", input.Input)
+		})
+	}
+}
+
+var dispatchWorkloads = []struct {
+	deployment       string
+	replicas, budget func(*gcp.DispatchArgs, int)
+}{
+	{"example-dispatch",
+		func(a *gcp.DispatchArgs, n int) { a.Replicas = pulumi.IntRef(n) },
+		func(a *gcp.DispatchArgs, n int) { a.AppPdbMinAvailable = pulumi.IntRef(n) }},
+	{"example-dispatch-tailnet",
+		func(a *gcp.DispatchArgs, n int) { a.FrontDoorReplicas = pulumi.IntRef(n) },
+		func(a *gcp.DispatchArgs, n int) { a.FrontDoorPdbMinAvailable = pulumi.IntRef(n) }},
+	{"example-dispatch-listener",
+		func(a *gcp.DispatchArgs, n int) { a.ListenerReplicas = pulumi.IntRef(n) },
+		func(a *gcp.DispatchArgs, n int) { a.ListenerPdbMinAvailable = pulumi.IntRef(n) }},
+}
+
+func deploymentSpec(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]any {
+	t.Helper()
+	return normalizedProperty(m.Named(t, "kubernetes:apps/v1:Deployment", deployment).Inputs["spec"]).(map[string]any)
+}
+
+func requireStrategy(t *testing.T, m *pulumitest.Mocks, deployment string, replicas int) {
+	t.Helper()
+	spec := deploymentSpec(t, m, deployment)
+	require.EqualValues(t, replicas, spec["replicas"], deployment)
+	if replicas == 1 {
+		require.Equal(t, map[string]any{"type": "Recreate"}, spec["strategy"], deployment)
+		return
+	}
+	require.Equal(t, map[string]any{
+		"type":          "RollingUpdate",
+		"rollingUpdate": map[string]any{"maxUnavailable": float64(0), "maxSurge": float64(1)},
+	}, spec["strategy"], deployment)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchEachWorkloadRecreatesAtOneReplicaAndRollsAbove(t *testing.T) {
+	t.Parallel()
+	defaults, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	requireStrategy(t, defaults, "example-dispatch", 1)
+	requireStrategy(t, defaults, "example-dispatch-tailnet", 2)
+	requireStrategy(t, defaults, "example-dispatch-listener", 1)
+	for _, workload := range dispatchWorkloads {
+		for _, replicas := range []int{1, 3} {
+			t.Run(fmt.Sprintf("%s at %d", workload.deployment, replicas), func(t *testing.T) {
+				args := dispatchArgs()
+				workload.replicas(args, replicas)
+				m, err := runDispatch(t, args, true)
+				require.NoError(t, err)
+				requireStrategy(t, m, workload.deployment, replicas)
+				for _, other := range dispatchWorkloads {
+					if other.deployment != workload.deployment {
+						require.Equal(t, deploymentSpec(t, defaults, other.deployment), deploymentSpec(t, m, other.deployment), other.deployment)
+					}
+				}
+			})
+		}
+	}
+}
+
+func deploymentPodTemplate(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]any {
+	t.Helper()
+	template := m.Named(t, "kubernetes:apps/v1:Deployment", deployment).Inputs["spec"].ObjectValue()["template"]
+	return normalizedProperty(template).(map[string]any)
+}
+
+func podContainer(t *testing.T, template map[string]any, name string) map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for _, item := range template["spec"].(map[string]any)["containers"].([]any) {
+		container := item.(map[string]any)
+		if container["name"] == name {
+			found = append(found, container)
+		}
+	}
+	require.Len(t, found, 1, "one container named %s", name)
+	return found[0]
+}
+
+func podInitContainer(t *testing.T, template map[string]any, name string) map[string]any {
+	t.Helper()
+	var found []map[string]any
+	items, _ := template["spec"].(map[string]any)["initContainers"].([]any)
+	for _, item := range items {
+		if container := item.(map[string]any); container["name"] == name {
+			found = append(found, container)
+		}
+	}
+	require.Len(t, found, 1, "one init container named %s", name)
+	return found[0]
+}
+
+func containerEnv(t *testing.T, container map[string]any) map[string]any {
+	t.Helper()
+	env := map[string]any{}
+	for _, item := range container["env"].([]any) {
+		entry := item.(map[string]any)
+		name := entry["name"].(string)
+		require.NotContains(t, env, name, "the environment names %s once", name)
+		if value, ok := entry["value"]; ok {
+			env[name] = value
+			continue
+		}
+		env[name] = entry["valueFrom"].(map[string]any)["secretKeyRef"]
+	}
+	return env
+}
+
+func appEnvNames(t *testing.T, m *pulumitest.Mocks) []string {
+	t.Helper()
+	var names []string
+	for _, item := range podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")["env"].([]any) {
+		names = append(names, item.(map[string]any)["name"].(string))
+	}
+	return names
+}
+
+func requireRightAfter(t *testing.T, m *pulumitest.Mocks, after, name string) {
+	t.Helper()
+	names := appEnvNames(t, m)
+	at := slices.Index(names, after)
+	require.GreaterOrEqual(t, at, 0, "the app carries %s", after)
+	require.Less(t, at+1, len(names), "%s is not the last variable", after)
+	require.Equal(t, name, names[at+1], "%s comes right after %s", name, after)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchDeploymentsKeepTheirNamesAndSelectors(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	for _, workload := range dispatchWorkloads {
+		deployment := m.Named(t, "kubernetes:apps/v1:Deployment", workload.deployment)
+		require.Equal(t, workload.deployment, deployment.Name)
+		inputs := deployment.Inputs.Mappable()
+		require.Equal(t, workload.deployment, inputs["metadata"].(map[string]any)["name"])
+		labels := map[string]any{"app": workload.deployment}
+		require.Equal(t, labels, deploymentSpec(t, m, workload.deployment)["selector"].(map[string]any)["matchLabels"])
+		require.Equal(t, labels, deploymentPodTemplate(t, m, workload.deployment)["metadata"].(map[string]any)["labels"],
+			"the pods the selector matches are the pods this Deployment creates")
+	}
+	socks5 := m.Named(t, "kubernetes:core/v1:Service", "example-dispatch-tailnet").Inputs.Mappable()
+	require.Equal(t, "example-dispatch-tailnet", socks5["metadata"].(map[string]any)["name"])
+	spec := socks5["spec"].(map[string]any)
+	require.Equal(t, map[string]any{"app": "example-dispatch-tailnet"}, spec["selector"], "the SOCKS5 Service selects the front door's pods")
+	require.Equal(t, []any{map[string]any{"port": float64(1055), "targetPort": float64(1055)}}, spec["ports"])
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchFrontDoorDoesNotRollOnTheAppsImage(t *testing.T) {
+	t.Parallel()
+	first, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	args := dispatchArgs()
+	args.EnvoyImage = "example.invalid/envoy@sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+	require.NotEqual(t, dispatchEnvoyImage, args.EnvoyImage)
+	second, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+
+	require.Equal(t,
+		first.Named(t, "kubernetes:apps/v1:Deployment", "example-dispatch-tailnet").Inputs,
+		second.Named(t, "kubernetes:apps/v1:Deployment", "example-dispatch-tailnet").Inputs,
+		"the front door's Deployment carries nothing of the app's image")
+	require.NotEqual(t,
+		deploymentPodTemplate(t, first, "example-dispatch"),
+		deploymentPodTemplate(t, second, "example-dispatch"),
+		"the app's own pods carry the new image")
+}
+
+func frontDoorEnv(t *testing.T, container map[string]any) map[string]any {
+	t.Helper()
+	env := map[string]any{}
+	for _, item := range container["env"].([]any) {
+		entry := item.(map[string]any)
+		name := entry["name"].(string)
+		require.NotContains(t, env, name, "the environment names %s once", name)
+		if value, ok := entry["value"]; ok {
+			env[name] = value
+		} else {
+			env[name] = entry["valueFrom"]
+		}
+	}
+	return env
+}
+
+var podNamed = map[string]any{"fieldRef": map[string]any{"fieldPath": "metadata.name"}}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchFrontDoorRunsTwoRollingPodsBehindItsSOCKS5Service(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	requireStrategy(t, m, "example-dispatch-tailnet", 2)
+	template := deploymentPodTemplate(t, m, "example-dispatch-tailnet")
+	spec := m.Named(t, "kubernetes:core/v1:Service", "example-dispatch-tailnet").Inputs.Mappable()["spec"].(map[string]any)
+	require.Equal(t, template["metadata"].(map[string]any)["labels"], spec["selector"], "the SOCKS5 Service selects the front door's pods")
+	require.Equal(t, []any{map[string]any{"port": float64(1055), "targetPort": float64(1055)}}, spec["ports"])
+	require.Equal(t, "0.0.0.0:1055", frontDoorEnv(t, podContainer(t, template, "tailscale"))["TS_SOCKS5_SERVER"],
+		"every front-door pod runs the proxy, on every address")
+}
+
+func TestDispatchFrontDoorPodHostsTheTailscaleService(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	template := deploymentPodTemplate(t, m, "example-dispatch-tailnet")
+	pod := template["spec"].(map[string]any)
+	require.Equal(t, "example-dispatch-tailnet", pod["serviceAccountName"])
+	require.Equal(t, false, pod["automountServiceAccountToken"], "no container gets the token unless it mounts it")
+	require.EqualValues(t, 60, pod["terminationGracePeriodSeconds"])
+	require.Equal(t, map[string]any{
+		"runAsUser": float64(999), "runAsGroup": float64(999), "runAsNonRoot": true,
+		"seccompProfile": map[string]any{"type": "RuntimeDefault"},
+	}, pod["securityContext"])
+	require.Equal(t, []any{
+		map[string]any{"name": "state", "emptyDir": map[string]any{}},
+		map[string]any{"name": "serve", "configMap": map[string]any{"name": "example-dispatch-serve"}},
+		map[string]any{"name": "tls", "secret": map[string]any{"secretName": "example-dispatch-tailnet-tls", "optional": false}},
+		map[string]any{"name": "token", "projected": map[string]any{"sources": []any{
+			map[string]any{"serviceAccountToken": map[string]any{"path": "token", "expirationSeconds": float64(3607)}},
+			map[string]any{"configMap": map[string]any{"name": "kube-root-ca.crt", "items": []any{map[string]any{"key": "ca.crt", "path": "ca.crt"}}}},
+			map[string]any{"downwardAPI": map[string]any{"items": []any{map[string]any{
+				"path": "namespace", "fieldRef": map[string]any{"apiVersion": "v1", "fieldPath": "metadata.namespace"},
+			}}}},
+		}}},
+	}, pod["volumes"])
+
+	containers := podProbes(t, m, "example-dispatch-tailnet")
+	names := func(field string) []string {
+		var out []string
+		for _, item := range pod[field].([]any) {
+			out = append(out, item.(map[string]any)["name"].(string))
+		}
+		return out
+	}
+	require.Equal(t, []string{"cert-seed"}, names("initContainers"))
+	require.Equal(t, []string{"tailscale", "cert-publish", "advertiser"}, names("containers"))
+	for name, want := range map[string]struct{ image, cpu, memory string }{
+		"cert-seed":    {dispatchTailscaleImage, "100m", "128Mi"},
+		"tailscale":    {dispatchTailscaleImage, "500m", "512Mi"},
+		"cert-publish": {dispatchToolsImage, "100m", "128Mi"},
+		"advertiser":   {dispatchTailscaleImage, "100m", "128Mi"},
+	} {
+		container := containers[name]
+		require.Equal(t, want.image, container["image"], name)
+		require.Equal(t, map[string]any{"requests": map[string]any{"cpu": want.cpu, "memory": want.memory}, "limits": map[string]any{"cpu": want.cpu, "memory": want.memory}},
+			container["resources"], name)
+		require.Equal(t, map[string]any{"allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"ALL"}}},
+			container["securityContext"], name)
+		require.Contains(t, container["volumeMounts"], map[string]any{"name": "state", "mountPath": "/var/lib/frontdoor"}, "%s mounts the state volume", name)
+		if name != "tailscale" {
+			require.NotContains(t, container, "readinessProbe", "only the tailscale container's readiness counts")
+		}
+	}
+	for _, name := range []string{"cert-seed", "cert-publish"} {
+		require.Contains(t, containers[name]["volumeMounts"], map[string]any{"name": "tls", "mountPath": "/etc/frontdoor-tls", "readOnly": true}, name)
+	}
+	for name, container := range containers {
+		for _, item := range container["volumeMounts"].([]any) {
+			mount := item.(map[string]any)
+			if name == "cert-publish" && mount["name"] == "token" {
+				require.Equal(t, map[string]any{"name": "token", "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount", "readOnly": true}, mount)
+				continue
+			}
+			require.NotEqual(t, "token", mount["name"], "%s mounts the ServiceAccount token", name)
+			require.NotEqual(t, "/var/run/secrets/kubernetes.io/serviceaccount", mount["mountPath"], "%s mounts the ServiceAccount token path", name)
+		}
+	}
+	require.Contains(t, containers["cert-publish"]["volumeMounts"],
+		map[string]any{"name": "token", "mountPath": "/var/run/secrets/kubernetes.io/serviceaccount", "readOnly": true}, "cert-publish calls the API server")
+
+	tailscale := containers["tailscale"]
+	env := frontDoorEnv(t, tailscale)
+	stateDir := env["TS_STATE_DIR"].(string)
+	require.Equal(t, "/var/lib/frontdoor/tailscale", stateDir)
+	require.Equal(t, stateDir, env["TS_LOGS_DIR"])
+	for _, item := range tailscale["volumeMounts"].([]any) {
+		require.NotEqual(t, stateDir, item.(map[string]any)["mountPath"], "TS_STATE_DIR is no mount point, which the pod's uid cannot chmod")
+	}
+	require.Equal(t, podNamed, env["TS_HOSTNAME"], "each pod registers under its own name")
+	require.Equal(t, "", env["TS_KUBE_SECRET"], "no Kubernetes Secret holds a node's state")
+	require.Equal(t, "false", env["TS_EXPERIMENTAL_SERVICE_AUTO_ADVERTISEMENT"], "containerboot advertises nothing by itself")
+	require.Equal(t, "0.0.0.0:1055", env["TS_SOCKS5_SERVER"])
+	require.Equal(t, "/etc/tailscale/serve.json", env["TS_SERVE_CONFIG"])
+	require.Contains(t, tailscale["volumeMounts"], map[string]any{"name": "serve", "mountPath": "/etc/tailscale"})
+	require.Equal(t, "/var/lib/frontdoor/tailscaled.sock", env["TS_SOCKET"])
+	require.Equal(t, map[string]any{"secretKeyRef": map[string]any{"name": "example-dispatch-tailnet-auth-key", "key": "TS_AUTHKEY"}}, env["TS_AUTHKEY"])
+	require.Equal(t, "--advertise-tags=tag:example-dispatch", env["TS_EXTRA_ARGS"])
+	require.Equal(t, map[string]any{
+		"exec":          map[string]any{"command": []any{"/bin/sh", "-c", "test -e /var/lib/frontdoor/service-ready"}},
+		"periodSeconds": float64(5), "failureThreshold": float64(1),
+	}, tailscale["readinessProbe"], "ready only while the advertiser's ready file exists")
+	require.Contains(t, tailscale, "livenessProbe")
+	require.Contains(t, tailscale, "startupProbe")
+	preStop := tailscale["lifecycle"].(map[string]any)["preStop"].(map[string]any)["exec"].(map[string]any)["command"].([]any)
+	require.Contains(t, preStop[2], "serve drain svc:example-dispatch", "the preStop hook drains the Service")
+	require.Contains(t, preStop[2], "logout", "the preStop hook logs the node out")
+
+	publish := containers["cert-publish"]
+	require.Equal(t, map[string]any{"HOSTNAME": podNamed}, frontDoorEnv(t, publish), "the claim gate keys its entries on the pod's own name")
+	script := publish["args"].([]any)[0].(string)
+	for _, want := range []string{"legion.dev/certificate-claims", "legion.dev/front-door-nodes", "published a later certificate",
+		"url=https://kubernetes.default.svc/api/v1/namespaces/dispatch/secrets/example-dispatch-tailnet-tls"} {
+		require.Contains(t, script, want, "cert-publish runs the claim gate and the publishing loop")
+	}
+	advertiser := containers["advertiser"]["args"].([]any)[0].(string)
+	require.Contains(t, advertiser, "certificate=example-dispatch.example-tailnet.ts.net\n", "the advertiser orders the Service name's certificate")
+	require.Contains(t, advertiser, "flag_file=/var/lib/frontdoor/advertise-service\n", "the advertiser advertises only the node the gate's flag names")
+	require.Contains(t, advertiser, "service=svc:example-dispatch\n")
+	require.Contains(t, containers["cert-seed"]["args"].([]any)[0], "seeded the cached certificate")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchFrontDoorJoinsByTailnetIdentity(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	useDispatchTailnetIdentity(args)
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+
+	const frontDoor = "example-dispatch-tailnet"
+	require.NotContains(t, registrationNames(registrationsOf(m, "kubernetes:core/v1:Secret")), frontDoor+"-auth-key")
+	require.Empty(t, podChecksums(t, m, frontDoor))
+	account := m.Named(t, "kubernetes:core/v1:ServiceAccount", frontDoor).Inputs.Mappable()
+	require.Equal(t, map[string]any{"iam.gke.io/gcp-service-account": dispatchTailnetGoogleAccount},
+		account["metadata"].(map[string]any)["annotations"])
+	require.Contains(t, m.Named(t, "kubernetes:apps/v1:Deployment", frontDoor).RPC.GetDependencies(),
+		"urn:pulumi:s::p::"+dispatchType+"$kubernetes:core/v1:ServiceAccount::"+frontDoor)
+
+	pod := deploymentPodTemplate(t, m, frontDoor)["spec"].(map[string]any)
+	require.Equal(t, false, pod["automountServiceAccountToken"])
+	var tokenMounts []string
+	for name, container := range podProbes(t, m, frontDoor) {
+		mounts, _ := container["volumeMounts"].([]any)
+		for _, mount := range mounts {
+			if mount.(map[string]any)["name"] == "token" {
+				tokenMounts = append(tokenMounts, name)
+			}
+		}
+	}
+	require.Equal(t, []string{"cert-publish"}, tokenMounts)
+	require.Equal(t, []string{frontDoor + "-tls"}, registrationNames(registrationsOf(m, roleType)))
+	require.Equal(t, []string{frontDoor + "-tls"}, registrationNames(registrationsOf(m, roleBindingType)))
+	requirePodGolden(t, m, frontDoor, "dispatch-tailnet-identity-pod.golden")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchFrontDoorAloneWritesItsTLSSecret(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	require.Len(t, registrationsOf(m, roleType), 1, "the component registers one Role")
+	require.Len(t, registrationsOf(m, roleBindingType), 1, "the component registers one RoleBinding")
+	role := m.Named(t, roleType, "example-dispatch-tailnet-tls").Inputs.Mappable()
+	require.Equal(t, []any{map[string]any{
+		"apiGroups": []any{""}, "resources": []any{"secrets"}, "resourceNames": []any{"example-dispatch-tailnet-tls"},
+		"verbs": []any{"get", "patch"},
+	}}, role["rules"])
+	binding := m.Named(t, roleBindingType, "example-dispatch-tailnet-tls").Inputs.Mappable()
+	require.Equal(t, map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "example-dispatch-tailnet-tls"}, binding["roleRef"])
+	require.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": "example-dispatch-tailnet", "namespace": "dispatch"}}, binding["subjects"])
+	for _, r := range append(registrationsOf(m, roleType), registrationsOf(m, roleBindingType)...) {
+		for _, s := range allStrings(resource.NewProperty(r.Inputs)) {
+			require.NotContains(t, s, "tailscale-state", "%s %s", r.Type, r.Name)
+		}
+	}
+
+	require.ElementsMatch(t, []string{"example-dispatch", "example-dispatch-listener", "example-dispatch-tailnet", "example-dispatch-merge-bot-runner"},
+		registrationNames(registrationsOf(m, "kubernetes:core/v1:ServiceAccount")))
+	for _, workload := range dispatchWorkloads {
+		require.Equal(t, workload.deployment, deploymentPodTemplate(t, m, workload.deployment)["spec"].(map[string]any)["serviceAccountName"],
+			"%s runs as the account of its own name", workload.deployment)
+		for _, container := range podProbes(t, m, workload.deployment) {
+			env, _ := container["env"].([]any)
+			for _, item := range env {
+				entry := item.(map[string]any)
+				if entry["name"] == "TS_KUBE_SECRET" {
+					require.Equal(t, "", entry["value"], "%s names no Kubernetes Secret for tailnet state", workload.deployment)
+				}
+			}
+		}
+	}
+}
+
+func TestDispatchListenerTakesTheRoleMarkFromTheAppsOwnAccountAlone(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	listener, app := listenerEnv(t, m), appEnv(t, m)
+	const subject = "system:serviceaccount:dispatch:example-dispatch"
+	require.Equal(t, "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch", listener["ENVOY_OIDC_ISSUER"])
+	require.Equal(t, app["ENVOY_URL"], listener["ENVOY_OIDC_AUDIENCE"], "the listener verifies tokens minted for its own URL")
+	require.Equal(t, subject, listener["ENVOY_OIDC_ACCOUNTS"])
+	require.Equal(t, subject, listener["ENVOY_DISPATCH_PRINCIPAL"])
+
+	file, ok := app["ENVOY_ACCOUNT_TOKEN_FILE"].(string)
+	require.True(t, ok, "the app presents its own account token")
+	require.NotNil(t, app["ENVOY_TOKEN"], "the app keeps the shared token for a listener that refuses its account token")
+	pod := deploymentPodTemplate(t, m, "example-dispatch")
+	var volume string
+	for _, item := range podContainer(t, pod, "envoy-dispatch")["volumeMounts"].([]any) {
+		mount := item.(map[string]any)
+		if dir := mount["mountPath"].(string); strings.HasPrefix(file, dir+"/") {
+			volume = mount["name"].(string)
+			require.Equal(t, true, mount["readOnly"])
+			file = strings.TrimPrefix(file, dir+"/")
+		}
+	}
+	require.NotEmpty(t, volume, "ENVOY_ACCOUNT_TOKEN_FILE lies on a mounted volume")
+	for _, item := range pod["spec"].(map[string]any)["volumes"].([]any) {
+		if v := item.(map[string]any); v["name"] == volume {
+			token := v["projected"].(map[string]any)["sources"].([]any)[0].(map[string]any)["serviceAccountToken"].(map[string]any)
+			require.Equal(t, listener["ENVOY_OIDC_AUDIENCE"], token["audience"])
+			require.Equal(t, file, token["path"])
+			require.Equal(t, float64(3600), token["expirationSeconds"])
+			return
+		}
+	}
+	t.Fatalf("the app's pod has no volume %s", volume)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchFrontDoorBindingWaitsForItsRoleOnPreview(t *testing.T) {
+	t.Parallel()
+	for _, surface := range []struct {
+		name string
+		run  func(t *testing.T, m *pulumitest.Mocks) error
+	}{
+		{"component", func(t *testing.T, m *pulumitest.Mocks) error {
+			return runDispatchOnMocks(t, m, "example-dispatch", dispatchArgs(), newGCPProvider, newRandomProvider, newTailscaleProvider)
+		}},
+		{"plugin", func(t *testing.T, m *pulumitest.Mocks) error {
+			_, err := constructDispatchOnMocks(t, m, dispatchConstructBaseInputs())
+			return err
+		}},
+	} {
+		for _, preview := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/preview=%v", surface.name, preview), func(t *testing.T) {
+				m := newMocks()
+				m.Preview = preview
+				require.NoError(t, surface.run(t, m))
+				ref := m.Named(t, roleBindingType, "example-dispatch-tailnet-tls").Inputs["roleRef"].ObjectValue()
+				require.Equal(t, "Role", ref["kind"].StringValue())
+				name := ref["name"]
+				if preview {
+					require.True(t, name.IsNull() || name.IsComputed(), "roleRef name on a preview = %v, want unknown until the Role exists", name)
+				} else {
+					require.Equal(t, "example-dispatch-tailnet-tls", name.StringValue())
+				}
+			})
+		}
+	}
+}
+
+func TestDispatchFrontDoorTLSSecretHoldsOnlyWhatThePodsPublish(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	secret := m.Named(t, "kubernetes:core/v1:Secret", "example-dispatch-tailnet-tls")
+	require.Equal(t, "example-dispatch-tailnet-tls", secret.Inputs.Mappable()["metadata"].(map[string]any)["name"])
+	require.NotContains(t, secret.Inputs, resource.PropertyKey("data"))
+	require.NotContains(t, secret.Inputs, resource.PropertyKey("stringData"))
+	require.ElementsMatch(t, []string{"data", "stringData"}, secret.RPC.GetIgnoreChanges())
+	for _, workload := range dispatchWorkloads {
+		annotations, _ := deploymentPodTemplate(t, m, workload.deployment)["metadata"].(map[string]any)["annotations"].(map[string]any)
+		for key := range annotations {
+			require.NotContains(t, key, "example-dispatch-tailnet-tls", workload.deployment)
+		}
+	}
+	require.Contains(t, m.Named(t, "kubernetes:apps/v1:Deployment", "example-dispatch-tailnet").RPC.GetDependencies(),
+		"urn:pulumi:s::p::"+dispatchType+"$kubernetes:core/v1:Secret::example-dispatch-tailnet-tls",
+		"the front door's pods mount the Secret, so the Deployment waits for it")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchDeclaresItsTailscaleService(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	service := m.Named(t, "tailscale:index/service:Service", "example-dispatch")
+	require.Equal(t, "svc:example-dispatch", normalizedProperty(service.Inputs["name"]))
+	require.Equal(t, []any{"tcp:443"}, normalizedProperty(service.Inputs["ports"]),
+		"the front door terminates TLS on 443 and publishes no other port")
+	require.NotContains(t, service.Inputs, resource.PropertyKey("tags"),
+		"the Service requests no tags: the client that creates it may not set the component's own")
+}
+
+func TestDispatchProtectsItsTailscaleServiceAndPushKeyWithDeletionProtection(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		set  *bool
+		want bool
+	}{
+		{"unset", nil, true},
+		{"false", pulumi.BoolRef(false), false},
+		{"true", pulumi.BoolRef(true), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.DeletionProtection = row.set
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			require.Equal(t, row.want, m.Named(t, "tailscale:index/service:Service", "example-dispatch").RPC.GetProtect())
+			require.Equal(t, row.want, m.Named(t, dispatchVAPIDKeyType, "example-dispatch-push-vapid-key").RPC.GetProtect())
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchListenerIsAuthenticated(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	listenerToken := map[string]any{"name": "example-dispatch-listener", "key": "ENVOY_API_TOKEN"}
+	listener := listenerEnv(t, m)
+	require.Equal(t, "example-dispatch", listener["ENVOY_MACHINE_ID"])
+	require.Equal(t, "0.0.0.0", listener["ENVOY_LISTEN_HOST"])
+	require.Equal(t, listenerToken, listener["ENVOY_API_TOKEN"])
+	require.Equal(t, dispatchSocks5Proxy, listener["ENVOY_NATS_SOCKS5_PROXY"])
+
+	app := appEnv(t, m)
+	require.Equal(t, "http://example-dispatch-listener.dispatch.svc.cluster.local:9020", app["ENVOY_URL"])
+	require.Equal(t, listenerToken, app["ENVOY_TOKEN"])
+	require.Equal(t, dispatchSocks5Proxy, app["ENVOY_NATS_SOCKS5_PROXY"])
+}
+
+func dispatchNatsEnvs(t *testing.T, m *pulumitest.Mocks) map[string]map[string]any {
+	t.Helper()
+	return map[string]map[string]any{
+		"envoy-dispatch": appEnv(t, m),
+		"envoy-listener": listenerEnv(t, m),
+	}
+}
+
+func dispatchNatsSettings(env map[string]any) map[string]any {
+	settings := map[string]any{}
+	for _, key := range []string{"NATS_URLS", "ENVOY_ALLOW_REMOTE_NATS", "ENVOY_NATS_SOCKS5_PROXY", "ENVOY_NATS_REPLICAS"} {
+		if value, ok := env[key]; ok {
+			settings[key] = value
+		}
+	}
+	return settings
+}
+
+func TestDispatchInClusterNatsDropsTheProxyAndCarriesTheNumbers(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	setInClusterNats(args)
+	setNatsNumbers(args)
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+
+	envs := dispatchNatsEnvs(t, m)
+	for container, env := range envs {
+		require.Equal(t, inClusterNatsURL, env["NATS_URLS"], container)
+		require.Equal(t, "1", env["ENVOY_ALLOW_REMOTE_NATS"], container)
+		require.Equal(t, strconv.Itoa(dispatchNatsReplicas), env["ENVOY_NATS_REPLICAS"], container)
+		require.NotContains(t, env, "ENVOY_NATS_SOCKS5_PROXY", "%s dials the hub itself", container)
+	}
+	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_STREAM_MAX_BYTES")
+	require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), envs["envoy-listener"]["ENVOY_STREAM_MAX_BYTES"])
+}
+
+func TestDispatchInClusterNatsRendersNoNumbersWhenUnset(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	setInClusterNats(args)
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+
+	for container, env := range dispatchNatsEnvs(t, m) {
+		require.NotContains(t, env, "ENVOY_NATS_REPLICAS", "%s keeps one copy", container)
+		require.NotContains(t, env, "ENVOY_STREAM_MAX_BYTES", container)
+	}
+}
+
+func TestDispatchNatsNumbersKeepTheProxyPath(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	setNatsNumbers(args)
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+
+	envs := dispatchNatsEnvs(t, m)
+	for container, env := range envs {
+		require.Equal(t, strconv.Itoa(dispatchNatsReplicas), env["ENVOY_NATS_REPLICAS"], container)
+		require.Equal(t, dispatchSocks5Proxy, env["ENVOY_NATS_SOCKS5_PROXY"], container)
+	}
+	require.NotContains(t, envs["envoy-dispatch"], "ENVOY_STREAM_MAX_BYTES")
+	require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), envs["envoy-listener"]["ENVOY_STREAM_MAX_BYTES"])
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		edit     func(*gcp.DispatchArgs)
+		settings int
+	}{
+		{"through the front door's proxy", func(*gcp.DispatchArgs) {}, 4},
+		{"dialling the hub in the cluster", setInClusterNats, 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			row.edit(args)
+			setNatsNumbers(args)
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+
+			envs := dispatchNatsEnvs(t, m)
+			app := dispatchNatsSettings(envs["envoy-dispatch"])
+			require.Len(t, app, row.settings, "the app carries every shared NATS setting this mode renders")
+			require.Equal(t, app, dispatchNatsSettings(envs["envoy-listener"]),
+				"the two NATS clients of one deployment agree on the shared settings")
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchListenerKeepsServingUntilItsRemovalFromRoutingPropagates(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	template := deploymentPodTemplate(t, m, "example-dispatch-listener")
+	require.EqualValues(t, 40, template["spec"].(map[string]any)["terminationGracePeriodSeconds"])
+	require.Equal(t, map[string]any{"preStop": map[string]any{"exec": map[string]any{"command": []any{"sleep", "5"}}}},
+		podContainer(t, template, "envoy-listener")["lifecycle"])
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchAppPodKeepsServingUntilItsRemovalFromRoutingPropagates(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	const wait = 5
+	template := deploymentPodTemplate(t, m, "example-dispatch")
+	require.EqualValues(t, 35, template["spec"].(map[string]any)["terminationGracePeriodSeconds"])
+	app := podContainer(t, template, "envoy-dispatch")
+	require.Equal(t, map[string]any{"preStop": map[string]any{"exec": map[string]any{"command": []any{"sleep", strconv.Itoa(wait)}}}},
+		app["lifecycle"])
+}
+
+func TestDispatchServiceExposesPort8766(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	service := m.Named(t, "kubernetes:core/v1:Service", "example-dispatch")
+	inputs := service.Inputs.Mappable()
+	metadata := inputs["metadata"].(map[string]any)
+	require.Equal(t, "example-dispatch", metadata["name"])
+	spec := inputs["spec"].(map[string]any)
+	require.Equal(t, map[string]any{"app": "example-dispatch"}, spec["selector"])
+	ports := spec["ports"].([]any)
+	require.Len(t, ports, 1)
+	port := ports[0].(map[string]any)
+	require.EqualValues(t, 8766, port["port"])
+	require.EqualValues(t, 8766, port["targetPort"])
+}
+
+func policyIngressRules(t *testing.T, m *pulumitest.Mocks, name string, count int) []any {
+	t.Helper()
+	spec := m.Named(t, "kubernetes:networking.k8s.io/v1:NetworkPolicy", name).Inputs.Mappable()["spec"].(map[string]any)
+	require.Equal(t, map[string]any{"app": name}, spec["podSelector"].(map[string]any)["matchLabels"])
+	require.Equal(t, []any{"Ingress"}, spec["policyTypes"])
+	ingress := spec["ingress"].([]any)
+	require.Len(t, ingress, count)
+	return ingress
+}
+
+func ingressPods(t *testing.T, rule any, port int) []string {
+	t.Helper()
+	fields := rule.(map[string]any)
+	ports := fields["ports"].([]any)
+	require.Len(t, ports, 1)
+	require.EqualValues(t, port, ports[0].(map[string]any)["port"])
+	from := fields["from"].([]any)
+	require.NotEmpty(t, from)
+	apps := make([]string, 0, len(from))
+	for _, item := range from {
+		peer := item.(map[string]any)
+		require.NotContains(t, peer, "namespaceSelector")
+		require.NotContains(t, peer, "ipBlock")
+		apps = append(apps, peer["podSelector"].(map[string]any)["matchLabels"].(map[string]any)["app"].(string))
+	}
+	return apps
+}
+
+func policyIngressPods(t *testing.T, m *pulumitest.Mocks, name string, port int) []string {
+	t.Helper()
+	return ingressPods(t, policyIngressRules(t, m, name, 1)[0], port)
+}
+
+func TestDispatchNetworkPolicyAdmitsNoNamespaceByDefault(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	require.Equal(t, []string{"example-dispatch-tailnet"}, policyIngressPods(t, m, "example-dispatch", 8766))
+}
+
+func TestDispatchNetworkPolicyAdmitsOnlyTheGivenNamespaces(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	args.AllowedNamespaces = []string{"envoy", "legion"}
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+
+	rules := policyIngressRules(t, m, "example-dispatch", 2)
+	namespaceRule := rules[0].(map[string]any)
+	ports := namespaceRule["ports"].([]any)
+	require.Len(t, ports, 1)
+	require.EqualValues(t, 8766, ports[0].(map[string]any)["port"])
+	from := namespaceRule["from"].([]any)
+	require.Len(t, from, 2)
+	var namespaces []string
+	for _, peer := range from {
+		selector := peer.(map[string]any)["namespaceSelector"].(map[string]any)
+		labels := selector["matchLabels"].(map[string]any)
+		namespaces = append(namespaces, labels["kubernetes.io/metadata.name"].(string))
+	}
+	require.ElementsMatch(t, []string{"envoy", "legion"}, namespaces)
+	require.Equal(t, []string{"example-dispatch-tailnet"}, ingressPods(t, rules[1], 8766))
+}
+
+func TestDispatchPoliciesFenceTheProxyAndTheListener(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	require.ElementsMatch(t, []string{"example-dispatch", "example-dispatch-listener"},
+		policyIngressPods(t, m, "example-dispatch-tailnet", 1055))
+	require.Equal(t, []string{"example-dispatch"},
+		policyIngressPods(t, m, "example-dispatch-listener", 9020))
+}
+
+func TestDispatchInClusterNatsLeavesNoSocks5Path(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	setInClusterNats(args)
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+
+	for _, registration := range registrationsOf(m, "kubernetes:core/v1:Service") {
+		require.NotEqual(t, "example-dispatch-tailnet", registration.Name, "no Service publishes the proxy's port")
+	}
+	template := deploymentPodTemplate(t, m, "example-dispatch-tailnet")
+	require.NotContains(t, frontDoorEnv(t, podContainer(t, template, "tailscale")), "TS_SOCKS5_SERVER",
+		"no front-door pod runs the proxy")
+	require.Empty(t, policyIngressRules(t, m, "example-dispatch-tailnet", 0),
+		"the front door's policy is still there and admits nothing at all")
+	for _, deployment := range []string{"example-dispatch", "example-dispatch-listener"} {
+		deps := m.Named(t, "kubernetes:apps/v1:Deployment", deployment).RPC.GetDependencies()
+		require.NotContains(t, deps, frontDoorPodURN, deployment+" waits for no front-door pod")
+		require.NotContains(t, deps, frontDoorServiceURN, deployment+" dials no proxy at a Service")
+	}
+}
+
+func normalizedProperty(value resource.PropertyValue) any {
+	switch {
+	case value.IsSecret():
+		return "<secret>"
+	case value.IsComputed():
+		return "<unknown>"
+	case value.IsNull():
+		return nil
+	case value.IsBool():
+		return value.BoolValue()
+	case value.IsNumber():
+		return value.NumberValue()
+	case value.IsString():
+		return value.StringValue()
+	case value.IsArray():
+		values := value.ArrayValue()
+		out := make([]any, len(values))
+		for i, item := range values {
+			out[i] = normalizedProperty(item)
+		}
+		return out
+	case value.IsObject():
+		out := map[string]any{}
+		for key, item := range value.ObjectValue() {
+			out[string(key)] = normalizedProperty(item)
+		}
+		return out
+	case value.IsOutput():
+		output := value.OutputValue()
+		if output.Secret {
+			return "<secret>"
+		}
+		if !output.Known {
+			return "<unknown>"
+		}
+		return normalizedProperty(output.Element)
+	default:
+		panic(value.TypeString())
+	}
+}
+
+func requirePodGolden(t *testing.T, m *pulumitest.Mocks, deployment, golden string) {
+	t.Helper()
+	got, err := json.MarshalIndent(deploymentPodTemplate(t, m, deployment), "", "  ")
+	require.NoError(t, err)
+	require.Equal(t, readGolden(t, golden), string(got)+"\n")
+}
+
+func dispatchRegistrations(m *pulumitest.Mocks) string {
+	registrations := m.Registrations()
+	lines := make([]string, 0, len(registrations))
+	for _, registration := range registrations {
+		parent := ""
+		if registration.RPC != nil {
+			parent = registration.RPC.GetParent()
+		}
+		lines = append(lines, fmt.Sprintf("%s %s parent=%s\n", registration.Type, registration.Name, parent))
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, "")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchSpreadsEveryWorkloadAcrossNodesAndZones(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	for _, workload := range dispatchWorkloads {
+		selector := map[string]any{"matchLabels": map[string]any{"app": workload.deployment}}
+		require.Equal(t, selector, deploymentSpec(t, m, workload.deployment)["selector"])
+		pod := deploymentPodTemplate(t, m, workload.deployment)["spec"].(map[string]any)
+		require.Equal(t, map[string]any{"podAntiAffinity": map[string]any{
+			"requiredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{"labelSelector": selector, "topologyKey": "kubernetes.io/hostname"}},
+		}}, pod["affinity"], workload.deployment)
+		require.Equal(t, []any{map[string]any{
+			"labelSelector":     selector,
+			"topologyKey":       "topology.kubernetes.io/zone",
+			"maxSkew":           float64(1),
+			"minDomains":        float64(2),
+			"whenUnsatisfiable": "DoNotSchedule",
+		}}, pod["topologySpreadConstraints"], workload.deployment)
+	}
+}
+
+func podChecksums(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]any {
+	t.Helper()
+	annotations, _ := deploymentPodTemplate(t, m, deployment)["metadata"].(map[string]any)["annotations"].(map[string]any)
+	checksums := map[string]any{}
+	for key, value := range annotations {
+		if strings.HasPrefix(key, "checksum/") {
+			checksums[key] = value
+		}
+	}
+	return checksums
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchPodsRollWhenTheSecretsTheyReadChange(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+
+	for deployment, secrets := range map[string][]string{
+		"example-dispatch":          {"example-dispatch-dispatch", "example-dispatch-listener"},
+		"example-dispatch-listener": {"example-dispatch-listener"},
+		"example-dispatch-tailnet":  {"example-dispatch-tailnet-auth-key"},
+	} {
+		want := map[string]any{}
+		deps := m.Named(t, "kubernetes:apps/v1:Deployment", deployment).RPC.GetDependencies()
+		for _, secret := range secrets {
+			want["checksum/"+secret] = secret + "-resource-version"
+			require.Contains(t, deps, "urn:pulumi:s::p::"+dispatchType+"$kubernetes:core/v1:Secret::"+secret, deployment)
+		}
+		require.Equal(t, want, podChecksums(t, m, deployment), deployment)
+	}
+}
+
+func podProbes(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]map[string]any {
+	t.Helper()
+	pod := deploymentPodTemplate(t, m, deployment)["spec"].(map[string]any)
+	containers := map[string]map[string]any{}
+	for _, field := range []string{"initContainers", "containers"} {
+		items, _ := pod[field].([]any)
+		for _, item := range items {
+			container := item.(map[string]any)
+			containers[container["name"].(string)] = container
+		}
+	}
+	return containers
+}
+
+func requireAppAwaitCoversItsStart(t *testing.T, m *pulumitest.Mocks) {
+	t.Helper()
+	const timeoutAnnotation = "pulumi.com/timeoutSeconds"
+	containers := podProbes(t, m, "example-dispatch")
+	startup := func(container string) float64 {
+		probe := containers[container]["startupProbe"].(map[string]any)
+		return max(probe["periodSeconds"].(float64), probe["timeoutSeconds"].(float64)) * probe["failureThreshold"].(float64)
+	}
+	grace, _ := appDrain(t, m)
+	budget := grace + startup("cloud-sql-proxy") + startup("envoy-dispatch") + 10*60
+	for _, r := range registrationsOf(m, deploymentType) {
+		timeouts := r.RPC.GetCustomTimeouts()
+		if r.Name == "example-dispatch" {
+			for op, value := range map[string]string{"create": timeouts.GetCreate(), "update": timeouts.GetUpdate()} {
+				wait, err := time.ParseDuration(value)
+				require.NoError(t, err, "the app Deployment's %s timeout", op)
+				require.GreaterOrEqual(t, wait.Seconds(), budget,
+					"the app's %s wait covers the old pod's grace, both startup windows and the provider's ten minutes", op)
+			}
+			require.Empty(t, timeouts.GetDelete(), "a delete of the app keeps the provider's timeout")
+		} else {
+			for _, value := range []string{timeouts.GetCreate(), timeouts.GetUpdate(), timeouts.GetDelete()} {
+				require.Empty(t, value, "%s keeps the provider's timeouts", r.Name)
+			}
+		}
+		metadata := normalizedProperty(r.Inputs["metadata"]).(map[string]any)
+		annotations, _ := metadata["annotations"].(map[string]any)
+		require.NotContains(t, annotations, timeoutAnnotation, r.Name)
+		templateAnnotations, _ := deploymentPodTemplate(t, m, r.Name)["metadata"].(map[string]any)["annotations"].(map[string]any)
+		require.NotContains(t, templateAnnotations, timeoutAnnotation, "%s's pod template", r.Name)
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchLivenessFailsOnlyWhenAProcessDoesNotAnswer(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	args.MergeWindowImage = dispatchMergeWindowImage
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+
+	for _, workload := range dispatchWorkloads {
+		for name, container := range podProbes(t, m, workload.deployment) {
+			for _, kind := range []string{"startupProbe", "livenessProbe"} {
+				probe, ok := container[kind].(map[string]any)
+				if !ok {
+					continue
+				}
+				if exec, ok := probe["exec"].(map[string]any); ok {
+					for _, arg := range exec["command"].([]any) {
+						arg := arg.(string)
+						shortCluster := strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--")
+						require.False(t, (shortCluster && strings.Contains(arg, "f")) || arg == "--fail",
+							"%s's %s %s passes curl %s", workload.deployment, name, kind, arg)
+					}
+				}
+				if get, ok := probe["httpGet"].(map[string]any); ok {
+					require.NotEqual(t, "/healthz", get["path"], "%s's %s %s", workload.deployment, name, kind)
+				}
+			}
+		}
+	}
+	for deployment, serving := range map[string][]string{
+		"example-dispatch":          {"cloud-sql-proxy", "envoy-dispatch"},
+		"example-dispatch-listener": {"envoy-listener"},
+	} {
+		containers := podProbes(t, m, deployment)
+		for _, name := range serving {
+			require.Contains(t, containers[name], "livenessProbe", "%s's %s", deployment, name)
+			require.Contains(t, containers[name], "startupProbe", "%s's %s", deployment, name)
+		}
+		for name, container := range containers {
+			for _, kind := range []string{"startupProbe", "livenessProbe"} {
+				probe, _ := container[kind].(map[string]any)
+				exec, _ := probe["exec"].(map[string]any)
+				command, _ := exec["command"].([]any)
+				for _, arg := range command {
+					require.NotContains(t, arg.(string), "/healthz", "%s's %s %s", deployment, name, kind)
+				}
+			}
+		}
+	}
+	ready := podProbes(t, m, "example-dispatch-listener")["envoy-listener"]["readinessProbe"].(map[string]any)
+	require.GreaterOrEqual(t, ready["timeoutSeconds"], float64(6))
+	startup := podProbes(t, m, "example-dispatch")["envoy-dispatch"]["startupProbe"].(map[string]any)
+	require.GreaterOrEqual(t, startup["periodSeconds"].(float64)*startup["failureThreshold"].(float64), float64(30*60))
+	proxy := podProbes(t, m, "example-dispatch")["cloud-sql-proxy"]
+	require.Subset(t, proxy["args"], []any{"--health-check", "--http-address=0.0.0.0", "--http-port=9801"},
+		"the proxy serves the endpoints its probes call")
+	requireAppAwaitCoversItsStart(t, m)
+}
+
+func TestDispatchProtectsItsInstanceServerSide(t *testing.T) {
+	t.Parallel()
+	for _, protect := range []bool{true, false} {
+		args := dispatchArgs()
+		args.DeletionProtection = &protect
+		m, err := runDispatch(t, args, true)
+		require.NoError(t, err)
+		inputs := m.One(t, "gcp:sql/databaseInstance:DatabaseInstance").Inputs.Mappable()
+		require.Equal(t, protect, inputs["deletionProtection"])
+		require.Equal(t, protect, inputs["settings"].(map[string]any)["deletionProtectionEnabled"])
+		policy := "DELETE"
+		if protect {
+			policy = "PREVENT"
+		}
+		require.Equal(t, policy, m.One(t, "gcp:sql/database:Database").Inputs.Mappable()["deletionPolicy"])
+	}
+}
+
+func TestDispatchInstanceRunsTheDatabaseVersion(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		version *string
+		want    string
+	}{
+		{"unset", nil, "POSTGRES_18"},
+		{"POSTGRES_17", pulumi.StringRef("POSTGRES_17"), "POSTGRES_17"},
+		{"POSTGRES_19", pulumi.StringRef("POSTGRES_19"), "POSTGRES_19"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.DatabaseVersion = row.version
+			settings, err := gcp.ResolveDispatch(args)
+			require.NoError(t, err)
+			require.Equal(t, row.want, settings.DatabaseVersion)
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			require.Equal(t, row.want, m.One(t, "gcp:sql/databaseInstance:DatabaseInstance").Inputs.Mappable()["databaseVersion"])
+		})
+	}
+}
+
+func TestDispatchTrimsTheAgentSecretsUrlsTrailingSlash(t *testing.T) {
+	t.Parallel()
+	args := dispatchBrokerAndAppArgs(t)
+	args.AgentSecretsUrl = "https://example-broker.internal.example/"
+	settings, err := gcp.ResolveDispatch(args)
+	require.NoError(t, err)
+	require.Equal(t, "https://example-broker.internal.example", settings.AgentSecretsURL)
+}
+
+func TestDispatchRefusesABlankSecretOnceItResolves(t *testing.T) {
+	t.Parallel()
+	for _, input := range []struct {
+		name string
+		edit func(*gcp.DispatchArgs, pulumi.StringInput)
+	}{
+		{"tailnetAuthKey", func(a *gcp.DispatchArgs, v pulumi.StringInput) { a.TailnetAuthKey = v }},
+		{"signInClientSecret", func(a *gcp.DispatchArgs, v pulumi.StringInput) { a.SignInClientSecret = v }},
+	} {
+		for _, row := range []struct{ name, value string }{
+			{"empty", ""},
+			{"whitespace only", " \n\t"},
+		} {
+			t.Run(input.name+", "+row.name, func(t *testing.T) {
+				args := dispatchBrokerAndAppArgs(t)
+				input.edit(args, pulumi.String(row.value))
+				_, err := runDispatch(t, args, true)
+				require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+input.name+
+					" is blank, which no credential is")
+				requireInputError(t, err, input.name)
+			})
+		}
+	}
+}
+
+func unwrappedProperty(value resource.PropertyValue) resource.PropertyValue {
+	for {
+		switch {
+		case value.IsSecret():
+			value = value.SecretValue().Element
+		case value.IsOutput():
+			value = value.OutputValue().Element
+		default:
+			return value
+		}
+	}
+}
+
+func registrationsOf(m *pulumitest.Mocks, typ string) []pulumitest.Registration {
+	var out []pulumitest.Registration
+	for _, r := range m.Registrations() {
+		if r.Type == typ {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func registrationNames(registrations []pulumitest.Registration) []string {
+	names := make([]string, 0, len(registrations))
+	for _, r := range registrations {
+		names = append(names, r.Name)
+	}
+	return names
+}
+
+func dispatchSecretData(t *testing.T, m *pulumitest.Mocks) resource.PropertyMap {
+	t.Helper()
+	for _, registration := range m.Registrations() {
+		if registration.Type == "kubernetes:core/v1:Secret" && registration.Name == "example-dispatch-dispatch" {
+			return unwrappedProperty(registration.Inputs["stringData"]).ObjectValue()
+		}
+	}
+	t.Fatal("no example-dispatch-dispatch Secret registered")
+	return nil
+}
+
+func secretDataKeys(data resource.PropertyMap) []string {
+	keys := make([]string, 0, len(data))
+	for key := range data {
+		keys = append(keys, string(key))
+	}
+	return keys
+}
+
+func TestDispatchHoldsNoBrokerTokenOrAppKeyMaterial(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchBrokerAndAppArgs(t), true)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{
+		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
+	}, secretDataKeys(dispatchSecretData(t, m)))
+	for _, registration := range m.Registrations() {
+		if registration.Type != "kubernetes:core/v1:Secret" {
+			continue
+		}
+		for _, s := range allStrings(resource.NewProperty(registration.Inputs)) {
+			require.NotContains(t, s, "BEGIN", "%s holds PEM material", registration.Name)
+			require.NotContains(t, s, "agent-secrets-token-value", "%s holds the broker token", registration.Name)
+		}
+		if data, ok := registration.Inputs["stringData"]; ok {
+			require.NotContains(t, secretDataKeys(unwrappedProperty(data).ObjectValue()), "DISPATCH_AGENT_SECRETS_TOKEN")
+			require.NotContains(t, secretDataKeys(unwrappedProperty(data).ObjectValue()), "DISPATCH_APP_PEM_B64")
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchSecretCarriesNoBrokerOrAppKeyUnset(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{
+		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
+	}, secretDataKeys(dispatchSecretData(t, m)))
+	require.ElementsMatch(t, dispatchSeedAccessors,
+		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")), "only the NATS seed's accessors exist")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchStoresNoBrokerTokenWhenSet(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchBrokerAndAppArgs(t), true)
+	require.NoError(t, err)
+	require.ElementsMatch(t, dispatchSeedAccessors,
+		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")))
+	var classes []string
+	for _, r := range m.Registrations() {
+		if r.Inputs["kind"].IsString() && r.Inputs["kind"].StringValue() == "SecretProviderClass" {
+			classes = append(classes, r.Name)
+		}
+	}
+	require.Equal(t, []string{"example-dispatch-nats-seed"}, classes)
+}
+
+func TestDispatchGitHubLinkUsesTheExistingSecretAndCanonicalOrigin(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		args   func() *gcp.DispatchArgs
+		origin string
+	}{
+		{"tailnet", dispatchArgs, "https://example-dispatch.example-tailnet.ts.net"},
+		{"public origin", dispatchPublicOriginArgs, dispatchPublicOrigin},
+		{"in cluster", dispatchSandboxArgs, dispatchSandboxURL},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := row.args()
+			setApp(args)
+			unset, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			require.NotContains(t, appEnv(t, unset), "DISPATCH_GITHUB_LINK_CLIENT_SECRET")
+			require.NotContains(t, appEnv(t, unset), "DISPATCH_GITHUB_LINK_CALLBACK_URL")
+
+			setGitHubLink(args)
+			settings, err := gcp.ResolveDispatch(args)
+			require.NoError(t, err)
+			require.Equal(t, dispatchGitHubLinkSecretName, settings.GitHubLinkClientSecretName)
+			require.Equal(t, dispatchGitHubLinkSecretKey, settings.GitHubLinkClientSecretKey)
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			require.Equal(t, map[string]any{"name": dispatchGitHubLinkSecretName, "key": dispatchGitHubLinkSecretKey}, env["DISPATCH_GITHUB_LINK_CLIENT_SECRET"])
+			require.Equal(t, row.origin+"/auth/github/callback", env["DISPATCH_GITHUB_LINK_CALLBACK_URL"])
+			require.NotContains(t, env, "DISPATCH_GITHUB_WEB_ORIGIN")
+			require.Equal(t, dispatchSecretData(t, unset), dispatchSecretData(t, m), "the component stores no copy of the link secret")
+			require.Equal(t, dispatchRegistrations(unset), dispatchRegistrations(m), "the link creates no Secret, grant or sync")
+			require.Equal(t, deploymentPodTemplate(t, unset, "example-dispatch-listener"), deploymentPodTemplate(t, m, "example-dispatch-listener"))
+			if row.name == "tailnet" {
+				require.Equal(t, deploymentPodTemplate(t, unset, "example-dispatch-tailnet"), deploymentPodTemplate(t, m, "example-dispatch-tailnet"))
+			}
+		})
+	}
+}
+
+func TestDispatchPodWritesTheVerdictAppIdOnlyWhenGiven(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchBrokerAndAppArgs(t), true)
+	require.NoError(t, err)
+	require.NotContains(t, containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")), "DISPATCH_VERDICT_APP_ID")
+
+	m, err = runDispatch(t, dispatchVerdictAppArgs(t), true)
+	require.NoError(t, err)
+	requirePodGolden(t, m, "example-dispatch", "dispatch-pod-with-verdict-app.golden")
+}
+
+func dispatchVerdictAppArgs(t *testing.T) *gcp.DispatchArgs {
+	t.Helper()
+	args := dispatchBrokerAndAppArgs(t)
+	args.VerdictAppId = pulumi.StringRef("5341240")
+	return args
+}
+
+func TestDispatchWithABrokerPresentsItsOwnServiceAccountToken(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchBrokerAndAppArgs(t), true)
+	require.NoError(t, err)
+	template := deploymentPodTemplate(t, m, "example-dispatch")
+	container := podContainer(t, template, "envoy-dispatch")
+	env := containerEnv(t, container)
+	require.Contains(t, env, "DISPATCH_AGENT_SECRETS_URL")
+	for _, removed := range []string{"DISPATCH_AGENT_SECRETS_TOKEN", "DISPATCH_AGENT_SECRETS_TOKEN_FILE"} {
+		require.NotContains(t, env, removed, "Dispatch refuses to start while %s is set", removed)
+	}
+	path, ok := env["DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"].(string)
+	require.True(t, ok, "Dispatch refuses to start with DISPATCH_AGENT_SECRETS_URL set and no DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE")
+	var volumeName string
+	for _, item := range container["volumeMounts"].([]any) {
+		mount := item.(map[string]any)
+		mountPath := strings.TrimSuffix(mount["mountPath"].(string), "/") + "/"
+		if strings.HasPrefix(path, mountPath) {
+			volumeName = mount["name"].(string)
+		}
+	}
+	require.NotEmpty(t, volumeName, "no volume mounted into envoy-dispatch holds %s", path)
+	var projected bool
+	for _, item := range template["spec"].(map[string]any)["volumes"].([]any) {
+		volume := item.(map[string]any)
+		if volume["name"] != volumeName {
+			continue
+		}
+		sources, _ := volume["projected"].(map[string]any)["sources"].([]any)
+		for _, source := range sources {
+			if _, ok := source.(map[string]any)["serviceAccountToken"]; ok {
+				projected = true
+			}
+		}
+	}
+	require.True(t, projected, "%s lies on volume %s, which projects no ServiceAccount token", path, volumeName)
+}
+
+func TestDispatchRendersTheServiceAccountVerifierWhole(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name           string
+		edit           func(*gcp.DispatchArgs)
+		issuer, admits string
+	}{
+		{name: "no audience", edit: func(*gcp.DispatchArgs) {}},
+		{
+			name:   "an audience alone",
+			edit:   func(a *gcp.DispatchArgs) { a.OidcAudience = dispatchOidcAudience },
+			issuer: azureIssuer, admits: dispatchOidcAudience,
+		},
+		{
+			name: "an audience with an issuer of its own",
+			edit: func(a *gcp.DispatchArgs) {
+				a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, dispatchOidcIssuer
+			},
+			issuer: dispatchOidcIssuer, admits: dispatchOidcAudience,
+		},
+		{
+			name: "an audience with named issuers, one for each cluster",
+			edit: func(a *gcp.DispatchArgs) {
+				a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "other="+dispatchOidcIssuer+",own="+azureIssuer
+			},
+			issuer: "other=" + dispatchOidcIssuer + ",own=" + azureIssuer, admits: dispatchOidcAudience,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			row.edit(args)
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch"))
+			if row.admits == "" {
+				require.NotContains(t, env, "DISPATCH_OIDC_ISSUER")
+				require.NotContains(t, env, "DISPATCH_OIDC_AUDIENCE")
+				return
+			}
+			require.Equal(t, row.issuer, env["DISPATCH_OIDC_ISSUER"])
+			require.Equal(t, row.admits, env["DISPATCH_OIDC_AUDIENCE"])
+		})
+	}
+}
+
+func TestDispatchRendersSessionMoveConsumers(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, want string
+		entries    []string
+	}{
+		{name: "unset"},
+		{name: "empty list", entries: []string{}},
+		{name: "named issuers",
+			entries: []string{"system:serviceaccount:watch:agent-session-watch=other", "system:serviceaccount:watch:agent-session-watch=own"},
+			want:    "system:serviceaccount:watch:agent-session-watch=other system:serviceaccount:watch:agent-session-watch=own"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.OidcAudience, args.OidcIssuer = dispatchOidcAudience, "other="+dispatchOidcIssuer+",own="+azureIssuer
+			args.SessionMoveConsumers = row.entries
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch"))
+			if row.want == "" {
+				require.NotContains(t, env, "DISPATCH_SESSION_MOVE_CONSUMERS")
+				return
+			}
+			require.Equal(t, row.want, env["DISPATCH_SESSION_MOVE_CONSUMERS"])
+		})
+	}
+}
+
+func TestDispatchRefusesInvalidSessionMoveConsumers(t *testing.T) {
+	t.Parallel()
+	const (
+		subject  = "system:serviceaccount:watch:agent-session-watch"
+		entry    = subject + "=other"
+		sentinel = "do-not-print-this"
+	)
+	namedIssuer := "other=" + dispatchOidcIssuer
+	for _, row := range []struct {
+		name, audience, issuer string
+		entries                []string
+	}{
+		{"no issuer", dispatchOidcAudience, "", []string{entry}},
+		{"bare issuer", dispatchOidcAudience, dispatchOidcIssuer, []string{entry}},
+		{"unknown issuer name", dispatchOidcAudience, namedIssuer, []string{subject + "=" + sentinel}},
+		{"malformed subject", dispatchOidcAudience, namedIssuer, []string{"system:serviceaccount::watch=" + sentinel}},
+		{"malformed subject with whitespace", dispatchOidcAudience, namedIssuer, []string{"system:serviceaccount:watch:agent session=other"}},
+		{"missing issuer name", dispatchOidcAudience, namedIssuer, []string{subject}},
+		{"no audience", "", namedIssuer, []string{entry}},
+		{"blank audience", " \t", namedIssuer, []string{entry}},
+		{"duplicate", dispatchOidcAudience, namedIssuer, []string{entry, entry}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.OidcAudience, args.OidcIssuer = row.audience, row.issuer
+			args.SessionMoveConsumers = row.entries
+			_, err := gcp.ResolveDispatch(args)
+			requireInputError(t, err, "sessionMoveConsumers")
+			require.NotContains(t, err.Error(), sentinel)
+		})
+	}
+}
+
+func TestDispatchRefusesAnOidcIssuerWithNoAudience(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	args.OidcIssuer = dispatchOidcIssuer
+	m, err := runDispatch(t, args, true)
+	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: oidcAudience is required when oidcIssuer is set")
+	requireInputError(t, err, "oidcAudience")
+	require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
+}
+
+func TestDispatchRefusesAnOidcIssuerListDispatchWouldRefuse(t *testing.T) {
+	t.Parallel()
+	const token = "madeUpIssuerToken0123456789"
+	for value, want := range map[string]string{
+		"Other=" + dispatchOidcIssuer + ",own=" + azureIssuer:                     "oidcIssuer entry 1 must be <name>=<issuer URL>",
+		dispatchOidcIssuer + ",own=" + azureIssuer:                                "oidcIssuer entry 1 gives its issuer no name beside other entries",
+		"other=" + dispatchOidcIssuer + "?token=" + token + ",own=" + azureIssuer: "oidcIssuer entry 1 cannot be read: it holds a query or a fragment",
+		"other=http://oidc.internal.example,own=" + azureIssuer:                   "oidcIssuer entry 1, other, must be an https URL with a host and no user, query or fragment",
+	} {
+		args := dispatchArgs()
+		args.OidcAudience, args.OidcIssuer = dispatchOidcAudience, value
+		m, err := runDispatch(t, args, true)
+		require.ErrorContains(t, err, want)
+		require.NotContains(t, err.Error(), token, "the refusal prints the token in the entry's query")
+		requireInputError(t, err, "oidcIssuer")
+		require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
+	}
+}
+
+func requireOptionalEnv(t *testing.T, env map[string]any, name, want string) {
+	t.Helper()
+	if want == "" {
+		require.NotContains(t, env, name)
+		return
+	}
+	require.Equal(t, want, env[name])
+}
+
+func TestDispatchRefusesAnAccessValueDispatchWouldRefuseAtBoot(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, want string
+		edit       func(*gcp.DispatchArgs)
+	}{
+		{"an owner fallback that is no email", "projectOwnerFallback", func(a *gcp.DispatchArgs) { a.ProjectOwnerFallback = "owner" }},
+		{"an owner fallback that is not lowercase", "projectOwnerFallback", func(a *gcp.DispatchArgs) { a.ProjectOwnerFallback = "Owner@example.com" }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.OidcAudience = dispatchOidcAudience
+			row.edit(args)
+			m, err := runDispatch(t, args, true)
+			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+row.want)
+			input, _, _ := strings.Cut(row.want, "[")
+			requireInputError(t, err, input)
+			require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
+		})
+	}
+}
+
+func TestDispatchRendersTheProjectOwnerFallbackOnlyWhenSet(t *testing.T) {
+	t.Parallel()
+	for _, owner := range []string{"", "owner@example.com"} {
+		t.Run(fmt.Sprintf("%q", owner), func(t *testing.T) {
+			args := dispatchArgs()
+			args.ProjectOwnerFallback = owner
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			env := containerEnv(t, podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch"))
+			requireOptionalEnv(t, env, "DISPATCH_PROJECT_OWNER_FALLBACK", owner)
+		})
+	}
+}
+
+func TestDispatchRefusesAnAzureMisconfigurationBeforeRegistering(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	setAzureEndpoint(args)
+	m, err := runDispatch(t, args, true)
+	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: azureEmbedEndpoint needs one credential")
+	require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchRegistersNoAzureResourceUnset(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	for _, r := range m.Registrations() {
+		require.NotContains(t, r.Name, "azure")
+	}
+}
+
+const azureKeyAccessorURN = "urn:pulumi:s::p::" + dispatchType + "$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-azure-embed-key-accessor"
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchGrantsTheAzureKeyAccessorOnlyWithTheKeyForm(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	setAzureKey(args)
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	require.ElementsMatch(t, append(slices.Clone(dispatchSeedAccessors), "example-dispatch-azure-embed-key-accessor"),
+		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")))
+	inputs := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", "example-dispatch-azure-embed-key-accessor").Inputs.Mappable()
+	require.Equal(t, azureEmbedKeySecret, inputs["secretId"])
+	require.Equal(t, "roles/secretmanager.secretAccessor", inputs["role"])
+	require.Equal(t, "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/dispatch/sa/example-dispatch", inputs["member"])
+	require.Contains(t, m.Named(t, "kubernetes:apps/v1:Deployment", "example-dispatch").RPC.GetDependencies(), azureKeyAccessorURN)
+	for _, other := range []string{"example-dispatch-listener", "example-dispatch-tailnet"} {
+		require.NotContains(t, m.Named(t, "kubernetes:apps/v1:Deployment", other).RPC.GetDependencies(), azureKeyAccessorURN,
+			"%s mounts no Azure key", other)
+	}
+	require.ElementsMatch(t, []string{
+		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
+	}, secretDataKeys(dispatchSecretData(t, m)))
+
+	args = dispatchArgs()
+	setAzureFederation(args)
+	m, err = runDispatch(t, args, true)
+	require.NoError(t, err)
+	require.ElementsMatch(t, dispatchSeedAccessors,
+		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")), "only the NATS seed's accessors exist")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchRegistersTheAzureKeySecretProviderClassOnlyWithTheKeyForm(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	setAzureKey(args)
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	class := m.Named(t, "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass", "example-dispatch-azure-embed-key").Inputs.Mappable()
+	require.Equal(t, "example-dispatch-azure-embed-key", class["metadata"].(map[string]any)["name"])
+	spec := class["spec"].(map[string]any)
+	require.Equal(t, "gke", spec["provider"])
+	require.Equal(t, "- resourceName: "+azureEmbedKeySecret+"/versions/latest\n  path: key\n", spec["parameters"].(map[string]any)["secrets"])
+
+	args = dispatchArgs()
+	setAzureFederation(args)
+	m, err = runDispatch(t, args, true)
+	require.NoError(t, err)
+	for _, r := range m.Registrations() {
+		require.NotEqual(t, "example-dispatch-azure-embed-key", r.Name)
+	}
+}
+
+func legionStateTokenSecret(key string) string {
+	return "projects/example-project/secrets/legion-state-token-" + strings.ToLower(key)
+}
+
+func legionStateToken(key, stateURL string) gcp.DispatchLegionStateTokenArgs {
+	return gcp.DispatchLegionStateTokenArgs{Project: key, StateURL: stateURL, Secret: pulumi.String(legionStateTokenSecret(key))}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchMountsEachLegionStateTokenAsItsProjectsFile(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	args.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{
+		legionStateToken("LEGION", " http://legion-legion.legion.svc:13370/ "),
+		legionStateToken("ACME", "https://acme-legion.example"),
+	}
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	class := m.Named(t, "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass", "example-dispatch-legion-state-tokens").Inputs.Mappable()
+	require.Equal(t, "- resourceName: "+legionStateTokenSecret("LEGION")+"/versions/latest\n  path: LEGION\n"+
+		"- resourceName: "+legionStateTokenSecret("ACME")+"/versions/latest\n  path: ACME\n",
+		class["spec"].(map[string]any)["parameters"].(map[string]any)["secrets"])
+	accessors := []string{"example-dispatch-legion-state-token-legion-accessor", "example-dispatch-legion-state-token-acme-accessor"}
+	require.ElementsMatch(t, append(slices.Clone(dispatchSeedAccessors), accessors...),
+		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")))
+	for i, key := range []string{"LEGION", "ACME"} {
+		inputs := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", accessors[i]).Inputs.Mappable()
+		require.Equal(t, legionStateTokenSecret(key), inputs["secretId"])
+		require.Equal(t, "roles/secretmanager.secretAccessor", inputs["role"])
+		require.Contains(t, m.Named(t, "kubernetes:apps/v1:Deployment", "example-dispatch").RPC.GetDependencies(),
+			"urn:pulumi:s::p::"+dispatchType+"$gcp:secretmanager/secretIamMember:SecretIamMember::"+accessors[i])
+	}
+	require.Equal(t, "/var/run/secrets/legion-state-tokens", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_DIR"])
+	require.Equal(t, "LEGION=http://legion-legion.legion.svc:13370,ACME=https://acme-legion.example", appEnv(t, m)["DISPATCH_LEGION_STATE_TOKEN_URLS"])
+	container := podContainer(t, deploymentPodTemplate(t, m, "example-dispatch"), "envoy-dispatch")
+	require.Contains(t, container["volumeMounts"], map[string]any{"name": "legion-state-tokens", "mountPath": "/var/run/secrets/legion-state-tokens", "readOnly": true})
+
+	m, err = runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	require.NotContains(t, appEnv(t, m), "DISPATCH_LEGION_STATE_TOKEN_DIR")
+	require.NotContains(t, appEnv(t, m), "DISPATCH_LEGION_STATE_TOKEN_URLS")
+	for _, r := range m.Registrations() {
+		require.NotEqual(t, "example-dispatch-legion-state-tokens", r.Name)
+	}
+}
+
+func TestDispatchRefusesALegionStateTokenOfNoProjectKey(t *testing.T) {
+	t.Parallel()
+	const daemon = "http://legion-legion.legion.svc:13370"
+	for name, row := range map[string]struct {
+		tokens []gcp.DispatchLegionStateTokenArgs
+		naming string
+	}{
+		"a lower-case key":            {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("legion", daemon)}, "is no Dispatch project key"},
+		"a key that climbs out":       {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("../LEGION", daemon)}, "is no Dispatch project key"},
+		"a key naming a subdirectory": {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION/X", daemon)}, "is no Dispatch project key"},
+		"an 11-character key":         {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGIONLEGIO", daemon)}, "is no Dispatch project key"},
+		"a key ending in a newline":   {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION\n", daemon)}, "is no Dispatch project key"},
+		"a one-character key":         {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("L", daemon)}, "is no Dispatch project key"},
+		"a key twice":                 {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", daemon), legionStateToken("LEGION", daemon)}, "names project LEGION twice"},
+		"no stateUrl":                 {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "")}, "(LEGION).stateUrl is required"},
+		"a stateUrl with a path":      {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", daemon+"/legion")}, "(LEGION).stateUrl must be an absolute http(s) URL"},
+		"a stateUrl carrying a user":  {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://reader-5a1c@legion.example")}, "(LEGION).stateUrl must carry no user"},
+		"a stateUrl whose host holds the binding's separators": {[]gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://a,BB=x")}, "(LEGION).stateUrl must have a host with no ','"},
+		"no secret": {[]gcp.DispatchLegionStateTokenArgs{{Project: "LEGION", StateURL: daemon}}, "names no secret"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.LegionStateTokens = row.tokens
+			_, err := runDispatch(t, args, true)
+			require.ErrorContains(t, err, "legionStateTokens")
+			require.ErrorContains(t, err, row.naming)
+			require.NotContains(t, err.Error(), "reader-5a1c")
+		})
+	}
+	args := dispatchArgs()
+	args.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", daemon)}
+	_, err := runDispatch(t, args, true)
+	require.NoError(t, err, "the control: a whole key with its daemon's URL and a secret")
+}
+
+func azureFederationVolume(t *testing.T, template map[string]any) map[string]any {
+	t.Helper()
+	for _, item := range template["spec"].(map[string]any)["volumes"].([]any) {
+		if volume := item.(map[string]any); volume["name"] == "azure-federation" {
+			return volume
+		}
+	}
+	t.Fatal("no azure-federation volume")
+	return nil
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchProjectsTheTokenForTheGivenAudience(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	setAzureFederation(args)
+	args.AzureFederationAudience = pulumi.StringRef("api://example-audience")
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	volume := azureFederationVolume(t, deploymentPodTemplate(t, m, "example-dispatch"))
+	require.Equal(t, map[string]any{"sources": []any{map[string]any{"serviceAccountToken": map[string]any{
+		"audience": "api://example-audience", "expirationSeconds": 3600.0, "path": "token",
+	}}}}, volume["projected"])
+}
+
+func appResources(cpu, memory string) map[string]any {
+	values := map[string]any{"cpu": cpu, "memory": memory}
+	return map[string]any{"requests": values, "limits": values}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchAppResourcesReachEnvoyDispatchAndItsSeedStat(t *testing.T) {
+	t.Parallel()
+	defaults, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	args := dispatchArgs()
+	args.AppCpu = pulumi.StringRef("2")
+	args.AppMemory = pulumi.StringRef("8Gi")
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+
+	got := deploymentPodTemplate(t, m, "example-dispatch")
+	require.Equal(t, appResources("2", "8Gi"), podContainer(t, got, "envoy-dispatch")["resources"])
+	want := deploymentPodTemplate(t, defaults, "example-dispatch")
+	podContainer(t, want, "envoy-dispatch")["resources"] = appResources("2", "8Gi")
+	podInitContainer(t, want, "seed-stat")["resources"] = appResources("2", "8Gi")
+	require.Equal(t, want, got)
+	require.Equal(t, appResources("1", "2Gi"), proxyContainer(t, got)["resources"])
+	requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")
+	requirePodGolden(t, m, "example-dispatch-tailnet", "dispatch-tailnet-pod.golden")
+}
+
+func TestDispatchProxyResourcesReachCloudSQLProxyAlone(t *testing.T) {
+	t.Parallel()
+	defaults, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	for _, row := range []struct{ cpu, memory string }{{"2", "4Gi"}, {"500m", "1536Mi"}} {
+		t.Run(row.cpu+"/"+row.memory, func(t *testing.T) {
+			args := dispatchArgs()
+			args.ProxyCpu = pulumi.StringRef(row.cpu)
+			args.ProxyMemory = pulumi.StringRef(row.memory)
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+
+			got := deploymentPodTemplate(t, m, "example-dispatch")
+			require.Equal(t, appResources(row.cpu, row.memory), proxyContainer(t, got)["resources"])
+			require.Equal(t, appResources("1", "4Gi"), podContainer(t, got, "envoy-dispatch")["resources"])
+			want := deploymentPodTemplate(t, defaults, "example-dispatch")
+			proxyContainer(t, want)["resources"] = appResources(row.cpu, row.memory)
+			require.Equal(t, want, got)
+			requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")
+			requirePodGolden(t, m, "example-dispatch-tailnet", "dispatch-tailnet-pod.golden")
+		})
+	}
+}
+
+func TestDispatchRefusesAppResourcesBeforeRegistering(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		edit func(*gcp.DispatchArgs)
+		err  string
+	}{
+		{func(a *gcp.DispatchArgs) {
+			a.AppCpu = pulumi.StringRef("100m")
+			a.ProxyCpu = pulumi.StringRef("200m")
+		}, `appCpu "100m" and proxyCpu "200m" must make at least 500m together`},
+		{func(a *gcp.DispatchArgs) { a.ProxyCpu = pulumi.StringRef("30") }, `appCpu "1" and proxyCpu "30" must make at most 30 CPU together`},
+		{func(a *gcp.DispatchArgs) { a.ProxyMemory = pulumi.StringRef("0") }, `proxyMemory "0" must be more than 0`},
+	} {
+		t.Run(row.err, func(t *testing.T) {
+			args := dispatchArgs()
+			row.edit(args)
+			m, err := runDispatch(t, args, true)
+			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+row.err)
+			require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
+		})
+	}
+}
+
+func sizedResources(cpu, memory, ephemeralStorage string) map[string]any {
+	values := map[string]any{"cpu": cpu, "memory": memory, "ephemeral-storage": ephemeralStorage}
+	return map[string]any{"requests": values, "limits": values}
+}
+
+func TestDispatchAcceptsEphemeralStorageWithinAutopilotsBounds(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ app, proxy string }{
+		{"10Mi", ""},
+		{"2Gi", ""},
+		{"4096Mi", ""},
+		{"5G", ""},
+		{"9Gi", ""},
+		{"9216Mi", ""},
+		{"0.5e10", ""},
+		{"", "256Mi"},
+		{"", "9Gi"},
+		{"8Gi", "2Gi"},
+		{"5Mi", "5Mi"},
+	} {
+		t.Run(row.app+"/"+row.proxy, func(t *testing.T) {
+			args := dispatchArgs()
+			if row.app != "" {
+				args.AppEphemeralStorage = pulumi.StringRef(row.app)
+			}
+			if row.proxy != "" {
+				args.ProxyEphemeralStorage = pulumi.StringRef(row.proxy)
+			}
+			settings, err := gcp.ResolveDispatch(args)
+			require.NoError(t, err)
+			require.Equal(t, row.app, settings.AppEphemeral)
+			require.Equal(t, row.proxy, settings.ProxyEphemeral)
+		})
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestDispatchEphemeralStorageReachesItsOwnContainers(t *testing.T) {
+	t.Parallel()
+	defaults, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	for _, row := range []struct {
+		name       string
+		set        func(*gcp.DispatchArgs)
+		app, proxy map[string]any
+	}{
+		{"envoy-dispatch", func(a *gcp.DispatchArgs) { a.AppEphemeralStorage = pulumi.StringRef("2Gi") }, sizedResources("1", "4Gi", "2Gi"), appResources("1", "2Gi")},
+		{"cloud-sql-proxy", func(a *gcp.DispatchArgs) { a.ProxyEphemeralStorage = pulumi.StringRef("256Mi") }, appResources("1", "4Gi"), sizedResources("1", "2Gi", "256Mi")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := dispatchArgs()
+			row.set(args)
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+
+			got := deploymentPodTemplate(t, m, "example-dispatch")
+			require.Equal(t, row.app, podContainer(t, got, "envoy-dispatch")["resources"])
+			require.Equal(t, row.proxy, proxyContainer(t, got)["resources"])
+			want := deploymentPodTemplate(t, defaults, "example-dispatch")
+			podContainer(t, want, "envoy-dispatch")["resources"] = row.app
+			podInitContainer(t, want, "seed-stat")["resources"] = row.app
+			proxyContainer(t, want)["resources"] = row.proxy
+			require.Equal(t, want, got)
+			requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")
+			requirePodGolden(t, m, "example-dispatch-tailnet", "dispatch-tailnet-pod.golden")
+		})
+	}
+}
+
+func TestDispatchRefusesEphemeralStorageBeforeRegistering(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		edit func(*gcp.DispatchArgs)
+		err  string
+	}{
+		{func(a *gcp.DispatchArgs) { a.AppEphemeralStorage = pulumi.StringRef("9217Mi") },
+			`appEphemeralStorage "9217Mi" and proxyEphemeralStorage unset (Autopilot's 1Gi) must make at most 10Gi together`},
+		{func(a *gcp.DispatchArgs) {
+			a.AppEphemeralStorage = pulumi.StringRef("9Gi")
+			a.ProxyEphemeralStorage = pulumi.StringRef("1025Mi")
+		}, `appEphemeralStorage "9Gi" and proxyEphemeralStorage "1025Mi" must make at most 10Gi together`},
+	} {
+		t.Run(row.err, func(t *testing.T) {
+			args := dispatchArgs()
+			row.edit(args)
+			m, err := runDispatch(t, args, true)
+			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+row.err)
+			require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
+		})
+	}
+}
+
+const (
+	podDisruptionBudgetType = "kubernetes:policy/v1:PodDisruptionBudget"
+	priorityClassType       = "kubernetes:scheduling.k8s.io/v1:PriorityClass"
+	roleType                = "kubernetes:rbac.authorization.k8s.io/v1:Role"
+	roleBindingType         = "kubernetes:rbac.authorization.k8s.io/v1:RoleBinding"
+)
+
+func safeToEvict(t *testing.T, m *pulumitest.Mocks, deployment string) bool {
+	t.Helper()
+	annotations, _ := deploymentPodTemplate(t, m, deployment)["metadata"].(map[string]any)["annotations"].(map[string]any)
+	value, ok := annotations["cluster-autoscaler.kubernetes.io/safe-to-evict"]
+	if ok {
+		require.Equal(t, "false", value, deployment)
+	}
+	return ok
+}
+
+func TestDispatchRegistersNoBudgetOrPriorityClassUnset(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	require.Zero(t, countRegistrations(m, podDisruptionBudgetType))
+	require.Zero(t, countRegistrations(m, priorityClassType))
+	for _, workload := range dispatchWorkloads {
+		require.NotContains(t, deploymentPodTemplate(t, m, workload.deployment)["spec"], "priorityClassName", workload.deployment)
+		require.True(t, safeToEvict(t, m, workload.deployment), workload.deployment)
+	}
+}
+
+func requireKubernetesChild(t *testing.T, r pulumitest.Registration) {
+	t.Helper()
+	require.Equal(t, "urn:pulumi:s::p::"+dispatchType+"::example-dispatch", r.RPC.GetParent())
+	require.Contains(t, r.RPC.GetProvider(), "pulumi:providers:kubernetes::example-dispatch-kubernetes::")
+	require.Contains(t, r.RPC.GetDependencies(), "urn:pulumi:s::p::"+dispatchType+"$gcp:container/cluster:Cluster::example-dispatch")
+}
+
+func TestDispatchKubernetesProvidersUpdateConfigMapsAndSecretsInPlace(t *testing.T) {
+	t.Parallel()
+	edited := func(edit func(*gcp.DispatchArgs)) *gcp.DispatchArgs {
+		args := dispatchArgs()
+		edit(args)
+		return args
+	}
+	for _, shape := range []struct {
+		name string
+		args *gcp.DispatchArgs
+	}{
+		{"a front door, NATS through its proxy", dispatchArgs()},
+		{"a front door, NATS in the cluster", edited(setInClusterNats)},
+		{"a front door without sign-in", dispatchTailnetWithoutSignInArgs()},
+		{"the broker relay and the GitHub App", dispatchBrokerAndAppArgs(t)},
+		{"the Azure embedder's key", edited(setAzureKey)},
+		{"the Azure embedder's federation", edited(setAzureFederation)},
+		{"a priority class and every budget", edited(func(a *gcp.DispatchArgs) {
+			a.PriorityClassName = pulumi.StringRef("example-priority")
+			a.AppPdbMinAvailable = pulumi.IntRef(1)
+			a.FrontDoorPdbMinAvailable = pulumi.IntRef(1)
+			a.ListenerPdbMinAvailable = pulumi.IntRef(1)
+		})},
+		{"the sandbox, with no front door", dispatchSandboxArgs()},
+	} {
+		t.Run(shape.name, func(t *testing.T) {
+			m, err := runDispatch(t, shape.args, true)
+			require.NoError(t, err)
+			var providers []string
+			for _, r := range m.Registrations() {
+				if r.Type != kubernetesProviderType {
+					continue
+				}
+				providers = append(providers, r.Name)
+				inputs := r.Inputs.Mappable()
+				require.Equal(t, true, inputs["enableServerSideApply"], "provider %s applies server-side", r.Name)
+				require.Equal(t, true, inputs["enableConfigMapMutable"], "provider %s updates ConfigMaps in place", r.Name)
+				require.Equal(t, true, inputs["enableSecretMutable"], "provider %s updates Secrets in place", r.Name)
+			}
+			require.NotEmpty(t, providers, "the component builds a Kubernetes provider")
+		})
+	}
+}
+
+func TestDispatchPriorityClassReachesEveryPod(t *testing.T) {
+	t.Parallel()
+	defaults, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	for _, class := range []string{"example-priority", "example.priority"} {
+		t.Run(class, func(t *testing.T) {
+			args := dispatchArgs()
+			args.PriorityClassName = pulumi.StringRef(class)
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+
+			require.Equal(t, 1, countRegistrations(m, priorityClassType), "the class is read once")
+			read := m.Named(t, priorityClassType, "example-dispatch-priority-class")
+			require.Equal(t, class, read.ID)
+			require.Nil(t, read.RPC, "the PriorityClass is read, never registered")
+			require.Equal(t, "urn:pulumi:s::p::"+dispatchType+"::example-dispatch", read.ReadRPC.GetParent())
+			require.Contains(t, read.ReadRPC.GetProvider(), "pulumi:providers:kubernetes::example-dispatch-kubernetes::")
+			require.Contains(t, read.ReadRPC.GetDependencies(), "urn:pulumi:s::p::"+dispatchType+"$gcp:container/cluster:Cluster::example-dispatch")
+			for _, workload := range dispatchWorkloads {
+				want := deploymentPodTemplate(t, defaults, workload.deployment)
+				want["spec"].(map[string]any)["priorityClassName"] = class
+				require.Equal(t, want, deploymentPodTemplate(t, m, workload.deployment), workload.deployment)
+				deps := m.Named(t, "kubernetes:apps/v1:Deployment", workload.deployment).RPC.GetDependencies()
+				require.Contains(t, deps, "urn:pulumi:s::p::"+dispatchType+"$"+priorityClassType+"::example-dispatch-priority-class", workload.deployment)
+			}
+			require.ElementsMatch(t, append(defaults.Types(), priorityClassType), m.Types())
+		})
+	}
+}
+
+func requireBudget(t *testing.T, m *pulumitest.Mocks, deployment, namespace string, minAvailable int) {
+	t.Helper()
+	registration := m.Named(t, podDisruptionBudgetType, deployment)
+	requireKubernetesChild(t, registration)
+	budget := registration.Inputs.Mappable()
+	require.Equal(t, map[string]any{"name": deployment, "namespace": namespace}, budget["metadata"])
+	require.Equal(t, map[string]any{
+		"minAvailable": float64(minAvailable),
+		"selector":     map[string]any{"matchLabels": map[string]any{"app": deployment}},
+	}, budget["spec"])
+	require.Equal(t, deploymentSpec(t, m, deployment)["selector"], budget["spec"].(map[string]any)["selector"])
+}
+
+func TestDispatchEachBudgetCoversItsOwnPods(t *testing.T) {
+	t.Parallel()
+	defaults, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	for _, workload := range dispatchWorkloads {
+		for _, row := range []struct {
+			replicas, minAvailable int
+			namespace              string
+		}{{1, 1, ""}, {3, 2, ""}, {3, 3, ""}, {2, 1, "example-namespace"}} {
+			t.Run(fmt.Sprintf("%s %d of %d in %q", workload.deployment, row.minAvailable, row.replicas, row.namespace), func(t *testing.T) {
+				args := dispatchArgs()
+				workload.replicas(args, row.replicas)
+				workload.budget(args, row.minAvailable)
+				namespace := "dispatch"
+				if row.namespace != "" {
+					args.Namespace = pulumi.StringRef(row.namespace)
+					namespace = row.namespace
+				}
+				m, err := runDispatch(t, args, true)
+				require.NoError(t, err)
+
+				require.Equal(t, 1, countRegistrations(m, podDisruptionBudgetType))
+				requireBudget(t, m, workload.deployment, namespace, row.minAvailable)
+				for _, other := range dispatchWorkloads {
+					require.Equal(t, other.deployment != workload.deployment, safeToEvict(t, m, other.deployment),
+						"safe-to-evict on %s exactly when no budget covers it", other.deployment)
+				}
+				if row.namespace == "" {
+					want := deploymentPodTemplate(t, defaults, workload.deployment)
+					delete(want["metadata"].(map[string]any)["annotations"].(map[string]any), "cluster-autoscaler.kubernetes.io/safe-to-evict")
+					require.Equal(t, want, deploymentPodTemplate(t, m, workload.deployment))
+					require.ElementsMatch(t, append(defaults.Types(), podDisruptionBudgetType), m.Types())
+				}
+			})
+		}
+	}
+}
+
+func TestDispatchBudgetsOnEveryWorkloadStayDistinct(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgs()
+	for _, workload := range dispatchWorkloads {
+		workload.replicas(args, 3)
+		workload.budget(args, 2)
+	}
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+
+	require.Equal(t, 3, countRegistrations(m, podDisruptionBudgetType))
+	for _, workload := range dispatchWorkloads {
+		requireBudget(t, m, workload.deployment, "dispatch", 2)
+		require.False(t, safeToEvict(t, m, workload.deployment), workload.deployment)
+	}
+}
+
+func TestDispatchRefusesABudgetBeforeRegistering(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		edit func(*gcp.DispatchArgs)
+		err  string
+	}{
+		{func(a *gcp.DispatchArgs) { a.AppPdbMinAvailable = pulumi.IntRef(2) }, "appPdbMinAvailable 2 must be from 1 to replicas (1)"},
+		{func(a *gcp.DispatchArgs) { a.FrontDoorPdbMinAvailable = pulumi.IntRef(3) }, "frontDoorPdbMinAvailable 3 must be from 1 to frontDoorReplicas (2)"},
+		{func(a *gcp.DispatchArgs) { a.ListenerPdbMinAvailable = pulumi.IntRef(2) }, "listenerPdbMinAvailable 2 must be from 1 to listenerReplicas (1)"},
+	} {
+		t.Run(row.err, func(t *testing.T) {
+			args := dispatchArgs()
+			row.edit(args)
+			m, err := runDispatch(t, args, true)
+			require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+row.err)
+			require.ElementsMatch(t, []string{gcpProviderType, randomProviderType, tailscaleProviderType}, m.Types())
+		})
+	}
+}
+
+func TestDispatchDatabaseAvailabilityTypeReachesTheInstance(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		value *string
+		want  string
+	}{{nil, "ZONAL"}, {pulumi.StringRef("ZONAL"), "ZONAL"}, {pulumi.StringRef("REGIONAL"), "REGIONAL"}} {
+		t.Run(row.want, func(t *testing.T) {
+			args := dispatchArgs()
+			args.DatabaseAvailabilityType = row.value
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			settings := m.One(t, "gcp:sql/databaseInstance:DatabaseInstance").Inputs.Mappable()["settings"].(map[string]any)
+			require.Equal(t, row.want, settings["availabilityType"])
+		})
+	}
+}
+
+func TestDispatchDatabaseTierReachesTheInstance(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		value *string
+		want  string
+	}{{nil, "db-custom-4-15360"}, {pulumi.StringRef("db-custom-2-7680"), "db-custom-2-7680"}} {
+		t.Run(row.want, func(t *testing.T) {
+			args := dispatchArgs()
+			args.DatabaseTier = row.value
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			settings := m.One(t, "gcp:sql/databaseInstance:DatabaseInstance").Inputs.Mappable()["settings"].(map[string]any)
+			require.Equal(t, row.want, settings["tier"])
+		})
+	}
+}

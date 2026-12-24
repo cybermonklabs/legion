@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When a page refreshes its reads, it queues the reads it can send at once with the ones the page
+  reports on the screen first. An ask card that is not on or near the screen reads its thread only
+  when it comes near the screen. The Conversation keeps the focused control in place when another
+  card grows from its own read, on the page or in a reading column.
+time: 2026-12-10T01:43:54Z
+custom:
+  Issue: conversation-card-reads

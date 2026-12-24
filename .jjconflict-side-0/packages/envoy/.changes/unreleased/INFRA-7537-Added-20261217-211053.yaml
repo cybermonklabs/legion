@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  Dispatch serves `envoy_dispatch_http_request_duration_seconds` on its API port's `/metrics`: a
+  histogram of the server's time for each request it writes a request line for, labelled `method`
+  (a mounted method, `HEAD` beside `GET`, else `other`), `route` (the mounted pattern) and `code`
+  (the status class, `1xx` to `5xx`). A reply is timed to the end of its last write; a websocket
+  upgrade, an event stream or an attachment to its first byte. Its 26 buckets run from 5 ms to 60 s
+  and hold 0.3, 0.5, 1, 2 and 2.5 s. A request whose series exists takes no lock and no allocation
+  to time; the probes, `/metrics` and the web app's pages and files write no request line and are
+  not timed.
+time: 2026-12-17T21:10:53Z
+custom:
+  Issue: INFRA-7537

@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The `using-dispatch` skill this plugin ships says, in "Keep waits visible", that a wait that only
+  another change's deploy needs, where the same deployment workflows apply both changes, takes no
+  `blocked_by` link and holds no start, merge or acceptance. A wait on another issue's code keeps
+  its `blocked_by` link. Deploys are ordered by a reviewed scoped read or a separately reviewed
+  stack reference inside the existing credential authority boundary: preview reads the actual
+  property, only the update refuses a stale one, and a real preview that fails on an absent
+  resource stays red and is recorded as a defect that ordinary CI does not wait on.
+time: 2026-12-08T02:08:41Z
+custom:
+  Issue: deploy-wait-holds-nothing

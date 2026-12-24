@@ -1,0 +1,442 @@
+package pmdoc
+
+import (
+	"errors"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/reearth/ygo/crdt"
+)
+
+func TestRenderBoundsAbsurdTableSpans(t *testing.T) {
+	oneCellRows := func(rows, colspan int, rowspan func(index int) int) *Node {
+		spans := make([][][2]int, rows)
+		for index := range spans {
+			spans[index] = [][2]int{{colspan, rowspan(index)}}
+		}
+		return spanTable(spans...)
+	}
+	toTheEnd := func(rows int) func(int) int { return func(index int) int { return rows - index } }
+	one := func(int) int { return 1 }
+	for _, test := range []struct {
+		name     string
+		tables   func() []*Node
+		width    int
+		allocate bool
+	}{
+		{name: "rowspan past the last row", tables: func() []*Node {
+			return []*Node{spanTable([][2]int{{1, 1}, {1, 1}}, [][2]int{{1, 2_000_000}, {1, 1}})}
+		}},
+		{name: "a colspan on every row", tables: func() []*Node { return []*Node{oneCellRows(1000, 1000, one)} }},
+		{name: "rowspans stacked to the end", tables: func() []*Node { return []*Node{oneCellRows(1000, 1, toTheEnd(1000))} }},
+		{name: "a cell spanning 1,000 columns and rows", tables: func() []*Node {
+			spans := [][][2]int{{{1000, 1000}}}
+			for range 999 {
+				spans = append(spans, [][2]int{{1, 1}})
+			}
+			return []*Node{spanTable(spans...)}
+		}},
+		{name: "gaps up to a rowspan", tables: func() []*Node {
+			spans := [][][2]int{{{999, 1}, {1, 1001}}}
+			for range 1000 {
+				spans = append(spans, [][2]int{{1, 1}})
+			}
+			return []*Node{spanTable(spans...)}
+		}},
+		{name: "many tables", allocate: true, tables: func() []*Node {
+			tables := make([]*Node, 500)
+			for index := range tables {
+				tables[index] = spanTable([][2]int{{1, 1}}, [][2]int{{2_000_000, 1}})
+			}
+			return tables
+		}},
+		{name: "a row of wide spans under a one-cell header", width: 1099, tables: func() []*Node {
+			spans := [][][2]int{{{1, 1}}}
+			for range 20 {
+				spans = append(spans, [][2]int{{1, 1}})
+			}
+			wide := make([][2]int, 100)
+			for index := range wide {
+				wide[index] = [2]int{1000, 1}
+			}
+			return []*Node{spanTable(append(spans, wide)...)}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc := &Node{Type: "doc", Children: test.tables()}
+			held := 0
+			Walk(doc, func(node *Node) bool {
+				if node.Type == "table_cell" || node.Type == "table_header" {
+					held++
+				}
+				return true
+			})
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			markdown, err := Render(doc)
+			runtime.ReadMemStats(&after)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if empty, most := emptyCells(markdown), 2*maxSpanCells+held; empty > most {
+				t.Errorf("Render wrote %d empty cells, want at most %d", empty, most)
+			}
+			if got := headerWidth(markdown); test.width != 0 && got != test.width {
+				t.Errorf("the header is written %d cells wide, want %d", got, test.width)
+			}
+			if allocated, most := after.TotalAlloc-before.TotalAlloc, uint64(2*maxSpanCells+held)<<10; test.allocate && allocated > most {
+				t.Errorf("Render allocated %d MiB, want at most %d", allocated>>20, most>>20)
+			}
+		})
+	}
+}
+
+func TestBlockChecksSpendNoSpanBudgetForEachBlock(t *testing.T) {
+	var blocks []*Node
+	for range 4 {
+		spans := [][][2]int{{{1000, 100}}}
+		for range 99 {
+			spans = append(spans, [][2]int{{1, 1}})
+		}
+		blocks = append(blocks, spanTable(spans...))
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for _, block := range blocks {
+		back := ReadBackBlock(block)
+		if back.Read != nil {
+			t.Fatal(back.Read)
+		}
+		if back.Shape != nil && !errors.Is(back.Shape, ErrSchema) {
+			t.Fatal(back.Shape)
+		}
+	}
+	runtime.ReadMemStats(&after)
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<20 {
+		t.Fatalf("the checks over %d tables allocated %d MiB, want at most 64", len(blocks), allocated>>20)
+	}
+}
+
+func TestAReadBackReadsATableInItsShapeWhenItsRowsHoldAsManyCells(t *testing.T) {
+	t.Parallel()
+	if err := ReadBackBlock(spanTable([][2]int{{2, 1}}, [][2]int{{2, 1}})).Shape; err != nil {
+		t.Errorf("a header cell over a body cell, each spanning two columns: %v, want the table's shape", err)
+	}
+	if err := ReadBackBlock(spanTable([][2]int{{1, 1}, {1, 1}}, [][2]int{{2, 1}})).Shape; !errors.Is(err, ErrSchema) {
+		t.Errorf("a two-cell header over one body cell spanning both: %v, want it read back as another shape", err)
+	}
+}
+
+func spanTable(rows ...[][2]int) *Node {
+	table := &Node{Type: "table"}
+	for index, spans := range rows {
+		kind, rowType := "table_cell", "table_row"
+		if index == 0 {
+			kind, rowType = "table_header", "table_header_row"
+		}
+		row := &Node{Type: rowType}
+		for _, span := range spans {
+			row.Children = append(row.Children, spanCell(kind, span[0], span[1]))
+		}
+		table.Children = append(table.Children, row)
+	}
+	return table
+}
+
+func spanCell(kind string, colspan, rowspan int) *Node {
+	return &Node{
+		Type:     kind,
+		Attrs:    Attrs{Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(float64(colspan)), Colwidth: Null[[]float64](), Rowspan: Some(float64(rowspan))}},
+		Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "x"}}}},
+	}
+}
+
+func emptyCells(markdown string) int {
+	empty := 0
+	for _, line := range strings.Split(markdown, "\n") {
+		if !strings.HasPrefix(line, "| ") {
+			continue
+		}
+		for _, cell := range strings.Split(strings.TrimSuffix(strings.TrimPrefix(line, "| "), " |"), " | ") {
+			if cell == "" {
+				empty++
+			}
+		}
+	}
+	return empty
+}
+
+func headerWidth(markdown string) int {
+	first, _, _ := strings.Cut(markdown, "\n")
+	return strings.Count(first, "|") - 1
+}
+
+func TestRenderWritesAColspanAsWideAsTheEditorDraws(t *testing.T) {
+	t.Parallel()
+	header := &Node{Type: "table_header_row"}
+	for range 1500 {
+		header.Children = append(header.Children, spanCell("table_header", 1, 1))
+	}
+	body := &Node{Type: "table_row", Children: []*Node{spanCell("table_cell", 1500, 1)}}
+	markdown, err := Render(&Node{Type: "doc", Children: []*Node{{Type: "table", Children: []*Node{header, body}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(markdown, "\n"), "\n")
+	if cells := strings.Count(lines[len(lines)-1], "|") - 1; cells != maxColspan {
+		t.Fatalf("the body row is written %d cells wide, want %d", cells, maxColspan)
+	}
+}
+
+func TestRenderWritesASpanAsAPeersUpdateCarriesIt(t *testing.T) {
+	t.Parallel()
+	source := crdt.New()
+	fragment := source.GetXmlFragment("prosemirror")
+	tree := &Node{Type: "doc", Children: []*Node{spanTable([][2]int{{1, 1}, {1, 1}}, [][2]int{{2, 1}})}}
+	if err := source.TransactE(func(txn *crdt.Transaction) error {
+		return Update(txn, fragment, tree)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	peer := crdt.New()
+	if err := crdt.ApplyUpdateV1(peer, crdt.EncodeStateAsUpdateV1(source, nil), nil); err != nil {
+		t.Fatal(err)
+	}
+	peerFragment := peer.GetXmlFragment("prosemirror")
+	table := peerFragment.Children()[0].(*crdt.YXmlElement)
+	row := table.Children()[1].(*crdt.YXmlElement)
+	cell := row.Children()[0].(*crdt.YXmlElement)
+	if colspan := cell.GetAttributeValues()["colspan"]; colspan != int64(2) {
+		t.Fatalf("peer Yjs colspan = %#v (%T), want int64(2)", colspan, colspan)
+	}
+	read, err := Read(peerFragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if colspan := attrsOf[TableCellAttrs](read.Children[0].Children[1].Children[0].Attrs.Core).Colspan; colspan != Some(2.0) {
+		t.Fatalf("the typed read carries colspan %#v, want 2", colspan)
+	}
+	markdown, err := Render(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "| x | x |\n| --- | --- |\n| x |  |\n"; markdown != want {
+		t.Fatalf("Render() = %q, want %q", markdown, want)
+	}
+}
+
+func TestRenderWritesTableCellPipesAsTheBrowserEditorReadsThem(t *testing.T) {
+	t.Parallel()
+	fx := fixtureNamed(t, "table-cell-pipes")
+	tree, err := FromJSON(fx.PMJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := Parse(fx.Markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !parsed.Equal(tree) {
+		got, _ := parsed.JSON()
+		t.Fatalf("Parse() of the fixture = %s, want the browser editor's reading, %s", got, fx.PMJSON)
+	}
+	markdown, err := Render(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Replace(fx.Markdown, "| even run \\\\| ends the cell |", "| even run \\ | ends the cell |", 1); markdown != want {
+		t.Fatalf("Render() = %q, want %q", markdown, want)
+	}
+	back, err := Parse(markdown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !back.Equal(tree) {
+		got, _ := back.JSON()
+		t.Fatalf("Parse(Render()) = %s, want the fixture's tree, %s", got, fx.PMJSON)
+	}
+}
+
+func TestRenderWritesACodePipeAfterAnOddRunOfBackslashesAsTextAfterTheCode(t *testing.T) {
+	t.Parallel()
+	code, strong := Mark{Type: "inlineCode"}, Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}}
+	authored := Mark{Type: "proofAuthored", Attrs: MarkAttrs{Core: RecordMarkAttrs{By: Some("human:alice")}}}
+	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
+	const table = "| Cmd | Note |\n| --- | --- |\n| run | x |\n"
+	for _, test := range []struct {
+		name    string
+		header  bool
+		cell    []*Node
+		written string
+		back    []*Node
+	}{
+		{name: "one backslash", cell: []*Node{text("a\\|b", code)}, written: "`a\\`\\|`b`",
+			back: []*Node{text("a\\", code), text("|"), text("b", code)}},
+		{name: "one backslash in a header cell", header: true, cell: []*Node{text("a\\|b", code)}, written: "`a\\`\\|`b`",
+			back: []*Node{text("a\\", code), text("|"), text("b", code)}},
+		{name: "three backslashes", cell: []*Node{text("a\\\\\\|b", code)}, written: "`a\\\\\\`\\|`b`",
+			back: []*Node{text("a\\\\\\", code), text("|"), text("b", code)}},
+		{name: "two such pipes in a row", cell: []*Node{text("a\\|\\|b", code)}, written: "`a\\`\\|`\\`\\|`b`",
+			back: []*Node{text("a\\", code), text("|"), text("\\", code), text("|"), text("b", code)}},
+		{name: "the pipe ending the code", cell: []*Node{text("\\|", code)}, written: "`\\`\\|",
+			back: []*Node{text("\\", code), text("|")}},
+		{name: "a grep alternation's code", cell: []*Node{text("grep -n 'one\\|two' notes.txt", code)},
+			written: "`grep -n 'one\\`\\|`two' notes.txt`",
+			back:    []*Node{text("grep -n 'one\\", code), text("|"), text("two' notes.txt", code)}},
+		{name: "bold code", cell: []*Node{text("a\\|b", strong, code)}, written: "**`a\\`\\|`b`**",
+			back: []*Node{text("a\\", strong, code), text("|", strong), text("b", strong, code)}},
+		{name: "the backslash ending the code node before, in one span", cell: []*Node{text("a\\", code, authored), text("|b", code)}, written: "`a\\`\\|`b`",
+			back: []*Node{text("a\\", code), text("|"), text("b", code)}},
+		{name: "code holding a pipe", cell: []*Node{text("a|b", code)}, written: "`a\\|b`"},
+		{name: "code holding a pipe after two backslashes", cell: []*Node{text("a\\\\|b", code)}, written: "`a\\\\\\|b`"},
+		{name: "text holding a backslash before a pipe", cell: []*Node{text("a\\|b")}, written: "a\\\\\\|b"},
+		{name: "code ending in a backslash before a pipe in text", cell: []*Node{text("a\\", code), text("|b")}, written: "`a\\`\\|b"},
+		{name: "bold code ending in a backslash before code in a span of its own", cell: []*Node{text("a\\", strong, code), text("|b", code)}, written: "**`a\\`**`\\|b`"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc, err := Parse(table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, want := 1, "| Cmd | Note |\n| --- | --- |\n| run | "+test.written+" |\n"
+			if test.header {
+				row, want = 0, "| Cmd | "+test.written+" |\n| --- | --- |\n| run | x |\n"
+			}
+			doc.Children[0].Children[row].Children[1].Children[0].Children = test.cell
+			markdown, err := Render(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if markdown != want {
+				t.Fatalf("Render() = %q, want %q", markdown, want)
+			}
+			back, err := Parse(markdown)
+			if err != nil {
+				t.Fatalf("Parse(%q) = %v", markdown, err)
+			}
+			if len(back.Children) != 1 || len(back.Children[0].Children) != 2 {
+				t.Fatalf("Parse(%q) reads %d blocks, want the table", markdown, len(back.Children))
+			}
+			for index, read := range back.Children[0].Children {
+				if len(read.Children) != 2 {
+					t.Fatalf("Parse(%q) reads row %d holding %d cells, want 2", markdown, index, len(read.Children))
+				}
+			}
+			cell := back.Children[0].Children[row].Children[1].Children[0]
+			wantBack := test.back
+			if wantBack == nil {
+				wantBack = test.cell
+			}
+			if !inlineEqual(wantBack, cell.Children) {
+				got, _ := cell.JSON()
+				t.Fatalf("Parse(%q) reads the cell as %s", markdown, got)
+			}
+			if wrote := TextContent(doc.Children[0].Children[row].Children[1]); TextContent(cell) != wrote {
+				t.Fatalf("the cell reads back holding %q, want every character of %q", TextContent(cell), wrote)
+			}
+		})
+	}
+}
+
+func TestTableCodePipesNamesTheCellAndWhatToWriteInstead(t *testing.T) {
+	t.Parallel()
+	code := Mark{Type: "inlineCode"}
+	text := func(value string, marks ...Mark) []*Node { return []*Node{{Type: "text", Text: value, Marks: marks}} }
+	for _, test := range []struct {
+		name, markdown string
+		row, column    int
+		cell           []*Node
+		span           bool
+		says           []string
+	}{
+		{name: "a body cell", markdown: "| Cmd | Note |\n| --- | --- |\n| run | x |\n", row: 1, column: 1, cell: text("git log \\| wc -l", code),
+			says: []string{`table "t1" holds code in row 1, column 1 (under the header "Note") whose text has a | right after a backslash, "git log \| wc -l"`, `drop the backslash before the |, or end the code before the | and write the | as text`}},
+		{name: "a header cell", markdown: "| Cmd | Note |\n| --- | --- |\n| run | x |\n", row: 0, column: 1, cell: text("a\\|b", code),
+			says: []string{`table "t1" holds code in row 0, column 1 (the header row)`}},
+		{name: "a cell under a spanning header", markdown: "| Owner | x |\n| --- | --- |\n| a | b |\n", row: 1, column: 1, span: true, cell: text("a\\|b", code),
+			says: []string{`row 1, column 1 (under the header "Owner")`}},
+		{name: "a table in a quote", markdown: "> | Cmd | Note |\n> | --- | --- |\n> | run | x |\n", row: 1, column: 0, cell: text("a\\\\\\|b", code),
+			says: []string{`table "t1" holds code in row 1, column 0 (under the header "Cmd")`, `"a\\\|b"`}},
+		{name: "code holding a pipe", markdown: "| Cmd | Note |\n| --- | --- |\n| run | x |\n", row: 1, column: 1, cell: text("a|b", code)},
+		{name: "code holding a pipe after two backslashes", markdown: "| Cmd | Note |\n| --- | --- |\n| run | x |\n", row: 1, column: 1, cell: text("a\\\\|b", code)},
+		{name: "text holding a backslash before a pipe", markdown: "| Cmd | Note |\n| --- | --- |\n| run | x |\n", row: 1, column: 1, cell: text("a\\|b")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc, err := Parse(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var table *Node
+			Walk(doc, func(node *Node) bool {
+				if node.Type == "table" {
+					table = node
+				}
+				return table == nil
+			})
+			table.Attrs.BlockID = Some("t1")
+			if test.span {
+				header := table.Children[0]
+				cell := attrsOf[TableCellAttrs](header.Children[0].Attrs.Core)
+				cell.Colspan = Some(2.0)
+				header.Children[0].Attrs.Core = cell
+				header.Children = header.Children[:1]
+			}
+			table.Children[test.row].Children[test.column].Children[0].Children = test.cell
+			cells, err := TableCodePipes(doc.Children[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.says == nil {
+				if len(cells) != 0 {
+					t.Fatalf("TableCodePipes() = %v, want none", cells)
+				}
+				return
+			}
+			if len(cells) != 1 {
+				t.Fatalf("TableCodePipes() = %v, want one", cells)
+			}
+			if !errors.Is(cells[0], ErrSchema) {
+				t.Fatalf("TableCodePipes() = %v, want a schema refusal", cells[0])
+			}
+			for _, says := range test.says {
+				if !strings.Contains(cells[0].Error(), says) {
+					t.Errorf("TableCodePipes() = %q, want it to say %q", cells[0], says)
+				}
+			}
+		})
+	}
+}
+
+func TestTableCodePipesFindsEverySpanInDocumentOrder(t *testing.T) {
+	t.Parallel()
+	doc, err := Parse("> | Cmd | Note |\n> | --- | --- |\n> | run | x |\n>\n> text\n>\n> | Key |\n> | --- |\n> | y |\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quote := doc.Children[0]
+	first, second := quote.Children[0], quote.Children[2]
+	code := []Mark{{Type: "inlineCode"}}
+	first.Children[1].Children[1].Children[0].Children = []*Node{
+		{Type: "text", Text: "a\\|b", Marks: code}, {Type: "text", Text: " or "}, {Type: "text", Text: "a\\|b", Marks: code},
+	}
+	first.Children[1].Children[0].Children[0].Children = []*Node{{Type: "text", Text: "a|b", Marks: code}}
+	second.Children[0].Children[0].Children[0].Children = []*Node{{Type: "text", Text: "c\\\\\\|d", Marks: code}}
+	cells, err := TableCodePipes(quote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []TableCodePipe{
+		{Table: first, Row: 1, Column: 1, Code: "a\\|b"},
+		{Table: first, Row: 1, Column: 1, Code: "a\\|b"},
+		{Table: second, Row: 0, Column: 0, Code: "c\\\\\\|d"},
+	}
+	if len(cells) != len(want) {
+		t.Fatalf("TableCodePipes() = %v, want %v", cells, want)
+	}
+	for index := range want {
+		if cells[index] != want[index] {
+			t.Errorf("TableCodePipes()[%d] = %+v, want %+v", index, cells[index], want[index])
+		}
+	}
+}

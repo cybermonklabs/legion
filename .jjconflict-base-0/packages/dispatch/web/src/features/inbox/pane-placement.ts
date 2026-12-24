@@ -1,0 +1,54 @@
+import { mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
+import { COLUMN_LIMIT_MS, COLUMN_QUIET_MS } from "./column-limit";
+
+const READER_ACTIONS = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
+
+export interface SectionHold {
+  readonly drawing: () => void;
+  readonly release: () => void;
+  readonly writes: () => boolean;
+}
+
+export function holdSection(
+  column: HTMLElement,
+  bounds?: { limitMs?: number; quietMs?: number }
+): SectionHold {
+  const limitMs = bounds?.limitMs ?? COLUMN_LIMIT_MS;
+  const quietMs = bounds?.quietMs ?? COLUMN_QUIET_MS;
+  let writes = true;
+  let quiet: number | undefined;
+  let limit: number | undefined;
+  const release = () => {
+    if (!writes) {
+      return;
+    }
+    writes = false;
+    window.clearTimeout(quiet);
+    window.clearTimeout(limit);
+    for (const type of READER_ACTIONS) {
+      column.removeEventListener(type, release, true);
+    }
+  };
+  const settled = () => {
+    if (!writes) {
+      return;
+    }
+    if (mermaidDrawsWaiting()) {
+      quiet = window.setTimeout(settled, quietMs);
+      return;
+    }
+    release();
+  };
+  const drawing = () => {
+    if (!writes) {
+      return;
+    }
+    window.clearTimeout(quiet);
+    quiet = window.setTimeout(settled, quietMs);
+    limit ??= window.setTimeout(release, limitMs);
+  };
+  for (const type of READER_ACTIONS) {
+    column.addEventListener(type, release, { capture: true, passive: true });
+  }
+  return { drawing, release, writes: () => writes };
+}

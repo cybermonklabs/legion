@@ -1,0 +1,31 @@
+-- pgmigrate:non-transactional
+-- 20261211052443_issue_sessions_session.up.sql
+--
+-- Serves legionfacts' sessionIssues (legionfacts/feeds.go): reads the
+-- issues that each session a page of the Legion facts consumer retitled wrote on, from
+-- 20261204124950's issue_sessions by session_id, one index entry for each (issue, session) pair it
+-- answers. The table's primary key, (issue_key, session_id), serves a read by issue.
+--
+-- issue_sessions holds exactly the pairs that events holds for a session actor and an issue key
+-- (20261204124951's triggers and store.FillIssueSessions, which boot runs before the facts
+-- consumer starts), so the read answers the issues each session wrote on.
+--
+-- No key or predicate may use a column that changes after insert: 20261204124951's triggers
+-- update a pair's first_at and delete a pair, but never change its session_id or issue_key, the
+-- two columns this index keys, so the index makes no update of first_at non-HOT.
+--
+-- Cost on production: about 90,000 pairs, about 15 MB with
+-- the primary key, so this index is of the same order. Each first event of a session on an issue
+-- inserts one pair, and so one entry here; a later event of the pair writes nothing to the table.
+-- Dispatch builds it at boot, before it serves, inside its startup probe's 30 minutes
+-- (infra/gcp/dispatch_kube.go).
+--
+-- Built concurrently outside the runner's transaction because the deferred trigger of every
+-- session event's insert writes issue_sessions at commit, and a plain build holds SHARE on it,
+-- which holds off each of those commits for as long as the build reads the table.
+-- The concurrent build takes SHARE UPDATE
+-- EXCLUSIVE, which holds off no ordinary read or write of issue_sessions. A failed build leaves an
+-- INVALID index of this name, which the runner drops with DROP INDEX CONCURRENTLY and builds again
+-- on the next attempt.
+create index concurrently if not exists issue_sessions_session
+    on issue_sessions (session_id, issue_key);

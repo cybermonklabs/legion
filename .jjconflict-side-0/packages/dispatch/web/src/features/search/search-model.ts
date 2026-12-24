@@ -1,0 +1,58 @@
+import { SEARCH_OPERATORS, SEARCH_RESULT_KINDS } from "@legion/contracts/dispatch-api-constants";
+import type { SearchOperator, SearchOwner, SearchResult, SearchResultKind } from "../../api/types";
+
+export function searchResultKind(value: string): SearchResultKind | undefined {
+  return SEARCH_RESULT_KINDS.find((known) => known === value);
+}
+
+export function searchOperators(read: readonly string[] | null | undefined): SearchOperator[] {
+  return SEARCH_OPERATORS.filter((known) => read?.includes(known) === true);
+}
+
+export interface ResultGroup {
+  readonly owner: SearchOwner;
+  readonly results: SearchResult[];
+}
+
+export function groupResults(results: readonly SearchResult[]): ResultGroup[] {
+  const groups = new Map<string, ResultGroup>();
+
+  for (const result of results) {
+    const { owner } = result;
+    const ownerKey =
+      owner.kind === "issue" ? `issue:${owner.key ?? ""}` : `document:${owner.artifact_id ?? ""}`;
+    const group = groups.get(ownerKey);
+    if (group === undefined) {
+      groups.set(ownerKey, { owner, results: [result] });
+    } else {
+      group.results.push(result);
+    }
+  }
+
+  return [...groups.values()];
+}
+
+export function firstHighlightTerm(query: string): string | undefined {
+  for (const token of query.trim().split(/\s+/u)) {
+    if (token === "" || token.startsWith("-") || token.toLowerCase() === "or") {
+      continue;
+    }
+    const term = token.replace(/^"+|"+$/gu, "");
+    if (term !== "") {
+      return term;
+    }
+  }
+  return undefined;
+}
+
+export function stepActive(index: number, delta: 1 | -1, count: number): number {
+  return count === 0 ? 0 : (index + delta + count) % count;
+}
+
+export function kindLabel(kind: SearchResultKind): "issue" | "doc" | "comment" | "ask" | "message" {
+  return kind === "document" ? "doc" : kind;
+}
+
+export function optionId(result: SearchResult): string {
+  return `search-option-${result.kind}-${result.id}`;
+}

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `agent-secrets result-grant`'s refusals of the broker's answer quote no text the broker chose. Of the answer's `error` they print a registered code alone (an OAuth error code such as `invalid_request`, or a Google API status) and otherwise say that the error is not printed; a refusal by the broker says that its `error_description` is not printed; an `issued_token_type` other than the proxy placeholder's and an unusable `expires_in` are named without their value; and an answer the client cannot decode says that the decoder's error is not printed. These lines print on stderr before the `::add-mask::` lines, which a GitHub job's log shows, so an answer that repeated the placeholder in one of those members showed it there unmasked. The exit status, which refusal is printed and every other line are unchanged.
+time: 2026-12-23T10:37:06Z
+custom:
+    Issue: INFRA-8091

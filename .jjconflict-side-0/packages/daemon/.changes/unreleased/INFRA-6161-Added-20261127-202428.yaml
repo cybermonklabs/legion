@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `internal/ompsessions` adds `Titles`, `Describe` and `DescribeFile` to read Oh My Pi session metadata.
+  `Titles` reads titles and headers from the session table. `Describe` and `DescribeFile` also read role claims from session content and files.
+  `internal/ompdirs` adds `SessionsDir`. The tmux launcher calls it in place of its own directory lookup.
+  The running daemon does not use the new metadata readers yet. Its behavior is unchanged.
+time: 2026-11-27T20:24:28Z
+custom:
+    Issue: INFRA-6161

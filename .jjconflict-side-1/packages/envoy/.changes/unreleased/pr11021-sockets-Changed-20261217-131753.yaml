@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A document socket is held to the document's count of deletes from its upgrade to its room's
+  close. A page without the `document-delete` capability is refused `409 EARLIER_PAGE_REFUSED` at
+  its socket's upgrade once the document has been deleted, marked or restored, and keeps its
+  editor and its typing offline. A page with the capability that carries a count below the
+  document's, or no count once the document has been deleted, is closed with 4410 before any sync.
+  The socket's token step reads the count again, with no lock: a delete and a restore that
+  committed since the socket's admission close it before any answer to its token, 4410 for a page
+  with the capability and 4412 for an earlier page, and no answer reaches the page before the
+  close. A delete closes every socket of its document's room before the room's eviction ends them,
+  4410 for a page with the capability and 4412 for an earlier page, never 4409.
+time: 2026-12-17T13:17:53Z
+custom:
+    Issue: pr11021

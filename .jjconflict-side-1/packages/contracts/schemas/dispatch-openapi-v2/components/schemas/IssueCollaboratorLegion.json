@@ -1,0 +1,34 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "replaced_at": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "replaced_by": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "role": {
+      "type": "string"
+    },
+    "role_token": {
+      "type": "string"
+    },
+    "started_at": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "role",
+    "role_token",
+    "started_at",
+    "replaced_by",
+    "replaced_at"
+  ],
+  "type": "object"
+}

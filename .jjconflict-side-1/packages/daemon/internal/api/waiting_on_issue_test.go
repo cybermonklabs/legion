@@ -1,0 +1,65 @@
+package api
+
+import (
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+var waitingOnIssueKind = record.LineWaitingOnIssue.String()
+
+func waitingOnIssueMember() Issue {
+	holds := false
+	since := time.Date(2026, 11, 10, 15, 11, 32, 0, time.UTC)
+	return Issue{Key: "LEGION-213", Phase: phase.Implementing, Status: "in_progress",
+		WaitingLine: &WaitingLineView{Place: 3, Length: 3, Part: "returned", Kind: waitingOnIssueKind,
+			PartPlace: 2, PartLength: 2, HoldsSlot: &holds, Since: &since,
+			Reason: "It gave its admission slot back to wait on LEGION-7 at 2026-11-10T15:11:32Z."}}
+}
+
+func TestWaitingOnIssueKindIsServedFromItsContract(t *testing.T) {
+	t.Parallel()
+	state := whyAndLineFieldsState()
+	issues := make(map[string]Issue, len(state.Issues)+1)
+	for key, issue := range state.Issues {
+		issues[key] = issue
+	}
+	issues["LEGION-213"] = waitingOnIssueMember()
+	state.Issues = issues
+	full := lineFieldsOf(t, *state.Issues["LEGION-213"].WaitingLine)
+
+	below := stateFrom(t, state, statePodAddr+":4100", podClaims(waitingOnIssueContract-1))
+	served := waitingLineFieldsServed(t, below)
+	want := make(map[string]string, len(full))
+	for name, value := range full {
+		if name != "kind" {
+			want[name] = value
+		}
+	}
+	if !reflect.DeepEqual(served["LEGION-213"], want) {
+		t.Errorf("the pod at %d is served LEGION-213's %s as %v, want every field but kind, %v",
+			waitingOnIssueContract-1, WaitingLineField, served["LEGION-213"], want)
+	}
+	for key, issue := range state.Issues {
+		if key == "LEGION-213" || issue.WaitingLine == nil {
+			continue
+		}
+		if member := lineFieldsOf(t, *issue.WaitingLine); !reflect.DeepEqual(served[key], member) {
+			t.Errorf("the pod at %d is served %s's %s as %v, want it whole, %v: its kind is not this contract's",
+				waitingOnIssueContract-1, key, WaitingLineField, served[key], member)
+		}
+	}
+	if state.Issues["LEGION-213"].WaitingLine.Kind != waitingOnIssueKind {
+		t.Errorf("the strip wrote through to the state the source answered: its member's kind is %q",
+			state.Issues["LEGION-213"].WaitingLine.Kind)
+	}
+
+	at := stateFrom(t, state, statePodAddr+":4100", podClaims(waitingOnIssueContract))
+	if got := waitingLineFieldsServed(t, at)["LEGION-213"]; !reflect.DeepEqual(got, full) {
+		t.Errorf("the pod at %d is served LEGION-213's %s as %v, want it whole, %v",
+			waitingOnIssueContract, WaitingLineField, got, full)
+	}
+}

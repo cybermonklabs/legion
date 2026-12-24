@@ -1,0 +1,403 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/ciphertest"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/cipher"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+const (
+	releasePodUID  = "pod-uid-released"
+	releaseIssue   = "LEGION-450"
+	releaseSession = "ses-released"
+	releaseFile    = "/sessions/released.jsonl"
+	releaseRoute   = "/v1/oauth/exchange/pod-sessions/release"
+	releaseWarning = "supervise: the secrets broker did not release a claim's session names; they stay held"
+)
+
+func newBrokerRig(t *testing.T, options ...ciphertest.Option) *ciphertest.Rig {
+	t.Helper()
+	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" && (os.Getenv("TEST_SRCDIR") != "" || os.Getenv("GITHUB_ACTIONS") == "true") {
+		t.Fatal("BROKER_TEST_DATABASE_URL is unset; the target's PostgreSQL service sets it")
+	}
+	return ciphertest.NewRig(t, options...)
+}
+
+type releaseProxy struct {
+	t      *testing.T
+	broker *httputil.ReverseProxy
+	held   func() []supervise.Hold
+
+	mu       sync.Mutex
+	down     bool
+	calls    []string
+	releases []seenRelease
+}
+
+type seenRelease struct {
+	sessions []string
+	held     []supervise.Hold
+}
+
+func (p *releaseProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	p.calls = append(p.calls, r.Method+" "+r.URL.Path)
+	down := p.down
+	p.mu.Unlock()
+	if r.Method == http.MethodPost && r.URL.Path == releaseRoute {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			p.t.Errorf("read the release's body: %v", err)
+		}
+		var body struct {
+			Sessions []string `json:"sessions"`
+		}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			p.t.Errorf("the release's body %q is not JSON: %v", raw, err)
+		}
+		seen := seenRelease{sessions: body.Sessions, held: p.held()}
+		p.mu.Lock()
+		p.releases = append(p.releases, seen)
+		p.mu.Unlock()
+		if down {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("no healthy upstream"))
+			return
+		}
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(raw)), int64(len(raw))
+	}
+	p.broker.ServeHTTP(w, r)
+}
+
+func (p *releaseProxy) setDown(down bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.down = down
+}
+
+func (p *releaseProxy) seen() ([]string, []seenRelease) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.calls), slices.Clone(p.releases)
+}
+
+type sleepClock struct {
+	stillClock
+	mu    sync.Mutex
+	slept []time.Duration
+}
+
+func (c *sleepClock) Sleep(ctx context.Context, d time.Duration) error {
+	c.mu.Lock()
+	c.slept = append(c.slept, d)
+	c.mu.Unlock()
+	return ctx.Err()
+}
+
+func (c *sleepClock) waits() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.slept)
+}
+
+type releaseRig struct {
+	t           *testing.T
+	ctx         context.Context
+	broker      *ciphertest.Rig
+	proxy       *releaseProxy
+	st          *store.Store
+	token       claim.Token
+	key         *ecdsa.PrivateKey
+	operatorAPI http.Handler
+	logs        *syncBuffer
+	clock       *sleepClock
+}
+
+func newReleaseRig(t *testing.T, exchange bool) *releaseRig {
+	t.Helper()
+	broker := newBrokerRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	pool := isolatedOutboxPool(t)
+	putOutboxIssue(t, pool, record.NewStore(), record.Issue{Key: releaseIssue, Repo: "acme/widgets", DefaultBranch: "main",
+		GitHubRepo: "acme/widgets", Project: "LEGION", Tree: releaseIssue, Title: "Release", Phase: phase.Testing, Generation: 1,
+		Status: "testing", Rank: "U"})
+	st := outboxTreeStore(t, pool, releaseIssue)
+	token := mustClaimToken(t, releaseIssue, claim.RoleTester)
+
+	target, err := url.Parse(broker.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := &releaseProxy{t: t, broker: httputil.NewSingleHostReverseProxy(target), held: func() []supervise.Hold {
+		holds, err := st.ClaimHolds(context.Background(), "legion", token)
+		if err != nil {
+			t.Errorf("read the claim's names as the release arrives: %v", err)
+		}
+		return holds
+	}}
+	server := httptest.NewServer(proxy)
+	t.Cleanup(server.Close)
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte(broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secrets := config.AgentSecretsConfig{URL: server.URL, TokenFile: tokenFile, Audience: "agent-secrets"}
+	if exchange {
+		secrets.ExchangeAudience = "legion-broker-exchange"
+	}
+	registrar := newRegistrar(secrets, &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile, Log: quietLogger()})
+	if (registrar != nil) != exchange {
+		t.Fatalf("newRegistrar with exchange_audience %q answered %v", secrets.ExchangeAudience, registrar)
+	}
+
+	logs, clock := &syncBuffer{}, &sleepClock{}
+	rt, conns := fake.NewRuntime(), fake.NewConns()
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
+	sup.deps = supervise.Deps{
+		Runtime: rt, Conns: conns, Store: st, Specs: outboxSpecs{}, Clock: clock, Log: slog.New(slog.NewTextHandler(logs, nil)),
+		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:       supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 2, RPC: 5 * time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		PluginContract: api.DaemonAPIVersion(),
+		Secrets:        enrollsEveryPod{},
+		Registrar:      registrar,
+		RefreshGate:    supervise.NewRefreshGate(0),
+	}
+	t.Cleanup(sup.stop)
+	rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
+		Runtime: runtime.RuntimeSandbox, Claim: token, Incarnation: runtime.SandboxIncarnation(releasePodUID, 1),
+		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-450", PodUID: releasePodUID, Container: runtime.IssuePodContainer, Generation: 1},
+	}})
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: releaseIssue, Issue: releaseIssue,
+		Role: claim.RoleTester, State: supervise.StateQueued}, "")
+	if err != nil {
+		t.Fatalf("create %s: %v", token, err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	podToken := broker.MintAccountPodToken(t, ciphertest.ExchangeRolesAccount, releasePodUID, time.Hour)
+	conn := fake.NewConn()
+	conn.SetAgentSecretsToken(podToken)
+	conns.Register(token, conn)
+	handle := func(events ...supervise.Event) {
+		t.Helper()
+		for _, ev := range events {
+			if err := machine.Handle(ctx, ev); err != nil {
+				t.Fatalf("handle %T: %v", ev, err)
+			}
+		}
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+	}
+	handle(
+		supervise.RequestSpawn{Claim: token},
+		supervise.StreamHello{Claim: token, Generation: 1, AgentSecrets: &supervise.AgentSecretsIdentity{Thumbprint: keyThumbprint(t, key), PodToken: podToken}},
+		supervise.RequestRegister{Claim: token, Generation: 1, Session: releaseSession, SessionFile: releaseFile, PluginContract: api.DaemonAPIVersion()},
+		supervise.RequestReady{Claim: token, Generation: 1, Session: releaseSession},
+	)
+	r := &releaseRig{t: t, ctx: ctx, broker: broker, proxy: proxy, st: st, token: token, key: key, logs: logs, clock: clock,
+		operatorAPI: api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, OperatorToken: freshSessionOperatorToken, Log: quietLogger()}).Handler}
+	if exchange {
+		if err := r.trade(); err != nil {
+			t.Fatalf("the pod's trade under %s while the daemon's registration of it is live = %v, want it admitted", releaseSession, err)
+		}
+	}
+	handle(
+		supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator},
+		supervise.RequestForgetSession{Claim: token, Session: releaseSession, By: supervise.SuspendedByOperator},
+	)
+	if !slices.Contains(r.holds(), sessionHold) {
+		t.Fatalf("the claim holds %v after it forgot %s, want that session's id among them", r.holds(), releaseSession)
+	}
+	return r
+}
+
+var sessionHold = supervise.Hold{Kind: supervise.HoldSessionID, Name: releaseSession}
+
+func keyThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
+	t.Helper()
+	sum, err := (&jose.JSONWebKey{Key: &key.PublicKey}).Thumbprint(crypto.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(sum)
+}
+
+func (r *releaseRig) trade() error {
+	r.t.Helper()
+	subject, err := cipherclient.MachineIdentity(getenvOf(map[string]string{
+		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
+		cipherclient.MachineTokenFileVar: writeSecret(r.t, "exchange-token", r.broker.MintSubjectToken(r.t, ciphertest.ExchangeRolesAccount, releasePodUID)),
+	}))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	client, err := cipherclient.New(cipherclient.Config{BrokerURL: cipheraddr.New(r.broker.URL), Key: r.key, Session: releaseSession, Subject: subject})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	_, err = client.Token(r.ctx)
+	return err
+}
+
+func (r *releaseRig) release() *httptest.ResponseRecorder {
+	r.t.Helper()
+	request := httptest.NewRequest(http.MethodPost, "/legion/v1/operator/claims/"+string(r.token)+"/release-names", nil)
+	request.Header.Set("Authorization", "Bearer "+freshSessionOperatorToken)
+	recorder := httptest.NewRecorder()
+	r.operatorAPI.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func (r *releaseRig) freed(recorder *httptest.ResponseRecorder) api.ReleasedNames {
+	r.t.Helper()
+	if recorder.Code != http.StatusOK {
+		r.t.Fatalf("the release = %d %s, want 200", recorder.Code, recorder.Body)
+	}
+	var released api.ReleasedNames
+	if err := json.Unmarshal(recorder.Body.Bytes(), &released); err != nil {
+		r.t.Fatalf("decode the release's answer %s: %v", recorder.Body, err)
+	}
+	return released
+}
+
+func (r *releaseRig) holds() []supervise.Hold {
+	r.t.Helper()
+	holds, err := r.st.ClaimHolds(r.ctx, "legion", r.token)
+	if err != nil {
+		r.t.Fatalf("read the claim's names: %v", err)
+	}
+	return holds
+}
+
+func TestAReleaseTellsTheBrokerBeforeItFreesTheNames(t *testing.T) {
+	t.Parallel()
+	r := newReleaseRig(t, true)
+
+	released := r.freed(r.release())
+
+	if !slices.Contains(released.Freed, api.ReleasedName{Kind: string(supervise.HoldSessionID), Name: releaseSession}) || released.Checked != supervise.CheckedByBroker {
+		t.Fatalf("the release answered %+v, want %s freed, checked %q", released, releaseSession, supervise.CheckedByBroker)
+	}
+	if slices.Contains(r.holds(), sessionHold) {
+		t.Fatalf("after the release the store still holds %s for the claim", releaseSession)
+	}
+	err := r.trade()
+	var refused *cipherclient.RefusedError
+	if !errors.As(err, &refused) || refused.Code != "invalid_grant" || !strings.Contains(refused.Description, releaseSession) {
+		t.Fatalf("after the release, the pod's trade under %s = %v, want it refused invalid_grant naming %s: the broker still honours the daemon's registration of the session it freed", releaseSession, err, releaseSession)
+	}
+	_, releases := r.proxy.seen()
+	if len(releases) != 1 || !slices.Equal(releases[0].sessions, []string{releaseSession}) {
+		t.Fatalf("the broker saw the releases %+v, want one naming %s alone, the one name of kind session the release frees", releases, releaseSession)
+	}
+	if !slices.Contains(releases[0].held, sessionHold) {
+		t.Fatalf("as the broker saw the release of %s, the store held %v for the claim: it freed the name before the broker released it", releaseSession, releases[0].held)
+	}
+}
+
+func TestAReleaseTheBrokerDoesNotAnswerKeepsTheNames(t *testing.T) {
+	t.Parallel()
+	r := newReleaseRig(t, true)
+	held := r.holds()
+	r.proxy.setDown(true)
+
+	recorder := r.release()
+
+	if got := r.holds(); !slices.Equal(got, held) {
+		t.Fatalf("while the broker does not answer the release, the store holds %v for the claim, want every name it held, %v", got, held)
+	}
+	if body := recorder.Body.String(); recorder.Code != http.StatusServiceUnavailable || !strings.Contains(body, "no healthy upstream") || !strings.Contains(body, "run it again") {
+		t.Fatalf("the release the broker does not answer = %d %s, want 503 naming the broker's reason and saying to run it again", recorder.Code, body)
+	}
+	_, releases := r.proxy.seen()
+	if len(releases) != 3 {
+		t.Fatalf("the broker was asked the release %d times, want 3", len(releases))
+	}
+	for i, release := range releases {
+		if !slices.Equal(release.sessions, []string{releaseSession}) {
+			t.Errorf("attempt %d asked the broker to release %v, want %s alone", i+1, release.sessions, releaseSession)
+		}
+	}
+	if waits, want := r.clock.waits(), []time.Duration{time.Second, 2 * time.Second}; !slices.Equal(waits, want) {
+		t.Errorf("the release waited %v between its attempts, want %v", waits, want)
+	}
+	var warned []string
+	for _, line := range strings.Split(r.logs.String(), "\n") {
+		if strings.Contains(line, "level=WARN") && strings.Contains(line, releaseWarning) {
+			warned = append(warned, line)
+		}
+	}
+	if len(warned) != 3 {
+		t.Fatalf("the release logged %d Warn lines %q, want one for each of its 3 attempts:\n%s", len(warned), releaseWarning, r.logs.String())
+	}
+	for i, line := range warned {
+		for _, want := range []string{fmt.Sprintf("attempt=%d", i+1), "names=1", "503", "no healthy upstream"} {
+			if !strings.Contains(line, want) {
+				t.Errorf("the Warn line of attempt %d is %q, want it to name %s", i+1, line, want)
+			}
+		}
+	}
+
+	r.proxy.setDown(false)
+	released := r.freed(r.release())
+	if !slices.Contains(released.Freed, api.ReleasedName{Kind: string(supervise.HoldSessionID), Name: releaseSession}) || slices.Contains(r.holds(), sessionHold) {
+		t.Fatalf("the release run again once the broker answers = %+v, want %s freed", released, releaseSession)
+	}
+}
+
+func TestAReleaseWithoutTheExchangeAsksNoBroker(t *testing.T) {
+	t.Parallel()
+	r := newReleaseRig(t, false)
+
+	released := r.freed(r.release())
+
+	if !slices.Contains(released.Freed, api.ReleasedName{Kind: string(supervise.HoldSessionID), Name: releaseSession}) || released.Checked != supervise.CheckedByBroker {
+		t.Fatalf("the release answered %+v, want %s freed, checked %q", released, releaseSession, supervise.CheckedByBroker)
+	}
+	if slices.Contains(r.holds(), sessionHold) {
+		t.Fatalf("after the release the store still holds %s for the claim", releaseSession)
+	}
+	if calls, _ := r.proxy.seen(); slices.Contains(calls, http.MethodPost+" "+releaseRoute) {
+		t.Fatalf("the daemon with no exchange_audience called the broker %v, want no call to %s", calls, releaseRoute)
+	}
+}

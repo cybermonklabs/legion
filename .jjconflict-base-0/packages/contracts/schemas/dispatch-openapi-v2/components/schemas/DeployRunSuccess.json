@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cancelled": {
+      "type": "integer"
+    },
+    "concluded": {
+      "type": "integer"
+    },
+    "rate": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "reached_production": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "concluded",
+    "reached_production",
+    "cancelled",
+    "rate"
+  ],
+  "type": "object"
+}

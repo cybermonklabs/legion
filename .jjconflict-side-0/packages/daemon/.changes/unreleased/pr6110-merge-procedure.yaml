@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The merger's merge-forward messages and its task at a merged head use one shared instruction.
+  They preserve the phase and tell the merger to merge or enqueue the new head once the repository's required checks pass, with no new review.
+time: 2026-12-06T20:47:29Z
+custom:
+    Issue: pr6110

@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Add `dispatch delivery-rank --project <KEY>` with `--body-json` or `--body-json-file` (`-` reads stdin).
+  The read-only POST prints the complete JSON answer, including unread results and fields a later server adds.
+  The request carries no idempotency key because Dispatch neither stores nor replays this read-only answer.
+  It works with block-mode AskGate without a marker. Raw API and proxy refusals name the new command.
+  A Dispatch refusal exits 1. Malformed JSON or an invalid body shape exits 2 before any request.
+time: 2026-12-08T01:08:48Z
+custom:
+  Issue: INFRA-8525

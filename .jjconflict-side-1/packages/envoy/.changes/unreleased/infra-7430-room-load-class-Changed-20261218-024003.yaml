@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A failed document room's warning, the refusal of a transaction's operation on a failed room, and
+  a failed document-room load are logged by a bounded class, never by the cause's message, which
+  can quote the document, an update, a credential or a panic's value. The room failure's warning
+  names the class (`unclassified` where no class applies), and each unsuccessful return of the
+  room-load hooks now logs `dispatch: a document room's load failed` with its stage (`load_doc` or
+  `on_load_document`) and class; a load refused because its room had already failed is classed
+  `room_failed`. A database answer is classed `postgres`, with its SQLSTATE code in a `sqlstate`
+  field. The publish of a committed live write and a failed settlement still log their own error,
+  with its message, before they fail the room. A document socket whose room cannot load still
+  gets 500 `room unavailable`, and the room keeps the cause itself, which its refusals wrap.
+time: 2026-12-18T02:40:03Z
+custom:
+  Issue: INFRA-7430

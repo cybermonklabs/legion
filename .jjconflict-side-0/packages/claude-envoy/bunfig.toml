@@ -1,0 +1,6 @@
+[test]
+preload = [
+  "../contracts/src/held-secrets-test-preload.ts",
+  "./tests/no-transpiler-cache-preload.ts",
+  "./tests/no-outside-services-preload.ts",
+]

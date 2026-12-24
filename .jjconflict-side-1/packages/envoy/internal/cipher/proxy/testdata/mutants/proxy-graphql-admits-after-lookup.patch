@@ -1,0 +1,9 @@
+# Resolve repository IDs before enforcing GraphQL admission, spending calls on refusals.
+# must fail: TestGraphQLPolicyRefusesBeforeRepositoryLookup
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -532,3 +532,3 @@
+ 		// Reject forbidden GraphQL requests before any installation spends a lookup.
+-		graphQLPath := info.host == s.gitHubAPIHost && request.Path == "/graphql"
++		graphQLPath := false && info.host == s.gitHubAPIHost && request.Path == "/graphql"
+ 		if graphQLPath {

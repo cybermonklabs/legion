@@ -1,0 +1,45 @@
+kind: Changed
+body: |-
+    The worker image pins the shared public leak check at `leak-check-v57`, replacing
+    `leak-check-v55`. `legion gh`'s read rule is proven against the new tag.
+    In a partial clone, the check's push mode fetches, in one request before each read, the
+    objects that read needs and the clone lacks: the pushed blobs, up to 2,048 at a time, the held
+    versions it compares lines against, and, in a treeless clone, each level of the destination's
+    trees, each from the first remote that git's own lazy fetch tries, with no time limit, as git's
+    own lazy fetch has none. Where that fetch fails, or leaves an object missing, the push is
+    refused with exit 2, naming the read and that remote, and so is a push under a relative or
+    quoted `GIT_ALTERNATE_OBJECT_DIRECTORIES` entry, at that fetch's check of what the clone
+    lacks. Before, `leak-check-v55` fetched only the held versions in one batch, tried each such
+    remote in turn under a 600-second bound, and left everything else, the pushed blobs, the trees
+    and each held version that batch did not bring, to one lazy fetch per object, which tries each
+    such remote in turn; so a push that only another promisor remote could serve can now be
+    refused where `leak-check-v55` went on. A fetched object is the object its id names, so a push
+    whose reads get their objects is decided as before. The check also matches each pushed line
+    against its rules before it looks the line up in public history, and runs a rule's regular
+    expression only on a blob that holds one of the rule's literal strings; neither changes a
+    verdict.
+    When gh cannot read the check's held fuzz target list, as a role's token cannot where its
+    App's installation does not reach the list's repository, the check now reads the list once
+    through the secrets broker (`agent-secrets GITHUB_READ`, narrowed to the list's repository, a
+    5-minute grant, at most 20 seconds) and keeps it under the same cache rules. In a pod whose
+    roles are enrolled with the broker, the gh guard then decides a write to a public OSS Verify
+    repository by the list's held names, where it refused every such write without the list;
+    where both reads fail, its refusal names both.
+    Without the list, the gh guard also finds the destination of a GraphQL mutation root field
+    outside its table: the nodes named by the variables of type `ID` the field's arguments use,
+    resolved by the names-only nodes read it already makes through `legion gh` for the table's
+    fields. A user, organization, bot, mannequin or team names no destination. Such a field was
+    refused before; it is still refused where a node does not resolve, where its repository is not
+    known or is a public OSS Verify repository, where no node is in a repository, and where the
+    field names its node only in the document or beside a string or an input object.
+    The `gh` read classification, the visibility and fork-parent lookups' gh calls, and the install
+    command forms are unchanged, and `legion gh` answers no new call: the broker reads do not go
+    through gh.
+
+    A deployment that names the check's manifest digest (`leak_check.manifest_sha256` in
+    `legion.yaml`, or `LEGION_LEAK_CHECK_MANIFEST_SHA256`) must set it to `leak-check-v57`'s
+    manifest digest, `9731df20a9cda3210c6a156abb2285774c92e18297de1ef3014696e6f50312ad`, in the
+    same change as the image. Under the old digest, a pod on this image starts no role agent.
+time: 2026-12-20T21:44:57Z
+custom:
+    Issue: INFRA-6484

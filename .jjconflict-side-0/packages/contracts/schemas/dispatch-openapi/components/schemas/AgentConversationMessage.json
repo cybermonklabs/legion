@@ -1,0 +1,117 @@
+{
+  "properties": {
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "body": {
+      "type": "string"
+    },
+    "body_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "broadcast_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "deleted_by": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "deliveries": {
+      "items": {
+        "$ref": "#/components/schemas/MessageDelivery"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "edited_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "in_reply_to": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "issue_key": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reply_block": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ReplyBlockWithTrees"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "send_request_key": {
+      "description": "The request key of a direct Send, returned only to its author acting as themselves.",
+      "type": "string"
+    },
+    "target": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "issue_key",
+    "author",
+    "body",
+    "target",
+    "in_reply_to",
+    "broadcast_id",
+    "created_at",
+    "edited_at",
+    "deleted_at",
+    "deleted_by",
+    "deliveries",
+    "reply_block"
+  ],
+  "type": "object"
+}

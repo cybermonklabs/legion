@@ -1,0 +1,5 @@
+kind: Added
+body: '`@legion/contracts/envoy-native` declares the role service''s chain endpoint (`src/envoy-native-role-chain.ts`): the chain request with its `kind`, its answer (`page`, `restart`, `unavailable` or `refused`), their codecs, `roleChainRowBytes` and `roleChainPageTake` under the 65,536-byte page bound, and the subject builders `roleChainSubject`, `roleChainReplyPrefix` and `parseRoleChainSubject` for the callers `catchup` and `fanout`, with shared vectors in `fixtures/envoy-native/role-chain.json` and `subjects.json`.'
+time: 2026-12-22T23:32:59.753513017Z
+custom:
+    Issue: INFRA-9524

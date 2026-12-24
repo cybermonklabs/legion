@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  Dispatch records which attempt of a workflow run its stored jobs were read for, in the new
+  column `delivery_runs.jobs_complete_attempt` (migration `20261216202029`). A jobs write stores
+  the jobs and that attempt only while the attempt it read is still the run's attempt, and
+  otherwise stores nothing and answers `ErrRunAttemptMoved`; a run write that changes the run's
+  attempt clears `jobs_complete` and the attempt. No read uses the column yet, so the delivery
+  reconcile still lists every concluded run's jobs.
+time: 2026-12-16T20:33:41Z
+custom:
+  Issue: INFRA-4192

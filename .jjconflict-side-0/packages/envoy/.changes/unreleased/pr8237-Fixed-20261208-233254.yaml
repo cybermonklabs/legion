@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `bus.limitedRead` leaves `readLimit` unchanged when a stream read answers `ErrRequestLostWithConnection` or `ErrReconnecting`, instead of doubling the timeout or resetting an elevated limit.
+time: 2026-12-08T23:32:54Z
+custom:
+    Issue: pr8237

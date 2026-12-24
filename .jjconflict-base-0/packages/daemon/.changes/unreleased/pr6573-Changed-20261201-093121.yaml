@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The intake decodes an `ask.resolved` marked `quiet` as no fact. Dispatch appends one, for each ask the close of an issue left closed, when a document of that closed issue is deleted (the ask becomes `document_deleted`) or restored (it becomes `withdrawn` again): the ask was closed and stays closed, so the daemon reads no person''s close from it.'
+time: 2026-12-01T09:31:21.854363444Z
+custom:
+    Issue: pr6573

@@ -1,0 +1,294 @@
+import { actorActText } from "@legion/contracts/actor-label";
+import { firstGrapheme } from "@legion/contracts/text-cut";
+import { Fragment, type ReactNode, useMemo } from "react";
+
+import type { Actor, AskResolution } from "../../api/types";
+import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
+import { inlineWarningText, pageStateText } from "../../theme/classes";
+import { askResolutionBadge } from "./actor";
+import { type AgentState, useAgentTitles, useRegistryTitles } from "./agent-registry";
+import {
+  AGENT_SPAN_CLASS,
+  type AgentRef,
+  type AgentStateWords,
+  type AgentVariant,
+  drawnSessionName,
+  isSessionActor,
+  type RegistryTitles,
+  resolveAgent,
+  SessionAgentName,
+} from "./SessionName";
+import { Timestamp } from "./Timestamp";
+
+const NO_TITLES: RegistryTitles = { title: () => undefined, titles: new Map() };
+
+function labelText(ref: AgentRef, registry: RegistryTitles): string {
+  const { attribution, name } = resolveAgent(ref, registry);
+  const acted =
+    "actor" in ref && ref.actor.kind === "user" ? actorActText(name, ref.actor.act) : name;
+  return `${acted}${attribution}`;
+}
+
+type AgentSubject =
+  | { actor: Actor; sessionId?: never; storedTitle?: never }
+  | { actor?: never; sessionId: string; storedTitle: string | undefined };
+
+type AgentNameProps = AgentSubject &
+  AgentVariant & {
+    author?: boolean;
+    className?: string;
+    inline?: boolean;
+    state?: AgentState | undefined;
+    stateWords?: AgentStateWords;
+  };
+
+export const UNRESPONSIVE_KEEPS_MESSAGES = "messages sent to it are stored until it answers";
+
+export function AgentUnresponsiveNote({
+  className,
+  lastSeen,
+  state,
+}: {
+  className?: string;
+  lastSeen: number | undefined;
+  state: AgentState;
+}): ReactNode {
+  const tooltips = useTooltips();
+  if (state !== "unresponsive") {
+    return null;
+  }
+  const seen = lastSeen === undefined ? undefined : new Date(lastSeen).toISOString();
+  return (
+    <span
+      className={`${className === undefined ? "" : `${className} `}${tooltips ? "shrink-0" : "min-w-0 max-w-full"} text-xs ${tooltips ? inlineWarningText : pageStateText.waiting}`}
+      data-testid="agent-unresponsive"
+      title={
+        tooltips
+          ? `This session has missed its heartbeats${seen === undefined ? "" : ` since ${new Date(seen).toLocaleString()}`}. It has not ended: it keeps its roles and claims, and ${UNRESPONSIVE_KEEPS_MESSAGES}.`
+          : undefined
+      }
+    >
+      Unresponsive
+      {seen === undefined ? null : (
+        <>
+          {" "}
+          · seen <Timestamp at={seen} />
+        </>
+      )}
+    </span>
+  );
+}
+
+export function AgentName(props: AgentNameProps): ReactNode {
+  const page = usePageWords();
+  if (props.sessionId !== undefined) {
+    return (
+      <SessionAgentName
+        className={props.className}
+        inline={props.inline}
+        state={props.state}
+        stateWords={props.stateWords}
+        subject={{ sessionId: props.sessionId, storedTitle: props.storedTitle }}
+        variant={props}
+      />
+    );
+  }
+  const { actor } = props;
+  if (!isSessionActor(actor)) {
+    const text = actor.kind === "user" ? actorActText(actor.id, actor.act) : actor.id;
+    const name = page === null ? text : markedPersonName(actor, props.author === true, text, page);
+    const named = props.kind === "control" ? props.control(name) : name;
+    return props.className === undefined ? named : <span className={props.className}>{named}</span>;
+  }
+  return (
+    <SessionAgentName
+      className={props.className}
+      inline={props.inline}
+      state={props.state}
+      stateWords={props.stateWords}
+      subject={{ actor }}
+      variant={props}
+    />
+  );
+}
+
+function agentInitials(name: string): string {
+  return name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => firstGrapheme(part).toUpperCase())
+    .join("");
+}
+
+export interface AgentText {
+  readonly cached: Pick<AgentText, "author" | "label" | "sessionShown" | "sessionText">;
+  readonly generation: unknown;
+  author(actor: Actor | undefined): string;
+  label(actor: Actor): string;
+  part(part: AgentPart): string;
+  sessionText(sessionId: string, storedTitle: string | undefined): string;
+  sessionShown(sessionId: string, storedTitle: string | undefined): string;
+  initials(actor: Actor): string;
+}
+
+export function actorLabelText(actor: Actor): string {
+  return labelText({ actor }, NO_TITLES);
+}
+
+function authorName(actor: Actor | undefined, registry: RegistryTitles, words: PageWords): string {
+  if (actor === undefined) return words.CONTROL_LABELS.unknown_author;
+  if (!isSessionActor(actor)) {
+    const { login, through } = personAuthor(actor, words);
+    return `${login}${through}`;
+  }
+  return drawnSessionName({ actor }, registry, words).name;
+}
+
+function personAuthor(
+  actor: Actor,
+  words: PageWords
+): { readonly login: string; readonly through: string } {
+  const session = actor.act?.session;
+  return session === undefined || session === ""
+    ? { login: actorActText(actor.id, actor.act), through: "" }
+    : { login: actor.id, through: `, acting through ${words.AUTHOR_KIND_WORDS.agent}` };
+}
+
+function markedPersonName(
+  actor: Actor,
+  author: boolean,
+  text: string,
+  words: PageWords
+): ReactNode {
+  if (!author) {
+    return (
+      <span className={AGENT_SPAN_CLASS} {...words.authorText}>
+        {text}
+      </span>
+    );
+  }
+  const { login, through } = personAuthor(actor, words);
+  return (
+    <>
+      <span className={AGENT_SPAN_CLASS} {...words.authorText}>
+        {login}
+      </span>
+      {through === "" ? null : <span {...words.pageChrome}>{through}</span>}
+    </>
+  );
+}
+
+export function useAgentText(...sources: readonly [unknown, ...unknown[]]): AgentText {
+  const { name, registry } = useAgentTitles(...sources);
+  const cached = useCachedLabels(registry);
+  return useMemo(() => {
+    const nameRef = (ref: AgentRef) => {
+      if (!("actor" in ref)) name(ref.sessionId);
+      else if (isSessionActor(ref.actor)) name(ref.actor.id);
+    };
+    const label = (ref: AgentRef) => {
+      nameRef(ref);
+      return labelText(ref, registry);
+    };
+    return {
+      cached,
+      generation: name,
+      author: (actor: Actor | undefined) => {
+        if (actor !== undefined) nameRef({ actor });
+        return cached.author(actor);
+      },
+      initials: (actor: Actor) => {
+        nameRef({ actor });
+        return agentInitials(resolveAgent({ actor }, registry).name);
+      },
+      label: (actor: Actor) => label({ actor }),
+      part: (part: AgentPart) => (typeof part === "string" ? part : label(part)),
+      sessionShown: (sessionId: string, storedTitle: string | undefined) => {
+        name(sessionId);
+        return cached.sessionShown(sessionId, storedTitle);
+      },
+      sessionText: (sessionId: string, storedTitle: string | undefined) => {
+        name(sessionId);
+        return cached.sessionText(sessionId, storedTitle);
+      },
+    };
+  }, [cached, name, registry]);
+}
+
+export function useCachedAgentText(): AgentText["cached"] {
+  return useCachedLabels(useRegistryTitles());
+}
+
+function useCachedLabels(registry: RegistryTitles): AgentText["cached"] {
+  const page = usePageWords();
+  return useMemo<AgentText["cached"]>(
+    () => ({
+      author: (actor) =>
+        page === null
+          ? actor === undefined
+            ? ""
+            : labelText({ actor }, registry)
+          : authorName(actor, registry, page),
+      label: (actor) => labelText({ actor }, registry),
+      sessionShown: (sessionId, storedTitle) =>
+        drawnSessionName({ sessionId, storedTitle }, registry, page).name,
+      sessionText: (sessionId, storedTitle) =>
+        resolveAgent({ sessionId, storedTitle }, registry).name,
+    }),
+    [page, registry]
+  );
+}
+
+function resolutionFrame(resolution: AskResolution): readonly [before: string, after: string] {
+  if (resolution.kind === "withdrawn") return ["Withdrawn when ", " closed the issue"];
+  if (resolution.kind === "declined") return ["", " declined to answer"];
+  return [`${askResolutionBadge(resolution)} by `, ""];
+}
+
+export function AskResolutionLine({
+  agent,
+  resolution,
+}: {
+  agent?: "link" | "static";
+  resolution: AskResolution;
+}): ReactNode {
+  const [before, after] = resolutionFrame(resolution);
+  return (
+    <>
+      {before}
+      <AgentName actor={resolution.actor} inline kind={agent} />
+      {after}
+    </>
+  );
+}
+
+export type AgentPart = string | AgentRef;
+
+export function AgentParts({
+  parts,
+  text,
+}: {
+  parts: readonly AgentPart[];
+  text?: (part: string, index: number) => ReactNode;
+}): ReactNode {
+  return parts.map((part, index) => (
+    // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
+    <Fragment key={index}>
+      {typeof part === "string" ? (
+        text === undefined ? (
+          part
+        ) : (
+          text(part, index)
+        )
+      ) : (
+        <AgentName {...part} inline />
+      )}
+    </Fragment>
+  ));
+}
+
+export function askResolutionParts(resolution: AskResolution): AgentPart[] {
+  const [before, after] = resolutionFrame(resolution);
+  return [before, { actor: resolution.actor }, after];
+}

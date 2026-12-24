@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A search of a project reads its keyword candidates several times faster where the project is
+  small: each scan of the BM25 read first tests a row's own project label, so a row of another
+  project, which pg_textsearch hands back before any narrowing, costs one comparison rather than
+  the test of its vector and its owner probes. The read answers the same rows in the same order
+  with the same scores. On production on 2026-12-17 a search of a 594-item project read in 0.5 to
+  1.1 s instead of 9.8 to 15.2 s, which had run such searches out of their 15 s bound.
+time: 2026-12-17T04:44:53Z
+custom:
+  Issue: INFRA-8556

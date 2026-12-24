@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  Dispatch starts with `DISPATCH_AGENT_TOKEN` unset, empty or nothing but whitespace. It then
+  accepts no shared agent token: a request that presents a former value gets 401, as any unknown
+  bearer does, and every caller presents a credential of its own (a personal token, a
+  service-account token, a broker-issued token or a signed-in person's cookie). Set, the setting
+  behaves as before: every listed value is accepted, and startup refuses an empty or repeated
+  entry. `envoy-dispatch settings` now marks the setting not required.
+
+  The envoy-infra component `gcp:Dispatch` takes a new optional input, `sharedAgentToken`, `true`
+  by default. With it `false`, the component declares no random password `<hostname>-agent-token`,
+  puts no `DISPATCH_AGENT_TOKEN` in the Secret `<hostname>-dispatch` or in any container, and
+  gives the output `agentToken` as the empty string, so the Dispatch it deploys accepts no shared
+  agent token. Unset or `true`, the component renders as before. `clusterOnly` refuses the input
+  by name. Set it `false` only with an envoy image that carries the Dispatch change above: an
+  older `envoy-dispatch` refuses to start without the setting.
+time: 2026-12-02T23:20:00Z
+custom:
+    Issue: pr6903

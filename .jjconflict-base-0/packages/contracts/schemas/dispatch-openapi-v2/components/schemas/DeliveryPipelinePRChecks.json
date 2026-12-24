@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "failing_jobs": {
+      "items": {
+        "$ref": "#/components/schemas/DeliveryFailingJob"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "run": {
+      "$ref": "#/components/schemas/DeliveryTiming"
+    },
+    "slowest_jobs": {
+      "items": {
+        "$ref": "#/components/schemas/DeliveryJobTiming"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "run",
+    "slowest_jobs",
+    "failing_jobs"
+  ],
+  "type": "object"
+}

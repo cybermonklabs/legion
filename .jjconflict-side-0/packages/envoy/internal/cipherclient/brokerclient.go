@@ -1,0 +1,848 @@
+package cipherclient
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/oauth2"
+
+	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/oauthrefusal"
+	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redirects"
+	"github.com/sjawhar/envoy/internal/serverwait"
+)
+
+const (
+	TokenPath              = "/v1/oauth/token"
+	GrantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+
+	CredentialRenewBefore = 15 * time.Minute
+	SignInAskEvery        = CredentialRenewBefore / 3
+	liveMargin            = 10 * time.Second
+	defaultRetryWait      = 15 * time.Second
+	maxRetryWait          = 5 * time.Minute
+	liveRetryLeast        = time.Second
+	unregisteredLogEvery  = 30 * time.Minute
+	maxRetryAfter         = time.Minute
+	callBound             = 2 * time.Minute
+	issuerUnavailable     = "ISSUER_UNAVAILABLE"
+)
+
+type Token struct {
+	AccessToken         string
+	TokenType           string
+	Expiry              time.Time
+	CredentialID        string
+	CredentialExpiresAt time.Time
+	Scope               string
+	ApproveRequest      *ApproveRequest
+	renewsAt            time.Time
+}
+
+type ApproveRequest struct {
+	State           string
+	Code            string
+	ExpiresAt       time.Time
+	VerificationURI string
+}
+
+type RefusedError struct {
+	Status            int
+	Code, Description string
+	Identity          string
+	answer            oauth2.RetrieveError
+}
+
+func newRefusedError(identity string, status int, code, description string) *RefusedError {
+	return &RefusedError{
+		Status: status, Code: code, Description: description, Identity: identity,
+		answer: oauth2.RetrieveError{
+			Response:         &http.Response{StatusCode: status, Status: fmt.Sprintf("%d %s", status, http.StatusText(status))},
+			ErrorCode:        code,
+			ErrorDescription: description,
+		},
+	}
+}
+
+func refusedIdentity(s Source) string {
+	if person, ok := s.(*PersonIdentity); ok {
+		return person.Describe()
+	}
+	return "this machine's identity"
+}
+
+func (e *RefusedError) Error() string { return e.PrintableText() }
+
+func (e *RefusedError) PrintableText() string {
+	identity := e.Identity
+	if identity == "" {
+		identity = "the identity traded"
+	}
+	status := 0
+	if e.answer.Response != nil {
+		status = e.answer.Response.StatusCode
+	}
+	if e.answer.ErrorDescription == "" {
+		return fmt.Sprintf("the secrets broker refused %s: HTTP %d %s", identity, status, e.answer.ErrorCode)
+	}
+	return fmt.Sprintf("the secrets broker refused %s: HTTP %d %s: %s", identity, status, e.answer.ErrorCode, e.answer.ErrorDescription)
+}
+
+func (e *RefusedError) Unwrap() error { return &e.answer }
+
+func (e *RefusedError) Permanent() bool {
+	switch {
+	case oauthrefusal.Outage(e.Status), e.Code == "invalid_dpop_proof", e.Code == "use_dpop_nonce", e.PodSessionUnregistered(),
+		e.Code == oauthwire.MembershipHeld:
+		return false
+	}
+	return true
+}
+
+func (e *RefusedError) PodSessionUnregistered() bool {
+	return e.Code == "invalid_grant" && strings.HasPrefix(e.Description, oauthwire.PodSessionNotRegistered+":")
+}
+
+func IsFinalRefusal(err error) bool {
+	var refused *RefusedError
+	return (errors.As(err, &refused) && refused.Permanent()) || errors.Is(err, ErrSignInEnded)
+}
+
+type UnavailableError struct {
+	Status           int
+	OAuthError, Code string
+	RetryAfter       time.Duration
+	text, unquoted   string
+}
+
+func (e *UnavailableError) Error() string { return e.text }
+
+func (e *UnavailableError) IssuerUnavailable() bool { return e.Code == issuerUnavailable }
+
+type outageGate struct {
+	until  time.Time
+	outage *UnavailableError
+}
+
+type Config struct {
+	BrokerURL            cipheraddr.Address
+	Key                  *ecdsa.PrivateKey
+	Subject              Source
+	Actor                Source
+	Session              string
+	Projects             []string
+	NoLauncherCredential bool
+	Scope                string
+	AsOf                 string
+	ApproveRequest       bool
+	HTTP                 *http.Client
+	UserAgent            string
+	Log                  *slog.Logger
+	Now                  func() time.Time
+	After                func(time.Duration) <-chan time.Time
+}
+
+type Client struct {
+	brokerURL            cipheraddr.Address
+	key                  *ecdsa.PrivateKey
+	subject              Source
+	actor                Source
+	session              string
+	file                 *tokenFile
+	projects             string
+	noLauncherCredential bool
+	scope                string
+	asOf                 string
+	approveRequest       bool
+	http                 *http.Client
+	userAgent            string
+	log                  *slog.Logger
+	now                  func() time.Time
+	after                func(time.Duration) <-chan time.Time
+	wake                 chan struct{}
+
+	mu   sync.Mutex
+	held atomic.Pointer[Token]
+	gate atomic.Pointer[outageGate]
+}
+
+func WithoutTrailingSlashes(raw string) string { return strings.TrimRight(raw, "/") }
+
+func New(cfg Config) (*Client, error) {
+	brokerURL := cipheraddr.New(WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL.Raw())))
+	switch {
+	case brokerURL.Empty():
+		return nil, errors.New("brokerclient: no broker URL")
+	case cfg.Key == nil:
+		return nil, errors.New("brokerclient: no DPoP key: a trade is judged on a proof of the caller's own key")
+	case cfg.Subject == nil:
+		return nil, errors.New("brokerclient: no subject token source: nothing names the identity to trade")
+	}
+	if oauthwire.ValidProjects(cfg.Projects) != nil {
+		return nil, fmt.Errorf("brokerclient: the projects to trade for are not at most %d project keys, sorted and each named once", oauthwire.MaxProjects)
+	}
+	client := &Client{
+		wake:                 make(chan struct{}, 1),
+		brokerURL:            brokerURL,
+		key:                  cfg.Key,
+		subject:              cfg.Subject,
+		actor:                cfg.Actor,
+		session:              cfg.Session,
+		projects:             oauthwire.JoinProjects(cfg.Projects),
+		noLauncherCredential: cfg.NoLauncherCredential,
+		scope:                cfg.Scope,
+		asOf:                 cfg.AsOf,
+		approveRequest:       cfg.ApproveRequest,
+		http:                 cfg.HTTP,
+		userAgent:            cfg.UserAgent,
+		log:                  cfg.Log,
+		now:                  cfg.Now,
+		after:                cfg.After,
+	}
+	if client.http == nil {
+		client.http = http.DefaultClient
+	}
+	if client.now == nil {
+		client.now = time.Now
+	}
+	if client.after == nil {
+		client.after = time.After
+	}
+	return client, nil
+}
+
+func (c *Client) Key() *ecdsa.PrivateKey { return c.key }
+
+func (c *Client) Now() time.Time { return c.now() }
+
+func (c *Client) Token(ctx context.Context) (*Token, error) {
+	if c.file != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return c.file.token(c.session, c.now)
+	}
+	return waitOut(ctx, c, func() (*Token, error) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.token(ctx)
+	})
+}
+
+func (c *Client) token(ctx context.Context) (*Token, error) {
+	held := c.held.Load()
+	now := c.now()
+	if held != nil && now.Before(held.renewsAt) {
+		return held, nil
+	}
+	if _, outage := c.outageLeft(now); outage != nil {
+		if held != nil && now.Before(held.Expiry) {
+			return held, nil
+		}
+		c.held.Store(nil)
+		return nil, outage
+	}
+	token, err := c.tradeHeld(ctx)
+	if err == nil {
+		return token, nil
+	}
+	if held := c.held.Load(); held != nil && c.now().Before(held.Expiry) {
+		c.logRetried(ctx, err, held, "the token in hand is still live")
+		return held, nil
+	}
+	c.held.Store(nil)
+	return nil, err
+}
+
+func waitOut[T any](ctx context.Context, c *Client, attempt func() (T, error)) (T, error) {
+	started := c.now()
+	end, deadlined := started.Add(callBound), false
+	if deadline, ok := ctx.Deadline(); ok {
+		end, deadlined = started.Add(time.Until(deadline)), true
+	}
+	var none T
+	for {
+		answer, err := attempt()
+		var outage *UnavailableError
+		if !errors.As(err, &outage) {
+			return answer, err
+		}
+		now := c.now()
+		left, waiting := c.outageLeft(now)
+		switch {
+		case waiting == nil:
+			return answer, err
+		case !now.Add(left).Before(end):
+			bound := "this call's deadline"
+			if !deadlined {
+				bound = fmt.Sprintf("the %s a call with no deadline tries for", callBound)
+			}
+			return none, fmt.Errorf("%w; tried for %s, and the wait of %s the broker asked for runs past %s", err, now.Sub(started), left, bound)
+		}
+		select {
+		case <-ctx.Done():
+			return none, fmt.Errorf("%w; tried for %s, until the call's context ended", err, c.now().Sub(started))
+		case <-c.after(left):
+		}
+	}
+}
+
+func (c *Client) outageLeft(now time.Time) (time.Duration, *UnavailableError) {
+	if gate := c.gate.Load(); gate != nil && now.Before(gate.until) {
+		return gate.until.Sub(now), gate.outage
+	}
+	return 0, nil
+}
+
+func (c *Client) waitOutage(ctx context.Context) bool {
+	for {
+		left, outage := c.outageLeft(c.now())
+		if outage == nil {
+			return true
+		}
+		if !c.sleep(ctx, left) {
+			return false
+		}
+	}
+}
+
+func (c *Client) live() *Token {
+	if held := c.held.Load(); held != nil && c.now().Add(liveMargin).Before(held.Expiry) {
+		return held
+	}
+	return nil
+}
+
+func (c *Client) Drop(token *Token) {
+	if token == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if held := c.held.Load(); held != nil && held.AccessToken == token.AccessToken {
+		c.held.Store(nil)
+	}
+}
+
+func (c *Client) Run(ctx context.Context, onToken func(context.Context, *Token) error) error {
+	if c.file != nil {
+		return errTokenFileTrade
+	}
+	wait := defaultRetryWait
+	var since, logged time.Time
+	for {
+		if !c.waitOutage(ctx) {
+			return nil
+		}
+		c.mu.Lock()
+		token, err := c.tradeHeld(ctx)
+		held := c.held.Load()
+		c.mu.Unlock()
+		switch {
+		case err == nil:
+			if !since.IsZero() {
+				c.logf(ctx, "the secrets broker answered this pod's session once it was registered",
+					"session", c.session, "waited", c.now().Sub(since))
+			}
+			wait = defaultRetryWait
+			since, logged = time.Time{}, time.Time{}
+			if err := onToken(ctx, token); err != nil {
+				return err
+			}
+			if !c.sleep(ctx, token.renewsAt.Sub(c.now())) {
+				return nil
+			}
+			continue
+		case ctx.Err() != nil:
+			return nil
+		}
+		var refused *RefusedError
+		isRefusal := errors.As(err, &refused)
+		now := c.now()
+		left, _ := c.outageLeft(now)
+		step := retryStep(wait, left, held, now)
+		switch {
+		case IsFinalRefusal(err):
+			return err
+		case isRefusal && refused.PodSessionUnregistered():
+			if since.IsZero() {
+				since = now
+			}
+			if logged.IsZero() || now.Sub(logged) >= unregisteredLogEvery {
+				c.logf(ctx, "the secrets broker has no registration for this pod's session yet; trading again until it lands",
+					"session", c.session, "waited", now.Sub(since), "error", err.Error(), "in", step.String())
+				logged = now
+			}
+		default:
+			c.logRetried(ctx, err, held, "asking again", "in", step.String())
+		}
+		if !c.sleep(ctx, step) {
+			return nil
+		}
+		if wait *= 2; wait > maxRetryWait {
+			wait = maxRetryWait
+		}
+	}
+}
+
+func (c *Client) RenewalAt(token *Token) time.Time {
+	if token.renewsAt.IsZero() {
+		return c.renewalAt(token, c.now())
+	}
+	return token.renewsAt
+}
+
+func retriedTrade(err error) (string, []any) {
+	var refused *RefusedError
+	if errors.As(err, &refused) {
+		return "the secrets broker refused a trade, which a later trade may cure",
+			[]any{"status", refused.Status, "code", refused.Code, "error", err.Error()}
+	}
+	return "a trade got no usable answer from the secrets broker", []any{"error", err.Error()}
+}
+
+func (c *Client) logRetried(ctx context.Context, err error, held *Token, then string, extra ...any) {
+	what, attrs := retriedTrade(err)
+	attrs = append(attrs, extra...)
+	due, named := credentialDueAt(held)
+	if !named || c.now().Before(due) {
+		c.logf(ctx, what+"; "+then, attrs...)
+		return
+	}
+	c.logAt(ctx, slog.LevelWarn, what+"; "+then+", but the launcher credential in hand expires soon: once it has, the broker renews no machine's own session and no person's sign-in session enrolled under it, and each ends one lease later unless a later trade lands first",
+		append([]any{"credential_id", held.CredentialID, "credential_expires_at", held.CredentialExpiresAt.UTC().Format(time.RFC3339)}, attrs...)...)
+}
+
+func credentialDueAt(token *Token) (due time.Time, named bool) {
+	if token == nil || token.CredentialExpiresAt.IsZero() {
+		return time.Time{}, false
+	}
+	return token.CredentialExpiresAt.Add(-CredentialRenewBefore), true
+}
+
+func (c *Client) renewalAt(token *Token, now time.Time) time.Time {
+	at := halfLeft(token.Expiry, now)
+	if due, named := credentialDueAt(token); named && token.CredentialExpiresAt.After(now) {
+		if credential := renewalBy(due, token.CredentialExpiresAt, now); credential.Before(at) {
+			at = credential
+		}
+	}
+	return at
+}
+
+func halfLeft(end, now time.Time) time.Time {
+	if left := end.Sub(now); left > 0 {
+		return now.Add(left / 2)
+	}
+	return now
+}
+
+func renewalBy(due, end, now time.Time) time.Time {
+	if !end.After(now) {
+		return now
+	}
+	if half := halfLeft(end, now); half.After(due) {
+		return half
+	}
+	return due
+}
+
+func retryStep(wait, outage time.Duration, held *Token, now time.Time) time.Duration {
+	if held != nil && now.Before(held.Expiry) {
+		wait = min(wait, max(liveRetryLeast, held.Expiry.Sub(now)/2))
+	}
+	return max(wait, outage)
+}
+
+func (c *Client) sleep(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	select {
+	case <-ctx.Done():
+		return false
+	case <-c.wake:
+		return true
+	case <-c.after(d):
+		return true
+	}
+}
+
+func (c *Client) Wake() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *Client) logf(ctx context.Context, message string, args ...any) {
+	c.logAt(ctx, slog.LevelInfo, message, args...)
+}
+
+func (c *Client) logAt(ctx context.Context, level slog.Level, message string, args ...any) {
+	if c.log == nil {
+		return
+	}
+	c.log.Log(ctx, level, message, append([]any{"broker", c.brokerURL, "identity", c.subject.Describe()}, args...)...)
+}
+
+func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
+	token, err := c.trade(ctx)
+	switch {
+	case err == nil:
+		c.held.Store(token)
+	case IsFinalRefusal(err):
+		c.held.Store(nil)
+	}
+	return token, err
+}
+
+func (c *Client) trade(ctx context.Context) (*Token, error) {
+	subject, subjectType, err := c.subject.Token(ctx)
+	if err != nil {
+		return nil, err
+	}
+	form := url.Values{
+		"grant_type":         {GrantTypeTokenExchange},
+		"client_id":          {oauthwire.ExchangeClientID},
+		"subject_token":      {subject},
+		"subject_token_type": {subjectType},
+	}
+	if c.session != "" {
+		form.Set(oauthwire.FormSession, c.session)
+	}
+	if c.projects != "" {
+		form.Set(oauthwire.FormProjects, c.projects)
+	}
+	if c.scope != "" {
+		form.Set("scope", c.scope)
+	}
+	if c.asOf != "" {
+		form.Set(oauthwire.FormAsOf, c.asOf)
+	}
+	if c.approveRequest {
+		form.Set(oauthwire.FormApprove, "true")
+	}
+	if c.noLauncherCredential {
+		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
+	}
+	if c.actor != nil {
+		actor, actorType, err := c.actor.Token(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("read the machine this person signed in on: %w", err)
+		}
+		if actorType == oauthwire.SubjectTokenTypeGoogle {
+			actorType = oauthwire.ActorTokenTypeMachine
+		}
+		form.Set("actor_token", actor)
+		form.Set("actor_token_type", actorType)
+	}
+	answer, err := c.post(ctx, form)
+	if err != nil {
+		return nil, err
+	}
+	c.logf(ctx, "traded an identity for one of the broker's access tokens",
+		"session", c.session, "credential", answer.CredentialID, "expires", answer.Expiry.UTC().Format(time.RFC3339))
+	return answer, nil
+}
+
+type tokenAnswer struct {
+	AccessToken         string      `json:"access_token"`
+	TokenType           string      `json:"token_type"`
+	IssuedTokenType     string      `json:"issued_token_type"`
+	ExpiresIn           json.Number `json:"expires_in"`
+	RefreshToken        string      `json:"refresh_token"`
+	CredentialID        string      `json:"credential_id"`
+	CredentialExpiresAt string      `json:"credential_expires_at"`
+	Scope               string      `json:"scope"`
+	ApproveRequest      *struct {
+		State           string          `json:"state"`
+		Code            string          `json:"code"`
+		ExpiresAt       json.RawMessage `json:"expires_at"`
+		VerificationURI string          `json:"verification_uri"`
+	} `json:"approve_request"`
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description"`
+	Code             string `json:"code"`
+}
+
+func (c *Client) post(ctx context.Context, form url.Values) (*Token, error) {
+	body, shown, err := c.send(ctx, form)
+	if err != nil {
+		return nil, err
+	}
+	var answer tokenAnswer
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return nil, c.notJSON(shown, err)
+	}
+	return c.read(shown, answer)
+}
+
+func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, error) {
+	endpoint := c.brokerURL.Raw() + TokenPath
+	shown := c.brokerURL.Call(endpoint)
+	if _, outage := c.outageLeft(c.now()); outage != nil {
+		return nil, shown, outage
+	}
+	ctx, cancel := context.WithTimeout(ctx, tradeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, shown, c.brokerURL.Error(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if c.userAgent != "" {
+		req.Header.Set("User-Agent", c.userAgent)
+	}
+	base := c.http.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	proofed := redirects.Refused(&http.Client{Transport: NewDPoPTransport(c.key, base), Timeout: c.http.Timeout})
+	resp, err := proofed.Do(req)
+	if err != nil {
+		return nil, shown, fmt.Errorf("trade %s at %s: %w", c.subject.Describe(), shown, c.brokerURL.Error(err))
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, shown, fmt.Errorf("read the broker's answer from %s: %w", shown, c.brokerURL.Error(err))
+	}
+	var answer tokenAnswer
+	if err := json.Unmarshal(body, &answer); err != nil && resp.StatusCode/100 == 2 {
+		return nil, shown, c.notJSON(shown, err)
+	}
+	if resp.StatusCode/100 != 2 {
+		if resp.StatusCode/100 == 4 && answer.Error != "" {
+			return nil, shown, c.brokerURL.Error(newRefusedError(refusedIdentity(c.subject), resp.StatusCode, answer.Error, answer.ErrorDescription))
+		}
+		if resp.StatusCode/100 == 5 {
+			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer)
+		}
+		sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, resp.StatusCode)
+		return nil, shown, &quotingError{sentence + " " + c.brokerURL.Words(answer.Error), withCode(sentence, answer.Error)}
+	}
+	return body, shown, nil
+}
+
+func (c *Client) unavailable(shown string, status int, header http.Header, answer tokenAnswer) *UnavailableError {
+	now := c.now()
+	wait, _ := serverwait.Read(header, now)
+	outage := &UnavailableError{Status: status, OAuthError: answer.Error, Code: answer.Code, RetryAfter: min(wait, maxRetryAfter)}
+	sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, status)
+	if outage.IssuerUnavailable() {
+		sentence = fmt.Sprintf("the secrets broker at %s could not check the token of %s, because its issuer's discovery document or key set could not be read: HTTP %d",
+			shown, refusedIdentity(c.subject), status)
+	}
+	outage.text = sentence + " " + c.brokerURL.Words(answer.Error)
+	outage.unquoted = withCode(sentence, answer.Error)
+	if status == http.StatusServiceUnavailable && outage.RetryAfter > 0 {
+		c.gate.Store(&outageGate{until: now.Add(outage.RetryAfter), outage: outage})
+	}
+	return outage
+}
+
+// quotingError is a failure of a trade whose text quotes the broker's answer as the address lets
+// it print (cipheraddr.Address.Words), and unquoted the same failure with no text the broker chose,
+// as AirlockPlaceholder answers it (unquotedAnswer).
+type quotingError struct{ text, unquoted string }
+
+func (e *quotingError) Error() string { return e.text }
+
+// notJSON is the failure of an answer the decoder could not read: err, the decoder's error, quotes
+// the value it could not read, which is the answer's own text.
+func (c *Client) notJSON(shown string, err error) *quotingError {
+	sentence := fmt.Sprintf("the broker's answer from %s is not JSON", shown)
+	return &quotingError{sentence + ": " + c.brokerURL.Words(err.Error()), sentence + "; the decoder's error, which quotes it, is not printed"}
+}
+
+// withCode is sentence followed by code, the error member of the broker's answer, where it is a
+// registered one (redact.RegisteredCode), which is the specification's constant and no text the
+// broker chose; sentence saying the member is not printed where it is any other; and sentence
+// alone where the answer named none.
+func withCode(sentence, code string) string {
+	switch {
+	case code == "":
+		return sentence
+	case redact.RegisteredCode(code):
+		return sentence + " " + code
+	}
+	return sentence + "; its error is not printed"
+}
+
+type AirlockGrant struct {
+	Placeholder, GrantID string
+	ExpiresAt            time.Time
+	Release              oauthwire.AirlockRelease
+}
+
+type placeholderAnswer struct {
+	AccessToken     string                    `json:"access_token"`
+	IssuedTokenType string                    `json:"issued_token_type"`
+	ExpiresIn       json.Number               `json:"expires_in"`
+	GrantID         string                    `json:"grant_id"`
+	Proxy           *oauthwire.AirlockRelease `json:"proxy"`
+}
+
+var resultsPrefix = cipheraddr.MintedPlaceholderPrefix(oauthwire.AirlockResultsWord)
+
+var ErrPlaceholderForm = fmt.Errorf("the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits)", resultsPrefix, cipheraddr.PlaceholderLength)
+
+func (c *Client) AirlockPlaceholder(ctx context.Context) (*AirlockGrant, error) {
+	if c.file != nil {
+		return nil, errTokenFileTrade
+	}
+	return waitOut(ctx, c, func() (*AirlockGrant, error) {
+		grant, err := c.placeholder(ctx)
+		return grant, unquotedAnswer(err)
+	})
+}
+
+// unquotedAnswer is err, a failure of AirlockPlaceholder's trade, with no text the broker chose in
+// its own: a refusal (RefusedError) names the identity, the status and a registered error code
+// (withCode), and it, an outage (UnavailableError) and every other failure that quotes the answer
+// (quotingError) say what they leave out. Any other failure quotes no answer, and is err itself.
+// It unwraps to err, so errors.As still reads a RefusedError or an UnavailableError beneath.
+func unquotedAnswer(err error) error {
+	var refused *RefusedError
+	var outage *UnavailableError
+	var quoting *quotingError
+	switch {
+	case errors.As(err, &refused):
+		text := withCode(fmt.Sprintf("the secrets broker refused %s: HTTP %d", refused.Identity, refused.Status), refused.Code)
+		if refused.Description != "" {
+			text += "; its error_description is not printed"
+		}
+		return &unquotedError{text, err}
+	case errors.As(err, &outage):
+		return &unquotedError{outage.unquoted, err}
+	case errors.As(err, &quoting):
+		return &unquotedError{quoting.unquoted, err}
+	}
+	return err
+}
+
+// unquotedError is err printed as text, which quotes none of the broker's answer that err quotes.
+type unquotedError struct {
+	text string
+	err  error
+}
+
+func (e *unquotedError) Error() string { return e.text }
+func (e *unquotedError) Unwrap() error { return e.err }
+
+func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
+	if _, outage := c.outageLeft(c.now()); outage != nil {
+		return nil, outage
+	}
+	subject, subjectType, err := c.subject.Token(ctx)
+	if err != nil {
+		return nil, err
+	}
+	form := url.Values{
+		"grant_type":           {GrantTypeTokenExchange},
+		"client_id":            {oauthwire.ExchangeClientID},
+		"subject_token":        {subject},
+		"subject_token_type":   {subjectType},
+		"requested_token_type": {oauthwire.TokenTypeProxyPlaceholder},
+	}
+	if c.noLauncherCredential {
+		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
+	}
+	body, shown, err := c.send(ctx, form)
+	if err != nil {
+		return nil, err
+	}
+	var answer placeholderAnswer
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return nil, c.notJSON(shown, err)
+	}
+	seconds, secondsErr := answer.ExpiresIn.Int64()
+	const maxProxyPasswordBytes = 57 - len(cipheraddr.AirlockProxyUser) - 1
+	switch {
+	case answer.IssuedTokenType != oauthwire.TokenTypeProxyPlaceholder:
+		return nil, fmt.Errorf("the broker at %s answered an issued_token_type other than the proxy placeholder's; its value is not printed", shown)
+	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil ||
+		answer.Proxy.Names[oauthwire.AirlockResultsName].Value != answer.AccessToken:
+		return nil, fmt.Errorf("the broker at %s answered no placeholder of a result grant with its proxy release", shown)
+	case answer.Proxy.ProxyPassword != answer.AccessToken &&
+		(len(answer.Proxy.ProxyPassword) < 22 || len(answer.Proxy.ProxyPassword) > maxProxyPasswordBytes ||
+			strings.Trim(answer.Proxy.ProxyPassword, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != ""):
+		return nil, fmt.Errorf("the broker at %s answered an invalid proxy_password", shown)
+	case secondsErr != nil || seconds <= 0:
+		return nil, fmt.Errorf("the broker at %s answered no usable expires_in; its value is not printed", shown)
+	case !cipheraddr.WholePlaceholder(answer.AccessToken, resultsPrefix):
+		return nil, ErrPlaceholderForm
+	}
+	c.logf(ctx, "traded a workflow run's identity for a proxy placeholder", "grant", answer.GrantID)
+	return &AirlockGrant{Placeholder: answer.AccessToken, GrantID: answer.GrantID, ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy}, nil
+}
+
+func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
+	quoted := func(value string) string { return c.brokerURL.Words(strconv.Quote(value)) }
+	switch {
+	case answer.AccessToken == "":
+		return nil, fmt.Errorf("the broker at %s answered no access token", shown)
+	case !strings.EqualFold(answer.TokenType, "DPoP"):
+		return nil, fmt.Errorf("the broker at %s answered token_type %s, and this grant mints DPoP-bound tokens alone", shown, quoted(answer.TokenType))
+	case answer.RefreshToken != "":
+		return nil, fmt.Errorf("the broker at %s answered a refresh token, which this grant never issues; a renewal trades a fresh identity token instead", shown)
+	}
+	seconds, err := answer.ExpiresIn.Int64()
+	if err != nil || seconds <= 0 {
+		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (%s)", shown, quoted(answer.ExpiresIn.String()))
+	}
+	now := c.now()
+	token := &Token{
+		AccessToken:  answer.AccessToken,
+		TokenType:    answer.TokenType,
+		Expiry:       now.Add(time.Duration(seconds) * time.Second),
+		CredentialID: answer.CredentialID,
+		Scope:        answer.Scope,
+	}
+	if answer.CredentialExpiresAt != "" {
+		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)
+		if err != nil {
+			return nil, fmt.Errorf("the broker at %s answered a %s that is no RFC 3339 time (%s)", shown, oauthwire.ExtraCredentialExpiresAt, quoted(answer.CredentialExpiresAt))
+		}
+		token.CredentialExpiresAt = expires.UTC()
+	}
+	if request := answer.ApproveRequest; request != nil {
+		switch request.State {
+		case oauthwire.ApproveRequestPending, oauthwire.ApproveRequestApproved,
+			oauthwire.ApproveRequestRefused, oauthwire.ApproveRequestExpired:
+		default:
+			return nil, fmt.Errorf("the broker at %s answered an invalid %s.state", shown, oauthwire.ExtraApproveRequest)
+		}
+		parsed := &ApproveRequest{State: request.State, Code: request.Code, VerificationURI: request.VerificationURI}
+		if request.ExpiresAt != nil {
+			var value string
+			var expires time.Time
+			err := json.Unmarshal(request.ExpiresAt, &value)
+			if err == nil {
+				expires, err = time.Parse(time.RFC3339, value)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("the broker at %s answered a %s.expires_at that is no RFC 3339 time", shown, oauthwire.ExtraApproveRequest)
+			}
+			parsed.ExpiresAt = expires.UTC()
+		}
+		token.ApproveRequest = parsed
+	}
+	token.renewsAt = c.renewalAt(token, now)
+	return token, nil
+}

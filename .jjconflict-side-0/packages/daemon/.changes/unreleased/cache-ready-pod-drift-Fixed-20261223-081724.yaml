@@ -1,0 +1,5 @@
+kind: Fixed
+body: The daemon waits for a replacement pod's repository cache before it opens an automatic update round or ends the existing pod. It reports a cache that still holds a replacement past the round's bound.
+time: 2026-12-23T08:17:24Z
+custom:
+    Issue: cache-ready-pod-drift

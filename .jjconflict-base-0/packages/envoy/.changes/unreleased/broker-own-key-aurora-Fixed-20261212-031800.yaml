@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    `aws:SecretsBroker`'s own Aurora store, under the agent secrets' key, no longer goes to `inaccessible-encryption-credentials`. The key's `DenyEveryoneElse` statement refused the AWS services that use the key for the store's storage under grants scoped to the cluster or to its writer's volumes: `rds.amazonaws.com`, `storage.rds.amazonaws.com` and `ebs.amazonaws.com`. A grant cannot override an explicit Deny. So the cluster went inaccessible seconds after creation, its RDS-managed master secret stayed at `creating`, and the writer never left `creating`. While the component makes its own store with its storage under that key (no `existingDatabase`, no `databaseStorageAwsManagedKey`), the statement now exempts those three service principals by `aws:PrincipalServiceName`. It still refuses every other principal that is neither an administrator nor a role the key grants. On a scratch stack with the policy this renders, the cluster and a `db.serverless` writer with Performance Insights reached `available`, the master secret `active`, and a query signed in with the master secret succeeded. A stack with `databaseStorageAwsManagedKey` or `existingDatabase`, and the backup key, render as before.
+time: 2026-12-12T03:18:00Z
+custom:
+    Issue: broker-own-key-aurora

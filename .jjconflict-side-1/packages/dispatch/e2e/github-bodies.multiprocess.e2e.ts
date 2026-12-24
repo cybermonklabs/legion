@@ -1,0 +1,192 @@
+/** Posts signed GitHub deliveries to the listener and checks which fields it stores on JetStream.
+ *  With DISPATCH_E2E_GITHUB_BODIES=1 only pull requests, reviews and pushes carry a projection.
+ *  A projection that does not fit goes as an omission marker. With the setting off, these
+ *  deliveries carry no github_* fields.
+ *
+ *  @stack real the real webhook listener verifies each signed delivery and publishes it on the
+ *  stack's own JetStream, which the rows read back */
+import { randomBytes } from "node:crypto";
+import type { NatsConnection } from "nats";
+
+import {
+  deliveryEnvelopes,
+  type GithubEvent,
+  githubDelivery,
+  githubLaneMark,
+  largePush,
+  postSigned,
+  repositoryOverrides,
+  type SignedDelivery,
+  type StoredDeliveryEnvelope,
+  stackBusConnection,
+  waitForListener,
+} from "./github-events";
+import { githubBodiesRun } from "./harness-github-events";
+import { expect, test } from "./test";
+
+function ownRepository(label: string): string {
+  return `ebc-${randomBytes(4).toString("hex")}/${label}`;
+}
+
+async function postAndRead(
+  nc: NatsConnection,
+  delivery: SignedDelivery
+): Promise<StoredDeliveryEnvelope[]> {
+  const mark = await githubLaneMark(nc);
+  const posted = await postSigned(delivery);
+  expect(posted.status, `the listener's answer to the ${delivery.event} delivery`).toBe(200);
+  const stored = await deliveryEnvelopes(nc, mark, delivery.delivery);
+  expect(
+    stored.length,
+    `the envelopes stored for the ${delivery.event} delivery ${delivery.delivery}`
+  ).toBeGreaterThan(0);
+  return stored;
+}
+
+function githubFields(envelope: Record<string, unknown>): string[] {
+  return Object.keys(envelope).filter((key) => key.startsWith("github_"));
+}
+
+function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: SignedDelivery) {
+  const { envelope, subject } = stored;
+  if (githubBodiesRun && ["pull_request", "pull_request_review", "push"].includes(delivery.event)) {
+    expect(typeof envelope.github_body, `${subject}'s github_body`).toBe("string");
+    const projected = JSON.parse(envelope.github_body as string);
+    const raw = JSON.parse(delivery.body.toString("utf8"));
+    expect(projected).toMatchObject({
+      repository: { full_name: raw.repository.full_name },
+      ...(raw.action === undefined ? {} : { action: raw.action }),
+    });
+    expect(projected.repository).not.toHaveProperty("url");
+    expect(envelope.github_event, `${subject}'s github_event`).toBe(delivery.event);
+    expect(envelope.github_body_omitted, `${subject}'s marker`).toBeUndefined();
+  } else {
+    expect(githubFields(envelope), `${subject}'s github_* fields`).toEqual([]);
+  }
+  expect(typeof envelope.payload, `${subject}'s capped payload`).toBe("string");
+  const payload = JSON.parse(envelope.payload as string) as Record<string, unknown>;
+  expect(typeof payload.kind, `${subject}'s payload kind`).toBe("string");
+}
+
+function nonCIDeliveries(fullName: string): { delivery: SignedDelivery; repository: boolean }[] {
+  const over = repositoryOverrides(fullName);
+  const rows: [GithubEvent, string, boolean][] = [
+    ["pull_request", "recorded/pull_request-opened.json", true],
+    ["pull_request", "recorded/pull_request-synchronize.json", true],
+    ["pull_request", "pull_request.edited.mutated.json", true],
+    ["pull_request", "recorded/pull_request-closed.json", true],
+    ["pull_request", "pull_request.dequeued.mutated.json", true],
+    ["pull_request_review", "recorded/pull_request_review-submitted.json", true],
+    ["pull_request_review", "pull_request_review.submitted.head-moved.mutated.json", true],
+    ["pull_request_review_comment", "recorded/pull_request_review_comment-created.json", true],
+    ["issue_comment", "recorded/issue_comment-created.json", true],
+    ["issue_comment", "issue_comment.created.session-id.mutated.json", true],
+    ["issue_comment", "issue_comment.created.session-after-lt.mutated.json", true],
+    ["issue_comment", "issue_comment.created.session-past-cut.mutated.json", true],
+    ["issue_comment", "issue_comment.created.emoji.mutated.json", true],
+    ["issues", "recorded/issues-opened.json", true],
+    ["push", "recorded/push.json", true],
+    ["push", "push.commits.mutated.json", true],
+    ["merge_group", "recorded/merge_group-checks_requested.json", true],
+    ["repository", "repository.privatized.provider-example.json", true],
+    ["installation_repositories", "installation_repositories.removed.provider-example.json", false],
+    ["installation", "installation.deleted.provider-example.json", false],
+    ["github_app_authorization", "github_app_authorization.revoked.provider-example.json", false],
+  ];
+  return rows.map(([event, example, repository]) => ({
+    delivery: githubDelivery(event, example, repository ? over : {}),
+    repository,
+  }));
+}
+
+test("EB-C1 only pull requests, reviews and pushes store a body projection when enabled", async () => {
+  await waitForListener();
+  const fullName = ownRepository("bodies");
+  const nc = await stackBusConnection();
+  try {
+    for (const { delivery, repository } of nonCIDeliveries(fullName)) {
+      await test.step(`${delivery.event} ${delivery.delivery}`, async () => {
+        const stored = await postAndRead(nc, delivery);
+        for (const copy of stored) {
+          expectBodyAsTheRunAsks(copy, delivery);
+          if (repository) {
+            const payload = JSON.parse(copy.envelope.payload as string) as Record<string, unknown>;
+            expect(payload.repo, `${copy.subject}'s payload repo`).toBe(fullName);
+          }
+        }
+      });
+    }
+  } finally {
+    await nc.close();
+  }
+});
+
+test("EB-C2 a push past the hub's max payload is stored as its marker with the capped payload, answered 200", async () => {
+  await waitForListener();
+  const fullName = ownRepository("large-push");
+  const delivery = largePush(fullName, 1.2 * 1024 * 1024);
+  expect(delivery.body.length, "the push's body is past the hub's 1 MiB").toBeGreaterThan(
+    1024 * 1024
+  );
+  const nc = await stackBusConnection();
+  try {
+    const stored = await postAndRead(nc, delivery);
+    expect(stored.map((copy) => copy.subject)).toEqual([
+      `notifications.github.${fullName.replace("/", ".")}.push.branch.main`,
+    ]);
+    const [{ envelope }] = stored as [StoredDeliveryEnvelope];
+    if (githubBodiesRun) {
+      expect(envelope.github_event).toBe("push");
+      expect(envelope.github_body, "a projection the hub cannot take").toBeUndefined();
+      expect(envelope.github_body_omitted).toMatchObject({
+        body_bytes: delivery.body.length,
+        delivery: delivery.delivery,
+        event: "push",
+        repository: fullName,
+        object_name: "refs/heads/main",
+        head_sha: "5555555555555555555555555555555555555555",
+        before: "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
+        pusher: "scrubbed-login-1",
+        sender: "scrubbed-login-1",
+        head_subject: "Third change, the head",
+      });
+      expect((envelope.github_body_omitted as Record<string, unknown>).body_omitted).toEqual(
+        expect.any(String)
+      );
+    } else {
+      expect(githubFields(envelope)).toEqual([]);
+    }
+    const payload = JSON.parse(envelope.payload as string) as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      head_subject: "Third change, the head",
+      kind: "push",
+      repo: fullName,
+    });
+  } finally {
+    await nc.close();
+  }
+});
+
+test("EB-C3 a comment that mentions @legion keeps its three topics and dedupe key without a body", async () => {
+  await waitForListener();
+  const fullName = ownRepository("mention");
+  const delivery = githubDelivery("issue_comment", "recorded/issue_comment-created.json", {
+    ...repositoryOverrides(fullName),
+    comment: { body: "@legion please look at the failing check" },
+  });
+  const nc = await stackBusConnection();
+  try {
+    const copies = await postAndRead(nc, delivery);
+    const prefix = `notifications.github.${fullName.replace("/", ".")}`;
+    expect(
+      copies.map((copy) => copy.subject),
+      "the mention's three copies, most specific first"
+    ).toEqual([`${prefix}.issue.1.mention`, `${prefix}.mention`, `${prefix}.issue.1.comment`]);
+    expect(new Set(copies.map((copy) => copy.envelope.dedupe_key))).toEqual(
+      new Set([`github.${delivery.delivery}`])
+    );
+    for (const copy of copies) expectBodyAsTheRunAsks(copy, delivery);
+  } finally {
+    await nc.close();
+  }
+});

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Meaning searches retain value-aware execution plans on cached connections and expose
+  inactive filters to the planner, so large-project message queries can use their existing
+  vector-index walk. Window owners are read by primary key rather than compared with every
+  window. Candidate limits, ranking and keyword-only plan behavior are unchanged.
+time: 2026-12-09T11:51:31.340920Z
+custom:
+    Issue: INFRA-6601

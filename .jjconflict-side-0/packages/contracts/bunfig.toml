@@ -1,0 +1,2 @@
+[test]
+preload = ["./src/held-secrets-test-preload.ts"]

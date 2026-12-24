@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `register_plan` quotes a pinned Dispatch reference in a refusal as the owner wrote it: a need such as `dispatch://KEY/artifact/plan-md#b-x@v2` that names no task was quoted as `dispatch://[a URL with credentials]`, because the rule that strips URL credentials read the `@v2` pin as a userinfo. The rule now keeps the one `@v<N>` of a `dispatch:` reference and still strips a userinfo, a second `@` and a pin in the query.
+  `register_plan` also refuses a need that is a reference into another issue, naming that issue, where it gave the reason of a need that names no task: a task needs only tasks of its own plan, and an issue waits for another issue by a `blocked_by` link.
+time: 2026-11-28T21:47:12Z
+custom:
+    Issue: plan-need-refusals

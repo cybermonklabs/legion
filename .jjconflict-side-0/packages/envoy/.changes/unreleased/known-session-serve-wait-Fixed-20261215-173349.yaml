@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  A known-session write with no deadline now waits `knownBucketServeWait` (10 s) for each bucket
+  call's answer, instead of nats.go's five seconds. This changes deployed listeners: the store's
+  own sweep (its touches and its chunk collection) writes with no deadline, so each write of
+  theirs a cluster leaves unanswered now fails after 10 s, where it failed after 5 s; a touch's
+  read from the stream's leader already waited 10 s. The store's cache watcher's create, which also
+  names no deadline, waits the same 10 s. The handle's
+  documentation already said so: the jetstream handle a write goes through is now made with that
+  wait as its default timeout (`bus.OpenKeyValueWaiting`), a watch's consumer create is held to the
+  same wait, and both keep it when a reconnect moves the store's watcher. A write whose caller's
+  context names a deadline, as every route's does, keeps that deadline; a watch's create ends at
+  the earlier of its context's deadline and the serve wait. The store's WARN that its bucket is not
+  open names two of its requests in the `error` it carries, around the error that request
+  answered: `look up the known-session bucket: …` for a lookup that failed for any reason but a
+  missing bucket, and `open the known-session bucket's serving handle: …`. A missing bucket reads
+  as it did.
+time: 2026-12-15T17:33:49Z
+custom:
+    Issue: known-session-serve-wait

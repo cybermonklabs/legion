@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+    At boot, and in `legion config check`, the daemon warns of an operator pod volume
+    (`runtime.kubernetes.pod.volumes`) named as the slot volume of an agent a plan can name beside
+    its role's own: `<launcher|private|state|gh|agent-secrets-key>-<role>-<n>` for a role that exists
+    now, the number from 2 and the role cut so that the agent's name holds at most 32 bytes, such as
+    `state-implementer-2`. Such a volume collides with that agent's slot volume wherever a plan names
+    the agent, and Kubernetes then refuses the issue's pod. The daemon takes the name with the
+    warning, and `legion config check` still exits 0; rename such a volume. A name no agent can
+    take, such as `gh-cache`, gets no warning. The refusal of a volume named as the slot volume of
+    one of Legion's roles, such as `gh-implementer`, is unchanged.
+    A role of `roles` named as a second or later agent of another role, such as `planner-2`, or
+    `checker-2` where `checker` is a role of `roles`, is now refused, naming both, since an agent of
+    each role would hold one claim token: the daemon does not boot and `legion config check`
+    exits 1, so rename such a role before the upgrade.
+time: 2026-12-01T17:02:28Z
+custom:
+    Issue: pr6724

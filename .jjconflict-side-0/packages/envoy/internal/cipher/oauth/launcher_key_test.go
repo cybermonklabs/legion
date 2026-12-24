@@ -1,0 +1,455 @@
+package oauth_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/cipher/oauth"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/ratelimit"
+)
+
+func (f *fixture) credentialOn(t *testing.T, key *ecdsa.PrivateKey) string {
+	t.Helper()
+	id := uuid.NewString()
+	if _, err := f.pool.Exec(context.Background(), `insert into launcher_credentials (id, operator, host, key_thumbprint, public_jwk, expires_at)
+		values ($1, $2, 'example-host', $3, $4, now() + interval '30 days')`, id, person, thumbprint(t, key), publicJWK(t, key)); err != nil {
+		t.Fatalf("insert launcher_credentials: %v", err)
+	}
+	return id
+}
+
+func publicJWK(t *testing.T, key *ecdsa.PrivateKey) json.RawMessage {
+	t.Helper()
+	raw, err := jose.JSONWebKey{Key: &key.PublicKey}.MarshalJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func tokenLogin(t *testing.T, key *ecdsa.PrivateKey) enroll.TokenLogin {
+	t.Helper()
+	name := "example-launcher-" + uuid.NewString()[:8]
+	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+	return enroll.TokenLogin{
+		Subject: "system:serviceaccount:example-ns:" + name, Service: "example-launcher", Host: "example-ns/" + name,
+		TokenExpires: expires, Thumbprint: thumbprint(t, key), JWK: publicJWK(t, key), Expires: expires,
+	}
+}
+
+func (f *fixture) credentialsOn(t *testing.T, key *ecdsa.PrivateKey) int {
+	t.Helper()
+	var n int
+	if err := f.pool.QueryRow(context.Background(), `select count(*) from launcher_credentials where key_thumbprint = $1`, thumbprint(t, key)).Scan(&n); err != nil {
+		t.Fatalf("count the credentials of a key: %v", err)
+	}
+	return n
+}
+
+func (f *fixture) readTokensOn(t *testing.T, key *ecdsa.PrivateKey) int {
+	t.Helper()
+	var n int
+	if err := f.pool.QueryRow(context.Background(), `select (select count(*) from oauth_narrowed_access_tokens where jwk_thumbprint = $1)
+		+ (select count(*) from oauth_access_tokens where request #>> '{session,jwk_thumbprint}' = $1 and request #>> '{session,extra,project_scope}' = 'none')`,
+		thumbprint(t, key)).Scan(&n); err != nil {
+		t.Fatalf("count the read tokens of a key: %v", err)
+	}
+	return n
+}
+
+func (f *fixture) endReadTokens(t *testing.T, key *ecdsa.PrivateKey, revoked bool) {
+	t.Helper()
+	set := `active = false`
+	if !revoked {
+		set = `expires_at = now() - interval '1 second'`
+	}
+	for _, statement := range []string{
+		`update oauth_narrowed_access_tokens set ` + set + ` where jwk_thumbprint = $1`,
+		`update oauth_access_tokens set ` + set + ` where request #>> '{session,jwk_thumbprint}' = $1 and request #>> '{session,extra,project_scope}' = 'none'`,
+	} {
+		if _, err := f.pool.Exec(context.Background(), statement, thumbprint(t, key)); err != nil {
+			t.Fatalf("end the read tokens of a key: %v", err)
+		}
+	}
+}
+
+const keyRuleRefusal = "signs launcher proofs"
+
+type launcherAnswer struct {
+	status                    int
+	code, message, credential string
+}
+
+func apiAnswer(status int, body map[string]any) launcherAnswer {
+	code, _ := body["code"].(string)
+	message, _ := body["error"].(string)
+	credential, _ := body["credential_id"].(string)
+	return launcherAnswer{status: status, code: code, message: message, credential: credential}
+}
+
+func tradeAnswer(status int, body map[string]any) launcherAnswer {
+	code, _ := body["error"].(string)
+	message, _ := body["error_description"].(string)
+	credential, _ := body[oauthwire.ExtraCredentialID].(string)
+	return launcherAnswer{status: status, code: code, message: message, credential: credential}
+}
+
+type refusal struct {
+	status int
+	code   string
+	says   []string
+}
+
+func refused(t *testing.T, when string, answer launcherAnswer, want refusal) {
+	t.Helper()
+	ok := answer.status == want.status && answer.code == want.code && answer.credential == ""
+	for _, words := range want.says {
+		ok = ok && strings.Contains(answer.message, words)
+	}
+	if !ok {
+		t.Fatalf("%s, the path answered %d %s %q, want %d %s saying %q", when, answer.status, answer.code, answer.message, want.status, want.code, want.says)
+	}
+}
+
+func mints(t *testing.T, when string, answer launcherAnswer) {
+	t.Helper()
+	if answer.status != http.StatusOK || answer.credential == "" {
+		t.Fatalf("%s, the path answered %d %s %q, want 200 naming the credential it minted", when, answer.status, answer.code, answer.message)
+	}
+}
+
+var (
+	apiReadTokenKey   = refusal{http.StatusConflict, "KEY_BINDS_READ_TOKEN", []string{"read token", "new key"}}
+	apiHeldKey        = refusal{http.StatusConflict, "KEY_HOLDS_LIVE_CREDENTIAL", []string{machine.ErrKeyHoldsLiveCredential.Error()}}
+	tradeReadTokenKey = refusal{http.StatusBadRequest, "invalid_grant", []string{"A live read token is bound to the key this proof was signed with. Make a new key."}}
+)
+
+type launcherAPI struct {
+	url    string
+	issuer *oidctest.Issuer
+	key    *oidctest.Key
+}
+
+const launcherAPIAudience = "legion-broker-pod"
+
+func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
+	t.Helper()
+	st := &store.Store{Pool: pool}
+	mux := http.NewServeMux()
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	issuer := oidctest.New(t)
+	key := issuer.PublishKey(t, "launcher-api-key")
+	accounts := ciphertest.ClusterPods(t, issuer.URL(), launcherAPIAudience)
+	enr, err := enroll.New(&enroll.Service{Store: st, Lease: time.Hour, Pod: accounts, Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}, ServiceLogins: map[string]enroll.ServiceLogin{ciphertest.DaemonAccount: {Service: "legion-daemon"}}}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
+	rules := policytest.BoundCurrent(t, memory.New(), st)
+	provider := ciphertest.NewOAuthProvider(t, st, issuer)
+	logins, err := machine.New(machine.Service{
+		Store: st, Enroll: enr, Policy: rules, Audience: srv.URL, Skew: time.Minute,
+		PendingTTL: 15 * time.Minute, CredentialLifetime: time.Hour, OAuth: provider, Replay: enr.Replay,
+	}, requests.RecordWriter{})
+	if err != nil {
+		t.Fatalf("machine.New: %v", err)
+	}
+	unbounded := ratelimit.Limit{Every: time.Nanosecond, Burst: 1000}
+	api.Register(mux, api.Deps{
+		PublicURL:      srv.URL,
+		APIAccounts:    map[identity.Account]api.Account{ciphertest.ClusterAccount(t, ciphertest.APIAccount): ciphertest.Caller(t, ciphertest.APICaller)},
+		Callers:        ciphertest.ClusterCallers(t, issuer.URL(), launcherAPIAudience),
+		Enroll:         enr,
+		Machine:        &requests.Machine{Store: st, Policy: rules, Audience: srv.URL, Skew: time.Minute},
+		MachineLogin:   logins,
+		OAuth:          provider,
+		DeviceLogin:    logins.LoginDevice,
+		TokenHooks:     logins.TokenHooks(),
+		Proof:          &proof.Verifier{Skew: time.Minute, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
+		LauncherLimits: &api.LauncherLimits{PerAddress: unbounded, PerLogin: unbounded},
+	})
+	return &launcherAPI{url: srv.URL, issuer: issuer, key: key}
+}
+
+func (a *launcherAPI) token(t *testing.T, account string) string {
+	t.Helper()
+	claims := a.issuer.Claims(account, launcherAPIAudience)
+	now := time.Now()
+	claims["iat"], claims["exp"] = now.Add(-5*time.Second).Unix(), now.Add(30*time.Minute).Unix()
+	return a.issuer.Mint(t, a.key, claims)
+}
+
+func (a *launcherAPI) call(t *testing.T, path, bearer string, body any) (int, map[string]any) {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, a.url+path, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	var answer map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+		t.Fatalf("decode the answer of POST %s (%d): %v", path, resp.StatusCode, err)
+	}
+	return resp.StatusCode, answer
+}
+
+func (a *launcherAPI) approve(t *testing.T, key *ecdsa.PrivateKey) launcherAnswer {
+	t.Helper()
+	request, err := record.Sign(key, a.url, []record.AuthorizationDetail{{Type: record.KindLauncherCredential, Identifier: "example-host"}}, "", person, nil, time.Now())
+	if err != nil {
+		t.Fatalf("sign the machine login's request: %v", err)
+	}
+	resp, err := http.PostForm(a.url+"/v1/oauth/device_authorization", url.Values{
+		"client_id": {oauthwire.ClientID}, "scope": {"machine"}, "dpop_jkt": {thumbprint(t, key)}, "request": {request},
+	})
+	if err != nil {
+		t.Fatalf("POST /v1/oauth/device_authorization: %v", err)
+	}
+	defer resp.Body.Close()
+	var opened struct {
+		UserCode string `json:"user_code"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&opened); err != nil || resp.StatusCode != http.StatusOK || opened.UserCode == "" {
+		t.Fatalf("POST /v1/oauth/device_authorization = %d (%v), want 200 and a user code", resp.StatusCode, err)
+	}
+	dispatch := a.token(t, ciphertest.APIAccount)
+	status, looked := a.call(t, "/v1/machine-logins/lookup", dispatch, map[string]any{"code": opened.UserCode})
+	recordID, _ := looked["record_id"].(string)
+	if status != http.StatusOK || recordID == "" {
+		t.Fatalf("POST /v1/machine-logins/lookup = %d %v, want 200 and the login's record", status, looked)
+	}
+	return apiAnswer(a.call(t, "/v1/credential-requests/"+recordID+"/approve", dispatch, map[string]any{"approver": person, "code": opened.UserCode}))
+}
+
+func (a *launcherAPI) tokenLogin(t *testing.T, key *ecdsa.PrivateKey) launcherAnswer {
+	t.Helper()
+	request, err := record.Sign(key, a.url, []record.AuthorizationDetail{
+		{Type: record.KindLauncherCredential, Identifier: "example-host-legion-daemon", Service: "legion-daemon"},
+	}, "", "", nil, time.Now())
+	if err != nil {
+		t.Fatalf("sign the token login's request: %v", err)
+	}
+	return apiAnswer(a.call(t, "/v1/launcher-credentials/token", "", map[string]any{"token": a.token(t, ciphertest.DaemonAccount), "request": request}))
+}
+
+type launcherPath struct {
+	name               string
+	try                func(t *testing.T, f *signInFixture, routes *launcherAPI, key *ecdsa.PrivateKey) launcherAnswer
+	readToken, heldKey refusal
+}
+
+var launcherPaths = []launcherPath{
+	{"a device login approved for the key", func(t *testing.T, _ *signInFixture, routes *launcherAPI, key *ecdsa.PrivateKey) launcherAnswer {
+		return routes.approve(t, key)
+	}, apiReadTokenKey, apiHeldKey},
+	{"a token login with the key", func(t *testing.T, _ *signInFixture, routes *launcherAPI, key *ecdsa.PrivateKey) launcherAnswer {
+		return routes.tokenLogin(t, key)
+	}, apiReadTokenKey, apiHeldKey},
+	{"a Google machine's trade asking for its credential with the key", func(t *testing.T, f *signInFixture, _ *launcherAPI, key *ecdsa.PrivateKey) launcherAnswer {
+		return tradeAnswer(f.exchange(t, machineForm(t, f, "box-session-key"), key))
+	}, tradeReadTokenKey, refusal{http.StatusBadRequest, "invalid_grant", []string{"Another live machine login holds the key this proof was signed with. A machine makes a key of its own."}}},
+	{"a person's trade proving the key", func(t *testing.T, f *signInFixture, _ *launcherAPI, key *ecdsa.PrivateKey) launcherAnswer {
+		return tradeAnswer(f.exchange(t, f.personTrade(t, "ada-box-key"), key))
+	}, tradeReadTokenKey, refusal{http.StatusBadRequest, "invalid_grant", []string{"Another live machine login holds the key this proof was signed with. A sign-in makes a box key of its own."}}},
+}
+
+// If this test fails because it is brittle, delete it.
+func TestNoKeyIsBothAReadTokensAndALauncherCredentials(t *testing.T) {
+	t.Parallel()
+	f := newNarrowingFixture(t, func(*oauth.Config) {})
+	routes := newLauncherAPI(t, f.pool)
+	ctx := context.Background()
+
+	withTokenLogin := func(t *testing.T) *ecdsa.PrivateKey {
+		key := newKey(t)
+		if _, err := f.enrollments().IssueTokenLogin(ctx, tokenLogin(t, key)); err != nil {
+			t.Fatalf("IssueTokenLogin: %v", err)
+		}
+		return key
+	}
+	for _, c := range []struct {
+		name  string
+		trade func(t *testing.T) narrowingTrade
+		scope string
+		says  string
+	}{
+		{"a person's sign-in, with its box key", func(t *testing.T) narrowingTrade {
+			return narrowingRows["person-sign-in"].trade(t, f)
+		}, oauthwire.ScopeRead, "A person's read trade sends a DPoP-Holder proof"},
+		{"a machine login, with machine.json's key", func(t *testing.T) narrowingTrade {
+			machine := newKey(t)
+			subject := f.devBoxTokenOf(t, machine, person, f.credentialOn(t, machine))
+			return narrowingTrade{form: exchangeForm(subject, oauthwire.SubjectTokenTypeAccessToken, narrowedDevBoxSession), key: machine}
+		}, oauthwire.ScopeRead, keyRuleRefusal},
+		{"a Google machine, with the key its earlier trade put a credential on", func(t *testing.T) narrowingTrade {
+			tr := narrowingRows["google-identity-no-person"].trade(t, f)
+			mints(t, "the machine's earlier trade", tradeAnswer(f.send(t, tr, "", "")))
+			tr.form = exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, narrowedFleetSession)
+			return tr
+		}, oauthwire.ScopeRead, keyRuleRefusal},
+		{"a pod whose key holds a token login's credential", func(t *testing.T) narrowingTrade {
+			tr := narrowingRows["pod-entry"].trade(t, f)
+			tr.key = withTokenLogin(t)
+			return tr
+		}, oauthwire.ScopeRead, keyRuleRefusal},
+		{"the read entry's pod asking for read, with such a key", func(t *testing.T) narrowingTrade {
+			return narrowingTrade{form: f.readPodForm(t), key: withTokenLogin(t), session: readSession}
+		}, oauthwire.ScopeRead, keyRuleRefusal},
+		{"the read entry's pod asking for no scope, with such a key", func(t *testing.T) narrowingTrade {
+			return narrowingTrade{form: f.readPodForm(t), key: withTokenLogin(t), session: readSession}
+		}, "", keyRuleRefusal},
+	} {
+		t.Run("a read trade of "+c.name+" binding that key is refused", func(t *testing.T) {
+			tr := c.trade(t)
+			tr.holder = nil
+			before := f.tokenRows(t)
+			status, body := f.send(t, tr, c.scope, "")
+			refusedSaying(t, status, body, http.StatusBadRequest, "invalid_request", c.says)
+			if after := f.tokenRows(t); after != before {
+				t.Errorf("the refused trade left %d access tokens, want the %d there were", after, before)
+			}
+			if bound := f.readTokensOn(t, tr.key); bound != 0 {
+				t.Errorf("%d read tokens are bound to the key a launcher credential holds", bound)
+			}
+			again := c.trade(t)
+			if c.scope == "" {
+				again.key = newKey(t)
+			} else {
+				again.holder = newKey(t)
+			}
+			status, body = f.send(t, again, c.scope, "")
+			if answer := f.introspected(t, accessTokenOf(t, status, body)); answer.Thumbprint != thumbprint(t, again.readKey()) {
+				t.Errorf("the trade with a key of its own introspects bound to %q, want %q", answer.Thumbprint, thumbprint(t, again.readKey()))
+			}
+		})
+	}
+
+	readTokens := []struct {
+		name string
+		bind func(t *testing.T, key *ecdsa.PrivateKey)
+	}{
+		{"a narrowed token", func(t *testing.T, key *ecdsa.PrivateKey) {
+			tr := narrowingRows["pod-entry"].trade(t, f)
+			tr.key = key
+			status, body := f.send(t, tr, oauthwire.ScopeRead, "")
+			accessTokenOf(t, status, body)
+		}},
+		{"the read entry's token", func(t *testing.T, key *ecdsa.PrivateKey) {
+			status, body := f.send(t, narrowingTrade{form: f.readPodForm(t), key: key}, "", "")
+			accessTokenOf(t, status, body)
+		}},
+	}
+	for _, token := range readTokens {
+		for _, path := range launcherPaths {
+			t.Run(path.name+", with "+token.name+" live on the key, is refused", func(t *testing.T) {
+				key := newKey(t)
+				token.bind(t, key)
+				refused(t, "with "+token.name+" live on the key", path.try(t, f, routes, key), path.readToken)
+				if bound := f.credentialsOn(t, key); bound != 0 {
+					t.Fatalf("launcher_credentials holds %d rows on the key %s is bound to, want none", bound, token.name)
+				}
+				f.endReadTokens(t, key, true)
+				mints(t, "once "+token.name+" on the key was revoked", path.try(t, f, routes, key))
+				expired := newKey(t)
+				token.bind(t, expired)
+				f.endReadTokens(t, expired, false)
+				mints(t, "on a key whose "+token.name+" has expired", path.try(t, f, routes, expired))
+			})
+		}
+	}
+	for _, path := range launcherPaths {
+		t.Run(path.name+", with another live launcher credential on the key, is refused as before", func(t *testing.T) {
+			key := newKey(t)
+			f.credentialOn(t, key)
+			refused(t, "with another live launcher credential on the key", path.try(t, f, routes, key), path.heldKey)
+			if bound := f.credentialsOn(t, key); bound != 1 {
+				t.Fatalf("launcher_credentials holds %d rows on the key, want the one that held it", bound)
+			}
+		})
+	}
+
+	t.Run("a read token and a credential stored at once on one key end with one of them", func(t *testing.T) {
+		for i := range 50 {
+			key := newKey(t)
+			form := f.readPodForm(t)
+			form.Set("scope", oauthwire.ScopeRead)
+			headers := http.Header{"DPoP": {dpopProof(t, key, f.url+"/token")}}
+			login := tokenLogin(t, key)
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			var answer tokenAnswer
+			var minted error
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				<-start
+				answer = postTokenWith(f.url+"/token", form, headers)
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				_, minted = f.enrollments().IssueTokenLogin(ctx, login)
+			}()
+			close(start)
+			wg.Wait()
+			if answer.err != nil {
+				t.Fatalf("round %d: the read trade: %v", i, answer.err)
+			}
+			if minted != nil && !errors.Is(minted, enroll.ErrKeyBindsReadToken) {
+				t.Fatalf("round %d: the token login failed with %v, which is not the key rule's refusal", i, minted)
+			}
+			tokenStored, credentialStored := answer.status == http.StatusOK, minted == nil
+			if tokenStored == credentialStored {
+				t.Fatalf("round %d: the read trade answered %d %v and the token login %v: want exactly one of them stored", i, answer.status, answer.body, minted)
+			}
+			if description, _ := answer.body["error_description"].(string); !tokenStored &&
+				(answer.status != http.StatusBadRequest || answer.body["error"] != "invalid_request" || !strings.Contains(description, keyRuleRefusal)) {
+				t.Fatalf("round %d: the read trade answered %d %v, want 200 or the key rule's 400 invalid_request", i, answer.status, answer.body)
+			}
+			if got := f.readTokensOn(t, key) + f.credentialsOn(t, key); got != 1 {
+				t.Fatalf("round %d: the key holds %d read tokens and credentials together, want 1", i, got)
+			}
+		}
+		t.Log("50 rounds each stored exactly one of the read token and the credential")
+	})
+}

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The leak guard's push tests read a thread's execve back when strace writes the thread's
+  superseded record on the end of the leader's own unended line, its `???(` or its execve start,
+  where the reader before refused the leader's resume as an execve it did not start
+  (TestPushStepTrustsNoUnlistedDestination, run 48982314753). When the reader refuses a line, the
+  test keeps the recorder's whole log in Bazel's undeclared test outputs.
+time: 2026-12-12T18:05:00Z
+custom:
+  Issue: INFRA-8089

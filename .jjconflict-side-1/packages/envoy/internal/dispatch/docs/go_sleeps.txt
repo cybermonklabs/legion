@@ -1,0 +1,15 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+block_index_roll_owner_lock_test.go 1 pending
+commit_classification_test.go 1 pending
+compaction_sweep_test.go 1 pending
+compaction_test.go 2 pending
+copied_asks_test.go 2 pending
+decision_step_catch_up_test.go 1 pending
+dropped_update_answer_test.go 1 pending
+edit_notices_test.go 1 pending
+issue_open_test.go 1 pending
+keystroke_fixture_bench_test.go 1 pending
+live_read_race_test.go 1 pending
+schema_admission_test.go 1 pending
+service_leak_test.go 1 pending
+storedorder_test.go 2 pending

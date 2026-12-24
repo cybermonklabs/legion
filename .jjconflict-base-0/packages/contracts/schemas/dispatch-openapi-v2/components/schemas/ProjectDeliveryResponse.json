@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ci_runs": {
+      "items": {
+        "$ref": "#/components/schemas/ProjectCIRun"
+      },
+      "type": "array"
+    },
+    "computed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "lead_times": {
+      "items": {
+        "$ref": "#/components/schemas/ProjectLeadTime"
+      },
+      "type": "array"
+    },
+    "project": {
+      "type": "string"
+    },
+    "telemetry": {
+      "$ref": "#/components/schemas/TelemetryStatus"
+    },
+    "window": {
+      "$ref": "#/components/schemas/DeliveryWindowView"
+    }
+  },
+  "required": [
+    "project",
+    "window",
+    "computed_at",
+    "telemetry",
+    "lead_times",
+    "ci_runs"
+  ],
+  "type": "object"
+}

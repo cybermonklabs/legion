@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  Until the block schema version that creates a plan task's `size`, Dispatch takes every API and
+  markdown write that sets, changes or removes a size that `legion-envoy-v37.0.0` takes: an
+  upload, an `/edits` insert or retype and an accepted suggestion may give a task a size, in a new
+  document and in one that holds sizes, written in whole hours, whole minutes or both (`45m`, `2h`,
+  `1h30m`), and the plain count of minutes (`90`). `legion-envoy-v37.0.0` refuses the plain count;
+  Dispatch keeps it on purpose, since it is the size grammar of the build that creates `size`, whose
+  writers use it and whose reader takes it. Dispatch writes each size as its count followed by `m`
+  (`size="90m"`), the form `legion-envoy-v37.0.0` writes and reads, so both builds, serving one
+  store during a roll or after a rollback, read every size the other wrote. A retype
+  giving a value no document holds (`-1`, `1.5`, `"90m"`) is refused in `legion-envoy-v37.0.0`'s
+  words (`must be a non-negative safe whole number of minutes`). Before this change such a write
+  was refused, 400: a size spelled `1h30m` or `2h` as not `a whole number of minutes from 1 to
+  10000`, a first size as `this Dispatch build reads attribute "size" of typed block "plan_task"
+  but cannot write it yet`, and a changed one as `... cannot change it yet`. The served block
+  schema, the schema numbers a process registers and every read are unchanged.
+time: 2026-12-16T09:03:51Z
+custom:
+    Issue: INFRA-9171

@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  Stop the daemon from making an issue's branch again at the default branch's
+  tip after the issue's own pull request merged and GitHub deleted the branch.
+  A start of a task in that same generation now finishes the branch step without
+  calling GitHub, so the implementer's completion no longer refuses the merged
+  head. A next change still gets its branch at the head of its recorded base,
+  and an issue whose pull request merged into another issue's branch still gets
+  its branch as before.
+time: 2026-12-11T19:29:27Z
+custom:
+    Issue: merged-issue-branch

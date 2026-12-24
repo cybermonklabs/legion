@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `dispatch_artifact` description, its `content` field and its dry-run help explain that different escapes do not prevent an upload when the values of the attributes stay the same (new `ARTIFACT_ATTRIBUTE_SPELLING_RULE`).
+time: 2026-12-23T15:08:27Z
+custom:
+  Issue: pr12818

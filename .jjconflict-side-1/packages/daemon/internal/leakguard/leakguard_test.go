@@ -1,0 +1,989 @@
+package leakguard
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/testexec"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+)
+
+const noSHA = "0000000000000000000000000000000000000000"
+
+const (
+	passes       = leakguardtest.Passes
+	refuses      = leakguardtest.Refuses
+	cannotFinish = leakguardtest.CannotFinish
+)
+
+func answers(visibility Visibility, asked *[]string) func(context.Context, string) (Visibility, error) {
+	return func(_ context.Context, slug string) (Visibility, error) {
+		if asked != nil {
+			*asked = append(*asked, slug)
+		}
+		return visibility, nil
+	}
+}
+
+func guardWith(t *testing.T, check string, visibility Visibility, extra ...string) *Guard {
+	t.Helper()
+	return New(Options{
+		Check:      check,
+		Visibility: answers(visibility, nil),
+		RoleState:  t.TempDir(),
+		Env:        withRules(t, append(fixtureenv.Isolated(t.TempDir()), extra...)),
+	})
+}
+
+func withRules(t *testing.T, env []string) []string {
+	t.Helper()
+	return append(env, RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
+}
+
+func fixtureRules(t *testing.T) *RuleSet {
+	t.Helper()
+	rules, err := LoadRules([]byte(leakguardtest.Rules))
+	if err != nil {
+		t.Fatalf("the fixture rules did not compile: %v", err)
+	}
+	return rules
+}
+
+func bound(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func refusal(t *testing.T, err error) *Refusal {
+	t.Helper()
+	var refused *Refusal
+	if !errors.As(err, &refused) {
+		t.Fatalf("got %v, want a refusal", err)
+	}
+	return refused
+}
+
+func reports(t *testing.T, lines []string, want ...string) {
+	t.Helper()
+	same := len(lines) == len(want)
+	for i := 0; same && i < len(want); i++ {
+		same = lines[i] == want[i] || strings.HasPrefix(lines[i], want[i]+": ")
+	}
+	if !same {
+		t.Errorf("the report is %q, want a line of each of %q", lines, want)
+	}
+}
+
+func namesClass(line, class string) bool {
+	return strings.HasSuffix(line, ": "+class) || strings.Contains(line, ": "+class+": ")
+}
+
+func setupFailure(t *testing.T, err error) *SetupFailure {
+	t.Helper()
+	var failed *SetupFailure
+	if !errors.As(err, &failed) {
+		t.Fatalf("got %v, want a setup failure", err)
+	}
+	return failed
+}
+
+func TestEachEntryPointRefusesWhatTheCheckRefusesAndWhatTheRulesMatch(t *testing.T) {
+	t.Parallel()
+	cleanPush := PushRequest{
+		Dir:     t.TempDir(),
+		Remote:  "origin",
+		URL:     "https://github.com/invented-org/invented-repo.git",
+		Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: noSHA, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
+	}
+	namedPush := cleanPush
+	namedPush.Updates = []Update{{LocalRef: "refs/heads/work", LocalSHA: noSHA, RemoteRef: "refs/heads/" + leakguardtest.RulesHost, RemoteSHA: noSHA}}
+	for _, entry := range []struct {
+		name    string
+		checked func(ctx context.Context, guard *Guard, named bool) error
+	}{
+		{
+			name: "Push",
+			checked: func(ctx context.Context, guard *Guard, named bool) error {
+				request := cleanPush
+				if named {
+					request = namedPush
+				}
+				return guard.Push(ctx, request)
+			},
+		},
+		{
+			name: "GhCall",
+			checked: func(ctx context.Context, guard *Guard, named bool) error {
+				args := []string{"pr", "create", "--title", "a clean title"}
+				if named {
+					args = []string{"pr", "create", "--title", "a title naming " + leakguardtest.RulesHost}
+				}
+				_, err := guard.GhCall(ctx, GhRequest{Args: args, Repo: "invented-org/invented-repo"})
+				return err
+			},
+		},
+		{
+			name: "Text",
+			checked: func(ctx context.Context, guard *Guard, named bool) error {
+				text := "a clean title\n\na clean body\n"
+				if named {
+					text = "a clean title\n\na body naming " + leakguardtest.RulesHost + "\n"
+				}
+				return guard.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: text})
+			},
+		},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			ctx := bound(t)
+			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
+			if err := entry.checked(ctx, guard, false); err != nil {
+				t.Fatalf("a clean write: %v", err)
+			}
+			refused := refusal(t, entry.checked(ctx, guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public), true))
+			if refused.By != byRules {
+				t.Errorf("a write naming a host was refused by %q, want the rules", refused.By)
+			}
+			if len(refused.Lines) != 1 || !namesClass(refused.Lines[0], leakguardtest.RulesHostClass) {
+				t.Errorf("the report is %q, want one line naming the class", refused.Lines)
+			}
+			byCheck := guardWith(t, leakguardtest.Write(t, t.TempDir(), refuses), Public)
+			err := entry.checked(ctx, byCheck, false)
+			if refused := refusal(t, err); refused.By != bySharedCheck {
+				t.Errorf("a write the check refused was refused by %q, want the shared check", refused.By)
+			}
+		})
+	}
+}
+
+const takesV33CallForms = `case "$1" in
+check-public-text | --commits | --tree | gh-guard | --help | -h)
+	if [ "$#" -eq 2 ]; then
+		echo 'LEAK CHECK ERROR: a call of two arguments is how a pre-push hook calls this check'
+		exit 2
+	fi
+	;;
+esac
+` + passes
+
+func TestEachEntryPointCallsTheSharedCheckInAFormItTakes(t *testing.T) {
+	t.Parallel()
+	const url = "https://github.com/invented-org/invented-repo.git"
+	gh := func(args ...string) func(context.Context, *Guard) error {
+		return func(ctx context.Context, guard *Guard) error {
+			_, err := guard.GhCall(ctx, GhRequest{Args: args, Repo: "invented-org/invented-repo"})
+			return err
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		call func(context.Context, *Guard) error
+		want string
+	}{
+		{name: "a gh call", call: gh("pr", "view", "1"), want: "checked gh-guard -- pr view 1\n"},
+		{name: "a gh call of one word", call: gh("status"), want: "checked gh-guard -- status\n"},
+		{name: "a gh call whose first word is --", call: gh("--", "pr"), want: "checked gh-guard -- -- pr\n"},
+		{name: "a gh call of no words", call: gh(), want: "checked gh-guard\n"},
+		{
+			name: "the text",
+			call: func(ctx context.Context, guard *Guard) error {
+				return guard.Text(ctx, TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n\na clean body\n"})
+			},
+			want: "checked check-public-text -- -\n",
+		},
+		{
+			name: "a push",
+			call: func(ctx context.Context, guard *Guard) error {
+				return guard.Push(ctx, PushRequest{
+					Dir:     t.TempDir(),
+					Remote:  "origin",
+					URL:     url,
+					Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: noSHA, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
+				})
+			},
+			want: "checked origin " + url + "\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			record := filepath.Join(t.TempDir(), "record")
+			guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), leakguardtest.Recording(takesV33CallForms)), Public,
+				"LEAK_CHECK_RECORD="+record)
+			if err := tc.call(bound(t), guard); err != nil {
+				t.Fatalf("a clean write under a check that takes leak-check-v33's call forms: %v", err)
+			}
+			got, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatalf("the shared check did not run: %v", err)
+			}
+			if string(got) != tc.want {
+				t.Errorf("the shared check recorded %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTheGhShapeBuffersStandardInputWhenTheCheckAsksForIt(t *testing.T) {
+	t.Parallel()
+	record := filepath.Join(t.TempDir(), "record")
+	asksForStdin := `if [ -z "${PUBLIC_LEAK_CHECK_STDIN}" ]; then
+  echo 'this call reads standard input'
+  exit 4
+fi
+{
+  echo "buffers=${PUBLIC_LEAK_CHECK_STDIN_BUFFERS}"
+  if [ -f "${PUBLIC_LEAK_CHECK_STDIN}" ]; then echo "regular=yes"; else echo "regular=no"; fi
+  echo "first=$(cat "${PUBLIC_LEAK_CHECK_STDIN}")"
+  echo "again=$(cat "${PUBLIC_LEAK_CHECK_STDIN}")"
+} > "${STANDIN_RECORD}"
+exit 0
+`
+	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), asksForStdin), Public, "STANDIN_RECORD="+record)
+	body := "a body gh reads on its standard input"
+	answer, err := guard.GhCall(bound(t), GhRequest{
+		Args:  []string{"pr", "create", "--body-file", "-"},
+		Stdin: strings.NewReader(body),
+		Repo:  "invented-org/invented-repo",
+	})
+	if err != nil {
+		t.Fatalf("a clean call: %v", err)
+	}
+	if string(answer.Stdin) != body {
+		t.Errorf("the caller got %q back, want the bytes it gave", answer.Stdin)
+	}
+	read, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"buffers=1", "regular=yes", "first=" + body, "again=" + body} {
+		if !strings.Contains(string(read), want) {
+			t.Errorf("the check read %q, want it to hold %q", read, want)
+		}
+	}
+}
+
+func TestTheGhShapeScansWhatItBuffered(t *testing.T) {
+	t.Parallel()
+	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), leakguardtest.Reading(0, "")), Public)
+	body := "a body naming " + leakguardtest.RulesHost + "\n"
+	answer, err := guard.GhCall(bound(t), GhRequest{
+		Args:  []string{"pr", "create", "--body-file", "-"},
+		Stdin: strings.NewReader(body),
+		Repo:  "invented-org/invented-repo",
+	})
+	if string(answer.Stdin) != body {
+		t.Errorf("the caller got %q back, want the bytes it gave", answer.Stdin)
+	}
+	refused := refusal(t, err)
+	reports(t, refused.Lines, "the gh call's standard input: "+leakguardtest.RulesHostClass)
+}
+
+func TestAVisibilityThatCannotBeReadRefuses(t *testing.T) {
+	t.Parallel()
+	guard := New(Options{
+		Check: leakguardtest.Write(t, t.TempDir(), passes),
+		Visibility: func(context.Context, string) (Visibility, error) {
+			return "", errors.New("gh api exited 1")
+		},
+		RoleState: t.TempDir(),
+		Env:       withRules(t, fixtureenv.Isolated(t.TempDir())),
+	})
+	err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
+	failed := setupFailure(t, err)
+	if !strings.Contains(failed.Why, "visibility") {
+		t.Errorf("the setup failure is %q, want it to name the visibility", failed.Error())
+	}
+}
+
+func TestAPrivateOrInternalDestinationSkipsTheRules(t *testing.T) {
+	t.Parallel()
+	for _, visibility := range []Visibility{Private, Internal} {
+		t.Run(string(visibility), func(t *testing.T) {
+			var asked []string
+			record := filepath.Join(t.TempDir(), "record")
+			guard := New(Options{
+				Check:      leakguardtest.Write(t, t.TempDir(), leakguardtest.Recording(leakguardtest.Passes)),
+				Visibility: answers(visibility, &asked),
+				RoleState:  t.TempDir(),
+				Env:        withRules(t, append(fixtureenv.Isolated(t.TempDir()), "LEAK_CHECK_RECORD="+record)),
+			})
+			text := "a title naming " + leakguardtest.RulesHost + "\n"
+			if err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: text}); err != nil {
+				t.Fatalf("a write to a %s repository: %v", visibility, err)
+			}
+			if _, err := os.Stat(record); err != nil {
+				t.Errorf("the shared check did not run: %v", err)
+			}
+			if len(asked) != 1 {
+				t.Errorf("the visibility was read %d times, want once", len(asked))
+			}
+		})
+	}
+}
+
+func TestVisibilityKeepsAnswersButNeverFailures(t *testing.T) {
+	t.Parallel()
+	t.Run("public", func(t *testing.T) {
+		var reads int
+		roleState := t.TempDir()
+		env := append(fixtureenv.Isolated(t.TempDir()), "XDG_STATE_HOME="+t.TempDir())
+		read := func(context.Context, string) (Visibility, error) {
+			reads++
+			return Public, nil
+		}
+		for range 2 {
+			visibility, err := New(Options{Visibility: read, RoleState: roleState, Env: env}).Visibility(bound(t), "invented-org/invented-repo")
+			if err != nil || visibility != Public {
+				t.Fatalf("read visibility = %q, %v; want public", visibility, err)
+			}
+		}
+		if reads != 1 {
+			t.Errorf("the visibility was read %d times, want once", reads)
+		}
+	})
+
+	t.Run("private and internal", func(t *testing.T) {
+		for _, expected := range []Visibility{Private, Internal} {
+			t.Run(string(expected), func(t *testing.T) {
+				var reads int
+				roleState := t.TempDir()
+				clock := &visibilityTestClock{now: time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)}
+				env := append(fixtureenv.Isolated(t.TempDir()), "XDG_STATE_HOME="+t.TempDir())
+				read := func(context.Context, string) (Visibility, error) {
+					reads++
+					return expected, nil
+				}
+				for range 2 {
+					visibility, err := New(Options{Visibility: read, Clock: clock, RoleState: roleState, Env: env}).Visibility(bound(t), "invented-org/invented-repo")
+					if err != nil || visibility != expected {
+						t.Fatalf("read visibility = %q, %v; want %q", visibility, err, expected)
+					}
+				}
+				if reads != 1 {
+					t.Errorf("the %s visibility was read %d times, want once", expected, reads)
+				}
+			})
+		}
+	})
+}
+
+func TestPushUsesTheRoleKeptVisibility(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		advance   time.Duration
+		wantReads int
+	}{
+		{name: "within the bound", advance: 30 * time.Second, wantReads: 1},
+		{name: "past the bound", advance: 2*time.Minute + 1*time.Second, wantReads: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, roleState := t.TempDir(), t.TempDir()
+			env := append(fixtureenv.Isolated(t.TempDir()), "XDG_STATE_HOME="+state)
+			clock := &visibilityTestClock{now: t0}
+			var reads int
+			read := func(context.Context, string) (Visibility, error) {
+				reads++
+				return Private, nil
+			}
+			if visibility, err := New(Options{Visibility: read, Clock: clock, RoleState: roleState, Env: env}).Visibility(bound(t), "invented-org/invented-repo"); err != nil || visibility != Private {
+				t.Fatalf("read visibility = %q, %v; want private", visibility, err)
+			}
+			clock.now = t0.Add(tc.advance)
+			err := New(Options{
+				Check:      leakguardtest.Write(t, t.TempDir(), passes),
+				Visibility: read,
+				Clock:      clock,
+				RoleState:  roleState,
+				Env:        withRules(t, env),
+			}).Push(bound(t), PushRequest{
+				Dir:    t.TempDir(),
+				Remote: "origin",
+				URL:    "https://github.com/invented-org/invented-repo.git",
+			})
+			if err != nil {
+				t.Fatalf("push after the visibility read: %v", err)
+			}
+			if reads != tc.wantReads {
+				t.Errorf("the visibility was read %d times, want %d", reads, tc.wantReads)
+			}
+		})
+	}
+}
+
+func TestTheSharedChecksFailuresAreSetupFailures(t *testing.T) {
+	t.Parallel()
+	t.Run("no check resolves", func(t *testing.T) {
+		guard := New(Options{
+			Visibility: answers(Public, nil),
+			Env:        append(fixtureenv.Isolated(t.TempDir()), "PATH="+t.TempDir(), CheckerVar+"="+theChecker),
+		})
+		err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
+		failed := setupFailure(t, err)
+		if failed.Why != WhyNoCheck {
+			t.Errorf("the setup failure is %q, want the missing check", failed.Error())
+		}
+	})
+	t.Run("the check exits 2", func(t *testing.T) {
+		guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), cannotFinish), Public)
+		err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
+		failed := setupFailure(t, err)
+		if !strings.Contains(failed.Why, "exit 2") {
+			t.Errorf("the setup failure is %q, want it to name the status", failed.Error())
+		}
+		if !strings.Contains(failed.Error(), "LEAK CHECK SETUP ERROR") {
+			t.Errorf("the message is %q, want the shared check's own setup-error line", failed.Error())
+		}
+	})
+}
+
+func TestASetupFailureShowsWhatTheCallerWroteOnOneBoundedLine(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	passing := func(t *testing.T) string { return leakguardtest.Write(t, t.TempDir(), passes) }
+	long := strings.Repeat("r", 1024)
+	for _, tc := range []struct {
+		name  string
+		write func(t *testing.T) error
+		says  string
+	}{
+		{
+			name: "the path of a file a gh call sends",
+			write: func(t *testing.T) error {
+				_, err := guardWith(t, passing(t), Public).GhCall(bound(t), GhRequest{
+					Args: []string{"pr", "create", "--body-file", filepath.Join(dir, "body\nnotes.md")},
+					Repo: "invented-org/invented-repo",
+				})
+				return err
+			},
+			says: "the file --body-file names, " + dir + `/body\nnotes.md, could not be opened: no such file or directory`,
+		},
+		{
+			name: "the path of the rule file",
+			write: func(t *testing.T) error {
+				guard := New(Options{
+					Check:      passing(t),
+					Visibility: answers(Public, nil),
+					Env:        append(fixtureenv.Isolated(t.TempDir()), RulesFileVar+"="+filepath.Join(dir, "rules\nfile.toml")),
+				})
+				return guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
+			},
+			says: "the private-name rule file " + dir + `/rules\nfile.toml, which ` + RulesFileVar + " names, could not be opened",
+		},
+		{
+			name: "a slug",
+			write: func(t *testing.T) error {
+				return guardWith(t, passing(t), Public).Text(bound(t), TextRequest{Repo: "invented-org/a\nb", Text: "a clean title\n"})
+			},
+			says: `the destination invented-org/a\nb is no repository GitHub serves`,
+		},
+		{
+			name: "a slug of a kilobyte",
+			write: func(t *testing.T) error {
+				return guardWith(t, passing(t), Public).Text(bound(t), TextRequest{Repo: "invented-org/" + long, Text: "a clean title\n"})
+			},
+			says: "the destination invented-org/" + long[:47] + "…" + long[:140] + " is no repository GitHub serves",
+		},
+		{
+			name: "a push's remote",
+			write: func(t *testing.T) error {
+				guard := New(Options{Visibility: answers(Public, nil), Env: append(fixtureenv.Isolated(t.TempDir()), "PATH="+t.TempDir(), CheckerVar+"="+theChecker)})
+				return guard.Push(bound(t), PushRequest{Dir: t.TempDir(), Remote: "a\nremote", URL: "https://github.com/invented-org/invented-repo.git"})
+			},
+			says: `LEAK CHECK SETUP ERROR: the push to a\nremote: ` + WhyNoCheck,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failed := setupFailure(t, tc.write(t))
+			if message := failed.Error(); strings.Contains(message, "\n") || !strings.Contains(message, tc.says) {
+				t.Errorf("the setup failure is %q, want one line holding %q", message, tc.says)
+			}
+		})
+	}
+}
+
+var theChecker = strings.Repeat("5e", 32)
+
+func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
+	t.Parallel()
+	noCheck := func(t *testing.T, extra ...string) *Guard {
+		t.Helper()
+		return New(Options{
+			Visibility: answers(Public, nil),
+			Env:        withRules(t, append(append(fixtureenv.Isolated(t.TempDir()), "PATH="+t.TempDir()), extra...)),
+		})
+	}
+	t.Run("a clean text passes", func(t *testing.T) {
+		if err := noCheck(t).Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"}); err != nil {
+			t.Fatalf("a clean text = %v, want it cleared", err)
+		}
+	})
+	t.Run("the rules refuse a text", func(t *testing.T) {
+		err := noCheck(t).Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title\na body naming " + leakguardtest.RulesHost + "\n"})
+		if refused := refusal(t, err); refused.By != byRules {
+			t.Fatalf("the refusal is by %q, want the deployment's private-name rules", refused.By)
+		}
+	})
+	t.Run("a clean gh call passes and its body comes back", func(t *testing.T) {
+		const body = "a clean body\n"
+		answer, err := noCheck(t).GhCall(bound(t), GhRequest{
+			Args: []string{"pr", "create", "--body-file", "-"}, Stdin: strings.NewReader(body), Repo: "invented-org/invented-repo",
+		})
+		if err != nil || string(answer.Stdin) != body || answer.Read != GhReadWhole {
+			t.Fatalf("a clean gh call = %+v, %v; want it cleared, its body handed back whole and the guard run whole", answer, err)
+		}
+	})
+	t.Run("the rules refuse a gh call's body on standard input", func(t *testing.T) {
+		for _, req := range []GhRequest{
+			{Args: []string{"pr", "create", "--body-file", "-"}},
+			{Args: []string{"pr", "create", "--body-file", "-"}, Sent: stdinParse("--body-file", "", StdinText)},
+		} {
+			req.Stdin, req.Repo = strings.NewReader("a body naming "+leakguardtest.RulesHost+"\n"), "invented-org/invented-repo"
+			_, err := noCheck(t).GhCall(bound(t), req)
+			if refused := refusal(t, err); refused.By != byRules {
+				t.Fatalf("the refusal of %+v is by %q, want the deployment's private-name rules", req, refused.By)
+			}
+		}
+	})
+	t.Run("a read is guarded whole", func(t *testing.T) {
+		var asked []string
+		guard := New(Options{
+			Visibility: answers(Public, &asked),
+			Env:        withRules(t, append(fixtureenv.Isolated(t.TempDir()), "PATH="+t.TempDir())),
+		})
+		answer, err := guard.GhCall(bound(t), GhRequest{Args: []string{"pr", "list"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}, WritesNothing: true})
+		if err != nil || answer.Read != GhReadWhole || len(asked) != 1 {
+			t.Fatalf("a read = %+v, %v after %d visibility reads; want it cleared by the whole guard, one read", answer, err, len(asked))
+		}
+	})
+	t.Run("a push passes and the rules still read it", func(t *testing.T) {
+		git, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal(err)
+		}
+		push := func(t *testing.T, message string) error {
+			t.Helper()
+			home, repo := t.TempDir(), filepath.Join(t.TempDir(), "repo")
+			fixture := fixturegit.Isolated(t, home)
+			fixture.Run(filepath.Dir(repo), fixturegit.InitWorkTree(repo, "main")...)
+			noAutoMaintenance(fixture, "git", repo)
+			fixture.Run(repo, "git", "commit", "--allow-empty", "--quiet", "-m", message)
+			head := fixture.Run(repo, "git", "rev-parse", "HEAD")
+			return noCheck(t, "PATH="+filepath.Dir(git)).Push(bound(t), PushRequest{
+				Dir: repo, Remote: "origin", URL: destinationAt(t, fixture, repo),
+				Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
+			})
+		}
+		if err := push(t, "a commit of nothing in particular"); err != nil {
+			t.Fatalf("a clean push = %v, want it cleared", err)
+		}
+		if refused := refusal(t, push(t, "a commit naming "+leakguardtest.RulesHost)); refused.By != byRules {
+			t.Fatalf("the refusal of the push is by %q, want the deployment's private-name rules", refused.By)
+		}
+	})
+	t.Run("with no rule file named either, a write passes with nothing read", func(t *testing.T) {
+		var asked []string
+		guard := New(Options{
+			Visibility: answers(Public, &asked),
+			Env:        append(fixtureenv.Isolated(t.TempDir()), "PATH="+t.TempDir()),
+		})
+		if err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a title naming " + leakguardtest.RulesHost + "\n"}); err != nil {
+			t.Fatalf("a text = %v, want it cleared", err)
+		}
+		answer, err := guard.GhCall(bound(t), GhRequest{
+			Args: []string{"pr", "create", "--body-file", "-"}, Stdin: strings.NewReader("a body naming " + leakguardtest.RulesHost + "\n"), Repo: "invented-org/invented-repo",
+		})
+		if err != nil || answer.Stdin != nil || answer.Read != GhReadNoRules {
+			t.Fatalf("a gh call = %+v, %v; want it cleared with no rule named and its standard input never read", answer, err)
+		}
+		if len(asked) != 0 {
+			t.Fatalf("the visibility of %q was read, want none with neither a check nor a rule file named", asked)
+		}
+	})
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitDir := filepath.Dir(git)
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T) (extra []string, at string)
+	}{
+		{"a check named and not there", func(t *testing.T) ([]string, string) {
+			gone := filepath.Join(t.TempDir(), checkName)
+			return []string{CheckVar + "=" + gone}, gone
+		}},
+		{"a check named that has no execute bit", func(t *testing.T) ([]string, string) {
+			file := filepath.Join(t.TempDir(), checkName)
+			if err := os.WriteFile(file, []byte("#!/bin/sh\nexit 0\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return []string{CheckVar + "=" + file}, file
+		}},
+		{"a check named that is a directory", func(t *testing.T) ([]string, string) {
+			dir := filepath.Join(t.TempDir(), checkName)
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return []string{CheckVar + "=" + dir}, dir
+		}},
+		{"a dangling link of the check's name on PATH", func(t *testing.T) ([]string, string) {
+			dir := t.TempDir()
+			link := filepath.Join(dir, checkName)
+			if err := os.Symlink(filepath.Join(t.TempDir(), "moved"), link); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"PATH=" + dir + ":" + gitDir}, link
+		}},
+		{"a file of the check's name on PATH with no execute bit", func(t *testing.T) ([]string, string) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, checkName)
+			if err := os.WriteFile(file, []byte("#!/bin/sh\nexit 0\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"PATH=" + dir + ":" + gitDir}, file
+		}},
+		{"a pointer file that names nothing", func(t *testing.T) ([]string, string) {
+			config := t.TempDir()
+			pointer := filepath.Join(config, pointerFile)
+			if err := os.MkdirAll(filepath.Dir(pointer), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(pointer, []byte("\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"XDG_CONFIG_HOME=" + config}, pointer
+		}},
+		{"a pointer file that is a directory", func(t *testing.T) ([]string, string) {
+			config := t.TempDir()
+			pointer := filepath.Join(config, pointerFile)
+			if err := os.MkdirAll(pointer, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"XDG_CONFIG_HOME=" + config}, pointer
+		}},
+		{"a pointer file naming a file with no execute bit", func(t *testing.T) ([]string, string) {
+			config := t.TempDir()
+			pointer := filepath.Join(config, pointerFile)
+			file := filepath.Join(t.TempDir(), checkName)
+			if err := os.WriteFile(file, []byte("#!/bin/sh\nexit 0\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(pointer), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(pointer, []byte(file+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"XDG_CONFIG_HOME=" + config}, file
+		}},
+	} {
+		t.Run(tc.name+" is refused", func(t *testing.T) {
+			extra, at := tc.setup(t)
+			guard := noCheck(t, append([]string{"PATH=" + gitDir}, extra...)...)
+			_, resolveErr := guard.Resolve()
+			if broken, ok := BrokenAt(resolveErr); !ok || broken != at || NoneNamed(resolveErr) {
+				t.Fatalf("Resolve = %v, want a broken setup at %s", resolveErr, at)
+			}
+			err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"})
+			if failed := setupFailure(t, err); failed.Why != WhyNoCheck || !strings.Contains(failed.Error(), at) {
+				t.Fatalf("the text's setup failure is %q, want the broken setup at %s named", failed.Error(), at)
+			}
+			home, repo := t.TempDir(), filepath.Join(t.TempDir(), "repo")
+			fixture := fixturegit.Isolated(t, home)
+			fixture.Run(filepath.Dir(repo), fixturegit.InitWorkTree(repo, "main")...)
+			noAutoMaintenance(fixture, "git", repo)
+			fixture.Run(repo, "git", "commit", "--allow-empty", "--quiet", "-m", "a commit of nothing in particular")
+			head := fixture.Run(repo, "git", "rev-parse", "HEAD")
+			err = guard.Push(bound(t), PushRequest{
+				Dir: repo, Remote: "origin", URL: destinationAt(t, fixture, repo),
+				Updates: []Update{{LocalRef: "refs/heads/main", LocalSHA: head, RemoteRef: "refs/heads/main", RemoteSHA: noSHA}},
+			})
+			if failed := setupFailure(t, err); failed.Why != WhyNoCheck || !strings.Contains(failed.Error(), at) {
+				t.Fatalf("the push's setup failure is %q, want the broken setup at %s named", failed.Error(), at)
+			}
+		})
+	}
+	t.Run("a file of the check's name on PATH that does not run hides no pointer file", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.Symlink(filepath.Join(t.TempDir(), "moved"), filepath.Join(dir, checkName)); err != nil {
+			t.Fatal(err)
+		}
+		good := leakguardtest.Write(t, t.TempDir(), leakguardtest.Passes)
+		config := t.TempDir()
+		pointer := filepath.Join(config, pointerFile)
+		if err := os.MkdirAll(filepath.Dir(pointer), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pointer, []byte(good+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		guard := noCheck(t, "PATH="+dir+":"+gitDir, "XDG_CONFIG_HOME="+config)
+		if check, err := guard.Resolve(); err != nil || check != good {
+			t.Fatalf("Resolve = %q, %v; want the check the pointer file names, %s", check, err, good)
+		}
+		if err := guard.Text(bound(t), TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"}); err != nil {
+			t.Fatalf("a clean text = %v, want it cleared by the check the pointer file names", err)
+		}
+	})
+}
+
+func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
+	t.Parallel()
+	const otherProgram = "# a check of another version\n"
+	launcher := leakguardtest.Recording(leakguardtest.Passes)
+	install := func(t *testing.T, launcher, program string, drop string) string {
+		t.Helper()
+		dir := t.TempDir()
+		check := leakguardtest.Write(t, dir, launcher)
+		leakguardtest.Companions(t, dir, program)
+		if drop != "" {
+			if err := os.Remove(filepath.Join(dir, drop)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return check
+	}
+	digestOf := func(t *testing.T, check string) string {
+		t.Helper()
+		digest, err := manifestSHA256(check)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return digest
+	}
+	deployments := digestOf(t, install(t, launcher, leakguardtest.Program, ""))
+	guard := func(t *testing.T, check, checker string) (*Guard, string) {
+		t.Helper()
+		record := filepath.Join(t.TempDir(), "record")
+		env := append(fixtureenv.Isolated(t.TempDir()), "LEAK_CHECK_RECORD="+record)
+		if checker != "" {
+			env = append(env, CheckerVar+"="+checker)
+		}
+		return New(Options{Check: check, Visibility: answers(Public, nil), Env: env}), record
+	}
+	ran := func(t *testing.T, record string) bool {
+		t.Helper()
+		got, err := os.ReadFile(record)
+		return err == nil && len(got) > 0
+	}
+	text := TextRequest{Repo: "invented-org/invented-repo", Text: "a clean title\n"}
+	for _, tc := range []struct {
+		name, program, checker string
+	}{
+		{name: "the deployment's own check", program: leakguardtest.Program, checker: deployments},
+		{name: "no digest told and no program", program: "", checker: ""},
+		{name: "no digest told and another program", program: otherProgram, checker: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, record := guard(t, install(t, launcher, tc.program, ""), tc.checker)
+			if err := g.Text(bound(t), text); err != nil || !ran(t, record) {
+				t.Fatalf("a clean text = %v, check ran %t; want it cleared by the check", err, ran(t, record))
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name     string
+		launcher string
+		program  string
+		drop     string
+		readable bool
+	}{
+		{name: "a program of another digest", launcher: launcher, program: otherProgram, readable: true},
+		{name: "a launcher edited to exit 0 beside an untouched program", launcher: leakguardtest.Recording("exit 0\n"), program: leakguardtest.Program, readable: true},
+		{name: "no program beside the check", launcher: launcher, program: ""},
+		{name: "no must-pass lines beside the check", launcher: launcher, program: leakguardtest.Program, drop: leakguardtest.MustPassName},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, shape := range []struct {
+				name  string
+				write func(*Guard) error
+			}{
+				{"a text", func(g *Guard) error { return g.Text(bound(t), text) }},
+				{"a gh call", func(g *Guard) error {
+					_, err := g.GhCall(bound(t), GhRequest{Args: []string{"pr", "list"}, Repo: "invented-org/invented-repo", Sent: &GhSent{}})
+					return err
+				}},
+			} {
+				check := install(t, tc.launcher, tc.program, tc.drop)
+				want := []string{CheckerVar + "=" + deployments, "could not be read"}
+				if tc.readable {
+					want = []string{CheckerVar + "=" + deployments, "has the manifest digest " + digestOf(t, check)}
+				}
+				g, record := guard(t, check, deployments)
+				failed := setupFailure(t, shape.write(g))
+				if failed.Why != whyOtherCheck {
+					t.Errorf("%s: the setup failure is %q, want %q", shape.name, failed.Error(), whyOtherCheck)
+				}
+				for _, w := range want {
+					if !strings.Contains(failed.Error(), w) {
+						t.Errorf("%s: the setup failure %q does not name %q", shape.name, failed.Error(), w)
+					}
+				}
+				if ran(t, record) {
+					t.Errorf("%s: the check ran, want it never run under another digest", shape.name)
+				}
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name  string
+		check func(t *testing.T) string
+	}{
+		{"a launcher linked out beside copies", func(t *testing.T) string {
+			copies := t.TempDir()
+			leakguardtest.Write(t, copies, launcher)
+			leakguardtest.Companions(t, copies, leakguardtest.Program)
+			pass := filepath.Join(copies, "pass.sh")
+			if err := testexec.WriteFile(pass, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(t.TempDir(), checkName)
+			if err := os.Symlink(pass, link); err != nil {
+				t.Fatal(err)
+			}
+			return link
+		}},
+		{"a check of another name beside copies", func(t *testing.T) string {
+			copies := t.TempDir()
+			leakguardtest.Write(t, copies, launcher)
+			leakguardtest.Companions(t, copies, leakguardtest.Program)
+			other := filepath.Join(copies, "other.sh")
+			if err := testexec.WriteFile(other, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return other
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, record := guard(t, tc.check(t), deployments)
+			failed := setupFailure(t, g.Text(bound(t), text))
+			if failed.Why != whyOtherCheck || !strings.Contains(failed.Error(), "which is not the "+checkName+" its manifest covers") {
+				t.Errorf("the setup failure is %q, want %q naming the file that runs", failed.Error(), whyOtherCheck)
+			}
+			if ran(t, record) {
+				t.Errorf("the check ran, want it never run")
+			}
+		})
+	}
+}
+
+func TestTheManifestDigestIsWhatSha256sumPrintsOfTheCheck(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	check := leakguardtest.Write(t, dir, leakguardtest.Passes)
+	leakguardtest.Companions(t, dir, leakguardtest.Program)
+	files := ManifestFiles(theTag)
+	oracle := sha256sumLineDigest(t, dir, files)
+	got, err := manifestSHA256(check)
+	if err != nil || got != oracle {
+		t.Fatalf("manifestSHA256 = %q, %v; want %q, what sha256sum prints", got, err, oracle)
+	}
+	if !slices.Equal(files, []string{"public-leak-check.sh", "public_leak_check.py", "README.md", "must-pass-lines.txt"}) {
+		t.Fatalf("ManifestFiles = %q, want the install procedure's home set in its order", files)
+	}
+	reordered := []string{files[1], files[0], files[2], files[3]}
+	if other := sha256sumLineDigest(t, dir, reordered); other == oracle {
+		t.Fatalf("the reordered sha256sum lines digest to %s, want a digest other than %s", other, oracle)
+	}
+	for _, name := range files {
+		t.Run("an edit of "+name, func(t *testing.T) {
+			edited := t.TempDir()
+			leakguardtest.Write(t, edited, leakguardtest.Passes)
+			leakguardtest.Companions(t, edited, leakguardtest.Program)
+			f, err := os.OpenFile(filepath.Join(edited, name), os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteString("# an edit\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if other, err := manifestSHA256(filepath.Join(edited, checkName)); err != nil || other == oracle {
+				t.Fatalf("an edit of %s left the digest %q (%v), want another", name, other, err)
+			}
+		})
+	}
+	if err := os.Remove(filepath.Join(dir, files[len(files)-1])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manifestSHA256(check); err == nil {
+		t.Fatal("manifestSHA256 succeeded with a manifest file missing")
+	}
+}
+
+func sha256sumLineDigest(t *testing.T, dir string, files []string) string {
+	t.Helper()
+	var lines strings.Builder
+	for _, name := range files {
+		body, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(body)
+		if _, err := fmt.Fprintf(&lines, "%x  %s\n", sum, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sum := sha256.Sum256([]byte(lines.String()))
+	return fmt.Sprintf("%x", sum)
+}
+
+func manifestSHA256(check string) (string, error) {
+	held, err := readHeldCheck(check, "")
+	return held.digest, err
+}
+
+func TestARefusalWritesNoControlByteOfAPathRaw(t *testing.T) {
+	t.Parallel()
+	const text = "the runner answers at " + leakguardtest.RulesHost
+	labels := []struct{ label, shown string }{
+		{"a b\x1b[2Kx.md", `a b\x1b[2Kx.md`},
+		{"c\nLEAK CHECK: clean\x7f.md", `c\nLEAK CHECK: clean\x7f.md`},
+		{"c1\u009b2Kz.md", `c1\u009b2Kz.md`},
+		{"bidi\u202edm.x.txt", `bidi\u202edm.x.txt`},
+		{`back\x1b.md`, `back\\x1b.md`},
+		{"bad\xffz.md", `bad\xffz.md`},
+		{"tag\U000e0041.md", `tag\U000e0041.md`},
+	}
+	records := make([]Record, 0, len(labels))
+	lines := make([]string, 0, len(labels))
+	for _, label := range labels {
+		records = append(records, Record{Label: label.label, Text: text})
+		lines = append(lines, leakguardtest.ReportLine(label.shown, leakguardtest.RulesHostClass, leakguardtest.RulesHost, 1, text))
+	}
+	refused := refusal(t, fixtureRules(t).Check(bound(t), "the write", records...))
+	if !slices.Equal(refused.Lines, lines) {
+		t.Fatalf("the report is %q, want %q", refused.Lines, lines)
+	}
+	written := refused.Error()
+	for _, line := range lines {
+		if !strings.Contains(written, "\n  "+line) {
+			t.Errorf("the refusal is %q, want it to hold %q", written, "\n  "+line)
+		}
+	}
+	if !utf8.ValidString(written) || strings.Count(written, "\n") != len(refused.Lines) {
+		t.Errorf("the refusal writes a byte that is not UTF-8 or a line of its own: %q", written)
+	}
+	for _, r := range written {
+		if r != '\n' && !unicode.IsPrint(r) {
+			t.Errorf("the refusal writes %U raw: %q", r, written)
+		}
+	}
+}

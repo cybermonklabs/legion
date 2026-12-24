@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The Dispatch specs `dispatch_issue_blocker_add` and `dispatch_issue_blocker_remove` take `issue`
+  and `blocked_by`, 1 to 20 keys whose blocked-by links the command adds or removes, keeping every
+  other link of the issue. `UpdateIssueInput` and `PatchIssueV2Input` declare `needs_add` and
+  `needs_remove`, and the answer of `PATCH /api/v1/issues/{key}` and `PATCH /api/v2/issues/{key}`
+  declares the optional `needs_change` (`IssueNeedsChange`: `added` and `removed`).
+time: 2026-12-12T03:14:38Z
+custom:
+    Issue: LINUX-3556

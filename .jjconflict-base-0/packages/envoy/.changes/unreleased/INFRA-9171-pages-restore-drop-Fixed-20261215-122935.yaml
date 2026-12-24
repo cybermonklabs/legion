@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A page's writable restore of the edits this browser saved no longer deletes a saved edit it
+  could not save again. A restore saves each edit it applies under the page's own key and then
+  deletes the old row; where the browser's store refused the new copy (its quota, say), the old
+  row was deleted all the same, and the typing was left only in the page. The old row now stays
+  until its new copy is stored. A restore whose socket is admitted read-only while the saved
+  edits are read now restores and deletes none of them, where it used to apply them without
+  saving and delete the rows.
+time: 2026-12-15T12:29:35.000000000Z
+custom:
+    Issue: INFRA-9171

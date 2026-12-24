@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A search at a past time (`as_of`) answers a hit on an issue that the record does not hold at
+  that time, such as an issue that `dispatch-seed` wrote with no event, with the issue's title
+  and status empty. Before, a comment, ask or document hit on such an issue crashed the search's
+  handler, and the search got no answer.
+time: 2026-12-07T04:28:17Z
+custom:
+    Issue: INFRA-1150

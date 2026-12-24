@@ -1,0 +1,410 @@
+package admit
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/projection"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+const liveTree, liveTreeChild, closedTree = "LEGION-168", "LEGION-169", "LEGION-500"
+
+const closedTreeRepo, closedTreeBranch = "acme/tools", "release/v7.1"
+
+func closedRoot(key string, generation uint64) record.Issue {
+	ran := fixedNow.Add(-time.Hour)
+	return record.Issue{Key: key, Repo: closedTreeRepo, DefaultBranch: closedTreeBranch, GitHubRepo: closedTreeRepo,
+		Project: testProject, Title: key, Tree: key, Phase: phase.Done, Generation: generation, LingerUntil: &ran,
+		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "C", HandedOver: true, LastDispatchSeq: 1}
+}
+
+func treeMember(key, tree, parent, rank string, generation uint64) record.Issue {
+	return record.Issue{Key: key, Repo: closedTreeRepo, DefaultBranch: closedTreeBranch, GitHubRepo: closedTreeRepo,
+		Project: testProject, Title: key, Tree: tree, Parent: record.ParentOf(parent), Phase: phase.Admitted,
+		Generation: generation, Status: "todo", DispatchStatus: "todo", Rank: rank, HandedOver: true, LastDispatchSeq: 1}
+}
+
+func releaseInto(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, tree string, children ...intake.AdoptedChild) *intake.Refusal {
+	t.Helper()
+	result, err := applyRankedFact(t, context.Background(), pool, "api", id, intake.ChildAdoption{Tree: tree, Children: children}, admission.engine, admission)
+	if err != nil {
+		t.Fatalf("release %v into the tree of %s: %v", children, tree, err)
+	}
+	return result.Refusal
+}
+
+func snapshot(t *testing.T, pool *pgxpool.Pool, keys ...string) map[string]record.Issue {
+	t.Helper()
+	got := make(map[string]record.Issue, len(keys))
+	for _, key := range keys {
+		got[key] = issue(t, pool, key)
+	}
+	return got
+}
+
+func heldRowsOf(t *testing.T, pool *pgxpool.Pool, admission *Admission) map[string]record.HeldIssue {
+	t.Helper()
+	rows := map[string]record.HeldIssue{}
+	inTx(t, pool, func(tx pgx.Tx) {
+		state, err := projection.Project(context.Background(), projection.Inputs{
+			Tx: tx, Store: record.NewStore(), Project: testProject,
+			Steps: admission.engine.GatedSteps(), Now: fixedNow,
+		})
+		if err != nil {
+			t.Fatalf("project the state: %v", err)
+		}
+		for _, row := range state.Admission.Held {
+			rows[row.Issue] = row
+		}
+	})
+	return rows
+}
+
+func heldReasons(t *testing.T, pool *pgxpool.Pool, admission *Admission) map[string]record.HeldReason {
+	t.Helper()
+	rows := heldRowsOf(t, pool, admission)
+	reasons := make(map[string]record.HeldReason, len(rows))
+	for issue, row := range rows {
+		reasons[issue] = row.Reason
+	}
+	return reasons
+}
+
+func assertHeld(t *testing.T, pool *pgxpool.Pool, admission *Admission, want record.HeldReason, keys ...string) {
+	t.Helper()
+	held := heldReasons(t, pool, admission)
+	for _, key := range keys {
+		if got := held[key]; got != want {
+			t.Fatalf("admission.held holds %s for %q, want %q: %#v", key, got, want, held)
+		}
+	}
+}
+
+func handoverRows(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	var rows int
+	if err := pool.QueryRow(context.Background(), `select count(*) from handovers`).Scan(&rows); err != nil {
+		t.Fatalf("count hand-over fences: %v", err)
+	}
+	return rows
+}
+
+func dispatchWrites(t *testing.T, pool *pgxpool.Pool, keys ...string) int {
+	t.Helper()
+	writes := 0
+	for _, effect := range effects(t, pool) {
+		if _, ok := effect.payload.(record.StatusWrite); !ok {
+			continue
+		}
+		if len(keys) == 0 {
+			writes++
+			continue
+		}
+		for _, key := range keys {
+			if effect.issue == key {
+				writes++
+			}
+		}
+	}
+	return writes
+}
+
+func seedClosedTreeAndItsTaker(t *testing.T, pool *pgxpool.Pool) string {
+	t.Helper()
+	const member = "LEGION-501"
+	seedOpenTree(t, pool, liveTree)
+	putIssue(t, pool, record.Issue{Key: liveTreeChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: testProject, Title: liveTreeChild, Tree: liveTree, Parent: record.ParentOf(liveTree), Phase: phase.Done,
+		Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A1", LastDispatchSeq: 1})
+	putIssue(t, pool, closedRoot(closedTree, 4))
+	putIssue(t, pool, treeMember(member, closedTree, closedTree, "B", 2))
+	return member
+}
+
+func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
+	t.Parallel()
+	t.Run("the release takes the members the architect named", func(t *testing.T) {
+		const plain, blocked, deep, blocker = "LEGION-501", "LEGION-502", "LEGION-503", "LEGION-900"
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		seedClosedTreeAndItsTaker(t, pool)
+		putIssue(t, pool, treeMember(blocked, closedTree, closedTree, "C", 3))
+		putIssue(t, pool, treeMember(deep, closedTree, closedTree, "D", 5))
+		seedMirror(t, pool, blocked, "todo", blocker)
+		seedMirror(t, pool, blocker, "in_progress")
+		inTx(t, pool, func(tx pgx.Tx) {
+			if err := record.NewStore().PutHandover(context.Background(), tx, record.Handover{Issue: plain, Tree: closedTree, Generation: 4}); err != nil {
+				t.Fatalf("seed the hand-over fence: %v", err)
+			}
+		})
+		members := []string{plain, blocked, deep}
+		before := snapshot(t, pool, members...)
+
+		for _, id := range []string{"tick-1", "tick-2"} {
+			applyFact(t, pool, admission, id, intake.ControllerTick{})
+			if got := snapshot(t, pool, members...); !reflect.DeepEqual(got, before) {
+				t.Fatalf("the records after %s = %#v, want them as they stood, %#v: only an architect's release adopts a member", id, got, before)
+			}
+			if rows := handoverRows(t, pool); rows != 1 {
+				t.Fatalf("hand-over fences after %s = %d, want the one the closed tree's linger left", id, rows)
+			}
+			if writes := dispatchWrites(t, pool); writes != 0 {
+				t.Fatalf("Dispatch writes after %s = %d, want none: the daemon starts no issue of a closed tree", id, writes)
+			}
+			assertHeld(t, pool, admission, record.HeldTreeClosed, members...)
+			assertWaiting(t, pool, nil)
+		}
+
+		if refusal := releaseInto(t, pool, admission, "release", liveTree,
+			intake.AdoptedChild{Issue: plain, Parent: liveTree},
+			intake.AdoptedChild{Issue: blocked, Parent: liveTree},
+			intake.AdoptedChild{Issue: deep, Parent: liveTreeChild},
+		); refusal != nil {
+			t.Fatalf("the release of %v = %#v, want it accepted", members, refusal)
+		}
+
+		for _, key := range members {
+			got, was := issue(t, pool, key), before[key]
+			if got.Tree != liveTree || got.Phase != phase.Admitted || got.Generation != was.Generation+1 {
+				t.Fatalf("%s = %#v, want it admitted in the tree of %s at generation %d", key, got, liveTree, was.Generation+1)
+			}
+			if got.Repo != closedTreeRepo || got.DefaultBranch != closedTreeBranch || got.GitHubRepo != closedTreeRepo {
+				t.Fatalf("%s = %#v, want it on the repository it was recorded with, %s at %s", key, got, closedTreeRepo, closedTreeBranch)
+			}
+			if lifecycleRows(t, pool, key) != 0 {
+				t.Fatalf("%s has a tree lifecycle of its own, want none: the release made a root of none of them", key)
+			}
+			if want := []string{key + " joined the tree of " + liveTree + " from the closed tree of " + closedTree}; !reflect.DeepEqual(joinedNotices(t, pool, key), want) {
+				t.Fatalf("child-status notices of %s = %q, want %q", key, joinedNotices(t, pool, key), want)
+			}
+		}
+		if got := issue(t, pool, deep); got.Parent == nil || *got.Parent != liveTreeChild {
+			t.Fatalf("%s's parent = %v, want %s, the parent the release read", deep, issue(t, pool, deep).Parent, liveTreeChild)
+		}
+		if rows := handoverRows(t, pool); rows != 0 {
+			t.Fatalf("hand-over fences after the release = %d, want none: the adoption deletes the fence it finds", rows)
+		}
+		if writes := dispatchWrites(t, pool); writes != 0 {
+			t.Fatalf("Dispatch writes after the release = %d, want none: the adoption writes the record alone", writes)
+		}
+		assertWaiting(t, pool, []string{plain, deep})
+		assertHeld(t, pool, admission, record.HeldDispatchBlocker, blocked)
+		assertSlots(t, pool, []record.Slot{{Issue: liveTree, Index: 0, AdmittedAt: fixedNow}})
+		if starts := architectStarts(t, pool, plain); starts != 0 {
+			t.Fatalf("%s has %d architect starts queued, want none: it runs in the tree of %s", plain, starts, liveTree)
+		}
+	})
+
+	t.Run("a member a person parked enters the tree parked", func(t *testing.T) {
+		const parked = "LEGION-505"
+		pool := migratedPool(t)
+		admission := quiet(t, 1)
+		seedClosedTreeAndItsTaker(t, pool)
+		member := treeMember(parked, closedTree, closedTree, "E", 2)
+		member.Status, member.DispatchStatus = "backlog", "backlog"
+		putIssue(t, pool, member)
+
+		if refusal := releaseInto(t, pool, admission, "release-parked", liveTree,
+			intake.AdoptedChild{Issue: parked, Parent: liveTree}); refusal != nil {
+			t.Fatalf("the release of %s = %#v, want it accepted", parked, refusal)
+		}
+
+		got := issue(t, pool, parked)
+		if got.Tree != liveTree || got.Phase != phase.Done || got.Generation != member.Generation+1 {
+			t.Fatalf("%s = %#v, want it done in the tree of %s at generation %d", parked, got, liveTree, member.Generation+1)
+		}
+		if got.Status != "backlog" || got.Repo != closedTreeRepo {
+			t.Fatalf("%s = %#v, want the status a person gave it and the repository it was recorded with", parked, got)
+		}
+		if writes := dispatchWrites(t, pool); writes != 0 {
+			t.Fatalf("Dispatch writes after the release = %d, want none: a parked member is recorded, never started", writes)
+		}
+		assertWaiting(t, pool, nil)
+	})
+
+	t.Run("one child it cannot take refuses the whole wave", func(t *testing.T) {
+		const refused = "LEGION-601"
+		for _, tc := range []struct {
+			name, code, reason string
+			seed               func(t *testing.T, pool *pgxpool.Pool)
+			pass               bool
+		}{
+			{name: "a member of a tree that is live", code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of LEGION-600, not " + liveTree,
+				seed: func(t *testing.T, pool *pgxpool.Pool) {
+					seedSlotted(t, pool, "LEGION-600", "E")
+					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
+				}},
+			{name: "a member of a tree that is live, past admitted", code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of LEGION-600, not " + liveTree,
+				seed: func(t *testing.T, pool *pgxpool.Pool) {
+					seedSlotted(t, pool, "LEGION-600", "E")
+					working := treeMember(refused, "LEGION-600", "LEGION-600", "E1", 2)
+					working.Phase, working.Status, working.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
+					putIssue(t, pool, working)
+				}},
+			{name: "a member of a parked tree still in its linger", code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of LEGION-600, not " + liveTree,
+				pass: true,
+				seed: func(t *testing.T, pool *pgxpool.Pool) {
+					until := fixedNow.Add(time.Hour)
+					parked := closedRoot("LEGION-600", 2)
+					parked.Status, parked.DispatchStatus, parked.LingerUntil = "backlog", "backlog", &until
+					putIssue(t, pool, parked)
+					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
+				}},
+			{name: "a parked tree's member with a record beneath it that holds an admission slot", code: "CHILD_NOT_ADOPTABLE",
+				reason: "LEGION-602, beneath it, holds admission slot 1 in the tree of LEGION-600",
+				seed: func(t *testing.T, pool *pgxpool.Pool) {
+					parked := closedRoot("LEGION-600", 2)
+					parked.Status, parked.DispatchStatus = "backlog", "backlog"
+					putIssue(t, pool, parked)
+					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
+					putIssue(t, pool, treeMember("LEGION-602", "LEGION-600", refused, "E2", 1))
+					inTx(t, pool, func(tx pgx.Tx) {
+						if err := record.NewStore().PutSlot(context.Background(), tx, record.Slot{Issue: "LEGION-602", Index: 1, AdmittedAt: fixedNow}); err != nil {
+							t.Fatalf("seed the slot beneath the member: %v", err)
+						}
+					})
+				}},
+			{name: "a member of a tree still in its linger", code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of LEGION-600, not " + liveTree,
+				pass: true,
+				seed: func(t *testing.T, pool *pgxpool.Pool) {
+					until := fixedNow.Add(time.Hour)
+					lingering := closedRoot("LEGION-600", 2)
+					lingering.LingerUntil = &until
+					putIssue(t, pool, lingering)
+					putIssue(t, pool, treeMember(refused, "LEGION-600", "LEGION-600", "E1", 1))
+				}},
+			{name: "a member of the closed tree that started a phase", code: "CHILD_IN_OTHER_TREE", reason: "runs in the tree of " + closedTree + ", not " + liveTree,
+				seed: func(t *testing.T, pool *pgxpool.Pool) {
+					started := treeMember(refused, closedTree, closedTree, "E1", 2)
+					started.Phase, started.Status, started.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
+					putIssue(t, pool, started)
+				}},
+			{name: "a member the hand-over made a root of its own", code: "CHILD_NOT_ADOPTABLE", reason: "it was handed over as a root of its own",
+				seed: func(t *testing.T, pool *pgxpool.Pool) {
+					handed := treeMember(refused, refused, closedTree, "E1", 3)
+					handed.HandedOverFrom = closedTree
+					putIssue(t, pool, handed)
+				}},
+			{name: "a member that holds an admission slot", code: "CHILD_NOT_ADOPTABLE", reason: "it holds admission slot 1 in the tree of " + closedTree,
+				seed: func(t *testing.T, pool *pgxpool.Pool) {
+					putIssue(t, pool, treeMember(refused, closedTree, closedTree, "E1", 2))
+					inTx(t, pool, func(tx pgx.Tx) {
+						if err := record.NewStore().PutSlot(context.Background(), tx, record.Slot{Issue: refused, Index: 1, AdmittedAt: fixedNow}); err != nil {
+							t.Fatalf("seed the member's slot: %v", err)
+						}
+					})
+				}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				pool := migratedPool(t)
+				admission := quiet(t, 2)
+				adoptable := seedClosedTreeAndItsTaker(t, pool)
+				tc.seed(t, pool)
+				before := snapshot(t, pool, adoptable, refused)
+				slotsBefore := slots(t, pool)
+
+				refusal := releaseInto(t, pool, admission, "release", liveTree,
+					intake.AdoptedChild{Issue: adoptable, Parent: liveTree},
+					intake.AdoptedChild{Issue: refused, Parent: liveTree})
+
+				if refusal == nil || refusal.Status != 409 || refusal.Code != tc.code ||
+					!strings.Contains(refusal.Message, refused) || !strings.Contains(refusal.Message, tc.reason) {
+					t.Fatalf("the release of %s = %#v, want 409 %s naming %s and %q", refused, refusal, tc.code, refused, tc.reason)
+				}
+				if got := snapshot(t, pool, adoptable, refused); !reflect.DeepEqual(got, before) {
+					t.Fatalf("the records after the refused wave = %#v, want them as they stood, %#v: one child it cannot take writes nothing at all", got, before)
+				}
+				if got := slots(t, pool); !reflect.DeepEqual(got, slotsBefore) {
+					t.Fatalf("slots after the refused wave = %#v, want %#v: nothing is promoted on a refused wave", got, slotsBefore)
+				}
+				if writes := dispatchWrites(t, pool); writes != 0 {
+					t.Fatalf("Dispatch writes after the refused wave = %d, want none", writes)
+				}
+				if !tc.pass {
+					return
+				}
+				applyFact(t, pool, admission, "tick", intake.ControllerTick{})
+				if got := snapshot(t, pool, adoptable, refused); !reflect.DeepEqual(got, before) {
+					t.Fatalf("the records after a pass = %#v, want them as they stood, %#v", got, before)
+				}
+				assertHeld(t, pool, admission, record.HeldTreeClosed, refused)
+			})
+		}
+	})
+}
+
+func TestAParkedTreesMemberIsAdoptedWithTheRecordsBeneathIt(t *testing.T) {
+	t.Parallel()
+	const parkedTree, member, child, grandchild, sibling = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-703", "LEGION-704"
+	pool := migratedPool(t)
+	admission := quiet(t, 1)
+	seedClosedTreeAndItsTaker(t, pool)
+	root := closedRoot(parkedTree, 3)
+	root.Status, root.DispatchStatus = "backlog", "backlog"
+	putIssue(t, pool, root)
+	working := treeMember(member, parkedTree, parkedTree, "F", 4)
+	working.Phase, working.Status, working.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
+	putIssue(t, pool, working)
+	finished := treeMember(child, parkedTree, member, "F1", 2)
+	finished.Phase, finished.Status, finished.DispatchStatus = phase.Done, "backlog", "backlog"
+	putIssue(t, pool, finished)
+	putIssue(t, pool, treeMember(grandchild, parkedTree, child, "F2", 1))
+	putIssue(t, pool, treeMember(sibling, parkedTree, parkedTree, "G", 1))
+	keys := []string{member, child, grandchild, sibling}
+	before := snapshot(t, pool, keys...)
+
+	for _, id := range []string{"tick-1", "tick-2"} {
+		applyFact(t, pool, admission, id, intake.ControllerTick{})
+		if got := snapshot(t, pool, keys...); !reflect.DeepEqual(got, before) {
+			t.Fatalf("the records after %s = %#v, want them as they stood, %#v: only an architect's release adopts a member", id, got, before)
+		}
+		assertHeld(t, pool, admission, record.HeldTreeParked, member, grandchild, sibling)
+	}
+
+	if refusal := releaseInto(t, pool, admission, "release-parked", liveTree,
+		intake.AdoptedChild{Issue: member, Parent: liveTreeChild, Status: "in_progress"}); refusal != nil {
+		t.Fatalf("the release of %s = %#v, want it accepted", member, refusal)
+	}
+
+	for _, want := range []struct {
+		key, parent string
+		at          phase.Phase
+	}{
+		{key: member, parent: liveTreeChild, at: phase.Done},
+		{key: child, parent: member, at: phase.Done},
+		{key: grandchild, parent: child, at: phase.Admitted},
+	} {
+		got, was := issue(t, pool, want.key), before[want.key]
+		if got.Tree != liveTree || got.Phase != want.at || got.Generation != was.Generation+1 {
+			t.Fatalf("%s = %#v, want it at %s in the tree of %s at generation %d", want.key, got, want.at, liveTree, was.Generation+1)
+		}
+		if got.Parent == nil || *got.Parent != want.parent {
+			t.Fatalf("%s's parent = %v, want %s", want.key, got.Parent, want.parent)
+		}
+		if got.Repo != closedTreeRepo || got.DefaultBranch != closedTreeBranch {
+			t.Fatalf("%s = %#v, want it on the repository it was recorded with, %s at %s", want.key, got, closedTreeRepo, closedTreeBranch)
+		}
+		if lifecycleRows(t, pool, want.key) != 0 {
+			t.Fatalf("%s has a tree lifecycle of its own, want none: the release made a root of none of them", want.key)
+		}
+	}
+	if got := issue(t, pool, sibling); !reflect.DeepEqual(got, before[sibling]) {
+		t.Fatalf("%s after the release = %#v, want it as it stood, %#v: the release takes the records beneath the member alone", sibling, got, before[sibling])
+	}
+	if want := []string{member + " joined the tree of " + liveTree + " from the parked tree of " + parkedTree}; !reflect.DeepEqual(joinedNotices(t, pool, member), want) {
+		t.Fatalf("child-status notices of %s = %q, want %q", member, joinedNotices(t, pool, member), want)
+	}
+	if writes := dispatchWrites(t, pool); writes != 0 {
+		t.Fatalf("Dispatch writes after the release = %d, want none: the adoption writes the record alone", writes)
+	}
+	assertHeld(t, pool, admission, record.HeldTreeParked, sibling)
+}

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Architect operations and review-thread commands pass an explicit owner field
+  to GraphQL so Legion selects that owner's GitHub credentials even from another
+  owner's checkout. Opaque node IDs and query text do not select an owner, and
+  the working repository can override GH_CONFIG_DIR alone.

@@ -1,0 +1,152 @@
+package outbox
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/poolguard"
+)
+
+func agedUnnamedAttempts(t *testing.T, database *store.Store, commentID string, age time.Duration) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		update comment_deliveries set created_at = now() - $2::interval, claimed_at = now()
+		where comment_id = $1
+	`, commentID, age); err != nil {
+		t.Fatalf("age the comment's attempts to %s with their claims renewed: %v", age, err)
+	}
+}
+
+func heldDestinations(t *testing.T, database *store.Store, commentID string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select destination from comment_fallback_copies where comment_id = $1 order by destination
+	`, commentID)
+	if err != nil {
+		t.Fatalf("read the comment's fallback copies: %v", err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("decode the comment's fallback copies: %v", err)
+	}
+	return held
+}
+
+func TestAForwardPastItsBoundIsHeldAsARowAndStopsHoldingTheHoldersLaterEvents(t *testing.T) {
+	t.Parallel()
+	const routed = "routed-to-a-session-either-mention-may-name"
+	const first = "mentioned-first-whose-sender-still-holds-its-lane"
+	const second = "mentioned-second-whose-sender-still-holds-its-lane"
+	const holder = "ses_holds_the_routed_role"
+	ctx := poolguard.WithTransactionTracking(context.Background())
+	firstTarget, secondTarget := "role:"+first, "role:"+second
+	route := "role:" + routed
+	roleTopic := contracts.RoleTopicPrefix + routed
+
+	rig := newRoleRig(t)
+	rig.database, _ = frozenDatabaseClock(t, rig.database)
+	rig.claim(t, routed, holder, session.SessionEntry{SelfSubscribed: true})
+	rig.silent(t, roleTopic)
+	recv := rig.receiver(t, holder)
+
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	seedIssue(t, rig.database, "T-1", &route)
+	body := "@" + firstTarget + " @" + secondTarget + " look"
+	commentID := seedComment(t, rig.database, "T-1", alice, body, nil)
+	comment := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+		Payload: model.CommentEventPayload{
+			Comment: model.Comment{ID: commentID, IssueKey: new("T-1"), Body: body, Mentions: []model.Mention{
+				{Target: firstTarget, Delivery: "steer"}, {Target: secondTarget, Delivery: "steer"}}},
+		},
+	})
+	seedDelivery(t, rig.database, commentID, firstTarget, "", "resumed")
+	seedDelivery(t, rig.database, commentID, secondTarget, "", "resumed")
+	agedUnnamedAttempts(t, rig.database, commentID, unnamedForwardBound/2)
+
+	laterBody := "and one more thing"
+	laterID := seedComment(t, rig.database, "T-1", alice, laterBody, nil)
+	later := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+		Payload: model.CommentEventPayload{
+			Comment: model.Comment{ID: laterID, IssueKey: new("T-1"), Body: laterBody},
+		},
+	})
+
+	holding(t, rig.deps()).scan(ctx, unfenced{})
+	if got := recv.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("%s was sent %v within the bound, want nothing: the forward waits while a send of an unnamed mention no key stands for is owed on an attempt younger than %s, and the owner's later event waits behind it",
+			holder, keysOf(got), unnamedForwardBound)
+	}
+	if at := publishedAt(t, rig.database, comment.ID); at != nil {
+		t.Fatalf("published_at = %v within the bound, want the comment still waiting on its unnamed mentions", at)
+	}
+	if at := publishedAt(t, rig.database, later.ID); at != nil {
+		t.Fatalf("the later event has published_at = %v while the comment's forward holds the holder's key, want it held back", at)
+	}
+	if rows := heldDestinations(t, rig.database, commentID); len(rows) != 0 {
+		t.Fatalf("the comment holds fallback rows %v within the bound, want none: the forward waits in the event's list while the bound holds", rows)
+	}
+
+	agedUnnamedAttempts(t, rig.database, commentID, unnamedForwardBound+30*time.Second)
+	dueNow(t, rig.database, comment.ID)
+	dueNow(t, rig.database, later.ID)
+
+	holding(t, rig.deps()).scan(ctx, unfenced{})
+
+	if publishedAt(t, rig.database, comment.ID) == nil {
+		attempts, failure, reached := eventState(t, rig.database, comment.ID)
+		t.Fatalf("the comment was not published past the forward's bound of %s: attempt_count %d, publish_error %s, reached %v. The wait has a bound of its own, the sender's claim keeping its attempts pending for as long as its process lives",
+			unnamedForwardBound, attempts, publishFailure(failure), reached)
+	}
+	_, _, reached := eventState(t, rig.database, comment.ID)
+	if slices.Contains(reached, roleTopic) || slices.Contains(reached, contracts.LegacyAgentSubject(holder)) {
+		t.Fatalf("the comment reached %v past the bound, want neither %s nor %s among them: the copy is the row's, not the event's",
+			reached, roleTopic, contracts.LegacyAgentSubject(holder))
+	}
+	if rows := heldDestinations(t, rig.database, commentID); !slices.Contains(rows, roleTopic) {
+		t.Fatalf("the comment holds fallback rows %v past the bound, want %s among them: the forward is held as a row of the role's own topic, keyed by its holder, rather than published under the event's own key",
+			rows, roleTopic)
+	}
+	bareOutbox(rig.deps(), holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
+	if row := readHeldCopy(t, rig.database, commentID, roleTopic); row.settled || row.published || row.attempts != 0 {
+		t.Fatalf("the role row is settled %v, published %v and attempts %d while a send of the comment's unnamed mentions is still owed, want it waiting with none counted: the row waits for that send as every other copy of the comment does",
+			row.settled, row.published, row.attempts)
+	}
+	if copies := recv.receivedNow(t, rig.client); len(copies) != 1 || copies[0].SourceEventID != fmt.Sprint(later.ID) {
+		t.Fatalf("%s was sent %+v past the bound, want the later event (%d) alone: the comment's copy is the row's now, and the order to this one holder is what the bound gives up",
+			holder, copies, later.ID)
+	}
+
+	if _, err := rig.database.Pool.Exec(ctx, `
+		update comment_deliveries set state = 'failed', error = $2 where comment_id = $1
+	`, commentID, contracts.NoLiveSession); err != nil {
+		t.Fatalf("fail the comment's mentions: %v", err)
+	}
+	if _, err := rig.database.Pool.Exec(ctx, `
+		update comment_fallback_copies set next_attempt_at = now() - interval '1 second' where comment_id = $1
+	`, commentID); err != nil {
+		t.Fatalf("make the role row due: %v", err)
+	}
+
+	bareOutbox(rig.deps(), holdingProcess(t, rig.database)).publishFallbackCopies(ctx, unfenced{})
+
+	copies := recv.receivedNow(t, rig.client)
+	if len(copies) != 2 || copies[1].SourceEventID != fmt.Sprint(comment.ID) {
+		t.Fatalf("%s was sent %+v once the mentions settled, want the later event (%d) and then the comment (%d), each once: the row delivers the comment the forward gave up, and delivers it once",
+			holder, copies, later.ID, comment.ID)
+	}
+	if row := readHeldCopy(t, rig.database, commentID, roleTopic); !row.settled || !row.published {
+		t.Fatalf("the role row is settled %v and published %v once the mentions failed, want both: the pass that reads it forwards the copy to the role's holder",
+			row.settled, row.published)
+	}
+}

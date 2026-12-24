@@ -1,0 +1,2131 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+const headSHA = "c0de0000000000000000000000000000000000ff"
+
+const pushedSHA = "b0de0000000000000000000000000000000000ee"
+
+type handoffTokens struct{}
+
+func (handoffTokens) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	return appauth.Lease{Token: string(role) + "-token-for-" + owner, ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+
+func (t handoffTokens) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease := appauth.Lease{Token: string(role) + "-token-for-" + owner + "-read", ExpiresAt: time.Now().Add(time.Hour)}
+	return lease, nil
+}
+
+func (handoffTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string, error) {
+	return []string{"acme", "sjawhar"}, nil
+}
+
+type handoffGitHub struct {
+	url            string
+	mu             sync.Mutex
+	repo           string
+	fail           map[string]int
+	pullHead       string
+	mergeableState string
+	pullState      string
+	merged         bool
+	pullUpdatedAt  time.Time
+	pullFiles      string
+	fork           bool
+	bearers        []string
+	served         []string
+}
+
+func newHandoffGitHub(t *testing.T) *handoffGitHub {
+	t.Helper()
+	g := &handoffGitHub{
+		fail: map[string]int{}, repo: "acme/widgets",
+		pullFiles: `[{"filename":"src/main.go"}]`,
+		pullHead:  headSHA, mergeableState: "clean", pullState: "open", pullUpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC),
+	}
+	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.bearers = append(g.bearers, r.Header.Get("Authorization"))
+		path, ok := strings.CutPrefix(r.URL.Path, "/repos/"+g.repo+"/")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		g.served = append(g.served, path)
+		for prefix, status := range g.fail {
+			if strings.HasPrefix(path, prefix) {
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, `{"message":"Server Error"}`)
+				return
+			}
+		}
+		switch path {
+		case "pulls/42":
+			_, _ = fmt.Fprintf(w, `{"head":{"sha":%q},"base":{"ref":"main"},"mergeable_state":%q,"state":%q,"merged":%t,"updated_at":%q}`,
+				g.pullHead, g.mergeableState, g.pullState, g.merged, g.pullUpdatedAt.Format(time.RFC3339))
+		case "pulls":
+			owner, _, _ := strings.Cut(g.repo, "/")
+			var listed []string
+			if g.fork {
+				listed = append(listed, fmt.Sprintf(`{"number":43,"state":"open","html_url":"https://github.com/%s/pull/43","body":"Dispatch: LEGION-208",`+
+					`"head":{"ref":"legion/LEGION-208","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
+					g.repo, forkHeadSHA, owner+"/widgets-fork", g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
+			}
+			if g.pullState == "open" {
+				listed = append(listed, fmt.Sprintf(`{"number":42,"state":"open","html_url":"https://github.com/%s/pull/42","body":"Dispatch: LEGION-208",`+
+					`"head":{"ref":"legion/LEGION-208","sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main","repo":{"full_name":%q}},"updated_at":%q}`,
+					g.repo, g.pullHead, g.repo, g.repo, g.pullUpdatedAt.Format(time.RFC3339)))
+			}
+			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(listed, ","))
+		case "pulls/42/files":
+			_, _ = io.WriteString(w, g.pullFiles)
+		default:
+			http.NotFound(w, r)
+		}
+	}})
+	return g
+}
+
+func (g *handoffGitHub) set(change func(g *handoffGitHub)) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	change(g)
+}
+
+func (g *handoffGitHub) serves() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]string(nil), g.served...)
+}
+
+func newHandoffHarness(t *testing.T, github *handoffGitHub, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder) {
+	t.Helper()
+	return newHandoffHarnessWith(t, github, grants, refusal, nil)
+}
+
+func newHandoffHarnessWith(t *testing.T, github *handoffGitHub, grants *credential.Grants, refusal *intake.Refusal, adjust func(*Options)) (*harness, *factRecorder) {
+	t.Helper()
+	h := newHarness(t)
+	if grants == nil {
+		grants = credential.New(nil)
+	}
+	facts := &factRecorder{refusal: refusal}
+	h.handoffs = &statusRecorder{}
+	opts := Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Grants: grants, Pool: h.store.Pool(), Record: record.NewStore(),
+		Handlers: []intake.Handler{facts}, Dispatch: h.handoffs, PluginRelaunchable: true,
+		Tokens: handoffTokens{}, GitHubAPI: github.url, HandoffCompleted: facts.completed,
+	}
+	if adjust != nil {
+		adjust(&opts)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, opts).Handler
+	return h, facts
+}
+
+func (c liveClaim) report(word string, attempt int) string {
+	return fmt.Sprintf(`{"phase":%q,"attempt":%d,"session":%q}`, word, attempt, c.session)
+}
+
+func (h *harness) writtenRecord(body string) dispatch.Handoff {
+	h.t.Helper()
+	for _, written := range h.handoffs.written {
+		if written.body == body {
+			return written.record
+		}
+	}
+	h.t.Fatalf("the daemon wrote no handoff record of %s; it wrote %+v", body, h.handoffs.written)
+	return dispatch.Handoff{}
+}
+
+func newWorkflowHandoffHarness(t *testing.T, github *handoffGitHub, logs io.Writer, adjust ...func(*Options)) *harness {
+	t.Helper()
+	h := newHarness(t)
+	records := record.NewStore()
+	engine := handoffEngine()
+	h.handoffs = &statusRecorder{}
+	opts := Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
+		Handlers: []intake.Handler{engine}, Dispatch: h.handoffs, Log: slog.New(slog.NewTextHandler(logs, nil)),
+		Tokens: handoffTokens{}, GitHubAPI: github.url, Completions: workflowCompletions(h, records, engine),
+	}
+	for _, change := range adjust {
+		change(&opts)
+	}
+	h.completions = opts.Completions
+	h.handler = NewServer("127.0.0.1", 8437, opts).Handler
+	return h
+}
+
+func handoffEngine() *workflow.Engine {
+	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()},
+		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+}
+
+func seedIssueAt(t *testing.T, h *harness, key string, at phase.Phase) {
+	t.Helper()
+	seedIssueOn(t, h, key, at, "acme/widgets")
+}
+
+func seedIssueOn(t *testing.T, h *harness, key string, at phase.Phase, repo string) {
+	t.Helper()
+	recordtest.Seed(t, h.store.Pool(), record.Issue{
+		Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: testProject, Title: key, Generation: 1, Status: "in_progress",
+	}, at)
+}
+
+func seedPullRequest(t *testing.T, h *harness, key, head string) {
+	t.Helper()
+	seedPullRequestAt(t, h, key, head, time.Time{})
+}
+
+func seedPullRequestAt(t *testing.T, h *harness, key, head string, at time.Time) {
+	t.Helper()
+	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(context.Background(), tx, record.PullRequest{
+			State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets", Number: 42, Branch: "legion/" + key, HeadSHA: head, HeadUpdatedAt: at,
+		})
+	})
+	if err != nil {
+		t.Fatalf("seed the pull request of %s: %v", key, err)
+	}
+}
+
+func seedReviewDecision(t *testing.T, h *harness, key string, decision *record.ReviewDecision) {
+	t.Helper()
+	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPhase(context.Background(), tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "reviewer-claim", Decision: decision})
+	})
+	if err != nil {
+		t.Fatalf("seed the review decision of %s: %v", key, err)
+	}
+}
+
+func seedApproval(t *testing.T, h *harness, key, head string) {
+	t.Helper()
+	seedReviewDecision(t, h, key, &record.ReviewDecision{State: "approved", Head: head})
+}
+
+func (h *harness) complete(req HandoffCompleteRequest) *httptest.ResponseRecorder {
+	h.t.Helper()
+	return h.request(http.MethodPost, "/legion/v1/handoff/complete", req, nil)
+}
+
+func (h *harness) completeRaw(grant, members string) *httptest.ResponseRecorder {
+	h.t.Helper()
+	encoded, err := json.Marshal(grant)
+	if err != nil {
+		h.t.Fatalf("encode the grant: %v", err)
+	}
+	return h.request(http.MethodPost, "/legion/v1/handoff/complete", fmt.Sprintf(`{"grantId":%s,"verdict":""%s}`, encoded, members), nil)
+}
+
+func refused(t *testing.T, recorder *httptest.ResponseRecorder, status int, code string) string {
+	t.Helper()
+	if recorder.Code != status {
+		t.Fatalf("status = %d, want %d; body %s", recorder.Code, status, recorder.Body)
+	}
+	var failure Failure
+	decodeInto(t, recorder, &failure)
+	if failure.Code != code || failure.Error == "" {
+		t.Fatalf("failure = %+v, want code %s and a sentence", failure, code)
+	}
+	return failure.Error
+}
+
+func refusedSaying(t *testing.T, recorder *httptest.ResponseRecorder, status int, code, message string) {
+	t.Helper()
+	if got := refused(t, recorder, status, code); got != message {
+		t.Fatalf("the %s refusal says %q, want %q", code, got, message)
+	}
+}
+
+func completion(t *testing.T, recorder *httptest.ResponseRecorder) HandoffCompleteResponse {
+	t.Helper()
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("handoff = %d: %s", recorder.Code, recorder.Body)
+	}
+	var response HandoffCompleteResponse
+	decodeInto(t, recorder, &response)
+	return response
+}
+
+func lastCompletion(t *testing.T, facts *factRecorder) intake.HandoffComplete {
+	t.Helper()
+	recorded := facts.recorded()
+	if len(recorded) == 0 {
+		t.Fatal("no fact reached the intake")
+	}
+	fact, ok := recorded[len(recorded)-1].(intake.HandoffComplete)
+	if !ok {
+		t.Fatalf("the fact recorded is %T, want a completion", recorded[len(recorded)-1])
+	}
+	return fact
+}
+
+func handoffRecord(t *testing.T, h *harness, key string) (phase.Phase, *record.PhaseRow, *record.PullRequest) {
+	t.Helper()
+	var at phase.Phase
+	var pr *record.PullRequest
+	records := record.NewStore()
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := records.Issue(context.Background(), tx, key)
+		if err != nil {
+			return err
+		}
+		at = issue.Phase
+		pr, err = records.PullRequestOnBranch(context.Background(), tx, key, claim.IssueBranch(key))
+		return err
+	}); err != nil {
+		t.Fatalf("read the records of %s: %v", key, err)
+	}
+	return at, phaseRowOf(t, h, key, claim.RoleImplementer), pr
+}
+
+func phaseRowOf(t *testing.T, h *harness, key string, role claim.Role) *record.PhaseRow {
+	t.Helper()
+	var found *record.PhaseRow
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := record.NewStore().Phases(context.Background(), tx, key)
+		for _, row := range rows {
+			if row.Role == role {
+				found = &row
+			}
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("read the phases of %s: %v", key, err)
+	}
+	return found
+}
+
+func TestHandoffCompleteRecordsTheImplementersRecordAndTheOpenPullRequestGitHubShows(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	written := implementer.report("implement", 2)
+
+	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Report: written}), http.StatusBadRequest, "MISSING_FIELD"); message != "commit is required" {
+		t.Fatalf("a completion naming no commit was refused with %q; want the field named", message)
+	}
+	if served := github.serves(); len(served) != 0 {
+		t.Fatalf("GitHub was asked for %v for a completion refused for its fields, want nothing", served)
+	}
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA}), http.StatusBadRequest, "HANDOFF_REPORT_REQUIRED")
+	if !strings.Contains(message, "its implement handoff report as one JSON object in report") || strings.Contains(message, "handoff-write") {
+		t.Fatalf("a completion carrying no report was refused with %q; want it told to carry its report", message)
+	}
+
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}))
+	at, row, pr := handoffRecord(t, h, "LEGION-208")
+	if at != phase.Testing {
+		t.Fatalf("after the completion LEGION-208 is in %s, want testing", at)
+	}
+	if row == nil || row.HandoffCommit != headSHA || row.HandoffRecord != h.writtenRecord(written).ID || row.HandoffVersion != 1 || row.HandoffReport != written ||
+		row.HandoffSession != implementer.session || row.Summary != "implemented" {
+		t.Fatalf("implementer row = %+v, want the completion naming the record of %s, version 1, at the commit it reported, %s", row, written, headSHA)
+	}
+	if pr == nil || pr.State != record.PullRequestOpen || pr.Number != 42 || pr.Repo != "acme/widgets" || pr.Branch != "legion/LEGION-208" || pr.HeadSHA != headSHA {
+		t.Fatalf("pull request record = %+v, want acme/widgets#42 open on legion/LEGION-208 at %s", pr, headSHA)
+	}
+	github.mu.Lock()
+	defer github.mu.Unlock()
+	if !slices.Equal(github.served, []string{"pulls"}) || !slices.Equal(github.bearers, []string{"Bearer implement-token-for-acme"}) {
+		t.Fatalf("GitHub served %v with bearers %v, want one list of the open pull requests as the implement App for acme", github.served, github.bearers)
+	}
+}
+
+func TestOneCallFinishesAStepWithTheReportTheDaemonWrites(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newEntryHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	seedPullRequest(t, h, "LEGION-208", headSHA)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	report := `{"head":"` + headSHA + `","note":"the empty list is covered"}`
+	complete := func(report string) *httptest.ResponseRecorder {
+		t.Helper()
+		return h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+			"grantId": implementer.grant(t), "summary": "implemented", "verdict": "", "commit": headSHA, "report": report,
+		}, nil)
+	}
+
+	completion(t, complete(report))
+	assertIssuePhase(t, h, phase.Testing)
+	if len(h.handoffs.written) != 1 {
+		t.Fatalf("the daemon wrote %d handoff records, want the one the completion's report is: %+v", len(h.handoffs.written), h.handoffs.written)
+	}
+	written := h.handoffs.written[0]
+	if written.issue != "LEGION-208" || written.phase != "implement" || written.session != implementer.session || written.body != report {
+		t.Fatalf("the daemon wrote %+v, want LEGION-208's implement record of the report under the claim's session %s", written, implementer.session)
+	}
+	if !regexp.MustCompile(`^legion-handoff-[0-9a-f]{64}$`).MatchString(written.key) {
+		t.Fatalf("the record was written under the key %q, want legion-handoff- and the hex SHA-256 of the completion's key", written.key)
+	}
+	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleImplementer); row == nil || row.HandoffRecord != written.record.ID || row.HandoffVersion != written.record.Version || row.HandoffCommit != headSHA {
+		t.Fatalf("the implementer's row is %+v, want the record the daemon wrote, %+v, at %s", row, written.record, headSHA)
+	}
+	_, start := queuedStart(t, h, "LEGION-208", claim.RoleTester)
+	for _, want := range []string{report, fmt.Sprintf("implement version %d", written.record.Version), "implementer", implementer.session, "Handoff commit: " + headSHA} {
+		if !strings.Contains(start.Task, want) {
+			t.Fatalf("the tester's task is %q, want it to carry %q", start.Task, want)
+		}
+	}
+
+	if message := refused(t, complete(report), http.StatusConflict, "HANDOFF_ALREADY_RECORDED"); !strings.Contains(message, "the implementer completion of phase implementing ") {
+		t.Fatalf("the refusal of the completion sent again = %q, want it to name implementing, the phase the completion is of, not testing, where the issue stands now", message)
+	}
+	refused(t, complete(`{"head":"`+headSHA+`","note":"reworded"}`), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
+	if len(h.handoffs.written) != 1 {
+		t.Fatalf("the completion sent again wrote %d records, want the first alone", len(h.handoffs.written))
+	}
+	assertIssuePhase(t, h, phase.Testing)
+}
+
+func TestHandoffCompleteAsAPluginAt85SendsItWithReadyFalseIsApplied(t *testing.T) {
+	t.Parallel()
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	written := implementer.report("implement", 2)
+
+	completion(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+		"grantId": implementer.grant(t), "summary": "implemented", "verdict": "", "ready": false,
+		"commit": headSHA, "report": written,
+	}, nil))
+	if fact := lastCompletion(t, facts); fact.Commit != headSHA || fact.HandoffRecord != h.writtenRecord(written).ID || fact.Role != claim.RoleImplementer || fact.Summary != "implemented" {
+		t.Fatalf("completion = %+v, want the implementer's naming the record of %s at the commit it reported, %s", fact, written, headSHA)
+	}
+}
+
+func TestHandoffCompleteWithReadyTrueIsRefused(t *testing.T) {
+	t.Parallel()
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Merging)
+	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
+
+	message := refused(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+		"grantId": merger.grant(t), "summary": "READY", "verdict": "", "ready": true, "commit": headSHA,
+	}, nil), http.StatusBadRequest, "READY_RETIRED")
+	if message != readyRetired {
+		t.Fatalf("the refusal is %q, want %q", message, readyRetired)
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts after the refused READY = %#v, want none", got)
+	}
+}
+
+func TestHandoffCompleteWithReadyNotABooleanIsRefused(t *testing.T) {
+	t.Parallel()
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Merging)
+	merger := newLiveClaim(t, h, "LEGION-208", claim.RoleMerger)
+
+	message := refused(t, h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+		"grantId": merger.grant(t), "summary": "READY", "verdict": "", "ready": "true", "commit": headSHA,
+	}, nil), http.StatusBadRequest, "")
+	for _, want := range []string{"invalid request body", "HandoffCompleteRequest.ready", "of type bool"} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("the refusal is %q, want it to say %q", message, want)
+		}
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts after the refused ready of a string = %#v, want none", got)
+	}
+}
+
+func TestHandoffCompleteWithNoOpenPullRequestRecordsNothing(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	github.set(func(g *handoffGitHub) { g.pullState = "closed" })
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	written := implementer.report("implement", 1)
+	complete := func() *httptest.ResponseRecorder {
+		t.Helper()
+		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written})
+	}
+
+	refused(t, complete(), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row != nil || pr != nil {
+		t.Fatalf("after the refusal LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with neither", at, row, pr)
+	}
+
+	github.set(func(g *handoffGitHub) { g.pullState = "open" })
+	completion(t, complete())
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.Number != 42 {
+		t.Fatalf("after the pull request opened, the same completion left LEGION-208 in %s with implementer row %+v and pull request %+v, want testing at %s on #42", at, row, pr, headSHA)
+	}
+}
+
+func TestHandoffCompleteAppliesTheCompletionWhenGitHubFailsTheRead(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
+	var logs bytes.Buffer
+	h := newWorkflowHandoffHarness(t, github, &logs)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	written := implementer.report("implement", 1)
+
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}))
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || pr != nil {
+		t.Fatalf("after the completion LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with the completion at %s recorded and no pull request", at, row, pr, headSHA)
+	}
+	warnings := 0
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if strings.Contains(line, "level=WARN") && strings.Contains(line, "read the open pull request on a completing implementer's branch") && strings.Contains(line, "status=502") {
+			warnings++
+		}
+	}
+	if warnings != 1 {
+		t.Fatalf("logged %d warnings naming the failed read, want 1; log:\n%s", warnings, logs.String())
+	}
+}
+
+func TestAHeldCompletionWaitsForAPullRequestAtItsOwnHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		opened string
+		want   phase.Phase
+	}{
+		{"a pull request opened at another head", pushedSHA, phase.Implementing},
+		{"a pull request opened at the held commit", headSHA, phase.Testing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			github := newHandoffGitHub(t)
+			github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
+			h := newWorkflowHandoffHarness(t, github, io.Discard)
+			seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+			complete := func(commit string, version int) *httptest.ResponseRecorder {
+				t.Helper()
+				return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: commit,
+					Report: implementer.report("implement", version)})
+			}
+
+			completion(t, complete(headSHA, 1))
+			if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || pr != nil {
+				t.Fatalf("after the completion GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with the completion at %s held and no pull request",
+					at, row, pr, headSHA)
+			}
+
+			applyEntryFact(t, h, handoffEngine(), "opened", intake.PullRequestOpened{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", Base: "main",
+				HeadSHA: tc.opened, UpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+			at, row, pr := handoffRecord(t, h, "LEGION-208")
+			if at != tc.want || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != tc.opened {
+				t.Fatalf("after #42 opened at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want %s with the completion at %s and #42 open at %s",
+					tc.opened, at, row, pr, tc.want, headSHA, tc.opened)
+			}
+			if tc.want != phase.Implementing {
+				return
+			}
+
+			github.set(func(g *handoffGitHub) {
+				delete(g.fail, "pulls")
+				g.pullHead = pushedSHA
+			})
+			refused(t, complete(headSHA, 1), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+			if at, row, _ := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || row.HandoffVersion != 1 {
+				t.Fatalf("after the repeat LEGION-208 is in %s with implementer row %+v, want implementing with version 1 at %s still the completion held", at, row, headSHA)
+			}
+
+			completion(t, complete(pushedSHA, 2))
+			if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != pushedSHA || row.HandoffVersion != 2 || pr == nil || pr.HeadSHA != pushedSHA {
+				t.Fatalf("after the completion at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s, the second record the daemon wrote (version 2), on #42 at %s",
+					pushedSHA, at, row, pr, pushedSHA, pushedSHA)
+			}
+		})
+	}
+}
+
+func TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	seedPullRequest(t, h, "LEGION-208", pushedSHA)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA,
+		Report: implementer.report("implement", 1)}))
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.HeadSHA != pushedSHA {
+		t.Fatalf("after the completion at %s GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with the completion held and #42 still at %s",
+			headSHA, at, row, pr, pushedSHA)
+	}
+
+	applyEntryFact(t, h, handoffEngine(), "synchronize", intake.PullRequestSynchronized{Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208",
+		Base: "main", Before: pushedSHA, HeadSHA: headSHA, UpdatedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.HeadSHA != headSHA {
+		t.Fatalf("after #42 moved to %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s on #42 at %s",
+			headSHA, at, row, pr, headSHA, headSHA)
+	}
+}
+
+func TestACompletionsOwnReadTellsNothingOfTheCompletionItReplaces(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	complete := func(commit string, version int) *httptest.ResponseRecorder {
+		t.Helper()
+		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: commit,
+			Report: implementer.report("implement", version)})
+	}
+	completion(t, complete(headSHA, 1))
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || pr != nil {
+		t.Fatalf("after the completion GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with the completion at %s held and no pull request",
+			at, row, pr, headSHA)
+	}
+
+	github.set(func(g *handoffGitHub) {
+		delete(g.fail, "pulls")
+		g.pullHead = pushedSHA
+	})
+	completion(t, complete(pushedSHA, 2))
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != pushedSHA || pr == nil || pr.HeadSHA != pushedSHA {
+		t.Fatalf("after the completion at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s on #42 at %s",
+			pushedSHA, at, row, pr, pushedSHA, pushedSHA)
+	}
+	var told int
+	if err := h.store.Pool().QueryRow(context.Background(), `select count(*) from outbox
+		where issue = 'LEGION-208' and kind = 'notice' and payload->>'kind' = 'pull-request-missing'`).Scan(&told); err != nil {
+		t.Fatalf("count the pull-request-missing notices: %v", err)
+	}
+	if told != 0 {
+		t.Fatalf("the architect was told pull-request-missing %d times, want none: the completion that moved the issue came in the request whose read applied #42's opened", told)
+	}
+}
+
+func recordPullRequest(t *testing.T, h *harness, state record.PullRequestState) {
+	t.Helper()
+	recorded := record.PullRequest{State: state, Issue: "LEGION-208", Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", HeadSHA: headSHA, Failing: []string{}}
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutPullRequest(context.Background(), tx, recorded)
+	}); err != nil {
+		t.Fatalf("record the %s pull request: %v", state, err)
+	}
+}
+
+func TestHandoffCompleteNamesTheClosedPullRequestTheRecordHolds(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	github.set(func(g *handoffGitHub) { g.pullState = "closed" })
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	recordPullRequest(t, h, record.PullRequestClosed)
+	_, _, before := handoffRecord(t, h, "LEGION-208")
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	written := implementer.report("implement", 1)
+
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}), http.StatusConflict, "HANDOFF_NO_PULL_REQUEST")
+	want := "no open pull request on acme/widgets legion/LEGION-208; nothing was recorded. Open the pull request and complete again. pull request #42 is closed; your architect was told and decides this issue's phase."
+	if message != want {
+		t.Fatalf("refusal = %q, want %q", message, want)
+	}
+	at, row, pr := handoffRecord(t, h, "LEGION-208")
+	if at != phase.Implementing || row != nil || !reflect.DeepEqual(pr, before) {
+		t.Fatalf("after the refusal LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with no row and the record as it was, %+v", at, row, pr, before)
+	}
+}
+
+func TestHandoffCompleteOnAMergedPullRequestMovesTheIssueToTesting(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	github.set(func(g *handoffGitHub) { g.pullState, g.merged = "closed", true })
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	recordPullRequest(t, h, record.PullRequestMerged)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	written := implementer.report("implement", 1)
+
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: headSHA, Report: written}))
+	at, row, pr := handoffRecord(t, h, "LEGION-208")
+	if at != phase.Testing || row == nil || row.HandoffCommit != headSHA || pr == nil || pr.State != record.PullRequestMerged || pr.Number != 42 {
+		t.Fatalf("after the completion LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s on #42 still merged", at, row, pr, headSHA)
+	}
+}
+
+func TestHandoffCompleteHoldsTheReportToItsRule(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, code string
+		request    HandoffCompleteRequest
+	}{
+		{name: "no report", code: "HANDOFF_REPORT_REQUIRED"},
+		{name: "a report that is no JSON object", code: "HANDOFF_REPORT_INVALID", request: HandoffCompleteRequest{Report: `["planned"]`}},
+		{name: "a report that is no JSON", code: "HANDOFF_REPORT_INVALID", request: HandoffCompleteRequest{Report: `{"planned"`}},
+		{name: "a report over the cap", code: "HANDOFF_REPORT_INVALID",
+			request: HandoffCompleteRequest{Report: `{"note":"` + strings.Repeat("x", dispatch.DispatchHandoffBodyMax) + `"}`}},
+		{name: "a record the worker wrote", code: "HANDOFF_RECORD_RETIRED",
+			request: HandoffCompleteRequest{Report: `{"note":"planned"}`, HandoffID: new("00000000-0000-0000-0000-000000000001"), HandoffVersion: new(1)}},
+		{name: "a record named by an empty id and version 0", code: "HANDOFF_RECORD_RETIRED",
+			request: HandoffCompleteRequest{Report: `{"note":"planned"}`, HandoffID: new(""), HandoffVersion: new(0)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, facts := newEntryHarness(t)
+			seedIssueAt(t, h, "LEGION-208", phase.Planning)
+			planner := newLiveClaim(t, h, "LEGION-208", claim.RolePlanner)
+			request := tc.request
+			request.GrantID, request.Summary = planner.grant(t), "planned"
+			refused(t, h.complete(request), http.StatusBadRequest, tc.code)
+			if got := recordedCompletions(t, h, claim.RolePlanner); got != 0 || len(h.handoffs.written) != 0 {
+				t.Fatalf("the refused completion left %d planner completions recorded and wrote %+v, want neither", got, h.handoffs.written)
+			}
+
+			report := planner.report("plan", 1)
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned", Report: report}))
+			written := h.writtenRecord(report)
+			if fact := lastCompletion(t, facts); fact.Role != claim.RolePlanner || fact.HandoffRecord != written.ID || fact.HandoffVersion != written.Version ||
+				fact.Report != report || fact.Session != planner.session || fact.Commit != "" {
+				t.Fatalf("the corrected completion = %+v, want the planner's naming %+v with its report under %s and no commit", fact, written, planner.session)
+			}
+		})
+	}
+}
+
+func TestACompletionWhoseRecordDispatchDidNotTakeAppliesNothing(t *testing.T) {
+	t.Parallel()
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Testing)
+	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	report := tester.report("test", 1)
+	request := func() HandoffCompleteRequest {
+		return HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: report}
+	}
+
+	h.handoffs.handoffErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "database unavailable"}
+	if message := refused(t, h.complete(request()), http.StatusBadGateway, "DISPATCH_WRITE_FAILED"); !strings.Contains(message, "database unavailable") {
+		t.Fatalf("the refusal %q does not name Dispatch's answer", message)
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("the completion whose record Dispatch did not take applied %#v, want nothing", got)
+	}
+
+	h.handoffs.handoffErr = nil
+	completion(t, h.complete(request()))
+	if len(h.handoffs.written) != 1 {
+		t.Fatalf("the daemon wrote %+v, want one record", h.handoffs.written)
+	}
+	if fact := lastCompletion(t, facts); fact.HandoffRecord != h.writtenRecord(report).ID || fact.Report != report {
+		t.Fatalf("the completion sent again = %+v, want it naming the record of its report", fact)
+	}
+}
+
+func TestAChangedRetryOfACompletionIsRefusedBeforeAndAfterItApplies(t *testing.T) {
+	t.Parallel()
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Testing)
+	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	first, changed := tester.report("test", 1), tester.report("test", 2)
+	complete := func(report string) *httptest.ResponseRecorder {
+		return h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: report})
+	}
+
+	facts.err = errors.New("the fact's transaction fails")
+	refused(t, complete(first), http.StatusInternalServerError, "FACT_APPLY_FAILED")
+	facts.err = nil
+	refused(t, complete(changed), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("the changed completion applied %#v, want nothing", got)
+	}
+	completion(t, complete(first))
+	if len(h.handoffs.written) != 1 {
+		t.Fatalf("the daemon wrote %+v, want the first record alone", h.handoffs.written)
+	}
+	if fact := lastCompletion(t, facts); fact.HandoffRecord != h.writtenRecord(first).ID || fact.Report != first {
+		t.Fatalf("the completion sent again = %+v, want it naming the record of its first report", fact)
+	}
+	refused(t, complete(first), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+	refused(t, complete(changed), http.StatusConflict, "HANDOFF_RETRY_CHANGED")
+	if got := facts.recorded(); len(got) != 1 || len(h.handoffs.written) != 1 {
+		t.Fatalf("the retries of the applied completion applied %#v and wrote %+v, want the first of each alone", got, h.handoffs.written)
+	}
+}
+
+func TestHandoffCompleteRecordsALateCompletionOfThePhaseItLeft(t *testing.T) {
+	t.Parallel()
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	seedEntry(t, h, "LEGION-208", claim.RoleReviewer, 1)
+	ranStep(t, h, "LEGION-208", plan.DefaultTask, 4, freshSessionToken(t, "LEGION-208", claim.RoleReviewer), false)
+	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
+	report := reviewer.report("review", 1)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "reviewed", Report: report}))
+	written := h.writtenRecord(report)
+	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer); row == nil || row.HandoffRecord != written.ID || row.HandoffReport != report ||
+		row.HandoffSession != reviewer.session || written.Phase != "review" {
+		t.Fatalf("the reviewer's row after its late completion = %+v, want it naming the review record %+v of its report", row, written)
+	}
+	assertIssuePhase(t, h, phase.Implementing)
+}
+
+func TestHandoffCompleteRecordsALateCompletionOfReviewingWhileTheIssueIsAccepting(t *testing.T) {
+	t.Parallel()
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+	seedIssueAt(t, h, "LEGION-208", phase.Accepting)
+	seedApproval(t, h, "LEGION-208", "ccddee")
+	reviewer := newLiveClaim(t, h, "LEGION-208", claim.RoleReviewer)
+	markPhaseStarted(t, h, "LEGION-208", claim.RoleReviewer)
+	own := reviewer.report("review", 1)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: reviewer.grant(t), Summary: "approved", Report: own}))
+	if row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer); row == nil || row.HandoffRecord != h.writtenRecord(own).ID || row.HandoffVersion != 1 {
+		t.Fatalf("the reviewer's row after its late completion = %+v, want it naming the record of %s, version 1", row, own)
+	}
+	assertIssuePhase(t, h, phase.Accepting)
+}
+
+func markPhaseStarted(t *testing.T, h *harness, issue string, role claim.Role) {
+	t.Helper()
+	seedEntryRun(t, h, issue, role, record.RunEntry{Entry: 1, Task: "review this change"})
+}
+
+func TestHandoffCompleteAnswersALeftCompletionNamingNoRecordAsNoLongerTheRolesPhase(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		stand func(t *testing.T, h *harness, tester liveClaim) phase.Phase
+		code  string
+	}{
+		{
+			name: "its completion of testing taken, the issue in reviewing",
+			stand: func(t *testing.T, h *harness, tester liveClaim) phase.Phase {
+				completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+					Commit: headSHA, Report: tester.report("test", 1)}))
+				return phase.Reviewing
+			},
+			code: "HANDOFF_ALREADY_RECORDED",
+		},
+		{
+			name: "the issue held from testing",
+			stand: func(t *testing.T, h *harness, _ liveClaim) phase.Phase {
+				heldByStop(t, h, "LEGION-208", phase.Testing)
+				return phase.Held
+			},
+			code: "HANDOFF_NOT_CURRENT_PHASE",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+			seedIssueAt(t, h, "LEGION-208", phase.Testing)
+			seedPullRequest(t, h, "LEGION-208", headSHA)
+			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+			at := tc.stand(t, h, tester)
+			assertIssuePhase(t, h, at)
+			before := phaseRowOf(t, h, "LEGION-208", claim.RoleTester)
+
+			refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Commit: headSHA}),
+				http.StatusConflict, tc.code)
+			if after := phaseRowOf(t, h, "LEGION-208", claim.RoleTester); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the tester's row after the refusal = %+v, want it as it stood, %+v", after, before)
+			}
+			assertIssuePhase(t, h, at)
+		})
+	}
+}
+
+func TestHandoffCompleteRefusesAnImplementersLeftCompletionCarryingNoReport(t *testing.T) {
+	t.Parallel()
+	sibling := strings.Repeat("c0de", 10)
+	for _, tc := range []struct {
+		name   string
+		stand  func(t *testing.T, h *harness, implementer liveClaim) phase.Phase
+		status int
+		code   string
+	}{
+		{
+			name: "it left implementing before it completed, moving the issue back to planning",
+			stand: func(t *testing.T, h *harness, implementer liveClaim) phase.Phase {
+				if moved := h.request(http.MethodPost, "/legion/v1/phase/backward", PhaseBackwardRequest{
+					GrantID: implementer.grant(t), To: phase.Planning, Reason: "the plan misses a case",
+				}, nil); moved.Code != http.StatusOK {
+					t.Fatalf("the implementer's backward move to planning = %d: %s", moved.Code, moved.Body)
+				}
+				return phase.Planning
+			},
+			status: http.StatusBadRequest, code: "HANDOFF_REPORT_REQUIRED",
+		},
+		{
+			name: "its completion of implementing taken, the issue in testing",
+			stand: func(t *testing.T, h *harness, implementer liveClaim) phase.Phase {
+				completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented",
+					Commit: headSHA, Report: implementer.report("implement", 1)}))
+				return phase.Testing
+			},
+			status: http.StatusConflict, code: "HANDOFF_NOT_CURRENT_PHASE",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+			seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+			seedPullRequest(t, h, "LEGION-208", headSHA)
+			seedEntry(t, h, "LEGION-208", claim.RoleImplementer, 1)
+			implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+			at := tc.stand(t, h, implementer)
+			assertIssuePhase(t, h, at)
+			before := phaseRowOf(t, h, "LEGION-208", claim.RoleImplementer)
+
+			recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: sibling})
+			if after := phaseRowOf(t, h, "LEGION-208", claim.RoleImplementer); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the implementer's row after its completion at %s (answered %d) = %+v, want it as it stood, %+v", sibling, recorder.Code, after, before)
+			}
+			refused(t, recorder, tc.status, tc.code)
+			assertIssuePhase(t, h, at)
+		})
+	}
+}
+
+func TestHandoffCompleteEnforcesRoleSpecificFieldsAndDeduplicatesTheRecord(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	h, facts := newHandoffHarness(t, github, nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Testing)
+
+	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	written := tester.report("test", 1)
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "ran the suite", Report: written}), http.StatusBadRequest, "TESTER_VERDICT_REQUIRED")
+
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Verdict: "pass", Commit: "bbccdd"}), http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN")
+
+	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: written}
+	completion(t, h.complete(request))
+	request.GrantID = tester.grant(t)
+	if message := refused(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED"); !strings.Contains(message, "with its test report") {
+		t.Fatalf("refusal = %q, want it to name the report", message)
+	}
+	got := facts.recorded()
+	if len(got) != 1 || len(h.handoffs.written) != 1 {
+		t.Fatalf("handoff facts = %#v and records %+v, want one deduplicated fact of one record", got, h.handoffs.written)
+	}
+	fact, ok := got[0].(intake.HandoffComplete)
+	if !ok || fact.Role != claim.RoleTester || fact.Verdict != "pass" || fact.HandoffRecord != h.writtenRecord(written).ID || fact.Commit != "" {
+		t.Fatalf("handoff fact = %#v", got[0])
+	}
+}
+
+func TestHandoffCompleteRecordsRetroAtTheCommitItStandsOn(t *testing.T) {
+	t.Parallel()
+	github, facts := newHandoffGitHub(t), &factRecorder{}
+	h := newWorkflowHandoffHarness(t, github, io.Discard, func(o *Options) { o.Handlers = append(o.Handlers, facts) })
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	seedIssueAt(t, h, "LEGION-208", phase.Retro)
+	named := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "retro done", Commit: "c0ffee", Report: implementer.report("implement", 3),
+		PlanRating: new(4), PlanReason: new("The plan fit the work.")}),
+		http.StatusBadRequest, "HANDOFF_REPORT_UNEXPECTED")
+	if !strings.Contains(named, "completion of phase retro of LEGION-208 carries a report") {
+		t.Fatalf("retro carrying a report was refused with %q; want the phase named", named)
+	}
+	recorder := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "retro done", Commit: "c0ffee",
+		PlanRating: new(4), PlanReason: new("The plan fit the work.")})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("retro handoff = %d: %s", recorder.Code, recorder.Body)
+	}
+	if fact := lastCompletion(t, facts); fact.Summary != "retro done" || fact.Commit != "c0ffee" || fact.HandoffRecord != "" {
+		t.Fatalf("handoff fact = %#v, want summary %q at c0ffee naming no record", fact, "retro done")
+	}
+	if served := github.serves(); len(served) != 0 {
+		t.Fatalf("GitHub was asked for %v, want nothing for a phase whose completion reads no pull request", served)
+	}
+}
+
+var checkOpenedAt = time.Date(2026, 10, 19, 6, 0, 0, 0, time.UTC)
+
+const checkLookID = "SEEDEDLOOKIDOFLOOKTWOABCDE"
+
+func seedCheck(t *testing.T, h *harness, key string, role claim.Role, closed, last bool) {
+	t.Helper()
+	opened := checkOpenedAt
+	woke := opened.Add(time.Hour)
+	check := record.ProductionCheck{
+		Issue: key, Project: testProject, Tree: key, Repo: "acme/widgets", Number: 42, MergeSHA: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0",
+		OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Role: role, Looks: 2, LookOpen: true, LookWakeAt: &woke,
+		LastWakeKind: "check wake", LastWakeDetail: "the deploy of the merge commit", LastWakeAt: &woke, Last: last,
+		LookID: checkLookID, LookIDLook: 2, LookIDOpenedAt: opened,
+	}
+	if closed {
+		check.LookOpen, check.ClosedAt, check.Outcome = false, &woke, record.CheckRecorded
+	}
+	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutProductionCheck(context.Background(), tx, check)
+	})
+	if err != nil {
+		t.Fatalf("seed the production check of %s: %v", key, err)
+	}
+}
+
+var checkWakeAt = time.Date(2026, 10, 19, 9, 0, 0, 0, time.UTC)
+
+func sameCheckReport(got, want intake.CheckReport) bool {
+	if (got.WakeAt == nil) != (want.WakeAt == nil) || (got.WakeAt != nil && !got.WakeAt.Equal(*want.WakeAt)) {
+		return false
+	}
+	if !got.OpenedAt.Equal(want.OpenedAt) {
+		return false
+	}
+	got.WakeAt, want.WakeAt = nil, nil
+	got.OpenedAt, want.OpenedAt = time.Time{}, time.Time{}
+	return got == want
+}
+
+func lastCheckReport(t *testing.T, facts *factRecorder) intake.CheckReport {
+	t.Helper()
+	recorded := facts.recorded()
+	if len(recorded) == 0 {
+		t.Fatal("no fact reached the intake")
+	}
+	fact, ok := recorded[len(recorded)-1].(intake.CheckReport)
+	if !ok {
+		t.Fatalf("the fact recorded is %T, want a check report", recorded[len(recorded)-1])
+	}
+	return fact
+}
+
+func TestHandoffCompleteRecordsACheckReportOfTheOpenLookWithoutACommit(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	h, facts := newHandoffHarness(t, github, nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Done)
+	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
+	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
+	token := implementer.token
+	h.handoffs.issues = map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", Status: "done", LastSeq: 29}}
+
+	for _, verdict := range []string{"pending", "fail", "pass"} {
+		report := HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked: " + verdict, Verdict: verdict, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}
+		want := intake.CheckReport{Issue: "LEGION-208", Claim: token, Look: 2, OpenedAt: checkOpenedAt, Verdict: verdict, Summary: "looked: " + verdict}
+		if verdict == "pending" {
+			report.WakeAt, want.WakeAt = &checkWakeAt, &checkWakeAt
+		}
+		if verdict == "fail" {
+			want.ResultFloor = 29
+		}
+		completion(t, h.complete(report))
+		if got := lastCheckReport(t, facts); !sameCheckReport(got, want) {
+			t.Fatalf("check report = %+v, want %+v", got, want)
+		}
+	}
+	if got := facts.recorded(); len(got) != 3 {
+		t.Fatalf("facts = %#v, want the three reports", got)
+	}
+	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked again", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "HANDOFF_ALREADY_RECORDED"); !strings.Contains(message, "look 2") {
+		t.Fatalf("refusal = %q, want it to name the look", message)
+	}
+	if got := facts.recorded(); len(got) != 3 {
+		t.Fatalf("facts = %#v, want the repeated report deduplicated", got)
+	}
+	github.mu.Lock()
+	defer github.mu.Unlock()
+	if len(github.bearers) != 0 {
+		t.Fatalf("GitHub was called %d times for a check report, want never", len(github.bearers))
+	}
+}
+
+func TestHandoffCompleteRefusesACheckReportWithoutOneOfTheThreeVerdicts(t *testing.T) {
+	t.Parallel()
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Done)
+	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
+	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
+
+	for _, verdict := range []string{"", "maybe"} {
+		if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: verdict, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusBadRequest, "CHECK_VERDICT_REQUIRED"); message != "a production check report names a verdict of pass, pending or fail" {
+			t.Fatalf("refusal of verdict %q = %q, want the three named", verdict, message)
+		}
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts = %#v, want none", got)
+	}
+}
+
+func TestHandoffCompleteRefusesALooksCallWhereNoCheckIsOpen(t *testing.T) {
+	t.Parallel()
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Done)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	implementer.worksLook(t, 2, checkOpenedAt)
+
+	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_NOT_OPEN"); !strings.Contains(message, "no open production check opened at") {
+		t.Fatalf("refusal with no check = %q", message)
+	}
+	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, true, false)
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}), http.StatusConflict, "CHECK_NOT_OPEN")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts = %#v, want none", got)
+	}
+}
+
+func TestHandoffCompleteTakesAReportOnALaterChecksLookAsANewFact(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	h, facts := newHandoffHarness(t, github, nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Done)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	put := func(check record.ProductionCheck) {
+		t.Helper()
+		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().PutProductionCheck(context.Background(), tx, check)
+		}); err != nil {
+			t.Fatalf("put the production check: %v", err)
+		}
+	}
+	opened := time.Date(2026, 10, 19, 6, 0, 0, 0, time.UTC)
+	first := record.ProductionCheck{
+		Issue: "LEGION-208", Project: testProject, Tree: "LEGION-208", Repo: "acme/widgets", Number: 42, MergeSHA: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0",
+		OpenedAt: opened, BoundAt: opened.Add(336 * time.Hour), Role: claim.RoleImplementer, Looks: 1, LookOpen: true, LookWakeAt: &opened,
+		LastWakeKind: "merge", LastWakeDetail: "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0", LastWakeAt: &opened,
+		LookID: "FIRSTCHECKLOOKONEABCDEFGHI", LookIDLook: 1, LookIDOpenedAt: opened,
+	}
+	put(first)
+	implementer.worksLook(t, 1, opened)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no production carries the merge yet", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &opened, LookID: first.LookID}))
+	if got := facts.recorded(); len(got) != 1 {
+		t.Fatalf("facts after the first check's report = %#v, want one", got)
+	}
+
+	closed := opened.Add(2 * time.Hour)
+	first.LookOpen, first.ClosedAt, first.Outcome = false, &closed, record.CheckNotRun
+	put(first)
+	reopened := opened.Add(24 * time.Hour)
+	second := first
+	second.MergeSHA, second.OpenedAt, second.BoundAt = "f00dfeedf00dfeedf00dfeedf00dfeedf00dfeed", reopened, reopened.Add(336*time.Hour)
+	second.Looks, second.LookOpen, second.LookWakeAt = 1, true, &reopened
+	second.LastWakeDetail, second.LastWakeAt = second.MergeSHA, &reopened
+	second.ClosedAt, second.Outcome = nil, ""
+	second.LookID, second.LookIDOpenedAt = "SECONDCHECKLOOKONEABCDEFGH", reopened
+	put(second)
+	implementer.worksLook(t, 1, reopened)
+
+	answer := h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no production carries the rerun's merge yet", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &reopened, LookID: second.LookID})
+	if answer.Code != http.StatusOK {
+		t.Fatalf("the rerun's first look reported pending = %d: %s; want it taken as the second check's own report, not the first check's", answer.Code, answer.Body)
+	}
+	want := intake.CheckReport{Issue: "LEGION-208", Claim: implementer.token, Look: 1, OpenedAt: reopened, Verdict: "pending", Summary: "no production carries the rerun's merge yet", WakeAt: &checkWakeAt}
+	if got := facts.recorded(); len(got) != 2 || !sameCheckReport(lastCheckReport(t, facts), want) {
+		t.Fatalf("facts after the second check's report = %#v, want the first check's report and then %+v", got, want)
+	}
+}
+
+func recordedCheck(t *testing.T, h *harness, key string) record.ProductionCheck {
+	t.Helper()
+	var check *record.ProductionCheck
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		check, err = record.NewStore().NewestProductionCheck(ctx, tx, key)
+		return err
+	}); err != nil || check == nil {
+		t.Fatalf("read the production check of %s = %v, %v", key, check, err)
+	}
+	return *check
+}
+
+func checkEvents(t *testing.T, h *harness, key string) int {
+	t.Helper()
+	var count int
+	if err := h.store.Pool().QueryRow(context.Background(),
+		"select count(*) from processed_events where source = 'api' and event_id like $1", "check:"+key+":%").Scan(&count); err != nil {
+		t.Fatalf("count the check reports of %s the intake processed: %v", key, err)
+	}
+	return count
+}
+
+func TestACheckReportOfAPendingWithoutAWakeIsRefusedAndTheSameReportWithOneIsRecorded(t *testing.T) {
+	t.Parallel()
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Done)
+	seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, false)
+	implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
+
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no deploy carries the merge", Verdict: "pending", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}),
+		http.StatusBadRequest, "CHECK_WAKE_REQUIRED")
+	if !strings.Contains(message, "wakeAt") || !strings.Contains(message, "look 2 stays open") {
+		t.Fatalf("refusal = %q, want it to name wakeAt and say the look stays open", message)
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts = %#v, want none", got)
+	}
+	if got := checkEvents(t, h, "LEGION-208"); got != 0 {
+		t.Fatalf("processed check events = %d, want none: the refusal is written before the fact is applied", got)
+	}
+	if check := recordedCheck(t, h, "LEGION-208"); !check.Open() || !check.LookOpen || check.Looks != 2 {
+		t.Fatalf("the check after the refusal = %+v, want it open at look 2 with the look open", check)
+	}
+
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "no deploy carries the merge", Verdict: "pending", WakeAt: &checkWakeAt, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}))
+	want := intake.CheckReport{Issue: "LEGION-208", Claim: implementer.token, Look: 2, OpenedAt: checkOpenedAt, Verdict: "pending", Summary: "no deploy carries the merge", WakeAt: &checkWakeAt}
+	if got := lastCheckReport(t, facts); !sameCheckReport(got, want) {
+		t.Fatalf("the report sent again = %+v, want %+v", got, want)
+	}
+	if got := checkEvents(t, h, "LEGION-208"); got != 1 {
+		t.Fatalf("processed check events = %d, want the recorded report's one", got)
+	}
+}
+
+func TestACheckReportNamingAWakeWhereNoLookFollowsIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		verdict string
+		last    bool
+	}{
+		{name: "a pass", verdict: "pass"},
+		{name: "a fail", verdict: "fail"},
+		{name: "a pending on the last look", verdict: "pending", last: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedIssueAt(t, h, "LEGION-208", phase.Done)
+			seedCheck(t, h, "LEGION-208", claim.RoleImplementer, false, tc.last)
+			implementer := newCheckLookClaim(t, h, "LEGION-208", claim.RoleImplementer, 2)
+
+			message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: tc.verdict, WakeAt: &checkWakeAt, CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}),
+				http.StatusBadRequest, "CHECK_WAKE_UNEXPECTED")
+			if !strings.Contains(message, "wakeAt") {
+				t.Fatalf("refusal of %s = %q, want it to name the field", tc.name, message)
+			}
+			if got := facts.recorded(); len(got) != 0 {
+				t.Fatalf("facts = %#v, want none", got)
+			}
+			if got := checkEvents(t, h, "LEGION-208"); got != 0 {
+				t.Fatalf("processed check events = %d, want none", got)
+			}
+		})
+	}
+}
+
+func TestACheckReportFromAnotherRoleIsRefusedAndTheChecksOwnRolesIsRecorded(t *testing.T) {
+	t.Parallel()
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Done)
+	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	tester := newCheckLookClaim(t, h, "LEGION-208", claim.RoleTester, 2)
+	before := recordedCheck(t, h, "LEGION-208")
+
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "looked", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}),
+		http.StatusConflict, "CHECK_ROLE_MISMATCH")
+	if !strings.Contains(message, "tester") || !strings.Contains(message, "implementer") {
+		t.Fatalf("refusal = %q, want both roles named", message)
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts = %#v, want none", got)
+	}
+	if got := recordedCheck(t, h, "LEGION-208"); !reflect.DeepEqual(got, before) {
+		t.Fatalf("the check after another role's report = %+v, want it unchanged: %+v", got, before)
+	}
+
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "driven in production", Verdict: "pass", CheckOpenedAt: &checkOpenedAt, LookID: checkLookID}))
+	want := intake.CheckReport{Issue: "LEGION-208", Claim: tester.token, Look: 2, OpenedAt: checkOpenedAt, Verdict: "pass", Summary: "driven in production"}
+	if got := lastCheckReport(t, facts); !sameCheckReport(got, want) {
+		t.Fatalf("the check's own role's report = %+v, want %+v", got, want)
+	}
+}
+
+func TestHandoffCompleteReadsTheCommitOnlyForAPhaseCompletionAfterTheGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), credential.New(func() time.Time { return now }), nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	expired := implementer.grant(t)
+	now = now.Add(time.Minute)
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: expired, Summary: "implemented"}), http.StatusForbidden, "GRANT_EXPIRED")
+	now = now.Add(-time.Minute)
+
+	if message := refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented"}), http.StatusBadRequest, "MISSING_FIELD"); message != "commit is required" {
+		t.Fatalf("a phase completion naming no commit was refused with %q; want the field named", message)
+	}
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Verdict: "pending", Commit: headSHA}), http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("facts = %#v, want none", got)
+	}
+}
+
+func TestAMergersPhaseCompletionRequiresACommit(t *testing.T) {
+	t.Parallel()
+	h, _, _ := statusHarness(t)
+	merger := unreadMergeTaskHeldAtTheMerge(t, h, 1)
+	before := mergerRetryStateOf(t, h, merger)
+	request := HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged"}
+
+	refused(t, h.complete(request), http.StatusBadRequest, "MISSING_FIELD")
+	if after := mergerRetryStateOf(t, h, merger); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the record after the refusal = %+v, want it unchanged: %+v", after, before)
+	}
+
+	request.GrantID = merger.grant(t)
+	request.Commit = defectHead
+	completion(t, h.complete(request))
+	if row := phaseRowOf(t, h, statusRoot, claim.RoleMerger); row == nil || !row.Completed() || row.Claim != merger.token || row.HandoffCommit != defectHead {
+		t.Fatalf("the merger's row = %+v, want the completion from %s at %s", row, merger.token, defectHead)
+	}
+	if got := recordedCompletions(t, h, claim.RoleMerger); got != 1 {
+		t.Fatalf("recorded merger completions = %d, want 1", got)
+	}
+}
+
+func TestHandoffCompleteRefusesAnUnrecordedIssue(t *testing.T) {
+	t.Parallel()
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: "aabbcc"}), http.StatusNotFound, "ISSUE_NOT_FOUND")
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("handoff facts = %#v, want none for an unrecorded issue", got)
+	}
+}
+
+func TestHandoffCompleteRefusesExpiredAndRevokedGrants(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
+	github := newHandoffGitHub(t)
+	h, facts := newHandoffHarness(t, github, credential.New(func() time.Time { return now }), nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	seedPullRequest(t, h, "LEGION-208", headSHA)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	expired := implementer.grant(t)
+	now = now.Add(time.Minute)
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: expired, Summary: "implemented", Commit: "aabbcc"}), http.StatusForbidden, "GRANT_EXPIRED")
+
+	now = now.Add(-time.Minute)
+	grant := implementer.grant(t)
+	written := implementer.report("implement", 1)
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "implemented", Commit: headSHA, Report: written}))
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "implemented", Commit: headSHA, Report: written}), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
+
+	implementer.replaceRegistration(t)
+	refused(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "implemented again", Commit: "ccddee", Report: implementer.report("implement", 2)}), http.StatusForbidden, "GRANT_REVOKED")
+	if got := facts.recorded(); len(got) != 1 {
+		t.Fatalf("handoff facts = %#v, want only the completion made before the claim was replaced", got)
+	}
+}
+
+func TestHandoffCompleteAppliesAfterReadmissionTheCompletionALingeringTreeRefused(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	h, facts := newHandoffHarness(t, github, nil, &intake.Refusal{Status: http.StatusConflict, Code: "TREE_LINGERING", Message: "the tree LEGION-208 is lingering after it left the workflow"})
+	seedTree(t, h, "LEGION-208", "LEGION-209")
+	planner := newLiveClaim(t, h, "LEGION-209", claim.RolePlanner)
+	request := HandoffCompleteRequest{GrantID: planner.grant(t), Summary: "planned", Report: planner.report("plan", 1)}
+	refused(t, h.complete(request), http.StatusConflict, "TREE_LINGERING")
+
+	facts.mu.Lock()
+	facts.refusal = nil
+	facts.mu.Unlock()
+	readmitRoot(t, h, "LEGION-208")
+	request.GrantID = planner.grant(t)
+	completion(t, h.complete(request))
+	if got := facts.recorded(); len(got) != 2 {
+		t.Fatalf("handoff facts = %#v, want the refused completion and the new generation's", got)
+	}
+}
+
+func TestHandoffCompleteAcceptsACompletionFromATurnNoDeliveryBacks(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	h, _ := newHandoffHarness(t, github, nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Testing)
+	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	machine, ok := h.supervisor.Machine(tester.token)
+	if !ok {
+		t.Fatal("no machine for the tester")
+	}
+	if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
+		t.Fatalf("end the waiting turn: %v", err)
+	}
+	if pending := machine.Claim().Pending; pending != nil {
+		t.Fatalf("pending after the turn = %+v, want it retired", pending)
+	}
+
+	if recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}); recorder.Code != http.StatusOK {
+		t.Fatalf("completion from a notice-started turn = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+}
+
+func TestAStaleCompletionDoesNotTakeTheNewRunsKey(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	github := newHandoffGitHub(t)
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+	facts := &factRecorder{}
+	h.handoffs = &statusRecorder{}
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
+		Handlers: []intake.Handler{engine, facts}, Dispatch: h.handoffs,
+		Tokens: handoffTokens{}, GitHubAPI: github.url,
+	}).Handler
+	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
+		Phase: phase.Testing, Generation: 1, Status: "in_progress"})
+	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
+		Phase: phase.Testing, Generation: 2, Status: "in_progress"})
+	machine, ok := h.supervisor.Machine(tester.token)
+	if !ok {
+		t.Fatal("no machine for the tester")
+	}
+	ctx := context.Background()
+	complete := func() *httptest.ResponseRecorder {
+		t.Helper()
+		return h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)})
+	}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		refused(t, complete(), http.StatusConflict, "HANDOFF_STALE_GENERATION")
+	}
+	var stored int
+	if err := h.store.Pool().QueryRow(ctx, "select count(*) from processed_events where event_id like 'handoff:LEGION-208:%'").Scan(&stored); err != nil {
+		t.Fatalf("count the recorded completions: %v", err)
+	}
+	if stored != 0 {
+		t.Fatalf("the stale completions left %d processed_events rows, want 0", stored)
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
+		t.Fatalf("end the stale run's turn: %v", err)
+	}
+	id := "outbox:99"
+	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "the task", ID: id, Generation: 2}); err != nil {
+		t.Fatalf("deliver generation 2's task: %v", err)
+	}
+	if message := refused(t, complete(), http.StatusConflict, "HANDOFF_STALE_GENERATION"); !strings.Contains(message, id) || !strings.Contains(message, "the same handoff_complete in its turn") {
+		t.Fatalf("the refusal with generation 2's task queued = %q, want it to name %s and the same completion in that task's turn", message, id)
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token, DeliveryID: id}); err != nil {
+		t.Fatalf("start generation 2's turn: %v", err)
+	}
+	if recorder := complete(); recorder.Code != http.StatusOK {
+		t.Fatalf("the new run's completion = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+
+	var runs []uint64
+	for _, fact := range facts.recorded() {
+		if completion, ok := fact.(intake.HandoffComplete); ok {
+			runs = append(runs, completion.Generation)
+		}
+	}
+	if len(runs) != 1 || runs[0] != 2 {
+		t.Fatalf("the workflow saw runs %v, want [2]", runs)
+	}
+}
+
+func TestAMoveBacksCompletionIsTheNewPassesAndNotTheLastOnes(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	github.set(func(g *handoffGitHub) { g.pullHead = "head" })
+	h := newHarness(t)
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
+	h.handoffs = &statusRecorder{}
+	h.handler = NewServer("127.0.0.1", 8437, Options{
+		Steps:      config.DesignGateRootIssues.Steps(),
+		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
+		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
+		Handlers: []intake.Handler{engine}, Completions: workflowCompletions(h, records, engine), Dispatch: h.handoffs,
+		Tokens: handoffTokens{}, GitHubAPI: github.url,
+	}).Handler
+	ctx := context.Background()
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
+		Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+	h.recordIssue(issue)
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208",
+			Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
+	}); err != nil {
+		t.Fatalf("record the pull request: %v", err)
+	}
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	complete := func(commit, report string) *httptest.ResponseRecorder {
+		t.Helper()
+		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: commit, Report: report})
+	}
+	phaseNow := func() phase.Phase {
+		t.Helper()
+		var got phase.Phase
+		if err := h.store.Pool().QueryRow(ctx, "select phase from issues where key = 'LEGION-208'").Scan(&got); err != nil {
+			t.Fatalf("read the phase: %v", err)
+		}
+		return got
+	}
+
+	first := implementer.report("implement", 1)
+	if recorder := complete("head", first); recorder.Code != http.StatusOK || phaseNow() != phase.Testing {
+		t.Fatalf("the first pass's completion = %d (%s), phase %s; want 200 and testing", recorder.Code, recorder.Body, phaseNow())
+	}
+	issue.Phase, issue.Status = phase.Merging, "retro"
+	h.recordIssue(issue)
+	if result, err := intake.ApplyFact(ctx, h.store.Pool(), "api", "merger-move-back", intake.BackwardMove{Issue: "LEGION-208",
+		Requester: claim.RoleMerger, To: phase.Implementing, Reason: "the head drops the migration"}, engine); err != nil || result.Refusal != nil {
+		t.Fatalf("apply the merger's move back = %+v, %v", result.Refusal, err)
+	}
+	if got := phaseNow(); got != phase.Implementing {
+		t.Fatalf("after the merger's move back the issue is in %s, want implementing", got)
+	}
+	machine, ok := h.supervisor.Machine(implementer.token)
+	if !ok {
+		t.Fatal("no machine for the implementer")
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: implementer.token}); err != nil {
+		t.Fatalf("end the first pass's turn: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: implementer.token, Task: "put the migration back", ID: "outbox:move-back", Generation: 1}); err != nil {
+		t.Fatalf("deliver the move back's task: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: implementer.token, DeliveryID: "outbox:move-back"}); err != nil {
+		t.Fatalf("start the move back's turn: %v", err)
+	}
+
+	github.set(func(g *handoffGitHub) { g.pullHead = "fixed" })
+	if recorder := complete("fixed", implementer.report("implement", 2)); recorder.Code != http.StatusOK || phaseNow() != phase.Testing {
+		t.Fatalf("the move back's completion = %d (%s), phase %s; want 200 and testing", recorder.Code, recorder.Body, phaseNow())
+	}
+}
+
+func TestTheRunAClaimServesSurvivesARestart(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	h, facts := newHandoffHarness(t, github, nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Testing)
+	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	machine, ok := h.supervisor.Machine(tester.token)
+	if !ok {
+		t.Fatal("no machine for the tester")
+	}
+	if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
+		t.Fatalf("end the task's turn: %v", err)
+	}
+
+	if restarted := h.supervisor.restart(t, tester.token); restarted.Claim().ServingGeneration != 1 {
+		t.Fatalf("the rebuilt claim serves generation %d, want 1", restarted.Claim().ServingGeneration)
+	}
+	if recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}); recorder.Code != http.StatusOK {
+		t.Fatalf("completion after the restart = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if completion := lastCompletion(t, facts); completion.Generation != 1 {
+		t.Fatalf("completion generation = %d, want the run's 1", completion.Generation)
+	}
+}
+
+func TestACompletionFromATurnThatStartedLateNamesTheTaskTheWorkerHolds(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	h, facts := newHandoffHarness(t, github, nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Testing)
+	token, boot := h.launch("LEGION-208", claim.RoleTester)
+	session := "ses_tester_late"
+	registration := h.registered(boot, session)
+	tester := liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: "LEGION-208", issue: "LEGION-208"}
+	machine, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatal("no machine for the tester")
+	}
+	ctx := context.Background()
+	if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: machine.Claim().Generation, Session: session}); err != nil {
+		t.Fatalf("ready: %v", err)
+	}
+	id := "outbox:42"
+	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: "the task", ID: id, Generation: 1}); err != nil {
+		t.Fatalf("deliver: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.PromptAcked{Claim: token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
+		t.Fatalf("acknowledge the prompt: %v", err)
+	}
+	if p := machine.Claim().Pending; p == nil || p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after the acknowledgement = %+v, want it delivered and unconfirmed", p)
+	}
+
+	if recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}); recorder.Code != http.StatusOK {
+		t.Fatalf("completion from the late turn = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if completion := lastCompletion(t, facts); completion.Generation != 1 {
+		t.Fatalf("completion generation = %d, want the task's 1", completion.Generation)
+	}
+}
+
+type turnClock struct {
+	stillClock
+	mu     sync.Mutex
+	timers []*turnTimer
+}
+
+type turnTimer struct {
+	clock *turnClock
+	after time.Duration
+	f     func()
+	done  bool
+}
+
+func (c *turnClock) AfterFunc(d time.Duration, f func()) supervise.Cancel {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	timer := &turnTimer{clock: c, after: d, f: f}
+	c.timers = append(c.timers, timer)
+	return timer
+}
+
+func (t *turnTimer) Stop() bool {
+	t.clock.mu.Lock()
+	defer t.clock.mu.Unlock()
+	if t.done {
+		return false
+	}
+	t.done = true
+	return true
+}
+
+func (c *turnClock) fire(after time.Duration) int {
+	c.mu.Lock()
+	var due []*turnTimer
+	for _, timer := range c.timers {
+		if !timer.done && timer.after == after {
+			timer.done = true
+			due = append(due, timer)
+		}
+	}
+	c.mu.Unlock()
+	for _, timer := range due {
+		timer.f()
+	}
+	return len(due)
+}
+
+func TestACompletionInALateTurnWithABusyResendIsAccepted(t *testing.T) {
+	t.Parallel()
+	const busy = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
+	for _, tc := range []struct {
+		name   string
+		resend func(t *testing.T, machine *supervise.Machine, token claim.Token, id string)
+	}{
+		{name: "the re-send refused at its send, after the turn's start", resend: func(t *testing.T, machine *supervise.Machine, token claim.Token, id string) {
+			t.Helper()
+			refusal := &stream.RefusedError{Claim: token, Command: shimwire.TypePrompt, Reason: busy, Outcome: runtime.OutcomeAgentBusy}
+			if err := machine.Handle(context.Background(), supervise.PromptRefused{Claim: token, Generation: machine.Claim().Generation, DeliveryID: id, Err: refusal}); err != nil {
+				t.Fatalf("refuse the re-send: %v", err)
+			}
+		}},
+		{name: "the re-send answered from the shim's record, after the turn's start", resend: func(t *testing.T, machine *supervise.Machine, token claim.Token, id string) {
+			t.Helper()
+			if err := machine.Handle(context.Background(), supervise.PromptAcked{Claim: token, Generation: machine.Claim().Generation, DeliveryID: id}); err != nil {
+				t.Fatalf("acknowledge the re-send: %v", err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			clock := &turnClock{}
+			h.supervisor.deps.Clock = clock
+			seedIssueAt(t, h, "LEGION-208", phase.Testing)
+			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+			machine, ok := h.supervisor.Machine(tester.token)
+			if !ok {
+				t.Fatal("no machine for the tester")
+			}
+			ctx := context.Background()
+			takeTask(t, h, tester.token, "outbox:41", "test the first head", 1, 1)
+			if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
+				t.Fatalf("end the earlier entry's turn: %v", err)
+			}
+			seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
+			first := "outbox:42"
+			if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "test the new head", ID: first, Generation: 1, Entry: 2}); err != nil {
+				t.Fatalf("deliver the new entry's task: %v", err)
+			}
+			if err := machine.Handle(ctx, supervise.PromptAcked{Claim: tester.token, Generation: machine.Claim().Generation, DeliveryID: first}); err != nil {
+				t.Fatalf("acknowledge the task's prompt: %v", err)
+			}
+			if fired := clock.fire(h.supervisor.deps.Timeouts.RPC); fired != 1 {
+				t.Fatalf("fired %d waits for the prompt's turn, want the one its acknowledgement armed", fired)
+			}
+			resend := machine.Claim().Pending.ID
+			if resend != first {
+				t.Fatalf("pending after the wait ran out is %s, want the task waiting under its id %s", resend, first)
+			}
+
+			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
+				t.Fatalf("start the task's late turn: %v", err)
+			}
+			tc.resend(t, machine, tester.token, resend)
+			if p := machine.Claim().Pending; p == nil || p.ConfirmedAt.IsZero() || p.Entry != 2 {
+				t.Fatalf("pending in the late turn after the busy re-send = %+v, want the new entry's task confirmed", p)
+			}
+
+			recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+				Report: tester.report("test", 1)})
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("the completion from the late turn = %d, want 200; body %s", recorder.Code, recorder.Body)
+			}
+		})
+	}
+}
+
+func TestACompletionInAForeignTurnIsNotTheRefusedTasksRun(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		refusal   string
+		turnFirst bool
+		taskPhase phase.Phase
+		accepted  bool
+	}{
+		{
+			name:      "refused in a turn of the agent's own",
+			refusal:   "Agent is already processing. Use steer() or followUp() to queue messages",
+			turnFirst: true,
+		},
+		{name: "refused with no turn running", refusal: "No API key found for provider anthropic"},
+		{
+			name:      "refused in a turn of the agent's own, holding the issue's own phase's task",
+			refusal:   "Agent is already processing. Use steer() or followUp() to queue messages",
+			turnFirst: true,
+			taskPhase: phase.Testing,
+			accepted:  true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, facts := newEntryHarness(t)
+			h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
+				Phase: phase.Testing, Generation: 2, Status: "in_progress"})
+			token, boot := h.launch("LEGION-208", claim.RoleTester)
+			session := "ses_tester_foreign"
+			registration := h.registered(boot, session)
+			tester := liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: "LEGION-208", issue: "LEGION-208"}
+			machine, ok := h.supervisor.Machine(token)
+			if !ok {
+				t.Fatal("no machine for the tester")
+			}
+			ctx := context.Background()
+			if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: machine.Claim().Generation, Session: session}); err != nil {
+				t.Fatalf("ready: %v", err)
+			}
+			second := "outbox:42"
+			if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: token, Task: "run 2's task", ID: second, Generation: 2, Phase: tc.taskPhase}); err != nil {
+				t.Fatalf("deliver run 2's task: %v", err)
+			}
+			if err := machine.Handle(ctx, supervise.PromptAcked{Claim: token, Generation: machine.Claim().Generation, DeliveryID: second}); err != nil {
+				t.Fatalf("acknowledge run 2's prompt: %v", err)
+			}
+			notice := func() {
+				t.Helper()
+				if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+					t.Fatalf("the notice's turn: %v", err)
+				}
+			}
+			if tc.turnFirst {
+				notice()
+			}
+			if err := machine.Handle(ctx, supervise.StreamLateRefusal{Claim: token, DeliveryID: second, Error: tc.refusal}); err != nil {
+				t.Fatalf("refuse run 2's prompt: %v", err)
+			}
+			if !tc.turnFirst {
+				notice()
+			}
+
+			request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}
+			if !tc.accepted {
+				refused(t, h.complete(request), http.StatusConflict, "HANDOFF_NO_RUN")
+				return
+			}
+			if recorder := h.complete(request); recorder.Code != http.StatusOK {
+				t.Fatalf("the completion of the refused task's own run and phase = %d, want 200; body %s", recorder.Code, recorder.Body)
+			}
+			if completion := lastCompletion(t, facts); completion.Generation != 2 {
+				t.Fatalf("the completion names generation %d, want the held task's 2", completion.Generation)
+			}
+		})
+	}
+}
+
+func TestAnOperatorsTaskLeavesTheRunTheClaimIsServing(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	h, facts := newHandoffHarness(t, github, nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Testing)
+	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	machine, ok := h.supervisor.Machine(tester.token)
+	if !ok {
+		t.Fatal("no machine for the tester")
+	}
+	ctx := context.Background()
+	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
+		t.Fatalf("end the run's turn: %v", err)
+	}
+	operator := "outbox:operator"
+	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "say it again", ID: operator}); err != nil {
+		t.Fatalf("deliver the operator's task: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token, DeliveryID: operator}); err != nil {
+		t.Fatalf("start the operator's turn: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
+		t.Fatalf("end the operator's turn: %v", err)
+	}
+
+	if recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}); recorder.Code != http.StatusOK {
+		t.Fatalf("completion after the operator's task = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if completion := lastCompletion(t, facts); completion.Generation != 1 {
+		t.Fatalf("completion generation = %d, want the run's 1", completion.Generation)
+	}
+}
+
+func TestATakenBackConfirmationDoesNotMoveTheRunTheClaimIsServing(t *testing.T) {
+	t.Parallel()
+	github := newHandoffGitHub(t)
+	h, facts := newHandoffHarness(t, github, nil, nil)
+	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
+		Phase: phase.Testing, Generation: 1, Status: "in_progress"})
+	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+	machine, ok := h.supervisor.Machine(tester.token)
+	if !ok {
+		t.Fatal("no machine for the tester")
+	}
+	ctx := context.Background()
+	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
+		t.Fatalf("end the first run's turn: %v", err)
+	}
+	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
+		Phase: phase.Testing, Generation: 2, Status: "in_progress"})
+	id := "outbox:99"
+	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, Task: "the next run's task", ID: id, Generation: 2}); err != nil {
+		t.Fatalf("deliver the next run's task: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token, DeliveryID: id}); err != nil {
+		t.Fatalf("start the foreign turn: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.StreamLateRefusal{Claim: tester.token, DeliveryID: id,
+		Error: "Agent is already processing. Use steer() or followUp() to queue messages"}); err != nil {
+		t.Fatalf("refuse the task: %v", err)
+	}
+	if p := machine.Claim().Pending; p == nil || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("pending after the refusal = %+v, want it waiting unconfirmed", p)
+	}
+
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}), http.StatusConflict, "HANDOFF_STALE_GENERATION")
+	if waiting := machine.Claim().Pending; !strings.Contains(message, "generation 1's") || !strings.Contains(message, waiting.ID) {
+		t.Fatalf("the refusal = %q, want it to attribute the completion to run 1 and name the waiting task %s", message, waiting.ID)
+	}
+	if recorded := facts.recorded(); len(recorded) != 0 {
+		t.Fatalf("the stale completion reached the workflow as %+v, want no fact", recorded)
+	}
+}
+
+func TestTheWorkflowCoreRefusesACompletionFromAClaimThatTookNoTask(t *testing.T) {
+	t.Parallel()
+	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)
+	seedIssueAt(t, h, "LEGION-208", phase.Testing)
+	seedPullRequest(t, h, "LEGION-208", headSHA)
+	token, boot := h.launch("LEGION-208", claim.RoleTester)
+	session := "ses_tester_untasked"
+	registration := h.registered(boot, session)
+	untasked := liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: "LEGION-208", issue: "LEGION-208"}
+
+	held := "this claim holds no task at all, and LEGION-208 is on generation 1 in testing"
+	refusedSaying(t, h.complete(HandoffCompleteRequest{GrantID: untasked.grant(t), Summary: "tests pass", Verdict: "pass", Commit: headSHA,
+		Report: untasked.report("test", 1)}), http.StatusConflict, "HANDOFF_NO_RUN", noRunRefusal("LEGION-208", 1, phase.Testing, held))
+	if got := recordedCompletions(t, h, claim.RoleTester); got != 0 {
+		t.Fatalf("%d tester completions are recorded as processed, want none: the core leaves its refusal of no run unspent", got)
+	}
+	if written := h.handoffs.written; len(written) != 0 {
+		t.Fatalf("the daemon wrote the handoff records %+v, want none for a completion of no run", written)
+	}
+	assertIssuePhase(t, h, phase.Testing)
+}
+
+func untaskedClaim(t *testing.T, h *harness, issue string, role claim.Role) liveClaim {
+	t.Helper()
+	token, boot := h.launch(issue, role)
+	session := "ses_" + string(role) + "_" + issue
+	registration := h.registered(boot, session)
+	machine, ok := h.supervisor.Machine(token)
+	if !ok {
+		t.Fatalf("no machine for %s", token)
+	}
+	if err := machine.Handle(context.Background(), supervise.RequestReady{Claim: token, Generation: machine.Claim().Generation, Session: session}); err != nil {
+		t.Fatalf("ready %s: %v", token, err)
+	}
+	return liveClaim{h: h, token: token, session: session, secret: registration.Secret, tree: issue, issue: issue}
+}
+
+func holdingTask(t *testing.T, h *harness, c liveClaim, task supervise.RequestDeliver) {
+	t.Helper()
+	machine, ok := h.supervisor.Machine(c.token)
+	if !ok {
+		t.Fatalf("no machine for %s", c.token)
+	}
+	task.Claim = c.token
+	if err := machine.Handle(context.Background(), task); err != nil {
+		t.Fatalf("deliver %s to %s: %v", task.ID, c.token, err)
+	}
+	held := machine.Claim()
+	if held.Pending == nil || !held.Pending.DeliveredAt.IsZero() || !held.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the pending task = %+v, want it held unacknowledged and unconfirmed", held.Pending)
+	}
+	if run, entry := held.ServingRun(), held.ServingEntry(held.Role); run != task.Generation || entry != task.Entry {
+		t.Fatalf("the claim serves run %d and entry %d, want the held task's %d and %d", run, entry, task.Generation, task.Entry)
+	}
+}
+
+func TestHandoffCompleteAdoptsTheRunOfTheTaskTheClaimIsHolding(t *testing.T) {
+	t.Parallel()
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, "LEGION-208", phase.Testing)
+	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
+	tester := untaskedClaim(t, h, "LEGION-208", claim.RoleTester)
+	holdingTask(t, h, tester, supervise.RequestDeliver{
+		Task: "test LEGION-208", ID: "outbox:77", Generation: 1, Phase: phase.Testing, Entry: 1})
+
+	if recorder := h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+		Report: tester.report("test", 1)}); recorder.Code != http.StatusOK {
+		t.Fatalf("the completion of the held task = %d, want 200; body %s", recorder.Code, recorder.Body)
+	}
+	if completion := lastCompletion(t, facts); completion.Generation != 1 {
+		t.Fatalf("the completion names generation %d, want the held task's 1", completion.Generation)
+	}
+}
+
+func TestHandoffCompleteRefusesTheCompletionNoTaskOfTheIssuesOwnWorkBacks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		at         phase.Phase
+		role       claim.Role
+		generation uint64
+		pending    *supervise.RequestDeliver
+		confirmed  bool
+		says       []string
+	}{
+		{
+			name: "no task at all", at: phase.Testing, role: claim.RoleTester, generation: 1,
+			says: []string{"this claim holds no task at all, and LEGION-208 is on generation 1 in testing"},
+		},
+		{
+			name: "the daemon's own delivery of a relaunch's record", at: phase.Testing, role: claim.RoleTester, generation: 1,
+			pending: &supervise.RequestDeliver{Task: "Your previous process ended because its pod was replaced.", ID: "relaunch:WORD"},
+			says:    []string{"this claim holds no task, only the daemon's own delivery of what its relaunch ended (relaunch:WORD), and LEGION-208 is on generation 1 in testing"},
+		},
+		{
+			name: "the daemon's own delivery of a relaunch's record, confirmed by its turn", at: phase.Testing, role: claim.RoleTester, generation: 1,
+			pending:   &supervise.RequestDeliver{Task: "Your previous process ended because its pod was replaced.", ID: "relaunch:WORD"},
+			confirmed: true,
+			says:      []string{"this claim holds no task, only the daemon's own delivery of what its relaunch ended (relaunch:WORD), and LEGION-208 is on generation 1 in testing"},
+		},
+		{
+			name: "an operator's own task, confirmed by its turn", at: phase.Testing, role: claim.RoleTester, generation: 1,
+			pending:   &supervise.RequestDeliver{Task: "look at the flaky test", ID: "operator:77"},
+			confirmed: true,
+			says:      []string{"the task this claim holds (operator:77) is no run's (an operator's own task carries no generation), and LEGION-208 is on generation 1"},
+		},
+		{
+			name: "a task of the run the issue has left", at: phase.Testing, role: claim.RoleTester, generation: 2,
+			pending: &supervise.RequestDeliver{Task: "test run 1", ID: "outbox:77", Generation: 1, Phase: phase.Testing},
+			says:    []string{"the task this claim holds (outbox:77) is generation 1's, and LEGION-208 is on generation 2"},
+		},
+		{
+			name: "a task of another phase", at: phase.Retro, role: claim.RoleImplementer, generation: 1,
+			pending: &supervise.RequestDeliver{Task: "implement LEGION-208", ID: "outbox:77", Generation: 1, Phase: phase.Implementing},
+			says:    []string{"the task this claim holds (outbox:77) is the implementing phase's, and LEGION-208 is in retro"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _, _ := newEntryHarness(t)
+			seedIssueAt(t, h, "LEGION-208", tc.at)
+			if tc.generation != 1 {
+				setIssue(t, h, "LEGION-208", func(issue *record.Issue) { issue.Generation = tc.generation })
+			}
+			worker := untaskedClaim(t, h, "LEGION-208", tc.role)
+			if tc.pending != nil {
+				holdingTask(t, h, worker, *tc.pending)
+			}
+			if tc.confirmed {
+				machine, _ := h.supervisor.Machine(worker.token)
+				if err := machine.Handle(context.Background(), supervise.StreamTurnStart{Claim: worker.token, DeliveryID: tc.pending.ID}); err != nil {
+					t.Fatalf("start the turn of %s: %v", tc.pending.ID, err)
+				}
+				if held := machine.Claim().Pending; held == nil || held.ConfirmedAt.IsZero() {
+					t.Fatalf("the pending delivery = %+v, want it confirmed by its turn", held)
+				}
+			}
+			request := HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "the work is done", Commit: headSHA}
+			if tc.role == claim.RoleTester {
+				request = HandoffCompleteRequest{GrantID: worker.grant(t), Summary: "tests pass", Verdict: "pass",
+					Report: worker.report("test", 1)}
+			}
+
+			message := refused(t, h.complete(request), http.StatusConflict, "HANDOFF_NO_RUN")
+			if strings.Contains(message, ": ;") {
+				t.Fatalf("the refusal = %q, want it to give its reason", message)
+			}
+			for _, want := range append(tc.says,
+				"nothing was recorded",
+				"Push nothing further, end this turn without completing and tell the architect",
+				fmt.Sprintf("if the daemon queues this claim a generation-%d %s task", tc.generation, tc.at),
+				"call the same handoff_complete in that task's turn, and never redo the work or write a second handoff") {
+				if !strings.Contains(message, want) {
+					t.Fatalf("the refusal = %q, want it to say %q", message, want)
+				}
+			}
+			if got := recordedCompletions(t, h, tc.role); got != 0 {
+				t.Fatalf("%d %s completions are recorded after the refusal, want none: the core's refusal of no run spends no key", got, tc.role)
+			}
+		})
+	}
+}
+
+func TestHandoffCompleteHoldsAnAdoptedRunToTheHeldTasksOwnEntry(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newEntryHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Testing)
+	seedEntry(t, h, "LEGION-208", claim.RoleTester, 2)
+	tester := untaskedClaim(t, h, "LEGION-208", claim.RoleTester)
+	holdingTask(t, h, tester, supervise.RequestDeliver{
+		Task: "test LEGION-208", ID: "outbox:77", Generation: 1, Phase: phase.Testing, Entry: 1})
+
+	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+		Report: tester.report("test", 1)}), http.StatusConflict, "HANDOFF_STALE_ENTRY")
+	for _, want := range []string{
+		"LEGION-208 handed the tester phase testing again: this completion is of entry 1, which is 1 behind the entry 2 the phase is on",
+		"nothing was recorded",
+		"The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt",
+		"complete it with a report of its own, never this completion's report, commit or verdict",
+	} {
+		if !strings.Contains(message, want) {
+			t.Fatalf("the refusal = %q, want it to say %q", message, want)
+		}
+	}
+	if !strings.HasSuffix(message, ". "+coreworkflow.StaleEntryInstruction) {
+		t.Fatalf("the refusal = %q, want it to end with %q", message, coreworkflow.StaleEntryInstruction)
+	}
+	if got := recordedCompletions(t, h, claim.RoleTester); got != 0 {
+		t.Fatalf("%d tester completions are recorded after the refusal, want none", got)
+	}
+}
+
+func TestHandoffCompleteCarriesTheRunOfTheTaskBeingWorked(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		delivered uint64
+		relaunch  bool
+	}{
+		{name: "the task of the run the issue is on", delivered: 2},
+		{name: "the task of the run that is over", delivered: 1},
+		{name: "a worker relaunched inside one run", delivered: 2, relaunch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			delivered := tc.delivered
+			github := newHandoffGitHub(t)
+			h, facts := newHandoffHarness(t, github, nil, nil)
+			h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "LEGION-208",
+				Phase: phase.Testing, Generation: 2, Status: "in_progress"})
+			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+			machine, ok := h.supervisor.Machine(tester.token)
+			if !ok {
+				t.Fatal("no machine for the tester")
+			}
+			if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
+				t.Fatalf("end the first turn: %v", err)
+			}
+			id := "outbox:99"
+			if err := machine.Handle(context.Background(), supervise.RequestDeliver{Claim: tester.token, Task: "the task", ID: id, Generation: delivered}); err != nil {
+				t.Fatalf("deliver: %v", err)
+			}
+			if err := machine.Handle(context.Background(), supervise.StreamTurnStart{Claim: tester.token, DeliveryID: id}); err != nil {
+				t.Fatalf("start the turn: %v", err)
+			}
+			if tc.relaunch {
+				if err := machine.Handle(context.Background(), supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
+					t.Fatalf("end the turn: %v", err)
+				}
+				if err := machine.Handle(context.Background(), supervise.RequestSuspend{Claim: tester.token, By: supervise.SuspendedByOperator}); err != nil {
+					t.Fatalf("suspend: %v", err)
+				}
+				if err := machine.Handle(context.Background(), supervise.RequestResume{Claim: tester.token, By: supervise.SuspendedByOperator}); err != nil {
+					t.Fatalf("resume: %v", err)
+				}
+				tester.replaceRegistration(t)
+			}
+
+			request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", Report: tester.report("test", 1)}
+			if delivered != 2 {
+				if message := refused(t, h.complete(request), http.StatusConflict, "HANDOFF_STALE_GENERATION"); !strings.Contains(message, fmt.Sprintf("generation %d's", delivered)) {
+					t.Fatalf("the refusal = %q, want it to attribute the completion to run %d", message, delivered)
+				}
+				return
+			}
+			if recorder := h.complete(request); recorder.Code != http.StatusOK {
+				t.Fatalf("handoff = %d; body %s", recorder.Code, recorder.Body)
+			}
+			if completion := lastCompletion(t, facts); completion.Generation != delivered {
+				t.Fatalf("the completion names generation %d, want the delivery's %d", completion.Generation, delivered)
+			}
+		})
+	}
+}
+
+func TestTwoClaimsOfOneRoleCompleteUnderKeysOfTheirOwn(t *testing.T) {
+	t.Parallel()
+	keyed := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-implementer"}
+	own := credential.Grant{Issue: "LEGION-209", Role: claim.RoleTester, Claim: "legion-legion-legion-209-tester"}
+	if completionWho(keyed) == completionWho(own) {
+		t.Fatalf("key a's agent and the tester's own claim both complete as %q, want a key each", completionWho(own))
+	}
+	for _, grant := range []credential.Grant{own, {Issue: "LEGION-209", Role: claim.RoleTester}} {
+		if got := completionWho(grant); got != "tester" {
+			t.Fatalf("the claim %q of the tester completes as %q, want the key it had, tester", grant.Claim, got)
+		}
+	}
+	if got := completionWho(keyed); got != "tester@implementer" {
+		t.Fatalf("key a's agent completes as %q, want tester@implementer", got)
+	}
+}

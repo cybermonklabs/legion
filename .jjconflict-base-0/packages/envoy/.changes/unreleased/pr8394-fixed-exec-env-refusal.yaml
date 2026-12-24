@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `scripts/lib/exec-env.sh` refuses a setting that is no `NAME=value` with a valid name, and says
+  which one by its place and never by its text, where it dropped such a word without a message.
+  A setting may hold a secret, so the refusal quotes none of it.
+time: 2026-12-09T13:17:22.000000000Z
+custom:
+    Issue: pr8394

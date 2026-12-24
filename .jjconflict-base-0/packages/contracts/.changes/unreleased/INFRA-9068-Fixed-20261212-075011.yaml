@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Issue and project event payload schemas accept the optional delivery-rank input revision.
+time: 2026-12-12T07:50:11Z
+custom:
+  Issue: INFRA-9068

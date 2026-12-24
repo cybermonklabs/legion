@@ -1,0 +1,240 @@
+import { isEventType } from "@legion/contracts/dispatch-api-constants";
+import { focusManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
+
+import { reaskHeldCredentialList } from "../features/credentials/pending";
+import {
+  markPendingAskThreadInvalidation,
+  markPendingAskThreadsOnIssue,
+} from "../features/inbox/ask-thread-freshness";
+import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
+
+import { markCorrectedPost } from "./corrected-post";
+import { requireEventReload } from "./event-compatibility";
+import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
+import { liveSocketFor } from "./live-socket";
+import { inboxQuery } from "./queries";
+import { countHeldRefreshes, TEST_HOOKS } from "./query-activity";
+import { hearLiveEvent } from "./query-client";
+import {
+  type RefreshTarget,
+  refreshOnFocus,
+  refreshQueries,
+  trackQueryFetches,
+} from "./query-refresh";
+import type { AuthenticatedUser, DispatchEvent } from "./types";
+
+const inboxQueryKey = inboxQuery().queryKey;
+
+export interface EventPages {
+  pageParams: unknown[];
+  pages: DispatchEvent[][];
+}
+
+export function mergeEventPages(current: EventPages | undefined, incoming: EventPages): EventPages {
+  const cached = current?.pages[0];
+  const fetched = incoming.pages[0];
+  if (cached === undefined || fetched === undefined) {
+    return incoming;
+  }
+  const fetchedHead = fetched[0]?.seq ?? 0;
+  const newer = cached.filter((event) => event.seq > fetchedHead);
+  if (newer.length === 0) {
+    return incoming;
+  }
+  return { ...incoming, pages: [[...newer, ...fetched], ...incoming.pages.slice(1)] };
+}
+
+export function prependEventToLog(queryClient: QueryClient, event: DispatchEvent): void {
+  if (event.issue_key === null) {
+    return;
+  }
+  queryClient.setQueryData<EventPages>(["events", event.issue_key], (current) => {
+    if (current === undefined) {
+      return current;
+    }
+    const first = current.pages[0] ?? [];
+    if (event.seq <= (first[0]?.seq ?? 0)) {
+      return current;
+    }
+    return {
+      ...current,
+      pages: [[event, ...first], ...current.pages.slice(1)],
+    };
+  });
+}
+
+export const BATCH_WINDOW_MS = 100;
+
+const INBOX_FOCUS_WAIT_MS = BATCH_WINDOW_MS * 2;
+
+export const WHOLE_CACHE_REFRESH_MS = 5_000;
+
+export function markAskThreadsSeededByAnInFlightInbox(
+  queryClient: QueryClient,
+  targets: readonly RefreshTarget[],
+  issue: string | null
+): void {
+  if (queryClient.getQueryState(inboxQueryKey)?.fetchStatus !== "fetching") {
+    return;
+  }
+  for (const { queryKey } of targets) {
+    if (
+      queryKey[0] === "ask-thread" &&
+      typeof queryKey[1] === "string" &&
+      queryClient.getQueryState(queryKey) === undefined
+    ) {
+      markPendingAskThreadInvalidation(queryClient, queryKey[1]);
+    }
+  }
+  if (issue !== null) {
+    markPendingAskThreadsOnIssue(queryClient, issue);
+  }
+}
+
+function dedupeRefreshTargets(targets: readonly RefreshTarget[]): RefreshTarget[] {
+  const seen = new Set<string>();
+  return targets.filter((target) => {
+    if (target.when !== undefined) {
+      return true;
+    }
+    const key = `${target.exact === true} ${JSON.stringify(target.queryKey)}`;
+    if (seen.has(key)) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
+}
+
+function eventPosition(id: string): bigint | null {
+  return /^\d+$/.test(id) ? BigInt(id) : null;
+}
+
+export function useEventFeed({
+  wholeCacheRefreshMs = WHOLE_CACHE_REFRESH_MS,
+}: {
+  wholeCacheRefreshMs?: number;
+} = {}): void {
+  const queryClient = useQueryClient();
+
+  useEffect(() => {
+    const signedIn = queryClient.getQueryData<AuthenticatedUser>(["whoami"]);
+    let cursor = signedIn === undefined ? null : eventPosition(signedIn.event_head);
+    let flush: number | undefined;
+    let pendingAll = false;
+    let lastWholeCacheRefresh = Number.NEGATIVE_INFINITY;
+    let wholeCacheTrailing: number | undefined;
+    let pending: RefreshTarget[] = [];
+    trackQueryFetches(queryClient);
+    const uncount = TEST_HOOKS
+      ? countHeldRefreshes(
+          queryClient,
+          () => (flush === undefined ? 0 : 1) + (wholeCacheTrailing === undefined ? 0 : 1)
+        )
+      : undefined;
+
+    const scheduleFlush = () => {
+      if (flush !== undefined) {
+        return;
+      }
+      flush = window.setTimeout(() => {
+        flush = undefined;
+        const targets = pendingAll ? undefined : dedupeRefreshTargets(pending);
+        pendingAll = false;
+        pending = [];
+        refreshQueries(queryClient, targets);
+      }, BATCH_WINDOW_MS);
+    };
+
+    const refreshEverything = () => {
+      if (wholeCacheTrailing !== undefined) {
+        return;
+      }
+      const remaining = Math.max(
+        0,
+        wholeCacheRefreshMs - (performance.now() - lastWholeCacheRefresh)
+      );
+      wholeCacheTrailing = window.setTimeout(() => {
+        wholeCacheTrailing = undefined;
+        lastWholeCacheRefresh = performance.now();
+        pendingAll = true;
+        scheduleFlush();
+      }, remaining);
+    };
+
+    const queueRefresh = (targets: readonly RefreshTarget[]) => {
+      if (!pendingAll) {
+        pending.push(...targets);
+      }
+      scheduleFlush();
+    };
+
+    const stop = liveSocketFor(queryClient).subscribeEvents({
+      since: () => (cursor === null ? null : cursor.toString()),
+      onStart: (since, afterGap, replayComplete) => {
+        const resumed = cursor !== null;
+        if (cursor === null) {
+          cursor = eventPosition(since);
+        }
+        const missedReplay = !replayComplete && (resumed || afterGap);
+        if (!replayComplete) invalidateGitHubSnippets();
+        if (missedReplay) {
+          refreshEverything();
+        }
+        if (!afterGap && !missedReplay) return;
+        reaskHeldCredentialList(queryClient);
+      },
+      onEvent: (id, raw) => {
+        const position = eventPosition(id);
+        if (position !== null && (cursor === null || position > cursor)) {
+          cursor = position;
+        }
+        const type =
+          typeof raw === "object" && raw !== null && "type" in raw ? raw.type : undefined;
+        if (typeof type !== "string" || !isEventType(type)) {
+          requireEventReload();
+          queueRefresh(unknownEventTargets(raw));
+          return;
+        }
+        const event = raw as DispatchEvent;
+        if (event.type === "github_repository.invalidated") {
+          invalidateGitHubSnippets(
+            event.payload.every_repository ? undefined : event.payload.repository_ids
+          );
+        }
+        const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
+        let targets: RefreshTarget[];
+        try {
+          targets = eventRefreshTargets(event, viewer);
+        } catch (error) {
+          console.error("event feed: an event this page cannot read", raw, error);
+          requireEventReload();
+          queueRefresh(unknownEventTargets(raw));
+          return;
+        }
+        try {
+          prependEventToLog(queryClient, event);
+          hearLiveEvent(queryClient, event, viewer);
+          markCorrectedPost(queryClient, event, viewer);
+          markAskThreadsSeededByAnInFlightInbox(queryClient, targets, askThreadsIssue(event));
+        } catch (error) {
+          console.error("event feed: an event this page could not apply", raw, error);
+        }
+        queueRefresh(targets);
+      },
+    });
+    const stopFocus = focusManager.subscribe((focused) => {
+      if (focused) refreshOnFocus(queryClient, inboxQueryKey, INBOX_FOCUS_WAIT_MS);
+    });
+
+    return () => {
+      stop();
+      stopFocus();
+      window.clearTimeout(flush);
+      window.clearTimeout(wholeCacheTrailing);
+      pending = [];
+      uncount?.();
+    };
+  }, [queryClient, wholeCacheRefreshMs]);
+}

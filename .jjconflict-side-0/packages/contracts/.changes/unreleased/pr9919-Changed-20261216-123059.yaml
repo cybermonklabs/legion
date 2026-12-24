@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  The help of `dispatch issue`, `dispatch doc-edit` and `dispatch artifact` names a check block's
+  `ci_repo`. It names, as `owner/repo`, the repository at whose pull request heads Dispatch reads
+  that check. For a CI-derived check, it names the repository whose CI runs `ci_check`.
+  Writers give it when an issue has pull requests in more than one repository and the check
+  applies to only one. A check may carry `ci_repo` without `ci_check`, and this derives no CI
+  result. A `ci_repo` that is not one valid `owner/repo` pair is refused with
+  `400 INVALID_CI_CHECK`.
+  The branches rule in those three helps now says that a write which adds or changes `branches`
+  is refused with `400 INVALID_CHECK_BRANCHES` for an empty list or an invalid entry, in place of
+  the wording that made the refusal conditional on the block schema.
+  Those three helps also name a `plan_task`'s `size`, a whole number of minutes from 1 to 10000
+  written as the count (`size="90"`), which a write refuses with a unit such as `90m` or `1h30m`,
+  and its `issue`, one issue written as `dispatch://<KEY>`.
+  They say how a plan defines a role: `:::plan_role{#<name> type="<type>" model="<model>"}`, then
+  the role's prompt in markdown, then `:::`; the id is the role's name, `type` and `model` are its
+  type and model, and a `plan_task`'s `steps` may name it.
+  The help of `dispatch results` says a check reads `no_head` where the issue has no open or
+  merged pull request in that check's `ci_repo`, and its `at` says a check carrying `ci_repo` is
+  read at the named commit only in that repository.
+  The help of `dispatch read` lists every attribute of `check` and `plan_task` blocks.
+time: 2026-12-16T12:30:59Z
+custom:
+  Issue: pr9919

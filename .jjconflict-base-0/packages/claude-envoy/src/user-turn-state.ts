@@ -1,0 +1,219 @@
+import { lstat, readdir, rm } from "node:fs/promises"
+import { join } from "node:path"
+import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
+import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { z } from "zod"
+import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
+import { replayStateFile } from "./replay-state"
+import { roleStateFile } from "./session-identity"
+import {
+  STATE_FILE_MAX_AGE_MS,
+  sessionTitleFile,
+  writeAtomicStateFile,
+  writtenLongAgo,
+} from "./session-state"
+import { readStateFile } from "./state-file"
+import { QUEUED_SUFFIX, TAKEN_SUFFIX } from "./taken-messages"
+
+const TURNS_DIRECTORY = "turns"
+const TURNS_FILE_SUFFIX = ".json"
+const SESSION_ENTRY_SUFFIXES = [TURNS_FILE_SUFFIX, TAKEN_SUFFIX, QUEUED_SUFFIX] as const
+
+const HANDLED_ATTEMPTS_MAX = 1_000
+
+const DELIVERED_ROWS_MAX = 1_000
+
+const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
+const CommandReceiptSchema = z.enum(["queued", "started", "answered"])
+type CommandReceipt = z.infer<typeof CommandReceiptSchema>
+
+export const UserTurnStateSchema = z.object({
+  handled: z.array(z.string()).default([]),
+  commands: z.array(z.tuple([z.string(), CommandReceiptSchema])).default([]),
+  rows: z.array(DeliveredRowSchema).default([]),
+})
+
+export type UserTurnStateFile = z.infer<typeof UserTurnStateSchema>
+
+export function userTurnStateFile(stateDirectory: string, sessionId: string): string {
+  return join(
+    stateDirectory,
+    TURNS_DIRECTORY,
+    `${encodeURIComponent(sessionId)}${TURNS_FILE_SUFFIX}`,
+  )
+}
+
+export async function readUserTurnState(file: string): Promise<UserTurnStateFile> {
+  return await readStateFile(
+    file,
+    UserTurnStateSchema,
+    { handled: [], commands: [], rows: [] },
+    "holds no record of this session's turns",
+  )
+}
+
+export interface UserTurnState {
+  handled(key: string): boolean
+  handle(key: string): Promise<void>
+  command(key: string): CommandReceipt | undefined
+  queueCommand(key: string): Promise<void>
+  startCommand(
+    key: string,
+    checkRecipient: () => void,
+    handoff: () => void,
+    guardStart: (start: () => void) => Promise<void>,
+  ): Promise<void>
+  settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
+  messageOf(row: string): string | undefined
+  delivered(row: string, messageId: string): Promise<void>
+  idle(): Promise<void>
+}
+
+export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
+  const handled = new Set(restored.handled)
+  const commands = new Map(restored.commands.slice(-HANDLED_ATTEMPTS_MAX))
+  const refusing = new Map<string, Promise<boolean>>()
+  const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
+  let lastWrite: Promise<void> = Promise.resolve()
+  let settled = lastWrite
+
+  const snapshot = (): string => {
+    const state: UserTurnStateFile = {
+      handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
+      commands: [...commands],
+      rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
+    }
+    return `${JSON.stringify(state)}\n`
+  }
+
+  const afterWrites = (persist: () => void | Promise<void>): Promise<void> => {
+    const run = settled.then(persist)
+    lastWrite = run
+    settled = run.catch(() => undefined)
+    return run
+  }
+  const write = (): Promise<void> => afterWrites(() => writeAtomicStateFile(file, snapshot()))
+
+  return {
+    handled: (key) => handled.has(key),
+    handle(key) {
+      rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX)
+      return write()
+    },
+    command: (key) => commands.get(key),
+    queueCommand(key) {
+      rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
+      return write()
+    },
+    startCommand(key, checkRecipient, handoff, guardStart) {
+      return afterWrites(() =>
+        guardStart(() => {
+          checkRecipient()
+          rememberBoundedEntry(commands, key, "started", HANDLED_ATTEMPTS_MAX)
+          try {
+            writeAtomically(file, snapshot())
+          } catch (error) {
+            commands.set(key, "queued")
+            throw error
+          }
+          handoff()
+        }),
+      )
+    },
+    settleCommand(key, reply) {
+      const pending = refusing.get(key)
+      if (pending !== undefined) return pending
+      const refusal = (async () => {
+        const status = commands.get(key)
+        if (status === "started" || status === "answered") return true
+        rememberBoundedEntry(commands, key, "queued", HANDLED_ATTEMPTS_MAX)
+        await write()
+        if (!(await reply())) return false
+        rememberBoundedEntry(commands, key, "answered", HANDLED_ATTEMPTS_MAX)
+        try {
+          await write()
+        } catch (error) {
+          if (commands.has(key)) commands.set(key, "queued")
+          throw error
+        }
+        return true
+      })().finally(() => refusing.delete(key))
+      refusing.set(key, refusal)
+      return refusal
+    },
+    messageOf: (row) => rows.get(row),
+    delivered(row, messageId) {
+      if (rows.get(row) === messageId) return lastWrite
+      rememberBoundedEntry(rows, row, messageId, DELIVERED_ROWS_MAX)
+      return write()
+    },
+    idle: () => settled,
+  }
+}
+
+async function activeOrUnreadable(entries: string[]): Promise<boolean> {
+  for (let index = 0; index < entries.length; index++) {
+    const file = entries[index]
+    if (file === undefined) continue
+    try {
+      const info = await lstat(file)
+      const touched = Math.max(info.mtimeMs, info.isFile() ? info.atimeMs : 0)
+      if (Date.now() - touched <= STATE_FILE_MAX_AGE_MS) return true
+      if (info.isDirectory()) {
+        for (const name of await readdir(file)) entries.push(join(file, name))
+      }
+    } catch (error) {
+      if (hasErrnoCode(error, "ENOENT")) continue
+      return true
+    }
+  }
+  return false
+}
+
+export async function pruneStaleSessionTurns(stateDirectory: string): Promise<void> {
+  const directory = join(stateDirectory, TURNS_DIRECTORY)
+  const names = await readdir(directory).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) return []
+    throw error
+  })
+  const sessions = new Map<string, string[]>()
+  for (const name of names) {
+    const suffix = SESSION_ENTRY_SUFFIXES.find((ending) => name.endsWith(ending))
+    if (suffix === undefined) {
+      const file = join(directory, name)
+      if (await writtenLongAgo(file)) await rm(file, { recursive: true, force: true })
+      continue
+    }
+    const encoded = name.slice(0, -suffix.length)
+    const files = sessions.get(encoded) ?? []
+    files.push(join(directory, name))
+    sessions.set(encoded, files)
+  }
+  for (const [encoded, files] of sessions) {
+    const sessionId = decodeURIComponent(encoded)
+    if (
+      await activeOrUnreadable([
+        ...files,
+        replayStateFile(stateDirectory, sessionId),
+        roleStateFile(stateDirectory, sessionId),
+        sessionTitleFile(stateDirectory, sessionId),
+      ])
+    ) {
+      continue
+    }
+    let dispatchEntries: string[]
+    try {
+      const dispatchState = sessionDirectory(process.env, sessionId)
+      dispatchEntries = (
+        await readdir(dispatchState).catch((error: unknown) => {
+          if (hasErrnoCode(error, "ENOENT")) return []
+          throw error
+        })
+      ).map((name) => join(dispatchState, name))
+    } catch {
+      continue
+    }
+    if (await activeOrUnreadable(dispatchEntries)) continue
+    for (const file of files) await rm(file, { recursive: true, force: true })
+  }
+}

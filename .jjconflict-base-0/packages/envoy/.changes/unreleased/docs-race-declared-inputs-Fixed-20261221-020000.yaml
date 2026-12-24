@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The race targets of `internal/dispatch/docs` read no input that they do not declare.
+  `bazel/tools/with-tools.sh` starts the memory sampler as `python3 -I -S -B`, so the sampler
+  imports only python3's standard library, not from the checkout directory that its runfile
+  resolves to, a site directory or `PYTHONPATH`. The counted build of
+  `TestBlockPathVisitsInProportionToItsPath` runs with `CGO_ENABLED=0`, so no host C compiler or
+  linker runs and the build opens no C header or C start file.
+time: 2026-12-21T02:00:00Z
+custom:
+  Issue: INFRA-8753

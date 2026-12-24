@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  The single-node Compose file (`deploy/compose/single-node.compose.yml`) runs nats-server 2.15.4,
+  where it ran 2.15.1, and `envoy-infra`'s README tells a `gcp:ClusteredNatsHub` deployment to pin
+  `natsImage` to 2.15.4 or later. nats-server 2.15.1 to 2.15.3 can drop the answer to a JetStream
+  request that a client sends while a newly started server is still making its reply subscription
+  (nats-io/nats-server#8823, fixed in 2.15.4 by nats-io/nats-server#8929), so the request waits
+  until it times out. A store written by 2.10.29 or 2.15.1 opens on 2.15.4 with its streams,
+  messages and consumers. nats-server 2.15.4 requires nkeys v0.5.1, which reads an nkey seed only in
+  its canonical spelling: the listener (`NATS_NKEY_SEED`, `NATS_NKEY_SEED_FILE`) and the auth
+  service refuse a seed broken across lines inside it, or one whose third or last letter is not the
+  canonical one, which they read before. Surrounding whitespace is still trimmed. The auth service
+  refuses an authorization request whose server curve key is of low order, as nkeys v0.5.1 does,
+  where the `golang.org/x/crypto` that nats-server 2.15.4 requires would otherwise have made it
+  panic. nkeys v0.5.1 also reads post-quantum seeds (61 letters, `S?PQ…`): a setting that refuses a
+  value holding an nkey seed, such as `ENVOY_NATS_SOCKS5_PROXY`, refuses one holding such a seed
+  too. `envoy-infra` refuses a user's or the auth callout issuer's public key of small order, such
+  as the all-zero key, which nats-server 2.15.4 refuses when it loads its configuration.
+time: 2026-12-16T19:05:09Z
+custom:
+  Issue: nats-server-2-15-4

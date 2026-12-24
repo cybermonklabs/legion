@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The new project setting `proven_sessions` is off by default. While it is on, the Legion
+  daemon's role-holder publication passes only on a credential that proves the daemon's session,
+  and a publication that does not is 403 `ROLE_HOLDER_NOT_PROVEN`.
+  `PUT /api/v1/projects/{key}/proven-sessions` turns it on, `DELETE` on the same path turns it
+  off and needs the person scope, and `GET /api/v1/projects` lists it.
+time: 2026-11-20T23:22:33Z
+custom:
+    Issue: INFRA-4764

@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The daemon runs the workflow core's runner for every completion, every pull request event the
+    engine raises for the core, each delivery of a task the core owed and each boot, and the
+    workflow engine no longer decides a completion: its own completion handler and the helpers only
+    it used are deleted.
+time: 2026-12-14T14:39:12Z
+custom:
+    Issue: INFRA-3570

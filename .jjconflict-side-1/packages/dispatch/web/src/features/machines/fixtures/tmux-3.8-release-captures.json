@@ -1,0 +1,380 @@
+{
+  "tiled-vertical": {
+    "binary": "tmux 3.8 built from release source",
+    "source_sha256": "e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e",
+    "binary_sha256": "06ff7cee6016698b8a504a9a24fd8ba98c4a49327eb449e8932fbf970e03586a",
+    "image": "ghcr.io/cybermonklabs/legion/ci@sha256:c903a3236aec9166c21608023cb1a3eacd5d44627c6c35d2e67ed51c5ad05bf1",
+    "environment": "env -i HOME=<dir> PATH=<built-tmux>/bin:/usr/bin:/bin TMUX_TMPDIR=<dir> LC_ALL=C",
+    "window": [
+      "tmux -L capture -f /dev/null new-session -d -s capture -x 200 -y 60 'sleep 600'",
+      "tmux -L capture -f /dev/null split-window -v -t capture:0.0 'sleep 600'"
+    ],
+    "version": {
+      "command": "tmux -L capture -f /dev/null display-message -p -t capture '#{version}'",
+      "stdout": "3.8\n"
+    },
+    "layout": {
+      "command": "tmux -L capture -f /dev/null list-windows -t capture -F '#{window_layout}'",
+      "stdout": "{\"V\":2,\"L\":{\"t\":\"v\",\"w\":200,\"h\":60,\"x\":0,\"y\":0,\"c\":[{\"t\":\"p\",\"w\":200,\"h\":30,\"x\":0,\"y\":0,\"l\":0,\"i\":0,\"I\":\"%0\"},{\"t\":\"p\",\"w\":200,\"h\":29,\"x\":0,\"y\":31,\"a\":true,\"i\":1,\"I\":\"%1\"}]}}\n"
+    },
+    "panes": {
+      "command": "tmux -L capture -f /dev/null list-panes -t capture -F '#{pane_id}'",
+      "stdout": "%0\n%1\n"
+    },
+    "pane_geometry": {
+      "format": "#{pane_id}\t#{pane_index}\t#{pane_width}\t#{pane_height}\t#{pane_left}\t#{pane_top}",
+      "stdout": "%0_0_200_30_0_0\n%1_1_200_29_0_31\n"
+    },
+    "zoomed": false,
+    "layout_length": 174
+  },
+  "positive-mixed": {
+    "binary": "tmux 3.8 built from release source",
+    "source_sha256": "e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e",
+    "binary_sha256": "06ff7cee6016698b8a504a9a24fd8ba98c4a49327eb449e8932fbf970e03586a",
+    "image": "ghcr.io/cybermonklabs/legion/ci@sha256:c903a3236aec9166c21608023cb1a3eacd5d44627c6c35d2e67ed51c5ad05bf1",
+    "environment": "env -i HOME=<dir> PATH=<built-tmux>/bin:/usr/bin:/bin TMUX_TMPDIR=<dir> LC_ALL=C",
+    "window": [
+      "tmux -L capture -f /dev/null new-session -d -s capture -x 200 -y 60 'sleep 600'",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null new-pane -d -t capture:0.0 -B none -x 120 -y 20 -X 40 -Y 10 -P -F '#{pane_id}' 'sleep 600'"
+    ],
+    "version": {
+      "command": "tmux -L capture -f /dev/null display-message -p -t capture '#{version}'",
+      "stdout": "3.8\n"
+    },
+    "layout": {
+      "command": "tmux -L capture -f /dev/null list-windows -t capture -F '#{window_layout}'",
+      "stdout": "{\"V\":2,\"L\":{\"t\":\"h\",\"w\":200,\"h\":60,\"x\":0,\"y\":0,\"c\":[{\"t\":\"p\",\"w\":100,\"h\":60,\"x\":0,\"y\":0,\"l\":0,\"i\":0,\"I\":\"%0\"},{\"t\":\"p\",\"w\":120,\"h\":20,\"x\":40,\"y\":10,\"i\":2,\"z\":0,\"I\":\"%2\"},{\"t\":\"p\",\"w\":99,\"h\":60,\"x\":101,\"y\":0,\"a\":true,\"i\":1,\"I\":\"%1\"}]}}\n"
+    },
+    "panes": {
+      "command": "tmux -L capture -f /dev/null list-panes -t capture -F '#{pane_id}'",
+      "stdout": "%0\n%1\n%2\n"
+    },
+    "pane_geometry": {
+      "format": "#{pane_id}\t#{pane_index}\t#{pane_width}\t#{pane_height}\t#{pane_left}\t#{pane_top}",
+      "stdout": "%0_0_100_60_0_0\n%1_1_99_60_101_0\n%2_2_120_20_40_10\n"
+    },
+    "zoomed": false,
+    "layout_length": 234
+  },
+  "multiple-floats": {
+    "binary": "tmux 3.8 built from release source",
+    "source_sha256": "e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e",
+    "binary_sha256": "06ff7cee6016698b8a504a9a24fd8ba98c4a49327eb449e8932fbf970e03586a",
+    "image": "ghcr.io/cybermonklabs/legion/ci@sha256:c903a3236aec9166c21608023cb1a3eacd5d44627c6c35d2e67ed51c5ad05bf1",
+    "environment": "env -i HOME=<dir> PATH=<built-tmux>/bin:/usr/bin:/bin TMUX_TMPDIR=<dir> LC_ALL=C",
+    "window": [
+      "tmux -L capture -f /dev/null new-session -d -s capture -x 200 -y 60 'sleep 600'",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null new-pane -d -t capture:0.0 -B none -x 120 -y 20 -X 40 -Y 10 -P -F '#{pane_id}' 'sleep 600'",
+      "tmux -L capture -f /dev/null new-pane -d -t capture:0.0 -B none -x 120 -y 20 -X 40 -Y 10 -P -F '#{pane_id}' 'sleep 600'"
+    ],
+    "version": {
+      "command": "tmux -L capture -f /dev/null display-message -p -t capture '#{version}'",
+      "stdout": "3.8\n"
+    },
+    "layout": {
+      "command": "tmux -L capture -f /dev/null list-windows -t capture -F '#{window_layout}'",
+      "stdout": "{\"V\":2,\"L\":{\"t\":\"h\",\"w\":200,\"h\":60,\"x\":0,\"y\":0,\"c\":[{\"t\":\"p\",\"w\":100,\"h\":60,\"x\":0,\"y\":0,\"l\":0,\"i\":0,\"I\":\"%0\"},{\"t\":\"p\",\"w\":120,\"h\":20,\"x\":40,\"y\":10,\"i\":3,\"z\":0,\"I\":\"%3\"},{\"t\":\"p\",\"w\":120,\"h\":20,\"x\":40,\"y\":10,\"i\":2,\"z\":1,\"I\":\"%2\"},{\"t\":\"p\",\"w\":99,\"h\":60,\"x\":101,\"y\":0,\"a\":true,\"i\":1,\"I\":\"%1\"}]}}\n"
+    },
+    "panes": {
+      "command": "tmux -L capture -f /dev/null list-panes -t capture -F '#{pane_id}'",
+      "stdout": "%0\n%1\n%2\n%3\n"
+    },
+    "pane_geometry": {
+      "format": "#{pane_id}\t#{pane_index}\t#{pane_width}\t#{pane_height}\t#{pane_left}\t#{pane_top}",
+      "stdout": "%0_0_100_60_0_0\n%1_1_99_60_101_0\n%2_2_120_20_40_10\n%3_3_120_20_40_10\n"
+    },
+    "zoomed": false,
+    "layout_length": 294
+  },
+  "negative-offset": {
+    "binary": "tmux 3.8 built from release source",
+    "source_sha256": "e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e",
+    "binary_sha256": "06ff7cee6016698b8a504a9a24fd8ba98c4a49327eb449e8932fbf970e03586a",
+    "image": "ghcr.io/cybermonklabs/legion/ci@sha256:c903a3236aec9166c21608023cb1a3eacd5d44627c6c35d2e67ed51c5ad05bf1",
+    "environment": "env -i HOME=<dir> PATH=<built-tmux>/bin:/usr/bin:/bin TMUX_TMPDIR=<dir> LC_ALL=C",
+    "window": [
+      "tmux -L capture -f /dev/null new-session -d -s capture -x 200 -y 60 'sleep 600'",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null new-pane -d -t capture:0.0 -B none -x 120 -y 20 -X 40 -Y 10 -P -F '#{pane_id}' 'sleep 600'",
+      "tmux -L capture -f /dev/null move-pane -t %2 -X -5 -Y -3"
+    ],
+    "version": {
+      "command": "tmux -L capture -f /dev/null display-message -p -t capture '#{version}'",
+      "stdout": "3.8\n"
+    },
+    "layout": {
+      "command": "tmux -L capture -f /dev/null list-windows -t capture -F '#{window_layout}'",
+      "stdout": "{\"V\":2,\"L\":{\"t\":\"h\",\"w\":200,\"h\":60,\"x\":0,\"y\":0,\"c\":[{\"t\":\"p\",\"w\":100,\"h\":60,\"x\":0,\"y\":0,\"l\":0,\"i\":0,\"I\":\"%0\"},{\"t\":\"p\",\"w\":120,\"h\":20,\"x\":-5,\"y\":-3,\"i\":2,\"z\":0,\"I\":\"%2\"},{\"t\":\"p\",\"w\":99,\"h\":60,\"x\":101,\"y\":0,\"a\":true,\"i\":1,\"I\":\"%1\"}]}}\n"
+    },
+    "panes": {
+      "command": "tmux -L capture -f /dev/null list-panes -t capture -F '#{pane_id}'",
+      "stdout": "%0\n%1\n%2\n"
+    },
+    "pane_geometry": {
+      "format": "#{pane_id}\t#{pane_index}\t#{pane_width}\t#{pane_height}\t#{pane_left}\t#{pane_top}",
+      "stdout": "%0_0_100_60_0_0\n%1_1_99_60_101_0\n%2_2_120_20_-5_-3\n"
+    },
+    "zoomed": false,
+    "layout_length": 234
+  },
+  "nested-floats": {
+    "binary": "tmux 3.8 built from release source",
+    "source_sha256": "e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e",
+    "binary_sha256": "06ff7cee6016698b8a504a9a24fd8ba98c4a49327eb449e8932fbf970e03586a",
+    "image": "ghcr.io/cybermonklabs/legion/ci@sha256:c903a3236aec9166c21608023cb1a3eacd5d44627c6c35d2e67ed51c5ad05bf1",
+    "environment": "env -i HOME=<dir> PATH=<built-tmux>/bin:/usr/bin:/bin TMUX_TMPDIR=<dir> LC_ALL=C",
+    "window": [
+      "tmux -L capture -f /dev/null new-session -d -s capture -x 200 -y 60 'sleep 600'",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null split-window -v -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null new-pane -d -t capture:0.0 -B none -x 120 -y 20 -X 40 -Y 10 -P -F '#{pane_id}' 'sleep 600'"
+    ],
+    "version": {
+      "command": "tmux -L capture -f /dev/null display-message -p -t capture '#{version}'",
+      "stdout": "3.8\n"
+    },
+    "layout": {
+      "command": "tmux -L capture -f /dev/null list-windows -t capture -F '#{window_layout}'",
+      "stdout": "{\"V\":2,\"L\":{\"t\":\"h\",\"w\":200,\"h\":60,\"x\":0,\"y\":0,\"c\":[{\"t\":\"v\",\"w\":100,\"h\":60,\"x\":0,\"y\":0,\"c\":[{\"t\":\"p\",\"w\":100,\"h\":30,\"x\":0,\"y\":0,\"l\":1,\"i\":0,\"I\":\"%0\"},{\"t\":\"p\",\"w\":120,\"h\":20,\"x\":40,\"y\":10,\"i\":3,\"z\":0,\"I\":\"%3\"},{\"t\":\"p\",\"w\":100,\"h\":29,\"x\":0,\"y\":31,\"a\":true,\"i\":1,\"I\":\"%2\"}]},{\"t\":\"p\",\"w\":99,\"h\":60,\"x\":101,\"y\":0,\"l\":0,\"i\":2,\"I\":\"%1\"}]}}\n"
+    },
+    "panes": {
+      "command": "tmux -L capture -f /dev/null list-panes -t capture -F '#{pane_id}'",
+      "stdout": "%0\n%2\n%1\n%3\n"
+    },
+    "pane_geometry": {
+      "format": "#{pane_id}\t#{pane_index}\t#{pane_width}\t#{pane_height}\t#{pane_left}\t#{pane_top}",
+      "stdout": "%0_0_100_30_0_0\n%2_1_100_29_0_31\n%1_2_99_60_101_0\n%3_3_120_20_40_10\n"
+    },
+    "zoomed": false,
+    "layout_length": 336
+  },
+  "zoomed-saved-tiled": {
+    "binary": "tmux 3.8 built from release source",
+    "source_sha256": "e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e",
+    "binary_sha256": "06ff7cee6016698b8a504a9a24fd8ba98c4a49327eb449e8932fbf970e03586a",
+    "image": "ghcr.io/cybermonklabs/legion/ci@sha256:c903a3236aec9166c21608023cb1a3eacd5d44627c6c35d2e67ed51c5ad05bf1",
+    "environment": "env -i HOME=<dir> PATH=<built-tmux>/bin:/usr/bin:/bin TMUX_TMPDIR=<dir> LC_ALL=C",
+    "window": [
+      "tmux -L capture -f /dev/null new-session -d -s capture -x 200 -y 60 'sleep 600'",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null resize-pane -Z -t capture:0.0"
+    ],
+    "version": {
+      "command": "tmux -L capture -f /dev/null display-message -p -t capture '#{version}'",
+      "stdout": "3.8\n"
+    },
+    "layout": {
+      "command": "tmux -L capture -f /dev/null list-windows -t capture -F '#{window_layout}'",
+      "stdout": "{\"V\":2,\"L\":{\"t\":\"h\",\"w\":200,\"h\":60,\"x\":0,\"y\":0,\"c\":[{\"t\":\"p\",\"w\":100,\"h\":60,\"x\":0,\"y\":0,\"a\":true,\"i\":0,\"I\":\"%0\"},{\"t\":\"p\",\"w\":99,\"h\":60,\"x\":101,\"y\":0,\"l\":0,\"i\":1,\"I\":\"%1\"}]}}\n"
+    },
+    "panes": {
+      "command": "tmux -L capture -f /dev/null list-panes -t capture -F '#{pane_id}'",
+      "stdout": "%0\n%1\n"
+    },
+    "pane_geometry": {
+      "format": "#{pane_id}\t#{pane_index}\t#{pane_width}\t#{pane_height}\t#{pane_left}\t#{pane_top}",
+      "stdout": "%0_0_200_60_0_0\n%1_1_99_60_101_0\n"
+    },
+    "zoomed": true,
+    "layout_length": 174
+  },
+  "zoomed-with-float": {
+    "binary": "tmux 3.8 built from release source",
+    "source_sha256": "e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e",
+    "binary_sha256": "06ff7cee6016698b8a504a9a24fd8ba98c4a49327eb449e8932fbf970e03586a",
+    "image": "ghcr.io/cybermonklabs/legion/ci@sha256:c903a3236aec9166c21608023cb1a3eacd5d44627c6c35d2e67ed51c5ad05bf1",
+    "environment": "env -i HOME=<dir> PATH=<built-tmux>/bin:/usr/bin:/bin TMUX_TMPDIR=<dir> LC_ALL=C",
+    "window": [
+      "tmux -L capture -f /dev/null new-session -d -s capture -x 200 -y 60 'sleep 600'",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null new-pane -d -t capture:0.0 -B none -x 120 -y 20 -X 40 -Y 10 -P -F '#{pane_id}' 'sleep 600'",
+      "tmux -L capture -f /dev/null resize-pane -Z -t capture:0.0"
+    ],
+    "version": {
+      "command": "tmux -L capture -f /dev/null display-message -p -t capture '#{version}'",
+      "stdout": "3.8\n"
+    },
+    "layout": {
+      "command": "tmux -L capture -f /dev/null list-windows -t capture -F '#{window_layout}'",
+      "stdout": "{\"V\":2,\"L\":{\"t\":\"h\",\"w\":200,\"h\":60,\"x\":0,\"y\":0,\"c\":[{\"t\":\"p\",\"w\":100,\"h\":60,\"x\":0,\"y\":0,\"a\":true,\"i\":0,\"I\":\"%0\"},{\"t\":\"p\",\"w\":120,\"h\":20,\"x\":40,\"y\":10,\"i\":2,\"z\":0,\"I\":\"%2\"},{\"t\":\"p\",\"w\":99,\"h\":60,\"x\":101,\"y\":0,\"l\":0,\"i\":1,\"I\":\"%1\"}]}}\n"
+    },
+    "panes": {
+      "command": "tmux -L capture -f /dev/null list-panes -t capture -F '#{pane_id}'",
+      "stdout": "%0\n%1\n%2\n"
+    },
+    "pane_geometry": {
+      "format": "#{pane_id}\t#{pane_index}\t#{pane_width}\t#{pane_height}\t#{pane_left}\t#{pane_top}",
+      "stdout": "%0_0_200_60_0_0\n%1_1_99_60_101_0\n%2_2_120_20_40_10\n"
+    },
+    "zoomed": true,
+    "layout_length": 234
+  },
+  "cap-under": {
+    "binary": "tmux 3.8 built from release source",
+    "source_sha256": "e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e",
+    "binary_sha256": "06ff7cee6016698b8a504a9a24fd8ba98c4a49327eb449e8932fbf970e03586a",
+    "image": "ghcr.io/cybermonklabs/legion/ci@sha256:c903a3236aec9166c21608023cb1a3eacd5d44627c6c35d2e67ed51c5ad05bf1",
+    "environment": "env -i HOME=<dir> PATH=<built-tmux>/bin:/usr/bin:/bin TMUX_TMPDIR=<dir> LC_ALL=C",
+    "window": [
+      "tmux -L capture -f /dev/null new-session -d -s capture -x 600 -y 200 'sleep 600'",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled"
+    ],
+    "version": {
+      "command": "tmux -L capture -f /dev/null display-message -p -t capture '#{version}'",
+      "stdout": "3.8\n"
+    },
+    "layout": {
+      "command": "tmux -L capture -f /dev/null list-windows -t capture -F '#{window_layout}'",
+      "stdout": "{\"V\":2,\"L\":{\"t\":\"v\",\"w\":600,\"h\":200,\"x\":0,\"y\":0,\"c\":[{\"t\":\"h\",\"w\":600,\"h\":32,\"x\":0,\"y\":0,\"c\":[{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":0,\"y\":0,\"l\":24,\"i\":0,\"I\":\"%0\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":120,\"y\":0,\"a\":true,\"i\":1,\"I\":\"%25\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":240,\"y\":0,\"l\":0,\"i\":2,\"I\":\"%24\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":360,\"y\":0,\"l\":1,\"i\":3,\"I\":\"%23\"},{\"t\":\"p\",\"w\":120,\"h\":32,\"x\":480,\"y\":0,\"l\":2,\"i\":4,\"I\":\"%22\"}]},{\"t\":\"h\",\"w\":600,\"h\":32,\"x\":0,\"y\":33,\"c\":[{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":0,\"y\":33,\"l\":3,\"i\":5,\"I\":\"%21\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":120,\"y\":33,\"l\":4,\"i\":6,\"I\":\"%20\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":240,\"y\":33,\"l\":5,\"i\":7,\"I\":\"%19\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":360,\"y\":33,\"l\":6,\"i\":8,\"I\":\"%18\"},{\"t\":\"p\",\"w\":120,\"h\":32,\"x\":480,\"y\":33,\"l\":7,\"i\":9,\"I\":\"%17\"}]},{\"t\":\"h\",\"w\":600,\"h\":32,\"x\":0,\"y\":66,\"c\":[{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":0,\"y\":66,\"l\":8,\"i\":10,\"I\":\"%16\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":120,\"y\":66,\"l\":9,\"i\":11,\"I\":\"%15\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":240,\"y\":66,\"l\":10,\"i\":12,\"I\":\"%14\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":360,\"y\":66,\"l\":11,\"i\":13,\"I\":\"%13\"},{\"t\":\"p\",\"w\":120,\"h\":32,\"x\":480,\"y\":66,\"l\":12,\"i\":14,\"I\":\"%12\"}]},{\"t\":\"h\",\"w\":600,\"h\":32,\"x\":0,\"y\":99,\"c\":[{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":0,\"y\":99,\"l\":13,\"i\":15,\"I\":\"%11\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":120,\"y\":99,\"l\":14,\"i\":16,\"I\":\"%10\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":240,\"y\":99,\"l\":15,\"i\":17,\"I\":\"%9\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":360,\"y\":99,\"l\":16,\"i\":18,\"I\":\"%8\"},{\"t\":\"p\",\"w\":120,\"h\":32,\"x\":480,\"y\":99,\"l\":17,\"i\":19,\"I\":\"%7\"}]},{\"t\":\"h\",\"w\":600,\"h\":32,\"x\":0,\"y\":132,\"c\":[{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":0,\"y\":132,\"l\":18,\"i\":20,\"I\":\"%6\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":120,\"y\":132,\"l\":19,\"i\":21,\"I\":\"%5\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":240,\"y\":132,\"l\":20,\"i\":22,\"I\":\"%4\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":360,\"y\":132,\"l\":21,\"i\":23,\"I\":\"%3\"},{\"t\":\"p\",\"w\":120,\"h\":32,\"x\":480,\"y\":132,\"l\":22,\"i\":24,\"I\":\"%2\"}]},{\"t\":\"p\",\"w\":600,\"h\":35,\"x\":0,\"y\":165,\"l\":23,\"i\":25,\"I\":\"%1\"}]}}\n"
+    },
+    "panes": {
+      "command": "tmux -L capture -f /dev/null list-panes -t capture -F '#{pane_id}'",
+      "stdout": "%0\n%25\n%24\n%23\n%22\n%21\n%20\n%19\n%18\n%17\n%16\n%15\n%14\n%13\n%12\n%11\n%10\n%9\n%8\n%7\n%6\n%5\n%4\n%3\n%2\n%1\n"
+    },
+    "pane_geometry": {
+      "format": "#{pane_id}\t#{pane_index}\t#{pane_width}\t#{pane_height}\t#{pane_left}\t#{pane_top}",
+      "stdout": "%0_0_119_32_0_0\n%25_1_119_32_120_0\n%24_2_119_32_240_0\n%23_3_119_32_360_0\n%22_4_120_32_480_0\n%21_5_119_32_0_33\n%20_6_119_32_120_33\n%19_7_119_32_240_33\n%18_8_119_32_360_33\n%17_9_120_32_480_33\n%16_10_119_32_0_66\n%15_11_119_32_120_66\n%14_12_119_32_240_66\n%13_13_119_32_360_66\n%12_14_120_32_480_66\n%11_15_119_32_0_99\n%10_16_119_32_120_99\n%9_17_119_32_240_99\n%8_18_119_32_360_99\n%7_19_120_32_480_99\n%6_20_119_32_0_132\n%5_21_119_32_120_132\n%4_22_119_32_240_132\n%3_23_119_32_360_132\n%2_24_120_32_480_132\n%1_25_600_35_0_165\n"
+    },
+    "zoomed": false,
+    "layout_length": 1900
+  },
+  "cap-over": {
+    "binary": "tmux 3.8 built from release source",
+    "source_sha256": "e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e",
+    "binary_sha256": "06ff7cee6016698b8a504a9a24fd8ba98c4a49327eb449e8932fbf970e03586a",
+    "image": "ghcr.io/cybermonklabs/legion/ci@sha256:c903a3236aec9166c21608023cb1a3eacd5d44627c6c35d2e67ed51c5ad05bf1",
+    "environment": "env -i HOME=<dir> PATH=<built-tmux>/bin:/usr/bin:/bin TMUX_TMPDIR=<dir> LC_ALL=C",
+    "window": [
+      "tmux -L capture -f /dev/null new-session -d -s capture -x 600 -y 200 'sleep 600'",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled",
+      "tmux -L capture -f /dev/null split-window -h -t capture:0.0 'sleep 600'",
+      "tmux -L capture -f /dev/null select-layout -t capture tiled"
+    ],
+    "version": {
+      "command": "tmux -L capture -f /dev/null display-message -p -t capture '#{version}'",
+      "stdout": "3.8\n"
+    },
+    "layout": {
+      "command": "tmux -L capture -f /dev/null list-windows -t capture -F '#{window_layout}'",
+      "stdout": "{\"V\":2,\"L\":{\"t\":\"v\",\"w\":600,\"h\":200,\"x\":0,\"y\":0,\"c\":[{\"t\":\"h\",\"w\":600,\"h\":32,\"x\":0,\"y\":0,\"c\":[{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":0,\"y\":0,\"l\":25,\"i\":0,\"I\":\"%0\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":120,\"y\":0,\"a\":true,\"i\":1,\"I\":\"%26\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":240,\"y\":0,\"l\":0,\"i\":2,\"I\":\"%25\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":360,\"y\":0,\"l\":1,\"i\":3,\"I\":\"%24\"},{\"t\":\"p\",\"w\":120,\"h\":32,\"x\":480,\"y\":0,\"l\":2,\"i\":4,\"I\":\"%23\"}]},{\"t\":\"h\",\"w\":600,\"h\":32,\"x\":0,\"y\":33,\"c\":[{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":0,\"y\":33,\"l\":3,\"i\":5,\"I\":\"%22\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":120,\"y\":33,\"l\":4,\"i\":6,\"I\":\"%21\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":240,\"y\":33,\"l\":5,\"i\":7,\"I\":\"%20\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":360,\"y\":33,\"l\":6,\"i\":8,\"I\":\"%19\"},{\"t\":\"p\",\"w\":120,\"h\":32,\"x\":480,\"y\":33,\"l\":7,\"i\":9,\"I\":\"%18\"}]},{\"t\":\"h\",\"w\":600,\"h\":32,\"x\":0,\"y\":66,\"c\":[{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":0,\"y\":66,\"l\":8,\"i\":10,\"I\":\"%17\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":120,\"y\":66,\"l\":9,\"i\":11,\"I\":\"%16\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":240,\"y\":66,\"l\":10,\"i\":12,\"I\":\"%15\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":360,\"y\":66,\"l\":11,\"i\":13,\"I\":\"%14\"},{\"t\":\"p\",\"w\":120,\"h\":32,\"x\":480,\"y\":66,\"l\":12,\"i\":14,\"I\":\"%13\"}]},{\"t\":\"h\",\"w\":600,\"h\":32,\"x\":0,\"y\":99,\"c\":[{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":0,\"y\":99,\"l\":13,\"i\":15,\"I\":\"%12\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":120,\"y\":99,\"l\":14,\"i\":16,\"I\":\"%11\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":240,\"y\":99,\"l\":15,\"i\":17,\"I\":\"%10\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":360,\"y\":99,\"l\":16,\"i\":18,\"I\":\"%9\"},{\"t\":\"p\",\"w\":120,\"h\":32,\"x\":480,\"y\":99,\"l\":17,\"i\":19,\"I\":\"%8\"}]},{\"t\":\"h\",\"w\":600,\"h\":32,\"x\":0,\"y\":132,\"c\":[{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":0,\"y\":132,\"l\":18,\"i\":20,\"I\":\"%7\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":120,\"y\":132,\"l\":19,\"i\":21,\"I\":\"%6\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":240,\"y\":132,\"l\":20,\"i\":22,\"I\":\"%5\"},{\"t\":\"p\",\"w\":119,\"h\":32,\"x\":360,\"y\":132,\"l\":21,\"i\":23,\"I\":\"%4\"},{\"t\":\"p\",\"w\":120,\"h\":32,\"x\":480,\"y\":132,\"l\":22,\"i\":24,\"I\":\"%3\"}]},{\"t\":\"h\",\"w\":600,\"h\":35,\"x\":0,\"y\":165,\"c\":[{\"t\":\"p\",\"w\":119,\"h\":35,\"x\":0,\"y\":165,\"l\":23,\"i\":25,\"I\":\"%2\"},{\"t\":\"p\",\"w\":480,\"h\":35,\"x\":120,\"y\":165,\"l\":24,\"i\":26,\"I\":\"%1\"}]}]}}\n"
+    },
+    "panes": {
+      "command": "tmux -L capture -f /dev/null list-panes -t capture -F '#{pane_id}'",
+      "stdout": "%0\n%26\n%25\n%24\n%23\n%22\n%21\n%20\n%19\n%18\n%17\n%16\n%15\n%14\n%13\n%12\n%11\n%10\n%9\n%8\n%7\n%6\n%5\n%4\n%3\n%2\n%1\n"
+    },
+    "pane_geometry": {
+      "format": "#{pane_id}\t#{pane_index}\t#{pane_width}\t#{pane_height}\t#{pane_left}\t#{pane_top}",
+      "stdout": "%0_0_119_32_0_0\n%26_1_119_32_120_0\n%25_2_119_32_240_0\n%24_3_119_32_360_0\n%23_4_120_32_480_0\n%22_5_119_32_0_33\n%21_6_119_32_120_33\n%20_7_119_32_240_33\n%19_8_119_32_360_33\n%18_9_120_32_480_33\n%17_10_119_32_0_66\n%16_11_119_32_120_66\n%15_12_119_32_240_66\n%14_13_119_32_360_66\n%13_14_120_32_480_66\n%12_15_119_32_0_99\n%11_16_119_32_120_99\n%10_17_119_32_240_99\n%9_18_119_32_360_99\n%8_19_120_32_480_99\n%7_20_119_32_0_132\n%6_21_119_32_120_132\n%5_22_119_32_240_132\n%4_23_119_32_360_132\n%3_24_120_32_480_132\n%2_25_119_35_0_165\n%1_26_480_35_120_165\n"
+    },
+    "zoomed": false,
+    "layout_length": 2010
+  },
+  "synthetic-floating-root": {
+    "synthetic": true,
+    "reason": "Adversarial pane-sized root, not a live capture",
+    "layout": {
+      "stdout": "{\"V\":2,\"L\":{\"t\":\"p\",\"w\":80,\"h\":24,\"x\":0,\"y\":0,\"z\":0,\"I\":\"%5\"}}"
+    }
+  }
+}

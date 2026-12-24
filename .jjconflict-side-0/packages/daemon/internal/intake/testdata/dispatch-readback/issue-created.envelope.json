@@ -1,0 +1,11 @@
+{
+  "event_id": "dispatch-3",
+  "source": "dispatch",
+  "source_event_id": "3",
+  "topic": "notifications.dispatch.issue.ACME-1.issue.created",
+  "dedupe_key": "dispatch-3",
+  "issued_at": 1796123812326,
+  "payload_summary": "ACME-1 issue created",
+  "payload": "{\"id\":3,\"issue_key\":\"ACME-1\",\"artifact_id\":null,\"project\":\"ACME\",\"seq\":1,\"type\":\"issue.created\",\"actor\":{\"kind\":\"user\",\"id\":\"smoke\",\"proven\":true},\"notify\":true,\"created_at\":\"2026-12-01T11:16:52.326324Z\",\"payload\":{\"advances\":[],\"advances_revision\":0,\"ancestors\":[],\"assignee\":\"smoke\",\"blocked_by\":[],\"changed\":[\"title\",\"status\",\"rank\",\"assignee\",\"repo\"],\"claim\":null,\"closed_at\":null,\"components\":{\"ids\":[],\"inherited_from\":null,\"mode\":\"inherit\",\"reason\":null,\"unknown\":[]},\"created_at\":\"2026-12-01T11:16:52.326324Z\",\"created_by\":{\"id\":\"smoke\",\"kind\":\"user\",\"proven\":true},\"decisions_artifact_id\":\"\",\"external_links\":[],\"key\":\"ACME-1\",\"labels\":[],\"last_seq\":1,\"number\":1,\"parent\":null,\"plan_artifact_id\":\"\",\"primary_artifact_id\":\"5baf1fe9-eab1-4423-8466-cd3843e1a4f2\",\"priority\":null,\"priority_from\":null,\"project\":\"ACME\",\"rank\":\"U\",\"repo\":null,\"resolved_priority\":null,\"resolved_repo\":\"acme/widgets\",\"route\":null,\"status\":\"triage\",\"title\":\"Lifecycle of one issue\",\"updated_at\":\"2026-12-01T11:16:52.326324Z\",\"verification_artifact_id\":\"\"},\"quiet\":false}",
+  "trace_id": "dispatch-3"
+}

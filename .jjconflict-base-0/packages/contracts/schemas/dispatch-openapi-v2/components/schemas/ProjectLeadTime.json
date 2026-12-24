@@ -1,0 +1,46 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "max_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "merged": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "p50_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "p90_minutes": {
+      "type": [
+        "null",
+        "number"
+      ]
+    },
+    "period": {
+      "type": "string"
+    },
+    "period_start": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "project",
+    "period",
+    "period_start",
+    "merged",
+    "p50_minutes",
+    "p90_minutes",
+    "max_minutes"
+  ],
+  "type": "object"
+}

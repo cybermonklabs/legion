@@ -1,0 +1,5 @@
+kind: Fixed
+body: The merge bot treats failures while reading a test leg's graph requirement or preparing its build graph as setup failures, so it retries the same staging commit instead of attributing the failure to a pull request in the group.
+time: 2026-12-20T00:35:00Z
+custom:
+    Issue: graph-leg-setup-recovery

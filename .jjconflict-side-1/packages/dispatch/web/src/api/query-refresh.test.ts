@@ -1,0 +1,574 @@
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import {
+  type InfiniteData,
+  InfiniteQueryObserver,
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+  QueryObserver,
+} from "@tanstack/react-query";
+import { act, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { installIntersectionObserver } from "../__tests__/intersection-observer";
+import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
+import { ApiError } from "./client";
+import { GITHUB } from "./queries";
+import { replaceQueryData } from "./query-client";
+import {
+  MIN_REFETCH_INTERVAL_MS,
+  ownQuery,
+  refreshQueries,
+  trackQueryFetches,
+} from "./query-refresh";
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+afterEach(() => {
+  jest.useRealTimers();
+});
+
+async function settle(): Promise<void> {
+  for (let index = 0; index < 20; index += 1) {
+    await Promise.resolve();
+  }
+}
+
+async function advance(ms: number): Promise<void> {
+  for (let elapsed = 0; elapsed < ms; elapsed += 10) {
+    jest.advanceTimersByTime(Math.min(10, ms - elapsed));
+    await settle();
+  }
+}
+
+interface ServedQuery {
+  readonly starts: number[];
+  readonly mostInFlight: () => number;
+  readonly stop: () => void;
+}
+
+function servedQuery(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  latencyMs: number,
+  respond: (fetch: number) => unknown = (fetch) => fetch,
+  meta?: Record<string, unknown>
+): ServedQuery {
+  const origin = Date.now();
+  const starts: number[] = [];
+  let inFlight = 0;
+  let most = 0;
+  const observer = new QueryObserver(queryClient, {
+    meta,
+    queryFn: () => {
+      starts.push(Date.now() - origin);
+      inFlight += 1;
+      most = Math.max(most, inFlight);
+      const fetch = starts.length;
+      const { promise, resolve } = Promise.withResolvers<unknown>();
+      setTimeout(() => {
+        inFlight -= 1;
+        resolve(respond(fetch));
+      }, latencyMs);
+      return promise;
+    },
+    queryKey,
+    retry: false,
+    staleTime: 30_000,
+  });
+  const unsubscribe = observer.subscribe(() => {});
+  return { mostInFlight: () => most, starts, stop: unsubscribe };
+}
+
+function newClient(): QueryClient {
+  const queryClient = new QueryClient();
+  trackQueryFetches(queryClient);
+  return queryClient;
+}
+
+test("events every 100 ms fetch a read at most once a second, the last within a second of the last event", async () => {
+  const queryClient = newClient();
+  const origin = Date.now();
+  const list = servedQuery(queryClient, ["issues", "project", "CORE"], 50);
+  try {
+    await advance(200);
+    let lastEvent = 0;
+    for (let index = 0; index < 30; index += 1) {
+      refreshQueries(queryClient, [{ queryKey: ["issues", "project", "CORE"] }]);
+      lastEvent = Date.now() - origin;
+      await advance(100);
+    }
+    await advance(3_000);
+
+    for (let index = 1; index < list.starts.length; index += 1) {
+      expect(list.starts[index] - list.starts[index - 1]).toBeGreaterThanOrEqual(
+        MIN_REFETCH_INTERVAL_MS
+      );
+    }
+    const last = list.starts[list.starts.length - 1];
+    expect(last).toBeGreaterThan(lastEvent);
+    expect(last - lastEvent).toBeLessThanOrEqual(MIN_REFETCH_INTERVAL_MS);
+    expect(list.starts.length).toBeLessThanOrEqual(5);
+    expect(list.mostInFlight()).toBe(1);
+  } finally {
+    list.stop();
+  }
+});
+
+test("events during a fetch give exactly one more fetch, once it settles", async () => {
+  const queryClient = newClient();
+  const detail = servedQuery(queryClient, ["issue", "CORE-1"], 400);
+  try {
+    for (let index = 0; index < 3; index += 1) {
+      await advance(100);
+      refreshQueries(queryClient, [{ exact: true, queryKey: ["issue", "CORE-1"] }]);
+    }
+    await advance(3_000);
+
+    expect(detail.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
+    expect(detail.mostInFlight()).toBe(1);
+  } finally {
+    detail.stop();
+  }
+});
+
+test("an older-page fetch does not lose a new comment announced during the first page's read", async () => {
+  const client = newClient();
+  const key: QueryKey = ["comments", "CORE-1", "threads", { view: "conversation" }];
+  type Page = { readonly before: string | null; readonly comments: readonly string[] };
+  let newest = ["standing"];
+  const observer = new InfiniteQueryObserver<
+    Page,
+    Error,
+    InfiniteData<Page, string | null>,
+    QueryKey,
+    string | null
+  >(client, {
+    getNextPageParam: (page) => page.before ?? undefined,
+    initialPageParam: null,
+    queryFn: ({ pageParam }) => {
+      const answer: Page =
+        pageParam === null
+          ? { before: "older", comments: [...newest] }
+          : { before: null, comments: ["older"] };
+      const { promise, resolve } = Promise.withResolvers<Page>();
+      setTimeout(() => resolve(answer), 400);
+      return promise;
+    },
+    queryKey: key,
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+  const stop = observer.subscribe(() => {});
+  try {
+    await advance(100);
+    newest = ["new", "standing"];
+    refreshQueries(client, [{ queryKey: ["comments", "CORE-1"] }]);
+    await advance(300);
+    const nextPage = observer.fetchNextPage();
+    await advance(3_000);
+    await nextPage;
+
+    expect(observer.getCurrentResult().data?.pages.flatMap((page) => page.comments)).toEqual([
+      "new",
+      "standing",
+      "older",
+    ]);
+  } finally {
+    stop();
+    client.clear();
+  }
+});
+
+test("a refresh during a search timeout does not repeat the meaning statement", async () => {
+  const starts: Record<string, readonly number[]> = {};
+  const refused = (code: string) => () =>
+    Promise.reject(new ApiError(503, { code, error: "the search was refused" }));
+  const cases = [
+    ["SEARCH_TIMEOUT", refused("SEARCH_TIMEOUT")],
+    ["DATABASE_BUSY", refused("DATABASE_BUSY")],
+    ["meaning_timeout", () => ({ degraded: "meaning_timeout", results: [{ id: "ACME-1" }] })],
+  ] as const;
+  for (const [name, respond] of cases) {
+    const queryClient = newClient();
+    const search = servedQuery(queryClient, ["search", "astrolabe"], 400, respond);
+    try {
+      await advance(100);
+      refreshQueries(queryClient, [{ queryKey: ["search"] }]);
+      await advance(3_000);
+      starts[name] = search.starts;
+    } finally {
+      search.stop();
+    }
+  }
+  expect(starts).toEqual({
+    DATABASE_BUSY: [0, MIN_REFETCH_INTERVAL_MS],
+    SEARCH_TIMEOUT: [0],
+    meaning_timeout: [0],
+  });
+});
+
+test.each([
+  { name: "during the reader's retry", busy: false, refreshAfterMs: 100, correct: false },
+  { name: "after a busy retry", busy: true, refreshAfterMs: 500, correct: false },
+  {
+    name: "after a busy retry and a post correction",
+    busy: true,
+    refreshAfterMs: 500,
+    correct: true,
+  },
+])("a marked search pays a live refresh $name", async ({ busy, refreshAfterMs, correct }) => {
+  const queryClient = newClient();
+  const key = ["search", "astrolabe"];
+  const search = servedQuery(queryClient, key, 400, (fetch) => {
+    if (fetch === 1) return { degraded: "meaning_timeout", results: [{ id: "ACME-1" }] };
+    if (fetch === 2 && busy) {
+      return Promise.reject(new ApiError(503, { code: "DATABASE_BUSY", error: "busy" }));
+    }
+    return { results: [{ id: "ACME-1" }] };
+  });
+  try {
+    await advance(2_000);
+    void queryClient.refetchQueries({ queryKey: key });
+    await advance(refreshAfterMs);
+    if (correct) {
+      replaceQueryData(queryClient, key, {
+        degraded: "meaning_timeout",
+        results: [{ id: "ACME-1", edited: true }],
+      });
+    }
+    refreshQueries(queryClient, [{ queryKey: key }]);
+    await advance(2_000);
+    expect(search.starts).toEqual([0, 2_000, 3_000]);
+  } finally {
+    search.stop();
+    queryClient.clear();
+  }
+});
+
+test("a fetch slower than a second is fetched again the moment it settles", async () => {
+  const queryClient = newClient();
+  const inbox = servedQuery(queryClient, ["inbox"], 1_500);
+  try {
+    await advance(100);
+    refreshQueries(queryClient, [{ queryKey: ["inbox"] }]);
+    await advance(4_000);
+
+    expect(inbox.starts).toHaveLength(2);
+    expect(inbox.starts[1]).toBeGreaterThanOrEqual(1_500);
+    expect(inbox.starts[1]).toBeLessThan(1_510);
+    expect(inbox.mostInFlight()).toBe(1);
+  } finally {
+    inbox.stop();
+  }
+});
+
+test("an idle read last fetched over a second ago is fetched at once", async () => {
+  const queryClient = newClient();
+  const detail = servedQuery(queryClient, ["issue", "CORE-1"], 50);
+  try {
+    await advance(2_000);
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    await settle();
+
+    expect(detail.starts).toEqual([0, 2_000]);
+  } finally {
+    detail.stop();
+  }
+});
+
+function hideTab(): void {
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}
+
+function showTab(): void {
+  Reflect.deleteProperty(document, "visibilityState");
+  document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+}
+
+test("a tab that shows again reads each held read once", async () => {
+  const queryClient = newClient();
+  const detail = servedQuery(queryClient, ["issue", "CORE-1"], 50);
+  const list = servedQuery(queryClient, ["issues", "project", "CORE"], 50);
+  try {
+    await advance(2_000);
+    hideTab();
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    refreshQueries(queryClient, [{ queryKey: ["issues", "project", "CORE"] }]);
+    await advance(MIN_REFETCH_INTERVAL_MS + 500);
+    refreshQueries(queryClient, [{ queryKey: ["issue", "CORE-1"] }]);
+    await advance(MIN_REFETCH_INTERVAL_MS + 500);
+    expect(detail.starts).toEqual([0]);
+    expect(list.starts).toEqual([0]);
+
+    showTab();
+    await advance(3_000);
+
+    expect(detail.starts).toEqual([0, 5_000]);
+    expect(list.starts).toEqual([0, 5_000]);
+  } finally {
+    detail.stop();
+    list.stop();
+    showTab();
+  }
+});
+
+test("a read nothing renders is only marked stale", async () => {
+  const queryClient = newClient();
+  let fetched = 0;
+  const unmounted = new QueryObserver(queryClient, {
+    queryFn: async () => {
+      fetched += 1;
+      return "summary";
+    },
+    queryKey: ["issue-summary", "CORE-1"],
+  });
+  unmounted.subscribe(() => {})();
+  queryClient.setQueryData(["issue-summary", "CORE-2"], "summary");
+  await advance(2_000);
+  fetched = 0;
+
+  refreshQueries(queryClient, [{ queryKey: ["issue-summary"] }]);
+  await advance(3_000);
+
+  expect(fetched).toBe(0);
+  expect(queryClient.getQueryState(["issue-summary", "CORE-1"])?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(["issue-summary", "CORE-2"])?.isInvalidated).toBe(true);
+});
+
+test("a live-owned read is never touched, by a target or by the whole-cache refresh", async () => {
+  const queryClient = newClient();
+  const live = servedQuery(queryClient, ["delivery", "timeline"], 50, undefined, { live: true });
+  try {
+    await advance(2_000);
+    refreshQueries(queryClient, [{ queryKey: ["delivery"] }]);
+    refreshQueries(queryClient);
+    await advance(3_000);
+
+    expect(live.starts).toEqual([0]);
+    expect(queryClient.getQueryState(["delivery", "timeline"])?.isInvalidated).toBe(false);
+  } finally {
+    live.stop();
+  }
+});
+
+test("the whole-cache refresh keeps the same rules: a recent fetch waits out its second, an idle read nothing renders is only marked stale", async () => {
+  const queryClient = newClient();
+  const projects = servedQuery(queryClient, ["projects"], 50);
+  queryClient.setQueryData(["inactive-dispatch-read"], { state: "open" });
+  try {
+    await advance(300);
+    refreshQueries(queryClient);
+    await advance(3_000);
+
+    expect(projects.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
+    expect(queryClient.getQueryState(["inactive-dispatch-read"])?.isInvalidated).toBe(true);
+  } finally {
+    projects.stop();
+  }
+});
+
+test("a test of a first load's data runs on the response that lands, and fetches again only when it holds", async () => {
+  const queryClient = newClient();
+  const holds = servedQuery(queryClient, ["inbox"], 300, () => [{ issue_key: "CORE-1" }]);
+  const lacks = servedQuery(queryClient, ["inbox", "OTHER"], 300, () => [{ issue_key: "OTHER-1" }]);
+  try {
+    await advance(100);
+    refreshQueries(queryClient, [
+      {
+        queryKey: ["inbox"],
+        when: (data) =>
+          Array.isArray(data) &&
+          data.some((row: { issue_key: string }) => row.issue_key === "CORE-1"),
+      },
+    ]);
+    await advance(3_000);
+
+    expect(holds.starts).toEqual([0, MIN_REFETCH_INTERVAL_MS]);
+    expect(lacks.starts).toEqual([0]);
+  } finally {
+    holds.stop();
+    lacks.stop();
+  }
+});
+
+test("a read left inside the second after a fetch an event landed in still owes that event when it is rendered again", async () => {
+  const queryClient = newClient();
+  const key = ["issue-summary", "CORE-1"];
+  const summary = servedQuery(queryClient, key, 300);
+  await advance(1_200);
+  refreshQueries(queryClient, [{ exact: true, queryKey: key }]);
+  await advance(100);
+  refreshQueries(queryClient, [{ exact: true, queryKey: key }]);
+  await advance(250);
+  summary.stop();
+  await advance(2_000);
+
+  expect(summary.starts).toEqual([0, 1_200]);
+  expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+});
+
+test("a test of a read's data while a fetch is out runs on the response that lands, not the data it replaces", async () => {
+  const queryClient = newClient();
+  const inbox = servedQuery(queryClient, ["inbox"], 400, (fetch) =>
+    fetch === 2 ? [{ issue_key: "OTHER-1" }, { issue_key: "CORE-1" }] : [{ issue_key: "OTHER-1" }]
+  );
+  try {
+    await advance(1_500);
+    refreshQueries(queryClient, [{ queryKey: ["inbox"] }]);
+    await advance(100);
+    refreshQueries(queryClient, [
+      {
+        queryKey: ["inbox"],
+        when: (data) =>
+          Array.isArray(data) &&
+          data.some((row: { issue_key: string }) => row.issue_key === "CORE-1"),
+      },
+    ]);
+    await advance(3_000);
+
+    expect(inbox.starts).toEqual([0, 1_500, 2_500]);
+    expect(inbox.mostInFlight()).toBe(1);
+  } finally {
+    inbox.stop();
+  }
+});
+
+test("ownQuery hears each refresh of its query, one already stale included, and no other", () => {
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(["issue", "CORE-1", "steps"], { tasks: [] });
+  queryClient.setQueryData(["issue", "CORE-9", "steps"], { tasks: [] });
+  let heard = 0;
+  const owner = ownQuery(queryClient, ["issue", "CORE-1", "steps"], () => {
+    heard += 1;
+  });
+
+  refreshQueries(queryClient, [{ exact: true, queryKey: ["issue", "CORE-1", "steps"] }]);
+  expect(queryClient.getQueryState(["issue", "CORE-1", "steps"])?.isInvalidated).toBe(true);
+  refreshQueries(queryClient, [{ exact: true, queryKey: ["issue", "CORE-1", "steps"] }]);
+  refreshQueries(queryClient, [{ exact: true, queryKey: ["issue", "CORE-9", "steps"] }]);
+  expect(heard).toBe(2);
+  refreshQueries(queryClient);
+  expect(heard).toBe(3);
+
+  owner.stop();
+  refreshQueries(queryClient, [{ exact: true, queryKey: ["issue", "CORE-1", "steps"] }]);
+  refreshQueries(queryClient);
+  expect(heard).toBe(3);
+});
+
+test("whole-cache refresh leaves GitHub answers fresh but refreshes Dispatch answers", async () => {
+  const client = newClient();
+  const github = (queryKey: QueryKey) => servedQuery(client, queryKey, 10, undefined, GITHUB.meta);
+  const queries = [
+    github(["github-link", "https://github.com/acme/widgets/pull/7"]),
+    github(["github-link-checks", "https://github.com/acme/widgets/pull/7", "abc123"]),
+    github(["github", "/repos/acme/widgets/issues/7"]),
+    servedQuery(client, ["issues", "project", "CORE"], 10),
+  ];
+  try {
+    await advance(100);
+    refreshQueries(client);
+    await advance(1_100);
+    expect(queries.map((query) => query.starts.length)).toEqual([1, 1, 1, 2]);
+    for (const key of ["github-link", "github-link-checks", "github"]) {
+      expect(
+        client.getQueryCache().find({ exact: false, queryKey: [key] })?.state.isInvalidated
+      ).toBe(false);
+    }
+    refreshQueries(client, [{ queryKey: ["github"] }]);
+    await advance(1_100);
+    expect(queries[2].starts.length).toBe(2);
+  } finally {
+    for (const query of queries) query.stop();
+    client.clear();
+  }
+});
+
+function under(queryClient: QueryClient): (props: { children: ReactNode }) => ReactNode {
+  return ({ children }) => createElement(QueryClientProvider, { client: queryClient }, children);
+}
+
+function askedQueries(
+  queryClient: QueryClient,
+  names: readonly string[],
+  asked: string[]
+): () => void {
+  const stops = names.map((name) =>
+    new QueryObserver(queryClient, {
+      queryFn: () => {
+        asked.push(name);
+        return name;
+      },
+      queryKey: ["issue", name],
+      retry: false,
+      staleTime: 30_000,
+    }).subscribe(() => {})
+  );
+  return () => {
+    for (const stop of stops) stop();
+  };
+}
+
+test("the whole-cache refresh reads first the query a component reports on screen, made after 200 others", async () => {
+  const queryClient = newClient();
+  const asked: string[] = [];
+  const offScreen = Array.from({ length: 200 }, (_, index) => `CORE-${index + 1}`);
+  const stop = askedQueries(queryClient, [...offScreen, "CORE-seen"], asked);
+  const card = renderHook(() => useQueriesOnScreen([["issue", "CORE-seen"]]), {
+    wrapper: under(queryClient),
+  });
+  try {
+    await advance(2_000);
+    expect(asked.splice(0)).toEqual([...offScreen, "CORE-seen"]);
+
+    refreshQueries(queryClient);
+    await settle();
+
+    expect(asked).toEqual(["CORE-seen", ...offScreen]);
+  } finally {
+    card.unmount();
+    stop();
+  }
+});
+
+for (const left of ["off screen", "unmounted"] as const) {
+  test(`the whole-cache refresh reads a query in the order it was made again once its component is ${left}`, async () => {
+    const screen = installIntersectionObserver();
+    const queryClient = newClient();
+    const asked: string[] = [];
+    const before = ["CORE-1", "CORE-2", "CORE-3"];
+    const stop = askedQueries(queryClient, [...before, "CORE-seen"], asked);
+    const card = renderHook(() => useQueriesOnScreen([["issue", "CORE-seen"]]), {
+      wrapper: under(queryClient),
+    });
+    const element = document.createElement("div");
+    const unwatch = card.result.current[1](element);
+    let mounted = true;
+    try {
+      await advance(2_000);
+      asked.splice(0);
+      refreshQueries(queryClient);
+      await settle();
+      expect(asked.splice(0)).toEqual(["CORE-seen", ...before]);
+
+      await advance(2_000);
+      if (left === "off screen") {
+        act(() => screen.hide(element));
+      } else {
+        card.unmount();
+        mounted = false;
+      }
+      refreshQueries(queryClient);
+      await settle();
+
+      expect(asked).toEqual([...before, "CORE-seen"]);
+    } finally {
+      unwatch?.();
+      if (mounted) card.unmount();
+      stop();
+      screen.restore();
+    }
+  });
+}

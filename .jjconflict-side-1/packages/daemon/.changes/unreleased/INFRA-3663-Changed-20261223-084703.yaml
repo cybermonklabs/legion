@@ -1,0 +1,5 @@
+kind: Changed
+body: The daemon's Go tests link upstream nats-server 2.15.4 instead of the fork, matching the clustered hub.
+time: 2026-12-23T08:47:03Z
+custom:
+  Issue: INFRA-3663

@@ -1,0 +1,304 @@
+package main
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/redact"
+	"golang.org/x/oauth2/google"
+)
+
+func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
+	counter := githubrate.NewCounter()
+	counter.SetUntaggedLog(slog.New(slog.NewJSONHandler(output, nil)))
+	return counter
+}
+
+func (startup *startupState) prepareServices() {
+	boot, dataDir := startup.boot, startup.dataDir
+	database, serverURL := startup.database, startup.serverURL
+	signIn := signInFlow(boot)
+	if signIn != nil {
+		signInRule(boot).BootLog(boot.SignInIssuer, boot.SignInClientID)
+	}
+
+	people, signingKey, err := openPeople(boot, dataDir, database.Pool, signIn)
+	if err != nil {
+		slog.Error("dispatch: load signing key", "error", err)
+		startup.exitBoot()
+	}
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
+
+	if boot.IdentityHeader != "" {
+		slog.Warn("dispatch: using test/local header identity", "header", boot.IdentityHeader)
+	}
+	if boot.IAPAudience != "" {
+		slog.Info("dispatch: naming people from Identity-Aware Proxy's signed assertion", "audience", boot.IAPAudience, "keys", boot.IAPKeySetURL, "domain", boot.SignInDomain)
+	}
+	identityCache := identity.NewCache(clock.Real())
+	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
+
+	broker := events.NewBroker()
+	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
+		Store:       database,
+		Events:      broker,
+		Identity:    requestIdentity,
+		BuildCommit: buildCommit,
+	})
+	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
+	if err != nil {
+		slog.Error("dispatch: read the roots of The Spec", "error", err)
+		startup.exitBoot()
+	}
+	publishRoomFigures(documentService)
+	// kept for one release: decisions-step
+	startup.decisionStep.UseDocuments(documentService)
+	startup.signIn = signIn
+	startup.people = people
+	startup.signingKey = signingKey
+	startup.sessions = sessions
+	startup.requestIdentity = requestIdentity
+	startup.identityCache = identityCache
+	startup.broker = broker
+	startup.documentService = documentService
+	startup.specForm = specForm
+}
+
+func (startup *startupState) configureRuntime() {
+	boot, ctx := startup.boot, startup.ctx
+	signingKey, webDistDir := startup.signingKey, startup.webDistDir
+	dashboardEntry, people, sessions := startup.dashboardEntry, startup.people, startup.sessions
+	requestIdentity, identityCache, signIn := startup.requestIdentity, startup.identityCache, startup.signIn
+	database, serverURL, documentService := startup.database, startup.serverURL, startup.documentService
+	specForm, broker := startup.specForm, startup.broker
+	appCfg, agentStream, agentPublisher := startup.appCfg, startup.agentStream, startup.agentPublisher
+	fileStore, serviceTokens := startup.fileStore, startup.serviceTokens
+	mergeWindow, met := startup.mergeWindow, startup.met
+	var embedder embed.Embedder
+	if boot.EmbedderOff {
+		slog.Warn("dispatch: meaning search unavailable", "error", "DISPATCH_TEST_EMBEDDER_OFF=1")
+	} else {
+		client, err := newEmbedder(ctx, boot.Embedder)
+		if err != nil {
+			slog.Error("dispatch: build the embedder", "error", err)
+			startup.exitBoot()
+		}
+		embedder = client
+	}
+
+	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
+	answerer, err := newAnswerer(boot.Writing.CommandBarModel, pacer)
+	if err != nil {
+		slog.Error("dispatch: build the answerer", "error", err)
+		startup.exitBoot()
+	}
+	rewriteDefine, err := newRewriteDefine(boot.Writing, pacer)
+	if err != nil {
+		slog.Error("dispatch: build Rewrite and Define", "error", err)
+		startup.exitBoot()
+	}
+	testModels, err := newTestModels(boot.Writing, pacer)
+	if err != nil {
+		slog.Error("dispatch: build the test models", "error", err)
+		startup.exitBoot()
+	}
+	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
+	gitHubCalls.SetAccumulator(githubrate.NewAccumulator(dispatchGitHubCallers...), false)
+	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
+		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
+	gitHubCalls.SetReceiptStream(receipts)
+	go receipts.Run(ctx)
+
+	answersLatency := sessionanswers.NewLatency(time.Now)
+	built := routes.AppContextOptions{
+		SigningKey:     signingKey,
+		WebDistDir:     webDistDir,
+		AssetStore:     dashboard.NewStore(database.Pool),
+		DashboardEntry: dashboardEntry,
+		BuildCommit:    buildCommit,
+		People:         people,
+		Sessions:       sessions,
+		Identity:       requestIdentity,
+		IdentityCache:  identityCache,
+		SignIn:         signIn,
+		Store:          database,
+		ServerURL:      serverURL,
+		Docs:           documentService,
+		SpecForm:       &specForm,
+		Embedder:       embedder,
+		Events:         broker,
+		App:            appCfg,
+		GitHubRate:     gitHubCalls,
+		AgentStream:    agentStream,
+		AgentPublisher: agentPublisher,
+		Files:          fileStore,
+		Lifetime:       ctx,
+		RewriteDefine:  rewriteDefine,
+		TestModels:     testModels,
+		AnswersLatency: answersLatency,
+		GitHubFacts:    githubfacts.Store{DB: database.Pool},
+	}
+	built.MergeWindowRepos = mergeWindow
+	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
+	if boot.MergeWindowWorkerURL != "" {
+		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
+	}
+	if serviceTokens != nil {
+		built.OIDC = serviceTokens
+	}
+	if answerer != nil {
+		built.Answerer = answerer
+		built.AnswerModel = boot.Writing.CommandBarModel.Deployment
+	}
+	if boot.PodView.Enabled() {
+		client, err := google.DefaultClient(ctx, podview.Scope)
+		if err != nil {
+			slog.Error("dispatch: find the Google credential the pod view reads with", "error", err)
+			os.Exit(1)
+		}
+		boot.PodView.PersonDomain = boot.SignInDomain
+		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, database.Pool)
+	}
+	brokerTokens, err := brokerTokenVerifier(boot, database, serverURL)
+	if err != nil {
+		slog.Error("dispatch: build the broker access-token verifier", "error", err)
+		startup.exitBoot()
+	}
+	built.BrokerTokens = brokerTokens
+	database.Pool.RegisterGitHubGraphQLMetrics(met)
+	registerStreamMetric(met, startup.presence)
+	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
+		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
+		return int64(entries)
+	})
+	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_bytes", "Estimated bytes held in the question-blocks cache", func() int64 {
+		_, approxBytes := refs.DefaultQuestionBlocksCache().Stats()
+		return approxBytes
+	})
+
+	ciphertoken.RegisterGauges(met, "envoy_dispatch", "this process", func() *ciphertoken.Verifier { return brokerTokens })
+
+	built.Metrics = met
+	shares := accesslog.NewShares(met, clock.Real())
+	built.Shares = shares
+	api.RegisterGitHubCalls(met, gitHubCalls)
+	if brokerTokens != nil {
+		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
+	}
+	startup.embedder = embedder
+	startup.gitHubCalls = gitHubCalls
+	startup.githubRatePublications = newGitHubRatePublications(met)
+	startup.answersLatency = answersLatency
+	startup.serving = make(chan struct{})
+	startup.built = built
+	startup.shares = shares
+}
+
+func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*docs.Service, text.Origins) {
+	deps := documentDeps(boot, serverURL, built)
+	return docs.New(deps), deps.Origins
+}
+
+func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps {
+	built.Settle = boot.SettleDelay
+	built.SettlementResumePeriod = boot.SettlementResumePeriod
+	built.MarkWait = boot.MarkWait
+	built.UnrecordedMarkTTL = boot.UnrecordedMarkTTL
+	built.RoomQueryDeadline = boot.RoomQueryDeadline
+	built.EditNoticeQuiet = boot.EditNoticeQuiet
+	built.MaxLiveRooms = boot.MaxLiveRooms
+	built.MaxDocConnections = boot.MaxDocConnections
+	built.TestHooks = boot.TestHooksEnabled
+	built.SafeDeleteHooks = boot.SafeDeleteHooks
+	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
+	return built
+}
+
+type bootClock interface {
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
+}
+
+func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
+	built.Decider = newDecider(boot.Decision)
+	built.SignInRule = signInRule(boot)
+	built.AgentTokens = boot.AgentTokens
+	built.Admins = boot.Admins
+	built.AccessAccounts = boot.AccessAccounts
+	built.PrivacyStores = boot.PrivacyStores
+	built.NewIssueLabel = boot.NewIssueLabel
+	built.NewIssueSession = boot.NewIssueSession
+	built.ServedOrigins = boot.ServedOrigins
+	built.FormerOrigins = boot.FormerOrigins
+	built.PushPublicKey = boot.Push.publicKey
+	built.PushEndpointOrigins = boot.Push.endpointOrigins
+	built.ConversationFrameOrigins = boot.ConversationFrameOrigins
+	built.TrustedProxyRanges = boot.TrustedProxyRanges
+	built.InsecureCookie = boot.InsecureCookie
+	built.EnvoyURL = boot.EnvoyURL
+	built.EnvoyToken = boot.EnvoyToken
+	built.EnvoyAccountTokenFile = boot.EnvoyAccountTokenFile
+	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
+	built.EnvoyCallDeadline = boot.EnvoyCallDeadline
+	built.GitHubAPIBase = boot.GitHubAPIBase
+	built.ResultsGitHubTokenSource = boot.ResultsGitHubTokenSource
+	built.GitHubLink = boot.GitHubLink
+	if built.GitHubLink.ClientID == "" && built.App != nil {
+		built.GitHubLink.ClientID = built.App.ClientID
+	}
+	built.AgentSecretsURL = boot.AgentSecretsURL
+	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
+	built.IssueCreateScope = boot.IssueCreateScope
+	built.OutageIssueProjects = boot.OutageIssueProjects
+	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
+	built.SessionMoveConsumers = boot.SessionMoveConsumers
+	built.ExclusionRosterReaders = boot.ExclusionRosterReaders
+	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	built.SearchItemsWorkerRuns = true
+	built.TestHooksEnabled = boot.TestHooksEnabled
+	built.SafeDeleteHooks = boot.SafeDeleteHooks
+	built.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+	built.RouteRosterTTL = boot.RouteRosterTTL
+	built.CredentialCheck = boot.CredentialCheck
+	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
+	built.DefineBound = boot.DefineBound
+	built.GoingFrozenSearch = boot.GoingFrozenSearch
+	built.GoingRunEvents = api.NewGoingRunEventSignal()
+	built.HorizonStallAfter = boot.HorizonStallAfter
+	built.HorizonWarnEvery = boot.HorizonWarnEvery
+	built.ListenerRosterUncached = boot.ListenerRosterUncached
+	built.DevSignIn = boot.DevSignIn
+	built.APIV1End = boot.APIV1End
+	built.RUM = boot.RUM
+	built.LargeFileStorage = boot.LargeFileStorage
+	built.Telemetry = telemetry.NewReader(boot.ClickHouse)
+	built.DispatchChecks = dispatchChecks(boot)
+	return built
+}
+
+func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
+	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: boot.MergeWindowApprovalCheck}
+}

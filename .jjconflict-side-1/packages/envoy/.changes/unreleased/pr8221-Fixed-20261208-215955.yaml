@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  Pull request attribution now ranks commit Dispatch trailers above title and body mentions,
+  so quoted evidence cannot take a pull request from the issue its commits declare. A trailer
+  naming only an issue of another repository credits nobody rather than a prose bystander.
+  Attribution move events include the actual deciding input as reason text on both affected
+  issues, including why a pull request is credited to nobody. Quoted trailer literals preserve
+  control characters in stored events and readable logs. Stored heads are judged again under
+  attribution rule 14; a head whose commit list GitHub fails to return (an outage, a timeout or a broken connection)
+  keeps its issue and is read again on the next pass, and one whose commit list GitHub refuses
+  for good keeps the issue it holds.
+  The close step waits for the next pass on a head whose commit list GitHub fails to return, and
+  defers one whose commit list GitHub refuses for good behind new work rather than letting it
+  take the pass's reads.
+time: 2026-12-08T21:59:55Z
+custom:
+    Issue: pr8221

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  On a Dispatch with no route to edit or delete a post, a failed `dispatch edit-comment` (or another
+  post-correction command) now says to leave the post as it is, where it said a correction is one
+  more post saying what changed.
+time: 2026-12-17T23:01:18Z
+custom:
+    Issue: pr10223

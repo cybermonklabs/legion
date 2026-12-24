@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The bundled `dispatch` command's `doc-read` prints `Delete count: <n>`, the document's count of
+  deletes, on the line under `Document token:`, and `doc-edit`, `artifact --force` over a document
+  the name holds, and `edit-ask` of an ask held in a document's block send that count with the
+  write: the one `--delete-count` names; without one, the command reads the document's text first
+  and sends that read's count, and a `delete_count` inside `--precondition-json` is refused, naming
+  `--delete-count`. Dispatch refuses a write made at another count than the document's own, so an
+  edit made from a read before a delete and a restore gets `409 DOCUMENT_DELETED_SINCE_READ`.
+time: 2026-12-19T19:33:29Z
+custom:
+    Issue: pr11021

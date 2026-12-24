@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    The skill scenarios' Dispatch replay stand-in gives an issue it files or updates one dependency list as both `needs` and `blocked_by`, as Dispatch does: a non-null `needs` comes ahead of `blocked_by`, a member sent as null names no list, `[]` clears it, and a closed issue refuses a reopen that names `needs`.
+    A captured issue the run gives no list keeps the members its read was captured with.
+    The controller-p0 scorer classifies `needs.[]` in a write's body as a reference to another issue, as it classifies `blocked_by.[]`, so the credential judge does not read it as person-written text.
+time: 2026-12-12T08:41:48Z
+custom:
+    Issue: pr8958

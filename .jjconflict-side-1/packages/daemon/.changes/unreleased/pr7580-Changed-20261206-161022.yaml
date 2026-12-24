@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  A controller's or operator's suspension or stop of a waiting launch keeps its queue position across resume, retry and fresh-session operations.
+  It keeps its original join time and turn, and returns before later joins of its queue.
+  An unspent kept position survives a daemon suspension or a launch held by the project pause.
+  The let-out of a returned place spends its kept position, whatever later drops the wake: a suspension, a pause or a refused write.
+  The operator's direct retry of a launch that still waits runs immediately.
+
+  A first-queue wake's bound is k + 2 + floor(k/3) turns from its latest entry into that queue.
+  The entry is its join, a later message or sign-off mark, or the return of a kept place.
+  The bound holds while it stays in that queue until release.
+  k counts first-queue let-outs ahead of it during that interval, including returned kept places.
+
+  Paced release lines name `letOutAt`.
+  Paced supervisor releases also name `joinedAt`, and restored launches name `keptPlace`.
+  Catch-up lines name no `joinedAt`, since their notices record no join.
+time: 2026-12-06T16:10:22Z
+custom:
+  Issue: pr7580
