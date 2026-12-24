@@ -699,7 +699,9 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 		case strings.HasPrefix(text, "set local "):
 			ran = append(ran, strings.TrimSpace(seen[earlier].sql))
 			held := strings.Split(text, "; ")
-			holds := func(wanted string) bool { return slices.Contains(held, wanted) }
+			holds := func(wanted string) bool {
+				return slices.ContainsFunc(held, func(setting string) bool { return setting == wanted || statementTimeoutWithin(setting, wanted) })
+			}
 			if apart {
 				missing = slices.DeleteFunc(missing, holds)
 			} else if !slices.ContainsFunc(settings, func(wanted string) bool { return !holds(wanted) }) {
@@ -708,6 +710,18 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 		}
 	}
 	return fmt.Sprintf("it ran on backend %d, which began no transaction before it", pid)
+}
+
+func statementTimeoutWithin(setting, wanted string) bool {
+	const prefix = "set local statement_timeout = "
+	left, isTimeout := strings.CutPrefix(setting, prefix)
+	most, wantsTimeout := strings.CutPrefix(wanted, prefix)
+	if !isTimeout || !wantsTimeout {
+		return false
+	}
+	leftMS, leftErr := strconv.ParseInt(left, 10, 64)
+	mostMS, mostErr := strconv.ParseInt(most, 10, 64)
+	return leftErr == nil && mostErr == nil && leftMS >= 1 && leftMS <= mostMS
 }
 
 type refusingQueryEmbedder struct {
@@ -768,16 +782,27 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	RefreshEverySearchTermStats(context.Background(), database.Pool)
 	recordEmbeddingProjectKeyFill(t, database, true)
 
+	type meaningReach struct {
+		projects searchProjectScope
+		window   searchWindow
+	}
+	reachOf := map[string]meaningReach{}
+	for _, form := range new(searchMeaningForms).forms() {
+		reachOf[form.name] = meaningReach{form.projects, form.window}
+	}
 	sets := len(searchStatementsByKinds)
 	texts := map[string]string{}
 	want := 0
 	for set := range searchKinds(sets) {
-		fields := set.statements().fields()
-		want += len(fields)
-		if set != searchNoKind && set|searchMeaningUnindexedKinds == searchNoKind {
-			want -= 2
-		}
-		for _, field := range fields {
+		reached := map[meaningReach]bool{}
+		for _, field := range set.statements().fields() {
+			switch reach, meaning := reachOf[field.name]; {
+			case !meaning:
+				want++
+			case !reached[reach]:
+				reached[reach] = true
+				want++
+			}
 			if _, named := texts[field.text]; !named {
 				texts[field.text] = searchSetStatementName(set, field.name)
 			}
