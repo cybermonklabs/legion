@@ -148,18 +148,16 @@ func connectInBackground(lines *callbackLines, name string, urls []string, refus
 	}
 }
 
-func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name string, urls []string, refusals *reconnectErrThrottle) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name string, urls []string, refusals *reconnectErrThrottle, judgments clock.Clock) {
 	for !nc.IsConnected() && !nc.IsClosed() {
 		if err := nc.LastError(); authorizationRefusal(err) && refusals.allow() {
 			logRefusal(logger, name, urls, err)
 		}
-		<-ticker.C
+		<-judgments.After(time.Second)
 	}
 }
 
-func connectFirstInBackground(lines *callbackLines, name string, urls []string, now func() time.Time, dial func(nats.Option) (*nats.Conn, error), connected func(*nats.Conn), install func(*nats.Conn) error) (*nats.Conn, error) {
+func connectFirstInBackground(lines *callbackLines, name string, urls []string, now func() time.Time, judgments clock.Clock, dial func(nats.Option) (*nats.Conn, error), connected func(*nats.Conn), install func(*nats.Conn) error) (*nats.Conn, error) {
 	refusals := newReconnectErrThrottle(now)
 	installed := make(chan struct{})
 	defer close(installed)
@@ -179,7 +177,10 @@ func connectFirstInBackground(lines *callbackLines, name string, urls []string, 
 			return nil, err
 		}
 	}
-	go reportRefusalsUntilConnected(lines.logger, nc, name, urls, refusals)
+	if judgments == nil {
+		judgments = clock.Real()
+	}
+	go reportRefusalsUntilConnected(lines.logger, nc, name, urls, refusals, judgments)
 	return nc, nil
 }
 
@@ -334,7 +335,11 @@ const (
 )
 
 func connectWithContext(ctx context.Context, lines *callbackLines, name string, urls []string, settings nats.Option, dialer *socks5Dialer, dialClock clock.Clock, callbacks connectCallbacks, now func() time.Time) (*nats.Conn, error) {
-	return connectTrying(ctx, connectTries, connectRetryWait, dialClock, lines, name, urls, settings, dialer, callbacks, now)
+	nc, err := connectTrying(ctx, connectTries, connectRetryWait, dialClock, lines, name, urls, settings, dialer, callbacks, now)
+	if hook := replacementDialHook.Load(); hook != nil && err == nil {
+		(*hook)(ctx)
+	}
+	return nc, err
 }
 
 func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock clock.Clock, lines *callbackLines, name string, urls []string, settings nats.Option, dialer *socks5Dialer, callbacks connectCallbacks, now func() time.Time) (_ *nats.Conn, err error) {

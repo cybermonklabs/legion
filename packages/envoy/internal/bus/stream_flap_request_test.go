@@ -7,7 +7,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -24,27 +23,26 @@ func TestAFlapDuringTheEnsuresRequestRunsTheSecondDisconnectHookAtOnce(t *testin
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	disconnects := make(chan time.Time, 8)
-	client.AddDisconnectHook(func() { disconnects <- time.Now() })
+	disconnects := make(chan struct{}, 8)
+	client.AddDisconnectHook(func() { disconnects <- struct{}{} })
 
-	proxy.cutAndArm(time.Second)
+	proxy.cutAndArm()
 	testwait.Receive(t, "the first disconnect hook to run after the first outage", disconnects)
-	dropped := testwait.Receive(t, "a stream request of the reconnect's ensure to reach the proxy", proxy.dropped)
-	if late := testwait.Receive(t, "the second disconnect hook to run", disconnects).Sub(dropped); late > 2*time.Second {
-		t.Fatalf("the second disconnect hook ran %s after the second outage began, want at once: the ensure hook held nats.go's callback goroutine on its unanswered stream request", late)
-	}
+	proxy.admit()
+	testwait.Receive(t, "a stream request of the reconnect's ensure to reach the proxy", proxy.dropped)
+	testwait.Receive(t, "the second disconnect hook to run while the proxy refuses every reconnect", disconnects)
 }
 
 type flapProxy struct {
 	t        *testing.T
 	ln       net.Listener
 	upstream string
-	dropped  chan time.Time
+	dropped  chan struct{}
 
-	mu          sync.Mutex
-	open        map[net.Conn]net.Conn
-	refuseUntil time.Time
-	armed       bool
+	mu      sync.Mutex
+	open    map[net.Conn]net.Conn
+	refused bool
+	armed   bool
 }
 
 func newFlapProxy(t *testing.T, upstream string) *flapProxy {
@@ -53,7 +51,7 @@ func newFlapProxy(t *testing.T, upstream string) *flapProxy {
 	if err != nil {
 		t.Fatalf("proxy listen: %v", err)
 	}
-	p := &flapProxy{t: t, ln: ln, upstream: upstream, dropped: make(chan time.Time, 1), open: map[net.Conn]net.Conn{}}
+	p := &flapProxy{t: t, ln: ln, upstream: upstream, dropped: make(chan struct{}, 1), open: map[net.Conn]net.Conn{}}
 	t.Cleanup(func() {
 		_ = ln.Close()
 		p.mu.Lock()
@@ -69,7 +67,7 @@ func newFlapProxy(t *testing.T, upstream string) *flapProxy {
 
 func (p *flapProxy) addr() string { return p.ln.Addr().String() }
 
-func (p *flapProxy) cutAndArm(refuse time.Duration) {
+func (p *flapProxy) cutAndArm() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for c, u := range p.open {
@@ -77,8 +75,14 @@ func (p *flapProxy) cutAndArm(refuse time.Duration) {
 		_ = u.Close()
 		delete(p.open, c)
 	}
-	p.refuseUntil = time.Now().Add(refuse)
+	p.refused = true
 	p.armed = true
+}
+
+func (p *flapProxy) admit() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refused = false
 }
 
 func (p *flapProxy) accept() {
@@ -88,7 +92,7 @@ func (p *flapProxy) accept() {
 			return
 		}
 		p.mu.Lock()
-		refused := time.Now().Before(p.refuseUntil)
+		refused := p.refused
 		p.mu.Unlock()
 		if refused {
 			_ = c.Close()
@@ -124,11 +128,11 @@ func (p *flapProxy) forward(c, u net.Conn) {
 			drop := p.armed && (bytes.Contains(chunk, []byte("PUB $JS.API.STREAM.")) || bytes.Contains(chunk, []byte("HPUB $JS.API.STREAM.")))
 			if drop {
 				p.armed = false
-				p.refuseUntil = time.Now().Add(3 * time.Second)
+				p.refused = true
 			}
 			p.mu.Unlock()
 			if drop {
-				p.dropped <- time.Now()
+				p.dropped <- struct{}{}
 				return
 			}
 			if _, werr := u.Write(chunk); werr != nil {

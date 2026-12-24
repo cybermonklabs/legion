@@ -217,7 +217,7 @@ func requireNoNatscredGoroutine(t *testing.T, when string) {
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it changes something the whole process shares: it calls t.Setenv (the two seed variables, in unsetNkeyEnvironment).
+//nolint:paralleltest // it changes something the whole process shares: it calls t.Setenv (the two seed variables, in unsetNkeyEnvironment) and pairs the process's replacement dials (bus.PairReplacementDials).
 func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
 	unsetNkeyEnvironment(t)
 	requireNoNatscredGoroutine(t, "before the test, left by an earlier one")

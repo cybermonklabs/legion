@@ -105,8 +105,6 @@ func TestStreamExistsAnswersAtItsContextsEndWhileTheClientsMutexIsHeld(t *testin
 	}
 }
 
-const streamLossWithin = 5 * time.Second
-
 // If this test fails because it is brittle, delete it.
 func TestAStreamReadLostWithItsConnectionAnswersTheLossWhileItsConnectionIsDown(t *testing.T) {
 	t.Parallel()
@@ -115,27 +113,23 @@ func TestAStreamReadLostWithItsConnectionAnswersTheLossWhileItsConnectionIsDown(
 	t.Cleanup(hold.Restore)
 	client := connectForStreamRead(t, hold.URL(), WithStreamSubjectsRefresh(time.Hour))
 	provisionStreamForRead(t, client)
-	conn := client.Connection()
 
 	held := hold.Hold(jsAPI("STREAM.INFO", Stream))
-	ctx := testwait.Context(t)
-	answer := make(chan error, 1)
-	go func() {
+	answer := testnats.AnswerOn(t, client.Connection(), func(ctx context.Context) error {
 		_, err := client.StreamExists(ctx)
-		answer <- err
-	}()
-	testwait.Receive(t, "the hold to withhold the read's reply", held.Withheld())
+		return err
+	}, nil)
+	testwait.UntilBeforeAnswer(t, "the hold to withhold the read's reply", "the stream read", answer, func() (struct{}, bool) {
+		select {
+		case <-held.Withheld():
+			return struct{}{}, true
+		default:
+			return struct{}{}, false
+		}
+	})
 	hold.Cut()
-	err, answered := testwait.Within(answer, streamLossWithin)
-	if !answered {
-		t.Fatalf("the read whose reply the drop lost did not answer within %s of the drop, want ErrRequestLostWithConnection", streamLossWithin)
-	}
-	if conn.IsConnected() {
-		t.Fatalf("the read answered %v only once the client was connected again, want it answered while the connection was down", err)
-	}
-	if !errors.Is(err, ErrRequestLostWithConnection) {
-		t.Fatalf("the read whose reply the drop lost answered %v, want ErrRequestLostWithConnection", err)
-	}
+	got := testwait.Receive(t, "the read whose reply the drop lost to answer while the hold refuses every reconnect", answer)
+	testnats.RequireLostAnswer(t, "the read whose reply the drop lost", got, ErrRequestLostWithConnection)
 }
 
 type streamReadArm uint8
@@ -202,10 +196,7 @@ func TestAStreamReadCutOffByAForcedReconnectOrACloseAnswersTheLoss(t *testing.T)
 				testwait.Receive(t, "the hold to withhold the read's reply", held.Withheld())
 				row.cut(t, client)
 			}
-			err, answered := testwait.Within(answer, streamLossWithin)
-			if !answered {
-				t.Fatalf("the read nats.go cut off did not answer within %s of the cut", streamLossWithin)
-			}
+			err := testwait.Receive(t, "the read nats.go cut off to answer", answer)
 			if row.stopped {
 				if !errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, ErrRequestLostWithConnection) {
 					t.Fatalf("the read of a stopped client answered %v, want nats.ErrConnectionClosed, which lasts", err)

@@ -349,7 +349,7 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 	}
 	unhold()
 	testwait.Receive(t, "the reconnect's callback to run, without which the test proves nothing", callbackRan)
-	time.Sleep(200 * time.Millisecond)
+	testwait.Span(t, 200*time.Millisecond, "the deliveries are sure to catch a wrong cut of the released attempt's drain only before the handler's release; no state, bubble wait or later event shows that the watch completed its keep decision, since after it takes its next event channel the keep writes and sends nothing and the test talks to a NATS server over sockets")
 	let()
 	for _, which := range []string{"first", "second"} {
 		if got := testwait.Receive(t, "the "+which+" of the 2 messages the new server delivered to the attempt to reach the handler (a drain the late callback of the reconnect it began after ended hands it none)", handled); got != topic {

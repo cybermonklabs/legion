@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +21,7 @@ import (
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // each row bounds its caller's answer to 100 ms after nats.go reports the drop.
+//nolint:paralleltest // it sets the process's report of each watcher stop (bus.ReportWatcherStops).
 func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 	const bucket, key = "envoy_watcher_stop", "key"
 	quiet := slog.New(slog.DiscardHandler)
@@ -84,56 +86,47 @@ func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 				t.Fatalf("write the key: %v", err)
 			}
 			call := row.prepare(t, kv)
-			ctx := testwait.Context(t)
+			var mu sync.Mutex
+			var stops []error
+			bus.ReportWatcherStops(t, func(err error) {
+				mu.Lock()
+				defer mu.Unlock()
+				stops = append(stops, err)
+			})
 			held := hold.Hold("$JS.API.CONSUMER.DELETE.KV_" + bucket + ".")
-			type answer struct {
-				err error
-				at  time.Time
-			}
-			answered := make(chan answer, 1)
-			go func() {
-				err := call(ctx)
-				answered <- answer{err: err, at: time.Now()}
-			}()
-			select {
-			case <-held.Withheld():
-			case got := <-answered:
-				t.Fatalf("the call answered %v before the hold withheld its consumer delete's reply", got.err)
-			case <-testwait.Context(t).Done():
-				t.Fatal("gave up waiting for the hold to withhold the consumer delete's reply")
-			}
-			reported := dropReportedAt(t, client.Connection())
-			cut := time.Now()
+			answers := testnats.AnswerOn(t, client.Connection(), call, nil)
+			testwait.UntilBeforeAnswer(t, "the hold to withhold the consumer delete's reply", "the call", answers, func() (struct{}, bool) {
+				select {
+				case <-held.Withheld():
+					return struct{}{}, true
+				default:
+					return struct{}{}, false
+				}
+			})
 			hold.Cut()
 			t.Cleanup(hold.Restore)
-			got := testwait.Receive(t, "the call's answer after the cut", answered)
-			afterReport := got.at.Sub(testwait.Receive(t, "nats.go's report of the connection's drop", reported))
-			t.Logf("answer %s after the cut and %s after nats.go reported the drop: %v", got.at.Sub(cut), afterReport, got.err)
-			switch {
-			case row.stopsAnswer && !errors.Is(got.err, bus.ErrRequestLostWithConnection):
-				t.Fatalf("the stop the drop cut off answered %v, want ErrRequestLostWithConnection", got.err)
-			case !row.stopsAnswer && got.err != nil:
-				t.Fatalf("the call whose stop the drop cut off answered %v, want its own answer", got.err)
+			got := testwait.Receive(t, "the call whose stop's consumer delete the cut lost to answer while the hold refuses every reconnect", answers)
+			if row.stopsAnswer {
+				testnats.RequireLostAnswer(t, "the stop the drop cut off", got, bus.ErrRequestLostWithConnection)
+			} else {
+				if got.Err != nil {
+					t.Fatalf("the call whose stop the drop cut off answered %v, want its own answer", got.Err)
+				}
+				if got.Connected {
+					t.Fatal("the call answered only after the connection was back, want it still down")
+				}
 			}
-			if afterReport > 100*time.Millisecond {
-				t.Errorf("the call answered %s after nats.go reported the drop, want within 100 ms", afterReport)
+			mu.Lock()
+			reported := slices.Clone(stops)
+			mu.Unlock()
+			if len(reported) == 0 {
+				t.Fatal("the call answered before any watcher stop did")
 			}
-			if client.Connection().Status() == natsgo.CONNECTED {
-				t.Error("the call answered only after the connection was back, want it still down")
+			for _, err := range reported {
+				if !errors.Is(err, bus.ErrRequestLostWithConnection) {
+					t.Fatalf("a watcher stop the drop cut off answered %v, want ErrRequestLostWithConnection: the stop waited out its consumer delete's own bound", err)
+				}
 			}
 		})
 	}
-}
-
-func dropReportedAt(t *testing.T, conn *natsgo.Conn) <-chan time.Time {
-	t.Helper()
-	reports := conn.StatusChanged(natsgo.RECONNECTING, natsgo.DISCONNECTED, natsgo.CLOSED)
-	t.Cleanup(func() { conn.RemoveStatusListener(reports) })
-	at := make(chan time.Time, 1)
-	go func() {
-		if _, open := <-reports; open {
-			at <- time.Now()
-		}
-	}()
-	return at
 }

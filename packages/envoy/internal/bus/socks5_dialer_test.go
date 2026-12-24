@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +26,48 @@ func proxiedLookup(address string) func(string) (string, bool) {
 	}
 }
 
+// firstCallDeadline starts its deadline when connectTrying first reads the context, not while
+// a loaded runner is still preparing the dial.
+type firstCallDeadline struct {
+	context.Context
+	within   time.Duration
+	once     sync.Once
+	deadline time.Time
+	done     chan struct{}
+	timer    *time.Timer
+}
+
+func newFirstCallDeadline(parent context.Context, within time.Duration) *firstCallDeadline {
+	return &firstCallDeadline{Context: parent, within: within, done: make(chan struct{})}
+}
+
+func (c *firstCallDeadline) fix() {
+	c.once.Do(func() {
+		c.deadline = time.Now().Add(c.within)
+		c.timer = time.AfterFunc(c.within, func() { close(c.done) })
+	})
+}
+
+func (c *firstCallDeadline) Deadline() (time.Time, bool) {
+	c.fix()
+	return c.deadline, true
+}
+
+func (c *firstCallDeadline) Done() <-chan struct{} {
+	c.fix()
+	return c.done
+}
+
+func (c *firstCallDeadline) Err() error {
+	c.fix()
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	t.Parallel()
@@ -33,7 +76,7 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 		t.Fatalf("listen for the silent proxy: %v", err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	closed := make(chan time.Time, 16)
+	closed := make(chan struct{}, 16)
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -45,7 +88,7 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 				buf := make([]byte, 1<<10)
 				for {
 					if _, err := conn.Read(buf); err != nil {
-						closed <- time.Now()
+						closed <- struct{}{}
 						return
 					}
 				}
@@ -56,18 +99,15 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the proxy setting: %v", err)
 	}
+	dialer.timeout = testwait.UntilGiveUp(t) + time.Hour
 
-	started := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
+	ctx := newFirstCallDeadline(context.Background(), time.Second)
 	conn, err := connectWithContext(ctx, newCallbackLines(slog.Default(), "deadline-test"), "deadline-test", []string{"nats://nats.example.test:4222"}, nil, dialer, clock.Real(), connectCallbacks{}, nil)
 	if err == nil {
 		conn.Close()
 		t.Fatal("a connect through a proxy that never answers succeeded")
 	}
-	if held := testwait.Receive(t, "the proxied dial to let the proxy's connection go", closed).Sub(started); held > 2500*time.Millisecond {
-		t.Fatalf("the proxied dial held the proxy's connection %s, past the connect's one-second deadline", held)
-	}
+	testwait.Receive(t, "the proxied dial, cut at the connect's deadline, to let the proxy's connection go", closed)
 }
 
 func TestConnectsSharingADialerRecordItsLastError(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestTheConnectedFlagFollowsTheInstalledConnectionsLastEventInAnyOrder(t *testing.T) {
@@ -74,18 +75,15 @@ func TestALateEventOfAReplacedConnectionLeavesTheFlagToItsReplacement(t *testing
 func downConnection(t *testing.T) *nats.Conn {
 	t.Helper()
 	server, uri := testnats.Start(t)
-	nc, err := nats.Connect(uri, nats.MaxReconnects(-1), nats.ReconnectWait(time.Hour), nats.Timeout(untilGiveUp(t)))
+	nc, err := nats.Connect(uri, nats.MaxReconnects(-1), nats.ReconnectWait(time.Hour), nats.Timeout(testwait.UntilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(nc.Close)
 	server.Stop(t)
-	deadline := time.Now().Add(10 * time.Second)
-	for nc.IsConnected() {
-		if time.Now().After(deadline) {
-			t.Fatal("the connection still reads connected 10s after its server stopped")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Until(t, "the connection to read its server's stop (the last read is its status)", func() (nats.Status, bool) {
+		status := nc.Status()
+		return status, status != nats.CONNECTED
+	})
 	return nc
 }

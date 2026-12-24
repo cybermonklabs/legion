@@ -2,10 +2,10 @@ package bus
 
 import (
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -38,6 +38,7 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 			started := make(chan struct{}, 2)
 			var finished, forwarded atomic.Int32
 			var forwardErr atomic.Value
+			window := testwait.UntilGiveUp(t)
 			handler := func(*nats.Msg) {
 				defer finished.Add(1)
 				started <- struct{}{}
@@ -45,7 +46,7 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 				if tc.late {
 					return
 				}
-				forward, err := client.StartRequestStoredTo(holderSubject, contracts.Envelope{EventID: "drain-late-bind"}, ForwardMsgID("drain-late-bind", holderSubject), 2*time.Second, Keep{})
+				forward, err := client.StartRequestStoredTo(holderSubject, contracts.Envelope{EventID: "drain-late-bind"}, ForwardMsgID("drain-late-bind", holderSubject), window, Keep{})
 				if err == nil {
 					_, err = forward.Wait()
 				}
@@ -93,11 +94,18 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 			client.stop()
 			_ = client.endBind(slot, sub, nil, true)
 			drained := make(chan error, 1)
-			go func() { drained <- client.Drain(5 * time.Second) }()
-			time.Sleep(200 * time.Millisecond)
+			go func() { drained <- client.Drain(testwait.UntilGiveUp(t)) }()
+			testwait.UntilBeforeAnswer(t, "Drain to drain what it takes before the handlers are let go (the last read is the subscription's and the connection's draining)", "Drain", drained, func() (string, bool) {
+				subDraining, connDraining := sub.IsDraining(), client.Conn.IsDraining()
+				reading := fmt.Sprintf("subscription draining %t, connection draining %t", subDraining, connDraining)
+				if tc.late {
+					return reading, connDraining
+				}
+				return reading, subDraining && !connDraining
+			})
 			releaseHandlers()
 			if err := testwait.Receive(t, "Drain to return", drained); err != nil {
-				t.Fatalf("drain: %v", err)
+				t.Fatalf("drain: %v (%d of the 2 role messages forwarded; last forward error: %v)", err, forwarded.Load(), forwardErr.Load())
 			}
 			if finished := finished.Load(); finished != 2 {
 				t.Fatalf("%d of the 2 role messages routed to the bind finished in the handler before Drain returned; want both", finished)
@@ -165,7 +173,7 @@ func TestStoppedClientRefusesNewSubscriptions(t *testing.T) {
 			name:    "Drain",
 			stopped: true,
 			stop: func(client *Client) error {
-				return client.Drain(5 * time.Second)
+				return client.Drain(testwait.UntilGiveUp(t))
 			},
 		},
 	} {

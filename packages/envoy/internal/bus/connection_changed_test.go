@@ -17,7 +17,9 @@ import (
 func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
-	client, err := Connect([]string{url}, answered(t)...)
+	start := time.Now()
+	fake := clocktest.New(start)
+	client, err := Connect([]string{url}, answered(t, WithClock(fake))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -45,14 +47,23 @@ func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.
 		item := contracts.Envelope{EventID: "evt-reconnect-delayed", Topic: "notifications.role.reconnect-delayed"}
 		published <- client.PublishCoreContext(context.Background(), item.Topic, item)
 	}()
+	recheck := start.Add(reconnectRecheck)
+	fake.AwaitArmedAt(t, "the publish's re-read of its connection's status", recheck)
 	server.Start(t)
 
 	testwait.Receive(t, "the client to reconnect once its server started again", reconnected)
-	reconnectedAt := time.Now()
-	if err := testwait.Receive(t, "the publish waiting through the reconnect whose event was held to return", published); err != nil {
-		t.Fatalf("the publish waiting through the reconnect answered %v, want nil", err)
+	requireNothingYet(t, published, "the publish waiting through the reconnect whose event was held")
+	var due []time.Time
+	for _, at := range fake.Armed() {
+		if !at.After(recheck) {
+			due = append(due, at)
+		}
 	}
-	if lag := time.Since(reconnectedAt); lag > reconnectRecheck+500*time.Millisecond {
-		t.Fatalf("the publish returned %s after the reconnect, want within %s", lag, reconnectRecheck+500*time.Millisecond)
+	if len(due) != 1 || !due[0].Equal(recheck) {
+		t.Fatalf("the client's clock holds %v due by the publish's re-read at %s, want that re-read alone", due, recheck)
+	}
+	fake.Set(recheck)
+	if err := testwait.Receive(t, "the publish waiting through the reconnect whose event was held to return at its re-read", published); err != nil {
+		t.Fatalf("the publish waiting through the reconnect answered %v, want nil", err)
 	}
 }

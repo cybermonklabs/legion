@@ -63,10 +63,12 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			}
 
 			watcher.Stop()
-			if err := client.Drain(10 * time.Second); err != nil {
+			if err := client.Drain(testwait.UntilGiveUp(t)); err != nil {
 				t.Fatalf("drain: %v", err)
 			}
-			time.Sleep(200 * time.Millisecond)
+			waitFor(t, "the connection's close line, written after every line its callbacks handed the writer before it", func() bool {
+				return logs.count(name, "envoy nats connection closed") > 0
+			})
 			want, replaced := test.want, hold != nil && hold.Replaced(t)
 			if replaced {
 				t.Logf("nats.go replaced the held consumer: the row reads the replacement's end")
@@ -121,7 +123,7 @@ func TestDrainRunsItsHooksWhileTheConnectionCarriesRequests(t *testing.T) {
 			flush:     client.Conn.FlushWithContext(ctx),
 		}
 	})
-	if err := client.Drain(5 * time.Second); err != nil {
+	if err := client.Drain(testwait.UntilGiveUp(t)); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
 	close(ran)

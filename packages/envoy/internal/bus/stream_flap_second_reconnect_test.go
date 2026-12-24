@@ -3,9 +3,8 @@ package bus
 import (
 	"context"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -23,40 +22,22 @@ func TestASecondReconnectRunsItsHooksWithoutWaitingOutTheFirstRunsRequest(t *tes
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	var mu sync.Mutex
-	var runs []time.Time
-	client.AddReconnectHook(func(context.Context, *nats.Conn) error {
-		mu.Lock()
-		runs = append(runs, time.Now())
-		mu.Unlock()
+	var admitted atomic.Bool
+	runs := make(chan struct{}, 1)
+	client.AddReconnectHook(func(ctx context.Context, conn *nats.Conn) error {
+		if admitted.Load() && !RunEnded(ctx, conn) {
+			select {
+			case runs <- struct{}{}:
+			default:
+			}
+		}
 		return nil
 	})
 
-	proxy.cutAndArm(time.Second)
-	dropped := testwait.Receive(t, "a stream request to reach the proxy after the first outage", proxy.dropped)
-	testwait.Until(t, "the connection to be back after the second outage (the last read is its status)", func() (string, bool) {
-		conn := client.Connection()
-		if conn == nil {
-			return "no connection", false
-		}
-		return conn.Status().String(), conn.IsConnected() && time.Since(dropped) > 3*time.Second
-	})
-	back := time.Now()
-	for time.Since(back) < 15*time.Second {
-		mu.Lock()
-		for _, at := range runs {
-			if at.After(back) || at.After(dropped.Add(3*time.Second)) {
-				late := at.Sub(back)
-				mu.Unlock()
-				if late > 3*time.Second {
-					t.Fatalf("the hooks first ran %s after the connection was back (%s after the second outage began), want within 3s: the reconnect's run waited for the first run's unanswered request", late, at.Sub(dropped))
-				}
-				t.Logf("the hooks ran %s after the connection was back", late)
-				return
-			}
-		}
-		mu.Unlock()
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("the hooks did not run within 15s of the connection being back")
+	proxy.cutAndArm()
+	proxy.admit()
+	testwait.Receive(t, "a stream request to reach the proxy after the first outage", proxy.dropped)
+	admitted.Store(true)
+	proxy.admit()
+	testwait.Receive(t, "a run of the reconnect hooks for the reconnect after the second outage", runs)
 }

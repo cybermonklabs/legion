@@ -1,14 +1,18 @@
 package bus
 
 import (
+	"context"
 	"reflect"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ReconnectRecheck is reconnectRecheck, the longest a send waiting for a reconnect
@@ -27,6 +31,14 @@ const (
 	ConnectRetryWait     = connectRetryWait
 	RecoveryFirstBackoff = recoveryFirstBackoff
 	RecoveryMaxBackoff   = recoveryMaxBackoff
+)
+
+// SilentCutPingInterval and SilentCutMaxPingsOut are silentCutPingInterval and
+// silentCutMaxPingsOut, the pings WithSilentCutDetection gives each connection, for a test outside
+// the package that reads them on a connection rather than timing how soon a silent cut is noticed.
+const (
+	SilentCutPingInterval = silentCutPingInterval
+	SilentCutMaxPingsOut  = silentCutMaxPingsOut
 )
 
 // RunEventWorkName is the runtime symbol name of (*Client).runEventWork, derived from the method
@@ -84,6 +96,39 @@ func WithReconnectWaitTick(tick func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.reconnectWaitTick = tick })
 }
 
+// Only tests set the reporter's clock; deployed connections keep one-second real-clock reads.
+func WithRefusalReportClock(c clock.Clock) DialOption {
+	return func(o *connectOpts) { o.refusalReportClock = c }
+}
+
+// PairReplacementDials holds successful replacement dials until both callers can race to install.
+// It changes a process-wide hook, so its caller must not run in parallel.
+func PairReplacementDials(t *testing.T) {
+	t.Helper()
+	giveUp := testwait.Context(t)
+	var mu sync.Mutex
+	var waiting chan struct{}
+	hook := func(ctx context.Context) {
+		mu.Lock()
+		if waiting != nil {
+			close(waiting)
+			waiting = nil
+			mu.Unlock()
+			return
+		}
+		paired := make(chan struct{})
+		waiting = paired
+		mu.Unlock()
+		select {
+		case <-paired:
+		case <-ctx.Done():
+		case <-giveUp.Done():
+		}
+	}
+	previous := replacementDialHook.Swap(&hook)
+	t.Cleanup(func() { replacementDialHook.Store(previous) })
+}
+
 func (c *Client) ReconnectWorkDone() bool {
 	c.reconnectQueueMu.Lock()
 	defer c.reconnectQueueMu.Unlock()
@@ -106,6 +151,14 @@ func WithBeforeRequestWait(before func(loss <-chan struct{})) ConnectOption {
 
 func BeforeReportEndsLife(conn *nats.Conn, before func()) {
 	lifeOf(conn).reportTaken.Store(&before)
+}
+
+// ReportWatcherStops exposes answers that Stop's callers otherwise discard.
+// It changes a process-wide hook, so its caller must not run in parallel.
+func ReportWatcherStops(t *testing.T, report func(error)) {
+	t.Helper()
+	previous := watcherStopHook.Swap(&report)
+	t.Cleanup(func() { watcherStopHook.Store(previous) })
 }
 
 func WithBeforeCoreSendFlush(before func()) ConnectOption {

@@ -3,6 +3,8 @@ package bus_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -99,19 +101,14 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	})
 }
 
-type shortAcknowledgementClock time.Duration
-
-func (c shortAcknowledgementClock) WithTimeout(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(parent, time.Duration(c))
-}
-
 // If this test fails because it is brittle, delete it.
 func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
+	acknowledgements := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
 	client, err := bus.ConnectOwningStream([]string{uri},
 		bus.WithConnectInBackground(),
-		bus.WithPublishAcknowledgementClock(shortAcknowledgementClock(300*time.Millisecond)))
+		bus.WithPublishAcknowledgementClock(acknowledgements))
 	if err != nil {
 		t.Fatalf("connect while the server is down: %v", err)
 	}
@@ -121,14 +118,15 @@ func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T)
 		Topic:     "notifications.github.acme.widgets.push.branch.main",
 		DedupeKey: "publish-before-connect", IssuedAt: contracts.NowMillis(),
 	}
-	started := time.Now()
-	err = client.Publish(envelope)
-	elapsed := time.Since(started)
-	if !errors.Is(err, context.DeadlineExceeded) {
+	deadline := acknowledgements.Now().Add(bus.PublishBound)
+	published := make(chan error, 1)
+	go func() { published <- client.Publish(envelope) }()
+	testwait.UntilBeforeAnswer(t, "the publish to arm its deadline on the acknowledgement clock", "the publish before the first connection", published, func() ([]time.Time, bool) {
+		armed := acknowledgements.Armed()
+		return armed, slices.ContainsFunc(armed, deadline.Equal)
+	})
+	if err := bus.EndsOnlyAt(t, acknowledgements, deadline, "the publish before the first connection", published); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a publish before the first connection = %v, want its deadline passed", err)
-	}
-	if elapsed > 2*time.Second {
-		t.Fatalf("a publish before the first connection took %s, past its 300ms deadline", elapsed)
 	}
 
 	srv.Start(t)
@@ -229,23 +227,45 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 	logs := captureBusLogs()
 	const refusal = "envoy nats authorization refused"
 	clock := &reconnectErrClock{now: time.Now()}
+	judgments := clocktest.New(time.Now())
 	name := "refusal-test-" + t.Name()
 	client, err := bus.Connect([]string{uri},
 		bus.WithName(name),
 		bus.WithEnvironment(lookupOf(map[string]string{"NATS_NKEY_SEED": refused})),
 		bus.WithReconnectErrClock(clock.Now),
+		bus.WithRefusalReportClock(judgments),
 		bus.WithConnectInBackground(),
 		bus.WithLogger(logs.logger))
 	if err != nil {
 		t.Fatalf("connect with a refused credential: %v", err)
 	}
 	t.Cleanup(client.Close)
+	judged := func(what string) {
+		t.Helper()
+		next := judgments.Now().Add(time.Second)
+		judgments.AwaitArmedAt(t, "the report of the refusals to wait for its next reading", next)
+		judgments.Set(next)
+		judgments.AwaitArmedAt(t, what, next.Add(time.Second))
+	}
 
-	waitFor(t, "the refusal's line", func() bool { return logs.count(name, refusal) > 0 })
+	// nats.go clears the first connect's refusal when its reconnect loop starts and holds none until
+	// that loop's first attempt is refused, a reconnect wait later; from then on every reading finds one.
+	waitFor(t, "nats.go's reconnect loop to hold the server's refusal as the connection's last error", func() bool {
+		conn := client.Connection()
+		if conn.Stats().Reconnects == 0 {
+			return false
+		}
+		err := conn.LastError()
+		return err != nil && strings.Contains(strings.ToLower(err.Error()), "authorization violation")
+	})
+	judged("the report to read the refusal")
 	if line := logs.lineAt("ERROR", refusal); line == "" || !strings.Contains(strings.ToLower(line), "authorization violation") {
 		t.Fatalf("the refusal is not an ERROR naming the server's answer:\n%s", logs.String())
 	}
-	time.Sleep(3500 * time.Millisecond)
+	for n := 1; n <= 5; n++ {
+		judged(fmt.Sprintf("the report's reading %d after the refusal's line", n))
+	}
+	waitFor(t, "the connection's writer to have written the lines its callbacks handed it", callbackLinesWritten)
 	if got := logs.count(name, refusal); got != 1 {
 		t.Fatalf("%d refusal lines within a minute, want 1:\n%s", got, logs.String())
 	}
@@ -253,6 +273,7 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 		t.Fatal("the client gave its connection up over a refused credential")
 	}
 	clock.Advance(time.Minute)
+	judged("the report's reading once a minute has passed")
 	waitFor(t, "the next minute's refusal line", func() bool { return logs.count(name, refusal) == 2 })
 	if client.Connected() {
 		t.Fatal("a client whose credential is refused reports itself connected")
@@ -268,17 +289,13 @@ func TestASilentCutIsNoticedWithinSecondsAndHealsWhenTrafficResumes(t *testing.T
 	}
 	t.Cleanup(client.Close)
 	waitFor(t, "the client's connection", client.Connected)
+	if conn := client.Connection(); conn.Opts.PingInterval != bus.SilentCutPingInterval || conn.Opts.MaxPingsOut != bus.SilentCutMaxPingsOut {
+		t.Fatalf("the connection pings every %s with %d out at most, want WithSilentCutDetection's %s and %d", conn.Opts.PingInterval, conn.Opts.MaxPingsOut, bus.SilentCutPingInterval, bus.SilentCutMaxPingsOut)
+	}
 
 	thaw := srv.Freeze(t)
 	t.Cleanup(thaw)
-	cut := time.Now()
-	for client.Connected() {
-		if time.Since(cut) > 5*time.Second {
-			t.Fatalf("the client still reads connected %s into a silent cut", time.Since(cut))
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Logf("the cut was noticed %s after it began", time.Since(cut))
+	waitFor(t, "the client to read its connection lost in the silent cut", func() bool { return !client.Connected() })
 
 	thaw()
 	waitFor(t, "the client to reconnect once the traffic moves again", client.Connected)
