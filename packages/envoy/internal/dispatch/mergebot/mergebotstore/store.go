@@ -120,16 +120,14 @@ func (r rankRow) rank() mergewindow.DeliveryRank {
 }
 
 type leftOutRow struct {
-	Number       int                     `json:"number"`
-	Head         string                  `json:"head,omitempty"`
-	Rank         rankRow                 `json:"rank"`
-	Reason       string                  `json:"reason"`
-	Check        string                  `json:"check,omitempty"`
-	Behind       int                     `json:"behind,omitempty"`
-	Fact         string                  `json:"fact,omitempty"`
-	OwnReadiness string                  `json:"own_readiness,omitempty"`
-	Failing      []string                `json:"failing,omitempty"`
-	Refusals     []mergebot.CheckRefusal `json:"refusals,omitempty"`
+	Number       int     `json:"number"`
+	Head         string  `json:"head,omitempty"`
+	Rank         rankRow `json:"rank"`
+	Reason       string  `json:"reason"`
+	Check        string  `json:"check,omitempty"`
+	Behind       int     `json:"behind,omitempty"`
+	Fact         string  `json:"fact,omitempty"`
+	OwnReadiness string  `json:"own_readiness,omitempty"`
 }
 
 type verdictRow struct {
@@ -208,7 +206,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	leftOut := make([]leftOutRow, len(g.LeftOut))
 	for k, l := range g.LeftOut {
 		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check,
-			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness, Failing: l.Failing, Refusals: l.Refusals}
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
 	}
 	verdicts := make([]verdictRow, len(g.Verdicts))
 	for k, v := range g.Verdicts {
@@ -228,20 +226,11 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		if err != nil {
 			return false, err
 		}
-		var previous mergebot.Group
-		if len(groups) != 0 {
-			previous = groups[0]
-		}
-		recorded, err = s.appendQueueChanges(ctx, tx, g.Repo, groupQueueChanges(previous, g), projects)
-		if err != nil {
-			return false, err
-		}
-		telemetry, err := s.broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: GroupRecordedEventType,
+		recorded, err = s.broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: GroupRecordedEventType,
 			Actor: model.Actor{Kind: "system", ID: "merge-bot"}, Payload: groupRecordedPayloadOf(g)})
 		if err != nil {
 			return false, fmt.Errorf("record group of %s: %w", g.Repo, err)
 		}
-		recorded = append(recorded, telemetry...)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
@@ -271,7 +260,7 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))
 	for k, l := range leftOut {
 		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check,
-			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness, Failing: l.Failing, Refusals: l.Refusals}
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
 	}
 	if len(verdicts) > 0 {
 		g.Verdicts = make([]mergebot.WindowVerdict, len(verdicts))
@@ -368,27 +357,19 @@ func (s *Store) recordOutcome(ctx context.Context, o mergebot.Outcome) error {
 		o.Repo, o.Number, o.Head).Scan(&merged, &journalled); err != nil {
 		return err
 	}
-	if journalled || (merged && o.Kind != mergebot.OutcomeLanded) {
+	if journalled || merged || o.Kind == mergebot.OutcomeLanded {
 		return tx.Commit(ctx)
 	}
-	state := mergebot.QueueMerged
-	var changes []model.Event
-	if o.Kind != mergebot.OutcomeLanded {
-		state = mergebot.QueueLeft
-		changes, err = delivery.FinalizeQueueDeparture(ctx, tx, s.broker, o.Repo, o.Number, o.Head)
-		if err != nil {
-			return err
-		}
-	}
-	queue, err := s.appendQueueChanges(ctx, tx, o.Repo, []queueChange{{number: o.Number, head: o.Head, state: state}}, nil)
+	changes, err := delivery.FinalizeQueueDeparture(ctx, tx, s.broker, o.Repo, o.Number, o.Head)
 	if err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	s.publishQueueChanges(changes)
-	s.publishQueueChanges(queue)
+	for _, event := range changes {
+		s.broker.Publish(event)
+	}
 	return nil
 }
 

@@ -543,9 +543,6 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 	finalized.Payload.Outcome, finalized.Payload.MergedCommit, finalized.Payload.BaseRef = outcome, mergedCommit, base
 	finalized.Payload.ProtectedBase, finalized.Payload.InDeliverySet, finalized.Payload.ObligationID = protected, inDeliverySet, obligationID
 	finalized.Payload.UnreadReason = unreadReason
-	if commitid.Valid(resolved.head) {
-		finalized.Payload.Head = &resolved.head
-	}
 	projected := engineevent.PullRequestFinalizedEngine{RunEpoch: runEpoch, Mode: mode, ModeEpoch: modeEpoch}
 	row := events.EngineWorkEvent(model.Event{IssueKey: issue, Type: engineevent.EngineEventPullRequestFinalized,
 		Actor: finalizedActor}, finalized, projected)
@@ -554,15 +551,6 @@ func writeFinalization(ctx context.Context, tx pgx.Tx, broker *events.Broker, re
 		return nil, err
 	}
 	written = append(written, event)
-	if mode == "a2" && task != nil {
-		if _, err := tx.Exec(ctx, `insert into engine_session_recipients(event_id,session_id)
-			select $1,r.session_id from work_session_requests r
-			where r.issue_key=$2 and r.task_id=$3 and r.run_epoch=$4 and r.mode_epoch=$5
-				and r.role='merger' and r.state='wanted' and nullif(r.session_id,'') is not null
-			order by r.request_id limit 1`, event.ID, *issue, *task, runEpoch, modeEpoch); err != nil {
-			return nil, err
-		}
-	}
 	extra, err := runFinalizedHooks(ctx, tx, *issue, fact)
 	if err != nil {
 		return nil, err

@@ -283,7 +283,6 @@ var checkKinds = map[string]checkClass{
 	"embeddings_project_key_backfill.embeddings_project_key_backfill_singleton_check": singleton,
 	"embeddings_rate_limit.embeddings_rate_limit_id_check":                            singleton,
 	"engine_requests.engine_request_scope":                                            rowInvariant,
-	"engine_session_recipients.engine_session_recipients_session_id_check":            canonicalText,
 	"event_horizon.event_horizon_id_check":                                            singleton,
 	"events.events_engine_only_has_no_legacy_owner":                                   rowInvariant,
 	"events.events_one_owner":                                                         rowInvariant,

@@ -419,7 +419,6 @@ type issueCheckResults struct {
 	Checks                 []displaymodel.CheckBlock `json:"checks"`
 	Issue                  string                    `json:"issue"`
 	VerificationArtifactID string                    `json:"verification_artifact_id"`
-	independentPasses      []independentPass
 }
 
 func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
@@ -475,9 +474,6 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, snaps
 			return issueCheckResults{}, nil, 0, err
 		}
 		independent = independentPassChecks(issueKey, rows)
-		if claims != nil {
-			body.independentPasses = rows
-		}
 	}
 	if !held {
 		body.Checks = append(body.Checks, independent...)

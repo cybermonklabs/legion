@@ -23,16 +23,14 @@ const engineRunWorkRecord = `select record_revision from work_records w where w.
 )`
 
 type independentPass struct {
-	Repo        string `json:"repo"`
-	Number      int    `json:"number"`
-	Head        string `json:"head"`
-	TaskID      string `json:"task_id"`
-	State       string `json:"state"`
-	Reason      string `json:"reason"`
-	Merged      bool   `json:"-"`
-	Revision    int64  `json:"-"`
-	SelfRequest string `json:"-"`
-	SelfSession string `json:"-"`
+	Repo     string `json:"repo"`
+	Number   int    `json:"number"`
+	Head     string `json:"head"`
+	TaskID   string `json:"task_id"`
+	State    string `json:"state"`
+	Reason   string `json:"reason"`
+	Merged   bool   `json:"-"`
+	Revision int64  `json:"-"`
 }
 
 func (p independentPass) subject() string { return p.Repo + "#" + strconv.Itoa(p.Number) }
@@ -49,16 +47,14 @@ func readIndependentPasses(ctx context.Context, q queryer, issue, repo string, n
 			when proof.self_pass then 'failed' else 'unknown' end,
 		case when proof.independent then '' when proof.unread then 'standing_unread'
 			when proof.self_pass then 'attester_missing' when t.task_id is null then 'pull_request_unbound' else 'no_evidence' end,
-		h.state='merged',w.record_revision,coalesce(proof.rejected[1]->>0,''),coalesce(proof.rejected[1]->>1,'')
+		h.state='merged',w.record_revision
 	from pull_keys b cross join engine_record w
 	join lateral (`+workAcceptanceHead+`) h on true
 	left join work_pr_implementation_tasks t on t.issue_key=$1 and t.repo=b.repo and t.number=b.number
 	left join lateral (
 		select bool_or(standing='holds' and not made_work) as independent,
 			bool_or(standing='holds' and made_work) as self_pass,
-			bool_or(standing='unread' and not made_work) as unread,
-			array_agg(jsonb_build_array(request_id,session_id) order by recorded_at desc nulls last,report_id desc)
-				filter (where standing='holds' and made_work and session_id is not null) as rejected
+			bool_or(standing='unread' and not made_work) as unread
 		from (
 			select exists (select 1 from work_reports implementation
 				join work_session_requests request on request.request_id=implementation.session_request_id
@@ -66,14 +62,11 @@ func readIndependentPasses(ctx context.Context, q queryer, issue, repo string, n
 				and coalesce(implementation.task_issue_key,implementation.issue_key)=t.source_issue
 				and implementation.state='credited' and request.role='implementer'
 				and coalesce(nullif(implementation.payload->'author'->>'agent_key',''),implementation.session_request_id::text)=proof.author
-			) as made_work, proof.standing, proof.request_id, proof.session_id, proof.recorded_at, proof.report_id
+			) as made_work, proof.standing
 			from (
 				select coalesce(nullif(r.payload->'author'->>'agent_key',''),r.session_request_id::text) as author,
 					case when e.commit_sha=h.head_sha then 'holds'
-					when e.standing_head=h.head_sha then e.standing else 'unread' end as standing,
-					r.session_request_id::text as request_id,
-					case when r.issue_key=$1 then r.payload->'author'->>'session' end as session_id,
-					(r.payload->>'recorded_at')::timestamptz as recorded_at,r.report_id
+					when e.standing_head=h.head_sha then e.standing else 'unread' end as standing
 				from work_report_evidence e join work_reports r on r.issue_key=e.issue_key and r.report_id=e.report_id
 				join issues reporting on reporting.key=e.issue_key
 				where (r.issue_key=t.source_issue or r.task_issue_key=t.source_issue)
@@ -85,9 +78,7 @@ func readIndependentPasses(ctx context.Context, q queryer, issue, repo string, n
 					or exists (select 1 from work_review_rounds v
 					where v.round_id=r.review_round_id and v.verdict='approve' and v.state<>'superseded' and v.standing<>'stale'))
 				union all
-				select coalesce(nullif(r.payload->'author'->>'agent_key',''),r.session_request_id::text), 'holds',
-					r.session_request_id::text,case when r.issue_key=$1 then r.payload->'author'->>'session' end,
-					(r.payload->>'recorded_at')::timestamptz,r.report_id
+				select coalesce(nullif(r.payload->'author'->>'agent_key',''),r.session_request_id::text), 'holds'
 				from work_review_rounds v join work_reports r on r.issue_key=v.issue_key and r.report_id=v.report_id
 				join issues reporting on reporting.key=v.issue_key
 				where coalesce(r.task_issue_key,r.issue_key)=t.source_issue and v.task_id=t.task_id and v.verdict='approve'
