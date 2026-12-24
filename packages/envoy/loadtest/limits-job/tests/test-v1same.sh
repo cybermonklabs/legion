@@ -381,7 +381,7 @@ settle_env() {
   printf 'time=2026-12-24T02:43:41.000Z level=INFO msg="dispatch: backlink count definition registered" definition=%s\n' "$DEF" > "$LOG"
   eval "$(awk 'index($0, "say() {") == 1 { print; exit }' "$JOB/lib.sh")"
   eval "$(awk '!on && index($0, "fail() {") == 1 { print; on = 1; next } on { print; if ($0 == "}") exit }' "$JOB/lib.sh")"
-  eval "$(sed -n -e '/^DRAIN_TABLES=/p' -e '/^declare -gA DRAIN_UNWAITED=(/,/^)/p' "$JOB/lib.sh")"
+  eval "$(sed -n -e '/^DRAIN_TABLES=/p' -e '/^FILE_TEXT_UNTRIED=/p' -e '/^declare -gA DRAIN_UNWAITED=(/,/^)/p' "$JOB/lib.sh")"
   for f in drains one_source_settle; do
     eval "$(sed -n "/^$f() {/,/^}/p" "$JOB/lib.sh")"
   done
@@ -444,10 +444,10 @@ case_settle_fill_never_ends() {
     { echo "$out" | tail -n 5; cat "$ROOT/sleeps"; grep -c "where id = '$DEF'" "$ROOT/q.log"; return 1; }
 }
 
-# The one source wait reads the two queues and the seed's unread kinds until three reads in a row
-# give 0: a queue that empties and fills again (3, 0, 2, then 0) starts the count of calm reads
-# again. DRAIN lines name each of the four tables at the wait's start and end, the two it waits on
-# and the two it only counts, each with its reason.
+# The one source wait reads the two queues, the seed's unread kinds and the untried file texts until
+# three reads in a row give 0: a queue that empties and fills again (3, 0, 2, then 0) starts the
+# count of calm reads again. DRAIN lines name each of the five tables at the wait's start and end,
+# the three it waits on and the two it only counts, each with its reason.
 case_one_source_waits() {
   local out
   settle_env waits-one-source
@@ -456,11 +456,48 @@ case_one_source_waits() {
   [ "$(grep -c '^select (select count' "$ROOT/q.log")" = 6 ] && [ "$(tr '\n' ' ' < "$ROOT/sleeps")" = '5 5 5 5 5 ' ] &&
     want "$out" "IR-DRAIN v1same-start build=head db=dispatch refs_one_source_owed=4 waited on" &&
     want "$out" "IR-DRAIN v1same-start build=head db=dispatch refs_one_source_seed_owed=4 seed_kinds_unread=4 waited on" &&
+    want "$out" "IR-DRAIN v1same-start build=head db=dispatch file_text=4 untried=4 waited on" &&
     want "$out" "IR-DRAIN v1same-start build=head db=dispatch delivery_owed_envelopes=4 not waited on: its drain, the delivery reconcile, idles without a GitHub App key" &&
     want "$out" "IR-DRAIN v1same-end build=head db=dispatch merge_window_base_moves_owed=4 not waited on: its drain, the merge window reconcile, starts only with DISPATCH_MERGE_WINDOW_REPOS" &&
     grep -qE '^IR-ONE-SOURCE-SETTLED build=head at=v1same db=dispatch read 0 after 2[5-7] s$' <<< "$out" &&
-    want "$(grep -m1 '^select (select count' "$ROOT/q.log")" "select (select count(*) from public.refs_one_source_owed) + (select count(*) from public.refs_one_source_seed_owed) + (select count(*) from public.refs_one_source_seed_cursor where done_at is null)" ||
+    want "$(grep -m1 '^select (select count' "$ROOT/q.log")" "select (select count(*) from public.refs_one_source_owed) + (select count(*) from public.refs_one_source_seed_owed) + (select count(*) from public.refs_one_source_seed_cursor where done_at is null) + (select count(*) from public.file_text where state = 'pending' and failures = 0)" ||
     { echo "$out"; cat "$ROOT/sleeps"; return 1; }
+}
+
+# The copy's ready-wait: run.sh's template lines from the block-index wait to the swap, with that
+# wait, the kept count wait and the swap as stubs that record their order. The swap comes only after
+# the queues the template's server drains read 0 three times (reads 4, 1, 0, 0, 0), under the
+# template's own bound, so the copy stores none owed, as the restored copy's read then requires.
+case_template_waits_for_drains() {
+  local out
+  settle_env template
+  ONE_SOURCE_READS=(4 1 0) DRAIN_ROWS=2 PHASE_DIR=$ROOT TEMPLATE_READINESS_SECONDS=68000
+  wait_store_block_index() { echo "WAIT $1 $3" >> "$ROOT/order"; }
+  kept_settle_dispatch() { echo "KEPT $1 $2" >> "$ROOT/order"; }
+  swap_template() { echo "SWAP after $(grep -c '^select (select count' "$ROOT/q.log") queue reads" >> "$ROOT/order"; }
+  out=$(eval "$(sed -n '/^wait_store_block_index base-template /,/^swap_template$/p' "$JOB/run.sh")" 2>&1) || { echo "$out"; return 1; }
+  [ "$(tr '\n' ';' < "$ROOT/order")" = 'WAIT base-template 68000;KEPT base-template 68000;SWAP after 5 queue reads;' ] &&
+    want "$out" "IR-DRAIN template-start build=base-template db=dispatch file_text=2 untried=2 waited on" &&
+    want "$out" "IR-DRAIN template-end build=base-template db=dispatch refs_one_source_owed=2 waited on" &&
+    grep -qE '^IR-ONE-SOURCE-SETTLED build=base-template at=template db=dispatch read 0 after 2[0-2] s$' <<< "$out" &&
+    want "$(grep -m1 '^select (select count' "$ROOT/q.log")" "(select count(*) from public.file_text where state = 'pending' and failures = 0)" ||
+    { echo "$out"; cat "$ROOT/order"; return 1; }
+}
+
+# Each count of the template's wait (its READINESS record) prints the drain tables' DRAIN lines with
+# it; the other builds' records (the base's and the head's waits on their clones) print none.
+case_readiness_prints_drains() {
+  local out
+  settle_env readiness
+  DRAIN_ROWS=3 READINESS_LIMIT=68000 BLOCK_INDEX_COUNTS='5|0|9|0|0|1'
+  eval "$(sed -n '/^store_block_index_record() {/,/^}/p' "$JOB/lib.sh")"
+  out=$(store_block_index_record base-template progress 300 "$ROOT/evidence" && store_block_index_record base progress 30 "$ROOT/evidence") ||
+    { echo "$out"; return 1; }
+  want "$out" "IR-READINESS build=base-template stage=progress seconds=300 limit_seconds=68000 document_index=5 document_windows=0 comment_windows=9" &&
+    want "$out" "IR-DRAIN readiness-progress build=base-template db=dispatch refs_one_source_seed_owed=3 seed_kinds_unread=3 waited on" &&
+    want "$out" "IR-DRAIN readiness-progress build=base-template db=dispatch file_text=3 untried=3 waited on" &&
+    want "$out" "IR-READINESS build=base stage=progress seconds=30" &&
+    [ "$(grep -c '^IR-DRAIN ' <<< "$out")" = 5 ] || { echo "$out"; return 1; }
 }
 
 # A database that holds none of the tables (a base older than main's one source rule) waits for
@@ -484,7 +521,7 @@ case_one_source_never_drains() {
   settle_env never-drains
   ONE_SOURCE_READS=(2) SLEEP_STEP=600
   out=$(one_source_settle base base-load; echo "the caller went on")
-  [ $? = 1 ] && grep -qE "^IR-FAILED ONE-SOURCE build=base at=base-load: dispatch's one source queues and the seed's unread kinds owe 2 after 720[0-2] s \(bound 7200 s\)$" <<< "$out" &&
+  [ $? = 1 ] && grep -qE "^IR-FAILED ONE-SOURCE build=base at=base-load: dispatch's one source queues, the seed's unread kinds and the untried file texts owe 2 after 720[0-2] s \(bound 7200 s\)$" <<< "$out" &&
     [[ $out != *ONE-SOURCE-SETTLED* && $out != *'the caller went on'* ]] && [ "$(wc -l < "$ROOT/sleeps")" = 12 ] ||
     { echo "$out" | tail -n 5; cat "$ROOT/sleeps"; return 1; }
 }
@@ -496,7 +533,7 @@ case_one_source_restored_copy() {
   settle_env restored
   ONE_SOURCE_READS=(7)
   out=$(one_source_settle base-template restored 0 dispatch_seed; echo "the caller went on")
-  [ $? = 1 ] && grep -qE "^IR-FAILED ONE-SOURCE build=base-template at=restored: dispatch_seed's one source queues and the seed's unread kinds owe 7 after [0-2] s \(bound 0 s\)$" <<< "$out" &&
+  [ $? = 1 ] && grep -qE "^IR-FAILED ONE-SOURCE build=base-template at=restored: dispatch_seed's one source queues, the seed's unread kinds and the untried file texts owe 7 after [0-2] s \(bound 0 s\)$" <<< "$out" &&
     [[ $out != *'the caller went on'* ]] && [ ! -e "$ROOT/sleeps" ] || { echo "$out"; return 1; }
   ONE_SOURCE_READS=(0)
   out=$(one_source_settle base-template restored 0 dispatch_seed) &&
@@ -505,7 +542,8 @@ case_one_source_restored_copy() {
 
 CASES=(two_warm_reads ten_warm_reads other_503_stops first_200 order warm_tsv warm_503_differs
   page_cache_order page_cache_both_sides page_cache_relation_missing settle_waits_for_fill settle_fill_never_ends
-  one_source_waits one_source_absent one_source_never_drains one_source_restored_copy)
+  one_source_waits one_source_absent one_source_never_drains one_source_restored_copy template_waits_for_drains
+  readiness_prints_drains)
 [ "$#" = 0 ] || CASES=("$@")
 failed=0
 for c in "${CASES[@]}"; do

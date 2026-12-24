@@ -725,13 +725,16 @@ store_block_index_counts() {
 
 # store_block_index_record BUILD STAGE ELAPSED EVIDENCE: keep the same named counts in the
 # phase archive and the Job log. ELAPSED is time spent of this build's setup budget (its wait,
-# then its pre-capture check), never HEAD-BOOT or load time.
+# then its pre-capture check), never HEAD-BOOT or load time. The template's wait, whose result the
+# copy stores, adds the DRAIN lines of main's drain tables to each record, so the queues its server
+# drains beside the block index show at each count.
 store_block_index_record() {
   local build=$1 stage=$2 elapsed=$3 evidence=$4 documents windows comments messages asks texts line
   IFS='|' read -r documents windows comments messages asks texts <<< "$BLOCK_INDEX_COUNTS"
   line="READINESS build=$build stage=$stage seconds=$elapsed limit_seconds=$READINESS_LIMIT document_index=$documents document_windows=$windows comment_windows=$comments message_windows=$messages ask_windows=$asks refs_grammar=$texts"
   say "$line"
   printf '%s-%s\n' "$P" "$line" >> "$evidence" || fail "READINESS build=$build: save evidence $evidence"
+  [ "$build" != base-template ] || drains "readiness-$stage" "$build"
 }
 
 # How the wait polls (wait_store_block_index): whether any debt is owed every
@@ -1386,27 +1389,38 @@ kept_settle_dispatch() {
     fail "the ask kept count of dispatch did not settle on $1 (KEPT-SETTLE lines above)"
 }
 
-# The drain tables main's migrations add past 5b70d2ad. The one source rule's live and bootstrap
-# queues are drained by the forms duty, which every server starts with only a lease of its own
-# database (internal/dispatch/docs/refs_forms.go:29-35, 133-164; cmd/dispatch/startup_store_loops.go:86)
-# and which runs over the whole database once after a deploy; the seed's kinds still unread
-# (refs_one_source_seed_cursor) owe the bootstrap queue rows not written yet. The other two have
-# drains that no server here runs, so they are counted and not waited on: rows a window adds to
-# them are that side's own write cost.
-DRAIN_TABLES=(refs_one_source_owed refs_one_source_seed_owed delivery_owed_envelopes merge_window_base_moves_owed)
+# The drain tables main's migrations add past 5b70d2ad, named from the code at c565fefa. The one
+# source rule's live and bootstrap queues are drained by the forms duty, which every server starts
+# with only a lease of its own database (internal/dispatch/docs/refs_forms.go:29-35, 133-164;
+# cmd/dispatch/startup_store_loops.go:86) and which runs over the whole database once after a
+# deploy; the seed's kinds still unread (refs_one_source_seed_cursor) owe the bootstrap queue rows
+# not written yet. file_text owes each file's newest version a read of its bytes from the version's
+# insert (migration 20261224024627); the file text extractor, which every server starts with no
+# lease (cmd/dispatch/startup_store_loops.go:57), reads each owed row, and a read that fails, as one
+# of a file whose bytes the file store lacks does, leaves the row owed and retried for up to a day
+# (internal/dispatch/store/file_text.go:76-86). So its drain has ended once no owed row is untried
+# (FILE_TEXT_UNTRIED), not once none is owed. The other two have drains that no server here runs, so
+# they are counted and not waited on: rows a window adds to them are that side's own write cost.
+DRAIN_TABLES=(refs_one_source_owed refs_one_source_seed_owed file_text delivery_owed_envelopes merge_window_base_moves_owed)
+FILE_TEXT_UNTRIED="state = 'pending' and failures = 0"
 declare -gA DRAIN_UNWAITED=(
   [delivery_owed_envelopes]="not waited on: its drain, the delivery reconcile, idles without a GitHub App key, and the stack's Dispatch environment names no DISPATCH_APP_CLIENT_ID (internal/dispatch/delivery/reconcile.go:179-190, internal/dispatch/auth/app.go:54-58)"
   [merge_window_base_moves_owed]="not waited on: its drain, the merge window reconcile, starts only with DISPATCH_MERGE_WINDOW_REPOS, which the stack does not set (cmd/dispatch/startup_github_loops.go:123-132, settings.go:218-225)"
 )
 
-# drains WHEN BUILD [DB]: one DRAIN line per drain table of DB (dispatch): its rows, the bootstrap
-# queue's with the seed's unread kinds, and whether one_source_settle waits for it; or its absence,
-# as to_regclass reads it.
+# drains WHEN BUILD [DB]: one DRAIN line per drain table of DB (dispatch): its rows (file_text's owed
+# rows, with those untried), the bootstrap queue's with the seed's unread kinds, and whether
+# one_source_settle waits for it; or its absence, as to_regclass reads it.
 drains() {
   local when=$1 build=$2 db=${3:-dispatch} t n
   for t in "${DRAIN_TABLES[@]}"; do
     [ -n "$(q "$db" "select to_regclass('public.$t')")" ] || { say "DRAIN $when build=$build db=$db $t absent"; continue; }
-    n=$(q "$db" "select count(*) from public.$t") || fail "DRAIN $when build=$build: read $t on $db"
+    if [ "$t" = file_text ]; then
+      n="$(q "$db" "select count(*) from public.file_text where state = 'pending'") untried=$(q "$db" "select count(*) from public.file_text where $FILE_TEXT_UNTRIED")" ||
+        fail "DRAIN $when build=$build: read $t on $db"
+    else
+      n=$(q "$db" "select count(*) from public.$t") || fail "DRAIN $when build=$build: read $t on $db"
+    fi
     [ "$t" != refs_one_source_seed_owed ] ||
       n="$n seed_kinds_unread=$(q "$db" 'select count(*) from public.refs_one_source_seed_cursor where done_at is null')"
     say "DRAIN $when build=$build db=$db $t=$n ${DRAIN_UNWAITED[$t]:-waited on}"
@@ -1414,11 +1428,11 @@ drains() {
 }
 
 # one_source_settle BUILD WHEN [BOUND [DB]]: the DRAIN lines at WHEN-start, then a wait until the one
-# source rule's two queues and the seed's unread kinds read 0 three times 5 s apart (as c-write's and
-# c-page's settles wait), then the DRAIN lines at WHEN-end and ONE-SOURCE-SETTLED, its words kept in
-# ONE_SOURCE_SETTLED. A table DB (dispatch) lacks adds nothing. A read other than 0 once BOUND seconds
-# (ONE_SOURCE_SETTLE_SECONDS, 7,200) have passed stops the run; BOUND 0 holds a database that no
-# server drains to 0 at once.
+# source rule's two queues, the seed's unread kinds and the untried file texts read 0 three times 5 s
+# apart (as c-write's and c-page's settles wait), then the DRAIN lines at WHEN-end and
+# ONE-SOURCE-SETTLED, its words kept in ONE_SOURCE_SETTLED. A table DB (dispatch) lacks adds nothing.
+# A read other than 0 once BOUND seconds (ONE_SOURCE_SETTLE_SECONDS, 7,200) have passed stops the
+# run; BOUND 0 holds a database that no server drains to 0 at once.
 one_source_settle() {
   local build=$1 when=$2 bound=${3:-${ONE_SOURCE_SETTLE_SECONDS:-7200}} db=${4:-dispatch} started=$SECONDS calm=0 last=0 t term= n
   drains "$when-start" "$build" "$db"
@@ -1427,6 +1441,8 @@ one_source_settle() {
   done
   [ -z "$(q "$db" "select to_regclass('public.refs_one_source_seed_cursor')")" ] ||
     term+="${term:+ + }(select count(*) from public.refs_one_source_seed_cursor where done_at is null)"
+  [ -z "$(q "$db" "select to_regclass('public.file_text')")" ] ||
+    term+="${term:+ + }(select count(*) from public.file_text where $FILE_TEXT_UNTRIED)"
   if [ -z "$term" ]; then
     ONE_SOURCE_SETTLED="$db holds none, so nothing to wait for"
     say "ONE-SOURCE-SETTLED build=$build at=$when db=$db: $ONE_SOURCE_SETTLED"
@@ -1437,7 +1453,7 @@ one_source_settle() {
     if [ "$n" = 0 ]; then calm=$((calm + 1)); else calm=0; fi
     [ "$calm" -lt 3 ] || break
     [ "$n" = 0 ] || [ $((SECONDS - started)) -lt "$bound" ] ||
-      fail "ONE-SOURCE build=$build at=$when: $db's one source queues and the seed's unread kinds owe $n after $((SECONDS - started)) s (bound $bound s)"
+      fail "ONE-SOURCE build=$build at=$when: $db's one source queues, the seed's unread kinds and the untried file texts owe $n after $((SECONDS - started)) s (bound $bound s)"
     [ $((SECONDS - last)) -lt 60 ] || { say "ONE-SOURCE-SETTLE build=$build at=$when seconds=$((SECONDS - started)) owed=$n"; last=$SECONDS; }
     sleep 5
   done

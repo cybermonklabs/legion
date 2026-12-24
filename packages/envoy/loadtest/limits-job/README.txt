@@ -488,17 +488,22 @@ What run.sh does that the plan leaves to the Job
 - Main's drain tables past 5b70d2ad, read through to_regclass (a table a database lacks is named
   absent and adds nothing): the one source rule's live and bootstrap queues (refs_one_source_owed,
   refs_one_source_seed_owed, with the seed's kinds still unread in refs_one_source_seed_cursor),
-  which the forms duty of every server drains once over the whole database after a deploy, and
+  which the forms duty of every server drains once over the whole database after a deploy;
+  file_text, the owed read of each file's newest version, which the file text extractor of every
+  server drains, and where a failed read (a file whose bytes the file store lacks) stays owed and is
+  retried for up to a day, so its drain has ended once no owed row is untried (failures 0); and
   delivery_owed_envelopes and merge_window_base_moves_owed, whose drains no server here runs.
-  one_source_settle (lib.sh) waits until the one source queues and the unread kinds read 0 three
-  times 5 s apart (bound ONE_SOURCE_SETTLE_SECONDS, 7,200 s): the template before its swap (bound
-  TEMPLATE_READINESS_SECONDS), each side's settle before its c-v1-same capture, and the base's and
-  the control's windows after their reset; the restored copy must read 0 at once (bound 0). The
-  head's window waits for none: its fill window's load starts as its server starts, on a clone of a
-  template that owes none. Each wait prints DRAIN lines for the four tables at its start and end, its
-  rows or absent and whether it is waited on or why not, and ONE-SOURCE-SETTLED; each window and
-  each capture prints DRAIN lines after its runs too (<phase>-after-runs), so a row a run adds to a
-  table not waited on is that side's own write cost.
+  one_source_settle (lib.sh) waits until the one source queues, the unread kinds and the untried
+  file texts read 0 three times 5 s apart (bound ONE_SOURCE_SETTLE_SECONDS, 7,200 s): the template
+  before its swap (bound TEMPLATE_READINESS_SECONDS), so the stored copy owes none, each side's
+  settle before its c-v1-same capture, and the base's and the control's windows after their reset;
+  the restored copy must read 0 at once (bound 0). The head's window waits for none: its fill
+  window's load starts as its server starts, on a clone of a template that owes none. Each wait
+  prints DRAIN lines for the five tables at its start and end, its rows (file_text's owed rows and
+  untried=) or absent and whether it is waited on or why not, and ONE-SOURCE-SETTLED; the
+  template's block-index wait prints them with each READINESS count too (readiness-<stage>); each
+  window and each capture prints DRAIN lines after its runs too (<phase>-after-runs), so a row a run
+  adds to a table not waited on is that side's own write cost.
 - Readings beside the checks, none of which changes a read, its order, width, rate, window or bound
   (dispatch://INFRA-7290/comment/688026e5-4a69-416c-aa9d-12c99d3370a9):
   - Each side's c-v1-same capture, its warm reads included, resets pg_stat_statements before it

@@ -48,7 +48,7 @@ job_env() {
   FAILED_CHECKS=() FILE_STORE_BUCKET=loadtest-files RUN_ID=test POD_NAME=test-pod
   export TMPDIR
   eval "$(functions_of "$JOB/lib.sh" say fail urlenc get_object object_meta put_object upload verdict file_store_env drains one_source_settle)"
-  eval "$(sed -n -e '/^DRAIN_TABLES=/p' -e '/^declare -gA DRAIN_UNWAITED=(/,/^)/p' "$JOB/lib.sh")"
+  eval "$(sed -n -e '/^DRAIN_TABLES=/p' -e '/^FILE_TEXT_UNTRIED=/p' -e '/^declare -gA DRAIN_UNWAITED=(/,/^)/p' "$JOB/lib.sh")"
   # The file store's environment lines as start_file_store writes them, read from lib.sh itself.
   DISPATCH_ENV_BASE=$ROOT/dispatch-base.env
   grep -E '^(AWS_REGION|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY)=' "$JOB/lib.sh" > "$DISPATCH_ENV_BASE"
