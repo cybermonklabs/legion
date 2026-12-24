@@ -344,6 +344,30 @@ func writeThroughAPositionalField(ctx context.Context, db execer) error {
 	return err
 }
 
+type checkWriter struct {
+	read, write func(context.Context, execer) error
+}
+
+func NewCheckWriter(read, write func(context.Context, execer) error) *checkWriter {
+	return &checkWriter{read: read, write: write}
+}
+
+func (w *checkWriter) RawPoolIntoAnExceptedField(ctx context.Context, db *store.Pool) error {
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	return w.read(ctx, pool)
+}
+
+func (w *checkWriter) RawPoolIntoAField(ctx context.Context, db *store.Pool) error {
+	pool, err := db.Compaction()
+	if err != nil {
+		return err
+	}
+	return w.write(ctx, pool)
+}
+
 type tupleWriter struct {
 	write func(context.Context, execer) error
 }

@@ -18,6 +18,7 @@ var rawWriteExceptions = map[guardSite]string{
 	{"docs", "PgVersioned.writeCompaction"}:     "Compaction() folds document history in a snapshot and takes the room lock only to write, on the pool reserved for compaction.",
 	{"docs", "forgetCompactionCandidate"}:       "Compaction() removes a background sweep entry after rechecking it under the room lock.",
 	{"docs", "PgVersioned.appendRoomTx"}:        "RoomAppends() pipelines browser updates and the session lock on a connection reserved for room workers.",
+	{"docs", "schemaAdmission.canWrite"}:        "A socket's write check reads the caller's access to the room's project on the room-appends connection the append holds; it writes nothing.",
 	{"duty", "recordPassOn"}:                    "Leases().For reserves the worker's lease connection; this row records the boundary the leased pass has served.",
 	{"duty", "TryHold"}:                         "Leases().For isolates background holds; this statement admits one worker while no other worker holds the name.",
 	{"duty", "Hold.SetToken"}:                   "Leases().For isolates background holds; only the holder's row can receive its new fence token.",
@@ -54,6 +55,7 @@ func TestTheOneWayInCheckSeesWhatItGuards(t *testing.T) {
 		{"api/testdata/writeguards", "ExceptedSourceIntoHelpers"}: "The fixture's reason.",
 		{"api/testdata/writeguards", "compactionWorker.Start"}:    "The fixture's reason.",
 		{"api/testdata/writeguards", "acquireOrPool"}:             "The fixture's reason.",
+		{"api/testdata/writeguards", "checkWriter.read"}:          "The fixture's reason.",
 	})
 	assertGuardFinds(t, got,
 		"writeguards.RawHandler: a write handler reaches a raw transaction",
@@ -73,6 +75,7 @@ func TestTheOneWayInCheckSeesWhatItGuards(t *testing.T) {
 		`writeguards.parameterSweeper.SweepPool: raw write by Exec: "delete from artifacts where id = 'type parameter'"`,
 		`writeguards.writeThroughAPositionalField: raw write by Exec: "delete from artifacts where id = 'positional'"`,
 		"writeguards.tupleWriter.RawPoolIntoAFieldFromATuple: raw pgx value pool (*pgxpool.Pool) escapes the trace at internal/dispatch/api/testdata/writeguards/guards.go:",
+		"writeguards.checkWriter.RawPoolIntoAField: raw pgx value pool (*pgxpool.Pool) escapes the trace at internal/dispatch/api/testdata/writeguards/guards.go:",
 		`writeguards.WriteOnAPoolAnExceptedHelperReturns: raw write by Exec: "delete from artifacts where id = 'returned'"`,
 		`writeguards.writeOnAPassedPool: raw write by Exec: "delete from artifacts where id = 'passed'"`,
 		"writeguards.beginOnATupleArgument: raw transaction opened by (*github.com/jackc/pgx/v5/pgxpool.Pool).Begin",
@@ -84,6 +87,8 @@ func TestTheOneWayInCheckSeesWhatItGuards(t *testing.T) {
 		case "writeguards.ExceptedSourceIntoHelpers", "writeguards.writeForAnExceptedSource", "writeguards.writeInATransactionOnAnExceptedPool",
 			"writeguards.writeOnAnExceptedPool", "writeguards.acquireOrPool":
 			t.Errorf("a raw value an exception covers was refused: %s: %s", d.fn.site, d.why)
+		case "writeguards.checkWriter.RawPoolIntoAnExceptedField":
+			t.Errorf("a raw value passed to an excepted function-typed field was refused: %s", d.why)
 		case "writeguards.fieldWriter.RawPoolIntoAnUnassignedField":
 			t.Errorf("a raw value passed to a function-typed field no code assigns was refused: %s", d.why)
 		case "writeguards.WriteOnAParameterNoServerCodePasses":
@@ -193,7 +198,7 @@ func (s *writeGuardGraph) oneWayIn(checked []*lockFunction, reached map[*lockFun
 			}
 		}
 	}
-	return append(out, s.rawEscapes(checked, reached, judgeFor)...)
+	return append(out, s.rawEscapes(checked, reached, judgeFor, reasons)...)
 }
 
 type guardTxOptions struct{ readOnly, snapshot bool }
