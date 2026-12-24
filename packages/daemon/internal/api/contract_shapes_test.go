@@ -1176,6 +1176,8 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.commits"}:            "the checkout count was optional",
 	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.refusal"}:            "the checkout refusal was optional",
 	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.workingCopyChanged"}: "the checkout flag was optional",
+	{answer: AnswerState, path: "projectRelease.result.sandboxes.*.asked"}: "no-sandbox-check (20261224003906): a project release asks no role; " +
+		"every reader since project-release (20261221094715) takes the list as optional (asked: z.array(...).optional())",
 }
 
 func optionalKeyNoLongerWritten(answer AnswerID, path string) bool {
