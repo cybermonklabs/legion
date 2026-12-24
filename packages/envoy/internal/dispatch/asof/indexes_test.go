@@ -47,6 +47,7 @@ import (
 // after the cut. The plan of each read, bound to a cut amid the seeded events, is what this test
 // holds.
 func TestTheShadowsUseTheirIndexes(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	seedIndexedReads(t, w)
 	cut := mustCut(t, "2026-11-01T01:40:00Z")
@@ -395,6 +396,7 @@ func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map
 // amid them, and one near their end, where 36 of them are after the cut. Each runs on the
 // statistics of a log of production's size (postEditStatistics).
 func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	seedIndexedReads(t, w)
 	for _, statement := range postEditStatistics {

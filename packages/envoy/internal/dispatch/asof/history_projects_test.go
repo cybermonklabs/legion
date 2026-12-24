@@ -432,7 +432,7 @@ func requireProjectsHistoryCount(w world, what, where string, want int) {
 }
 
 func projectsRules() []historyRuleRow {
-	nothing := func(world) {}
+	var nothing historyStep
 	quiet := func(w world) {
 		w.t.Helper()
 		beginDefaultRepositories(w)

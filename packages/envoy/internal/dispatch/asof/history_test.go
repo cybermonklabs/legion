@@ -465,12 +465,15 @@ func TestAPickedEntityReadsItsHistoryAtACut(t *testing.T) {
 // (store.FillHistory) records itself done in the gate the reads take. A run that writes nothing
 // before the triggers, or nothing before the fill, starts from a template already migrated through
 // them (historyStart). The cuts are each time T the workload holds, at T - 1µs, T and T + 1µs:
-// each event's created_at and each time the entity's times name. Then each non-event rule of the
-// shadow holds its payload and its cut fixed, sets the rule's source in each variant, and compares
-// the payload derivation with the history reader in each. Each variant runs on a database of its
-// own, beside the others. This test runs the entities that no group of the tests below names, and
-// fails where a group names a table that no registered history holds or two groups name one table;
-// each test's variants fit a test case's time.
+// each event's created_at and each time the entity's times name; each reader is one statement with
+// the cut its parameter, planned once for each comparison. Then each non-event rule of the shadow
+// holds its payload and its cut fixed, sets the rule's source in each variant, and compares the
+// payload derivation with the history reader in each. Each workload variant runs on a database of
+// its own, beside the others. A rule's variants that leave its source as seeded only read, so they
+// run in turn on one database, and then one variant that sets the source after the fill; each other
+// variant runs on a database of its own. This test runs the entities that no group of the tests
+// below names, and fails where a group names a table that no registered history holds or two
+// groups name one table; each test's variants fit a test case's time.
 //
 //nolint:paralleltest // it runs alone, so that its own variants hold the binary's parallel slots and it ends within the 60 s case cap.
 func TestAVersionBeforeTheHistoryAnswersAtItsCut(t *testing.T) {
@@ -576,23 +579,35 @@ func versionsBeforeTheHistoryAnswerAtTheirCut(t *testing.T, tables []string) {
 			for _, rule := range entity.rules {
 				t.Run(rule.name, func(t *testing.T) {
 					t.Parallel()
-					for _, variant := range rule.variants {
+					shared, alone := sharedRuleVariants(rule.variants)
+					for _, variant := range alone {
 						t.Run(variant.name, func(t *testing.T) {
 							t.Parallel()
 							r := openHistoryRun(t, entity, theReleaseBeforeTheHistory)
 							rule.seed(r.w)
 							if variant.beforeTheTrigger {
-								variant.vary(r.w)
+								variant.apply(r.w)
 							}
 							r.applyTriggers()
 							r.applyFill()
 							if !variant.beforeTheTrigger {
-								variant.vary(r.w)
+								variant.apply(r.w)
 							}
-							r.requireTheRecordSet()
-							stage := rule.name + ", " + variant.name
-							r.compare(stage, rule.cut)
-							r.requirePins(stage, historyPin{cut: rule.cut, read: rule.read, args: rule.args, want: variant.want})
+							r.requireTheRule(rule, variant)
+						})
+					}
+					if len(shared) == 0 {
+						return
+					}
+					base := openHistoryRun(t, entity, theReleaseBeforeTheHistory)
+					rule.seed(base.w)
+					base.applyTriggers()
+					base.applyFill()
+					for _, variant := range shared {
+						t.Run(variant.name, func(t *testing.T) {
+							r := base.on(t)
+							variant.apply(r.w)
+							r.requireTheRule(rule, variant)
 						})
 					}
 				})
@@ -607,9 +622,8 @@ func versionsBeforeTheHistoryAnswerAtTheirCut(t *testing.T, tables []string) {
 // where the entity's owners select the event and none where they do not; the fill, run over the
 // same event, writes the row the trigger wrote; the row copies the event's id, seq, created_at,
 // type and owners; and each typed column the entity takes from a payload member holds that member.
-//
-//nolint:paralleltest // it runs alone, as TestAVersionBeforeTheHistoryAnswersAtItsCut does.
 func TestTheHistoryTakesEveryPayloadShapeProductionHolds(t *testing.T) {
+	t.Parallel()
 	w := newWorld(t)
 	defaults := &columnDefaults{w: w, values: map[string]any{}}
 	captured := map[string]bool{}

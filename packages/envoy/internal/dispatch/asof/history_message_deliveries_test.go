@@ -53,7 +53,7 @@ func messageDeliveryAt(message, clock, want string) historyPin {
 func init() {
 	issue := issueOwned(postsIssue)
 	direct := owner{}
-	nothing := func(world) {}
+	var nothing historyStep
 	set := func(statement string, args ...any) historyStep {
 		return func(w world) { w.exec(statement, args...) }
 	}

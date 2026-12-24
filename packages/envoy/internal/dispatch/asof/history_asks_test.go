@@ -622,7 +622,7 @@ func asksWorkload() []historyWorkloadRow {
 }
 
 func asksRules() []historyRuleRow {
-	nothing := func(world) {}
+	var nothing historyStep
 	seedResolvedWithAnswer := func(w world) {
 		seedAsks(w)
 		resolved := askAnswered(seededAsk(questionAskID), asksClock("09:30:00"))
@@ -884,7 +884,7 @@ func askFollowersWorkload() []historyWorkloadRow {
 }
 
 func askFollowersRules() []historyRuleRow {
-	nothing := func(world) {}
+	var nothing historyStep
 	return []historyRuleRow{
 		{
 			name: "an ask removed since has no follower in the shadow",

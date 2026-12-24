@@ -57,7 +57,7 @@ func commentDeliveryAt(comment, clock, want string) historyPin {
 func init() {
 	issue := issueOwned(postsIssue)
 	document := artifactOwned(postsDocument)
-	nothing := func(world) {}
+	var nothing historyStep
 	set := func(statement string, args ...any) historyStep {
 		return func(w world) { w.exec(statement, args...) }
 	}

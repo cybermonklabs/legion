@@ -397,7 +397,7 @@ func artifactsWorkload() []historyWorkloadRow {
 }
 
 func artifactsRules() []historyRuleRow {
-	nothing := func(world) {}
+	var nothing historyStep
 	seedRenamed := func(w world) {
 		seedDocuments(w)
 		renameDocument(w, issueOwned(docsIssue), notesArtifact("plan-b.md"), "plan.md", docsClock("10:00:00"))

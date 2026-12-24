@@ -16,6 +16,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -121,6 +123,30 @@ type historyRuleVariant struct {
 	vary             historyStep
 	beforeTheTrigger bool
 	want             any
+}
+
+func (v historyRuleVariant) apply(w world) {
+	if v.vary != nil {
+		v.vary(w)
+	}
+}
+
+func sharedRuleVariants(variants []historyRuleVariant) (shared, alone []historyRuleVariant) {
+	varied := -1
+	for index, variant := range variants {
+		switch {
+		case variant.vary == nil:
+			shared = append(shared, variant)
+		case varied < 0 && !variant.beforeTheTrigger:
+			varied = index
+		default:
+			alone = append(alone, variant)
+		}
+	}
+	if varied >= 0 {
+		shared = append(shared, variants[varied])
+	}
+	return shared, alone
 }
 
 type historyShapeColumn struct {
@@ -331,6 +357,20 @@ func openHistoryRun(t *testing.T, entity *historyEntity, start historyStart) *hi
 	return &historyRun{t: t, w: world{t: t, database: start.open(t)}, entity: entity, versions: versions, gate: store.NewHistoryGate()}
 }
 
+func (r *historyRun) on(t *testing.T) *historyRun {
+	run := *r
+	run.t, run.w = t, r.w.on(t)
+	return &run
+}
+
+func (r *historyRun) requireTheRule(rule historyRuleRow, variant historyRuleVariant) {
+	r.t.Helper()
+	r.requireTheRecordSet()
+	stage := rule.name + ", " + variant.name
+	r.compare(stage, rule.cut)
+	r.requirePins(stage, historyPin{cut: rule.cut, read: rule.read, args: rule.args, want: variant.want})
+}
+
 func (r *historyRun) applyTriggers() {
 	r.t.Helper()
 	ctx := context.Background()
@@ -472,9 +512,11 @@ const historyDifferencesShown = 20
 
 func (r *historyRun) compare(stage string, extra ...string) {
 	r.t.Helper()
+	cuts := r.cuts(extra...)
+	payloads, reads := r.rowsAtEachCut(cuts, 0), r.rowsAtEachCut(cuts, r.gate.Done())
 	var differences []string
-	for _, cut := range r.cuts(extra...) {
-		payload, read := r.rowsAt(cut, 0), r.rowsAt(cut, r.gate.Done())
+	for at, cut := range cuts {
+		payload, read := payloads[at], reads[at]
 		for _, key := range slices.Sorted(mapKeys(payload, read)) {
 			olds, news := payload[key], read[key]
 			switch {
@@ -507,21 +549,51 @@ func (r *historyRun) compare(stage string, extra ...string) {
 	}
 }
 
-func (r *historyRun) rowsAt(cut asof.Cut, histories store.HistoryDone) map[string][]map[string]any {
-	r.t.Helper()
-	member := asof.ShadowsWith(cut, histories, r.entity.table)
-	texts := r.texts("with " + member + "\nselect to_jsonb(s)::text from " + r.entity.table + " s")
-	slices.Sort(texts)
-	rows := map[string][]map[string]any{}
-	for _, text := range texts {
-		var row map[string]any
-		if err := json.Unmarshal([]byte(text), &row); err != nil {
-			r.t.Fatalf("decode a row of %s: %v", r.entity.table, err)
-		}
-		key := r.entity.keyOf(row)
-		rows[key] = append(rows[key], row)
+var cutParameterSentinel = asof.CutAt(time.Date(1999, 12, 31, 23, 58, 59, 987654000, time.UTC))
+
+func cutParameterShadow(t *testing.T, histories store.HistoryDone, table string) string {
+	t.Helper()
+	member := asof.ShadowsWith(cutParameterSentinel, histories, table)
+	if !strings.Contains(member, cutParameterSentinel.Literal()) {
+		t.Fatalf("the shadow of %s writes no cut literal (%s) to bind as a parameter", table, cutParameterSentinel.Literal())
 	}
-	return rows
+	return strings.ReplaceAll(member, cutParameterSentinel.Literal(), "$1::timestamptz")
+}
+
+func (r *historyRun) rowsAtEachCut(cuts []asof.Cut, histories store.HistoryDone) []map[string][]map[string]any {
+	r.t.Helper()
+	ctx := context.Background()
+	tx, err := r.w.database.Pool.Begin(ctx)
+	if err != nil {
+		r.t.Fatalf("begin the reads of %s at each cut: %v", r.entity.table, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
+		r.t.Fatalf("plan the reads of %s at each cut once: %v", r.entity.table, err)
+	}
+	statement := "with " + cutParameterShadow(r.t, histories, r.entity.table) + "\nselect to_jsonb(s)::text from " + r.entity.table + " s"
+	answers := make([]map[string][]map[string]any, len(cuts))
+	for index, cut := range cuts {
+		rows, err := tx.Query(ctx, statement, cut.String())
+		if err != nil {
+			r.t.Fatalf("read %s at the cut %s: %v", r.entity.table, cut, err)
+		}
+		texts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			r.t.Fatalf("read %s at the cut %s: %v", r.entity.table, cut, err)
+		}
+		slices.Sort(texts)
+		answers[index] = map[string][]map[string]any{}
+		for _, text := range texts {
+			var row map[string]any
+			if err := json.Unmarshal([]byte(text), &row); err != nil {
+				r.t.Fatalf("decode a row of %s: %v", r.entity.table, err)
+			}
+			key := r.entity.keyOf(row)
+			answers[index][key] = append(answers[index][key], row)
+		}
+	}
+	return answers
 }
 
 func (r *historyRun) requirePins(stage string, pins ...historyPin) {

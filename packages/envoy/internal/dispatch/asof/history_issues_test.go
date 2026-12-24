@@ -453,7 +453,7 @@ func issuesWorkload() []historyWorkloadRow {
 }
 
 func issuesRules() []historyRuleRow {
-	nothing := func(world) {}
+	var nothing historyStep
 	matches := `select (search @@ to_tsquery('english', 'zebra'))::text from issues where key = $1`
 	return []historyRuleRow{
 		{

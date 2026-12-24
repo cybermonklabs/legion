@@ -70,6 +70,7 @@ var shapeReaders = map[string]func(*shapeSeed){
 // First the inventory: each row of the shape list whose type the shadows name has a reader here
 // and its captured event, and each captured event is such a row.
 func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
+	t.Parallel()
 	named := eventTypesTheShadowsName()
 	captured := map[string]bool{}
 	for _, name := range payloadFixtureNames(t) {

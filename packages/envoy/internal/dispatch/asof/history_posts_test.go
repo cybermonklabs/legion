@@ -311,7 +311,7 @@ func (p historyPost) editOf(id, body, clock string) historyStep {
 
 func (p historyPost) postRules() []historyRuleRow {
 	issue := issueOwned(postsIssue)
-	nothing := func(world) {}
+	var nothing historyStep
 	edited := func(w world) {
 		w.t.Helper()
 		for _, step := range []historyStep{seedPostsOwners, postHistoryBeganAt("09:00:00"), p.create(postA, issue, "A", postsMade),
@@ -400,7 +400,7 @@ const (
 )
 
 func (p historyPost) rowRules(edited historyStep) []historyRuleRow {
-	nothing := func(world) {}
+	var nothing historyStep
 	bob := `{"kind":"user","id":"bob"}`
 	if p.table == "comments" {
 		return []historyRuleRow{
