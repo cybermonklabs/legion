@@ -64,6 +64,16 @@ const LISTS: Record<
     all: "AllFanoutRebuildGapKinds",
     doc: "FanoutRebuildGapKind is the kind of a gap marker a rebuild owes before any later copy (FanoutRebuildGap): stream_replaced, naming an identity of ENVOY_MAILBOXES a restore gave or one of ENVOY_NOTIFICATIONS a restore replaced, and retention, at the first source after the checkpoint that the stream no longer holds. Generated from FANOUT_REBUILD_GAP_KINDS.",
   },
+  cursor_phase: {
+    type: "FanoutCursorPhase",
+    all: "AllFanoutCursorPhases",
+    doc: "FanoutCursorPhase is the phase of a source's mailbox writes that the checkpoint's cursor names (FanoutCheckpoint.CursorPhase): copy, the source's copies and the withheld markers in their place, then each kind of marker the source owes, registration, rebuild_complete and term, and each gap marker by its gap kind. Generated from FANOUT_CURSOR_PHASES.",
+  },
+  project_visibility: {
+    type: "FanoutProjectVisibility",
+    all: "AllFanoutProjectVisibilities",
+    doc: "FanoutProjectVisibility is a project's visibility in force for a partition (FanoutAuthorityState.PassVisibility): public or private, as the newest trusted pass line the partition read gave it. Generated from PROJECT_VISIBILITIES.",
+  },
 };
 
 /** The Go name of each fan-out bound; a bound added in TypeScript fails here until it has one. */

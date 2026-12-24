@@ -9,6 +9,14 @@
       "name": "a nonce of a later release, whose field this one does not know is kept",
       "value": "{\"tries\":2,\"settle_seq\":1,\"nonce\":\"0123456789abcdef0123456789abcdef\"}",
       "encoded": "{\"nonce\":\"0123456789abcdef0123456789abcdef\",\"settle_seq\":1,\"tries\":2}"
+    },
+    {
+      "name": "the nonce at FanoutNonceMaxBytes, each field at its longest",
+      "value": "{\"nonce\":\"ffffffffffffffffffffffffffffffff\",\"settle_seq\":9007199254740991,\"source_stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"source_seq\":9007199254740991,\"phase\":\"rebuild_complete\",\"mailbox_hash\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\"}"
+    },
+    {
+      "name": "a nonce that names its owning source, its phase and its mailbox hash",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":9184,\"phase\":\"copy\",\"mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}"
     }
   ],
   "refused": [
@@ -35,6 +43,26 @@
     {
       "name": "a nonce of 31 characters",
       "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f2\",\"settle_seq\":9184}"
+    },
+    {
+      "name": "a mailbox hash of 63 characters",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":9184,\"phase\":\"copy\",\"mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a0\"}"
+    },
+    {
+      "name": "a mailbox hash in upper case",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":9184,\"phase\":\"copy\",\"mailbox_hash\":\"9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08\"}"
+    },
+    {
+      "name": "a phase outside the cursor's phases",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":9184,\"phase\":\"gap\",\"mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}"
+    },
+    {
+      "name": "an owning source with no mailbox hash",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":9184,\"phase\":\"copy\"}"
+    },
+    {
+      "name": "an owning source at sequence 0",
+      "value": "{\"nonce\":\"5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21\",\"settle_seq\":9184,\"source_stream_id\":\"src-1\",\"source_seq\":0,\"phase\":\"copy\",\"mailbox_hash\":\"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\"}"
     },
     {
       "name": "a nonce that is null",
