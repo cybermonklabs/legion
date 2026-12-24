@@ -55,6 +55,10 @@ private theorem tickNativeStable (s : RuleRunner.State)
 private def sample (s : RuleRunner.State) (n : Nat) : RuleRunner.State :=
   {s with fleet := {s.fleet with now := s.fleet.now + n}}
 
+private theorem sampleZero (s : RuleRunner.State) : sample s 0 = s := rfl
+
+private theorem sampleGap (s : RuleRunner.State) (n : Nat) : (sample s n).gap = s.gap := rfl
+
 private theorem sampleStep (base : RuleRunner.State) (n : Nat) {limits : Limits}
     (configured : base.native.limits = some limits) (quiet : base.native.pendingInput = none)
     (noRelease : base.native.pendingRelease = none) (gap : base.gap = none) (mode : base.modeIssue = none)
@@ -83,19 +87,6 @@ def lateReverseLegacyClockTail (merge : OpaqueMerge.State) (transport : RuleRunn
     obtain ⟨configured, quiet, noRelease, gap, mode, _, noWorker⟩ := lateReverseAbortedCanIdle merge
     exact ⟨sampleStep (lateReverseAborted merge) n configured quiet noRelease gap mode noWorker, rfl,
       Or.inr (Or.inl (by simp [RuleRunner.Rules.allowsNormal, sample, quiet]))⟩
-
-/-- No native mode, run, or slot is introduced by clock progress on this tail. -/
-theorem lateReverseClockTailKeepsLegacy (merge : OpaqueMerge.State) (transport : RuleRunner.SenderState) (n : Nat) :
-    let r := lateReverseLegacyClockTail merge transport
-    r.state 0 = lateReverseAborted merge ∧
-    ((r.state n).native.drain.ledger (timed (r.state n)) 0).phase = .active .a1 ∧
-    (world (r.state n)).currentArchitect ⟨0, 0⟩ 3 ∧
-    NativeDutyDrain.source (timed (r.state n)) (.work 9) = some ⟨⟨0, 0⟩, 0, 1, none⟩ ∧
-    (timed (r.state n)).now = (timed (r.state 0)).now + n := by
-  refine ⟨rfl, ?_, ?_, ?_, rfl⟩
-  · exact (lateReverseAbortedCanIdle merge).2.2.2.2.2.1
-  · exact lateReverseAbortedReader merge
-  · exact lateReverseAbortedSource merge
 
 
 private abbrev grant : RuleRunner.RequestRef := .grant 3
@@ -165,14 +156,26 @@ def lateReversePrefix (merge : OpaqueMerge.State) : Prefix Original 34 where
   senderEvent := prefixSenderEvent
   valid := prefixEdge merge
 
+private theorem clockTailStartsAtAbort (merge : OpaqueMerge.State) :
+    (lateReverseLegacyClockTail merge receivedGrant).state 0 = lateReverseAborted merge :=
+  sampleZero (lateReverseAborted merge)
+
+private theorem tapeEndsAtAbort (merge : OpaqueMerge.State) :
+    (lateReversePrefix merge).state 34 = lateReverseAborted merge := rfl
+
+private theorem clockTailJoinsTape (merge : OpaqueMerge.State) :
+    (lateReverseLegacyClockTail merge receivedGrant).state 0 = (lateReversePrefix merge).state 34 :=
+  (clockTailStartsAtAbort merge).trans (tapeEndsAtAbort merge).symm
+
 def lateReverseRun (merge : OpaqueMerge.State) : Runner Original :=
   (lateReversePrefix merge).join (lateReverseLegacyClockTail merge receivedGrant) rfl
-    rfl rfl
+    (clockTailJoinsTape merge) rfl
 
 theorem lateReverseRunFirstExecutable (merge : OpaqueMerge.State) :
     FirstExecutable (lateReverseRun merge) 30 ⟨0, 0⟩ (.work 9) := by
   unfold lateReverseRun
-  have shares := ((lateReversePrefix merge).joinBefore (lateReverseLegacyClockTail merge receivedGrant) rfl rfl rfl).1
+  have shares := ((lateReversePrefix merge).joinBefore (lateReverseLegacyClockTail merge receivedGrant) rfl
+    (clockTailJoinsTape merge) rfl).1
   obtain ⟨first, earlier⟩ := lateReverseTapeFirstExecutable merge
   refine ⟨?_, ?_⟩
   · rw [(shares 30 (by decide)).1]
@@ -185,7 +188,6 @@ theorem lateReverseRunFirstExecutable (merge : OpaqueMerge.State) :
 #print axioms lateReverseRun
 #print axioms lateReverseRunFirstExecutable
 #print axioms lateReverseLegacyClockTail
-#print axioms lateReverseClockTailKeepsLegacy
 
 private def root : EscalationKey := ⟨0, 0⟩
 private def heldSlot : Admission.Reservation := ⟨3, root, ⟨1, 0⟩, .needsGrant⟩
@@ -233,7 +235,7 @@ private theorem idleFleet (merge : OpaqueMerge.State) (n : Nat) :
     funext i
     by_cases same : i = 0
     · subst i; rfl
-    · exact lateReverseAbortedHasNoOtherIssue merge i same
+    · simpa only [put, same, ite_false] using lateReverseAbortedHasNoOtherIssue merge i same
   case asked =>
     intro id ask authored
     have matched :
@@ -358,7 +360,7 @@ private theorem noWork {f : TimedFleet.State} {part : Part} {e : WorkAction} {t 
       obtain ⟨_, _, present, _⟩ := ‹(DispatchDuty.deliver report).effect.ready _›
       exact absent (idle.reports report) present
     | commit issue k =>
-      obtain ⟨_, _, _, _, _, _, _, _, authored, _⟩ := ‹(DispatchDuty.commit issue k).effect.ready _›
+      obtain ⟨_, _, _, _, _, _, authored, _⟩ := ‹(DispatchDuty.commit issue k).effect.ready _›
       exact absent (idle.decisions issue) authored
   all_goals exact absent (idle.workRequests _) (by assumption)
 
@@ -387,14 +389,10 @@ private theorem noTimed {s : RuleRunner.State} {t : TimedFleet.State} {part : Pa
         all_goals exact absent (idle.terminal _) (by assumption)
     case start =>
       simp [RuleRunner.Rules.permitsNativeFleet, cfg] at permit
-      rcases permit.2.2.2.1 with owned | mutant
-      · exact idleNoNativeOwner (pre ▸ idle) _ owned
-      · cases mutant
+      exact idleNoNativeOwner (pre ▸ idle) _ permit.2.2.2.1
     case worker =>
       simp [RuleRunner.Rules.permitsNativeFleet, cfg] at permit
-      rcases permit.2.2.2.1 with owned | mutant
-      · exact idleNoNativeOwner (pre ▸ idle) _ owned
-      · cases mutant
+      exact idleNoNativeOwner (pre ▸ idle) _ permit.2.2.2.1
     case send => exact notPending idle (by assumption)
     case timeout => exact notPending idle (by assumption)
     case retire => exact notPending idle (by assumption)
@@ -429,7 +427,7 @@ private theorem noTimedOffer (merge : OpaqueMerge.State) (n : Nat) {p e label t}
   have configured : (sample (lateReverseAborted merge) n).native.limits = some {} :=
     (lateReverseAbortedCanIdle merge).1
   have gap : (sample (lateReverseAborted merge) n).gap = none :=
-    (lateReverseAbortedCanIdle merge).2.2.2.1
+    (sampleGap _ n).trans (lateReverseAbortedCanIdle merge).2.2.2.1
   rcases labelRoutes selected need with rfl | rfl
   · exact noPlain configured (idleFleet merge n) need step
   · obtain ⟨_, found⟩ := stepGap step
@@ -734,7 +732,7 @@ theorem lateReverseLegacyTailTemporal (merge : OpaqueMerge.State) : Temporal (se
 #print axioms lateReverseLegacyTailTemporal
 
 private abbrev joinedBefore (merge : OpaqueMerge.State) :=
-  (lateReversePrefix merge).joinBefore (sealedTail merge) rfl rfl rfl
+  (lateReversePrefix merge).joinBefore (sealedTail merge) rfl (clockTailJoinsTape merge) rfl
 
 private theorem joinedAfter (merge : OpaqueMerge.State) (n : Nat) (later : 34 ≤ n) :
     (lateReverseRun merge).state n = sealedSample merge (n - 34) ∧
@@ -742,10 +740,12 @@ private theorem joinedAfter (merge : OpaqueMerge.State) (n : Nat) (later : 34 �
     (lateReverseRun merge).senderEvent n = none := by
   obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le later
   unfold lateReverseRun
-  refine ⟨?_, (lateReversePrefix merge).joinOwnerAtTail (sealedTail merge) rfl rfl rfl offset,
-    (lateReversePrefix merge).joinEventAtTail (sealedTail merge) rfl rfl rfl offset,
-    (lateReversePrefix merge).joinSenderEventAtTail (sealedTail merge) rfl rfl rfl offset⟩
-  rw [(lateReversePrefix merge).joinStateAtTail (sealedTail merge) rfl rfl rfl offset]
+  let p := lateReversePrefix merge
+  let agrees := clockTailJoinsTape merge
+  refine ⟨?_, p.joinOwnerAtTail (sealedTail merge) rfl agrees rfl offset,
+    p.joinEventAtTail (sealedTail merge) rfl agrees rfl offset,
+    p.joinSenderEventAtTail (sealedTail merge) rfl agrees rfl offset⟩
+  rw [p.joinStateAtTail (sealedTail merge) rfl agrees rfl offset]
   simp only [Nat.add_sub_cancel_left]
 
 private theorem prefixRelease (merge : OpaqueMerge.State) : (lateReversePrefix merge).ReleaseCarry := by
@@ -758,8 +758,8 @@ private theorem prefixRelease (merge : OpaqueMerge.State) : (lateReversePrefix m
 /-- The clock continuation is attached to the actual original prefix,
 after the finite grant exchange has completed. -/
 theorem lateReverseRunTemporal (merge : OpaqueMerge.State) : Temporal (lateReverseRun merge) :=
-  (lateReversePrefix merge).temporalJoin (sealedTail merge) rfl rfl rfl (prefixRelease merge)
-    (lateReverseLegacyTailTemporal merge)
+  (lateReversePrefix merge).temporalJoin (sealedTail merge) rfl (clockTailJoinsTape merge) rfl
+    (prefixRelease merge) (lateReverseLegacyTailTemporal merge)
 
 private def entryFor (owner : Part) : RuleRunner.Event → Option Input
   | .fleet (.base (.engine (.engine (.create id)))) => some (.dispatch (.base (.engine (.engine (.create id)))))
