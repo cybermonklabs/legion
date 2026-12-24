@@ -135,7 +135,7 @@ func New(settings Settings, deps Deps) (*Probe, error) {
 		settings: settings, clock: deps.Clock, lookup: deps.Lookup, log: log,
 		out: &output{w: deps.Stdout}, registry: registry, series: newSeries(registry, deps.Clock), heartbeat: heartbeat,
 		instance: id.New(), epoch: id.New(), run: id.New(), wantRole: true, ctx: context.Background(),
-		afterRetry: func(delay time.Duration, fire func()) { time.AfterFunc(delay, fire) },
+		afterRetry: func(delay time.Duration, fire func()) { deps.Clock.AfterFunc(delay, fire) },
 	}
 	for i := range p.paths {
 		p.paths[i].pending = map[uint64]*message{}
@@ -222,7 +222,7 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 // registrations go on every heartbeat on the real clock, and a heartbeat that registers the
 // session reads its landed claim back and claims the role again at once where the listener lost
 // the claim (readBackClaim). A session whose registration the listener refuses or does not answer
-// registers again 20 to 40 s later, on the real clock and on top of the heartbeat, and again after
+// registers again 20 to 40 s later, on top of the heartbeat, and again after
 // each retry that does not land, until one lands; a claim the listener refuses or does not answer
 // is made again the same way, at the session's retry, until one lands. Once ctx ends no retry
 // registers or claims. A hub it cannot dial or an address it cannot serve on ends it with the
