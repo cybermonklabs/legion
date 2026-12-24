@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -313,26 +312,6 @@ func capabilityLiveCredential(t *testing.T, credentials []openAPILiveCredential,
 	}
 	t.Fatalf("no credential class %s", name)
 	return openAPILiveCredential{}
-}
-
-func openAPILiveBinary(t *testing.T, setting string) string {
-	t.Helper()
-	raw := os.Getenv(setting)
-	if raw == "" {
-		t.Fatalf("%s must name a built executable", setting)
-	}
-	path, err := filepath.Abs(raw)
-	if err != nil {
-		t.Fatalf("%s: %v", setting, err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("%s: %v", setting, err)
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
-		t.Fatalf("%s=%s is not an executable file", setting, path)
-	}
-	return path
 }
 
 type openAPILiveCredential struct {

@@ -304,6 +304,9 @@ var capabilityMatrixDocumentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_doc_edit", state: "under-a-precondition",
 		lookup: matrixDocument(matrixEdited), policy: map[string]any{"ops": matrixEditOps, "precondition": map[string]any{"document": "sha256:the-matrix-read-another"}},
 		want: matrixIssuesWant(wantRuleAtCall("PRECONDITION_FAILED"), nil)},
+	{tool: "dispatch_doc_edit", state: "precondition-naming-no-token",
+		lookup: matrixDocument(matrixEdited), policy: map[string]any{"ops": matrixEditOps, "precondition": map[string]any{}},
+		want: matrixIssuesWant(wantDenied("INVALID_PRECONDITION"), nil)},
 	{tool: "dispatch_doc_edit", state: "replace-naming-no-with",
 		lookup: matrixDocument(matrixEdited), policy: map[string]any{"ops": []any{map[string]any{"op": "replace", "find": "alpha"}}},
 		want:       matrixIssuesWant(wantDenied("REPLACE_FIELDS"), nil),
@@ -475,6 +478,7 @@ var _ = capabilityMatrixStates{
 	"api.refuseClosed":           {cases: []string{"dispatch_doc_edit/of-a-closed-issue", "dispatch_request_approval/of-a-closed-issue", "dispatch_plan_approve/of-a-closed-issue", "dispatch_artifact_delete/of-a-closed-issue"}},
 	"api.resolveDocumentReferenceMatch": {noInput: "dispatch_doc_edit, dispatch_request_approval and dispatch_plan_approve bind routes that name their document by {id} alone, " +
 		"so the read of the document a step's path names (loadDocumentOfPath) never takes its {key} and {slug} branch"},
+	"api.tokenlessPreconditionRefusal": {cases: []string{"dispatch_doc_edit/precondition-naming-no-token"}},
 	"api.sessionActorOf": {cases: []string{"dispatch_doc_edit/actor-of-another-session", "dispatch_request_approval/actor-of-another-session",
 		"dispatch_plan_approve/actor-of-another-session", "dispatch_artifact_restore/actor-of-another-session"}},
 	"api.approvedDocumentRefusal":         {cases: []string{"dispatch_request_approval/not-a-document"}},
