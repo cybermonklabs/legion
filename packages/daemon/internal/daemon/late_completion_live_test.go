@@ -719,9 +719,8 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 	t := r.t
 	t.Helper()
 	token := r.token(role)
-	r.await(fmt.Sprintf("the %s's last turn to end", role), time.Minute, func() bool {
-		state := r.claim(token).State
-		return state == string(supervise.StateIdle) || state == string(supervise.StateReady)
+	r.await(fmt.Sprintf("the %s to stand between turns holding no task its agent has not taken", role), time.Minute, func() bool {
+		return freeForAnOperatorTask(r.claim(token))
 	})
 	call := r.panes[token].arm(marker, input, false)
 	task := lateRepeatTask(marker)
