@@ -275,6 +275,8 @@ type Store interface {
 
 	ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error)
 
+	DropDesignGateReminder(ctx context.Context, tx pgx.Tx, row OutboxRow, generation uint64) error
+
 	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
 
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
