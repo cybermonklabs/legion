@@ -166,9 +166,9 @@ func runRepackCheck(ctx context.Context, cluster *repackCluster, sourceURL strin
 	if err := database.Migrate(ctx); err != nil {
 		return none, fmt.Errorf("migrate the scratch database: %w", err)
 	}
-	scratch, err := store.Connect(ctx, scratchURL, "envoy-dispatch versions-repack-check")
+	scratch, err := connectScratch(ctx, scratchURL)
 	if err != nil {
-		return none, fmt.Errorf("connect to the scratch database: %w", err)
+		return none, err
 	}
 	defer func() { _ = scratch.Close(context.WithoutCancel(ctx)) }()
 	connect := func(ctx context.Context) (*pgx.Conn, error) {
@@ -182,6 +182,18 @@ func runRepackCheck(ctx context.Context, cluster *repackCluster, sourceURL strin
 }
 
 const repackConnectWait = 30 * time.Second
+
+func connectScratch(ctx context.Context, scratchURL string) (*pgx.Conn, error) {
+	scratch, err := store.Connect(ctx, scratchURL, "envoy-dispatch versions-repack-check")
+	if err != nil {
+		return nil, fmt.Errorf("connect to the scratch database: %w", err)
+	}
+	if _, err := scratch.Exec(ctx, "select set_config('statement_timeout', '0', false)"); err != nil {
+		_ = scratch.Close(context.WithoutCancel(ctx))
+		return nil, fmt.Errorf("clear the scratch session's statement_timeout: %w", err)
+	}
+	return scratch, nil
+}
 
 func connectSource(ctx context.Context, sourceURL string, bound, wait time.Duration, errOut io.Writer) (*pgx.Conn, error) {
 	config, err := pgx.ParseConfig(sourceURL)

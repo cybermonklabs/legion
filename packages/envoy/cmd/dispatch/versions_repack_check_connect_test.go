@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -97,4 +98,32 @@ func TestConnectSourceWaitsForAFreeConnectionOfItsLogin(t *testing.T) {
 			t.Errorf("connectSource waited before answering a refusal of the database: %q", errOut.String())
 		}
 	})
+}
+
+// TestTheRepackCheckScratchSessionRunsWithNoStatementTimeout: on a database whose role starts
+// every session at the 30 s default of migration 20261224031500_role_statement_timeout, as the
+// repack check's scratch database does once migrated, a session store.Connect opens runs under
+// that default, and the scratch session connectScratch opens runs with none, in every statement
+// after it, so the copy and the vacuum full of a production-size scratch database are not cut
+// at 30 s.
+func TestTheRepackCheckScratchSessionRunsWithNoStatementTimeout(t *testing.T) {
+	t.Parallel()
+	databaseURL := storetest.Open(t).Pool.Config().ConnString()
+	ctx := context.Background()
+	bare, err := store.Connect(ctx, databaseURL, "a session of the role")
+	if err != nil {
+		t.Fatalf("connect to the database: %v", err)
+	}
+	defer func() { _ = bare.Close(ctx) }()
+	if got := storetest.StatementTimeoutIn(t, bare, "on a session store.Connect opens"); got != store.RoleStatementTimeout {
+		t.Fatalf("statement_timeout = %s on a session store.Connect opens, want the role's default %s, or this test reads nothing", got, store.RoleStatementTimeout)
+	}
+	scratch, err := connectScratch(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("connectScratch: %v", err)
+	}
+	defer func() { _ = scratch.Close(ctx) }()
+	if got := storetest.StatementTimeoutIn(t, scratch, "on the scratch session"); got != 0 {
+		t.Errorf("statement_timeout = %s on the scratch session, want 0, so no statement of the repack check's copy or vacuum is cut at the role's default", got)
+	}
 }
