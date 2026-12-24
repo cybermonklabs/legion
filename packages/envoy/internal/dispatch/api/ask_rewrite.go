@@ -691,8 +691,8 @@ func (s *server) rewriteDecisionBlock(ctx context.Context, tx pgx.Tx, ledger *do
 }
 
 func rewriteWording(rewrite reviewer.Text) askWording {
-	question, multiple := pmdoc.LineFeeds(rewrite.Body), rewrite.Multiple
-	wording := askWording{Question: &question, Multiple: &multiple}
+	multiple := rewrite.Multiple
+	wording := askWording{Multiple: &multiple}
 	if rewrite.Options != nil {
 		options := make([]model.AskOption, len(rewrite.Options))
 		for i, option := range rewrite.Options {
