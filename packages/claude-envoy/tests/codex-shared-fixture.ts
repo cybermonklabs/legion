@@ -11,6 +11,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
 import { z } from "zod"
+import { processStarted } from "../src/codex/codex-process-reads"
 import {
   codexSessionRecordFile,
   markSharedCodexThreadEnded,
@@ -18,7 +19,6 @@ import {
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
-import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { ROW_TIMEOUT_MS } from "./reopen-server"

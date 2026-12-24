@@ -16,7 +16,7 @@ gate_walk_receipt(
     name = "validation",
     module = "//packages/daemon:go_validations",
     required = [
-        "//packages/daemon/cmd/legion",
+        "//packages/daemon/internal/app/admincmd",
         "//packages/daemon/internal/daemon",
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/store",

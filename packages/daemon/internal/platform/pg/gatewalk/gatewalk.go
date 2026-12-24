@@ -6,7 +6,6 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
-	"path"
 	"slices"
 	"strings"
 
@@ -14,9 +13,10 @@ import (
 )
 
 const (
-	Module    = "github.com/sjawhar/legion/daemon"
-	pgPath    = Module + "/internal/platform/pg"
-	storePath = Module + "/internal/store"
+	Module     = "github.com/sjawhar/legion/daemon"
+	pgPath     = Module + "/internal/platform/pg"
+	storePath  = Module + "/internal/store"
+	historyDir = "internal/app/admincmd"
 )
 
 var Analyzer = &analysis.Analyzer{
@@ -41,7 +41,7 @@ var expected = map[string][]string{
 		"Open calls store.OpenGated",
 		"OpenGated calls pg.Open",
 	},
-	"cmd/legion": {
+	historyDir: {
 		"openMergeHistoryStore calls store.OpenGated",
 		"runMergeHistoryReport calls store.TransactWith READ ONLY",
 	},
@@ -51,27 +51,8 @@ func RequiredPackages() []string { return slices.Sorted(maps.Keys(expected)) }
 
 func run(pass *analysis.Pass) (any, error) {
 	dir, ok := strings.CutPrefix(pass.Pkg.Path(), Module+"/")
-	if pass.Pkg.Path() == Module {
-		dir, ok = ".", true
-	}
 	if !ok {
-		if pass.Pkg.Path() != "main" {
-			return nil, nil
-		}
-		for _, f := range pass.Files {
-			name := pass.Fset.Position(f.Package).Filename
-			suffix, found := strings.CutPrefix(name, "packages/daemon/")
-			if !found && path.IsAbs(name) {
-				_, suffix, found = strings.Cut(name, "/packages/daemon/")
-			}
-			if found {
-				dir, ok = path.Dir(suffix), true
-				break
-			}
-		}
-		if !ok {
-			return nil, nil
-		}
+		return nil, nil
 	}
 	Check(dir, pass.Files, pass.TypesInfo, pass.Fset, pass.Report)
 	return nil, nil
@@ -94,7 +75,7 @@ func Check(dir string, files []*ast.File, info *types.Info, fset *token.FileSet,
 				continue
 			}
 			name := funcName(fn)
-			historyRead := dir == "cmd/legion" && (name == "runMergeHistoryReport" || name == "readMergeCandidates")
+			historyRead := dir == historyDir && (name == "runMergeHistoryReport" || name == "readMergeCandidates")
 			var readOnlyOptions *ast.Ident
 			ast.Inspect(fn, func(node ast.Node) bool {
 				if call, ok := node.(*ast.CallExpr); ok && historyRead {
