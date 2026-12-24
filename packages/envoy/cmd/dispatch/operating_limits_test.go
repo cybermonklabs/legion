@@ -31,9 +31,12 @@ func TestOperatingLimitsExportsUsableBounds(t *testing.T) {
 		pkg, name string
 		maximum   time.Duration
 	}{
-		{"internal/dispatch/processes", "HeartbeatInterval", 5 * time.Second},
-		{"internal/pgmigrate", "LockTimeout", 5 * time.Second},
+		{"internal/dispatch/processes", "HeartbeatInterval", 15 * time.Second},
+		{"internal/pgmigrate", "LockTimeout", 30 * time.Second},
+		{"internal/pgmigrate", "IndexBuildStatementTimeout", 10 * time.Minute},
 		{"internal/dispatch/store", "relayPoolSize", 0},
+		{"internal/dispatch/store", "ListenerConnections", 0},
+		{"internal/dispatch/store", "ListenerConnections - 2", 0},
 	} {
 		found := false
 		for _, row := range printed.Limits {

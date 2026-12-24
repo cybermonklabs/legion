@@ -43,6 +43,7 @@ go_test(
         "issue_newest_event_test.go",
         "live_delivery_created_test.go",
         "live_delivery_test.go",
+        "lock_waits_test.go",
         "observer_test.go",
         "reset_test.go",
         "stream_test.go",

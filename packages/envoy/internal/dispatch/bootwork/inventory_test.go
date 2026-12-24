@@ -211,8 +211,10 @@ var tablesOut = map[string]string{
 	"embeddings_rate_limit": schemaState("the embedder token bucket that refills with time, not a fill cursor", "0078_embeddings_rate_limit.up.sql"),
 	"embeddings_write_counts": schemaState("counts of the committed writes to embeddings by class and hour, which triggers append inside each write and the maintenance sweep folds "+
 		"and prunes, not a queue", "20261224022140_embeddings_write_counts.up.sql"),
-	"event_horizon":                 schemaState("the safe event horizon recomputed from live process state", "0149_event_horizon.up.sql"),
-	"event_write_ids":               schemaState("receipts of committed writes used for idempotency", "20261207134734_event_write_ids.up.sql"),
+	"event_horizon":   schemaState("the safe event horizon recomputed from live process state", "0149_event_horizon.up.sql"),
+	"event_write_ids": schemaState("receipts of committed writes used for idempotency", "20261207134734_event_write_ids.up.sql"),
+	"file_text": "the file text of each uploaded file's latest version, which the extractor every process runs writes once it has read the version's bytes from its row or the " +
+		"file store; a failed read backs off up to a day, so a row whose bytes the file store cannot serve stays owed and bounds no wait (internal/dispatch/store/file_text.go)",
 	"github_connections":            schemaState("people's GitHub credentials and connection generations", "20261208235619_github_snippet_authority.up.sql"),
 	"github_pending_links":          schemaState("sign-in link nonces awaiting a person's callback", "20261208235619_github_snippet_authority.up.sql"),
 	"github_rate_limits":            schemaState("GitHub backoff deadlines that clear with time, not a boot pass", "0160_github_rate_limits.up.sql"),
@@ -353,6 +355,9 @@ var tablesOut = map[string]string{
 	"pull_request_window_checks":  schemaState("cached CI settlement facts whose refresh needs the external CI record", "20261129192543_pull_request_window_checks.up.sql"),
 	"pull_request_window_facts":   schemaState("cached GitHub merge-window facts whose refresh needs GitHub", "20261129073743_pull_request_window_facts.up.sql"),
 	"pull_request_window_files":   schemaState("cached GitHub changed-file lists whose refresh needs GitHub", "20261219115016_merge_window_code_owners.up.sql"),
+	"push_deliveries":             "the push notifications owed each subscribed browser, which only the push sender's post to the browser's push service settles (internal/dispatch/push/deliveries.go)",
+	"push_subscriptions":          schemaState("browsers' push subscriptions, which a person's sign-in writes, not work a worker owes", "20261221025214_push_notifications.up.sql"),
+	"push_waits":                  "the asks each person waits on that the push sender found, which it reconciles against the asks on its own schedule, not a boot fill (internal/dispatch/push/deliveries.go)",
 	"question_document_revisions": schemaState("transactional revision weights used to validate question-map reads", "20261203165018_question_map_revisions.up.sql"),
 	"question_owner_revisions":    schemaState("transactional owner revision weights used to validate question-map reads", "20261203165018_question_map_revisions.up.sql"),
 	"question_project_revisions":  schemaState("transactional project revision weights used to validate question-map reads", "20261203165018_question_map_revisions.up.sql"),

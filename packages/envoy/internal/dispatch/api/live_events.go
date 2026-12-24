@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -164,16 +163,14 @@ type socketEventDelivery struct {
 }
 
 func (d *socketEventDelivery) sendLive(ctx context.Context, after int64, event relayedEvent) bool {
-	return d.sendEach(ctx, after, []relayedEvent{event}, sendLiveEvent)
+	return d.sendEach(ctx, after, []relayedEvent{event}, true)
 }
 
 func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events []relayedEvent) bool {
-	return d.sendEach(ctx, after, events, func(ctx context.Context, stream liveStreamer, frame LiveEventFrame) error {
-		return stream.SendWait(ctx, frame)
-	})
+	return d.sendEach(ctx, after, events, false)
 }
 
-func (d *socketEventDelivery) sendEach(ctx context.Context, after int64, events []relayedEvent, send func(context.Context, liveStreamer, LiveEventFrame) error) bool {
+func (d *socketEventDelivery) sendEach(ctx context.Context, after int64, events []relayedEvent, live bool) bool {
 	var viewer model.Viewer
 	var seesUnknownReplySource func() bool
 	var resolvedEpoch <-chan struct{}
@@ -203,7 +200,9 @@ func (d *socketEventDelivery) sendEach(ctx context.Context, after int64, events 
 				}
 			}
 		}
-		if send(ctx, d.stream, liveEventFrameAt(d.sub, event, d.epoch)) != nil {
+		frame := liveEventFrameAt(d.sub, event, d.epoch)
+		frame.live = live
+		if d.stream.SendWait(ctx, frame) != nil {
 			return false
 		}
 		after = event.Event.ID
@@ -281,7 +280,7 @@ func (d *socketEventDelivery) refresh(ctx context.Context) bool {
 	}
 }
 
-func (d *socketEventDelivery) rereadDiscarded(after int64, frames []LiveEventFrame) error {
+func (d *socketEventDelivery) rereadDiscarded(after int64, frames []queuedLiveEvent) error {
 	last := frames[len(frames)-1]
 	rows, err := d.server.readEventRows(withHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, eventSelect+`
 		where e.id > $1 and e.id <= $2
@@ -316,7 +315,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []LiveEventFra
 				return err
 			}
 		}
-		frames[i].Event, err = encodeLiveEvent(event)
+		frames[i].wire.Event, err = encodeLiveEvent(event)
 		if err != nil {
 			return err
 		}
@@ -530,15 +529,26 @@ func liveEventsStart(sub string, since int64, replayComplete bool) LiveEventsSta
 }
 
 func liveEventFrame(sub string, event relayedEvent) LiveEventFrame {
-	return LiveEventFrame{LiveEventFrame: live.LiveEventFrame{
+	return LiveEventFrame{
 		Type: "event", Sub: sub, ID: strconv.FormatInt(event.Event.ID, 10), Event: event.Encoded,
-	}}
+	}
 }
 
-func liveEventFrameAt(sub string, event relayedEvent, epoch <-chan struct{}) LiveEventFrame {
-	frame := liveEventFrame(sub, event)
-	frame.epoch, frame.position, frame.createdAt = epoch, event.Event.ID, event.Event.CreatedAt
-	return frame
+type queuedLiveEvent struct {
+	wire      LiveEventFrame
+	epoch     <-chan struct{}
+	position  int64
+	createdAt time.Time
+	live      bool
+}
+
+func liveEventFrameAt(sub string, event relayedEvent, epoch <-chan struct{}) queuedLiveEvent {
+	return queuedLiveEvent{
+		wire:      liveEventFrame(sub, event),
+		epoch:     epoch,
+		position:  event.Event.ID,
+		createdAt: event.Event.CreatedAt,
+	}
 }
 
 func encodeLiveEvent(event model.Event) ([]byte, error) {

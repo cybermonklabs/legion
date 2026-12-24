@@ -304,6 +304,12 @@ var copyRules = map[string]copyTableRule{
 			"owed and deleted by its last batch; kept as the clone holds it, because an emptied row tells " +
 			"the boot's fill (store.FillSessionTitles) that nothing is owed",
 	},
+	"refs_one_source_seed_cursor": {
+		Table: copyRuleGlobal,
+		Why: "the one source seed's cursor (migration 20261224033130): four rows, one a kind, which only that migration inserts and the forms duty's " +
+			"seed moves (refs.SeedOneSourceBatch); kept as the clone holds them, so the seed stands where production's stood, since an emptied " +
+			"cursor leaves the seed no kind to read",
+	},
 	"suggestion_outcome_cursor": {
 		Table: copyRuleGlobal,
 		Why: "the suggestion outcome sweep's one cursor row (migration 0154), which only that migration " +
@@ -1257,6 +1263,7 @@ var copyRules = map[string]copyTableRule{
 	},
 	"artifact_reviews": {
 		Table:        copyRuleReplicate,
+		KeyCols:      []string{"parent_issue_key"},
 		UUIDCols:     []string{"id", "artifact_id", "ask_id"},
 		TextCols:     []string{"reason"},
 		MetaTextCols: []string{"state", "actor", "kind", "content_sha256", "content_sha256_source"},
@@ -1776,6 +1783,7 @@ var copyRules = map[string]copyTableRule{
 		ProjectKeyCol: "project_key",
 		KeyCols:       []string{"project_key"},
 		IDCols:        []string{"from_id", "to_id"},
+		MetaTextCols:  []string{"kind"},
 		PKCols:        []string{"project_key", "from_id", "to_id"},
 		Why:           "dependencies between a project's components, kept once with them",
 	},
@@ -2078,6 +2086,31 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "backfill queue of the stored texts' reference forms; the copy carries every refs row, and its own writes fill it again",
 	},
+	"refs_one_source_owed": {
+		Table: copyRuleOmit,
+		Why:   "backfill queue of the one source rule's reference forms; the copy carries every refs row, and its own writes fill it again",
+	},
+	"refs_one_source_seed_owed": {
+		Table: copyRuleOmit,
+		Why:   "backfill queue of the one source rule's reference forms to seed; the copy carries every refs row, and its own writes fill it again",
+	},
+	"file_text": {
+		Table: copyRuleOmit,
+		Why: "the extracted text of each uploaded file's bytes (migration 20261224024523), private text of the file's project; the copy carries none, " +
+			"and a version the copy writes owes its row again through the trigger, which the extractor fills from the file store",
+	},
+	"push_subscriptions": {
+		Table: copyRuleOmit,
+		Why:   "credentials: each browser's push endpoint and device keys (migration 20261221025214); the copy pushes to no browser",
+	},
+	"push_waits": {
+		Table: copyRuleOmit,
+		Why:   "the push sender's record of the asks each person waits on, which it reconciles from the asks again; the copy runs no sender, since it sets no DISPATCH_PUSH_VAPID_KEY_FILE",
+	},
+	"push_deliveries": {
+		Table: copyRuleOmit,
+		Why:   "the push notifications owed each subscribed browser; the copy keeps no subscription and runs no sender",
+	},
 	"search_text_versions_spec": {
 		Table: copyRuleOmit,
 		Why:   "the keyword fill's record of the spec vector each indexed spec holds; the copy resets the keyword fill (search_text_versions_fill), which writes it again",
@@ -2116,24 +2149,30 @@ var copyRules = map[string]copyTableRule{
 		Why:   "credentials: each box session's reservation and move of its id onto one of production's Sandboxes, by the Sandbox's uid (api/session_moves.go), which binds the session's pod tokens to that Sandbox and its person (api/broker_token.go); the copy runs no production Sandbox, and its callers present the run's own credentials",
 	},
 	"check_state_serials": {
-		Table:         copyRuleReplicate,
-		IssueKeyCol:   "issue_key",
-		KeyCols:       []string{"issue_key"},
-		PKCols:        []string{"issue_key"},
-		Why:           "each issue's count of check.state_changed events; a replica holds its source issue's events, so it holds its count",
-		NoEventIDCols: map[string]string{"serial": "how many check.state_changed events the issue holds, the serial the newest carries, a count"},
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		PKCols:      []string{"issue_key"},
+		Why:         "each issue's count of check.state_changed events; a replica holds its source issue's events, so it holds its count",
+		NoEventIDCols: map[string]string{
+			"serial":              "how many check.state_changed events the issue holds, the serial the newest carries, a count",
+			"verification_serial": "the serial the issue's verification approval basis was last stamped at, a count of its check.state_changed events like serial",
+		},
 	},
 	"check_state_sets": {
-		Table:         copyRuleReplicate,
-		IssueKeyCol:   "issue_key",
-		KeyCols:       []string{"issue_key"},
-		UUIDCols:      []string{"check_artifact_id"},
-		IDCols:        []string{"checks"},
-		MetaTextCols:  []string{"head_sha"},
-		RepoCols:      []string{"repo"},
-		PKCols:        []string{"issue_key", "repo", "head_sha"},
-		Why:           "the checks and pull requests the last check.state_changed event named at each head of an issue; the settler compares its next states with them, so each replica keeps its source issue's",
-		NoEventIDCols: map[string]string{"event_seq": "the seq of the check.state_changed event that carried the set on its issue (events.seq), 0 for none, which each replica's events keep as their source's"},
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		UUIDCols:     []string{"check_artifact_id"},
+		IDCols:       []string{"checks"},
+		MetaTextCols: []string{"head_sha"},
+		RepoCols:     []string{"repo"},
+		PKCols:       []string{"issue_key", "repo", "head_sha"},
+		Why:          "the checks and pull requests the last check.state_changed event named at each head of an issue; the settler compares its next states with them, so each replica keeps its source issue's",
+		NoEventIDCols: map[string]string{
+			"event_seq":           "the seq of the check.state_changed event that carried the set on its issue (events.seq), 0 for none, which each replica's events keep as their source's",
+			"verification_serial": "the issue's serial (its count of check.state_changed events) at which the set's verification approval basis was stamped, a count",
+		},
 	},
 	"check_states": {
 		Table:         copyRuleReplicate,

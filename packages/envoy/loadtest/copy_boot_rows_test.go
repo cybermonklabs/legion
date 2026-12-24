@@ -7,13 +7,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/bootwork"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -148,19 +151,29 @@ var copyBootWork = map[string]copyBootWorkRun{
 	"refs_decisions_forms_seed_owed": {skip: copyQueueOfALoop},
 	"refs_store_forms_owed":          {skip: copyQueueOfALoop},
 	"refs_result_forms_owed":         {skip: copyQueueOfALoop},
-	"refs_grammar_owed":              {skip: copyQueueOfALoop},
-	"block_grammar_owed":             {skip: copyQueueOfALoop},
-	"block_index_documents":          {skip: copyQueueOfALoop},
-	"comment_block_index":            {skip: copyQueueOfALoop},
-	"message_block_index":            {skip: copyQueueOfALoop},
-	"ask_block_index":                {skip: copyQueueOfALoop},
-	"document_windows":               {skip: copyQueueOfALoop},
-	"comment_windows":                {skip: copyQueueOfALoop},
-	"message_windows":                {skip: copyQueueOfALoop},
-	"ask_windows":                    {skip: copyQueueOfALoop},
-	"doc_settlements_pending":        {skip: copyQueueOfALoop},
-	"reference_excerpt_owed":         {skip: copyQueueOfALoop},
-	"meaning_vectors_owner_repairs":  {skip: copyQueueOfALoop},
+	"refs_one_source_seed_cursor": {run: func(_ *testing.T, ctx context.Context, database *store.Store) error {
+		for {
+			batch, err := refs.SeedOneSourceBatch(ctx, database.Pool, 1000, text.Origins{}, clock.Real())
+			if err != nil || batch.Done {
+				return err
+			}
+		}
+	}},
+	"refs_one_source_owed":          {skip: copyQueueOfALoop},
+	"refs_one_source_seed_owed":     {skip: copyQueueOfALoop},
+	"refs_grammar_owed":             {skip: copyQueueOfALoop},
+	"block_grammar_owed":            {skip: copyQueueOfALoop},
+	"block_index_documents":         {skip: copyQueueOfALoop},
+	"comment_block_index":           {skip: copyQueueOfALoop},
+	"message_block_index":           {skip: copyQueueOfALoop},
+	"ask_block_index":               {skip: copyQueueOfALoop},
+	"document_windows":              {skip: copyQueueOfALoop},
+	"comment_windows":               {skip: copyQueueOfALoop},
+	"message_windows":               {skip: copyQueueOfALoop},
+	"ask_windows":                   {skip: copyQueueOfALoop},
+	"doc_settlements_pending":       {skip: copyQueueOfALoop},
+	"reference_excerpt_owed":        {skip: copyQueueOfALoop},
+	"meaning_vectors_owner_repairs": {skip: copyQueueOfALoop},
 }
 
 func runCopyDisplayTreeFill(t *testing.T, ctx context.Context, database *store.Store) error {

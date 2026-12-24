@@ -134,6 +134,15 @@ var Works = []Work{
 	queue("refs_decisions_forms_seed_owed", "the texts stored before refs_decisions_forms_owed that owe its forms"),
 	queue("refs_store_forms_owed", "the texts owed the reference forms of the store's node kinds"),
 	queue("refs_result_forms_owed", "the texts owed the reference forms of a check result"),
+	{
+		Name:   "refs_one_source_seed_cursor",
+		What:   "the seed of refs_one_source_seed_owed over the texts stored before the one source rule, each kind until its batches reach its end",
+		Needs:  []string{"refs_one_source_seed_cursor"},
+		Tables: []string{"refs_one_source_seed_cursor"},
+		count:  rowCount(`select count(*) from public.refs_one_source_seed_cursor where done_at is null`),
+	},
+	queue("refs_one_source_owed", "the texts owed the reference forms of the one source rule"),
+	queue("refs_one_source_seed_owed", "the texts stored before refs_one_source_owed that owe its forms"),
 	queue("refs_grammar_owed", "the texts owed a re-index under the reference grammar"),
 	queue("block_grammar_owed", "the texts owed a re-index under the block grammar"),
 	{

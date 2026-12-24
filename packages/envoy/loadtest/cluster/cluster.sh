@@ -31,8 +31,8 @@
 #       -sub <subject>=<file>, a prebuilt one's too (Dispatch's identity at the copy's listener,
 #       and Prebuilt binaries, below), a
 #       --pg-volume that is not a whole number of Gi
-#       or is above the 6690Gi the namespace's quota (requests.storage 7032Gi) leaves beside
-#       the hub's three claims (114Gi each, or tenfold's sized from its run), a claim of
+#       or is above the 6939Gi the namespace's quota (requests.storage 7032Gi) leaves beside
+#       the hub's three claims (31Gi each, or tenfold's sized from its run), a claim of
 #       --source-size-gib and --claim-multiple above it too (tenfold's default, 6426Gi, fits
 #       beside the default hub claims),
 #       a --pg-cpu, --pg-memory or --pg-compute-class that is no CPU count, Gi or ComputeClass
@@ -63,7 +63,7 @@
 #       Postgres, Dispatch, the listener, the issuer, three NATS pods, nats-box and the runner.
 #       up creates 12 Services, stub-chat, stub-broker, stub-identity and storage among them.
 #       replay-mix adds dispatch-pods, stub-legion and stub-embed. The 4 claims request
-#       442Gi on --storage-class by default: three NATS claims at 114Gi each, one run's writes
+#       193Gi on --storage-class by default: three NATS claims at 31Gi each, one run's writes
 #       (nats-values.yaml), and Postgres at 100Gi.
 #       Changing the Postgres claim changes only the Postgres claim. db-size 4 15Gi resizes the
 #       Postgres requests to 4 CPUs and 15Gi without changing its claim or its ComputeClass.
@@ -896,10 +896,10 @@
 # and threshold_pct; a read that failed is a sample with error and no number.
 #
 # The hub's data volumes: each hub pod's claim holds the run's own writes into its replica, the
-# topology's measured loads at multiple 1 (HUB_WRITE_BYTES_PER_SECOND, 1,351,454 B/s) at
+# topology's measured loads at multiple 1 (HUB_WRITE_BYTES_PER_SECOND, 364,140 B/s) at
 # --background-multiple M over the pre-window phase T and at --rate-multiple R over the window's
 # 30 s warm-up and its --duration W, under the store watch's 80% stop line:
-# ⌈1,351,454 × (R × (30 + W) + M × T) / 0.8⌉ bytes in whole GiB. up alone makes the 114Gi default
+# ⌈364,140 × (R × (30 + W) + M × T) / 0.8⌉ bytes in whole GiB. up alone makes the 31Gi default
 # (R = M = 10, T = W = 1 h); tenfold sizes the claims from its own inputs, never below 20Gi for
 # NATS's own state, the KV buckets and the Raft logs, before up, which refuses claims the
 # namespace's quota cannot hold beside the Postgres claim, naming the inputs; replay-mix refuses,
@@ -907,7 +907,7 @@
 # window, the claim and the bytes. state.json keeps the claim (hub_claim_gi). After its applies up
 # waits 120 s for the hub's claims, and dies naming those still missing, their size and the run's
 # sum of claims, since a namespace quota below them (which the runner cannot read) refuses them and
-# the hub's rollout would wait its 15 minutes. JetStream's max_file_store (225Gi, production's rule
+# the hub's rollout would wait its 15 minutes. JetStream's max_file_store (1510Gi, production's rule
 # applied to the topology's streams) is above the claim, so a pod's disk can fill before any
 # stream's limit holds. So the sampler's store watch reads each hub pod's data volume (df -Pk of
 # /data in its nats container, a read) every HUB_STORE_POLL_SECONDS (20 s) from up until the run
@@ -1234,9 +1234,9 @@ HUB_STORE_READINGS=hub-store.jsonl
 HUB_STORE_STOP=hub-store-stop.txt
 HUB_STORE_FILE=hub-store.json
 HUB_STORE_STOPPED=""
-HUB_WRITE_BYTES_PER_SECOND=1351454
+HUB_WRITE_BYTES_PER_SECOND=364140
 HUB_WARMUP_SECONDS=30
-HUB_CLAIM_DEFAULT_GI=114
+HUB_CLAIM_DEFAULT_GI=31
 HUB_CLAIM_FLOOR_GI=20
 HUB_CLAIM_GI=$HUB_CLAIM_DEFAULT_GI HUB_CLAIM_WHY=""
 HUB_CLAIM_WAIT_SECONDS=120

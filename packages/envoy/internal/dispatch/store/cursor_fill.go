@@ -129,8 +129,8 @@ func (f *CursorFill) batch(ctx context.Context, s *Store) (int64, bool, error) {
 	}
 	defer tx.Rollback(ctx)
 
-	if _, err := tx.Exec(ctx, lockPriorityMembersQuery); err != nil {
-		return 0, false, fmt.Errorf("take the priority_members lock: %w", err)
+	if err := lockPriorityMembers(ctx, tx); err != nil {
+		return 0, false, err
 	}
 	var cursor string
 	var done bool
@@ -178,4 +178,11 @@ func (f *CursorFill) batch(ctx context.Context, s *Store) (int64, bool, error) {
 		return 0, false, fmt.Errorf("commit %s %s fill batch: %w", f.article, f.name, err)
 	}
 	return int64(len(keys)), finished, nil
+}
+
+func lockPriorityMembers(ctx context.Context, tx pgx.Tx) error {
+	if err := ExecLockWait(ctx, tx, lockPriorityMembersQuery); err != nil {
+		return fmt.Errorf("take the priority_members lock: %w", err)
+	}
+	return nil
 }

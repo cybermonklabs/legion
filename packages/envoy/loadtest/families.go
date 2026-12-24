@@ -650,6 +650,16 @@ var familyTable = []struct {
 		"GET /api/v1/words",
 		"GET /api/v2/words",
 		"GET /api/v2/workflow-changes",
+		"GET /api/v1/me/push",
+		"GET /api/v2/me/push",
+		"POST /api/v1/me/push-subscriptions",
+		"POST /api/v2/me/push-subscriptions",
+		"DELETE /api/v1/me/push-subscriptions/{id}",
+		"DELETE /api/v2/me/push-subscriptions/{id}",
+		"GET /api/v1/request-keys/{key}/received",
+		"GET /api/v2/request-keys/{key}/received",
+		"POST /api/v2/issues/{key}/parent-approvals",
+		"GET /api/v2/issues/{key}/tree",
 	}},
 }
 

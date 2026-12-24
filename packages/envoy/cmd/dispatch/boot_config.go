@@ -25,6 +25,7 @@ import (
 
 type bootConfig struct {
 	DatabaseURL                   string
+	ConnectionBudget              connectionBudget
 	MigrateStep                   bool
 	AgentTokens                   *auth.SharedAgentTokens
 	ProjectOwnerFallback          string
@@ -143,6 +144,7 @@ type bootConfig struct {
 	ProofOrigins              []string
 	ServedOrigins             []string
 	FormerOrigins             []string
+	Push                      pushSettings
 	ConversationFrameOrigins  []string
 	TrustedProxyRanges        []netip.Prefix
 	FileStoreBucket           string

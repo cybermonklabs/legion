@@ -31,6 +31,7 @@ type brokerIntrospection struct {
 	ExpiresAt    int64    `json:"exp,omitempty"`
 	ClientID     string   `json:"client_id,omitempty"`
 	Thumbprint   string   `json:"jkt,omitempty"`
+	ValidFor     int64    `json:"valid_for"`
 }
 
 const (
@@ -39,6 +40,7 @@ const (
 	brokerProjectScopeNamed         = "named"
 	brokerLegionDaemonSessionPrefix = "legion-daemon:"
 	brokerScopeLegionStatus         = "legion-status"
+	brokerAnswerValidFor            = 8
 )
 
 var mixPersonalTokenScopes = []string{"person", "approve", "p0", "settings", "issue-create"}
@@ -135,7 +137,7 @@ func mintMixCredentials(ctx context.Context, target copyTarget, rec copyRecord, 
 	expires := time.Now().Add(lifetime).Unix()
 	introspections := map[string]brokerIntrospection{
 		ordinary: {Active: true, Session: "ses_loadgen_replay", Person: owner, ProjectScope: brokerProjectScopePerson,
-			ExpiresAt: expires, ClientID: brokerExchangeClientID, Thumbprint: jkt},
+			ExpiresAt: expires, ClientID: brokerExchangeClientID, Thumbprint: jkt, ValidFor: brokerAnswerValidFor},
 	}
 	daemons := map[string]string{}
 	for _, span := range rec.ProjectSpans {
@@ -149,7 +151,7 @@ func mintMixCredentials(ctx context.Context, target copyTarget, rec copyRecord, 
 		daemons[span.Project] = token
 		introspections[token] = brokerIntrospection{Active: true, Session: brokerLegionDaemonSessionPrefix + span.Project,
 			Person: owner, ProjectScope: brokerProjectScopeNamed, Projects: []string{span.Project}, Scope: brokerScopeLegionStatus,
-			ExpiresAt: expires, ClientID: brokerExchangeClientID, Thumbprint: jkt}
+			ExpiresAt: expires, ClientID: brokerExchangeClientID, Thumbprint: jkt, ValidFor: brokerAnswerValidFor}
 	}
 	files := map[string]string{"personal-token": personal, "broker-token": ordinary,
 		"broker-key.pem": string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}))}

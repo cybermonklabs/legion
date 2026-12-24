@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
@@ -657,7 +658,7 @@ func drainSearchItems(t testing.TB, ctx context.Context, database *store.Store) 
 func drainThenAnalyze(t testing.TB, ctx context.Context, database *store.Store, analyze string) {
 	t.Helper()
 	drainSearchItems(t, ctx, database)
-	if _, err := database.Pool.Exec(ctx, analyze); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, analyze); err != nil {
 		t.Fatalf("%s the fixture: %v", analyze, err)
 	}
 }

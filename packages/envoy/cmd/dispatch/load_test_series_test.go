@@ -285,7 +285,7 @@ func TestTheFinalLineHoldsARequestThatEndsAfterSIGTERM(t *testing.T) {
 		<-release
 		requests.Advance(20 * time.Second)
 		_, _ = w.Write([]byte("done"))
-	}, requests, nil))
+	}, requests, nil, nil))
 	rig := startStopRig(t, storetest.Open(t), registry, nil, handler, func() {}, nil)
 	_ = testwait.Until(t, "the server to accept a connection", func() (error, bool) {
 		conn, err := net.Dial("tcp", strings.TrimPrefix(rig.url, "http://"))

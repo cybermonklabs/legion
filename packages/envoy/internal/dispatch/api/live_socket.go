@@ -370,23 +370,24 @@ func (socket *liveSocket) writeStreamFrame(ctx context.Context, queued liveStrea
 	if queued.from.stopped.Load() {
 		return true
 	}
-	frame := queued.frame
-	if fresh, ok := frame.(liveDeliveredFrame); ok {
-		frame = fresh.frame
-	}
-	switch frame := frame.(type) {
+	switch frame := queued.frame.(type) {
 	case eventCursorBarrier:
 		frame <- queued.from.progress
 		queued.from.progress.dropped = nil
 		return true
-	case LiveEventFrame:
+	case queuedLiveEvent:
 		select {
 		case <-frame.epoch:
+			frame.live = false
 			queued.from.progress.dropped = append(queued.from.progress.dropped, frame)
 			return true
 		default:
 		}
-		if !socket.writeFrame(ctx, queued.frame) {
+		var wire any = frame.wire
+		if frame.live {
+			wire = liveDeliveredFrame{frame: frame.wire, event: frame.position, created: frame.createdAt}
+		}
+		if !socket.writeFrame(ctx, wire) {
 			return false
 		}
 		queued.from.progress.written = frame.position

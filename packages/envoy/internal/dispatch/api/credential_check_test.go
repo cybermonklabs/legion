@@ -21,7 +21,6 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -906,7 +905,7 @@ func TestTheLiveSocketWritesNoDataFrameOnceItsContextIsDone(t *testing.T) {
 	t.Parallel()
 	const rounds = 8
 	hubFrame := liveRefusal("hub", "INVALID_FRAME", "a frame on the hub's queue")
-	streamFrame := LiveEventFrame{LiveEventFrame: live.LiveEventFrame{Type: "event", Sub: "stream", ID: "1", Event: json.RawMessage(`{}`)}}
+	streamFrame := LiveEventFrame{Type: "event", Sub: "stream", ID: "1", Event: json.RawMessage(`{}`)}
 	for _, row := range []struct {
 		name  string
 		ready func(t *testing.T, rig *refusedSocketRig, socket *liveSocket)
