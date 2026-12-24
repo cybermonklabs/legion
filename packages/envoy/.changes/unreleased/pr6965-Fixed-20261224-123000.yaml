@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  `issue_create_clients_test` and `issue_create_receiver_test` pass once their Go test passes.
-  `issue-create.sh` checked an unset `case_name` under `set -u`, so each failed with
-  `case_name: unbound variable` after the test it ran had passed.
-time: 2026-12-24T12:30:00Z
-custom:
-    Issue: pr6965
