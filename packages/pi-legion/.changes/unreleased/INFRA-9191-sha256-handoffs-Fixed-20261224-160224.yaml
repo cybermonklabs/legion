@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  `handoff_complete` takes a handoff report whose `head` is a commit of a SHA-256 repository, its
+  whole lower-case id of 64 hex characters, beside a SHA-1 repository's 40: the implementer's
+  report is held to the pushed `@-` its workspace stands on, or to the merged head of its deleted
+  branch, at either length, and a planner's, tester's or reviewer's report sends the head it names.
+  It refused every 64-digit head as naming none, so no implementer of a SHA-256 repository could
+  complete. Any other length and upper case still name no head, and the refusals say the rule in
+  the contracts' words.
+time: 2026-12-24T16:02:24Z
+custom:
+  Issue: INFRA-9191
