@@ -28,7 +28,7 @@ func TestTickStartsNoRunByFlow(t *testing.T) {
 	}
 }
 
-func TestFlowTimerAtDeliveredAgeOut(t *testing.T) {
+func TestFlowPassReportsNextDeliveryExpiry(t *testing.T) {
 	t.Parallel()
 	db := migratedPool(t)
 	a := ruledAdmission(t, 8, record.MainRule, silent())
