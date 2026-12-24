@@ -1,10 +1,8 @@
 package pmdoc
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"runtime"
 	"strings"
@@ -555,7 +553,7 @@ func TestAWritesSearchStopsAtItsPlacesDeadline(t *testing.T) {
 }
 
 // settleCount is what a budget counted settling a tree, which a settle that stands for it counts
-// the same (spellBudget.countedAs, spellBudget.leaveSettle).
+// the same (spellBudget.countedAs).
 type settleCount struct {
 	bound, work, excluded, atStop, under, prefix               uint64
 	stopped, stopsAtDeadline, inexact, firstPassDone, measured bool
@@ -662,102 +660,6 @@ func TestASpellingBesideAWriteTakesTheSettleOfItsSearch(t *testing.T) {
 	}
 	if took == 0 {
 		t.Fatal("no spelling took the settle of a search: the rows hold no search the work bound did not stop")
-	}
-}
-
-// A spelling beside a write's Spellings leaves there the settle it made, and a search of the same
-// tree within the same place takes it, telling its place of no search, rather than settling the
-// tree again: it answers as a search that settles anew, a render with its offsets and layout, the
-// nearest losses and the bytes as given alike, and the settle it takes counts what that search's
-// own settle counts, so nothing the spelling counted after its settle stands in it. A lookup-only
-// view takes no settle no search took yet, and answers *NeedsSpelling as before the spelling. A
-// spelling beside the same write takes no settle another spelling left, whose blocks still read
-// that spelling's tree, and spells alike settling anew. A spelling whose rendering passes its room
-// leaves none.
-//
-//nolint:paralleltest // it reads the process's reuse counters (LeftSettleReuses, SettleReuses), which a test beside it would add to.
-func TestASearchTakesTheSettleASpellingBesideItsWriteLeft(t *testing.T) {
-	took := 0
-	for _, row := range spellingsRows(t) {
-		name := row.group + "/" + row.name
-		place := farPlace()
-		form := Form{}.In(place)
-		valid := mustValid(t, row.tree)
-		var fresh Spellings
-		wantMarkdown, wantOffsets, wantLayout, err := fresh.Render(form, valid)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		wantCount := settleCountOf(fresh.memo.searched[0].speller.budget)
-		wantLosses, err := fresh.NearestLosses(form, row.tree)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		wantLossy, err := fresh.LossyAsBaseBytes(form, row.tree)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		wantSpelling, err := form.Spell(row.tree)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		leaves := !wantCount.stopped
-
-		var write, own Spellings
-		if _, err := own.SpellBeside(&write, form, row.tree); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		_, err = write.LookupOnly().NearestLosses(form, row.tree)
-		if need, _ := needsSpelling(err); need == nil {
-			t.Fatalf("%s: a lookup-only view answers %v, want *NeedsSpelling", name, err)
-		}
-		searches, left := place.searches, LeftSettleReuses()
-		gotLosses, err := write.NearestLosses(form, row.tree)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if taken := LeftSettleReuses() - left; taken != map[bool]uint64{true: 1}[leaves] || leaves && place.searches != searches {
-			t.Fatalf("%s: the search took %d settles a spelling left, telling its place of %d searches, want it to take one: %v", name, taken, place.searches-searches, leaves)
-		}
-		if leaves {
-			took++
-		}
-		gotMarkdown, gotOffsets, gotLayout, err := write.Render(form, valid)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		gotLossy, err := write.LossyAsBaseBytes(form, row.tree)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if gotMarkdown != wantMarkdown || !reflect.DeepEqual(gotOffsets, wantOffsets) || !reflect.DeepEqual(gotLayout, wantLayout) ||
-			!reflect.DeepEqual(gotLosses, wantLosses) || gotLossy != wantLossy {
-			t.Fatalf("%s: the search answers %q losing %v, as given %q, want %q losing %v, as given %q", name, gotMarkdown, gotLosses, gotLossy, wantMarkdown, wantLosses, wantLossy)
-		}
-		if got := settleCountOf(write.memo.searched[0].speller.budget); got != wantCount {
-			t.Fatalf("%s: the settle the search took counted %+v, want the search's own %+v", name, got, wantCount)
-		}
-		var again Spellings
-		reuses := SettleReuses()
-		spelling, err := again.SpellBeside(&write, form, row.tree)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if taken := SettleReuses() - reuses; taken != 0 {
-			t.Fatalf("%s: a second spelling took %d settles, want none of the one another spelling left", name, taken)
-		}
-		requireSameCount(t, name+" spelled again", row.tree, spelling, wantSpelling)
-
-		var bounded, roomy Spellings
-		if _, err := roomy.SpellBeside(&bounded, form.Within(len(wantMarkdown)-1), row.tree); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if bounded.memo != nil && len(bounded.memo.searched) > 0 {
-			t.Fatalf("%s: a spelling whose rendering passes its room left %d settles", name, len(bounded.memo.searched))
-		}
-	}
-	if took == 0 {
-		t.Fatal("no search took a settle a spelling left: the rows hold no tree the work bound did not stop")
 	}
 }
 
@@ -950,101 +852,6 @@ func TestASharedReadCountsWhatItsParseCounted(t *testing.T) {
 		t.Fatal("no read parsed a byte")
 	}
 	alonetest.Measured(t, "%d shared reads counted what their parses counted", reads)
-}
-
-// changeFirstText changes, in place, the first text block holds, and reports whether it held one.
-func changeFirstText(block *Node) bool {
-	changed := false
-	Walk(block, func(node *Node) bool {
-		if !changed && node.Text != "" {
-			node.Text += " changed"
-			changed = true
-		}
-		return !changed
-	})
-	return changed
-}
-
-// A settle a spelling left reads the spelling's own tree, so a search takes it only while that tree
-// holds the blocks it held at the leave, each as it was then. A caller that changes the tree in
-// place after the leave, or puts an equal block at a place and changes the one it took out, leaves
-// a settle that stands for no tree: the search of the content as it was settles anew, and answers
-// as a fresh search with nothing logged.
-//
-//nolint:paralleltest // it reads the process's reuse counter (LeftSettleReuses) and sets the default logger.
-func TestALeftSettleStandsOnlyWhileItsTreeIsUnchanged(t *testing.T) {
-	var logged bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
-	front, err := Parse("---\na\n---\n\nPlan.\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows := append([]seededTree{{group: "front matter", name: "the reviewer's", tree: front}}, spellingsRows(t)...)
-	changed := 0
-	for _, row := range rows {
-		for _, change := range []struct {
-			name   string
-			change func(tree *Node) bool
-		}{
-			{"unchanged", func(*Node) bool { return true }},
-			{"changed in place", func(tree *Node) bool { return changeFirstText(tree.Children[0]) }},
-			{"an equal block put in its place and the one taken out changed", func(tree *Node) bool {
-				old := tree.Children[0]
-				tree.Children[0] = cloneNode(old)
-				changeFirstText(old)
-				return true
-			}},
-		} {
-			name := row.group + "/" + row.name + " " + change.name
-			form := Form{}.In(farPlace())
-			tree := cloneNode(row.tree)
-			var write, own Spellings
-			if _, err := own.SpellBeside(&write, form, tree); err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			if write.memo == nil || len(write.memo.searched) == 0 {
-				continue
-			}
-			was := cloneNode(tree)
-			if !change.change(tree) {
-				continue
-			}
-			var fresh Spellings
-			want, err := fresh.NearestLosses(form, was)
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			wantMarkdown, _, _, err := fresh.Render(form, mustValid(t, was))
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			logged.Reset()
-			left := LeftSettleReuses()
-			got, err := write.NearestLosses(form, was)
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			gotMarkdown, _, _, err := write.Render(form, mustValid(t, was))
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			taken := LeftSettleReuses() - left
-			if unchanged := change.name == "unchanged"; taken != map[bool]uint64{true: 1}[unchanged] {
-				t.Fatalf("%s: the search took %d settles the spelling left, want one only where its tree is unchanged", name, taken)
-			}
-			if !reflect.DeepEqual(got, want) || gotMarkdown != wantMarkdown || logged.Len() > 0 {
-				t.Fatalf("%s: the search answers %q losing %v and logged %q, want a fresh search's %q losing %v and nothing logged", name, gotMarkdown, got, logged.String(), wantMarkdown, want)
-			}
-			if change.name != "unchanged" {
-				changed++
-			}
-		}
-	}
-	if changed == 0 {
-		t.Fatal("no spelling left a settle: the rows hold no tree to change after a leave")
-	}
 }
 
 // A spelling counts a block's first write by its place, so a tree that holds one block at two

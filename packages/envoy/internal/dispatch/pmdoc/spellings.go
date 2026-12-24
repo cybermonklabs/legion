@@ -60,10 +60,8 @@ func (s *Spellings) Spell(form Form, tree *Node) (DocumentSpelling, error) {
 // SpellBeside is Spell sharing its settle and its whole reading with write, the Spellings of the
 // write the spelling is made for, which keeps none of s's spellings: where write keeps the settle
 // of a search of the same tree within the same place that stands for the spelling's own, the
-// spelling takes it (spellBudget.settledBefore), and otherwise it leaves its own settle in write
-// for a search of the same tree still to come, where that settle stands for the search's
-// (spellBudget.leaveSettle); and it reads its rendering whole through write's reads
-// (writeMemo.read). A settle taken so finished earlier in the same place.
+// spelling takes it (spellBudget.settledBefore), and it reads its rendering whole through write's
+// reads (writeMemo.read). A settle taken so finished earlier in the same place.
 func (s *Spellings) SpellBeside(write *Spellings, form Form, tree *Node) (DocumentSpelling, error) {
 	return s.spell(write.shared(), form, tree)
 }
@@ -80,27 +78,13 @@ func (s *Spellings) spell(write *writeMemo, form Form, tree *Node) (DocumentSpel
 		}
 		return form.Spell(tree)
 	}
-	kept := treeCopy{of: tree}
-	spelling, err := form.spell(tree, write, &kept)
+	spelling, err := form.spell(tree, write)
 	if err != nil || !spelling.Rendered {
 		return spelling, err
 	}
 	m := s.shared()
-	m.spelled = append(m.spelled, spelledTree{form: form.In(nil), tree: kept.get(), given: spelling.Tree == tree, spelling: spelling})
+	m.spelled = append(m.spelled, spelledTree{form: form.In(nil), tree: cloneNode(tree), given: spelling.Tree == tree, spelling: spelling})
 	return spelling, nil
-}
-
-// treeCopy is a copy of the tree of, made once for every memo that keeps one, each of which only
-// compares it.
-type treeCopy struct {
-	of, copy *Node
-}
-
-func (c *treeCopy) get() *Node {
-	if c.copy == nil {
-		c.copy = cloneNode(c.of)
-	}
-	return c.copy
 }
 
 // Lookup is the spelling s made already of tree in form, its place aside (Spell), and whether s

@@ -130,26 +130,18 @@ func spellWithBudget(tree *Node, room int, budget *spellBudget) (spelling Docume
 // its spelling's speller and, where its rendering with no room passes room, that rendering on it
 // (unbound) before the fit: where the fit still does not bring it within room, its nodes stand
 // where they did before the fit. Its settle reads no room: room is first read after it
-// (fitWithin). A spelling whose budget stands fresh (settlesAlike) shares its settle with the
-// write's Spellings: where they keep the settle of a search of the same tree that stands for its
-// own, it takes a copy of it (settledBefore); otherwise it leaves its own there for a search of the
-// same tree still to come, where its own stands for that search's (leaveSettle), before its fit or
-// any reading writes into it.
+// (fitWithin). A spelling whose budget stands fresh (settlesAlike) takes a copy of the settle of a
+// search of the same tree the write's Spellings keeps, where it stands for its own
+// (settledBefore).
 func spellWithinRoom(tree *Node, room int, budget *spellBudget) (*documentSpeller, error) {
-	alike := budget.settlesAlike()
-	var searched *searchedRender
-	if alike {
-		searched = budget.write.searchedOf(tree, maxSpanCells)
-		if s := budget.settledBefore(searched, tree, room); s != nil {
+	if budget.settlesAlike() {
+		if s := budget.settledBefore(budget.write.searchedOf(tree, maxSpanCells), tree, room); s != nil {
 			return s, s.fitWithin(room)
 		}
 	}
 	s := newDocumentSpellerIn(tree, maxSpanCells, true, budget)
 	if err := s.settle(); err != nil {
 		return nil, err
-	}
-	if alike && searched == nil {
-		budget.leaveSettle(s, room)
 	}
 	return s, s.fitWithin(room)
 }
@@ -231,14 +223,12 @@ func (f Form) Base() bool { return f.base }
 // (HeldSpelling), and where no rendering of it reads back, the write takes the release before's
 // outcome for tree (HeldSpelling.Base), or its refusal (HeldRefusal).
 func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
-	return f.spell(tree, nil, nil)
+	return f.spell(tree, nil)
 }
 
 // spell is Spell sharing its settle and its whole reading with write, the memo of the write's
-// Spellings, where it is not nil (Spellings.SpellBeside): kept is the copy of tree the spelling's
-// own Spellings keeps, which a settle it leaves in write is keyed on too where f's tree of tree is
-// tree itself.
-func (f Form) spell(tree *Node, write *writeMemo, kept *treeCopy) (DocumentSpelling, error) {
+// Spellings, where it is not nil (Spellings.SpellBeside).
+func (f Form) spell(tree *Node, write *writeMemo) (DocumentSpelling, error) {
 	valid, err := ValidateDocument(f.Tree(tree), "Spell")
 	if err != nil {
 		return DocumentSpelling{}, err
@@ -248,9 +238,6 @@ func (f Form) spell(tree *Node, write *writeMemo, kept *treeCopy) (DocumentSpell
 	}
 	budget := newSpellBudget(f.place)
 	budget.write = write
-	if valid.doc == tree {
-		budget.kept = kept
-	}
 	spelling, _, _, err := spellWithBudget(valid.doc, f.room, budget)
 	if errors.Is(err, errHoldUnreadable) {
 		return baseHeld(tree, f.settling, budget)

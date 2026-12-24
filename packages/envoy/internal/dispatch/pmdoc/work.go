@@ -49,18 +49,12 @@ func UpdateWork() uint64 { return updateWork.Load() }
 func ScanWork() uint64 { return scanWork.Load() }
 
 var settleReuses atomic.Uint64
-var leftSettleReuses atomic.Uint64
 var parseReuses atomic.Uint64
 
 // SettleReuses returns how many spellings of the process took, for their settle, the settle that a
 // search of the same tree in the same place made already through the write's Spellings
 // (Spellings.SpellBeside), rather than settling the tree again.
 func SettleReuses() uint64 { return settleReuses.Load() }
-
-// LeftSettleReuses returns how many searches of the process took the settle that a spelling of the
-// same tree in the same place left in the write's Spellings (Spellings.SpellBeside), rather than
-// settling the tree again.
-func LeftSettleReuses() uint64 { return leftSettleReuses.Load() }
 
 // ParseReuses returns how many parses of the process a write's Spellings answered with a parse of
 // the same bytes by the same reader it made already (writeMemo.read), rather than parsing them

@@ -245,10 +245,8 @@ type spellBudget struct {
 	// reading (waitIfSlowed).
 	slowPending bool
 	// write is the memo of the write's Spellings a spelling shares its settle and its whole
-	// reading with (Spellings.SpellBeside), nil for none; kept is the copy of the spelling's tree
-	// its own Spellings keeps, which a settle it leaves there is keyed on (leaveSettle).
+	// reading with (Spellings.SpellBeside), nil for none.
 	write *writeMemo
-	kept  *treeCopy
 }
 
 // boundFrom is u measuring its work bound on tree's first choice (WorkBound) once a check needs it
