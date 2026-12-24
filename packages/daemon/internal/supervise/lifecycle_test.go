@@ -22,6 +22,7 @@ type epochStore struct {
 	epoch      uint64
 	reserved   bool
 	unanswered int
+	refusal    error
 	admissions int
 }
 
@@ -45,6 +46,9 @@ func (s *epochStore) CheckLaunch(_ context.Context, c Claim) error {
 	if s.unanswered > 0 {
 		s.unanswered--
 		return errUnanswered
+	}
+	if s.refusal != nil {
+		return s.refusal
 	}
 	if s.reserved {
 		return treelifecycle.ErrCleanupReserved
@@ -584,12 +588,15 @@ func TestAWaitingRelaunchTheTreeReopenedUnderEndsItsSession(t *testing.T) {
 		retired    bool
 		retroEnded bool
 		kept       bool
+		refusal    error
 	}{
 		{name: "the control: the claim holds no task", retired: true},
 		{name: "the control: the claim holds only a task of the closed run's work"},
 		{name: "the control: the claim holds a retro task whose retro has ended", task: &retro, retroEnded: true, kept: true},
 		{name: "the control: the root's architect holds its task of the run before", claim: rootClaim, task: &rootsEarlierTask, kept: true},
 		{name: "the control: the claim holds an operator's own task, of no run", task: &operators, kept: true},
+		{name: "the tree's lifecycle is closed", refusal: treelifecycle.ErrLifecycleClosed},
+		{name: "the tree's lifecycle is absent", refusal: treelifecycle.ErrLifecycleAbsent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -635,7 +642,7 @@ func TestAWaitingRelaunchTheTreeReopenedUnderEndsItsSession(t *testing.T) {
 					c.MessageMarkAt, h.store.load(h.token).MessageMarkAt)
 			}
 
-			store.epoch, reopened = 2, true
+			store.epoch, store.refusal, reopened = 2, tc.refusal, true
 			if tc.task != nil {
 				task := *tc.task
 				task.Claim = h.token
