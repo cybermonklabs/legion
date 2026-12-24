@@ -923,6 +923,27 @@ func TestRunUsesTheRequestedDirectory(t *testing.T) {
 	if _, ok := r.log.started(t, r.sid, bad.Call); ok {
 		t.Error("invalid-directory call committed a start")
 	}
+	t.Run("a final directory the tool user cannot enter is refused in the plain directory words", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root enters a mode 0600 directory")
+		}
+		// The fast path's fork fails its chdir and falls back to the held child's own check.
+		locked := filepath.Join(dir, "locked")
+		if err := os.Mkdir(locked, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(locked, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		refused := command("locked-directory", "sh", locked, json.RawMessage(`{"command":"touch unexpected"}`))
+		want := fmt.Sprintf("toolwrap: enter directory %q: permission denied", locked)
+		if err := r.e.Run(ctx, refused); err == nil || !strings.HasSuffix(err.Error(), want) {
+			t.Errorf("Run in a mode 0600 directory: %v, want an error ending %q", err, want)
+		}
+		if _, ok := r.log.started(t, r.sid, refused.Call); ok {
+			t.Error("locked-directory call committed a start")
+		}
+	})
 }
 
 func TestReconcileOneMalformedRecordDoesNotHideARunningCall(t *testing.T) {

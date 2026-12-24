@@ -108,13 +108,14 @@ func startInToolDirectory(dir string, fork func(string) (*exec.Cmd, error)) (*ex
 	}
 	defer unix.Close(dirFD)
 	cmd, err := fork(forkDirectory(dirFD))
-	if errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) ||
-		errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
-		// No child runs if the fork's chdir or exec fails. Some runtimes may
-		// have /proc but not resolve the inherited fd there before exec.
-		return nil, true, nil
+	if err != nil {
+		// No child runs if the fork's chdir or exec fails. The held child's own
+		// check then refuses, or reports the start error, in the old words.
+		// Some runtimes have /proc but do not resolve the inherited fd before exec.
+		return nil, errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENOTDIR) ||
+			errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM), nil
 	}
-	return cmd, false, err
+	return cmd, false, nil
 }
 
 func adoptToolChildren() error {

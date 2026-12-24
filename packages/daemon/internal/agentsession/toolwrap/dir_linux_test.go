@@ -92,3 +92,30 @@ func TestForkDirectoryAppliesTheToolUsersAccess(t *testing.T) {
 		t.Fatalf("unsearchable ancestor: cmd=%v, fallback=%t, error=%v; want refusal before the fork", cmd, fallback, err)
 	}
 }
+
+func TestForkErrorFallsBackWithoutBlamingTheDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the fork optimization is for non-root tool users")
+	}
+	workspace := t.TempDir()
+	for _, tc := range []struct {
+		errno    syscall.Errno
+		fallback bool
+	}{
+		{syscall.ELOOP, false},
+		{syscall.EAGAIN, false},
+		{syscall.ENOENT, true},
+		{syscall.EACCES, true},
+	} {
+		forked := false
+		fork := func(string) (*exec.Cmd, error) {
+			forked = true
+			return nil, &os.PathError{Op: "fork/exec", Path: "/proc/self/exe", Err: tc.errno}
+		}
+		cmd, fallback, err := startInToolDirectory(workspace, fork)
+		if !forked || cmd != nil || fallback != tc.fallback || err != nil {
+			t.Errorf("fork failing with %v: forked=%t cmd=%v fallback=%t error=%v; want a retry through the handshake (nil error), reported as a fallback only for a procfs errno (%t)",
+				tc.errno, forked, cmd, fallback, err, tc.fallback)
+		}
+	}
+}

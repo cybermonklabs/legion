@@ -220,13 +220,16 @@ func startHeld(spec *Spec) (*wrapped, error) {
 		cmd, fallback, err = startInToolDirectory(spec.Dir, func(cwd string) (*exec.Cmd, error) {
 			return fork(cwd, nil)
 		})
+		if err != nil {
+			_ = gate.Close()
+			return nil, fmt.Errorf("toolwrap: enter directory %q: %w", spec.Dir, err)
+		}
 	}
-	if err == nil && cmd == nil {
-		cmd, err = startWithDirectoryHandshake(fork, gate)
-	}
-	if err != nil {
-		_ = gate.Close()
-		return nil, fmt.Errorf("toolwrap: enter directory %q: %w", spec.Dir, err)
+	if cmd == nil {
+		if cmd, err = startWithDirectoryHandshake(spec.Dir, fork, gate); err != nil {
+			_ = gate.Close()
+			return nil, err
+		}
 	}
 	w := &wrapped{spec: spec, cmd: cmd, gate: gate, directoryFallback: fallback}
 	self, _ := StartTime(os.Getpid())
@@ -245,25 +248,25 @@ func startHeld(spec *Spec) (*wrapped, error) {
 
 // startWithDirectoryHandshake lets the child resolve the recorded name under
 // its own credentials, without depending on a procfs descriptor path.
-func startWithDirectoryHandshake(fork func(string, *os.File) (*exec.Cmd, error), gate *os.File) (*exec.Cmd, error) {
+func startWithDirectoryHandshake(dir string, fork func(string, *os.File) (*exec.Cmd, error), gate *os.File) (*exec.Cmd, error) {
 	ready, report, err := os.Pipe()
 	if err != nil {
-		return nil, fmt.Errorf("directory handshake: %w", err)
+		return nil, fmt.Errorf("toolwrap: directory handshake: %w", err)
 	}
 	defer ready.Close()
 	cmd, err := fork("", report)
 	_ = report.Close()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("toolwrap: start: %w", err)
 	}
 	answer, err := bufio.NewReader(ready).ReadString('\n')
 	if err != nil || answer != "\n" {
 		_ = gate.Close()
 		_ = cmd.Wait()
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("toolwrap: enter directory %q: %w", dir, err)
 		}
-		return nil, fmt.Errorf("child refused %s", strings.TrimSuffix(answer, "\n"))
+		return nil, fmt.Errorf("toolwrap: enter directory %s", strings.TrimSuffix(answer, "\n"))
 	}
 	return cmd, nil
 }
