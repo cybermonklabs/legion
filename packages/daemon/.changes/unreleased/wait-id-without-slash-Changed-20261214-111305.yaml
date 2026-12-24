@@ -1,0 +1,9 @@
+kind: Changed
+body: >-
+  `POST /legion/v1/claims/wait-news` accepts a `waitId` containing `/`, and ends only the wait of
+  the requesting claim whose whole id it names, never another claim's (daemon API
+  contract entry `20261222015927`, which takes back the `WAIT_ID_INVALID` refusal of entry
+  `20261218082831`). The daemon still mints every wait id as a UUID.
+time: 2026-12-14T11:13:05Z
+custom:
+    Issue: wait-id-without-slash

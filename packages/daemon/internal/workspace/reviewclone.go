@@ -7,16 +7,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
-// ReviewRootOf locates the retired clone root so other roles cannot read it.
 func ReviewRootOf(dir string) (string, error) {
-	if _, err := locationOf(dir); err != nil {
+	located, err := locationOf(dir)
+	if err != nil {
 		return "", err
 	}
-	return ReviewRoot(stateDirOf(dir)), nil
+	return ReviewRoot(stateDirOf(located.Clone)), nil
 }
 
-// RemoveReviewClone removes a retired clone when its issue workspace is removed.
-// Moving it aside first lets the next removal finish an interrupted delete.
 func RemoveReviewClone(dir string) error {
 	if err := refuseSymlinkedLayout(dir, dir); err != nil {
 		return err

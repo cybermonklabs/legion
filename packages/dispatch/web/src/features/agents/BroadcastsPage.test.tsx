@@ -9,8 +9,6 @@ import type { Agent, BroadcastSummary } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { BroadcastsPage } from "./BroadcastsPage";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
@@ -29,9 +27,6 @@ const planner: Agent = {
   title: "Planner",
 };
 
-// INFRA-440. A row is one link to its broadcast, and a session sender is drawn by `AgentName`,
-// whose name links to its live conversation: the sender sits beside the row's link, never inside
-// it, so neither link holds the other and the row link keeps its broadcast destination.
 test("a broadcast row draws its session sender outside the row's link", async () => {
   const sent: BroadcastSummary = {
     author: { id: "planner-session", kind: "session" },

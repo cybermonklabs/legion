@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// ErrInvalidCheckBranches refuses a check's new or changed branches attribute.
 type ErrInvalidCheckBranches struct {
 	BlockID string
 	Branch  string
@@ -57,8 +56,6 @@ func refuseCheckBranches(nodes []*pmdoc.Node, prior *pmdoc.Node) error {
 	return nil
 }
 
-// CheckBranchScope parses the entries for one check. Invalid entries in previously stored
-// documents match no head.
 func CheckBranchScope(entries []string) model.CheckBranchSet {
 	if len(entries) == 0 {
 		return nil
@@ -77,7 +74,6 @@ func validCheckBranch(entry string) bool {
 	return ok
 }
 
-// parseCheckBranch reads a branch name or <owner>/<repo>:<branch>.
 func parseCheckBranch(entry string) (model.CheckBranch, bool) {
 	repo, branch, qualified := strings.Cut(entry, ":")
 	if !qualified {
@@ -92,7 +88,6 @@ func parseCheckBranch(entry string) (model.CheckBranch, bool) {
 	return model.CheckBranch{Repo: repo, Ref: branch}, true
 }
 
-// validGitBranchName excludes checkout shorthands, including @ alone (HEAD).
 func validGitBranchName(branch string) bool {
 	if branch == "" || branch == "HEAD" || branch == "@" || branch[0] == '-' || strings.HasSuffix(branch, ".") ||
 		strings.Contains(branch, "..") || strings.Contains(branch, "@{") {

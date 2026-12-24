@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The role prompts teach the one-call
+  completion, declared waits and recorded reviews. The planner, implementer, tester and reviewer
+  complete with one `handoff_complete` whose `report` is the handoff, and no longer write it with
+  `dispatch handoff-write` first. A `HANDOFF_ALREADY_RECORDED` answer while the phase reminder
+  still comes goes to the architect, since a new report makes no new completion. A phase worker
+  that must wait declares the wait once with `declare_wait` (`waiting_on`, `wake_at`) in place of
+  a `WAITING` line at the end of each turn; an architect declares none and ends its turn. The
+  reviewer submits each review, with its inline findings, through `submit_review`, then completes,
+  and writes no Legion footer. Its check that each handoff was written once goes, since the daemon
+  writes every record. An architect counts the review App's approval of a side pull request only
+  where `read_record` lists it in `submittedReviews` at that head.
+time: 2026-12-14T05:58:59Z
+custom:
+    Issue: INFRA-3570

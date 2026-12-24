@@ -1,0 +1,13 @@
+kind: Removed
+body: |-
+  The skill-scenario rig no longer has `scored-job.sh`, the script that ran one build-cluster Job
+  of a scored scenario (owner-walk, owner-cases, separate-pod, controller-p0, forward-only or
+  forward-owner). A caller runs a scored scenario through `rig.sh` itself: `profile`,
+  `label-tree`, `source-features`, `batch-scored`, `rows`, `cell` and `forward-cell`.
+  `rig.sh check-stored` now takes each case's count from the `rig.sh cell` line of that case in the
+  Job's logs, in place of the line `scored-job.sh` printed. `scored-scenarios.ts` no longer has the
+  `casesTool` and `job` facts, and its command no longer prints `group`: only `scored-job.sh` read
+  them.
+time: 2026-12-18T21:38:10Z
+custom:
+  Issue: pr10586

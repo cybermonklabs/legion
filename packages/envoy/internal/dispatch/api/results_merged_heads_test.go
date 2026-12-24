@@ -1,10 +1,3 @@
-// results_merged_heads_test.go holds GET /api/v1/issues/{key}/results to which heads a
-// `before_merge` check's pass must stand at where its issue holds a merged pull request: the head
-// of each open pull request of the issue, and where it has none, the final head of the newest
-// merged one. A merged head stays a basis beside an open one, and is no subject. A pass stands only
-// when one stands at each subject, and the answer says the state of each. The tests, their types
-// and their helpers are cybermonklabs/legion#4230's (results_subjects_test.go, ci_job_results_test.go
-// and results_branch_head_test.go there), over newHeadRuleRig.
 package api
 
 import (
@@ -19,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// wirePassSubject is one subject of a check's pass_stands, as the wire carries it.
 type wirePassSubject struct {
 	Basis struct {
 		Kind        string `json:"kind"`
@@ -31,14 +23,12 @@ type wirePassSubject struct {
 	Reason string `json:"reason"`
 }
 
-// wirePassStands is a check's pass_stands as the wire carries it, with the members this rule adds.
 type wirePassStands struct {
 	Answer   string            `json:"answer"`
 	Reason   string            `json:"reason"`
 	Subjects []wirePassSubject `json:"subjects"`
 }
 
-// passStandsOnWire is check blockID's pass_stands as GET /api/v1/issues/{issue}/results answers it.
 func passStandsOnWire(t *testing.T, handler http.Handler, issue, blockID string) wirePassStands {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
@@ -67,7 +57,6 @@ func passStandsOnWire(t *testing.T, handler http.Handler, issue, blockID string)
 	return wirePassStands{}
 }
 
-// subjectAt is the subject of stands at commit, failing the test where none is.
 func subjectAt(t *testing.T, stands wirePassStands, commit string) wirePassSubject {
 	t.Helper()
 	for _, subject := range stands.Subjects {
@@ -79,8 +68,6 @@ func subjectAt(t *testing.T, stands wirePassStands, commit string) wirePassSubje
 	return wirePassSubject{}
 }
 
-// jobResult is one result as the wire carries it, read apart from the server's own type, so
-// each test reads the names a client reads.
 type jobResult struct {
 	ID              string      `json:"id"`
 	IssueKey        string      `json:"issue_key"`
@@ -99,7 +86,6 @@ type jobResult struct {
 	CreatedAt       time.Time   `json:"created_at"`
 }
 
-// jobRecorded decodes a 201 answer of the record route, failing the test on any other.
 func jobRecorded(t *testing.T, what string, response *httptest.ResponseRecorder) jobResult {
 	t.Helper()
 	if response.Code != http.StatusCreated {
@@ -110,7 +96,6 @@ func jobRecorded(t *testing.T, what string, response *httptest.ResponseRecorder)
 	}](t, response).Result
 }
 
-// passStandsFrom fails the test unless the check's pass_stands is answer, from roles.
 func passStandsFrom(t *testing.T, check displaymodel.CheckBlock, what, answer string, roles ...string) {
 	t.Helper()
 	if check.PassStands.Answer != answer || !slices.Equal(check.PassStands.Roles, roles) {
@@ -118,10 +103,6 @@ func passStandsFrom(t *testing.T, check displaymodel.CheckBlock, what, answer st
 	}
 }
 
-// TestAMergedHeadStaysABasisWhileAPullRequestIsOpen: ACME-1's pull request #69 merged at
-// ciJobCommit, and #70 is open at ciJobHead. k1 compares with both heads: the merged one stays a
-// basis and is no subject. A tester's pass at the merged head stands at that basis, and no pass of
-// k1 stands, since the open head, the one subject, holds no result.
 func TestAMergedHeadStaysABasisWhileAPullRequestIsOpen(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)
@@ -149,11 +130,6 @@ func TestAMergedHeadStaysABasisWhileAPullRequestIsOpen(t *testing.T) {
 	}
 }
 
-// TestTheNewestMergedHeadIsASubjectWhereNoPullRequestIsOpen: ACME-1 has no open pull request and
-// two merged ones, #69 at ciJobCommit and #70, the newest, at ciJobHead. k1 compares with both
-// heads, and #70's final head is its one subject: a tester's pass at #69's head stands at that
-// basis, and no pass of k1 stands, since #70's head holds no result. The control: a tester's pass at
-// #70's head makes that subject yes, and k1 reads a pass from the tester.
 func TestTheNewestMergedHeadIsASubjectWhereNoPullRequestIsOpen(t *testing.T) {
 	t.Parallel()
 	rig := newHeadRuleRig(t)
