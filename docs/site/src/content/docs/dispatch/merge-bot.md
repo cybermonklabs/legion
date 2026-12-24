@@ -974,9 +974,9 @@ retains the collected evidence, including an unsuccessful check.
   `github.event_name == 'pull_request'`, no `if` without a push trigger, or `main`'s draft
   condition under `main`'s name expression; the draft condition under the name `ci`; and
   `pull_request` types that leave out `opened`, `synchronize` or `reopened`, or, for the job
-  that skips drafts, `ready_for_review`. It also refuses a `pull_request` trigger filter that can
-  skip a pull request into `main`: `paths` or `paths-ignore` of any kind, a `branches-ignore`
-  pattern that matches `main`, and `branches` that leave `main` out.
+  that skips drafts, `ready_for_review`. `ci` must run for every pull request into `main`, so the
+  check refuses any `branches`, `branches-ignore`, `paths` or `paths-ignore` filter on the
+  `pull_request` trigger, whatever its value, without reading its patterns.
   A recorded split workflow must have `merge_group`.
 - `staging` checks the bound ref and commit, attempt-1 jobs and shared-cache evidence of a
   GitHub Actions staging push. The current Legion workflow does not produce those runs.

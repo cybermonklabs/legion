@@ -10,7 +10,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -440,9 +439,9 @@ func checkPullRequestTrigger(out *result, job string, trigger *yaml.Node, want [
 	}
 	for _, key := range filters.keys {
 		switch key.Value {
-		case "types", "branches", "branches-ignore":
-		case "paths", "paths-ignore":
-			out.fail("%s's pull_request trigger has a %s filter, which can keep job %q from running on a pull request into main", ciWorkflowPath, key.Value, job)
+		case "types":
+		case "branches", "branches-ignore", "paths", "paths-ignore":
+			out.fail("%s's pull_request trigger has a %s filter, but job %q must run for every pull request into main, so the trigger takes no branch or path filter", ciWorkflowPath, key.Value, job)
 		default:
 			out.unread("%s's pull_request trigger has the key %q, which this check does not read", ciWorkflowPath, key.Value)
 		}
@@ -463,85 +462,6 @@ func checkPullRequestTrigger(out *result, job string, trigger *yaml.Node, want [
 	case len(missing) > 0:
 		out.fail("%s job %q must run on the pull_request types %s, but the trigger leaves out %s", ciWorkflowPath, job, strings.Join(want, ", "), strings.Join(missing, ", "))
 	}
-	checkPullRequestBranches(out, job, filters)
-}
-
-func checkPullRequestBranches(out *result, job string, filters mapping) {
-	branches, ignore := filters.values["branches"], filters.values["branches-ignore"]
-	if branches != nil && ignore != nil {
-		out.fail("%s's pull_request trigger has both branches and branches-ignore, which GitHub refuses", ciWorkflowPath)
-		return
-	}
-	key, node := "branches", branches
-	if ignore != nil {
-		key, node = "branches-ignore", ignore
-	}
-	if node == nil {
-		return
-	}
-	patterns, ok := yamlStrings(node)
-	if !ok {
-		out.unread("%s's pull_request trigger: its %s are not a string or a list of strings", ciWorkflowPath, key)
-		return
-	}
-	included := false
-	for _, pattern := range patterns {
-		negated := key == "branches" && strings.HasPrefix(pattern, "!")
-		filter, err := branchFilter(strings.TrimPrefix(pattern, "!"))
-		if err != nil || key == "branches-ignore" && strings.HasPrefix(pattern, "!") {
-			out.unread("%s's pull_request trigger: its %s pattern %q is not one this check can read", ciWorkflowPath, key, pattern)
-			return
-		}
-		switch {
-		case key == "branches-ignore" && (filter.MatchString("main") || filter.MatchString("refs/heads/main")):
-			out.fail("%s's pull_request trigger ignores main with the branches-ignore pattern %q, so job %q never runs on a pull request into main", ciWorkflowPath, pattern, job)
-		case key == "branches" && filter.MatchString("main"):
-			included = !negated
-		}
-	}
-	if key == "branches" && !included {
-		out.fail("%s's pull_request trigger's branches leave out main, so job %q never runs on a pull request into main", ciWorkflowPath, job)
-	}
-}
-
-var filterClass = regexp.MustCompile(`^(?:[A-Za-z0-9](?:-[A-Za-z0-9])?)+$`)
-
-func branchFilter(pattern string) (*regexp.Regexp, error) {
-	var re strings.Builder
-	re.WriteString(`^`)
-	runes := []rune(pattern)
-	for i := 0; i < len(runes); i++ {
-		switch r := runes[i]; r {
-		case '\\':
-			if i++; i == len(runes) {
-				return nil, errors.New("it ends in an escape")
-			}
-			re.WriteString(regexp.QuoteMeta(string(runes[i])))
-		case '*':
-			if i+1 < len(runes) && runes[i+1] == '*' {
-				re.WriteString(`.*`)
-				i++
-			} else {
-				re.WriteString(`[^/]*`)
-			}
-		case '?', '+':
-			if i == 0 {
-				return nil, errors.New("it repeats nothing")
-			}
-			re.WriteRune(r)
-		case '[':
-			end := slices.Index(runes[i:], ']')
-			if end < 0 || !filterClass.MatchString(string(runes[i+1:i+end])) {
-				return nil, errors.New("it has a bracket this check cannot read")
-			}
-			re.WriteString(string(runes[i : i+end+1]))
-			i += end
-		default:
-			re.WriteString(regexp.QuoteMeta(string(r)))
-		}
-	}
-	re.WriteString(`$`)
-	return regexp.Compile(re.String())
 }
 
 func yamlStrings(node *yaml.Node) ([]string, bool) {

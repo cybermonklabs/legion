@@ -391,7 +391,7 @@ func TestRequiredSetAcceptsTheRepositorysCIWorkflow(t *testing.T) {
 	}{
 		{"as it is", "", "", 0, ""},
 		{"without ready_for_review", ", ready_for_review]", "]", 1, `the trigger leaves out ready_for_review`},
-		{"with branches-ignore: [main]", "    types: [opened, synchronize, reopened, ready_for_review]\n", "    types: [opened, synchronize, reopened, ready_for_review]\n    branches-ignore: [main]\n", 1, `ignores main with the branches-ignore pattern "main"`},
+		{"with branches-ignore: [main]", "    types: [opened, synchronize, reopened, ready_for_review]\n", "    types: [opened, synchronize, reopened, ready_for_review]\n    branches-ignore: [main]\n", 1, "has a branches-ignore filter"},
 		{"with paths: ['docs/**']", "    types: [opened, synchronize, reopened, ready_for_review]\n", "    types: [opened, synchronize, reopened, ready_for_review]\n    paths: ['docs/**']\n", 1, "has a paths filter"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -520,20 +520,16 @@ func TestRequiredSetChecksTheCIConditionInEveryLayout(t *testing.T) {
 	}
 }
 
-// A pull_request filter applies to the whole workflow, so one that a pull request into main can miss
-// keeps the required ci from ever starting on it.
-func TestRequiredSetRefusesPullRequestFiltersThatCanSkipMain(t *testing.T) {
+// A pull_request filter applies to the whole workflow, and ci must run for every pull request into
+// main, so the trigger takes no branch or path filter at all, whatever its value.
+func TestRequiredSetRefusesEveryPullRequestFilter(t *testing.T) {
 	t.Parallel()
 	const (
 		types    = "    types: [opened, synchronize, reopened]\n"
 		workflow = "on:\n  pull_request:\n" + types + "jobs:\n  ci:\n    if: github.event_name == 'pull_request'\n    runs-on: ubuntu-24.04\n"
-		leftOut  = `.github/workflows/ci.yaml's pull_request trigger's branches leave out main, so job "ci" never runs on a pull request into main`
 	)
-	ignored := func(pattern string) string {
-		return fmt.Sprintf(`.github/workflows/ci.yaml's pull_request trigger ignores main with the branches-ignore pattern %q, so job "ci" never runs on a pull request into main`, pattern)
-	}
-	unreadable := func(key, pattern string) string {
-		return fmt.Sprintf(`UNKNOWN: .github/workflows/ci.yaml's pull_request trigger: its %s pattern %q is not one this check can read`, key, pattern)
+	refused := func(key string) string {
+		return fmt.Sprintf(`.github/workflows/ci.yaml's pull_request trigger has a %s filter, but job "ci" must run for every pull request into main, so the trigger takes no branch or path filter`, key)
 	}
 	for _, tc := range []struct {
 		name, filter string
@@ -541,31 +537,18 @@ func TestRequiredSetRefusesPullRequestFiltersThatCanSkipMain(t *testing.T) {
 		fault        string
 	}{
 		{"no filter", "", 0, ""},
-		{"paths", "    paths: ['docs/**']\n", 1, `.github/workflows/ci.yaml's pull_request trigger has a paths filter, which can keep job "ci" from running on a pull request into main`},
-		{"paths that match every file", "    paths: ['**']\n", 1, "has a paths filter"},
-		{"paths-ignore", "    paths-ignore: ['docs/**']\n", 1, "has a paths-ignore filter"},
-		{"branches naming main", "    branches: [main]\n", 0, ""},
-		{"branches as one string", "    branches: main\n", 0, ""},
-		{"branches matching every branch", "    branches: ['**']\n", 0, ""},
-		{"branches matching main by a star", "    branches: ['ma*']\n", 0, ""},
-		{"branches that exclude main and take it back", "    branches: ['**', '!main', 'mai[a-z]']\n", 0, ""},
-		{"branches that leave out main", "    branches: ['releases/**']\n", 1, leftOut},
-		{"branches that exclude main", "    branches: ['**', '!main']\n", 1, leftOut},
-		{"branches with a star that stops at a slash", "    branches: ['refs/*']\n", 1, leftOut},
-		{"no branches", "    branches: []\n", 1, leftOut},
-		{"branches-ignore of other branches", "    branches-ignore: ['releases/**', 'mainline']\n", 0, ""},
-		{"branches-ignore naming main", "    branches-ignore: [main]\n", 1, ignored("main")},
-		{"branches-ignore matching main by a star", "    branches-ignore: ['m*']\n", 1, ignored("m*")},
-		{"branches-ignore matching main by an optional letter", "    branches-ignore: ['mai?n']\n", 1, ignored("mai?n")},
-		{"branches-ignore matching main by a class", "    branches-ignore: ['[lm]ain']\n", 1, ignored("[lm]ain")},
-		{"branches-ignore matching every branch", "    branches-ignore: ['**']\n", 1, ignored("**")},
-		{"branches-ignore naming main's full ref", "    branches-ignore: [refs/heads/main]\n", 1, ignored("refs/heads/main")},
-		{"branches and branches-ignore", "    branches: [main]\n    branches-ignore: [releases/**]\n", 1, "has both branches and branches-ignore, which GitHub refuses"},
-		{"a negated branches-ignore pattern", "    branches-ignore: ['!main']\n", 3, unreadable("branches-ignore", "!main")},
-		{"a bracket that does not close", "    branches: ['ma[in']\n", 3, unreadable("branches", "ma[in")},
-		{"a repetition with nothing before it", "    branches: ['+main']\n", 3, unreadable("branches", "+main")},
-		{"branches that are a mapping", "    branches: {main: true}\n", 3, "UNKNOWN: .github/workflows/ci.yaml's pull_request trigger: its branches are not a string or a list of strings"},
-		{"branches that are null", "    branches:\n", 3, "UNKNOWN: .github/workflows/ci.yaml's pull_request trigger: its branches are not a string or a list of strings"},
+		{"branches naming main", "    branches: [main]\n", 1, refused("branches")},
+		{"branches with an empty pattern", "    branches: ['main', '']\n", 1, refused("branches")},
+		{"branches with a bare negation", "    branches: ['main', '!']\n", 1, refused("branches")},
+		{"branches with a star before an optional letter", "    branches: ['ma*?in']\n", 1, refused("branches")},
+		{"an empty branches list", "    branches: []\n", 1, refused("branches")},
+		{"null branches", "    branches:\n", 1, refused("branches")},
+		{"branches-ignore naming main", "    branches-ignore: [main]\n", 1, refused("branches-ignore")},
+		{"an empty branches-ignore list", "    branches-ignore: []\n", 1, refused("branches-ignore")},
+		{"paths", "    paths: ['docs/**']\n", 1, refused("paths")},
+		{"an empty paths list", "    paths: []\n", 1, refused("paths")},
+		{"paths-ignore", "    paths-ignore: ['docs/**']\n", 1, refused("paths-ignore")},
+		{"an empty paths-ignore list", "    paths-ignore: []\n", 1, refused("paths-ignore")},
 		{"a key this check does not read", "    tags: [v1]\n", 3, `UNKNOWN: .github/workflows/ci.yaml's pull_request trigger has the key "tags", which this check does not read`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

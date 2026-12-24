@@ -9,10 +9,10 @@ body: |-
   passing check when it skips a draft, and the draft name with any other `if`. It also fails
   `pull_request` types that leave out `opened`, `synchronize` or `reopened`, or `ready_for_review`
   for the job that skips drafts, since a draft marked ready with no new commit starts only a
-  `ready_for_review` run. It fails a `pull_request` filter that can skip a pull request into
-  `main`: `paths` or `paths-ignore` of any kind, a `branches-ignore` pattern that matches `main`,
-  `branches` that leave `main` out, read with GitHub's filter patterns, and `branches` beside
-  `branches-ignore`. A trigger shape or pattern it cannot read is UNKNOWN.
+  `ready_for_review` run. Since `ci` must run for every pull request into `main`, it fails any
+  `branches`, `branches-ignore`, `paths` or `paths-ignore` filter on the `pull_request` trigger,
+  whatever its value, without reading its patterns. A trigger shape it cannot read, or any other
+  key under the trigger, is UNKNOWN.
 time: 2026-12-24T22:16:56Z
 custom:
     Issue: INFRA-7964

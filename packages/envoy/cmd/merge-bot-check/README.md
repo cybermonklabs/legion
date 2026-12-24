@@ -94,14 +94,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   under the name `ci` fails, and so does the draft name with any other `if`. Other types
   beside the required ones pass.
 
-  A `pull_request` filter applies to the whole workflow, so the trigger must not be able to skip
-  a pull request into `main`. A `paths` or `paths-ignore` filter of any kind fails. A
-  `branches-ignore` pattern that matches `main` or `refs/heads/main` fails. `branches` must
-  include `main`, read in order with GitHub's filter patterns (`*`, `**`, `?`, `+`, `[]`, `\`)
-  and `!` negation. `branches` and `branches-ignore` together fail, since GitHub refuses them.
-  A `pull_request` trigger, `types` or `branches` the check cannot read gives UNKNOWN. So does
-  any other key under the trigger, a negated `branches-ignore` pattern, or a pattern the check
-  cannot read.
+  A `pull_request` filter applies to the whole workflow, and `ci` must run for every pull
+  request into `main`, so the trigger takes no branch or path filter: `branches`,
+  `branches-ignore`, `paths` or `paths-ignore` fails with any value, an empty list included.
+  The check does not read filter patterns. A `pull_request` trigger or `types` the check cannot
+  read gives UNKNOWN, and so does any other key under the trigger.
   A recorded split workflow must have a `merge_group` trigger. The check resolves YAML aliases
   and verifies that the recorded file is `ci.yaml` at `main` and its text matches its Git blob
   hash. A live hash mismatch or YAML the check cannot read gives UNKNOWN.
