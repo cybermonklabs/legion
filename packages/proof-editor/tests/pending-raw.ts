@@ -1,4 +1,4 @@
-import { newFormKey } from "../src/pending-edits";
+import { newFormKey } from "../src/pending-rows";
 
 /** The database the previous release's pages and v36.7.0's keep their rows in. */
 export const PREVIOUS_DATABASE = "dispatch-pending-edits";
@@ -56,6 +56,19 @@ export async function putOldFormRow(row: OldFormRow): Promise<void> {
  *  it. */
 export async function putPreviousReleaseRow(row: Record<string, unknown>): Promise<void> {
   await inTransaction(PREVIOUS_DATABASE, "readwrite", (store) => store.add(row));
+}
+
+export async function putNewFormRow(row: {
+  artifactId: string;
+  at: number;
+  clientId: number;
+  seq: number;
+  update: Uint8Array;
+}): Promise<void> {
+  const [storedId, clientId, seq] = newFormKey(row.artifactId, row.clientId, row.seq);
+  await inTransaction(ROWS_DATABASE, "readwrite", (store) =>
+    store.add({ artifactId: storedId, at: row.at, clientId, seq, update: row.update })
+  );
 }
 
 export async function deleteAsV36(artifactId: string): Promise<void> {

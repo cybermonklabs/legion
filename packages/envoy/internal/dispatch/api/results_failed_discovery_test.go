@@ -1061,6 +1061,27 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	})
 }
 
+func TestAnUnreadDefaultBranchDoesNotHideAFailedLinkedMergeDiscovery(t *testing.T) {
+	t.Parallel()
+	appKey := fixtureAppPEM(t)
+	forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+		rig := newDiscoveryRig(t, appKey, "FDAU")
+		rig.upload(t, parityBeforeMergeCheck+"\n"+parityAfterMergeCheck)
+		rig.linksTools(t)
+		rig.recordLinked(t)
+		writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 51, headCommit, rig.issue, "slice/one", mergeCommit)
+		ownRepositoryRead := parityRepository + " of " + parityRepo
+		rig.github.answer(ownRepositoryRead, discoveryAnswer{status: http.StatusNotFound, body: `{"message":"Not Found"}`})
+		rig.github.answer(pullsKey(parityLinkedRepo, linkedUnheadedCommit), discoveryBadGateway)
+
+		read, asked := rig.read(t, caller, "the default branch is unread and discovery failed in a linked repository")
+		wantAsked(t, asked, ownRepositoryRead, 1)
+		wantAsked(t, asked, pullsKey(parityLinkedRepo, linkedUnheadedCommit), pageAttempts)
+		comparedNothing(t, read, "m1", model.ReasonReadFailed, model.PassStandsUnknown)
+		wantPass(t, read, "m1", notKnownPass)
+	})
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 	t.Parallel()
@@ -1098,7 +1119,7 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 		}{
 			{"default_branch scoped to the issue's own repository", "d1", `when="default_branch" ci_repo="` + parityRepo + `"`, true, []string{"branch main"}, ""},
 			{"after_merge scoped to the issue's own repository", "m1", `when="after_merge" ci_repo="` + parityRepo + `"`, true, nil, model.ReasonReadFailed},
-			{"after_merge scoped to a linked repository", "m1", `when="after_merge" ci_repo="` + parityLinkedRepo + `"`, false, nil, model.ReasonReadFailed},
+			{"after_merge scoped to a linked repository", "m1", `when="after_merge" ci_repo="` + parityLinkedRepo + `"`, false, nil, model.ReasonNotMerged},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
@@ -1132,7 +1153,11 @@ func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 					if row.recorded {
 						rig.wantStands(t, read, row.check, branchPass, notKnownResult)
 					}
-					wantPass(t, read, row.check, notKnownPass)
+					if row.nothing == model.ReasonNotMerged {
+						wantPass(t, read, row.check, "no (no_result)")
+					} else {
+						wantPass(t, read, row.check, notKnownPass)
+					}
 				})
 			})
 		}

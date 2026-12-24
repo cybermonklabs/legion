@@ -19,6 +19,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type statesLostRun struct {
@@ -459,18 +460,14 @@ func (g *ciEventsRows) requireLaneOrRepairOnly(head string, from time.Time, even
 
 func (g *ciEventsRows) daemonHoldsState(issue *statesIssue, event statesEvent) {
 	g.t.Helper()
-	deadline := time.Now().Add(statesWait)
-	for {
+	var got string
+	if !testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
 		held, ok := g.daemonHolds(issue.key, event.repo, event.head, "k3")
 		lines := g.engineHeld(issue.key, "k3", event.head, event.state)
-		if ok && held.State == event.state && held.Reason == event.reason && held.CICase == event.ciCase && len(lines) > 0 {
-			g.note("read back: the daemon holds k3 at %.12s of %s %s (%s/%s) at Dispatch's sequence %d, and its engine logged %q", event.head, issue.key, held.State, held.Reason, held.CICase, held.Seq, statesHeldLine)
-			return
-		}
-		if time.Now().After(deadline) {
-			g.fail("daemon-holds", "within %s of %s the daemon holds k3 at %.12s of %s as %+v (held %t) and its engine logged %d %q lines of %s",
-				statesWait, event, event.head, issue.key, held, ok, len(lines), statesHeldLine, event.state)
-		}
-		time.Sleep(200 * time.Millisecond)
+		got = fmt.Sprintf("%+v (held %t), %d engine log lines", held, ok, len(lines))
+		return ok && held.State == event.state && held.Reason == event.reason && held.CICase == event.ciCase && len(lines) > 0
+	}) {
+		g.fail("daemon-holds", "within %s of %s, the daemon's state for %s was %s", statesWait, event, issue.key, got)
 	}
+	g.note("read back: the daemon and its engine show k3 at %.12s of %s: %s", event.head, issue.key, got)
 }

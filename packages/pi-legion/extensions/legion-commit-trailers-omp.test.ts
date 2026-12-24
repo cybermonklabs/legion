@@ -50,7 +50,7 @@ const COLD_PANE_GUARD_MS = 300_000;
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+}, 300_000);
 
 const isSubagentRequest = isRequestOf(
   path.resolve(import.meta.dir, "..", "agents", "deep-worker.md")
@@ -383,6 +383,6 @@ for (const role of ROLES) {
         )
       ).toEqual([]);
     },
-    COLD_PANE_GUARD_MS
+    300_000
   );
 }
