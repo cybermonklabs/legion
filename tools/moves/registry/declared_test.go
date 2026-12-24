@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
-	"github.com/sjawhar/legion/tools/moves/internal/transform"
 	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
@@ -96,13 +95,8 @@ func checkDeclared(t *testing.T) {
 			}
 		})
 		r = loadTrees(t, filepath.Join(filepath.Dir(path), "trees.pack"), data.ObjectFormat)
-		ctx = transform.WithPrograms(ctx, func(registry, role string) (string, bool) {
-			program := filepath.Join(filepath.Dir(path), "program-"+registry+"-"+role)
-			_, err := os.Stat(program)
-			return program, err == nil
-		})
 	}
-	report, err := compareDeclared(ctx, r, data.Entries)
+	report, err := compareDeclared(ctx, r, data.Entries, filepath.Dir(path))
 	if err != nil {
 		failRegistry(t, err)
 	}
@@ -112,7 +106,7 @@ func checkDeclared(t *testing.T) {
 	t.Logf("checked registry maps [%s] in %d %s comparisons", strings.Join(report.Moves, " "), len(data.Entries), data.Mode)
 }
 
-func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison) (check.Report, error) {
+func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison, programs string) (check.Report, error) {
 	var report check.Report
 	for _, entry := range entries {
 		kept := splitPaths(entry.HeadIDs)
@@ -133,7 +127,14 @@ func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison) (c
 			}
 			for _, move := range moves {
 				report.Moves = append(report.Moves, move.ID)
-				if err := check.CheckRegeneratesTrees(ctx, r, entry.HeadTree, entry.BaseTree, move); err != nil {
+				prebuilt, err := withPrograms(programs, move)
+				if err == nil {
+					err = check.CheckRegeneratesTrees(ctx, r, entry.HeadTree, entry.BaseTree, prebuilt.Loaded)
+					if err != nil {
+						err = prebuilt.restore(err)
+					}
+				}
+				if err != nil {
 					report.Problems = append(report.Problems, fmt.Errorf("registry entry %s against %s: %w", entry.Head, entry.Base, err))
 				}
 			}
@@ -143,6 +144,62 @@ func compareDeclared(ctx context.Context, r *gitx.Repo, entries []comparison) (c
 		}
 	}
 	return report, nil
+}
+
+type prebuiltMap struct {
+	manifest.Loaded
+	commands *strings.Replacer
+}
+
+type commandError struct {
+	error
+	commands *strings.Replacer
+}
+
+func (e commandError) Error() string { return e.commands.Replace(e.error.Error()) }
+
+func (e commandError) Unwrap() error { return e.error }
+
+func (m prebuiltMap) restore(err error) error {
+	return commandError{error: err, commands: m.commands}
+}
+
+func withPrograms(programs string, m manifest.Loaded) (prebuiltMap, error) {
+	var commands []string
+	for _, role := range []struct {
+		name string
+		argv *[]string
+	}{{"splitter", &m.Splitter}, {"joiner", &m.Joiner}} {
+		argv := *role.argv
+		if len(argv) == 0 || argv[0] != "go" {
+			continue
+		}
+		command := strings.Join(argv, " ")
+		n := 2
+		for n < len(argv) && strings.HasSuffix(argv[n], ".go") {
+			n++
+		}
+		key := m.Registry + "-" + role.name
+		program := filepath.Join(programs, "program-"+key)
+		if _, err := os.Stat(program); len(argv) < 3 || argv[1] != "run" || n == 2 || err != nil {
+			return prebuiltMap{}, fmt.Errorf("no program built for the %s of map %s (%s): the registry test runs a Go %s only as the program Bazel builds from `go run <files> <arguments>`, each file a plain name beside manifest.json (tools/moves/README.md)", role.name, m.ID, command, role.name)
+		}
+		entries, err := os.ReadDir(filepath.Join(programs, "programs", key))
+		if err != nil {
+			return prebuiltMap{}, err
+		}
+		var built []string
+		for _, e := range entries {
+			built = append(built, e.Name())
+		}
+		named := slices.Sorted(slices.Values(argv[2:n]))
+		if !slices.Equal(built, named) {
+			return prebuiltMap{}, fmt.Errorf("the program built for the %s of map %s (%s) comes from %v, not from the files its command names, %v", role.name, m.ID, command, built, named)
+		}
+		*role.argv = append([]string{program}, argv[n:]...)
+		commands = append(commands, strings.Join(*role.argv, " "), command)
+	}
+	return prebuiltMap{Loaded: m, commands: strings.NewReplacer(commands...)}, nil
 }
 
 func setupMoveTools(t *testing.T, modules string) {

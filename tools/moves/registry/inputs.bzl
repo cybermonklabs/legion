@@ -49,7 +49,7 @@ def _registry_inputs_impl(rctx):
         build.insert(0, 'load("@rules_go//go:def.bzl", "go_binary")')
         for key in programs:
             build.append('go_binary(name = "program-{key}", srcs = glob(["programs/{key}/*.go"]), out = "program-{key}", pure = "on")'.format(key = key))
-        build.append('filegroup(name = "programs", srcs = [{}], visibility = ["//visibility:public"])'.format(", ".join(['":program-%s"' % key for key in programs])))
+        build.append('filegroup(name = "programs", srcs = [{}] + glob(["programs/**"]), visibility = ["//visibility:public"])'.format(", ".join(['":program-%s"' % key for key in programs])))
     else:
         build.append('alias(name = "programs", actual = ":unused", visibility = ["//visibility:public"])')
     rctx.file("BUILD.bazel", "\n".join(build), executable = False)

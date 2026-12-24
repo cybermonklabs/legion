@@ -3,6 +3,7 @@ package registry_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -353,6 +354,64 @@ func TestDeclaredRegistryProjectsTheGoRunProgramsOfAMap(t *testing.T) {
 	for name, want := range map[string]string{"split.go": "\n\npackage main\n\nfunc main() { helper() }\n", "common.go": common} {
 		if got, err := os.ReadFile(filepath.Join(out, "programs", key, name)); err != nil || string(got) != want {
 			t.Fatalf("program %s/%s = %q (%v), want %q: the file with each build constraint above its package clause blanked", key, name, got, err, want)
+		}
+	}
+}
+
+func TestDeclaredRegistryRunsAGoCommandAsItsPrebuiltProgram(t *testing.T) {
+	programs := t.TempDir()
+	build := func(key string, files ...string) string {
+		t.Helper()
+		program := filepath.Join(programs, "program-"+key)
+		if err := os.WriteFile(program, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range files {
+			testrepo.Write(t, filepath.Join(programs, "programs", key), map[string]string{name: "package main\n"})
+		}
+		return program
+	}
+	splitter := build("both-splitter", "split.go", "common.go")
+	joiner := build("both-joiner", "join.go")
+	build("fewer-splitter", "split.go")
+	loaded := func(registry string, splitter, joiner []string) manifest.Loaded {
+		return manifest.Loaded{Manifest: manifest.Manifest{ID: "20261224120000-" + registry, Kind: manifest.FileSplit, Registry: registry, Splitter: splitter, Joiner: joiner}}
+	}
+
+	m := loaded("both", []string{"go", "run", "split.go", "common.go", "-local", "x.go", "docs/guide.md"}, []string{"go", "run", "join.go", "^@entry (.+)$", "docs/guide.md"})
+	got, err := withPrograms(programs, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{splitter, "-local", "x.go", "docs/guide.md"}; !slices.Equal(got.Splitter, want) {
+		t.Fatalf("splitter = %q, want the program with the command's arguments %q", got.Splitter, want)
+	}
+	if want := []string{joiner, "^@entry (.+)$", "docs/guide.md"}; !slices.Equal(got.Joiner, want) {
+		t.Fatalf("joiner = %q, want %q", got.Joiner, want)
+	}
+	shown := got.restore(fmt.Errorf("map runs %s", strings.Join(got.Splitter, " "))).Error()
+	if want := "map runs go run split.go common.go -local x.go docs/guide.md"; shown != want {
+		t.Fatalf("a refusal naming the program reads %q, want the map's own command: %q", shown, want)
+	}
+
+	other := loaded("both", []string{"python3", "split.py"}, nil)
+	if got, err := withPrograms(programs, other); err != nil || !slices.Equal(got.Splitter, other.Splitter) || got.Joiner != nil {
+		t.Fatalf("a command of another program = %q, %q (%v), want it as written", got.Splitter, got.Joiner, err)
+	}
+
+	for name, tc := range map[string]struct {
+		m    manifest.Loaded
+		want string
+	}{
+		"no program":         {loaded("none", []string{"go", "run", "split.go"}, nil), "no program built for the splitter of map 20261224120000-none (go run split.go)"},
+		"a build flag":       {loaded("both", []string{"go", "run", "-tags", "x", "split.go"}, nil), "no program built for the splitter of map 20261224120000-both"},
+		"a package":          {loaded("both", []string{"go", "run", "./cmd", "docs/guide.md"}, nil), "no program built for the splitter of map 20261224120000-both"},
+		"another go command": {loaded("both", []string{"go", "build", "split.go"}, nil), "no program built for the splitter of map 20261224120000-both"},
+		"a joiner":           {loaded("none", []string{"python3", "split.py"}, []string{"go", "run", "join.go"}), "no program built for the joiner of map 20261224120000-none"},
+		"one file fewer":     {loaded("fewer", []string{"go", "run", "split.go", "common.go"}, nil), "the program built for the splitter of map 20261224120000-fewer (go run split.go common.go) comes from [split.go], not from the files its command names, [common.go split.go]"},
+	} {
+		if _, err := withPrograms(programs, tc.m); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: withPrograms = %v, want an error holding %q", name, err, tc.want)
 		}
 	}
 }
