@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -25,6 +27,15 @@ import (
 
 var maintainEvery int64 = 32768
 
+var storeBudget int64 = 2 << 30
+
+var storePackLimit = 1024
+
+var clonePackLimit = 256
+
+var storeCheckEvery int64 = 128
+
+const comparisonStore = "comparison-objects"
 const landingCacheSize = 8192
 
 const beforeCacheSize = 8192
@@ -86,6 +97,10 @@ type repository struct {
 	gitStats         map[string]GitCommandStats
 	passes           []MaintenancePass
 	baseMoves        []BaseMove
+}
+
+func (r *repository) store() string {
+	return filepath.Join(r.dir, comparisonStore)
 }
 
 type gitRunner struct {
@@ -465,10 +480,12 @@ func (r *repository) create(ctx context.Context, commit string) error {
 			r.format = format
 		}
 		if named, ok := commitid.FormatOf(commit); !ok || named == r.format {
-			return nil
+			return r.ensureStore()
 		}
-		if held, err := r.holdsObjects(ctx); err != nil || held {
+		if held, err := r.holdsObjects(ctx); err != nil {
 			return err
+		} else if held {
+			return r.ensureStore()
 		}
 		r.objects.Lock()
 		defer r.objects.Unlock()
@@ -514,6 +531,13 @@ func (r *repository) create(ctx context.Context, commit string) error {
 		return err
 	}
 	r.format = format
+	return r.ensureStore()
+}
+
+func (r *repository) ensureStore() error {
+	if err := os.MkdirAll(r.store(), 0o700); err != nil {
+		return fmt.Errorf("make the comparison store: %w", err)
+	}
 	return nil
 }
 
@@ -540,13 +564,70 @@ func (r *repository) workedN(ctx context.Context, n int64) {
 	}
 	after := r.work.Add(n)
 	if at := r.maintainAt.Load(); at > 0 {
-		if after < at || !r.maintainAt.CompareAndSwap(at, 0) {
+		if after >= at && r.maintainAt.CompareAndSwap(at, 0) {
+			r.startMaintenance(ctx)
 			return
 		}
-	} else if every := maintainEvery; every <= 0 || (after-n)/every == after/every {
+	} else if every := maintainEvery; every > 0 && (after-n)/every != after/every {
+		r.startMaintenance(ctx)
 		return
 	}
-	r.startMaintenance(ctx)
+	if every := storeCheckEvery; every > 0 && (after-n)/every != after/every && !r.maintaining.Load() && (r.storeOver() || r.clonePacksOver()) {
+		r.startMaintenance(ctx)
+	}
+}
+
+var errOverBudget = errors.New("over the store budget")
+
+func (r *repository) storeOver() bool {
+	if packCount(filepath.Join(r.store(), "pack")) > storePackLimit {
+		return true
+	}
+	var volume syscall.Statfs_t
+	if syscall.Statfs(r.dir, &volume) == nil && int64(volume.Blocks-volume.Bfree)*int64(volume.Bsize) <= storeBudget {
+		return false
+	}
+	used := int64(0)
+	for _, dir := range []string{comparisonStore, maintenanceTrash} {
+		n, over := diskUse(filepath.Join(r.dir, dir), storeBudget-used)
+		if over {
+			return true
+		}
+		used += n
+	}
+	return false
+}
+
+func diskUse(dir string, limit int64) (used int64, over bool) {
+	err := filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil
+		}
+		if used += (info.Size() + 4095) &^ 4095; limit >= 0 && used > limit {
+			return errOverBudget
+		}
+		return nil
+	})
+	return used, errors.Is(err, errOverBudget)
+}
+
+func (r *repository) clonePacksOver() bool {
+	return packCount(filepath.Join(r.dir, "objects", "pack")) > clonePackLimit
+}
+
+func packCount(dir string) int {
+	entries, _ := os.ReadDir(dir)
+	n := 0
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".pack") {
+			n++
+		}
+	}
+	return n
 }
 
 func (r *repository) startMaintenance(ctx context.Context) {
@@ -559,13 +640,13 @@ func (r *repository) startMaintenance(ctx context.Context) {
 		defer r.maintaining.Store(false)
 		maintainCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), maintainTimeout)
 		defer cancel()
-		held, err := r.maintain(maintainCtx)
-		pass := MaintenancePass{Started: started, HeldSeconds: held.Seconds(), TotalSeconds: time.Since(started).Seconds()}
+		held, droppedStore, err := r.maintain(maintainCtx)
+		pass := MaintenancePass{Started: started, HeldSeconds: held.Seconds(), TotalSeconds: time.Since(started).Seconds(), DroppedStore: droppedStore}
 		if err != nil {
 			pass.Error = err.Error()
-			slog.Warn("merge window: a maintenance pass failed", "repository", r.dir, "error", err, "held_seconds", pass.HeldSeconds, "total_seconds", pass.TotalSeconds)
+			slog.Warn("merge window: a maintenance pass failed", "repository", r.dir, "error", err, "held_seconds", pass.HeldSeconds, "total_seconds", pass.TotalSeconds, "dropped_store", droppedStore)
 		} else {
-			slog.Info("merge window: maintenance pass", "repository", r.dir, "held_seconds", pass.HeldSeconds, "total_seconds", pass.TotalSeconds)
+			slog.Info("merge window: maintenance pass", "repository", r.dir, "held_seconds", pass.HeldSeconds, "total_seconds", pass.TotalSeconds, "dropped_store", droppedStore)
 		}
 		r.recordPass(pass)
 	})
@@ -642,21 +723,10 @@ func (r *repository) moveBase(recorded, base string) (held time.Duration, moved 
 	if r.recordedBase() != recorded {
 		return 0, false, nil
 	}
-	r.landings.clear()
-	r.befores.clear()
-	r.renames.clear()
-	r.changeDiffs.clear()
-	r.protMeta.clear()
+	r.clearKept()
 	r.base.Store(&base)
-	objects := filepath.Join(r.dir, "objects")
-	entries, _ := os.ReadDir(objects)
-	var loose []string
-	for _, entry := range entries {
-		name := entry.Name()
-		if ok, _ := filepath.Match("[0-9a-f][0-9a-f]", name); ok {
-			loose = append(loose, name)
-		}
-	}
+	store := r.store()
+	loose := looseDirs(store)
 	if len(loose) == 0 {
 		return 0, true, nil
 	}
@@ -668,7 +738,7 @@ func (r *repository) moveBase(recorded, base string) (held time.Duration, moved 
 		}
 	}
 	for _, name := range loose {
-		dir := filepath.Join(objects, name)
+		dir := filepath.Join(store, name)
 		if trash != "" && os.Rename(dir, filepath.Join(trash, name)) == nil {
 			continue
 		}
@@ -677,6 +747,36 @@ func (r *repository) moveBase(recorded, base string) (held time.Duration, moved 
 		}
 	}
 	return 0, true, nil
+}
+
+func looseDirs(objects string) []string {
+	entries, _ := os.ReadDir(objects)
+	var loose []string
+	for _, entry := range entries {
+		if ok, _ := filepath.Match("[0-9a-f][0-9a-f]", entry.Name()); ok {
+			loose = append(loose, entry.Name())
+		}
+	}
+	return loose
+}
+
+func (r *repository) clearKept() {
+	r.landings.clear()
+	r.befores.clear()
+	r.renames.clear()
+	r.changeDiffs.clear()
+	r.protMeta.clear()
+}
+
+func (r *repository) dropStore(trash string) error {
+	r.clearKept()
+	store := r.store()
+	if trash == "" || os.Rename(store, filepath.Join(trash, comparisonStore)) != nil {
+		if err := os.RemoveAll(store); err != nil {
+			return fmt.Errorf("delete the comparison store: %w", err)
+		}
+	}
+	return r.ensureStore()
 }
 
 func (r *repository) borrowComparison(ctx context.Context) (string, error) {
@@ -897,7 +997,7 @@ func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base stri
 	defer r.worked(ctx)
 	r.objects.RLock()
 	defer r.objects.RUnlock()
-	g := gitRunner{repo: r, dir: r.dir, via: via}
+	g := gitRunner{repo: r, dir: r.dir, via: via, shared: true}
 	baseOnly, err := g.isAncestor(ctx, pair.From, pair.To)
 	if err != nil {
 		return ForwardMergeAnswer{}, err
@@ -995,7 +1095,13 @@ func (g *gitRunner) addsBaseAncestry(ctx context.Context, added map[string]bool,
 	return false, nil
 }
 
-func (r *repository) maintain(ctx context.Context) (held time.Duration, err error) {
+func (r *repository) maintain(ctx context.Context) (held time.Duration, droppedStore bool, err error) {
+	droppedStore = r.storeOver()
+	if droppedStore {
+		storeBytes, _ := diskUse(r.store(), -1)
+		trashBytes, _ := diskUse(filepath.Join(r.dir, maintenanceTrash), -1)
+		slog.Info("merge window: a maintenance pass drops the comparison store", "repository", r.dir, "store_bytes", storeBytes, "trash_bytes", trashBytes, "store_packs", packCount(filepath.Join(r.store(), "pack")))
+	}
 	trashes := filepath.Join(r.dir, maintenanceTrash)
 	trash := ""
 	if os.MkdirAll(trashes, 0o700) == nil {
@@ -1007,18 +1113,19 @@ func (r *repository) maintain(ctx context.Context) (held time.Duration, err erro
 		defer func() { err = errors.Join(err, os.RemoveAll(trash)) }()
 	}
 	g := gitRunner{repo: r, dir: r.dir}
+	var rolled []listedPack
 	packs, err := r.pruneFetchedRefs(ctx, g, trash)
-	if err != nil {
-		return 0, err
+	if err == nil {
+		if pause := repackPause; pause != nil {
+			pause()
+		}
+		rolled, err = r.writeRollUp(ctx, g, trashes, packs)
 	}
-	if pause := repackPause; pause != nil {
-		pause()
+	if err != nil && !droppedStore {
+		return 0, false, err
 	}
-	rolled, err := r.writeRollUp(ctx, g, trashes, packs)
-	if err != nil {
-		return 0, err
-	}
-	return r.dropRolled(trash, rolled)
+	held, dropErr := r.dropRolled(trash, rolled, droppedStore)
+	return held, droppedStore, errors.Join(err, dropErr)
 }
 
 func (r *repository) writeRollUp(ctx context.Context, g gitRunner, trashes string, packs []listedPack) (rolled []listedPack, err error) {
@@ -1136,7 +1243,7 @@ func (r *repository) collectTrash(trash string) error {
 	return nil
 }
 
-func (r *repository) dropRolled(trash string, rolled []listedPack) (time.Duration, error) {
+func (r *repository) dropRolled(trash string, rolled []listedPack, store bool) (time.Duration, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
 	asked := time.Now()
@@ -1162,6 +1269,9 @@ func (r *repository) dropRolled(trash string, rolled []listedPack) (time.Duratio
 	err = errors.Join(err, listErr)
 	for _, path := range remnants {
 		err = errors.Join(err, discardPackFile(path, trash))
+	}
+	if store {
+		err = errors.Join(err, r.dropStore(trash))
 	}
 	r.objects.Unlock()
 	return time.Since(asked), err
@@ -1196,7 +1306,7 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 	cmd.WaitDelay = gitWaitDelay
 	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "HOME=" + g.repo.home, "XDG_CONFIG_HOME=" + g.repo.home, "GIT_TERMINAL_PROMPT=0", "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C", "GIT_AUTHOR_NAME=CI test", "GIT_AUTHOR_EMAIL=ci-test@example.com", "GIT_COMMITTER_NAME=CI test", "GIT_COMMITTER_EMAIL=ci-test@example.com", "GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
 	if g.shared {
-		env = append(env, "GIT_OBJECT_DIRECTORY="+filepath.Join(g.repo.dir, "objects"))
+		env = append(env, "GIT_OBJECT_DIRECTORY="+g.repo.store(), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+filepath.Join(g.repo.dir, "objects"))
 	}
 	var auth string
 	if withRemote && g.via.token != "" {
