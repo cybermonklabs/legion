@@ -607,8 +607,16 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"target_key": "(select min(key) from issues)"},
 		},
 	},
-	"issue_links.kind":                 {meets: "issue_links_kind_check", literal: "'blocked_by'"},
-	"issue_role_holders.role":          {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
+	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"item_person_mentions": {
+		meets: "item_person_mentions_check, a person named on a comment and one named on a message; the second row's message named here " +
+			"since the seed leaves its nullable columns null",
+		rows: []map[string]string{
+			{"ask_id": "null", "message_id": "null"},
+			{"comment_id": "null", "ask_id": "null", "message_id": "(select min(id::text)::uuid from messages)"},
+		},
+	},
 	"kept_delivery_expiries.post_kind": {meets: "kept_delivery_expiries_post_kind_check", literal: "'comment'"},
 	"legion_reads": {
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
