@@ -4,7 +4,16 @@ import { type ComponentProps, createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Receipt } from "../../../../shared/contract";
 import { Inspector, type Target } from "./inspector";
-import { activeEffortLabel, classifiedWaitingLabel, measured, workCoverageLabel } from "./present";
+import {
+  activeEffortLabel,
+  cellCount,
+  cellHours,
+  classifiedWaitingLabel,
+  measured,
+  roundedHoursTitle,
+  rowEffortLabel,
+  workCoverageLabel,
+} from "./present";
 
 // The inspector starts its session's transcript read through the page's query client.
 const render = (element: ReactElement) =>
@@ -58,6 +67,41 @@ test("partial work preserves positive effort but does not turn missing time into
     "1 of 2 sessions with incomplete work coverage · measured through 1 Jan, 02:30 UTC"
   );
   expect(workCoverageLabel(0, 2)).toBeNull();
+});
+
+test("a row's effort says Unknown, not zero hours, when its work is not fully measured", () => {
+  const parts = {
+    work: 0,
+    waiting: 0,
+    stalled: 3_600_000,
+    interrupted: 0,
+    outsideClassifier: 0,
+    residualGap: 0,
+    unknown: 0,
+  };
+  expect(rowEffortLabel(parts, 1)).toBe("Unknown");
+  expect(rowEffortLabel({ ...parts, unknown: 3_600_000 }, 0)).toBe("Unknown");
+  expect(rowEffortLabel(null, 0)).toBe("Unknown");
+  // Zero is shown only when every session's work was measured.
+  expect(rowEffortLabel(parts, 0)).toBe("0 h");
+  // The row's coverage line already says the time is partial, so the hours stand alone.
+  expect(rowEffortLabel({ ...parts, work: 3_600_000 }, 1)).toBe("1 h");
+});
+
+test("a narrow cell shows whole hours from 100 h and compact counts from 1,000", () => {
+  expect([99.94, 100, 2_169.8, 21_698.3].map((h) => cellHours(h * 3_600_000))).toEqual([
+    "99.9 h",
+    "100 h",
+    "2,170 h",
+    "21,698 h",
+  ]);
+  expect(roundedHoursTitle(2_169.8 * 3_600_000)).toBe("2,169.8 h");
+  expect(roundedHoursTitle(12.3 * 3_600_000)).toBeUndefined();
+  expect([cellCount(1, 2), cellCount(1, 2_682), cellCount(1_244, 2_682)]).toEqual([
+    "1/2",
+    "1/2.7K",
+    "1.2K/2.7K",
+  ]);
 });
 
 test("waiting reports zero only when covered and labels partial positive time as recorded", () => {

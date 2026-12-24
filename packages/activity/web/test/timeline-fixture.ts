@@ -15,6 +15,18 @@ const timeByPart = {
   residualGap: 0,
   unknown: 0,
 };
+// The busiest rows: 2,169.8 h of work, 12.3 h of unknown time, 1,244 of 2,682 sessions incomplete.
+const busyTimeByPart = { ...timeByPart, work: 7_811_280_000, unknown: 44_280_000 };
+// A root TEST-7… answers new buckets in the same generation after its first overview read, and
+// its first roles read says the generation changed, so the page reloads the overview in place.
+// Each such root counts its own reads, so a test run that picks a new root starts afresh.
+const redrawOverviews = new Map<string, number>();
+const redrawRoles = new Map<string, number>();
+const nextRead = (reads: Map<string, number>, root: string) => {
+  const next = (reads.get(root) ?? 0) + 1;
+  reads.set(root, next);
+  return next;
+};
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
@@ -43,7 +55,9 @@ const server = Bun.serve({
       return experimentResponse(pathname, params, experimentIds, { from, to }, bucketMs);
     const root = params.get("root");
     const large = root === "TEST-500";
-    if (root !== issue && root !== "TEST-999" && !large) return invalid("Supply a fixture root.");
+    const redrawn = root !== null && /^TEST-7\d+$/.test(root) ? root : undefined;
+    if (root !== issue && root !== "TEST-999" && !large && !redrawn)
+      return invalid("Supply a fixture root.");
     const related = params.getAll("related");
     if (root === issue && related[0] !== "TEST-2") return invalid("Supply the related root.");
     const roots = [root, ...related];
@@ -90,6 +104,32 @@ const server = Bun.serve({
         issues: { rows, next: cursor ? null : "next-issue" },
       });
     }
+    if (redrawn && pathname === "/api/timeline") {
+      // Only the row's buckets change. The density, and so every column input, stays the same,
+      // so the page keeps each lane and must draw it again from its new data.
+      const peak = nextRead(redrawOverviews, redrawn) === 1 ? 2 : 4;
+      const lane = buckets.map((sessions) => (sessions === 0 ? 0 : peak));
+      return Response.json({
+        receipt,
+        totals: { ...measures, issues: 1, sessions: 2 },
+        bucketMs,
+        density: buckets,
+        issues: {
+          rows: [
+            {
+              key: redrawn,
+              title: "Redraw a changed lane",
+              status: "in_progress",
+              sessions: 2,
+              buckets: lane,
+              ...measures,
+              marks: [],
+            },
+          ],
+          next: null,
+        },
+      });
+    }
     if (pathname === "/api/timeline")
       return Response.json({
         receipt,
@@ -111,38 +151,50 @@ const server = Bun.serve({
                     key: issue,
                     title: "Measure browser activity",
                     status: "in_progress",
-                    sessions: 2,
+                    sessions: 2_682,
                     buckets,
                     ...measures,
+                    timeByPart: busyTimeByPart,
+                    partialWorkSessions: 1_244,
                     marks: [{ bucket: 2, kind: "compaction" }],
                   },
                 ],
           next: null,
         },
       });
-    if (params.get("generation") !== generation || params.get("issue") !== issue)
+    const row = redrawn ?? issue;
+    if (params.get("generation") !== generation || params.get("issue") !== row)
       return invalid("Use the issue's generation.");
+    if (redrawn && pathname === "/api/timeline/roles" && nextRead(redrawRoles, redrawn) === 1)
+      return Response.json(
+        { error: { code: "stale_generation", message: "The data changed. Reload this view." } },
+        { status: 409 }
+      );
     if (pathname === "/api/timeline/roles")
       return Response.json({ receipt, roles: [{ role, sessions: 2, buckets, ...measures }] });
-    if (pathname === "/api/timeline/sessions" && params.get("role") === role)
+    if (pathname === "/api/timeline/sessions" && params.get("role") === role) {
+      const cursor = params.get("cursor");
+      if (cursor !== null && cursor !== "next-session")
+        return invalid("Use the cursor from the first session page.");
       return Response.json({
         receipt,
         sessions: {
           rows: [
-            {
-              host,
-              sessionId,
-              title: "Review browser evidence",
-              startedAt: from,
-              endedAt: to,
-              evidence: ["title"],
-              buckets,
-              ...measures,
-            },
-          ],
-          next: null,
+            cursor === null
+              ? { host, sessionId, title: "Review browser evidence" }
+              : { host, sessionId: "fixture-session-00c3d4", title: "Check the second page" },
+          ].map((session) => ({
+            ...session,
+            startedAt: from,
+            endedAt: to,
+            evidence: ["title"],
+            buckets,
+            ...measures,
+          })),
+          next: cursor === null ? "next-session" : null,
         },
       });
+    }
     if (pathname === "/api/timeline/markers") {
       if (
         params.has("host") &&

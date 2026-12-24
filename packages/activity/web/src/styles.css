@@ -358,7 +358,8 @@ h1 {
 }
 .timeline-grid {
   min-width: 0;
-  --lane-columns: minmax(190px, 0.9fr) minmax(0, 1.8fr) 100px;
+  /* The effort column fits "2,170 h", "21,700 h unknown" and "1.2K/2.7K incomplete" in full. */
+  --lane-columns: minmax(190px, 0.9fr) minmax(0, 1.8fr) 128px;
 }
 .timeline-grid :is(.lane-head, .activity-lane) {
   display: grid;
@@ -840,7 +841,8 @@ h1 {
     margin: 0;
   }
   .timeline-grid {
-    --lane-columns: minmax(108px, 34%) minmax(0, 1fr) 60px;
+    /* Fits "21,700 h", "Unknown" and "1.2K/2.7K" in full. */
+    --lane-columns: minmax(108px, 34%) minmax(0, 1fr) 64px;
   }
   .row-description,
   .row-effort small:not(.row-work-coverage),

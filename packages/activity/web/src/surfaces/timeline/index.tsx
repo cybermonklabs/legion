@@ -38,8 +38,11 @@ import {
 import { Lane, Ruler } from "./plot";
 import {
   activeEffortLabel,
+  cellCount,
+  cellHours,
   classifiedWaitingLabel,
   countLabel,
+  roundedHoursTitle,
   rowEffortLabel,
   stamp,
   unknownTimeLabel,
@@ -353,21 +356,35 @@ function TimelineRows({
           },
         }) => {
           const data = targetData(target);
+          const parts = data.timeByPart;
           const sessions = "sessions" in data ? data.sessions : undefined;
           const partial = data.partialWorkSessions;
           const incomplete = workCoverageLabel(partial, sessions, data.activityThrough);
-          const unknown = unknownTimeLabel(data.timeByPart);
+          const unknown = unknownTimeLabel(parts);
+          // Each line shows a short form that fits the column in full. Its title and the
+          // screen-reader text keep the full words; the phone also hides the trailing word.
           return (
             <div className="row-effort">
-              <span className="row-effort-hours">{rowEffortLabel(data.timeByPart, partial)}</span>
-              {unknown && <small className="row-work-coverage">{unknown}</small>}
+              <span
+                className="row-effort-hours"
+                title={parts ? roundedHoursTitle(parts.work) : undefined}
+              >
+                {rowEffortLabel(parts, partial)}
+              </span>
+              {parts && unknown && (
+                <small className="row-work-coverage" title={unknown}>
+                  <span className="sr-only">{unknown}</span>
+                  <span aria-hidden="true">
+                    {cellHours(parts.unknown)}
+                    <span className="coverage-word"> unknown</span>
+                  </span>
+                </small>
+              )}
               {incomplete ? (
                 <small className="row-work-coverage" title={incomplete}>
                   <span className="sr-only">{incomplete}</span>
                   <span aria-hidden="true">
-                    {sessions === undefined
-                      ? countLabel(partial, "session")
-                      : `${partial} of ${sessions}`}
+                    {cellCount(partial, sessions ?? 1)}
                     <span className="coverage-word"> incomplete</span>
                   </span>
                 </small>

@@ -26,6 +26,19 @@ const click = (name: string, role = "button") =>
 const evaluate = async (script: string): Promise<unknown> =>
   JSON.parse(await browser("eval", script));
 const sample = "?root=TEST-1&related=TEST-2&hours=24";
+// For each effort cell, the text each line shows. A line that leaves its cell or that an
+// ellipsis cuts ends in " (cut)": the cell must show its whole value, not a part of it.
+const effortLines = async () =>
+  (await evaluate(`[...document.querySelectorAll('.row-effort')].map((cell) => {
+    const box = cell.getBoundingClientRect();
+    return [...cell.children].filter((line) => line.getBoundingClientRect().width > 0).map((line) => {
+      const part = line.getBoundingClientRect();
+      const whole = line.scrollWidth <= line.clientWidth && part.left >= box.left - 0.5 &&
+        part.right <= box.right + 0.5 && part.top >= box.top - 0.5 && part.bottom <= box.bottom + 0.5;
+      const shown = (line.querySelector('[aria-hidden="true"]') ?? line).innerText;
+      return whole ? shown : shown + " (cut)";
+    });
+  })`)) as string[][];
 
 try {
   await browser(
@@ -34,6 +47,8 @@ try {
     "open",
     `${origin}/${sample}`
   );
+  // The desktop width that the effort check below names.
+  await browser("set", "viewport", "1280", "900");
   await find("h1");
   assert.equal(await evaluate('document.querySelector("h1").textContent'), "Timeline");
   await text("Measure browser activity");
@@ -101,6 +116,28 @@ try {
     await evaluate('document.activeElement.getAttribute("aria-label")'),
     "Inspect Review browser evidence"
   );
+  await click("Load more sessions");
+  await text("Check the second page");
+  assert.deepEqual(
+    await effortLines(),
+    [
+      ["2,170 h", "12.3 h unknown", "1.2K/2.7K incomplete"],
+      ["1.5 h", "1/2 incomplete"],
+      ["1.5 h", "1/1 incomplete"],
+      ["1.5 h", "1/1 incomplete"],
+    ],
+    "Each effort line shows its whole short form at 1280 px"
+  );
+  assert.deepEqual(
+    await evaluate(`(() => {
+      const cell = document.querySelector('.row-effort');
+      const unknown = cell.querySelector('small[title*="unknown"]');
+      return [cell.querySelector('.row-effort-hours').title, unknown.title,
+        unknown.querySelector('.sr-only').textContent];
+    })()`),
+    ["2,169.8 h", "12.3 h with unknown classification", "12.3 h with unknown classification"],
+    "The title and the screen-reader text keep each effort line's full value"
+  );
   await find("canvas");
   assert.equal(
     await evaluate(`(() => {
@@ -147,15 +184,25 @@ try {
   await find("canvas");
   await text("TEST-1");
   assert.equal(await evaluate("innerWidth"), 390);
-  // Each effort cell's text stays inside its narrow phone column instead of covering the lane.
-  const spilled = await evaluate(`[...document.querySelectorAll('.row-effort')].flatMap((cell) => {
-    const box = cell.getBoundingClientRect();
-    return [...cell.children].filter((child) => {
-      const part = child.getBoundingClientRect();
-      return part.width > 0 && (part.left < box.left - 0.5 || part.right > box.right + 0.5);
-    }).map((child) => child.textContent);
-  })`);
-  assert.deepEqual(spilled, [], "Active effort text fits its phone column");
+  // Each effort cell shows its whole value in its narrow phone column instead of cutting it.
+  assert.deepEqual(
+    await effortLines(),
+    [["2,170 h", "12.3 h", "1.2K/2.7K"]],
+    "Active effort shows whole values at 390 px"
+  );
+  await click("Expand TEST-1");
+  await click("Expand Architect for TEST-1");
+  await text("Review browser evidence");
+  assert.deepEqual(
+    await effortLines(),
+    [
+      ["2,170 h", "12.3 h", "1.2K/2.7K"],
+      ["1.5 h", "1/2"],
+      ["1.5 h", "1/1"],
+    ],
+    "Role and session effort shows whole values at 390 px"
+  );
+  await click("Collapse TEST-1");
   const coordinates = (await evaluate(`(() => {
     const box = document.querySelector('.marker-tick[data-tone="alert"]').getBoundingClientRect();
     return [box.x + box.width / 2, box.y + box.height / 2];
@@ -353,6 +400,25 @@ try {
   console.log(
     "PASS /timeline experiments: case-preserving scope, role and session inspectors, transcript, no issue events or links, labelled empty scope"
   );
+
+  // A lane draws again when its data changes while its row stays: the roles read says the
+  // generation changed, the page reloads the overview in place, and the same generation answers
+  // new buckets. The expanded row shows that the rows were not built again.
+  await browser("set", "viewport", "1280", "900");
+  const changing = `TEST-7${Date.now()}`;
+  await browser("open", `${origin}/timeline?root=${changing}&hours=24`);
+  const peak = `document.querySelector('[aria-label="Inspect events for ${changing}"]').getAttribute("aria-description")`;
+  await browser("wait", "--timeout", "12000", "--fn", `${peak}?.startsWith("Peak 2 ")`);
+  await click(`Expand ${changing}`);
+  await text("The data changed. Reload this view.");
+  await click("Reload timeline");
+  await browser("wait", "--timeout", "12000", "--fn", `${peak}?.startsWith("Peak 4 ")`);
+  assert.equal(
+    await evaluate(`document.querySelector('[aria-label="Collapse ${changing}"]') !== null`),
+    true,
+    "The reload kept the expanded row, so the lane drew again in place"
+  );
+  console.log("PASS /timeline redraw: a lane draws again when its data changes in place");
 } finally {
   await browser("close");
 }

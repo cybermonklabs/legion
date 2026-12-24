@@ -10,6 +10,7 @@ const utc = new Intl.DateTimeFormat("en-GB", {
 });
 const count = new Intl.NumberFormat();
 const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+const compact = new Intl.NumberFormat(undefined, { notation: "compact" });
 
 export function stamp(value: string | number) {
   return utc.format(typeof value === "string" ? Date.parse(value) : value);
@@ -30,6 +31,22 @@ export function hours(ms: number) {
   return ms > 0 && ms < 360_000 ? "<0.1 h" : `${decimal.format(ms / 3_600_000)} h`;
 }
 
+/** Hours for a narrow table cell: whole hours from 100 h, so the value fits with no digit cut. */
+export function cellHours(ms: number) {
+  return ms >= 360_000_000 ? `${count.format(Math.round(ms / 3_600_000))} h` : hours(ms);
+}
+
+/** The exact hours behind a cell value that `cellHours` rounded, for its title; else undefined. */
+export function roundedHoursTitle(ms: number) {
+  const exact = hours(ms);
+  return cellHours(ms) === exact ? undefined : exact;
+}
+
+/** A part of a count for a narrow table cell, "1.2K/2.7K": from 1,000 a count takes compact form. */
+export function cellCount(part: number, whole: number) {
+  return `${compact.format(part)}/${compact.format(whole)}`;
+}
+
 export function measured(timeByState: Record<string, number> | null) {
   return timeByState === null
     ? null
@@ -47,7 +64,7 @@ export function activeEffortLabel(parts: TimeParts | null, partialWorkSessions: 
 export function rowEffortLabel(parts: TimeParts | null, partialWorkSessions: number) {
   if (parts === null) return "Unknown";
   const incomplete = partialWorkSessions > 0 || parts.unknown > 0;
-  return incomplete && parts.work === 0 ? "Unknown" : hours(parts.work);
+  return incomplete && parts.work === 0 ? "Unknown" : cellHours(parts.work);
 }
 
 export function classifiedWaitingLabel(
