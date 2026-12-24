@@ -7,10 +7,12 @@ import (
 	"errors"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -44,14 +46,8 @@ type roleChainVectors struct {
 		Decoded   roleChainRequestValue `json:"decoded"`
 		Canonical *string               `json:"canonical"`
 	} `json:"requests"`
-	RequestRefusals []struct {
-		Name    string      `json:"name"`
-		Encoded string      `json:"encoded"`
-		Splice  *byteSplice `json:"splice"`
-		Bytes   *int        `json:"bytes"`
-		Refusal string      `json:"refusal"`
-	} `json:"request_refusals"`
-	Answers []struct {
+	RequestRefusals []roleChainRequestRefusal `json:"request_refusals"`
+	Answers         []struct {
 		Name      string                 `json:"name"`
 		Request   *roleChainRequestValue `json:"request"`
 		Encoded   string                 `json:"encoded"`
@@ -77,15 +73,25 @@ type roleChainVectors struct {
 		Request *roleChainRequestValue `json:"request"`
 		Answer  *roleChainAnswerValue  `json:"answer"`
 	} `json:"encoder_refusals"`
-	PageTake []struct {
-		Name         string   `json:"name"`
-		Continuation string   `json:"continuation"`
-		Sessions     []string `json:"sessions"`
-		State        string   `json:"state"`
-		EffectiveEnd string   `json:"effective_end"`
-		Take         int      `json:"take"`
-		PageBytes    int      `json:"page_bytes"`
-	} `json:"page_take"`
+	PageTake []roleChainTakeCase `json:"page_take"`
+}
+
+type roleChainRequestRefusal struct {
+	Name    string      `json:"name"`
+	Encoded string      `json:"encoded"`
+	Splice  *byteSplice `json:"splice"`
+	Bytes   *int        `json:"bytes"`
+	Refusal string      `json:"refusal"`
+}
+
+type roleChainTakeCase struct {
+	Name         string   `json:"name"`
+	Continuation string   `json:"continuation"`
+	Sessions     []string `json:"sessions"`
+	State        string   `json:"state"`
+	EffectiveEnd string   `json:"effective_end"`
+	Take         int      `json:"take"`
+	PageBytes    int      `json:"page_bytes"`
 }
 
 var roleChainFill = regexp.MustCompile(`\{\{(.)\*(\d+)\}\}`)
@@ -215,9 +221,9 @@ func TestRoleChainRequestVectors(t *testing.T) {
 func TestRoleChainAnswerVectors(t *testing.T) {
 	t.Parallel()
 	v := readRoleChainVectors(t)
-	atLeast(t, "answers", len(v.Answers), 32)
+	atLeast(t, "answers", len(v.Answers), 33)
 	atLeast(t, "decode_only", len(v.DecodeOnly), 1)
-	atLeast(t, "answer_refusals", len(v.AnswerRefusals), 57)
+	atLeast(t, "answer_refusals", len(v.AnswerRefusals), 58)
 	atLeast(t, "encoder_refusals", len(v.EncoderRefusals), 18)
 	for _, vector := range v.Answers {
 		t.Run(vector.Name, func(t *testing.T) {
@@ -290,6 +296,9 @@ func TestRoleChainAnswerVectors(t *testing.T) {
 		{"a continuation beside unavailable", first, native.RoleChainAnswer{Outcome: native.RoleChainOutcomeUnavailable, RetryAfterMs: 1000}, func(a *native.RoleChainAnswer) { a.Continuation = "Q2hhaW4tcGFnZS0z" }},
 		{"a reason beside unavailable", first, native.RoleChainAnswer{Outcome: native.RoleChainOutcomeUnavailable, RetryAfterMs: 1000}, func(a *native.RoleChainAnswer) { a.Reason = native.RoleChainRefusalMalformed }},
 		{"retry_after_ms beside refused", native.RoleChainRequest{}, native.RoleChainAnswer{Outcome: native.RoleChainOutcomeRefused, Reason: native.RoleChainRefusalMalformed}, func(a *native.RoleChainAnswer) { a.RetryAfterMs = 1000 }},
+		{"an empty rows beside restart", continued, native.RoleChainAnswer{Outcome: native.RoleChainOutcomeRestart}, func(a *native.RoleChainAnswer) { a.Rows = []native.RoleChainRow{} }},
+		{"an empty rows beside unavailable", first, native.RoleChainAnswer{Outcome: native.RoleChainOutcomeUnavailable, RetryAfterMs: 1000}, func(a *native.RoleChainAnswer) { a.Rows = []native.RoleChainRow{} }},
+		{"an empty rows beside refused", native.RoleChainRequest{}, native.RoleChainAnswer{Outcome: native.RoleChainOutcomeRefused, Reason: native.RoleChainRefusalMalformed}, func(a *native.RoleChainAnswer) { a.Rows = []native.RoleChainRow{} }},
 	} {
 		t.Run(extra.name, func(t *testing.T) {
 			if _, err := native.EncodeRoleChainAnswer(extra.answer, extra.request); err != nil {
@@ -303,26 +312,63 @@ func TestRoleChainAnswerVectors(t *testing.T) {
 	}
 }
 
+func TestRoleChainAnswerOfARequestTheEncoderRefuses(t *testing.T) {
+	t.Parallel()
+	restart := []byte(`{"protocol":1,"outcome":"restart"}`)
+	unavailable := []byte(`{"protocol":1,"outcome":"unavailable","retry_after_ms":1000}`)
+	for _, tc := range []struct {
+		name    string
+		request native.RoleChainRequest
+	}{
+		{"an empty session beside a continuation", native.RoleChainRequest{Continuation: "Q2hhaW4tcGFnZS0y"}},
+		{"a chain request with an empty session beside a continuation", native.RoleChainRequest{Kind: native.RoleChainKindChain, Continuation: "Q2hhaW4tcGFnZS0y"}},
+		{"a chain request with an empty session and no continuation", native.RoleChainRequest{Kind: native.RoleChainKindChain}},
+		{"a session id with a dot", native.RoleChainRequest{Kind: native.RoleChainKindChain, Session: "ses.d", Continuation: "Q2hhaW4tcGFnZS0y"}},
+		{"a kind this version does not know", native.RoleChainRequest{Kind: "sweep_watermark", Session: "ses_d", Continuation: "Q2hhaW4tcGFnZS0y"}},
+		{"a continuation outside the base64url alphabet", native.RoleChainRequest{Kind: native.RoleChainKindChain, Session: "ses_d", Continuation: "Q2hh+W4"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := native.EncodeRoleChainRequest(tc.request); err == nil {
+				t.Fatalf("EncodeRoleChainRequest(%+v) took the request", tc.request)
+			}
+			for _, raw := range [][]byte{restart, unavailable} {
+				if answer, err := native.DecodeRoleChainAnswer(raw, tc.request); err == nil {
+					t.Errorf("DecodeRoleChainAnswer(%s, %+v) = %+v, want a refusal", raw, tc.request, answer)
+				}
+			}
+			if encoded, err := native.EncodeRoleChainAnswer(native.RoleChainAnswer{Outcome: native.RoleChainOutcomeRestart}, tc.request); err == nil {
+				t.Errorf("EncodeRoleChainAnswer(restart, %+v) wrote %s", tc.request, encoded)
+			}
+		})
+	}
+}
+
+func roleChainTakeRows(t *testing.T, vector roleChainTakeCase) ([]native.RoleChainRow, []int) {
+	t.Helper()
+	end, err := time.Parse(time.RFC3339Nano, vector.EffectiveEnd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := make([]native.RoleChainRow, 0, len(vector.Sessions)-1)
+	rowBytes := make([]int, 0, len(vector.Sessions)-1)
+	for i, predecessor := range vector.Sessions[1:] {
+		row := native.RoleChainRow{Successor: vector.Sessions[i], Predecessor: predecessor, EffectiveEnd: end, State: vector.State}
+		bytes, err := native.RoleChainRowBytes(row)
+		if err != nil {
+			t.Fatalf("RoleChainRowBytes: %v", err)
+		}
+		rows, rowBytes = append(rows, row), append(rowBytes, bytes)
+	}
+	return rows, rowBytes
+}
+
 func TestRoleChainPageTakeVectors(t *testing.T) {
 	t.Parallel()
 	v := readRoleChainVectors(t)
 	atLeast(t, "page_take", len(v.PageTake), 15)
 	for _, vector := range v.PageTake {
 		t.Run(vector.Name, func(t *testing.T) {
-			end, err := time.Parse(time.RFC3339Nano, vector.EffectiveEnd)
-			if err != nil {
-				t.Fatal(err)
-			}
-			rows := make([]native.RoleChainRow, 0, len(vector.Sessions)-1)
-			rowBytes := make([]int, 0, len(vector.Sessions)-1)
-			for i, predecessor := range vector.Sessions[1:] {
-				row := native.RoleChainRow{Successor: vector.Sessions[i], Predecessor: predecessor, EffectiveEnd: end, State: vector.State}
-				bytes, err := native.RoleChainRowBytes(row)
-				if err != nil {
-					t.Fatalf("RoleChainRowBytes: %v", err)
-				}
-				rows, rowBytes = append(rows, row), append(rowBytes, bytes)
-			}
+			rows, rowBytes := roleChainTakeRows(t, vector)
 			take := native.RoleChainPageTake(rowBytes)
 			if take != vector.Take {
 				t.Fatalf("take %d, want %d", take, vector.Take)
@@ -343,4 +389,140 @@ func TestRoleChainPageTakeVectors(t *testing.T) {
 			}
 		})
 	}
+}
+
+const goJSONMaxDepth = 10000
+
+var (
+	roleChainProtocolField = regexp.MustCompile(`"protocol":(-?[0-9][0-9.eE+-]*)`)
+	wholeNumberToken       = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
+	fractionDigits         = regexp.MustCompile(`\.([0-9]+)Z$`)
+)
+
+func protocolOfItsForm(encoded string) (uint64, bool) {
+	match := roleChainProtocolField.FindStringSubmatch(encoded)
+	if match == nil || !wholeNumberToken.MatchString(match[1]) {
+		return 0, false
+	}
+	value, err := strconv.ParseUint(match[1], 10, 64)
+	return value, err == nil && value <= native.JSONSequenceMax
+}
+
+func jsonNesting(text string) (depth int, trailing bool) {
+	level, closedAt, inString := 0, -1, false
+	for at := 0; at < len(text); at++ {
+		switch c := text[at]; {
+		case inString:
+			if c == '\\' {
+				at++
+			} else if c == '"' {
+				inString = false
+			}
+		case c == '"':
+			inString = true
+		case c == '{' || c == '[':
+			level++
+			depth = max(depth, level)
+		case c == '}' || c == ']':
+			level--
+			if level == 0 && closedAt < 0 {
+				closedAt = at
+			}
+		}
+	}
+	return depth, closedAt >= 0 && strings.TrimSpace(text[closedAt+1:]) != ""
+}
+
+func holdsLoneSurrogate(text string) bool {
+	unit := func(at int) int {
+		if at+6 > len(text) || text[at] != '\\' || text[at+1] != 'u' {
+			return -1
+		}
+		value, err := strconv.ParseUint(text[at+2:at+6], 16, 16)
+		if err != nil {
+			return -1
+		}
+		return int(value)
+	}
+	for at := 0; at < len(text); at++ {
+		if text[at] != '\\' {
+			continue
+		}
+		switch first := unit(at); {
+		case first >= 0xd800 && first <= 0xdbff:
+			if second := unit(at + 6); second < 0xdc00 || second > 0xdfff {
+				return true
+			}
+			at += 11
+		case first >= 0xdc00 && first <= 0xdfff:
+			return true
+		case first < 0:
+			at++
+		default:
+			at += 5
+		}
+	}
+	return false
+}
+
+func TestRoleChainVectorClasses(t *testing.T) {
+	t.Parallel()
+	v := readRoleChainVectors(t)
+
+	t.Run("a body fault refuses a request malformed whose protocol is of its form and not 1, for each fault", func(t *testing.T) {
+		faults := []struct {
+			name  string
+			holds func(encoded string, body []byte) bool
+		}{
+			{"bytes after the object", func(encoded string, _ []byte) bool { _, trailing := jsonNesting(encoded); return trailing }},
+			{"bytes that are not UTF-8", func(_ string, body []byte) bool { return !utf8.Valid(body) }},
+			{"a lone surrogate", func(encoded string, _ []byte) bool { return holdsLoneSurrogate(encoded) }},
+			{"a JSON list", func(encoded string, _ []byte) bool { return strings.HasPrefix(strings.TrimSpace(encoded), "[") }},
+			{"a body opening 10,001 levels", func(encoded string, _ []byte) bool { depth, _ := jsonNesting(encoded); return depth > goJSONMaxDepth }},
+			{"a body past the request bound", func(encoded string, _ []byte) bool { return len(encoded) > native.RoleChainRequestMaxBytes }},
+		}
+		for _, fault := range faults {
+			if !slices.ContainsFunc(v.RequestRefusals, func(vector roleChainRequestRefusal) bool {
+				protocol, ofItsForm := protocolOfItsForm(vector.Encoded)
+				return vector.Refusal == native.RoleChainRefusalMalformed && ofItsForm && protocol != native.RoleChainProtocol &&
+					fault.holds(vector.Encoded, spliced(vector.Encoded, vector.Splice))
+			}) {
+				t.Errorf("no request refused malformed for %s carries a protocol of its form other than 1", fault.name)
+			}
+		}
+	})
+
+	t.Run("the take cases at the page byte bound give ends of each length from 0 to 9 fraction digits", func(t *testing.T) {
+		var lengths []int
+		for _, vector := range v.PageTake {
+			if vector.PageBytes != native.RoleChainAnswerMaxBytes {
+				continue
+			}
+			digits := 0
+			if match := fractionDigits.FindStringSubmatch(vector.EffectiveEnd); match != nil {
+				digits = len(match[1])
+			}
+			lengths = append(lengths, digits)
+		}
+		slices.Sort(lengths)
+		if got, want := slices.Compact(lengths), []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}; !slices.Equal(got, want) {
+			t.Errorf("the fraction digits of the ends at the bound are %v, want %v", got, want)
+		}
+	})
+
+	t.Run("a take case stops at the first row that does not fit while a later row fits what is left", func(t *testing.T) {
+		if !slices.ContainsFunc(v.PageTake, func(vector roleChainTakeCase) bool {
+			_, rowBytes := roleChainTakeRows(t, vector)
+			take := native.RoleChainPageTake(rowBytes)
+			used := native.RoleChainPageMetadataMaxBytes + take - 1
+			for _, bytes := range rowBytes[:take] {
+				used += bytes
+			}
+			return take < len(rowBytes) && slices.ContainsFunc(rowBytes[take+1:], func(bytes int) bool {
+				return used+1+bytes <= native.RoleChainAnswerMaxBytes
+			})
+		}) {
+			t.Error("no take case has a row after the first that does not fit which would fit what is left")
+		}
+	})
 }
