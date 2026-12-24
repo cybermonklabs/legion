@@ -573,7 +573,6 @@ go_test_part(
         "-test.run",
         anchored(ARTIFACT_VERSION_STORE),
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_artifact_versions_containers_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 60,
     env = _API_ENV,
