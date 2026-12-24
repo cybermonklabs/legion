@@ -2032,6 +2032,19 @@ func run(t *testing.T, database *store.Store, publisher Publisher, broker *event
 	return runOn(t, outboxOn(database, publisher, broker))
 }
 
+// leaveLapsedHoldOfThisBuild leaves the publisher hold's row lapsed and naming its holder's build,
+// as a stopped process of this build leaves it, so the outbox's first take names the build and
+// reverts no form. Without it that take is a take-over, whose revert records today's form on every
+// unsent row, and each of those rows then goes by a single publish, in no fast batch.
+func leaveLapsedHoldOfThisBuild(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into duty_holds (name, holder, expires_at, build_holder) values ($1, $2, now(), $2)
+	`, publisherHold, uuid.New()); err != nil {
+		t.Fatalf("leave a lapsed hold of this build, whose take reverts no form: %v", err)
+	}
+}
+
 func outboxOn(database *store.Store, publisher Publisher, broker *events.Broker) *Outbox {
 	return New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener}))
 }

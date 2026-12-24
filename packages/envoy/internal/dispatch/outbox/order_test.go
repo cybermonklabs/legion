@@ -808,6 +808,7 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 	first := write(model.Actor{Kind: "session", ID: "agent-other"}, "first, by an agent")
 	second := write(model.Actor{Kind: "user", ID: "alice"}, "second, by a person")
 	publisher := &heldPublisher{}
+	leaveLapsedHoldOfThisBuild(t, database)
 	stop := run(t, database, publisher, broker)
 	defer stop()
 

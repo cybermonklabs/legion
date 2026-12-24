@@ -266,6 +266,7 @@ func TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest(t *testing.T)
 		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Next"}},
 	})
 	publisher := &heldPublisher{}
+	leaveLapsedHoldOfThisBuild(t, database)
 	stop := run(t, database, publisher, broker)
 	defer stop()
 	publisher.waitFor(t, "the topic family's batch and the first event's other sends", func() bool {
@@ -609,11 +610,7 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 			lanes := &laneRecordingPublisher{Publisher: client}
 			firstSubject := contracts.LegacyDispatchIssueSubject(*seeded[0].IssueKey, seeded[0].Type)
 			if row.batches {
-				if _, err := database.Pool.Exec(t.Context(), `
-					insert into duty_holds (name, holder, expires_at, build_holder) values ($1, $2, now(), $2)
-				`, publisherHold, uuid.New()); err != nil {
-					t.Fatalf("leave a lapsed hold of this build, whose take reverts no form: %v", err)
-				}
+				leaveLapsedHoldOfThisBuild(t, database)
 				publisher = lanes
 				proxy.SetLatency(100 * time.Millisecond)
 			}

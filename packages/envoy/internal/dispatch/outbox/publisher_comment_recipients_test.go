@@ -1008,6 +1008,7 @@ func TestAStoppingBatchReleasesTheEventsWhoseRecipientQueryFailed(t *testing.T) 
 		message := appendIssueMessage(t, database, broker)
 
 		publisher := &heldPublisher{}
+		leaveLapsedHoldOfThisBuild(t, database)
 		stop := run(t, database, publisher, broker)
 		publisher.waitFor(t, "the comment sent in the topic family's batch", func() bool {
 			batches := publisher.batched()
