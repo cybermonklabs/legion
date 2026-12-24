@@ -103,12 +103,14 @@ const asksAbout =
 // A clause with one of these words may leave a named issue out, compare it, relate it to other
 // issues, or limit the read.
 const negative =
-  /\b(?:\w*n['’]t|(?:did|do|does|is|are|was|were|has|have|had|ca|wo|would|should|could|must|need)nt|cannot|not|no|never|none|nor|neither|without|w\/o|wo|except\w*|exc|exception|excl\w*|omit\w*|skip\w*|besides?|apart|aside|others?|minus|net|ignor\w*|disregard\w*|leav\w*|left|but|beyond|outside|remov\w*|drop\w*|less|only|just|rest|compar\w*|versus|vs|sans|discount\w*|barr\w*|bar|save|short|unrelated|addition|regardless|independent\w*|free|lieu|instead|place|rather|unlike|than|siblings?|parents?|ancestors?|epics?|roots?|origin\w*|spun|response|repl(?:y|ies)|projects?|similar|like|next|near|depend\w*|block\w*|related|duplicat\w*|plus|also|too|either|whether)\b/i;
+  /\b(?:\w*n['’]t|(?:did|do|does|is|are|was|were|has|have|had|ca|wo|would|should|could|must|need)nt|cannot|not|no|never|none|nor|neither|without|w\/o|wo|except\w*|exc|exception|excl\w*|omit\w*|skip\w*|besides?|apart|aside|others?|minus|net|unless|ignor\w*|disregard\w*|leav\w*|left|but|beyond|outside|remov\w*|drop\w*|less|only|just|rest|compar\w*|versus|vs|sans|discount\w*|barr\w*|bar|save|short|unrelated|addition|regardless|independent\w*|free|lieu|instead|place|rather|unlike|than|siblings?|parents?|ancestors?|epics?|roots?|origin\w*|spun|response|repl(?:y|ies)|projects?|similar|like|next|near|depend\w*|block\w*|related|duplicat\w*|plus|also|too|either|whether)\b/i;
 const listedAfter = /^\s*(?:,\s*(?:and\s+|or\s+)?|and\s+|or\s+)$/i;
 // The host after a session ID: "on host H", or "on H" when H is not an article. An issue key there
 // names the issue, not a host; parseQuestion checks that against the snapshot's projects.
 const sessionWithHost =
   /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\s+on\s+(host\s+)?(?!(?:the|a|an|this|that|issue)\b)([A-Za-z0-9][A-Za-z0-9._-]*)/i;
+// A word after "host" or "hosts" names a host ("on host legion-linux").
+const hostAfterWord = /\bhosts?\s+([A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9])/gi;
 const allProjects =
   /\b(?:(?:across|among|in|for|over|from)\s+(?:all|every|any)\s+(?:of\s+)?(?:the\s+)?(?:other\s+)?(?:projects?|teams?|trees?|orgs?|organi[sz]ations?|repos?|repositor(?:y|ies))|(?:all|every)\s+(?:of\s+the\s+)?projects|across\s+projects|(?:in|from|for)\s+another\s+(?:project|tree|team)|fleet[- ]wide|across\s+(?:the\s+)?(?:entire\s+|whole\s+)?fleet|(?:the\s+)?(?:entire|whole|full|complete)\s+(?:fleet|store|database|org|organi[sz]ation|company|read\s+model|snapshot|data\s*set)|across\s+(?:the\s+)?(?:org|organi[sz]ation|company)|across\s+all\s+of\s+\w+|in\s+the\s+(?:database|store|read\s+model|snapshot|data\s*set|data)|(?:outside|beyond|not\s+in)\s+(?:of\s+)?(?:the|this|these|those|its|their|my|our)\s+(?:selected\s+|chosen\s+)?(?:trees?|selection|scope|roots?|issues?)|(?:ignor\w*|disregard\w*|regardless\s+of|without)\s+(?:the\s+)?(?:selection|scope|selected\s+(?:trees?|roots?|issues?))|not\s+(?:just|only)\s+(?:in\s+)?(?:the|this|these)\s+(?:selection|trees?|scope)|unselected|unscoped|non-?selected|out[- ]of[- ]scope|globally|everywhere|(?:company|org|organization)[- ]wide)\b/gi;
 // Lower case and plural only: "the OTHER project" names a project called OTHER.
@@ -148,7 +150,7 @@ const windowPhrase =
 // periods means the question may ask about a span other than the window, so it is refused. A bare
 // year counts too; an issue key's or a pull request's number is not a year.
 const timeWord = new RegExp(
-  `\\b(?:before|after|earlier|later|previous|prior|preceding|following|since|until|till|ago|recent|recently|lately|beforehand|afterwards?|run-?up|lead-?up|(?:last|next|other)\\s+(?:one|window|period|time|span)|ever|historic(?:al|ally)?|history|to\\s+date|so\\s+far|thus\\s+far|all[- ]time|beginning|any\\s+(?:point|time|moment)|back\\s+then|always|lifetime|originally|today|tonight|yesterday|tomorrow|now|currently|minutes?|hours?|hourly|hrs?|days?|daily|weeks?|weekly|fortnights?|months?|monthly|years?|yearly|annual|annually|quarters?|decades?|weekends?|mornings?|afternoons?|evenings?|nights?|overnight|noon|midnight|breakfast|brunch|lunch|dinner|sprints?|releases?|deploys?|deployments?|holidays?|christmas|xmas|easter|thanksgiving|halloween|hanukkah|chanukah|passover|ramadan|eid|diwali|kwanzaa|half|${monthNames
+  `\\b(?:before|after|earlier|later|previous|prior|preceding|following|since|until|till|ago|recent|recently|lately|beforehand|afterwards?|run-?up|lead-?up|predat\\w*|postdat\\w*|antedat\\w*|preced\\w*|and\\s+a\\s+bit|or\\s+so|give\\s+or\\s+take|(?:last|next|other)\\s+(?:one|window|period|time|span)|ever|historic(?:al|ally)?|history|to\\s+date|so\\s+far|thus\\s+far|all[- ]time|beginning|any\\s+(?:point|time|moment)|back\\s+then|always|lifetime|originally|today|tonight|yesterday|tomorrow|now|currently|minutes?|hours?|hourly|hrs?|days?|daily|weeks?|weekly|fortnights?|months?|monthly|years?|yearly|annual|annually|quarters?|decades?|weekends?|mornings?|afternoons?|evenings?|nights?|overnight|noon|midnight|breakfast|brunch|lunch|dinner|sprints?|releases?|deploys?|deployments?|holidays?|christmas|xmas|easter|thanksgiving|halloween|hanukkah|chanukah|passover|ramadan|eid|diwali|kwanzaa|half|${monthNames
     .flat()
     .filter((name) => name !== "may")
     .join(
@@ -162,7 +164,7 @@ const pullNumber = /(?:pull\s+requests?|prs?)\s*(?:number\s*|#)\s*\d+/gi;
 // "each project", "the team", "in Dispatch"). A match inside an all-projects phrase is left to
 // that phrase and its negation. "Dispatch" alone names a data source, so only "in Dispatch" counts.
 const scopeWord =
-  /\b(?:overall|totals?|altogether|everywhere|anywhere|elsewhere|everyone|everybody|anyone|anybody|company|companies|orgs?|organi[sz]ations?|enterprise|global|globally|entire|whole|full|store|database|legion|siblings?|others?|another|rest|remaining|unselected|external|wider|broader|board|universe|worldwide|regardless|irrespective|projects|(?:each|every|any|per|by)\s+project|teams?|[a-z]+-?wide|tracker|(?:in|across|throughout|from)\s+(?:all\s+of\s+)?dispatch|beyond|outside|not\s+in\s+(?:the\s+)?scope|out\s+of\s+scope|neighbou?r\w*|adjacent|unrelated|(?:parent|related|nearby|upstream|downstream)\s+trees?)\b/gi;
+  /\b(?:[a-z]+-?wide|overall|totals?|altogether|exist(?:s|ing|ed|ence)?|theorem|everywhere|anywhere|elsewhere|everyone|everybody|anyone|anybody|company|companies|orgs?|organi[sz]ations?|enterprise|global|globally|entire|whole|full|store|database|legion|siblings?|others?|another|rest|remaining|unselected|external|wider|broader|board|universe|worldwide|regardless|irrespective|projects|(?:each|every|any|per|by)\s+project|teams?|tracker|(?:in|across|throughout|from)\s+(?:all\s+of\s+)?dispatch|beyond|outside|not\s+in\s+(?:the\s+)?scope|out\s+of\s+scope|neighbou?r\w*|adjacent|unrelated|(?:parent|related|nearby|upstream|downstream)\s+trees?)\b/gi;
 // One-issue questions that Ask answers with the verified investigation, each only as the whole
 // question: "Why is X stuck?", "What is X waiting on?", "What happened on X?", "Is X done?",
 // "Where is X?", "Investigate X.".
@@ -172,7 +174,7 @@ const oneIssueShape =
 const keyVariant = /\b([A-Za-z]+)[\s_/.]*([1-9]\d*)\b/g;
 // Other spellings that may name an issue: an unknown upper-case prefix and a number, or "issue 12".
 const otherKeyWording =
-  /\b(?:[A-Z]{2,}[A-Z0-9]*[\s_/.]+[1-9]\d*|[A-Z]{2,}\d{2,}|(?:issues?|tickets?|stor(?:y|ies)|tasks?|bugs?|epics?)\s+#?[1-9]\d*)\b/g;
+  /\b(?:[A-Z]{2,}[A-Z0-9]*[\s_/.]+[1-9]\d*|[A-Z]{2,}\d{2,}|(?:issues?|tickets?|stor(?:y|ies)|tasks?|bugs?|epics?)\s+(?:(?:numbered|number|no\.?|num\.?)\s*)?#?[1-9]\d*)\b/g;
 const isoDate = /\b(since|from|on|after)?\s*(\d{4}-\d{2}-\d{2})\b/i;
 const monthDate = new RegExp(
   `\\b(since|from|on|after)?\\s*${monthWord}\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?\\b`,
@@ -386,17 +388,33 @@ export function parseQuestion(
     neutral.length = 0;
   }
 
+  const session = sessionWithHost.exec(text);
+  const hostWord = session?.[2] ?? null;
+  const hostIsKey =
+    hostWord !== null && !session?.[1] && recognized(hostWord, projects, real, tokens);
+  const sessionHost = hostIsKey ? null : hostWord;
+  // A host name is not a scope word, even when it holds one ("legion" in "legion-vlx"): the named
+  // session's host and any word after "host" are blanked before the scope check.
+  const hosts = [sessionHost, ...[...text.matchAll(hostAfterWord)].map(([, host]) => host)];
+  let scopeText = text;
+  for (const host of hosts)
+    if (host)
+      scopeText = scopeText.replace(
+        new RegExp(`(?<![\\w.-])${escapeRegExp(host)}(?![\\w-])`, "g"),
+        (found) => " ".repeat(found.length)
+      );
+
   const scope: ParsedQuestion["scope"] = [];
   const phrases: [number, number][] = [];
   for (const pattern of [allProjects, otherProjects, scopeWord])
-    for (const match of text.matchAll(pattern)) {
+    for (const match of scopeText.matchAll(pattern)) {
       const end = match.index + match[0].length;
       if (pattern === scopeWord && phrases.some(([from, to]) => match.index < to && end > from))
         continue;
       if (pattern !== scopeWord) phrases.push([match.index, end]);
       scope.push({
         phrase: match[0],
-        negated: pattern !== scopeWord && negation.test(before(text, match.index)),
+        negated: pattern !== scopeWord && negation.test(before(scopeText, match.index)),
         target: { kind: "all" },
       });
     }
@@ -422,11 +440,6 @@ export function parseQuestion(
       if (project && projects.has(project)) mentioned.add(project);
     }
 
-  const session = sessionWithHost.exec(text);
-  const hostWord = session?.[2] ?? null;
-  const hostIsKey =
-    hostWord !== null && !session?.[1] && recognized(hostWord, projects, real, tokens);
-  const sessionHost = hostIsKey ? null : hostWord;
   // Session IDs and the named host are not issue keys, so they are blanked before the key scan.
   const scanned = text
     .replace(sessionToken, (id) => " ".repeat(id.length))

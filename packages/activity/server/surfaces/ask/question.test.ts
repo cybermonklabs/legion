@@ -694,3 +694,44 @@ test("refuses all-time words and the team, tracker and neighbouring-tree scopes"
     expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
   expect(check("Which Dispatch events were asks?")).not.toThrow();
 });
+
+// Fails if a scope word inside a host name ("legion" in "legion-vlx") refuses a session question,
+// which breaks the inspector's own "Ask about this session" question.
+test("a host name that contains a scope word does not refuse a session question", () => {
+  const session = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";
+  for (const host of ["legion-vlx", "legion-linux", "worker-2"]) {
+    expect(check(`What did session ${session} on ${host} do?`)).not.toThrow();
+    expect(
+      parseQuestion(`What did session ${session} on ${host} do?`, projects, now).sessionHost
+    ).toBe(host);
+  }
+  expect(check("Show me a transcript of a session on host legion-linux.")).not.toThrow();
+  expect(check("Count issues across all of Legion.")).toThrow(
+    expect.objectContaining({ code: "scope_conflict" })
+  );
+  expect(check("How many issues does Legion have?")).toThrow(
+    expect.objectContaining({ code: "scope_conflict" })
+  );
+});
+
+// Fails if a wording the tester's recheck at af5d1edf found still passes: a project-wide count,
+// the company name, an unscoped "exist", "unless" before a narrowed issue, "issue numbered N",
+// "a day and a bit" or "predate the window".
+test("refuses the wordings the af5d1edf recheck found", () => {
+  for (const question of [
+    "Count DEMO-wide issues.",
+    "How many issues does Theorem have?",
+    "How many issues exist?",
+    "Count issues unless under DEMO-11.",
+    "How many issues had sessions, excluding the issue numbered 16?",
+    "How many issues had sessions, excluding issue no. 16?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "scope_conflict" }));
+  for (const question of [
+    "What happened in the last day and a bit?",
+    "How many issues predate the window?",
+    "Which sessions preceded the window?",
+    "How many issues postdate the window?",
+  ])
+    expect(check(question)).toThrow(expect.objectContaining({ code: "window_conflict" }));
+});
