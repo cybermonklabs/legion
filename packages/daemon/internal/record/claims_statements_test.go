@@ -262,6 +262,10 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.Issues(ctx, tx)
 			return err
 		}),
+		recordOne("internal/record Postgres.ProjectIssues 1", agentTokens(5), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.ProjectIssues(ctx, tx, "legion")
+			return err
+		}),
 		recordOne("internal/record Postgres.IssuesByKey 1", agentTokens(3), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.IssuesByKey(ctx, tx, []string{"LEGION-7", "LEGION-8"})
 			return err
@@ -510,6 +514,7 @@ func TestKeptReadsAndClaimsRespectTheHoldingClaimsTree(t *testing.T) {
 }
 
 func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -542,6 +547,7 @@ func TestRecentClaimIssuesKeepsMainsAnswerInOneStatement(t *testing.T) {
 }
 
 func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -620,6 +626,7 @@ func TestRecentClaimIssuesRetainsShownClaims(t *testing.T) {
 }
 
 func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	insert := func(tx pgx.Tx, token, project, tree, issue, session, state string, generation int64, served int64) {
@@ -689,6 +696,7 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 }
 
 func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	if _, err := st.Pool().Exec(ctx, pgplan.ClaimsFixture); err != nil {

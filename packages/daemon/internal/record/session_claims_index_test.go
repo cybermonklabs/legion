@@ -35,6 +35,7 @@ func planIndexes(t *testing.T, meter *pgplan.Meter) []string {
 }
 
 func TestSessionClaimsTreeReadsTheClaimsOfATreeByTheirIndex(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
@@ -62,6 +63,7 @@ func TestSessionClaimsTreeReadsTheClaimsOfATreeByTheirIndex(t *testing.T) {
 }
 
 func TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {

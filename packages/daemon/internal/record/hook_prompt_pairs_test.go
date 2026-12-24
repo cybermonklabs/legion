@@ -11,6 +11,7 @@ import (
 )
 
 func TestAHookPromptOfAMoveOfAnyOrderIsWritten(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
 	for _, prompt := range []HookPrompt{
 		{Hook: "work-back", Role: claim.RoleTester, From: phase.Testing, To: phase.Reviewing, Count: 1,

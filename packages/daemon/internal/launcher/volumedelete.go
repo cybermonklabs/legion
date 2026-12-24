@@ -3,6 +3,7 @@ package launcher
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// VolumeTrimDeleteSubcommand is `legion launcher`'s second hidden subcommand, the one the
+// trimmer runs itself, as RoleInitSubcommand is the one the launcher runs for a role.
 const VolumeTrimDeleteSubcommand = "volume-trim-delete"
 
 const volumeRemoverGrace = 5 * time.Second
@@ -48,6 +51,11 @@ var trimDeleteLaunch = func(cover RoleCover, microVM bool) (argv, env []string, 
 	return argv, nil, nil
 }
 
+// VolumeTrimDeleteArgv is the command line trimDeleteLaunch runs one sweep's deleter with for
+// cover and microVM, which the test of `legion launcher volume-trim-delete` runs through that
+// command (cmd/legion): a flag written here that the command does not register would end every
+// sweep's deleter with its usage, and no case of this package can see that, since a test binary is
+// not `legion` and its cases re-enter their own helper instead.
 func VolumeTrimDeleteArgv(cover RoleCover, microVM bool) ([]string, error) {
 	argv, _, err := trimDeleteLaunch(cover, microVM)
 	return argv, err
@@ -61,6 +69,7 @@ type containedRemover struct {
 	at       map[*sweepDir]int
 	said     *saidBuffer
 	gone     error
+	grace    time.Duration
 }
 
 func startContainedRemover(guard *pidGuard, microVM bool, cover RoleCover, dirs []*sweepDir) (*containedRemover, error) {
@@ -175,13 +184,27 @@ func (r *containedRemover) close() {
 	go func() { ended <- r.cmd.Wait() }()
 	select {
 	case <-ended:
-	case <-time.After(volumeRemoverGrace):
+	case <-time.After(cmp.Or(r.grace, volumeRemoverGrace)):
 		_ = r.cmd.Process.Kill()
 		<-ended
 	}
 	r.guard.done(r.cmd.Process.Pid)
 }
 
+// VolumeTrimDelete is `legion launcher volume-trim-delete`'s body: the containment, then one
+// removal per request until the requests end.
+//
+// Every directory it removes from is a descriptor it was handed at the exec, and every request
+// names one by its number among them and an entry by its own name in it: it resolves no path of
+// the volume at all. The paths it does resolve are the ones its namespace replaces and `.` under a
+// descriptor it was handed, which opens that directory again as the one a removal is made from
+// (openPassedDir). It refuses to run anywhere but where the trimmer starts it, before it
+// covers anything (requireLaunched, told it runs in a microVM pod by microVM): run by hand it
+// holds no descriptor of the volume, and the refusal says so rather than leaving a process that
+// has covered nothing reading requests.
+//
+// The cover it is given is the one role-init is given, whole (RoleCover): the trimmer passes it
+// as the launcher built it, so that a role cannot have the deletions reach what no role reaches.
 func VolumeTrimDelete(cover RoleCover, microVM bool, requests io.Reader, replies io.Writer) error {
 	if err := cover.validate("volume-trim-delete"); err != nil {
 		return err
@@ -283,6 +306,9 @@ const (
 	volumeDeleteSaidCut   = "… (the deleter said more, which was cut here)"
 )
 
+// Write keeps what fits under the bound and answers the whole of p as written, so the copy exec
+// runs from the child's standard error drains it to its end rather than stopping at an error and
+// closing the pipe under the child (os/exec's exec.go:613-614, go1.27.3).
 func (b *saidBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
