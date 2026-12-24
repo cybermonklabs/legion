@@ -176,7 +176,7 @@ function readCounts(reads: readonly string[]): string {
 const pinnedRead = (url: URL) =>
   url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true";
 const projectRead = (url: URL) =>
-  url.pathname === "/api/v1/issues" && url.searchParams.get("project") === "CORE";
+  url.pathname === "/api/v2/projects/CORE/issues" && Number(url.searchParams.get("limit")) > 1;
 const sidebarReads = {
   pinned: pinnedRead,
   projects: (url: URL) => url.pathname === "/api/v1/projects",
@@ -221,6 +221,20 @@ function fixture(seed: {
     if (method === "GET") {
       if (path === "/auth/whoami") return json({ ...alice, event_head: "0", login: "alice" });
       if (path === "/api/v1/projects") return json(projects);
+      if (path === "/api/v2/projects/CORE/issues") {
+        const status = url.searchParams.get("status");
+        const matches = [...issues.values()].filter(
+          (item) => item.project === "CORE" && (status === null || item.status === status)
+        );
+        const limit = Number(url.searchParams.get("limit") ?? 50);
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        return json({
+          items: matches.slice(offset, offset + limit),
+          limit,
+          offset,
+          total: matches.length,
+        });
+      }
       if (path === "/api/v1/issues") {
         const items = [...issues.values()];
         const project = url.searchParams.get("project");
@@ -1065,6 +1079,8 @@ test("project board: 20 title writes 250 ms apart send at most 7 list reads and 
     }
     await visibleBy(() => card(last, `${last.title} renamed`), 2_000, "last renamed card");
     await drain(data);
-    expect(data.sent(projectRead, before).length, "CORE project list GETs").toBeLessThanOrEqual(7);
+    const listReads = data.sent(projectRead, before);
+    expect(listReads.length, "CORE project list GETs").toBeGreaterThan(0);
+    expect(listReads.length, "CORE project list GETs").toBeLessThanOrEqual(7);
   });
 });
