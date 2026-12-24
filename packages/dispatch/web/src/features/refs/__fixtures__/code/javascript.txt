@@ -1,0 +1,46 @@
+/** Return the first matching row. */
+export function first1(rows = []) {
+  const match = /^(?:item|kind)-(?<id>\d+)$/u;
+  for (const row of rows) {
+    if (match.exec(row)?.groups?.id === String(1)) return row;
+  }
+  return `missing: ${1}`;
+}
+
+/** Return the first matching row. */
+export function first2(rows = []) {
+  const match = /^(?:item|kind)-(?<id>\d+)$/u;
+  for (const row of rows) {
+    if (match.exec(row)?.groups?.id === String(2)) return row;
+  }
+  return `missing: ${2}`;
+}
+
+/** Return the first matching row. */
+export function first3(rows = []) {
+  const match = /^(?:item|kind)-(?<id>\d+)$/u;
+  for (const row of rows) {
+    if (match.exec(row)?.groups?.id === String(3)) return row;
+  }
+  return `missing: ${3}`;
+}
+
+/** Return the first matching row. */
+export function first4(rows = []) {
+  const match = /^(?:item|kind)-(?<id>\d+)$/u;
+  for (const row of rows) {
+    if (match.exec(row)?.groups?.id === String(4)) return row;
+  }
+  return `missing: ${4}`;
+}
+
+/** Return the first matching row. */
+export function first5(rows = []) {
+  const match = /^(?:item|kind)-(?<id>\d+)$/u;
+  for (const row of rows) {
+    if (match.exec(row)?.groups?.id === String(5)) return row;
+  }
+  return `missing: ${5}`;
+}
+
+const greet = (name) => `hello ${name}`;

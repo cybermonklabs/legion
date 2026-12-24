@@ -64,20 +64,32 @@ That check spends nothing of the source address's introspection bucket, so a str
 Without `DISPATCH_AGENT_SECRETS_URL` there is no such credential, and a `DPoP` presentation is the `401 UNAUTHORIZED` `invalid bearer token` any Authorization header that is not a bearer has always been.
 
 The document socket (`GET /ws/doc/{room}`) takes a person's sign-in, a personal token that holds `person`, or an access token the secrets broker issued under DPoP.
-A nonblank `Authorization` header decides. The socket does not read a cookie sent beside it.
-A personal token keeps its own scopes and read-only mark. A personal token without `person` or an unsupported authorization scheme gets `401 UNAUTHORIZED`.
+A nonblank `Authorization` header decides.
+The socket does not read a cookie sent beside it.
+A personal token keeps its own scopes and read-only mark.
+A personal token without `person` or an unsupported authorization scheme gets `401 UNAUTHORIZED`.
 The shared bearer and Kubernetes service-account tokens get `401 DOC_SOCKET_CREDENTIAL_REFUSED`.
-A broker token gets the same credential refusals as the API. A limited broker token gets the same refusals as on `GET /ws/live`: `403 AS_OF_TOKEN_NOT_SERVED` for a read-only token with a cut, `403 READ_ONLY_TOKEN` for any other read-only token, `403 RESULTS_ONLY_TOKEN` for a results token, and `403 APPROVE_ONLY_TOKEN` for an approve-only token.
-With an absent or blank `Authorization` header, the socket checks the sign-in as the API does: `401 NO_IDENTITY`, or `503 SIGNIN_UNAVAILABLE` if the issuer cannot renew a lapsed confirmation.
+A broker token gets the same credential refusals as the API.
+A limited broker token gets the same refusals as on `GET /ws/live`:
+`403 AS_OF_TOKEN_NOT_SERVED` for a read-only token with a cut, `403 READ_ONLY_TOKEN` for any other read-only token, `403 RESULTS_ONLY_TOKEN` for a results token, and `403 APPROVE_ONLY_TOKEN` for an approve-only token.
+With an absent or blank `Authorization` header, the socket checks the sign-in as the API does:
+`401 NO_IDENTITY`, or `503 SIGNIN_UNAVAILABLE` if the issuer cannot renew a lapsed confirmation.
 Each refusal is JSON, names nothing of the credential, and carries `X-Dispatch-Process` ([Which process served a socket](/legion/dispatch/server/processes/#running-more-than-one-process)).
 A broker token's socket reads the room's project as `GET /api/v1/artifacts/{id}` reads it for the same token, with the token's own list and never as the browser of the token's person, so a room of a project the token does not see answers `404` as a room no document has (`404 ARTIFACT_NOT_FOUND`, [API errors](/legion/dispatch/server/api-errors/)).
-A broker token's socket is read-only for its whole life, whatever the token may write: the room registers it as the session the token names, answers its token message `readonly`, and takes no update it sends (`docs.SocketCaller`).
+A broker token's socket is read-only for its whole life, whatever the token may write:
+the room registers it as the session the token names, answers its token message `readonly`, and takes no update it sends (`docs.SocketCaller`).
 Its presence and cursors (awareness) still reach the document's other readers, as a writable socket's do, and theirs reach it.
 A read-only socket, a token's or a browser's, is never credited with an edit, since it sends none.
 A broker token can write through `POST /api/v1/artifacts/{id}/edits`, not through its socket.
 A sign-in or eligible writable personal bearer can open a writable socket if the issue is open and the fleet admits the page ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
-Dispatch rechecks the selected credential every second by default. For a personal token, the revoking process forgets its cached identity immediately; another process can keep it for five seconds from its read. Broker tokens use the `valid_for` rule above. Dispatch reads the selected credential's project visibility separately, once every 15 seconds. A credential check or project read that does not answer within three seconds closes the socket for a reopen.
-The append transaction also checks the selected credential's project access before it stores socket edits. If that access is gone, Dispatch stores none of the batch and closes the room with code 4412. Tabs that still have access reload the stored document and resend pending edits; the caller that lost access cannot reopen the socket.
+Dispatch rechecks the selected credential every second by default.
+For a personal token, the revoking process forgets its cached identity immediately; another process can keep it for five seconds from its read.
+Broker tokens use the `valid_for` rule above.
+Dispatch reads the selected credential's project visibility separately, once every 15 seconds.
+A credential check or project read that does not answer within three seconds closes the socket for a reopen.
+The append transaction also checks the selected credential's project access before it stores socket edits.
+If that access is gone, Dispatch stores none of the batch and closes the room with code 4412.
+Tabs that still have access reload the stored document and resend pending edits; the caller that lost access cannot reopen the socket.
 An HTTP edit or version capture that encounters such a refusal while flushing the room stores nothing and returns `503 DOC_SERVICE_UNAVAILABLE`; retry once the room has reloaded.
 
 A broker-issued token acting for its person holds `person`, plus `approve` for a confirmed box sign-in (`brokerTokenActor`).
@@ -249,10 +261,17 @@ Dispatch stops serving a read-only broker token at most eight seconds after the 
 The code documents that bound at `ciphertoken.CacheCapacity` (`internal/ciphertoken/brokertoken.go`) and `ciphertoken.ValidFor` (`internal/ciphertoken/introspect.go`).
 
 The document socket answers a read-only broker token as `GET /ws/live` does: `403 READ_ONLY_TOKEN`, or `403 AS_OF_TOKEN_NOT_SERVED` when it carries a cut.
-An eligible broker token opens a read-only socket. An eligible personal token with `person` opens a socket with that token's authority, including its read-only flag.
-A nonblank `Authorization` header decides admission without falling back to sign-in. The shared bearer and Kubernetes service-account tokens get `401 DOC_SOCKET_CREDENTIAL_REFUSED`.
-The socket checks only the credential that opened it, once a second by default. For a broker token it checks the broker's answer under the same `valid_for` rule as the live socket, without replaying the proof. A separate project read every 15 seconds uses the same caller's current visibility. A credential check or project read that has no answer within three seconds closes the socket for a reopen.
-`/auth/whoami` names the person a token acts for and refuses a token that acts for none. The other mounts outside the table, `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics`, take no broker token. The last three take no credential and make no write for it.
+An eligible broker token opens a read-only socket.
+An eligible personal token with `person` opens a socket with that token's authority, including its read-only flag.
+A nonblank `Authorization` header decides admission without falling back to sign-in.
+The shared bearer and Kubernetes service-account tokens get `401 DOC_SOCKET_CREDENTIAL_REFUSED`.
+The socket checks only the credential that opened it, once a second by default.
+For a broker token it checks the broker's answer under the same `valid_for` rule as the live socket, without replaying the proof.
+A separate project read every 15 seconds uses the same caller's current visibility.
+A credential check or project read that has no answer within three seconds closes the socket for a reopen.
+`/auth/whoami` names the person a token acts for and refuses a token that acts for none.
+The other mounts outside the table, `/auth/*`, `/api/github/rest/*`, `/healthz`, `/livez` and `/metrics`, take no broker token.
+The last three take no credential and make no write for it.
 A service whose verifier does not set the switch, the Envoy listener among them, answers a read-only broker token `401`, and the NATS auth service, which reads the broker's answer through `ciphertoken.SessionCaller` with the switch off, refuses a connection that presents one as `not_a_session`.
 
 ## Delegated tokens
