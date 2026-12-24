@@ -211,6 +211,10 @@ const (
 	WriteSenderNotice         WriteKind = "sender_notice"
 	WriteRoleWake             WriteKind = "role_wake"
 	WriteDeadLetter           WriteKind = "role_dead_letter"
+	WriteSuccessionLink       WriteKind = "succession_link"
+	WriteSuccessionEnd        WriteKind = "succession_end"
+	WriteSuccessionDelete     WriteKind = "succession_link_delete"
+	WriteSuccessionCheckpoint WriteKind = "succession_checkpoint"
 )
 
 var writeClasses = [...]struct {
@@ -252,6 +256,10 @@ var writeClasses = [...]struct {
 	{WriteSenderNotice, Settling},
 	{WriteRoleWake, Settling},
 	{WriteDeadLetter, Settling},
+	{WriteSuccessionLink, Ordinary},
+	{WriteSuccessionEnd, Settling},
+	{WriteSuccessionDelete, Settling},
+	{WriteSuccessionCheckpoint, Settling},
 }
 
 // WriteKinds returns every write kind of the role-lease core.
