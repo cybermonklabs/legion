@@ -1,6 +1,7 @@
 package subreaper
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"sync"
@@ -10,13 +11,14 @@ import (
 )
 
 type Guard struct {
-	mu     sync.Mutex
-	pids   map[int]int
-	proc   string
-	again  chan struct{}
-	passed func(reaped []int, woke string)
-	exits  chan os.Signal
-	clock  retryClock
+	mu      sync.Mutex
+	closing bool
+	pids    map[int]int
+	proc    string
+	again   chan struct{}
+	passed  func(reaped []int, woke string)
+	exits   chan os.Signal
+	clock   retryClock
 }
 
 type retryClock interface {
@@ -30,6 +32,9 @@ func NewGuard() *Guard {
 func (g *Guard) Start(cmd *exec.Cmd) (int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.closing {
+		return 0, errors.New("the worker's process tree is stopping")
+	}
 	if err := cmd.Start(); err != nil {
 		return 0, err
 	}

@@ -4,6 +4,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, session, promptFile string) string {
@@ -33,6 +34,7 @@ type shimCommand struct {
 	sudo           string
 	paneUser       string
 	inner          string
+	freezeWriters  bool
 }
 
 func shimShellCommand(c shimCommand) string {
@@ -50,9 +52,13 @@ func shimShellCommand(c shimCommand) string {
 	if c.providerEnvDir != "" {
 		providerEnv = " --provider-env-dir " + shellprefix.Word(c.providerEnvDir)
 	}
+	freeze := ""
+	if c.freezeWriters {
+		freeze = " --" + shimwire.FreezeWritersFlag
+	}
 	return marker + export + "exec " + switchUser + shellprefix.Word(c.legion) +
 		" worker-shim" + pathFlag + " --dir " + shellprefix.Word(c.workspace) +
 		" --connect " + shellprefix.Word(c.streamAddress) +
-		" --boot-token-file " + shellprefix.Word(c.bootTokenFile) + providerEnv +
+		" --boot-token-file " + shellprefix.Word(c.bootTokenFile) + providerEnv + freeze +
 		" -- " + c.inner
 }
