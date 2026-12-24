@@ -176,10 +176,11 @@ func coverMutation(ctx context.Context, deps Deps, step, pick string, args []any
 			if err != nil || selected == 0 {
 				return err
 			}
-			if err := lockItems(ctx, tx, rows); err != nil {
+			kept, err := lockItems(ctx, tx, rows)
+			if err != nil || len(kept) == 0 {
 				return err
 			}
-			kinds, ids, hashes := itemKeys(rows)
+			kinds, ids, hashes := itemKeys(keepOnly(rows, kept))
 			changed, err = mutate(tx, kinds, ids, hashes)
 			return err
 		})

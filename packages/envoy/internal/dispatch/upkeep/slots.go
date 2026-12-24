@@ -3,6 +3,7 @@ package upkeep
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -41,13 +42,23 @@ func LockSlots(ctx context.Context, tx slotWriter, slots ...Slot) error {
 	return nil
 }
 
-func LockIssues(ctx context.Context, tx pgx.Tx, keys []string) error {
-	owners, slots := make([]store.Owner, len(keys)), make([]Slot, len(keys))
+// LockIssues takes the owner lock of each issue in keys that no other transaction holds, without
+// waiting, then the search upkeep slots of the issues it took, and returns their keys in order.
+// A caller applies only those issues and leaves the others for a later pass: waiting for one
+// owner lock while it holds others would queue every write to those issues behind it.
+func LockIssues(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error) {
+	owners := make([]store.Owner, len(keys))
 	for i, key := range keys {
-		owners[i], slots[i] = store.IssueOwner(key), ItemSlot("issue", key)
+		owners[i] = store.IssueOwner(key)
 	}
-	if err := store.LockOwners(ctx, tx, owners...); err != nil {
-		return err
+	held, err := store.TryLockOwners(ctx, tx, owners...)
+	if err != nil {
+		return nil, err
 	}
-	return LockSlots(ctx, tx, slots...)
+	taken, slots := make([]string, len(held)), make([]Slot, len(held))
+	for i, owner := range held {
+		taken[i], slots[i] = owner.Key, ItemSlot("issue", owner.Key)
+	}
+	slices.Sort(taken)
+	return taken, LockSlots(ctx, tx, slots...)
 }

@@ -44,25 +44,47 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 	return tx.Commit(ctx)
 }
 
-func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) error {
+func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error) {
 	batch := &pgx.Batch{}
 	store.QueueLockWait(batch, "lock the queue's input tables", `lock table issues, artifacts, artifact_versions in access share mode`)
 	store.QueueLockWait(batch, "lock the queue's own tables", `lock table embeddings, embedding_queue in row exclusive mode`)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return err
+		return nil, err
 	}
 	var owners []store.Owner
-	slots := make([]upkeep.Slot, len(rows))
-	for i, row := range rows {
+	for _, row := range rows {
 		if row.kind == issueKind {
 			owners = append(owners, store.IssueOwner(row.id))
 		}
-		slots[i] = upkeep.ItemSlot(row.kind, row.id)
 	}
-	if err := store.LockOwners(ctx, tx, owners...); err != nil {
-		return err
+	held, err := store.TryLockOwners(ctx, tx, owners...)
+	if err != nil {
+		return nil, err
 	}
-	return upkeep.LockSlots(ctx, tx, slots...)
+	took := make(map[string]bool, len(held))
+	for _, owner := range held {
+		took[owner.Key] = true
+	}
+	kept := make([]int, 0, len(rows))
+	slots := make([]upkeep.Slot, 0, len(rows))
+	for i, row := range rows {
+		if row.kind != issueKind || took[row.id] {
+			kept = append(kept, i)
+			slots = append(slots, upkeep.ItemSlot(row.kind, row.id))
+		}
+	}
+	return kept, upkeep.LockSlots(ctx, tx, slots...)
+}
+
+func keepOnly[T any](values []T, kept []int) []T {
+	if values == nil || len(kept) == len(values) {
+		return values
+	}
+	picked := make([]T, len(kept))
+	for i, k := range kept {
+		picked[i] = values[k]
+	}
+	return picked
 }
 
 func itemKeys(rows []pendingRow) (kinds, ids, hashes []string) {
@@ -91,18 +113,18 @@ func lockQueuedRows(ctx context.Context, tx pgx.Tx, kinds, ids, hashes []string)
 	return store.ExecLockWait(ctx, tx, lockQueueRows, kinds, ids, hashes)
 }
 
-func lockStore(ctx context.Context, tx pgx.Tx, rows []pendingRow) (kinds, ids, hashes []string, err error) {
-	if err = lockItems(ctx, tx, rows); err != nil {
-		return nil, nil, nil, err
+func lockStore(ctx context.Context, tx pgx.Tx, rows []pendingRow) (kept []int, kinds, ids, hashes []string, err error) {
+	if kept, err = lockItems(ctx, tx, rows); err != nil || len(kept) == 0 {
+		return nil, nil, nil, nil, err
 	}
-	kinds, ids, hashes = itemKeys(rows)
+	kinds, ids, hashes = itemKeys(keepOnly(rows, kept))
 	if err = lockVectorRows(ctx, tx, kinds, ids); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if err = lockQueuedRows(ctx, tx, kinds, ids, hashes); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	return kinds, ids, hashes, nil
+	return kept, kinds, ids, hashes, nil
 }
 
 var currentQueueHash = `q.content_hash = v.content_hash and case when q.kind = 'issue' then
@@ -132,11 +154,11 @@ func storeQueued(ctx context.Context, deps Deps, rows []pendingRow, vectors []st
 	}
 	var stored int
 	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
-		kinds, ids, hashes, err := lockStore(ctx, tx, rows)
-		if err != nil {
+		kept, kinds, ids, hashes, err := lockStore(ctx, tx, rows)
+		if err != nil || len(kept) == 0 {
 			return err
 		}
-		written, err := tx.Query(ctx, storeQueuedVector, kinds, ids, hashes, vectors, deps.Embedder.Identity(), allowDead)
+		written, err := tx.Query(ctx, storeQueuedVector, kinds, ids, hashes, keepOnly(vectors, kept), deps.Embedder.Identity(), allowDead)
 		if err != nil {
 			return err
 		}
@@ -182,8 +204,8 @@ func settleStored(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingR
 	}
 	var settled int64
 	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
-		kinds, ids, hashes, err := lockStore(ctx, tx, stored)
-		if err != nil {
+		kept, kinds, ids, hashes, err := lockStore(ctx, tx, stored)
+		if err != nil || len(kept) == 0 {
 			return err
 		}
 		tag, err := tx.Exec(ctx, settleStoredQueueRows, kinds, ids, hashes, deps.Embedder.Identity())
@@ -219,10 +241,12 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 	}
 	var dead []pendingKey
 	err := deps.writeHeld(ctx, func(tx pgx.Tx) error {
-		if err := lockItems(ctx, tx, rows); err != nil {
+		took, err := lockItems(ctx, tx, rows)
+		if err != nil || len(took) == 0 {
 			return err
 		}
-		kinds, ids, hashes := itemKeys(rows)
+		taken := keepOnly(rows, took)
+		kinds, ids, hashes := itemKeys(taken)
 		if permanent {
 			if err := lockVectorRows(ctx, tx, kinds, ids); err != nil {
 				return err
@@ -244,8 +268,8 @@ func retryRows(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 				}
 			}
 		}
-		next := make([]time.Time, len(rows))
-		for i, row := range rows {
+		next := make([]time.Time, len(taken))
+		for i, row := range taken {
 			_, delay := nextAttempt(row)
 			next[i] = deps.clock().Now().Add(delay)
 		}

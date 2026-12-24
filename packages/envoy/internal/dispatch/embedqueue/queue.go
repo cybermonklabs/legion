@@ -365,7 +365,38 @@ func scanPending(ctx context.Context, deps Deps, inFlight map[pendingKey]struct{
 			pending = append(pending, row)
 		}
 	}
-	return pending, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return withoutHeldOwners(ctx, deps, pending)
+}
+
+func withoutHeldOwners(ctx context.Context, deps Deps, rows []pendingRow) ([]pendingRow, error) {
+	var owners []store.Owner
+	for _, row := range rows {
+		if row.kind == issueKind {
+			owners = append(owners, store.IssueOwner(row.id))
+		}
+	}
+	free, err := store.TryLockOwners(ctx, deps.Store.Pool, owners...)
+	if err != nil {
+		return nil, fmt.Errorf("read which due issues another writer holds: %w", err)
+	}
+	if len(free) == len(owners) {
+		return rows, nil
+	}
+	isFree := make(map[string]bool, len(free))
+	for _, owner := range free {
+		isFree[owner.Key] = true
+	}
+	kept := rows[:0]
+	for _, row := range rows {
+		if row.kind != issueKind || isFree[row.id] {
+			kept = append(kept, row)
+		}
+	}
+	return kept, nil
 }
 
 func reserveTokens(ctx context.Context, deps Deps, tokens, ceilingPerMinute int) {

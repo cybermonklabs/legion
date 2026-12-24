@@ -349,7 +349,8 @@ func repairUpkeepIssues(ctx context.Context, tx pgx.Tx, keys []string, at time.T
 	if err := lockRecountInputs(ctx, tx); err != nil {
 		return err
 	}
-	if err := upkeep.LockIssues(ctx, tx, keys); err != nil {
+	keys, err := upkeep.LockIssues(ctx, tx, keys)
+	if err != nil || len(keys) == 0 {
 		return err
 	}
 	same, err := sameUpkeepActivation(ctx, tx, at)

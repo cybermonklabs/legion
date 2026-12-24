@@ -79,12 +79,14 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		}
 		slices.Sort(keys)
 		keys = slices.Compact(keys)
+		if len(keys) != 0 {
+			if keys, err = LockIssues(ctx, tx, keys); err != nil {
+				return err
+			}
+		}
 		issues = len(keys)
 		deltas := make(map[Class]int64)
 		if len(keys) != 0 {
-			if err := LockIssues(ctx, tx, keys); err != nil {
-				return err
-			}
 			applied, err = r.applyIssues(ctx, tx, keys)
 			if err != nil {
 				return err
@@ -123,14 +125,15 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		}
 		return nil
 	})
-	if err == nil && selected != 0 {
+	progressed := issues != 0 || numeric != 0
+	if err == nil && progressed {
 		r.Logger.Info(AppliedMessage, "first_id", first, "last_id", last,
 			"numeric_marks", numeric, "issues", issues, "queued", applied.queued,
 			"satisfied", applied.satisfied, "repairs", applied.repairs,
 			"issue_text_marks", applied.textMarks, "superseded_marks", applied.superseded,
 			"superseded_markdown_bytes", applied.supersededBytes, "committed_at", time.Now())
 	}
-	return selected != 0, err
+	return progressed, err
 }
 
 func sumNumericMarks(ctx context.Context, tx pgx.Tx, ids []int64, deltas map[Class]int64) (int, error) {

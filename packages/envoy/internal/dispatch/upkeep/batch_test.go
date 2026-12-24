@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -478,4 +479,56 @@ func TestRunStopsWithinItsBoundsWhenTheDatabaseStopsAtARollback(t *testing.T) {
 	if took := time.Since(endedAt); took > bound {
 		t.Fatalf("search upkeep stopped %v after its context ended at the rollback; want within %v", took, bound)
 	}
+}
+
+// A batch that meets an issue whose owner lock another transaction holds leaves that issue's marks
+// and applies the others at once, so a write to another issue of the batch never waits behind it.
+// The held issue is applied once the lock is let go.
+func TestABatchLeavesAHeldIssueMarkedAndAppliesTheRest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := openFixture(t, false)
+	f.api(t)
+	worker, hold := f.worker(t)
+	must(t, worker.Activate(ctx))
+	must(t, hold.Release(ctx))
+	first := f.create(t, "A first committed issue", "")
+	second := f.create(t, "A second committed issue", "")
+	var held, other string
+	must(t, f.Pool.QueryRow(ctx, `select (array_agg(k order by hashtext(l) desc))[1], (array_agg(k order by hashtext(l)))[1]
+		from unnest($1::text[], $2::text[]) as o(k, l)`, []string{first.Key, second.Key},
+		[]string{store.IssueOwner(first.Key).LockKey(), store.IssueOwner(second.Key).LockKey()}).Scan(&held, &other))
+	owner, err := f.Pool.Begin(ctx)
+	must(t, err)
+	t.Cleanup(func() { _ = owner.Rollback(context.Background()) })
+	must(t, store.LockOwners(ctx, owner, store.IssueOwner(held)))
+
+	f.start(t, nil)
+	otherWrite, err := f.Pool.Begin(ctx)
+	must(t, err)
+	t.Cleanup(func() { _ = otherWrite.Rollback(context.Background()) })
+	_, err = otherWrite.Exec(ctx, `set local lock_timeout = '5s'`)
+	must(t, err)
+	if _, err := otherWrite.Exec(ctx, `select pg_advisory_xact_lock($1, hashtext($2))`, store.OwnerLockNamespace, store.IssueOwner(other).LockKey()); err != nil {
+		t.Fatalf("a write to %s waited past its bound for its owner lock while the batch met %s's held one: %v", other, held, err)
+	}
+	must(t, otherWrite.Rollback(ctx))
+	marked := func(key string) int {
+		return number(t, f, `select count(*) from search_upkeep_marks where source = any($1) and key = $2`, upkeep.OwnSources, key)
+	}
+	queued := func(key string) int {
+		return number(t, f, `select count(*) from embedding_queue where kind = 'issue' and id = $1`, key)
+	}
+	testwait.Eventually(t, "the worker to apply "+other+" while "+held+"'s owner lock is held", func() bool {
+		return marked(other) == 0 && queued(other) == 1
+	})
+	if marked(held) == 0 || queued(held) != 0 {
+		t.Fatalf("%s has %d marks and %d queue rows while its owner lock is held, want its marks kept and no queue row", held, marked(held), queued(held))
+	}
+
+	must(t, owner.Commit(ctx))
+	testwait.Eventually(t, "the worker to apply "+held+" once its owner lock was let go", func() bool {
+		return marked(held) == 0 && queued(held) == 1
+	})
+	requireNoMarkLeft(t, f)
 }
