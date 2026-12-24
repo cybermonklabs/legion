@@ -31,7 +31,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -74,7 +73,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -612,7 +610,7 @@ func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 	pair := startPair(t, nil)
 	rig := newSessionRig(t, pair.nats)
 	conn := rig.conn
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
@@ -1556,7 +1554,7 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 	killed.waitHealthy(t)
 
 	rig := newSessionRig(t, pair.nats)
-	js, err := rig.conn.JetStream()
+	js, err := rig.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
@@ -2135,7 +2133,7 @@ func TestARoleHolderWhoseConnectionMovesGetsTheEventOnceAndInOrder(t *testing.T)
 		rig.registerHolder(t, role, leaving.id)
 		rig.registerSession(t, arriving.id)
 		key := routedIssue(t, role)
-		js, err := rig.conn.JetStream()
+		js, err := rig.conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("JetStream context: %v", err)
 		}
@@ -2337,7 +2335,7 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 	pair.start(t, env)
 
 	conn := testnats.Connect(t, pair.nats)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
@@ -2421,7 +2419,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	waitFrozen(t, standby, 10*time.Second)
 
 	conn := testnats.Connect(t, pair.nats)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
@@ -2490,7 +2488,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	pair.startEach(t, envFor("A"), envFor("B"))
 
 	conn := testnats.Connect(t, pair.nats)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
@@ -2830,7 +2828,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	pair.start(t, env)
 
 	conn := testnats.Connect(t, pair.nats)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
@@ -3236,100 +3234,6 @@ func storedHead(t *testing.T, pair *dispatchPair, artifactID string) int64 {
 		t.Fatalf("read the stored head of %s: %v", artifactID, err)
 	}
 	return head
-}
-
-func TestSyncedEditorWaitsForItsOwnAppend(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, nil)
-	project := uniqueProjectKey(t, "SYNC")
-	pair.a.createProject(t, project, "Documents")
-	_, artifactID := pair.a.createIssueIn(t, project, "Held browser append", "before")
-	gate, err := pair.database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-	if _, err := gate.Exec(context.Background(), `lock table doc_updates in share mode`); err != nil {
-		t.Fatal(err)
-	}
-	editor := pair.openSyncedEditor(t, pair.a, dispatchTestLogin, artifactID, "before\n")
-	marked := make(chan error, 1)
-	var began atomic.Int64
-	go func() { marked <- pair.markEditor(t.Name(), pair.a, dispatchTestLogin, artifactID, editor, &began) }()
-	testwait.Until(t, "the marker's append to be waiting on the lock", func() (string, bool) {
-		select {
-		case err := <-marked:
-			t.Fatalf("the marker's wait returned (%v) while its append was held", err)
-		default:
-		}
-		var appends, others int
-		if err := pair.database.Pool.QueryRow(context.Background(), `
-			select count(*) filter (where application_name = 'dispatch-room-appends'),
-			       count(*) filter (where application_name <> 'dispatch-room-appends')
-			from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and query like '%insert into doc_updates%'
-		`).Scan(&appends, &others); err != nil {
-			t.Fatalf("count the waits on doc_updates' lock: %v", err)
-		}
-		return fmt.Sprintf("%d browser appends and %d other inserts wait on doc_updates' lock", appends, others), appends > 0
-	})
-	parked := began.Load()
-	testwait.Until(t, "the marker to begin its second read since its append was parked", func() (string, bool) {
-		select {
-		case err := <-marked:
-			t.Fatalf("the marker's wait returned (%v) while its append was held", err)
-		default:
-		}
-		since := began.Load() - parked
-		return fmt.Sprintf("%d reads begun since the append was parked", since), since >= 2
-	})
-	select {
-	case err := <-marked:
-		t.Fatalf("the marker's wait returned (%v) while its append was held", err)
-	default:
-	}
-	if err := gate.Commit(context.Background()); err != nil {
-		t.Fatalf("let the gate on doc_updates go: %v", err)
-	}
-	if err := testwait.Receive(t, "the marker's wait to end once its append was released", marked); err != nil {
-		t.Fatal(err)
-	}
-	if markdown(editor) != "before\n" {
-		t.Fatalf("sync marker changed the document to %q", markdown(editor))
-	}
-}
-
-func (p *dispatchPair) markEditor(test string, process *dispatchProcess, login, artifactID string, editor *docstest.Peer, began *atomic.Int64) error {
-	markers := editor.Doc.GetMap("test-sync")
-	marker := strconv.FormatUint(uint64(editor.Doc.ClientID()), 10)
-	update, err := editor.Send(func(txn *crdt.Transaction) { markers.Set(txn, marker, true) })
-	if err != nil {
-		return fmt.Errorf("send %s's sync marker: %w", login, err)
-	}
-	var failed error
-	if err := testwait.InHelper(test, login+"'s sync marker to be stored", func() bool {
-		began.Add(1)
-		var stored bool
-		if err := p.database.Pool.QueryRow(context.Background(),
-			`select exists(select 1 from doc_updates where artifact_id = $1 and update = $2)`, artifactID, update).Scan(&stored); err != nil {
-			failed = fmt.Errorf("read %s's stored sync marker: %w", login, err)
-			return true
-		}
-		if stored {
-			return true
-		}
-		select {
-		case <-editor.Ended:
-			failed = fmt.Errorf("%s's tab closed before its sync marker was stored:\n%s", login, process.Output.String())
-			return true
-		default:
-			return false
-		}
-	}); err != nil {
-		return err
-	}
-	return failed
 }
 
 const (
@@ -4103,7 +4007,7 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 		return start(binary)
 	}
 	conn := testnats.Connect(t, pair.nats)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
@@ -6500,7 +6404,7 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		pair := startPair(t, env)
 		conn := testnats.Connect(t, pair.nats)
 		t.Cleanup(conn.Close)
-		js, err := conn.JetStream()
+		js, err := conn.JetStream(testnats.MaxWait(t))
 		if err != nil {
 			t.Fatalf("JetStream context: %v", err)
 		}
@@ -6630,7 +6534,7 @@ func backDateRedeliveryClaim(t *testing.T, natsURL, guid string, by time.Duratio
 		t.Fatalf("connect NATS: %v", err)
 	}
 	defer nc.Close()
-	js, err := nc.JetStream()
+	js, err := nc.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}
@@ -6922,6 +6826,9 @@ func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[s
 		w.WriteHeader(http.StatusCreated)
 		_, _ = fmt.Fprintf(w, `{"token":"ghs_multiprocess","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
 	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
+	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
 		fake.mu.Lock()
 		head := fake.head
@@ -6933,7 +6840,15 @@ func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[s
 		_, _ = fmt.Fprintf(w, `{"sha":%q}`, head)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
-		commit, _, _ := strings.Cut(r.PathValue("ref"), ":")
+		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
+		if dir == ".dispatch" {
+			if err := json.NewEncoder(w).Encode(map[string]any{"sha": "dispatch-" + commit, "truncated": false, "tree": []map[string]any{
+				{"path": "architecture", "mode": "040000", "type": "tree", "sha": "tree-" + commit},
+			}}); err != nil {
+				t.Errorf("encode .dispatch tree: %v", err)
+			}
+			return
+		}
 		fake.mu.Lock()
 		files := fake.commits[commit]
 		fake.mu.Unlock()

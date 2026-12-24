@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/tlsalert"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
@@ -29,14 +30,15 @@ const unstampedUserAgent = "legion-daemon/(devel)"
 const dispatchServer = "Dispatch"
 
 type HTTPClient struct {
-	baseURL    string
-	userAgent  string
-	timeout    time.Duration
-	httpClient *http.Client
-	readBack   *http.Client
-	session    string
-	log        *slog.Logger
-	contract   string
+	baseURL      string
+	userAgent    string
+	timeout      time.Duration
+	requestClock func(method, path string) clock.Clock
+	httpClient   *http.Client
+	readBack     *http.Client
+	session      string
+	log          *slog.Logger
+	contract     string
 }
 
 type Option func(*HTTPClient)
@@ -61,6 +63,12 @@ func Logs(log *slog.Logger) Option {
 			c.log = log
 		}
 	}
+}
+
+// WithRequestClock selects the clock for the client's request timeout.
+// A nil selector or nil result uses the real clock.
+func WithRequestClock(selectClock func(method, path string) clock.Clock) Option {
+	return func(c *HTTPClient) { c.requestClock = selectClock }
 }
 
 func New(baseURL string, contract int, transport http.RoundTripper, options ...Option) *HTTPClient {
@@ -1123,7 +1131,13 @@ func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, bo
 }
 
 func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) ([]byte, error) {
-	bounded, cancel := context.WithTimeout(ctx, c.timeout)
+	withTimeout := context.WithTimeout
+	if c.requestClock != nil {
+		if clk := c.requestClock(method, path); clk != nil {
+			withTimeout = clk.WithTimeout
+		}
+	}
+	bounded, cancel := withTimeout(ctx, c.timeout)
 	defer cancel()
 
 	var encoded []byte

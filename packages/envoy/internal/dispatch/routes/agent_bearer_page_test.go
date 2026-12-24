@@ -384,7 +384,7 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 		token := rig.mint(t, "the agent's page", "person")
 		caller := ciphertokentest.NewCaller(t)
 		const broker = "a-broker-token-acting-for-the-owner"
-		rig.ownerBrokerToken(caller, broker)
+		answer := rig.ownerBrokerToken(caller, broker)
 
 		sockets := []struct {
 			name   string
@@ -433,7 +433,8 @@ func TestAnAgentBearerInThePage(t *testing.T) {
 				return armed, armedAt(armed, at) >= count
 			})
 		}
-		for at := opened.Add(ciphertoken.AffirmativeCacheTTL); at.Before(due); at = at.Add(ciphertoken.AffirmativeCacheTTL) {
+		validity := time.Duration(*answer.ValidFor) * time.Second
+		for at := opened.Add(validity); at.Before(due); at = at.Add(validity) {
 			awaitCheck(at, 1)
 			fake.Set(at)
 		}
@@ -949,6 +950,7 @@ func (rig *agentBearerRig) ownerBrokerToken(caller *ciphertokentest.Caller, toke
 		Active: true, Session: "ses_b1c2d3e4f5a6", Person: agentBearerOwner,
 		ProjectScope: ciphertoken.ProjectScopePerson, Scope: "dispatch.write",
 		ExpiresAt: time.Now().Add(time.Hour).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		ValidFor: new(int64(5)),
 	}
 	rig.broker.Says(token, answer)
 	return answer

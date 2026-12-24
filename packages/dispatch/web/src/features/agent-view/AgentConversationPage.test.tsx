@@ -4165,7 +4165,7 @@ test("draft Dispatch references stay inert until the assistant turn settles", as
       expect(links.filter((link) => link.getAttribute("href") === href)).toHaveLength(3);
       expect(getAsk).toHaveBeenCalledWith(askId);
     });
-    expect(getReferences).toHaveBeenCalledWith(prefix);
+    expect(getReferences).toHaveBeenCalledWith(prefix, { view: "node" });
     expect(getAsk).not.toHaveBeenCalledWith("41");
   } finally {
     cleanup();

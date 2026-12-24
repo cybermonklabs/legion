@@ -19,6 +19,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -601,8 +602,8 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 // which its heartbeats never look up (documentSocketStillResolves). The socket outlives several
 // heartbeats while the broker holds the token live, and closes once the broker stops holding it
 // live and the answer the verifier remembered from the upgrade's introspection has run out
-// (AffirmativeCacheTTL): at the first heartbeat at or past that answer's end, which asks the
-// the remembered answer. The live socket closes with 1008, and the document socket is dropped with
+// (`valid_for`). At the first heartbeat at or past that deadline, the verifier asks the broker.
+// The live socket closes with 1008, and the document socket is dropped with
 // no close frame. The heartbeats and the remembered answer's life run on one fake the row moves a
 // heartbeat at a time (newDocumentSocketTokenRig), and the order is read off it.
 //
@@ -619,10 +620,10 @@ func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing
 	t.Parallel()
 	for _, socket := range []struct {
 		name string
-		open func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, at time.Time) (open func() bool, serves func(t *testing.T), refused func(t *testing.T))
+		open func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, answer ciphertoken.Introspection) (open func() bool, serves func(t *testing.T), refused func(t *testing.T))
 	}{
-		{"GET /ws/live", func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, at time.Time) (func() bool, func(*testing.T), func(*testing.T)) {
-			rig.broker.Says(token, liveNamedTokenAt(caller.jkt, at))
+		{"GET /ws/live", func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, answer ciphertoken.Introspection) (func() bool, func(*testing.T), func(*testing.T)) {
+			rig.broker.Says(token, answer)
 			presented := caller.presenting(t, http.MethodGet, "/ws/live", token, nil)
 			client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(rig.server.URL, "http")+"/ws/live", presentedHeaders(presented)).read()
 			return client.open,
@@ -633,8 +634,7 @@ func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing
 					}
 				}
 		}},
-		{"GET /ws/doc/{room}, beside a cookie that ended before the upgrade", func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, at time.Time) (func() bool, func(*testing.T), func(*testing.T)) {
-			answer := liveNamedTokenAt(caller.jkt, at)
+		{"GET /ws/doc/{room}, beside a cookie that ended before the upgrade", func(t *testing.T, rig *documentSocketTokenRig, caller *brokerCaller, token string, answer ciphertoken.Introspection) (func() bool, func(*testing.T), func(*testing.T)) {
 			answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 			rig.broker.Says(token, answer)
 			rig.createSpec(t)
@@ -671,9 +671,10 @@ func TestASocketOpenedByABrokerTokenResolvesThatTokenOnEveryHeartbeat(t *testing
 			rig := newDocumentSocketTokenRig(t, heartbeat, fake)
 			caller := newBrokerCaller(t)
 			const token = "a-token-holding-the-socket-open"
-			open, serves, refused := socket.open(t, rig, caller, token, opened)
+			answer := liveNamedTokenAt(caller.jkt, opened)
+			open, serves, refused := socket.open(t, rig, caller, token, answer)
 			asked := rig.broker.Count()
-			lapsed := opened.Add(ciphertoken.AffirmativeCacheTTL)
+			lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
 			rig.logins.looked.Store(0)
 
 			resolve := func(at time.Time) time.Time {
@@ -752,10 +753,11 @@ func TestADocumentSocketClosesWhenTheBrokerRevokesItsToken(t *testing.T) {
 	rig.createSpec(t)
 	caller := newBrokerCaller(t)
 	const token = "a-token-the-broker-revokes"
-	rig.broker.Says(token, liveNamedToken(caller.jkt))
+	answer := liveNamedToken(caller.jkt)
+	rig.broker.Says(token, answer)
 	peer := rig.openDocument(t, rig.artifactID, false, presentingAt(t, caller, rig.artifactID, token))
 	asked := rig.broker.Count()
-	lapsed := opened.Add(ciphertoken.AffirmativeCacheTTL)
+	lapsed := opened.Add(time.Duration(*answer.ValidFor) * time.Second)
 
 	resolve := func(at time.Time) time.Time {
 		t.Helper()
@@ -817,7 +819,7 @@ func TestATokenSocketOutlivesAnEmptiedAddressBucket(t *testing.T) {
 		o.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 1}
 		o.Now = func() time.Time {
 			beats := fake.Now().Sub(opened) / heartbeat
-			return from.Add(beats * (ciphertoken.AffirmativeCacheTTL + time.Second))
+			return from.Add(beats * (oauthwire.MaxValidFor + time.Second))
 		}
 	}))
 	rig.createSpec(t)

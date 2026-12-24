@@ -29,6 +29,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -37,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -74,21 +76,13 @@ const apiTestParallelism = 8
 // TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
-// the server's, stays on the server), and inside it through
-// testnats.Main, which removes the NATS server the CI verification tests share; each merge-window
-// harness's origin is a copy of the one built for the binary (mergewindowtest.Run). The contract
-// rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that test's
-// cleanup, so no broker harness wraps the run. When the tests finish, the census fails the run where a
-// route the table does not declare WritesContent wrote caller content in it
-// (undeclaredContentWrites): every request of the run is a valid request to its route, and the
-// recorder counts them all. That judgement is only as good as the recorder's count, so where
-// routes declared WritesContent answered requests with a 2xx the run fails as UNKNOWN when the
-// recorder saw no call of the document service's writes, or named the route of none
-// (takeContentWriteCensus); a run that reached no such route, or whose requests to them were all
-// refused, as a run of one test by name can be, says it judged no declaration. A run whose
-// requests made documents and wrote none says so. It then prints, without failing, each undeclared mutating
-// route no request of the run reached (unreachedUndeclaredWrites), so a route the run never held
-// to its declaration shows.
+// the server's, stays on the server), and through testnats.Main, which removes the shared NATS
+// server used by the CI verification route tests. Each merge-window harness's origin is a copy of
+// the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
+// test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
+// run. Once the tests end it removes the counted test binary that the walks of the list of terms
+// share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
+// binary their target declares and leave it in place.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
@@ -278,6 +272,11 @@ type testServerOptions struct {
 	questionBlocksCache          *refs.QuestionBlocksCache
 	questionMapHooks             *questionMapReadHooks
 	graphExcerptLogs             *slog.Logger
+	ciRecord                     *ciRecordRig
+	ciEvidence                   cievents.Reader
+	dispatchChecks               cievents.DispatchChecks
+	githubRate                   *githubrate.Counter
+	stagedCI                     bool
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -389,6 +388,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	database := options.store
 	if database == nil {
 		database = storetest.Open(t)
+	}
+	if options.ciRecord != nil {
+		options.ciRecord.attach(database.Pool)
 	}
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
@@ -506,8 +508,12 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
 		Clock:                    options.clock,
 		Logger:                   cmp.Or(options.logger, logs),
-		CIRecords:                options.ciRecords,
+		CIEvidence:               options.ciEvidence,
+		DispatchChecks:           options.dispatchChecks,
+		GitHubRate:               options.githubRate,
 
+		StagedCI:                     options.stagedCI,
+		CIRecords:                    options.ciRecords,
 		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
 	})
 	if err != nil {
