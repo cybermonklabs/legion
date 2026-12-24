@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -45,6 +46,17 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 				StateDir: boundRowState(t), Repo: acmeWidgets, Issue: "DEMO-1", DefaultBranch: "main",
 				CredentialHelper: workspace.GitHubCredentialHelper, StoreLock: &sync.Mutex{},
 			}, nil, paneuser.Lines{})
+			return err
+		}},
+		{"the outbox provisions a task workspace", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {
+			state := boundRowState(t)
+			located, err := workspace.Location(state, acmeWidgets, "DEMO-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = newPaneActs(pane, nil, "").ProvisionTask(ctx, state, located,
+				runtime.Place{Kind: runtime.PlaceWorktree, Task: "build", Branch: "legion/DEMO-1.build"},
+				&sync.Mutex{}, nil, paneuser.Lines{})
 			return err
 		}},
 		{"the outbox prepares a reviewer's launch commits", paneuser.OpWorkspace, func(t *testing.T, pane *paneuser.Deployment) error {

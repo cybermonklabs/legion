@@ -770,14 +770,14 @@ func (r *Runtime) sandboxClient() dynamic.ResourceInterface {
 	return r.dyn.Resource(sandboxGVR).Namespace(r.namespace)
 }
 
-func (r *Runtime) locatorFor(token claim.Token, role claim.Role, uid types.UID, generation uint64) runtime.Locator {
+func (r *Runtime) locatorForPod(l launch, uid types.UID) runtime.Locator {
 	podUID := string(uid)
 	return runtime.Locator{
 		Runtime:     runtime.RuntimeSandbox,
-		Claim:       token,
-		Incarnation: runtime.SandboxIncarnation(podUID, generation),
+		Claim:       l.spec.Claim,
+		Incarnation: runtime.SandboxIncarnation(podUID, l.spec.Generation),
 		Sandbox: &runtime.SandboxLocator{
-			Namespace: r.namespace, Name: r.sandboxOf(token), PodUID: podUID, Container: podContainer(role), Generation: generation,
+			Namespace: r.namespace, Name: l.name, PodUID: podUID, Container: podContainer(l.spec.Role), Generation: l.spec.Generation,
 		},
 	}
 }
@@ -802,10 +802,14 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 		return fmt.Errorf("sandbox runtime: locator %s is a %s locator", loc.Claim, loc.Runtime)
 	case loc.Sandbox.Namespace != r.namespace:
 		return fmt.Errorf("sandbox runtime: locator %s is in namespace %s, not %s", loc.Claim, loc.Sandbox.Namespace, r.namespace)
-	case loc.Sandbox.Name != r.sandboxOf(loc.Claim):
+	case !r.sandboxNamesClaim(loc.Claim, loc.Sandbox.Name):
 		return fmt.Errorf("sandbox runtime: locator %s names sandbox %s, not the claim's %s", loc.Claim, loc.Sandbox.Name, r.sandboxOf(loc.Claim))
 	}
 	return nil
+}
+
+func (r *Runtime) sandboxNamesClaim(token claim.Token, name string) bool {
+	return name == r.sandboxOf(token) || KeyedSandbox(token, name)
 }
 
 func (r *Runtime) ProvisionsWorkspaces() bool { return true }

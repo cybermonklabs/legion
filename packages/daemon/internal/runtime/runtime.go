@@ -212,7 +212,7 @@ type PlanSlotsDrift interface {
 }
 
 type WorkerImageReader interface {
-	WorkerImageReference(issue string) (image string, found bool)
+	WorkerImageReference(loc Locator) (image string, found bool)
 }
 
 type IssuePodReviewCommits interface {
@@ -389,6 +389,10 @@ type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
 }
 
+type PodWorkspaceOfReader interface {
+	PodWorkspaceWorkOf(ctx context.Context, issue, podUID string, allHeads bool, mergedHeads []string) (WorkspaceWork, error)
+}
+
 var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
 
 var ErrNoWorkspaceReader = errors.New("no reader in the issue's pod can read its workspace")
@@ -550,7 +554,28 @@ type SpawnSpec struct {
 	MergedHeads       []string
 	PlanRole          bool
 	PhaseCommits      PhaseCommits
+	Place             Place
 }
+
+type PlaceKind string
+
+const (
+	PlaceIssue    PlaceKind = "issue"
+	PlaceWorktree PlaceKind = "worktree"
+	PlacePod      PlaceKind = "pod"
+)
+
+// Place is where a task's process runs. The zero Place, like PlaceIssue, is the issue's own
+// copy in the issue's pod; a worktree or pod place names a copy of the task's own, made at At
+// for a task with none, and a pod place also a Sandbox of the task's own.
+type Place struct {
+	Kind   PlaceKind
+	Task   string
+	Branch string
+	At     string
+}
+
+func (p Place) OwnCopy() bool { return p.Kind == PlaceWorktree || p.Kind == PlacePod }
 
 type PhaseCommits struct {
 	Known   bool

@@ -215,7 +215,7 @@ func (issuePod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.Volume
 	if l.keepsVolume() {
 		templates := keptVolumeTemplates(r.project, labelValue(l.spec.Issue), r.diskSpec(l))
 		return templates, corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-			ClaimName: IssueClaimName(l.spec.Claim),
+			ClaimName: issueClaimName(l.name),
 		}}
 	}
 	return nil, ephemeralDisk(r.diskSpec(l))
@@ -248,6 +248,9 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 		legion, "workspace-init", "provision", "--issue", l.spec.Issue, "--repo", l.spec.Repository.String(),
 		"--default-branch", l.spec.DefaultBranch, "--root", TreeRoot,
 		"--credential-helper", workspace.GitHubCredentialHelper,
+	}
+	if place := l.spec.Place; place.Kind == runtime.PlacePod {
+		command = append(command, "--task-branch", place.Branch, "--task-revision", place.At)
 	}
 	mounts := []corev1.VolumeMount{
 		{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
@@ -658,7 +661,7 @@ func (controllerPod) disk(r *Runtime, l launch) ([]volumeClaimTemplate, corev1.V
 		Spec:     r.diskSpec(l),
 	}}
 	return templates, corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-		ClaimName: IssueClaimName(l.spec.Claim),
+		ClaimName: issueClaimName(l.name),
 	}}
 }
 
