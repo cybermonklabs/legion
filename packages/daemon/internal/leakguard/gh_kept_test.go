@@ -3,6 +3,7 @@ package leakguard
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -360,5 +361,56 @@ func TestTheDeploymentRulesScanAnAssetForAtMostTheirBound(t *testing.T) {
 	said := setupFailure(t, call(time.Nanosecond)).Error()
 	if !strings.Contains(said, path) || !strings.Contains(said, "was not scanned to its end in 1ns") {
 		t.Errorf("a clean asset whose scan ran past a bound of 1ns = %q, want a refusal naming %s and the bound", said, path)
+	}
+}
+
+func TestTheDeploymentRulesScanANewlineDenseAssetInBoundedMemory(t *testing.T) {
+	const repo = "invented-org/invented-repo"
+	const most = 768 << 20
+	block := strings.Repeat("\n", 1<<19) + "the runner answers at " + leakguardtest.RulesHost + "\n"
+	content := strings.Repeat(block, (maxGhKept-4096)/len(block))
+	path := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Count(content, "\n")
+	content = ""
+	guard := New(Options{
+		Visibility: answers(Public, nil), RoleState: t.TempDir(),
+		Env: withRules(t, fixtureenv.Isolated(t.TempDir())), PrivateCopyBase: t.TempDir(),
+	})
+	runtime.GC()
+	var before runtime.MemStats
+	runtime.ReadMemStats(&before)
+	peak := before.HeapAlloc
+	stop, sampled := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(sampled)
+		tick := time.NewTicker(2 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			var now runtime.MemStats
+			runtime.ReadMemStats(&now)
+			peak = max(peak, now.HeapAlloc)
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+			}
+		}
+	}()
+	args := []string{"release", "create", "v1", path + "#notes", "-R", repo}
+	answer, err := guard.GhCall(bound(t), GhRequest{Args: args, FileArguments: []GhFileArgument{{Index: 3, Path: path, Asset: true}}, Sent: &GhSent{}, Repo: repo})
+	answer.Close()
+	close(stop)
+	<-sampled
+	grew := peak - before.HeapAlloc
+	t.Logf("an asset of %d line feeds: the heap grew by at most %d MiB while the call ran", lines, grew>>20)
+	refused := refusal(t, err)
+	if !slices.ContainsFunc(refused.Lines, func(line string) bool { return strings.Contains(line, leakguardtest.RulesHostClass) }) {
+		t.Fatalf("GhCall(%q) was refused with %q, want the host rule's match: this test proves nothing unless the rules matched, so that gitleaks indexed the line feeds", args, refused.Lines)
+	}
+	if grew > most {
+		t.Errorf("the heap grew by %d MiB while the deployment's rules scanned an asset of %d line feeds, want at most %d MiB: gitleaks indexes each line feed of a scan in which a rule matches", grew>>20, lines, most>>20)
 	}
 }
