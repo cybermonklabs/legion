@@ -30,6 +30,7 @@ import {
   PHONE,
   readBlocks,
   readLevels,
+  type SeededVersion,
   type SeededView,
   type StepRecord,
   seedProject,
@@ -46,7 +47,11 @@ import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 const DEEP_NAMES: readonly string[] = DEEP_DOCUMENTS.map(({ name }) => name);
 const SHALLOW = pmdocFixtures.filter(({ name }) => !DEEP_NAMES.includes(name));
 
-const PARTS = 12;
+const PARTS = 48;
+
+const LANES = 4;
+
+const SEEDED_AT_ONCE = 12;
 
 const WINDOWS: readonly Viewport[] = [WINDOW, PHONE];
 
@@ -322,6 +327,17 @@ async function openPages(
   return other === undefined ? { head } : { base: other, head };
 }
 
+type Seeded = { readonly version: SeededVersion } | { readonly error: unknown };
+
+function seedDocument(entry: PmdocFixture): Promise<Seeded> {
+  return seedView("version", entry.markdown, entry.name, {
+    waitForOpenAsk: entry.name === "task-before-ask-reconciliation-control",
+  }).then(
+    (version) => ({ version }),
+    (error: unknown) => ({ error })
+  );
+}
+
 async function readCorpus(
   browser: Browser,
   base: BaseSource,
@@ -329,56 +345,72 @@ async function readCorpus(
   steps: StepRecord[],
   enough: (readings: readonly ShallowReading[]) => boolean
 ): Promise<ShallowReading[]> {
-  const readings: ShallowReading[] = [];
-  let pages = await openPages(browser, base);
+  const byDocument: ShallowReading[][] = [];
+  const lanes = await Promise.all(
+    Array.from({ length: Math.min(LANES, documents.length) }, async () => ({
+      pages: await openPages(browser, base),
+    }))
+  );
   try {
-    for (const entry of documents) {
-      if (enough(readings)) break;
-      const windows = WINDOWS.map((viewport) => ({
-        reading: readingOf(entry.name, viewport),
-        viewport,
-      }));
-      readings.push(...windows.map(({ reading }) => reading));
-      const seeded = await seedView("version", entry.markdown, entry.name, {
-        waitForOpenAsk: entry.name === "task-before-ask-reconciliation-control",
-      }).then(
-        (version) => ({ version }),
-        (error: unknown) => ({ error })
+    for (let first = 0; first < documents.length; first += SEEDED_AT_ONCE) {
+      if (enough(byDocument.flat())) break;
+      const batch = await Promise.all(
+        documents.slice(first, first + SEEDED_AT_ONCE).map(async (entry, offset) => ({
+          entry,
+          index: first + offset,
+          seeded: await seedDocument(entry),
+        }))
       );
-      if (!("version" in seeded)) {
-        const refusal = textRefusal(seeded.error, entry.name);
-        const unstored = `the server stores no version of it: ${errorText(seeded.error)}`;
-        for (const { reading } of windows) {
-          if (refusal === undefined) reading.problems.push(unstored);
-          else reading.reasons.push(`the server refuses its text: ${refusal}`);
-        }
-        continue;
-      }
-      const { version } = seeded;
-      const { base: basePage, head } = pages;
-      const outcome = await deadlineStep(steps, entry.name, DOCUMENT_MS, async () => {
-        const stored = await version.stored();
-        await awaitSeededAsks(version, stored, DRAW_MS);
-        return compareDocument(
-          head.page,
-          basePage?.page,
-          { ...version, stored: async () => stored },
-          windows,
-          entry.name === "empty" && entry.markdown.length === 0
-        );
-      });
-      if (!outcome.ok) {
-        for (const { reading } of windows) reading.problems.push(outcome.error);
-        await head.context.close();
-        await basePage?.context.close();
-        pages = await openPages(browser, base);
-      }
+      const queue = batch.values();
+      const read = await Promise.allSettled(
+        lanes.map(async (lane) => {
+          for (const { entry, index, seeded } of queue) {
+            if (enough(byDocument.flat())) break;
+            const windows = WINDOWS.map((viewport) => ({
+              reading: readingOf(entry.name, viewport),
+              viewport,
+            }));
+            byDocument[index] = windows.map(({ reading }) => reading);
+            if (!("version" in seeded)) {
+              const refusal = textRefusal(seeded.error, entry.name);
+              const unstored = `the server stores no version of it: ${errorText(seeded.error)}`;
+              for (const { reading } of windows) {
+                if (refusal === undefined) reading.problems.push(unstored);
+                else reading.reasons.push(`the server refuses its text: ${refusal}`);
+              }
+              continue;
+            }
+            const { version } = seeded;
+            const { base: basePage, head } = lane.pages;
+            const outcome = await deadlineStep(steps, entry.name, DOCUMENT_MS, async () => {
+              const stored = await version.stored();
+              await awaitSeededAsks(version, stored, DRAW_MS);
+              return compareDocument(
+                head.page,
+                basePage?.page,
+                { ...version, stored: async () => stored },
+                windows,
+                entry.name === "empty" && entry.markdown.length === 0
+              );
+            });
+            if (!outcome.ok) {
+              for (const { reading } of windows) reading.problems.push(outcome.error);
+              await head.context.close();
+              await basePage?.context.close();
+              lane.pages = await openPages(browser, base);
+            }
+          }
+        })
+      );
+      for (const lane of read) if (lane.status === "rejected") throw lane.reason;
     }
   } finally {
-    await pages.head.context.close();
-    await pages.base?.context.close();
+    for (const { pages } of lanes) {
+      await pages.head.context.close();
+      await pages.base?.context.close();
+    }
   }
-  return readings;
+  return byDocument.flat();
 }
 
 async function attachReadings(
