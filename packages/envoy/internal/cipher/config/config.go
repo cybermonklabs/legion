@@ -815,8 +815,10 @@ type Config struct {
 	// spells for it, and refuses every other one 403 PANE_REGISTRAR_NOT_LISTED, naming it. A
 	// registration lets the pane proving one key trade under one session name, the role's, with
 	// no machine token, as a sandbox session's trade gets it. Refused at start, naming the setting
-	// and the entry: an account of no form this build reads. An account given twice is listed
-	// once. Unset, the broker starts and the route admits no registration. The token exchange
+	// and the entry: an account of no form this build reads, and an IAM role's ARN, since the
+	// exchange takes no STS web identity token, so no machine of a role registers a pane. An
+	// account given twice is listed once. Unset, the broker starts and the route admits no
+	// registration. The token exchange
 	// does not read it: a registration written while its entry stood is honoured until it lapses
 	// or its machine releases it, so taking an entry out stops that machine's new registrations
 	// at once and its old ones within 24 hours.
@@ -1088,8 +1090,11 @@ type Config struct {
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
 	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
-	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
-	// names of the issuers its token is taken from after it, =<issuer name>[,<issuer name>…], as a
+	// each account written as BROKER_API_ACCOUNTS writes one, or as an IAM role's ARN with its
+	// path, arn:aws:iam::<account id>:role/<path/><name>, for a service whose STS web identity
+	// token BROKER_NATS_AWS_AUDIENCE takes, which names no issuer after it, and, for a Kubernetes
+	// account, the names of the issuers its token is taken from after it,
+	// =<issuer name>[,<issuer name>…], as a
 	// BROKER_API_ACCOUNTS entry names them: an entry that names none takes the first issuer of
 	// BROKER_K8S_OIDC_ISSUER alone, a token of another issuer is refused as a token of no listed
 	// service, and the boot refuses the names a BROKER_API_ACCOUNTS entry may not give; every
@@ -1102,7 +1107,8 @@ type Config struct {
 	// kind of entry needs the URLs and seeds. An edge listener's account needs the issuer its
 	// identity token comes from, as a BROKER_API_ACCOUNTS entry of its kind does:
 	// BROKER_K8S_OIDC_ISSUER for a Kubernetes account, BROKER_GOOGLE_OIDC_AUDIENCE for a google:
-	// one, which counts as that audience's Google caller; an entry without its issuer refuses the
+	// one, which counts as that audience's Google caller, and an IAM role is refused there, since
+	// an edge listener also calls the broker's API; an entry without its issuer refuses the
 	// start, naming the entry. The auth service answers an edge listener's connection with
 	// natsgrant.Edge for the projects its entry lists. BROKER_NATS_K8S_AUDIENCE is the audience a
 	// service's projected Kubernetes token must carry, verified against the issuer of
@@ -1110,10 +1116,12 @@ type Config struct {
 	// it and BROKER_K8S_OIDC_ISSUER, when it equals the URL of an issuer that setting names, a
 	// trailing / on either aside, since the Kubernetes API server takes a token whose audience is
 	// its issuer. BROKER_NATS_GOOGLE_AUDIENCE is the audience a service's
-	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER; while the auth
+	// Google identity token must carry, verified against BROKER_GOOGLE_OIDC_ISSUER, and
+	// BROKER_NATS_AWS_AUDIENCE the audience an IAM role's STS web identity token must carry,
+	// verified against BROKER_AWS_STS_ISSUER; while the auth
 	// service runs, a service entry, an edge listener's included, whose kind of token has no
 	// audience is refused at start naming it. A session presents its broker access token and
-	// needs neither.
+	// needs none of them.
 	// BROKER_NATS_ACCOUNT is the hub account every client the service admits is placed in, the
 	// operator and the hold's probe included, the audience of each user it answers: $G, the global
 	// account, when unset, where a hub whose configuration names no account keeps every user; a hub
@@ -1589,9 +1597,11 @@ func (cfg *Config) readRestrictedPodServices(value string) error {
 
 // parsePaneRegistrars reads setting's whitespace-separated accounts, BROKER_PANE_REGISTRARS, each
 // as boot.ParseAccount reads a caller's account, and refuses, naming setting and the entry, an
-// account of no form this build reads. An account given twice is listed once, in the place it was
-// first given. No entries answer nil, as an unset setting does.
-func parsePaneRegistrars(setting, value string) ([]identity.Account, error) {
+// account of no form this build reads and one whose kind's provider is no identity of the token
+// exchange (identity.UseExchange), whose machines could never register a pane. An account given
+// twice is listed once, in the place it was first given. No entries answer nil, as an unset
+// setting does.
+func parsePaneRegistrars(setting, value string, identities boot.Settings) ([]identity.Account, error) {
 	var registrars []identity.Account
 	for _, text := range strings.Fields(value) {
 		account, err := boot.ParseAccount(setting, text, text)
@@ -1599,6 +1609,9 @@ func parsePaneRegistrars(setting, value string) ([]identity.Account, error) {
 			return nil, fmt.Errorf("%s must be accounts, each %s, got %q", setting, strings.Join(boot.AccountForms(), " or "), text)
 		}
 		if err != nil {
+			return nil, err
+		}
+		if err := identities.Serves(account.Kind, identity.UseExchange, identity.Site{Setting: setting, Entry: text}); err != nil {
 			return nil, err
 		}
 		if !slices.Contains(registrars, account) {
@@ -3109,7 +3122,7 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS")); err != nil {
+	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS"), cfg.Identity); err != nil {
 		return Config{}, err
 	}
 	if cfg.PodOperators, err = parsePodOperators("BROKER_POD_OPERATORS", getenv("BROKER_POD_OPERATORS")); err != nil {

@@ -111,6 +111,34 @@ func TestPrivateProjectsNeedTheAuthService(t *testing.T) {
 	})
 }
 
+func TestNatsServiceRefusesANoAuthUserBesideTheCallout(t *testing.T) {
+	withFallback := func() *envoyaws.NatsServiceArgs {
+		args := privateNatsService()
+		args.Authorization.PrivateProjects = false
+		args.Authorization.Users = append(args.Authorization.Users, exampleAuthorization().Users[2])
+		args.Authorization.NoAuthUser = "example-fallback"
+		return args
+	}
+	args := withFallback()
+	err := args.Validate()
+	require.ErrorContains(t, err, `authorization.noAuthUser "example-fallback" is given beside authorization.callout`)
+	requireInputError(t, err, "authorization")
+	m, _, err := run(t, args, true)
+	requireInputError(t, err, "authorization")
+	require.Equal(t, []string{awsProviderType}, m.Types(), "nothing but the provider is registered")
+
+	t.Run("control: the same users with no noAuthUser register", func(t *testing.T) {
+		args := withFallback()
+		args.Authorization.NoAuthUser = ""
+		require.NoError(t, args.Validate())
+	})
+	t.Run("control: a noAuthUser with no callout registers", func(t *testing.T) {
+		args := withFallback()
+		args.Authorization.Callout = nil
+		require.NoError(t, args.Validate())
+	})
+}
+
 // If this test fails because it is brittle, delete it.
 func TestNatsServiceRendersTheCallout(t *testing.T) {
 	args := privateNatsService()

@@ -3,11 +3,15 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "rendering",
     srcs = [
+        "broker.go",
         "containers.go",
+        "dispatch.go",
         "listener.go",
         "metricfilters.go",
         "nats.go",
+        "provision.go",
         "rendering.go",
+        "token.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/aws/rendering",
     visibility = ["//visibility:public"],
@@ -15,6 +19,8 @@ go_library(
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
     ],
 )
 
@@ -22,13 +28,17 @@ go_test(
     name = "rendering_test",
     size = "small",  # keep
     srcs = [
+        "hubpin_test.go",
         "listener_test.go",
         "metricfilters_test.go",
     ],
+    data = ["//packages/envoy:deploy_compose"],  # keep
     deadline = 60,  # keep
     embed = [":rendering"],
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/internal/testnats",
         "@com_github_stretchr_testify//require",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

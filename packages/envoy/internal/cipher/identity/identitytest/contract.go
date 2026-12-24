@@ -37,9 +37,6 @@ const contractSession = "contract-session"
 
 func Contract(t *testing.T, f Fixture) {
 	t.Helper()
-	if len(f.Trades) == 0 {
-		t.Fatal("identitytest: the fixture lists no trade; a provider registers a subject type, and the contract holds what it decides")
-	}
 	ctx := context.Background()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "contract-key")
@@ -109,6 +106,14 @@ func Contract(t *testing.T, f Fixture) {
 
 func contractTypesAndTrades(t *testing.T, p identity.Provider, f Fixture, issuer string) {
 	t.Helper()
+	if len(f.Trades) == 0 {
+		t.Run("a provider that decides no trade registers no token type and lists no exchange identity", func(t *testing.T) {
+			if types, listings := p.TokenTypes(), p.Listings(); len(types) != 0 || len(listings) != 0 {
+				t.Errorf("TokenTypes() = %v and Listings() = %v; a fixture that lists no trade names a provider that registers no token type and lists no exchange identity", types, listings)
+			}
+		})
+		return
+	}
 	t.Run("each subject type names the configured issuer and audience", func(t *testing.T) {
 		var subjects int
 		for _, tt := range p.TokenTypes() {

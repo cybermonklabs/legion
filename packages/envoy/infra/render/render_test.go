@@ -1008,11 +1008,12 @@ func TestRenderUsage(t *testing.T) {
 		{name: "no subcommand", usage: true, args: nil, want: "envoy-infra render: a subcommand is required"},
 		{
 			name: "a subcommand render does not have", usage: true, args: []string{"seed"},
-			want: "envoy-infra render: the subcommand is nats-start-script, webhook-listener-env or metric-filters",
+			want: "envoy-infra render: the subcommand is nats-start-script, nats-config, webhook-listener-env, metric-filters, dispatch-containers, secrets-broker-containers or role-service-provision-containers",
 		},
 	})
 	for _, args := range [][]string{
 		{"--help"}, {"nats-start-script", "--help"}, {"webhook-listener-env", "-h"}, {"metric-filters", "--help"},
+		{"dispatch-containers", "--help"}, {"secrets-broker-containers", "--help"}, {"role-service-provision-containers", "--help"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			stdout, stderr, code := run(args...)

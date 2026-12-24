@@ -2201,11 +2201,12 @@ func TestPaneRegistrarsAreRead(t *testing.T) {
 		t.Errorf("PaneRegistrars with an account given twice = %v, want %v, each account once in the order given", cfg.PaneRegistrars, want)
 	}
 
-	const malformed = "example-daemon"
-	e = validEnv()
-	e["BROKER_PANE_REGISTRARS"] = sharedWorkerAccount + " " + malformed + " " + projectWorkerAccount
-	if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_PANE_REGISTRARS") || !strings.Contains(err.Error(), malformed) {
-		t.Errorf("Load(BROKER_PANE_REGISTRARS naming %q) = %v, want a refusal naming the setting and the entry", malformed, err)
+	for _, refused := range []string{"example-daemon", "arn:aws:iam::111122223333:role/envoy/example-daemon"} {
+		e = validEnv()
+		e["BROKER_PANE_REGISTRARS"] = sharedWorkerAccount + " " + refused + " " + projectWorkerAccount
+		if _, err := Load(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_PANE_REGISTRARS") || !strings.Contains(err.Error(), refused) {
+			t.Errorf("Load(BROKER_PANE_REGISTRARS naming %q) = %v, want a refusal naming the setting and the entry", refused, err)
+		}
 	}
 }
 

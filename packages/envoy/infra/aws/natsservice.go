@@ -29,7 +29,7 @@ type NatsServiceArgs struct {
 	ServerArgs    []string           `pulumi:"serverArgs,optional"`
 	ConfigPath    *string            `pulumi:"configPath,optional"`
 
-	NatsImage              string             `pulumi:"natsImage"`
+	NatsImage              string             `pulumi:"natsImage,optional"`
 	TailscaleImage         string             `pulumi:"tailscaleImage"`
 	TailnetHostname        string             `pulumi:"tailnetHostname"`
 	TailnetTags            []string           `pulumi:"tailnetTags"`
@@ -241,7 +241,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	definitions := pulumi.All(logGroup.Name, args.TailnetClientSecretArn, region).ApplyT(func(v []any) string {
 		logGroupName, tailnetSecretArn, region := v[0].(string), v[1].(string), v[2].(string)
 		return rendering.NatsContainerDefinitions(rendering.NatsContainers{
-			NatsImage:        args.NatsImage,
+			NatsImage:        cmp.Or(args.NatsImage, rendering.DefaultNatsImage),
 			Launch:           s.launch,
 			TailscaleImage:   args.TailscaleImage,
 			TailnetHostname:  args.TailnetHostname,
@@ -405,6 +405,9 @@ func (args *NatsServiceArgs) validate() (rendering.Launch, error) {
 	launch, err := rendering.NatsLaunch(authorization, args.ConfigHeader, serverArgs, configPath)
 	if err != nil {
 		return rendering.Launch{}, err
+	}
+	if a := args.Authorization; a != nil && a.Callout != nil && a.NoAuthUser != "" {
+		return rendering.Launch{}, core.InputErrorf("authorization", "authorization.noAuthUser %q is given beside authorization.callout: a client presenting no credential would connect as that user, which auth_users lists, so the auth service never checks it; leave noAuthUser out while the callout admits clients", a.NoAuthUser)
 	}
 	if len(args.SubnetIds) == 0 && (args.VpcId != nil || args.SecurityGroupId != nil) {
 		return rendering.Launch{}, core.InputErrorf("subnetIds", "subnetIds names no subnet: each file system needs a mount target where the task runs")

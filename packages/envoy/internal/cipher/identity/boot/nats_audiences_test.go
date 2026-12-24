@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -18,7 +19,7 @@ const (
 
 func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 	i := newIssuers(t)
-	withAudiences := func(k8s, googleAudience string) map[string]string {
+	withAudiences := func(k8s, googleAudience string, sts bool) map[string]string {
 		env := everyIssuer(i)
 		if k8s != "" {
 			env["BROKER_NATS_K8S_AUDIENCE"] = k8s
@@ -26,18 +27,23 @@ func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 		if googleAudience != "" {
 			env["BROKER_NATS_GOOGLE_AUDIENCE"] = googleAudience
 		}
+		if sts {
+			env = withEnv(env, stsEnv(i))
+		}
 		return env
 	}
 	daemon := identity.NATSService{Kind: kubernetes.Kind, Name: "daemon/" + natsDaemonAccount}
 	measure := identity.NATSService{Kind: google.Kind, Name: "measure/" + natsMeasureAccount}
 	edgeK8s := identity.NATSService{Kind: kubernetes.Kind, Name: "edge-listener/edge-a/PRIV=" + natsDaemonAccount}
 	edgeGoogle := identity.NATSService{Kind: google.Kind, Name: "edge-listener/edge-g/OTHER=google:" + natsMeasureAccount}
+	listener := identity.NATSService{Kind: aws.Kind, Name: "listener/example-hub"}
 
 	for _, c := range []struct {
 		name     string
 		services []identity.NATSService
 		k8s      string
 		google   string
+		sts      bool
 		refusal  []string
 	}{
 		{name: "a Kubernetes service with no cluster audience", services: []identity.NATSService{daemon}, google: "envoy-nats-google",
@@ -48,12 +54,14 @@ func TestEveryListedNATSServiceNeedsItsKindsAudience(t *testing.T) {
 			refusal: []string{"BROKER_NATS_K8S_AUDIENCE", "BROKER_NATS_SERVICES", edgeK8s.Name}},
 		{name: "a Google edge listener with no Google audience", services: []identity.NATSService{edgeGoogle}, k8s: "envoy-nats",
 			refusal: []string{"BROKER_NATS_GOOGLE_AUDIENCE", "BROKER_NATS_SERVICES", edgeGoogle.Name}},
-		{name: "both audiences, every service of both kinds", services: []identity.NATSService{daemon, measure, edgeK8s, edgeGoogle},
-			k8s: "envoy-nats", google: "envoy-nats-google"},
+		{name: "an IAM role's service with no STS audience", services: []identity.NATSService{listener}, k8s: "envoy-nats", google: "envoy-nats-google",
+			refusal: []string{"BROKER_NATS_AWS_AUDIENCE", "BROKER_NATS_SERVICES", listener.Name}},
+		{name: "every audience, every service of every kind", services: []identity.NATSService{daemon, measure, edgeK8s, edgeGoogle, listener},
+			k8s: "envoy-nats", google: "envoy-nats-google", sts: true},
 		{name: "no service and no audience", services: nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			settings := settingsOf(t, withAudiences(c.k8s, c.google)).WithShared(identity.Shared{NATSServices: c.services})
+			settings := settingsOf(t, withAudiences(c.k8s, c.google, c.sts)).WithShared(identity.Shared{NATSServices: c.services})
 			reads := newCountingKeys(t)
 			b, err := boot.Open(context.Background(), settings, reads.keys)
 			if len(c.refusal) == 0 {

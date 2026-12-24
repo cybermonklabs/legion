@@ -155,6 +155,7 @@ type Use int
 const (
 	UseAPI Use = iota
 	UseNATS
+	UseExchange
 )
 
 type Site struct {

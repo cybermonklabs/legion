@@ -26,7 +26,7 @@ func withoutKind(t *testing.T, kind string) {
 }
 
 func TestOnlyThePodProvidersKindIsAPodsKind(t *testing.T) {
-	others := []identity.Kind{"", "google", "github"}
+	others := []identity.Kind{"", "google", "github", "aws"}
 	if !IsPodKind("kubernetes") {
 		t.Fatal("IsPodKind(kubernetes) is false in the whole build, want true")
 	}

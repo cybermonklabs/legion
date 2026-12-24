@@ -219,6 +219,13 @@ go_vet(
 
 # keep
 go_vet(
+    name = "go_vet_cipher_no_aws",
+    data = _CIPHER_VET_INPUTS,
+    variants = {"host": ["cipher_no_aws"]},
+)
+
+# keep
+go_vet(
     name = "go_vet_darwin",
     tag_sources = _VET_TAG_SOURCES,
     tags = ["x86_64"],
@@ -483,6 +490,7 @@ filegroup(
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/deploy/scripts:__pkg__",
+        "//packages/envoy/infra/aws/rendering:__pkg__",
     ],
 )
 
