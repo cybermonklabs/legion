@@ -24,8 +24,8 @@ type nativeRequest struct {
 }
 
 type nativeFixture struct {
-	readers map[string]*natsgo.Conn
-	stores  map[string]natsgo.JetStreamContext
+	readers    map[string]*natsgo.Conn
+	stores     map[string]natsgo.JetStreamContext
 	unimported string
 }
 
