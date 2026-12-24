@@ -1048,10 +1048,10 @@ A phase worker's failure does not put the issue on hold. The claim's `state` is 
 `failure` beside it. If the daemon stops restarting the worker, it sends `worker-restarts-stopped`
 to the architect.
 
-If a task is held, `heldFrom` shows the phase it was in when the hold began. The architect can use
-`retry_or_escalate` on a held task. `holdReason: "escalated"` does not name the recipient. An explicit
-escalation goes to the architect of the immediate parent in Dispatch (`to: "parent"`) or opens a
-Dispatch ask for a person (`to: "person"`). It does not send a copy to the controller.
+If a task is held, `heldFrom` shows the phase it was in when the hold began.
+The architect can use `retry_or_escalate` on a held task; `holdReason: "escalated"` does not name the recipient.
+The escalation goes to the architect of the immediate parent in Dispatch (`to: "parent"`), without a controller copy.
+If only a person can decide, the architect opens a Dispatch ask instead.
 A hold whose `holdReason` is `task-stopped` (its owner stopped its task, or a step failed with no
 earlier implementation step to take its work back) or `children` (a parent waits, after its last
 step passed, for the issues beneath it, the roots that

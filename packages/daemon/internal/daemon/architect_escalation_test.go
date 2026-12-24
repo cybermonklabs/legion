@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,19 +30,25 @@ func TestEscalationNeverQueuesAControllerCopy(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"direct", "held"} {
 		t.Run(mode, func(t *testing.T) {
-			r := newEscalationRig(t)
-			issue := retroRunningTree()
+			board := escalationCustodyFixture{issues: map[string]dispatch.Issue{}}
+			r := newEscalationRigOn(t, board)
+			root := retroRunningTree()
+			r.architect(root)
+			board.record(root)
+			issue := root
+			issue.Key, issue.Parent, issue.Rank = "LEGION-209", &root.Key, "V"
 			if mode == "held" {
 				issue.Phase = phase.Held
 				issue.Hold = &record.Hold{From: phase.Implementing}
 			}
+			board.record(issue)
 			architect := r.architect(issue)
 			worker := noticeGrant(t, t.Context(), r.runner.supervisor, r.grants, issue, claim.RoleImplementer)
 			call := func(grant string, want int) *httptest.ResponseRecorder {
 				if mode == "held" {
-					return r.retry(grant, issue.Key, "escalate", "person", want)
+					return r.retry(grant, issue.Key, "escalate", "parent", want)
 				}
-				return r.direct(grant, escalationRequestID, "person", want)
+				return r.direct(grant, escalationRequestID, "parent", want)
 			}
 			resp := call(worker, http.StatusForbidden)
 			var failure api.Failure
@@ -54,17 +59,30 @@ func TestEscalationNeverQueuesAControllerCopy(t *testing.T) {
 				t.Fatalf("worker's refused escalation queued %d rows", rows)
 			}
 
-			call(architect, http.StatusOK)
-			asks := r.rows(record.OutboxKindPersonAsk)
-			if len(asks) != 1 || asks[0].Issue != issue.Key {
-				t.Fatalf("accepted %s escalation queued %+v; want one ask on %s", mode, asks, issue.Key)
+			call(architect, http.StatusAccepted)
+			call(architect, http.StatusAccepted)
+			var parents int
+			for _, row := range r.rows(record.OutboxKindNotice) {
+				payload, err := record.DecodeOutboxPayload(row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if notice := payload.(record.Notice); notice.Kind == record.ParentEscalationNotice {
+					if notice.Claim != mustClaimToken(t, root.Key, claim.RoleArchitect) {
+						t.Fatalf("parent escalation addresses %s, want architect of %s", notice.Claim, root.Key)
+					}
+					parents++
+				}
+			}
+			if parents != 1 {
+				t.Fatalf("submitting a parent escalation twice queued %d parent notices; want one", parents)
 			}
 			r.assertNoControllerCopy()
 		})
 	}
 }
 
-func TestEscalationUsesDispatchParentRatherThanDaemonParent(t *testing.T) {
+func TestAnArchitectEscalationReachesTheParentCustodyAndNoController(t *testing.T) {
 	t.Parallel()
 	base, token := startScratchDispatch(t)
 	rootKey := createScratchDispatchIssue(t, base, "legion")
@@ -134,7 +152,10 @@ func TestEscalationUsesDispatchParentRatherThanDaemonParent(t *testing.T) {
 			grant := r.architect(child)
 			if mode == "detached" {
 				patch(childKey, map[string]any{"parent": nil})
-				r.direct(grant, escalationRequestID, "parent", http.StatusBadRequest)
+				reply := r.direct(grant, escalationRequestID, "parent", http.StatusBadRequest)
+				if failure := escalationRefusal(t, reply, "to cannot be parent:"); failure.Code != "NO_PARENT" {
+					t.Fatalf("detached issue refusal = %q, want NO_PARENT", failure.Code)
+				}
 				if rows := outboxRows(t, r.runner.pool); rows != 0 {
 					t.Fatalf("ineligible immediate parent queued %d rows; want no ancestor notice or person ask", rows)
 				}
@@ -144,7 +165,10 @@ func TestEscalationUsesDispatchParentRatherThanDaemonParent(t *testing.T) {
 			if mode == "unclaimed" {
 				r.publisher.setAbsent(want)
 			}
-			r.direct(grant, escalationRequestID, "parent", http.StatusOK)
+			r.direct(grant, escalationRequestID, "parent", http.StatusAccepted)
+			if copies := r.rows(record.OutboxKindControllerNotice); len(copies) != 0 {
+				t.Fatalf("parent escalation queued a controller copy: %+v", copies)
+			}
 			rows := r.rows(record.OutboxKindNotice)
 			if len(rows) != 1 {
 				t.Fatalf("accepted parent escalation queued %+v; want one notice", rows)
@@ -256,6 +280,9 @@ func (r *escalationRig) retry(grant, issue, decision, to string, want int) *http
 	if to != "" {
 		fields["to"] = to
 	}
+	if decision == "escalate" {
+		fields["requestId"] = escalationRequestID
+	}
 	return r.post("/legion/v1/phase/retry", fields, want)
 }
 
@@ -341,7 +368,7 @@ func TestAHoldEscalatedToTheParentReachesTheParentArchitect(t *testing.T) {
 	escalationRefusal(t, r.retry(rootGrant, child.Key, "escalate", "parent", http.StatusBadRequest), "to cannot be parent:")
 
 	for range 2 {
-		r.retry(grant, child.Key, "escalate", "parent", http.StatusOK)
+		r.retry(grant, child.Key, "escalate", "parent", http.StatusAccepted)
 	}
 	r.assertHold(child.Key, phase.Held, "escalated")
 	rows := r.rows(record.OutboxKindNotice)
@@ -381,91 +408,10 @@ func TestAHoldEscalatedToTheParentReachesTheParentArchitect(t *testing.T) {
 		t.Fatalf("deliveries to parent = %d, to child = %d; want one each", toParent, toChild)
 	}
 	r.assertNoControllerCopy()
-	if asks := r.rows(record.OutboxKindPersonAsk); len(asks) != 0 {
-		t.Fatalf("a parent escalation queued asks: %+v", asks)
-	}
 	if rows := r.rows(record.OutboxKindNotice); len(rows) != 0 {
 		t.Fatalf("architect notices after retrying the delivered escalation = %+v; want none", rows)
 	}
 }
-
-func TestAnEscalationToAPersonOpensOneAsk(t *testing.T) {
-	t.Parallel()
-	r := newEscalationRig(t)
-	root := retroRunningTree()
-	grant := r.architect(root)
-	r.direct(grant, strings.ToUpper(escalationRequestID), "person", http.StatusOK)
-	r.direct(grant, escalationRequestID, "person", http.StatusOK)
-	rows := r.rows(record.OutboxKindPersonAsk)
-	if len(rows) != 1 || rows[0].Issue != root.Key {
-		t.Fatalf("person asks = %+v; want one on %s", rows, root.Key)
-	}
-	payload, err := record.DecodeOutboxPayload(rows[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	ask := payload.(record.PersonAsk)
-	for _, words := range []string{root.Key, escalationWords, escalationRequestID} {
-		if !strings.Contains(ask.Question, words) {
-			t.Fatalf("ask %q does not contain %q", ask.Question, words)
-		}
-	}
-	r.direct(grant, escalationRequestID, "parent", http.StatusOK)
-	if asks, notices := len(r.rows(record.OutboxKindPersonAsk)), len(r.rows(record.OutboxKindNotice)); asks != 1 || notices != 0 {
-		t.Fatalf("duplicate left %d asks and %d architect notices; want the original ask alone", asks, notices)
-	}
-	r.assertNoControllerCopy()
-	r.assertHold(root.Key, phase.Implementing, "")
-	var opened atomic.Int32
-	dispatchAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		var body struct {
-			Question string `json:"question"`
-			AskedOf  string `json:"asked_of"`
-		}
-		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
-			t.Errorf("decode Dispatch ask: %v", err)
-		}
-		if req.Method != http.MethodPost || req.URL.Path != "/api/v2/issues/"+root.Key+"/asks" || body.Question != ask.Question || body.AskedOf != "" {
-			t.Errorf("Dispatch ask is %s %s %+v; want the persisted question on the issue for its default recipient", req.Method, req.URL.Path, body)
-		}
-		key := req.Header.Get(dispatch.IdempotencyKeyHeader)
-		if key == "" {
-			t.Error("Dispatch ask has no idempotency key")
-		}
-		w.Header().Set(dispatch.IdempotencyKeyHeader, key)
-		w.Header().Set("Content-Type", "application/json")
-		opened.Add(1)
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"id":"3e58cbd3-d03a-4a7e-a02f-a368968e7878"}`))
-	}))
-	t.Cleanup(dispatchAPI.Close)
-	r.runner.dispatch = dispatch.New(dispatchAPI.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("fixture-token", nil))
-	if err := r.runner.runRow(t.Context(), rows[0]); err != nil {
-		t.Fatal(err)
-	}
-	r.direct(grant, escalationRequestID, "person", http.StatusOK)
-	if left := outboxRowsOfKindAnywhere(t, r.runner.pool, record.OutboxKindPersonAsk); left != 0 || opened.Load() != 1 {
-		t.Fatalf("asks left = %d, opened = %d; want the one delivery removed with no new row", left, opened.Load())
-	}
-}
-
-func TestAnEscalationTooLongForAPersonAskDoesNotQueue(t *testing.T) {
-	t.Parallel()
-	r := newEscalationRig(t)
-	root := retroRunningTree()
-	grant := r.architect(root)
-	resp := r.post("/legion/v1/escalations", map[string]string{"grantId": grant, "requestId": escalationRequestID,
-		"to": "person", "reason": strings.Repeat("x", 32001)}, http.StatusBadRequest)
-	escalationRefusal(t, resp, "reason is too long")
-	if rows := outboxRows(t, r.runner.pool); rows != 0 {
-		t.Fatalf("refused reason queued %d rows; want none", rows)
-	}
-	r.direct(grant, escalationRequestID, "person", http.StatusOK)
-	if rows := r.rows(record.OutboxKindPersonAsk); len(rows) != 1 {
-		t.Fatalf("corrected escalation left %+v; want one person ask", rows)
-	}
-}
-
 func TestAnOperatorTargetIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
@@ -483,7 +429,7 @@ func TestAnOperatorTargetIsRefused(t *testing.T) {
 			} else {
 				resp = r.direct(grant, escalationRequestID, "operator", http.StatusBadRequest)
 			}
-			if failure := escalationRefusal(t, resp, "to must be parent or person"); failure.Code != "INVALID_ESCALATION_TARGET" {
+			if failure := escalationRefusal(t, resp, "to must be parent"); failure.Code != "INVALID_ESCALATION_TARGET" {
 				t.Fatalf("refusal code = %q; want INVALID_ESCALATION_TARGET", failure.Code)
 			}
 			if rows := outboxRows(t, r.runner.pool); rows != 0 {
@@ -520,62 +466,85 @@ func TestARootArchitectCannotEscalateToAParent(t *testing.T) {
 			board.record(issue)
 			status := http.StatusBadRequest
 			message := "to cannot be parent:"
-			if boundary == "unread parent" {
-				status, message = http.StatusBadGateway, "could not read the parent architect"
+			code := "INVALID_ESCALATION_TARGET"
+			switch boundary {
+			case "root", "parentless child":
+				code = "NO_PARENT"
+			case "unread parent":
+				status, code, message = http.StatusBadGateway, "DISPATCH_UNAVAILABLE", "could not read the parent architect"
 			}
 			grant := r.architect(issue)
 			for _, resp := range []*httptest.ResponseRecorder{
 				r.direct(grant, escalationRequestID, "parent", status),
 				r.retry(grant, issue.Key, "escalate", "parent", status),
 			} {
-				escalationRefusal(t, resp, message)
+				if failure := escalationRefusal(t, resp, message); failure.Code != code {
+					t.Fatalf("refusal = %q, want %q", failure.Code, code)
+				}
 			}
 			r.assertHold(issue.Key, phase.Held, "")
 			if rows := outboxRows(t, r.runner.pool); rows != 0 {
 				t.Fatalf("refused parent queued %d rows; want none", rows)
 			}
-			r.direct(grant, escalationRequestID, "person", http.StatusOK)
-			if rows := r.rows(record.OutboxKindPersonAsk); len(rows) != 1 {
-				t.Fatalf("asks after correcting to = %+v; want one", rows)
+		})
+	}
+}
+
+func TestAQueuedParentEscalationEndsWithAReportWhenCustodyChanges(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"parent removed", "different parent"} {
+		t.Run(mode, func(t *testing.T) {
+			board := escalationCustodyFixture{issues: map[string]dispatch.Issue{}}
+			r := newEscalationRigOn(t, board)
+			root := retroRunningTree()
+			r.architect(root)
+			child := root
+			child.Key, child.Parent, child.Rank = "LEGION-209", &root.Key, "V"
+			board.record(root)
+			board.record(child)
+			grant := r.architect(child)
+			r.direct(grant, escalationRequestID, "parent", http.StatusAccepted)
+			rows := r.rows(record.OutboxKindNotice)
+			if len(rows) != 1 {
+				t.Fatalf("architect notices = %+v; want one parent escalation", rows)
+			}
+			child.Parent = nil
+			want := "no longer has a parent"
+			if mode == "different parent" {
+				replacement := root
+				replacement.Key, replacement.Tree = "LEGION-210", "LEGION-210"
+				r.architect(replacement)
+				board.record(replacement)
+				child.Parent = &replacement.Key
+				want = "now names LEGION-210"
+			}
+			board.record(child)
+			if err := r.runner.runRow(t.Context(), rows[0]); err != nil {
+				t.Fatal(err)
+			}
+			if _, delivered := r.publisher.snapshot(); len(delivered) != 0 {
+				t.Fatalf("parent escalation after a custody change published %+v; want no delivery", delivered)
+			}
+			if outstanding := outboxRowsOfKindAnywhere(t, r.runner.pool, record.OutboxKindNotice); outstanding != 0 {
+				t.Errorf("old parent still has %d escalation rows; want none", outstanding)
+			}
+			messages := r.rows(record.OutboxKindRoleMessage)
+			if len(messages) != 1 {
+				t.Fatalf("source reports = %+v; want one end-of-delivery report", messages)
+			}
+			if err := r.runner.runRow(t.Context(), messages[0]); err != nil {
+				t.Fatal(err)
+			}
+			_, sent := r.publisher.snapshot()
+			if len(sent) != 1 || sent[0].topic != architectTopic(t, child.Key) ||
+				!strings.Contains(sent[0].payload.(string), want) {
+				t.Fatalf("source architect got %+v; want a report containing %q", sent, want)
 			}
 		})
 	}
 }
 
-func TestAQueuedParentEscalationDoesNotReturnToItsArchitectAfterTreeChanges(t *testing.T) {
-	t.Parallel()
-	board := escalationCustodyFixture{issues: map[string]dispatch.Issue{}}
-	r := newEscalationRigOn(t, board)
-	root := retroRunningTree()
-	r.architect(root)
-	child := root
-	child.Key, child.Parent, child.Rank = "LEGION-209", &root.Key, "V"
-	board.record(root)
-	board.record(child)
-	grant := r.architect(child)
-	r.direct(grant, escalationRequestID, "parent", http.StatusOK)
-	rows := r.rows(record.OutboxKindNotice)
-	if len(rows) != 1 {
-		t.Fatalf("architect notices = %+v; want one parent escalation", rows)
-	}
-	child.Parent = nil
-	board.record(child)
-	if err := r.runner.runRow(t.Context(), rows[0]); err != nil {
-		t.Fatal(err)
-	}
-	if _, delivered := r.publisher.snapshot(); len(delivered) != 0 {
-		t.Fatalf("a parent escalation under a now-root issue published %+v; want no delivery", delivered)
-	}
-	var lastError string
-	if err := r.runner.pool.QueryRow(t.Context(), "select last_error from outbox where id = $1", rows[0].ID).Scan(&lastError); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(lastError, "Dispatch no longer shows the addressed parent") {
-		t.Fatalf("parent escalation retained for %q; want a failed Dispatch custody check", lastError)
-	}
-}
-
-func TestAPhaseRetryEscalationCarriesItsTarget(t *testing.T) {
+func TestAPhaseRetryRequiresTheEscalationCallIDOnlyForEscalation(t *testing.T) {
 	t.Parallel()
 	r := newEscalationRig(t)
 	root := retroRunningTree()
@@ -596,46 +565,30 @@ func TestAPhaseRetryEscalationCarriesItsTarget(t *testing.T) {
 		resp := r.post("/legion/v1/phase/retry", map[string]any{"grantId": grant, "issue": root.Key, "decision": "retry", "to": to}, http.StatusBadRequest)
 		escalationRefusal(t, resp, "omit to ")
 	}
+	for _, tc := range []struct {
+		decision string
+		id       any
+		message  string
+	}{
+		{"escalate", nil, "requestId must be a UUID"},
+		{"escalate", "bad", "requestId must be a UUID"},
+		{"retry", escalationRequestID, "omit requestId"},
+	} {
+		fields := map[string]any{"grantId": grant, "issue": root.Key, "decision": tc.decision, "requestId": tc.id}
+		if tc.decision == "escalate" {
+			fields["to"] = "parent"
+		}
+		reply := r.post("/legion/v1/phase/retry", fields, http.StatusBadRequest)
+		if failure := escalationRefusal(t, reply, tc.message); failure.Code != "INVALID_REQUEST_ID" {
+			t.Errorf("refusal = %q, want INVALID_REQUEST_ID", failure.Code)
+		}
+	}
 	r.assertHold(root.Key, phase.Held, "")
 	if rows := outboxRows(t, r.runner.pool); rows != 0 {
 		t.Fatalf("invalid target queued %d rows; want none", rows)
 	}
-	for range 2 {
-		r.retry(grant, root.Key, "escalate", "person", http.StatusOK)
-	}
-	rows := r.rows(record.OutboxKindPersonAsk)
-	if len(rows) != 1 || rows[0].Issue != root.Key {
-		t.Fatalf("first hold: asks %+v; want one ask on %s", rows, root.Key)
-	}
-	payload, err := record.DecodeOutboxPayload(rows[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	question := payload.(record.PersonAsk).Question
-	for _, words := range []string{root.Key, "task ", "implementing", escalationFailure, escalationWords} {
-		if !strings.Contains(question, words) {
-			t.Fatalf("ask %q does not contain %q", question, words)
-		}
-	}
 	r.retry(grant, root.Key, "retry", "", http.StatusOK)
 	r.assertHold(root.Key, phase.Implementing, "")
-	root.Phase, root.Hold = phase.Held, &record.Hold{From: phase.Implementing}
-	putOutboxIssue(t, r.runner.pool, r.runner.records, root)
-	r.retry(grant, root.Key, "escalate", "person", http.StatusOK)
-	rows = r.rows(record.OutboxKindPersonAsk)
-	if len(rows) != 2 || bytes.Equal(rows[0].Payload, rows[1].Payload) {
-		t.Fatalf("asks after a later hold in the same phase = %+v; want a new ask", rows)
-	}
-	var first, second record.PersonAsk
-	if err := json.Unmarshal(rows[0].Payload, &first); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(rows[1].Payload, &second); err != nil {
-		t.Fatal(err)
-	}
-	if first.Episode == second.Episode {
-		t.Fatalf("later hold reused episode %q", first.Episode)
-	}
 }
 
 func noticeGrant(t *testing.T, ctx context.Context, sup *supervisor, grants *credential.Grants, root record.Issue, role claim.Role) string {

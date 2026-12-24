@@ -1930,6 +1930,24 @@ func planTasksOf(t *testing.T, h *harness, key string) map[string]record.PlanTas
 	return byID
 }
 
+type actParentCustody struct {
+	dispatch.Client
+	issue string
+}
+
+func (a actParentCustody) CustodyIssue(_ context.Context, key string) (dispatch.Issue, error) {
+	parent := "LEGION-1"
+	row := dispatch.Issue{Key: key, Project: "LEGION", Status: "in_progress"}
+	if key == a.issue {
+		row.Parent = &parent
+	}
+	return row, nil
+}
+
+func (actParentCustody) CustodyHolders(context.Context, string) ([]dispatch.RoleHolder, error) {
+	return nil, nil
+}
+
 func TestOwnerActsNameTheirTask(t *testing.T) {
 	t.Parallel()
 	acceptingSteps := func(impl, test claim.Agent) []struct {
@@ -1963,8 +1981,11 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 	}
 	newActHarness := func(t *testing.T, key string, issuePhase phase.Phase, hold *record.Hold, seeds ...ownerActTaskSeed) (*harness, liveClaim) {
 		t.Helper()
-		h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
-			Steps: config.DesignGateRootIssues.Steps()})
+		h, _, _ := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+			Steps: config.DesignGateRootIssues.Steps()}, func(opts *Options) {
+			opts.DispatchProject = testDispatchProject
+			opts.Dispatch = actParentCustody{Client: opts.Dispatch, issue: key}
+		})
 		seedOwnerActPlan(t, h, key, seeds...)
 		h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Tree: key, Project: testProject, Title: key, Phase: issuePhase, Hold: hold, Generation: 1, Status: "in_progress", Rank: "U"})
@@ -1973,15 +1994,16 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 	}
 
 	type actSpec struct {
-		name          string
-		route         string
-		atPhase       phase.Phase
-		body          func(grant, issue, task string) map[string]any
-		seedOne       func(t *testing.T, key string) (*harness, liveClaim)
-		seedTwo       func(t *testing.T, key string) (*harness, liveClaim)
-		checkA        func(t *testing.T, h *harness, key string)
-		checkHeld     func(t *testing.T, h *harness, key string, ids ...string)
-		readsOpenStep bool
+		name           string
+		route          string
+		atPhase        phase.Phase
+		body           func(grant, issue, task string) map[string]any
+		seedOne        func(t *testing.T, key string) (*harness, liveClaim)
+		seedTwo        func(t *testing.T, key string) (*harness, liveClaim)
+		checkA         func(t *testing.T, h *harness, key string)
+		checkHeld      func(t *testing.T, h *harness, key string, ids ...string)
+		readsOpenStep  bool
+		acceptedStatus int
 	}
 	acts := []actSpec{
 		{
@@ -2095,11 +2117,13 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			},
 		},
 		{
-			name:    "retry_or_escalate/escalate",
-			route:   "/legion/v1/phase/retry",
-			atPhase: phase.Held,
+			name:           "retry_or_escalate/escalate",
+			route:          "/legion/v1/phase/retry",
+			atPhase:        phase.Held,
+			acceptedStatus: http.StatusAccepted,
 			body: func(grant, issue, task string) map[string]any {
-				b := map[string]any{"grantId": grant, "issue": issue, "decision": "escalate", "to": "person", "reason": "the person must check the runner"}
+				b := map[string]any{"grantId": grant, "issue": issue, "decision": "escalate", "to": "parent",
+					"requestId": "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e", "reason": "the parent must check the runner"}
 				if task != "" {
 					b["task"] = task
 				}
@@ -2134,10 +2158,14 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 
 	const key = "LEGION-208"
 	for _, act := range acts {
+		wantStatus := act.acceptedStatus
+		if wantStatus == 0 {
+			wantStatus = http.StatusOK
+		}
 		t.Run(act.name+"/one task, no task named", func(t *testing.T) {
 			h, architect := act.seedOne(t, key)
 			resp := h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, ""), nil)
-			if resp.Code != http.StatusOK {
+			if resp.Code != wantStatus {
 				t.Fatalf("%s = %d: %s", act.name, resp.Code, resp.Body)
 			}
 			act.checkA(t, h, key)
@@ -2168,7 +2196,7 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 		t.Run(act.name+"/named task at act taken", func(t *testing.T) {
 			h, architect := act.seedTwo(t, key)
 			resp := h.request(http.MethodPost, act.route, act.body(architect.grant(t), key, "a"), nil)
-			if resp.Code != http.StatusOK {
+			if resp.Code != wantStatus {
 				t.Fatalf("%s for task a = %d: %s", act.name, resp.Code, resp.Body)
 			}
 			act.checkA(t, h, key)

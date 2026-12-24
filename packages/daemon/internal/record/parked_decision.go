@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -42,11 +41,6 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue, steps
 }
 
 func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.Status) }
-
-func DaemonPersonAsk(ask string) bool {
-	id, err := uuid.Parse(ask)
-	return err == nil && id.Variant() == uuid.RFC4122 && id.Version() == 8
-}
 
 func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
 	decision ParkedDecision, steps []DesignStep) (RelayOutcome, error) {

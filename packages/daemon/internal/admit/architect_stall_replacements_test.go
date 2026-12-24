@@ -174,7 +174,7 @@ func TestARootClaimThatCannotBeRecoveredIsLoggedOnce(t *testing.T) {
 	}
 }
 
-func TestAFailedAcceptanceRestartOpensNoAsk(t *testing.T) {
+func TestAnAcceptanceRestartLogsOnlyAnUnrecoveredFailure(t *testing.T) {
 	t.Parallel()
 	for _, recovered := range []bool{false, true} {
 		t.Run(fmt.Sprintf("recovered=%t", recovered), func(t *testing.T) {
@@ -184,24 +184,13 @@ func TestAFailedAcceptanceRestartOpensNoAsk(t *testing.T) {
 			f := architectWakeRoot("LEGION-820")
 			f.stands, f.status, f.state, f.task = phase.Accepting, "needs_review", supervise.StateFailed, false
 			seedArchitectWakeRoot(t, pool, f)
-			assertNoAsk := func() {
-				t.Helper()
-				var count int
-				err := pool.QueryRow(t.Context(), `select count(*) from outbox
-					where issue = $1 and kind = 'person_ask'`, f.key).Scan(&count)
-				if err != nil || count != 0 {
-					t.Fatalf("person asks = %d, %v; want none", count, err)
-				}
-			}
 			applySweep(t, pool, a, "first-failure")
-			assertNoAsk()
 			var pending int64
 			if err := pool.QueryRow(t.Context(), `update outbox set lease_token = 'lane', lease_until = now() + interval '1 minute'
 				where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' returning id`, f.key).Scan(&pending); err != nil {
 				t.Fatal(err)
 			}
 			applySweep(t, pool, a, "live-retry")
-			assertNoAsk()
 			inTx(t, pool, func(tx pgx.Tx) {
 				if err := record.NewStore().RetryOutbox(t.Context(), tx, pending, "lane", fixedNow, "runtime refused restart", nil); err != nil {
 					t.Fatal(err)
@@ -214,7 +203,6 @@ func TestAFailedAcceptanceRestartOpensNoAsk(t *testing.T) {
 			}
 			applySweep(t, pool, a, "after-retry")
 			applySweep(t, pool, a, "repeated-sweep")
-			assertNoAsk()
 			if recovered {
 				assertStallLog(t, &logged, f.key, "", 0)
 			} else {

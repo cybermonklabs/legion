@@ -513,23 +513,3 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 		})
 	}
 }
-
-func TestADaemonAskResponseIsNotKeptAsADecision(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, parkedAskRoot(), phase.Done)
-	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-	const daemonAsk = "a0000000-0000-8000-8000-000000000003"
-	const ordinaryAsk = "a0000000-0000-4000-8000-000000000004"
-	apply("daemon-answer", intake.DispatchAskClosed{Key: "LEGION-208", Ask: daemonAsk, Kind: record.AskQuestion,
-		State: "answered", Actor: askPerson, Mark: askSeq(5)})
-	apply("daemon-reply", intake.DispatchAskReply{Key: "LEGION-208", Ask: daemonAsk, Actor: askPerson, Mark: askSeq(6)})
-	apply("ordinary-answer", intake.DispatchAskClosed{Key: "LEGION-208", Ask: ordinaryAsk, Kind: record.AskQuestion,
-		State: "answered", Actor: askPerson, Mark: askSeq(7)})
-	assertOutboxCount(t, pool, string(record.OutboxKindControllerNotice), 0)
-	const ref = "dispatch://LEGION-208/ask/" + ordinaryAsk
-	if got := keptDecisionsFor(t, pool, "LEGION-208"); len(got) != 1 || got[0].Issue != "LEGION-208" ||
-		got[0].Ref != ref || got[0].Decision != record.DecisionAskAnswered || got[0].Actor != "user:alice" {
-		t.Fatalf("kept decisions = %+v, want only the person's answer on %s", got, ref)
-	}
-}

@@ -418,7 +418,7 @@ func (acceptanceRestartSpecs) SpawnSpec(context.Context, supervise.Claim) (runti
 	return runtime.SpawnSpec{}, nil
 }
 
-func TestARootAcceptanceExhaustingItsRestartBudgetDoesNotAsk(t *testing.T) {
+func TestARootRestartsTwiceAndStaysInAcceptance(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	pool := migratedPool(t)
@@ -457,13 +457,6 @@ func TestARootAcceptanceExhaustingItsRestartBudgetDoesNotAsk(t *testing.T) {
 			t.Fatal(err)
 		}
 		return intake.ClaimFailedOf(c, limits)
-	}
-	assertNoAsk := func() {
-		t.Helper()
-		asks := outboxStrings(t, pool, `select payload->>'question' from outbox where issue = $1 and kind = 'person_ask'`, root.Key)
-		if len(asks) != 0 {
-			t.Fatalf("park asks = %q, want none", asks)
-		}
 	}
 	retry := func(c supervise.Claim) supervise.Claim {
 		t.Helper()
@@ -509,18 +502,13 @@ func TestARootAcceptanceExhaustingItsRestartBudgetDoesNotAsk(t *testing.T) {
 
 	first := fail(c)
 	applyOwned(t, pool, engine, "initial-terminal-failure", first)
-	assertNoAsk()
 	applyOwned(t, pool, engine, "retry-before-start", first)
-	assertNoAsk()
 	second := fail(retry(readClaim()))
 	applyOwned(t, pool, engine, "stale-terminal-failure", first)
-	assertNoAsk()
 	applyOwned(t, pool, engine, "exhausted-accepted-restart", second)
-	assertNoAsk()
 	applyOwned(t, pool, engine, "exhausted-another-accepted-restart", fail(retry(readClaim())))
-	assertNoAsk()
 	if at := issueAt(t, pool, root.Key); at != phase.Accepting {
-		t.Fatalf("park ask moved acceptance to %s", at)
+		t.Fatalf("acceptance retries moved the issue to %s", at)
 	}
 }
 

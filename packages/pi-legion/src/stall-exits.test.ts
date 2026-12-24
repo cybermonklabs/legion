@@ -333,9 +333,6 @@ test("a run whose evidence and owner's notice were not written does not reach th
       throw new Error("the daemon is not asked for the controller's own notice");
     },
     publisher: async () => undefined,
-    reportStopped: async () => {
-      throw new Error("the controller's own session reports no stopped ladder");
-    },
     appendEntry: () => {
       throw new Error("this session's transcript is closed");
     },

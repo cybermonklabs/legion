@@ -59,11 +59,3 @@ func TestControllerInboundTranscriptDoesNotCountTwoInputsAsTwoTurns(t *testing.T
 		t.Fatalf("one request must not count as two turns: %+v", inputs)
 	}
 }
-
-func TestControllerInboundFeedTextReadsTheQuotedCardField(t *testing.T) {
-	card := "envoy:\n  dispatch:\n    type: controller.feed\n    payload:\n      write:\n        text: not the feed\n      text: \"Created BRK-3: \\\"Write the guide\\\"\\nAdded one priority\"\n"
-	want := "Created BRK-3: \"Write the guide\"\nAdded one priority"
-	if got := controllerInboundFeedText(card); got != want {
-		t.Fatalf("read feed text %q, want %q", got, want)
-	}
-}

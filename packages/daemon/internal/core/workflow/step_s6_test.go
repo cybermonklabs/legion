@@ -3,6 +3,7 @@ package workflow
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -466,6 +467,9 @@ func TestStepWorkerLostStopsAtItsLimit(t *testing.T) {
 		if got := kinds(effects); !slices.Equal(got, []EffectKind{EffectNotice}) || effects[0].Notice.Kind != NoticeRestartsStopped ||
 			effects[0].Notice.To != "L-1/architect" || effects[0].Notice.Task != "a" || effects[0].Notice.Place != 3 {
 			t.Fatalf("%s emitted %v (%+v), want the architect's worker-restarts-stopped notice of task a at 3 alone", c.name, got, effects)
+		}
+		if why := effects[0].Notice.Why; !strings.Contains(why, "legion claims retry --claim t") || strings.Contains(why, "ask the controller") {
+			t.Errorf("restart guidance = %q; want the operator command, not a controller escalation", why)
 		}
 		if want := append(slices.Clone(twice.LostWorkers), point(3, 3, 0)); !reflect.DeepEqual(next.LostWorkers, want) {
 			t.Errorf("%s kept %+v, want %+v", c.name, next.LostWorkers, want)

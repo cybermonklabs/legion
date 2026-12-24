@@ -95,8 +95,8 @@ func controllerInboundEscalation(t *testing.T) {
 		t.Helper()
 		fields["grantId"] = grant()
 		status, body := r.d.request(http.MethodPost, path, fields, false)
-		if status != http.StatusOK || strings.TrimSpace(string(body)) != "{}" {
-			t.Fatalf("POST %s = %d %s; want HTTP 200 and an empty object", path, status, body)
+		if status != http.StatusAccepted || strings.TrimSpace(string(body)) != "{}" {
+			t.Fatalf("POST %s = %d %s; want HTTP 202 and an empty object", path, status, body)
 		}
 	}
 	marker := "escalation-custody-" + randomSuffix(t)
@@ -112,29 +112,32 @@ func controllerInboundEscalation(t *testing.T) {
 	address("before")
 
 	parentWords := "The parent needs to resolve the shared dependency: " + marker + "-parent"
-	held := map[string]string{"issue": child.Key, "decision": "escalate", "to": "parent", "reason": parentWords}
+	held := map[string]string{"issue": child.Key, "decision": "escalate", "to": "parent", "reason": parentWords, "requestId": escalationRequestID}
 	post("/legion/v1/phase/retry", held)
 	parent.await(t, controllerInboundTurnWith(parentWords))
 	post("/legion/v1/phase/retry", held)
 
 	personWords := "A person must decide which deployment may proceed: " + marker + "-person"
-	decision := map[string]string{"requestId": escalationRequestID, "to": "person", "reason": personWords}
-	post("/legion/v1/escalations", decision)
-	post("/legion/v1/escalations", decision)
-	r.await("Dispatch to open the chosen person ask", paneReady, func() bool {
-		var asks struct {
-			Total int
-			Items []struct{ ID, Question string }
-		}
-		r.person.request(t, http.MethodGet, "/api/v2/issues/"+child.Key+"/asks", nil, http.StatusOK, &asks)
-		if asks.Total == 0 {
-			return false
-		}
-		if asks.Total != 1 || len(asks.Items) != 1 || asks.Items[0].ID == "" || !strings.Contains(asks.Items[0].Question, personWords) {
-			t.Fatalf("Dispatch asks on %s = %+v; want the single explicit person decision", child.Key, asks)
-		}
-		return true
-	})
+	refused, body := r.d.request(http.MethodPost, "/legion/v1/escalations", map[string]string{
+		"grantId": grant(), "requestId": escalationRequestID, "to": "person", "reason": personWords,
+	}, false)
+	if refused != http.StatusBadRequest || !strings.Contains(string(body), "open a Dispatch ask") {
+		t.Fatalf("person escalation = HTTP %d %s; want guidance to open a Dispatch ask", refused, body)
+	}
+	var asks struct {
+		Total int
+		Items []struct{ ID, Question string }
+	}
+	askPath := "/api/v2/issues/" + child.Key + "/asks"
+	r.person.request(t, http.MethodGet, askPath, nil, http.StatusOK, &asks)
+	if asks.Total != 0 || len(asks.Items) != 0 {
+		t.Fatalf("daemon refusal left asks on %s: %+v", child.Key, asks)
+	}
+	r.agent(childSession).request(t, http.MethodPost, askPath, map[string]string{"question": personWords}, http.StatusCreated, nil)
+	r.person.request(t, http.MethodGet, askPath, nil, http.StatusOK, &asks)
+	if asks.Total != 1 || len(asks.Items) != 1 || !strings.Contains(asks.Items[0].Question, personWords) {
+		t.Fatalf("architect-authored Dispatch asks on %s = %+v; want the architect's own question", child.Key, asks)
+	}
 	address("after")
 
 	countInputs := func(observer controllerInboundObserver, words string) int {
@@ -157,5 +160,5 @@ func controllerInboundEscalation(t *testing.T) {
 		where issue = $1 and kind = 'controller_notice' and strpos(payload::text, $2) > 0`, child.Key, marker).Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("controller pending escalation notices = %d (%v); want none", pending, err)
 	}
-	t.Logf("the parent architect received one remedy, Dispatch opened one person ask, and the controller answered both addressed controls without an escalation copy")
+	t.Logf("the parent received one escalation; the daemon refused to ask a person; the architect opened its own ask; the controller received both addressed controls and no escalation copy")
 }

@@ -1,0 +1,17 @@
+{
+  "answers": [],
+  "routes": [
+    {
+      "route": "POST /legion/v1/phase/retry",
+      "addFieldPaths": [
+        "requestId"
+      ]
+    },
+    {
+      "route": "POST /legion/v1/stall/stopped",
+      "change": "remove"
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

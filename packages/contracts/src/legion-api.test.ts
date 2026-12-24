@@ -86,7 +86,6 @@ import {
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
-  LegionStallStoppedRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
   LegionTurnOutcomeResponse,
@@ -1558,13 +1557,8 @@ test("every request the plugin sends parses and names its required fields", () =
         grantId: "grant-208",
         requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
         reason: "the deployment grant was refused",
-        to: "person",
+        to: "parent",
       },
-    ],
-    [
-      "stall stopped",
-      LegionStallStoppedRequest,
-      { grantId: "grant-208", toolCallId: "toolu_01ABC", tool: "bash", stop: "exit-cap", exits: 3 },
     ],
     ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
     [
@@ -1669,7 +1663,7 @@ test("an escalation rejects empty required fields and a request id that is no UU
     grantId: "grant-208",
     requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
     reason: "the deployment grant was refused",
-    to: "person",
+    to: "parent",
   };
   for (const field of ["grantId", "requestId", "reason", "to"] as const) {
     expect(LegionEscalateRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
@@ -1680,23 +1674,36 @@ test("an escalation rejects empty required fields and a request id that is no UU
   expect(LegionEscalateRequest.safeParse({ ...request, issue: "LEGION-208" }).success).toBeFalse();
 });
 
-test("escalation wire requests preserve each destination and refuse a missing or invalid to", () => {
+test("escalation requests accept only the parent and require a call ID", () => {
   const direct = {
     grantId: "grant-208",
     requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
     reason: "the deployment grant was refused",
   };
-  const held = { grantId: "grant-208", issue: "LEGION-209", decision: "escalate" as const };
+  const held = {
+    grantId: "grant-208",
+    issue: "LEGION-209",
+    decision: "escalate" as const,
+    requestId: direct.requestId,
+  };
   for (const [schema, body] of [
     [LegionEscalateRequest, direct],
     [LegionPhaseRetryRequest, held],
   ] as const) {
-    for (const to of ["parent", "person"] as const) {
-      const request = { ...body, to };
-      expect(schema.parse(request)).toEqual(request);
-    }
+    const request = { ...body, to: "parent" as const };
+    expect(schema.parse(request)).toEqual(request);
+    expect(schema.safeParse({ ...request, requestId: undefined }).success).toBeFalse();
     expect(schema.safeParse(body).success).toBeFalse();
-    for (const to of ["implementing", "controller", "operator", " Parent ", "", null, 1]) {
+    for (const to of [
+      "person",
+      "implementing",
+      "controller",
+      "operator",
+      " Parent ",
+      "",
+      null,
+      1,
+    ]) {
       expect(schema.safeParse({ ...body, to }).success).toBeFalse();
     }
   }
@@ -1714,6 +1721,12 @@ test("a phase retry preserves the request with no destination and refuses a dest
   for (const to of ["parent", "person", "operator", ""]) {
     expect(LegionPhaseRetryRequest.safeParse({ ...request, to }).success).toBeFalse();
   }
+  expect(
+    LegionPhaseRetryRequest.safeParse({
+      ...request,
+      requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
+    }).success
+  ).toBeFalse();
 });
 
 test("a review assignment refuses an empty field, a head that is no full commit ID and no pull request", () => {

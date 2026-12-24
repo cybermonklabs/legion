@@ -40,7 +40,7 @@ func (s *server) escalate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.pool == nil || s.records == nil {
-		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
 	}
 	parent := s.escalationParent(r.Context(), req.To, grant.Issue)
@@ -80,7 +80,7 @@ func (s *server) escalate(w http.ResponseWriter, r *http.Request) {
 		s.writeRefusal(w, r, refusal)
 		return
 	}
-	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
+	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusAccepted, EmptyResponse{})
 }
 
 func (s *server) escalationParent(ctx context.Context, to intake.EscalationTarget, issue string) intake.EscalationCustody {
@@ -88,14 +88,4 @@ func (s *server) escalationParent(ctx context.Context, to intake.EscalationTarge
 		return intake.EscalationCustody{}
 	}
 	return escalation.ResolveParent(ctx, s.dispatch, s.dispatchProject, issue)
-}
-
-func (s *server) enqueueOnce(ctx context.Context, source, request string, row record.OutboxRow) error {
-	return store.Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := s.records.MarkProcessed(ctx, tx, source, request)
-		if err != nil || !fresh {
-			return err
-		}
-		return s.records.Enqueue(ctx, tx, row)
-	})
 }

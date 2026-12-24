@@ -113,7 +113,7 @@ func TestAnApprovalTheParkedRootsGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 	}
 }
 
-func TestAStaleApprovalOpensNoAsk(t *testing.T) {
+func TestAStaleApprovalDoesNotReopenAParkedRoot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
@@ -209,8 +209,5 @@ func assertApprovalDoesNotRestart(t *testing.T, pool *pgxpool.Pool, status strin
 	}
 	if root := recordedRoot(t, pool); root.Status != status || root.Phase != phase.Done {
 		t.Fatalf("primary approval moved root to %s at %s; want %s at done", root.Status, root.Phase, status)
-	}
-	if asks := outboxStrings(t, pool, `select payload->>'question' from outbox where issue = $1 and kind = 'person_ask'`, key); len(asks) != 0 {
-		t.Fatalf("primary approval opened person asks %q; want none", asks)
 	}
 }

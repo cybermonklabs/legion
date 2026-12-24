@@ -27,12 +27,11 @@ import (
 )
 
 type askTransition struct {
-	EventType             string
-	ReplacesAnswer        *time.Time
-	PersonAnswerOrResolve bool
-	Apply                 func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error)
-	Payload               func(model.AskEventPayload) any
-	After                 func(context.Context, pgx.Tx, *docs.Ledger, model.Ask) ([]*model.Event, error)
+	EventType      string
+	ReplacesAnswer *time.Time
+	Apply          func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error)
+	Payload        func(model.AskEventPayload) any
+	After          func(context.Context, pgx.Tx, *docs.Ledger, model.Ask) ([]*model.Event, error)
 }
 
 type answerRevision struct {
@@ -227,7 +226,6 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 			return s.deps.Docs.KeepAskBlockInStep(ctx, ask, actor)
 		},
 	})
-	transition.PersonAnswerOrResolve = directPersonLogin(actor) != ""
 	applyAnswer := transition.Apply
 	transition.Apply = func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
 		if err := approveOnlyAnswerRefusal(approveOnly, ask.Kind); err != nil {
@@ -359,8 +357,7 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 	}
 	pod := personPodRequest(r)
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
-		EventType:             "ask.resolved",
-		PersonAnswerOrResolve: kind == "resolved" && directPersonLogin(actor) != "",
+		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
 			if ask.Kind == "approval" && actor.Kind == "session" && !ask.Author.SameAs(actor) {
 				if pod {
@@ -564,7 +561,7 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 	if err != nil {
 		return model.Ask{}, "", err
 	}
-	if err := s.requireOpenAskOwner(ctx, tx, own, id, transition.PersonAnswerOrResolve); err != nil {
+	if err := s.requireOpenOwner(ctx, tx, own); err != nil {
 		return model.Ask{}, "", err
 	}
 	ask, document, scope, err := readTransitionAsk(ctx, tx, ledger, id)

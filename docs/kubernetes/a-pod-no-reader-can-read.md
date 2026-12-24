@@ -53,9 +53,8 @@ An update round's notice also says what the round was opened for, and names each
 These notices replace the round's `workspace-kept` notice and the controller's `update-stalled` notice for the same read.
 After those facts, each copy ends with its reader's steps for the case that the evidence shows, so the architect's copy and the controller's copy differ.
 The architect's copy says when not to ask a person about release.
-If no role other than the reviewer is running and one must read the disk or push work, the architect uses `escalate` with `to: "person"` to ask a person who can resume a role.
-The reason names the issue and the pod's uid.
-This escalation opens a Dispatch ask and sends no copy to the controller.
+If no role other than the reviewer is running and one must read the disk or push work, the architect opens a Dispatch ask for a person who can resume a role.
+The ask names the issue and the pod's uid.
 Where a role's shim refused the read and the notice names no work, the architect's copy gives the steps of one Dispatch ask on the tree's root whose question starts `Pod release of <KEY>`, with the options `Done` and `Can't`.
 On `Done`, the architect sends the controller a message starting with `Pod release answered`.
 The next lines name the issue, the pod's uid and the ask's reference.

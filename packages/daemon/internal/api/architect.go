@@ -85,12 +85,13 @@ type PhaseBackwardRequest struct {
 type PhaseBackwardResponse struct{}
 
 type PhaseRetryRequest struct {
-	GrantID  string                         `json:"grantId"`
-	Issue    string                         `json:"issue"`
-	Decision intake.RetryOrEscalateDecision `json:"decision"`
-	To       json.RawMessage                `json:"to,omitempty"`
-	Reason   string                         `json:"reason,omitempty"`
-	Task     string                         `json:"task,omitempty"`
+	GrantID   string                         `json:"grantId"`
+	Issue     string                         `json:"issue"`
+	Decision  intake.RetryOrEscalateDecision `json:"decision"`
+	To        json.RawMessage                `json:"to,omitempty"`
+	RequestID json.RawMessage                `json:"requestId,omitempty"`
+	Reason    string                         `json:"reason,omitempty"`
+	Task      string                         `json:"task,omitempty"`
 }
 
 type PhaseRetryResponse struct{}
@@ -1311,15 +1312,25 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var to intake.EscalationTarget
+	var requestID string
 	switch req.Decision {
 	case intake.EscalateDecision:
 		if len(req.To) == 0 || json.Unmarshal(req.To, &to) != nil || !to.Valid() {
 			s.writeRefusal(w, r, intake.InvalidEscalationTarget())
 			return
 		}
+		if len(req.RequestID) == 0 || json.Unmarshal(req.RequestID, &requestID) != nil || !validUUID(requestID) {
+			s.writeRefusal(w, r, intake.InvalidEscalationRequestID())
+			return
+		}
+		requestID = strings.ToLower(requestID)
 	case intake.RetryDecision:
 		if len(req.To) != 0 {
 			s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ESCALATION_TARGET", "omit to when decision is retry")
+			return
+		}
+		if len(req.RequestID) != 0 {
+			s.writeFailure(w, r, http.StatusBadRequest, "INVALID_REQUEST_ID", "omit requestId when decision is retry")
 			return
 		}
 	}
@@ -1327,9 +1338,19 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 	if !ok || !s.architectOwns(w, r, grant, recorded, "retry_or_escalate") {
 		return
 	}
-	s.applyFact(w, r, requestFactID("phase/retry"),
-		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, To: to, Parent: s.escalationParent(r.Context(), to, grant.Issue),
-			Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
+	fact := intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, To: to, Parent: s.escalationParent(r.Context(), to, grant.Issue),
+		RequestID: requestID, Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation, Task: req.Task}
+	var eventID string
+	status := http.StatusOK
+	if req.Decision == intake.EscalateDecision {
+		status = http.StatusAccepted
+		eventID = "api:phase/escalate:" + string(grant.Claim) + ":" + requestID
+	} else {
+		eventID = requestFactID("phase/retry")
+	}
+	if s.factTaken(w, r, eventID, fact) {
+		s.writeAnswer(w, r, AnswerEmptyObject, status, PhaseRetryResponse{})
+	}
 }
 
 func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
