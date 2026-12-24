@@ -293,6 +293,21 @@ go_test_part(
 ]
 
 # keep
+go_test_part(
+    name = "tester_restore_digest_test",
+    timeout = "moderate",
+    of = "store_test",
+    args = [
+        "-test.run",
+        anchored(["TestTesterR21RestoredDigestEqualsTheSlowWay"]),
+    ],
+    data = ADDED_MIGRATIONS_TEMPLATE_PARTS["added_migrations_restore_test"]["data"],
+    deadline = 600,
+    env = ADDED_MIGRATIONS_TEMPLATE_PARTS["added_migrations_restore_test"]["env"],
+    tools = ["postgresql"],
+)
+
+# keep
 test_suite(
     name = "added_migrations_test",
     tests = [":added_migrations_other_test"] + [":" + name for name in ADDED_MIGRATIONS_PARTS],
