@@ -1000,10 +1000,12 @@ export async function readEvidence(
     comparisonTo: Date.parse(input.comparison.to),
   };
   // The cohort reads need the change point only to place runs, so they start with the change
-  // record's read instead of after it.
+  // record's read instead of after it. When one read fails, the others are stopped.
+  const failed = new AbortController();
+  const reads = AbortSignal.any([signal, failed.signal]);
   const record = (async () => {
     const pullRows = numbers.length
-      ? await rows(store, changesSql, { ...params, numbers }, changeRow, signal)
+      ? await rows(store, changesSql, { ...params, numbers }, changeRow, reads)
       : [];
     const pulls = new Map(pullRows.map((row) => [row.number, row]));
     const merge = input.number === undefined ? undefined : pulls.get(input.number);
@@ -1023,16 +1025,19 @@ export async function readEvidence(
   })();
   const [{ pullRows, pulls }, target, result] = await Promise.all([
     record,
-    record.then(({ merge }) => readDestination(store, input, params, destination, merge, signal)),
+    record.then(({ merge }) => readDestination(store, input, params, destination, merge, reads)),
     readCohorts(
       store,
       mirror,
       input,
       params,
       record.then(({ change }) => change),
-      signal
+      reads
     ),
-  ]);
+  ]).catch((cause: unknown) => {
+    failed.abort(cause);
+    throw cause;
+  });
   const changes: EffectEvidence["changes"] = numbers.map((number) => {
     const row = pulls.get(number);
     const state = row?.merge_ms

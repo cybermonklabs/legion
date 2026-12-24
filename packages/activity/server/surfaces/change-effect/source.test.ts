@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { settled } from "@legion/test-fixtures/wait";
 import type { StoreReader } from "../../sources/store";
 import type { EffectInput } from "./contract";
 import {
@@ -113,7 +114,9 @@ function context(contained: Record<string, number | null | "absent"> = {}): Evid
 
 function fixture(rows: Record<string, unknown[]>): StoreReader {
   return async function* (sql, params, decode, querySignal) {
-    expect(querySignal).toBe(signal);
+    // Each read gets a signal that the request's aborts, and that a failed sibling read aborts.
+    expect(querySignal).toBeInstanceOf(AbortSignal);
+    expect(querySignal.aborted).toBe(false);
     expect(params.repository).toBe("example/project");
     expect(params.cutoffMs).toBe(Date.parse(input.cutoff));
     const name = sql.match(/^\/\* change-effect: ([\w-]+) \*\//)?.[1];
@@ -213,6 +216,36 @@ test("a wrong input revision changes the destination verdict, not the measured p
     });
     expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 0 });
   }
+});
+
+test("when one store read fails, the reads running beside it are stopped", async () => {
+  let stopped: Promise<unknown> | undefined;
+  const store: StoreReader = async function* (sql, params, decode, querySignal) {
+    if (sql.includes("change-effect: workflow-duration")) throw new Error("the store refused");
+    if (sql.includes("change-effect: pull-bases")) {
+      stopped = new Promise((resolve) =>
+        querySignal.addEventListener("abort", () => resolve(querySignal.reason), { once: true })
+      );
+      await stopped;
+      return;
+    }
+    yield* fixture({
+      changes,
+      "push-destination": [push],
+      capture: captured,
+      "branch-pushes": [],
+    })(sql, params, decode, querySignal);
+  };
+  const reading = readEvidence(
+    store,
+    { ...input, workflowEvent: "pull_request" },
+    signal,
+    context()
+  );
+  await expect(reading).rejects.toThrow("the store refused");
+  expect(await settled("the bases read is stopped", stopped ?? Promise.resolve(null))).toEqual(
+    new Error("the store refused")
+  );
 });
 
 test("the destination read uses the destination workflow, not the measured one", async () => {
