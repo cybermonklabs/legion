@@ -107,18 +107,6 @@ func (e *Engine) StartHandedStep(ctx context.Context, tx pgx.Tx, issue record.Is
 	return e.startWith(ctx, tx, s, role, h.begun, marks, h.pull)
 }
 
-func (e *Engine) TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	root, err := e.store.Issue(ctx, tx, issue.Tree)
-	if err != nil || root == nil {
-		return root == nil, err
-	}
-	if root.Lingers() {
-		return false, nil
-	}
-	running, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps)
-	return !running, err
-}
-
 func (e *Engine) MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	root, err := e.store.Issue(ctx, tx, issue.Tree)
 	if err != nil || root == nil || !root.Lingers() {
@@ -206,7 +194,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	left, standing := standingStep(s)
 	at := runAt{issue: issue.Key, generation: issue.Generation, place: left.place}
 	named, wasNamed := runs.ends[at]
-	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(s.at(), handoff, movedBack), to, place, nil, handoff, pr, reason)
+	from, _, err := e.arrive(ctx, tx, &s, coreTrigger(s.at(), handoff, movedBack), to, place, handoff, pr, reason)
 	if err != nil {
 		return false, err
 	}
@@ -281,10 +269,7 @@ func (e *Engine) SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	marks.freshSession, marks.resend, marks.retryReason = fresh, true, reason
-	if err := e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks); err != nil {
-		return err
-	}
-	return e.holdSentWorker(ctx, tx, s, step.Role, run.Claim, nil)
+	return e.sendOwedEntry(ctx, tx, s, step.Role, run, nil, marks)
 }
 
 func (e *Engine) CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {

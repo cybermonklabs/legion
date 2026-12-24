@@ -163,6 +163,7 @@ func (c *pointerCheck) planPlaces(nodes []Node, written bool) {
 type pointerRead struct {
 	what, sql string
 	args      []any
+	queued    func(b *store.WriteBatch) store.Queued
 	fill      func(pgx.Rows) error
 }
 
@@ -181,14 +182,11 @@ func (c *pointerCheck) queue(b *store.WriteBatch) {
 		reads = append(reads, c.readNodeProjects())
 	}
 	if len(c.locked) > 0 {
+		locked := c.locked
 		reads = append(reads, pointerRead{
-			what: "lock the lenses whose kind the write states",
-			sql: `select 1 from graph_nodes held
-				where held.kind = $1 and held.id = any($2::text[])
-				order by held.id
-				for no key update of held`,
-			args: []any{KindLens, c.locked},
-			fill: func(pgx.Rows) error { return nil },
+			what:   lensLockWhat,
+			queued: func(b *store.WriteBatch) store.Queued { return lockLenses(b, locked) },
+			fill:   func(pgx.Rows) error { return nil },
 		})
 	}
 	if len(c.lenses) > 0 {
@@ -199,7 +197,13 @@ func (c *pointerCheck) queue(b *store.WriteBatch) {
 	}
 	for index, read := range reads {
 		last := index == len(reads)-1
-		b.Queue(read.what, read.sql, read.args...).Query(func(rows pgx.Rows) error {
+		var queued store.Queued
+		if read.queued != nil {
+			queued = read.queued(b)
+		} else {
+			queued = b.Queue(read.what, read.sql, read.args...)
+		}
+		queued.Query(func(rows pgx.Rows) error {
 			if err := read.fill(rows); err != nil {
 				return fmt.Errorf("%s: %w", read.what, err)
 			}
@@ -209,6 +213,15 @@ func (c *pointerCheck) queue(b *store.WriteBatch) {
 			return nil
 		})
 	}
+}
+
+const lensLockWhat = "lock the lenses whose kind the write states"
+
+func lockLenses(b *store.WriteBatch, ids []string) store.Queued {
+	return b.QueueLockWait(lensLockWhat, `select 1 from graph_nodes held
+		where held.kind = $1 and held.id = any($2::text[])
+		order by held.id
+		for no key update of held`, KindLens, ids)
 }
 
 func (c *pointerCheck) decide() error {
