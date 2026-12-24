@@ -24,7 +24,7 @@ Otherwise it selects the first parent of the stale-plugin-drain entry's introduc
 That boundary stays before the repair even after main adds other contract entries.
 `--old-commit <rev>` instead resolves exactly that revision; an invalid revision, `HEAD` itself, an equal contract, a contract below 48, a commit that already holds the repair's contract entry or one `HEAD`'s history does not hold is refused without substitution.
 A revision that passes these checks still fails at the driver's seed, after both builds, where its store lacks a column the head's seed writes or reads (below).
-The script first fetches the history of `HEAD` and of `main` with no blobs (`fetch_head_and_main` of [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)), as [`owner-steps-client.sh`](./owner-steps-client.md#owner-steps-clientsh) does, since each side's stamp reads both.
+The script first fetches the history of `HEAD` and of `main` with no blobs (`fetch_head_and_main` of [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)), since each side's stamp reads both.
 Before any build, the selector reads both numeric contracts with `scripts/daemon-contract.sh` and both stamps with `scripts/daemon-contract-order.sh --stamp`.
 Missing history, an unsuitable baseline or a failed contract or stamp read refuses the run.
 Each side's tree is a `git archive` of its commit in the run's own directory.

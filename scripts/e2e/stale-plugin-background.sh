@@ -317,8 +317,8 @@ PY
 fault_legion=''
 if [ "$releases" = false ]; then
   begin history
-  # The stamp reads the history of HEAD and of main, which a shallow clone (CI's checkout) lacks:
-  # both are fetched with no blobs, as owner-steps-client.sh fetches them.
+  # The stamp reads the history of HEAD and of main, which a shallow clone lacks: both are
+  # fetched with no blobs.
   fetch_head_and_main || fail "fetching the history of HEAD and of main with no blobs failed; the stamps and the old side read both"
   if [ -n "$old_commit" ]; then
     stale_plugin_baseline "$root" "$old_commit" || refuse "the explicit old side was refused, or a contract stamp could not be read; see the baseline diagnostic above"
