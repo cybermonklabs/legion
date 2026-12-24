@@ -98,11 +98,11 @@ already deleted. At fuzz 3 an insertion with no context left lands at its old li
 text. Every patch applies alone to 8172329b.
 
 The merges of main `2cc10ea7` (`22a7d4f916d0615f556b35d254c3f3d8f6d78d5f`) and `d047804a`
-(`aca4a5e9613f3e2058fa6290d0b27c7b6418f01a`) move none of the 99 named lines.
+(`4ec0f7f05e4db870ed04289996762ed28143c742`) move none of the 99 named lines.
 Main's #11295 rewrites the outbox's refused-comment log line and its read of posted bodies, so
 `l4m4-no-alert` and `l4m5-message-behind-alert` are made again on that context with the same
 changed lines, and `l4m4-no-error-line` makes the same change, ERROR to WARN, on main's rewritten
-line. Every patch applies alone to aca4a5e9.
+line. Every patch applies alone to 4ec0f7f0.
 
 Every row but the two of the exit-wake round was seen red in builds-bet Jobs
 (`legion/remote-test/legion-remote-test.sh --namespace builds-bet --mem 8Gi --sh 'bash mutants/run.sh …'`)
