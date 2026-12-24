@@ -25,6 +25,7 @@ type Inputs struct {
 	Modules                      string
 	CPUs                         string
 	DiskCache                    string
+	StandIn                      bool
 }
 
 // Sealed is a prepared sealed nested Bazel: the copy of its repository cache, which Bazel may
@@ -77,13 +78,7 @@ func Prepare(work string, in Inputs) (Sealed, error) {
 	}); err != nil {
 		return Sealed{}, err
 	}
-	if in.DiskCache != "" {
-		if err := linkTree(in.DiskCache, filepath.Join(work, "disk-cache")); err != nil {
-			return Sealed{}, err
-		}
-	}
-	home := filepath.Join(work, "home")
-	if err := write(home, map[string]string{".bazelrc": strings.Join([]string{
+	rc := []string{
 		"startup --host_jvm_args=-Xmx3g",
 		"common --repository_cache=" + cache,
 		"common --repo_env=GOPROXY=file://" + in.Modules,
@@ -94,8 +89,41 @@ func Prepare(work string, in Inputs) (Sealed, error) {
 		"common --repo_env=BAZEL_HTTP_RULES_URLS_AS_DEFAULT_CANONICAL_ID=0",
 		"build --local_resources=cpu=" + in.CPUs,
 		"build --disk_cache=" + filepath.Join(work, "disk-cache"),
-		"",
-	}, "\n")}); err != nil {
+	}
+	if in.StandIn {
+		zig := filepath.Join(work, "zig-sdk")
+		if err := write(zig, map[string]string{
+			"REPO.bazel":            "",
+			"toolchain/BUILD.bazel": "filegroup(name = \"none\")\n\n[toolchain(\n    name = name,\n    target_compatible_with = [\"@platforms//:incompatible\"],\n    toolchain = \":none\",\n    toolchain_type = \"@bazel_tools//tools/cpp:toolchain_type\",\n) for name in [\"linux_amd64_gnu.2.28\", \"linux_arm64_gnu.2.28\"]]\n",
+		}); err != nil {
+			return Sealed{}, err
+		}
+		rc = append(rc, "common --override_repository=hermetic_cc_toolchain++toolchains+zig_sdk="+zig, "build --@rules_go//go/config:pure")
+	}
+	if in.DiskCache != "" {
+		disk := "disk-cache"
+		if in.StandIn {
+			disk = "disk-cache-standin"
+		}
+		if err := linkTree(filepath.Join(in.DiskCache, disk), filepath.Join(work, "disk-cache")); err != nil {
+			return Sealed{}, err
+		}
+		for variable, dir := range map[string]string{"SEALED_RCC": "repo-contents-cache", "SEALED_VENDOR": "vendor"} {
+			if os.Getenv(variable) == "" {
+				continue
+			}
+			if err := linkTree(filepath.Join(in.DiskCache, dir), filepath.Join(work, dir)); err != nil {
+				return Sealed{}, err
+			}
+			flag := "--repo_contents_cache="
+			if dir == "vendor" {
+				flag = "--vendor_dir="
+			}
+			rc = append(rc, "common "+flag+filepath.Join(work, dir))
+		}
+	}
+	home := filepath.Join(work, "home")
+	if err := write(home, map[string]string{".bazelrc": strings.Join(append(rc, ""), "\n")}); err != nil {
 		return Sealed{}, err
 	}
 	return Sealed{RepositoryCache: cache, Path: tools + string(os.PathListSeparator) + os.Getenv("PATH"), Home: home}, nil

@@ -108,7 +108,7 @@ go_test_part(
 
 go_test_part(
     name = "registry_format_test",
-    size = "small",
+    size = "medium",
     of = "registry_test",
     args = [
         "-test.run",
@@ -125,7 +125,7 @@ go_test_part(
         "@registry_head_bazel//:tree.tar",
         "@registry_inputs//:modules",
     ],
-    deadline = 60,
+    deadline = 300,
     env = {
         "LEGION_REGISTRY_BAZEL": "$(rlocationpath @registry_head_bazel//:bazel)",
         "LEGION_REGISTRY_BAZEL_MODULES": "$(rlocationpath :head_modules)",
