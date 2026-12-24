@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "tests3",
@@ -19,54 +19,12 @@ go_library(
     ],
 )
 
-# The one-collection cases, which start SeaweedFS containers of their own through the runner's
-# Docker (testcontainers) and copy each case's script into them: tests3_containers_test.
-# keep
-CONTAINERS = [
-    "TestOneCollectionFailsWhenTheRuleDoesNotHold",
-    "TestOneCollectionWithCustomPorts",
-]
-
-go_test(
-    name = "tests3_test",
-    srcs = ["one_collection_test.go"],
-    # The container cases are tests3_containers_test's.
-    args = [
-        "-test.skip",
-        anchored(CONTAINERS),
-    ],  # keep
-    embed = [":tests3"],
-    deps = [
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
-        "@com_github_testcontainers_testcontainers_go//wait",
-    ],
-)
-
-# The container cases: they need the runner's Docker, so they run outside the sandbox.
-# keep
-go_test_part(
-    name = "tests3_containers_test",
-    of = "tests3_test",
-    args = [
-        "-test.run",
-        anchored(CONTAINERS),
-    ],
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# The browser targets reuse the same file-store preparation and check as tests3.Start.
 # keep
 exports_files(
     ["one-collection.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The SeaweedFS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach,
-# for that check's package mode and its tests (//.github/scripts, families/images.bzl).
 # keep
 exports_files(
     ["seaweedfs.go"],

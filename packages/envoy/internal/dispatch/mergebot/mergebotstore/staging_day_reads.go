@@ -47,7 +47,7 @@ func queueEntriesOf(rows []queueEntryRow) []mergebot.QueueEntry {
 // they started.
 func (s *Store) DayEndedStagings(ctx context.Context, repo string, day time.Time) ([]mergebot.Staging, error) {
 	from, to := dayBounds(day)
-	return s.stagingList(ctx, `where s.repo=$1 and s.ended_at >= $2 and s.ended_at < $3 order by s.ended_at,s.id`, repo, from, to)
+	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.ended_at >= $2 and s.ended_at < $3 order by s.ended_at,s.id`, repo, from, to)
 }
 
 // DayStagingLeft answers departures of stagings started on the day. The tell joins

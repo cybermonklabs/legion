@@ -5,19 +5,11 @@ export interface Point {
   y: number;
 }
 
-/** One finger on the screen: move it in steps, then lift it. */
 export interface Finger {
   moveTo(point: Point, steps?: number): Promise<void>;
   lift(): Promise<void>;
 }
 
-/**
- * Real touch gestures for the `iphone` project. `page.mouse` on a touch context still emits
- * mouse events, which never reach dnd-kit's TouchSensor (touchstart, hold, touchmove), so the
- * board's phone behaviour - long-press lifts, swipe scrolls, tap on the badge opens the picker -
- * is driven through Chromium's `Input.dispatchTouchEvent` instead. Coordinates are CSS pixels
- * in the viewport, the same as `boundingBox()`.
- */
 export async function pressFinger(page: Page, at: Point): Promise<Finger> {
   const session = await page.context().newCDPSession(page);
   let position = at;
@@ -36,12 +28,6 @@ export async function pressFinger(page: Page, at: Point): Promise<Finger> {
           y: from.y + ((point.y - from.y) * step) / steps,
         };
         await dispatch("touchMove", position);
-        // A finger's own pace: one frame between moves. The page reads a drag from the moves it
-        // gets, so steps sent faster than it paints would reach it as one jump of the distance a
-        // finger covers over many frames, which is no drag at all. So each step waits for the
-        // page's next animation frame, which paints after the move was handled; under an
-        // installed `page.clock` that frame follows the clock (`nextFrames`), so a row that
-        // pauses its clock moves no finger.
         await page.evaluate(() => {
           const frame = Promise.withResolvers<void>();
           requestAnimationFrame(() => frame.resolve());
@@ -59,11 +45,6 @@ export async function pressFinger(page: Page, at: Point): Promise<Finger> {
   };
 }
 
-/** Holds the finger still for `holdMs` as the page sees it. `Input.dispatchTouchEvent` resolves
- *  once the renderer has handled the touchstart, and a timer armed in the page after that fires
- *  no earlier than dnd-kit's own delay timer (armed on that touchstart, equal or shorter), so a
- *  starved main thread cannot compress the hold below the sensor's activation delay - a Node-side
- *  wait can, when the queued touchstart is handled late and the touchend right behind it. */
 async function holdFinger(page: Page, holdMs: number): Promise<void> {
   await page.evaluate((ms) => {
     const held = Promise.withResolvers<void>();
@@ -72,7 +53,6 @@ async function holdFinger(page: Page, holdMs: number): Promise<void> {
   }, holdMs);
 }
 
-/** Finger down at `from`, held `holdMs`, then moved to `to` in `steps`, then lifted. */
 export async function touchDrag(
   page: Page,
   from: Point,
@@ -88,7 +68,6 @@ export async function touchDrag(
   await finger.lift();
 }
 
-/** Finger down at `point`, held `holdMs` without moving, then lifted (0 = a plain tap). */
 export async function touchHold(page: Page, point: Point, holdMs: number): Promise<void> {
   const finger = await pressFinger(page, point);
   if (holdMs > 0) {
@@ -99,7 +78,6 @@ export async function touchHold(page: Page, point: Point, holdMs: number): Promi
 
 export async function centerOf(locator: Locator): Promise<Point> {
   await locator.scrollIntoViewIfNeeded();
-  // The scroll above waited for the element to be visible and still, so its box is there.
   const box = await locator.boundingBox();
   if (box === null) {
     throw new Error("element is not visible for a touch gesture");
