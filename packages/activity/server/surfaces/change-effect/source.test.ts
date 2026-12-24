@@ -335,6 +335,12 @@ test("a pull request run tests its base, so its creation time can place it", () 
   expect(place(otherRevision, later, [30])).toBe("contains");
   expect(place("c".repeat(40), later, [30])).toBe("contains");
   expect(place(otherRevision, later - 1, [30])).toBe("unknown");
+  const minute = 60_000;
+  expect(place(otherRevision, changeMs + 4 * minute, [30])).not.toBe("contains");
+  expect(place(otherRevision, changeMs + 6 * minute, [30])).toBe("contains");
+  // A re-run keeps its run's creation time, so a run created before the merge stays placed by
+  // its head, whenever the re-run starts.
+  expect(place(otherRevision, changeMs - 3_600_000, [30])).toBe("lacks");
   expect(place(otherRevision, changeMs - 1, [30])).toBe("lacks");
   expect(place(otherRevision, later, [31])).toBe("lacks");
   expect(place(otherRevision, later, [])).toBe("lacks");

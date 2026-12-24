@@ -61,6 +61,7 @@ function run(
     attempt?: number;
     delivery?: string;
     pulls?: number[];
+    created?: string;
   } = {}
 ) {
   return `(${[
@@ -78,7 +79,7 @@ function run(
     args.conclusion ?? "success",
     start,
     end,
-    start,
+    args.created ?? start,
     end,
     observed,
     args.delivery ?? String(id),
@@ -112,6 +113,25 @@ const nativeRows = [
   run(15, "2026-01-01 22:10:00", "2026-01-01 22:10:06", "2026-01-01 22:10:07", {
     event: "pull_request",
     pulls: [25],
+  }),
+  // Around the five-minute edge after the 00:00 merge, and a re-run whose run GitHub created
+  // before the merge: GitHub keeps a run's creation time on every attempt.
+  run(16, "2026-01-02 00:04:00", "2026-01-02 00:04:07", "2026-01-02 00:04:08", {
+    event: "pull_request",
+    revision: "d".repeat(40),
+    pulls: [25],
+  }),
+  run(17, "2026-01-02 00:06:00", "2026-01-02 00:06:08", "2026-01-02 00:06:09", {
+    event: "pull_request",
+    revision: "d".repeat(40),
+    pulls: [25],
+  }),
+  run(18, "2026-01-02 00:10:00", "2026-01-02 00:10:09", "2026-01-02 00:10:10", {
+    event: "pull_request",
+    revision: "d".repeat(40),
+    pulls: [25],
+    attempt: 2,
+    created: "2026-01-01 23:00:00",
   }),
   run(8, "2026-01-02 00:05:00", "2026-01-02 00:05:01", "2026-01-02 00:05:02", {
     repository: "example/other",
@@ -316,8 +336,11 @@ sqlTest(
       context
     );
     expect(evidence.baseline).toEqual({ total: 1, failed: 0, samples: [6000] });
-    expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 0 });
-    expect(evidence.comparison).toEqual({ total: 1, failed: 0, samples: [1000] });
+    // 00:04 is inside the five minutes (unknown), 00:05 and 00:06 count, and the re-run of a
+    // run created at 23:00 lacks the change even though it started at 00:10.
+    expect(evidence.containment).toEqual({ contains: 2, lacks: 1, unknown: 1 });
+    expect(evidence.comparison.total).toBe(2);
+    expect(evidence.comparison.samples.toSorted((a, b) => a - b)).toEqual([1000, 8000]);
   }
 );
 
