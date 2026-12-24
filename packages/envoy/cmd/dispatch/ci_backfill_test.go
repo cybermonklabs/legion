@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
@@ -33,8 +34,9 @@ func (r *backfillRig) storeStatus(sha, name, state string) {
 func (r *backfillRig) recordGap() {
 	r.t.Helper()
 	now := time.Now().UTC()
-	r.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to) values (1, 2, 9, $1, $2)`,
-		now.Add(-90*time.Minute), now.Add(-30*time.Minute))
+	r.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
+		select stream_epoch, 2, 9, $1, $2 from ci_event_positions where durable = $3 and worker = 0`,
+		now.Add(-90*time.Minute), now.Add(-30*time.Minute), bus.DispatchCICopiesPosition)
 }
 
 type heldStatus struct {
@@ -269,10 +271,7 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	for run := 1; run <= 2; run++ {
 		if run == 2 {
 			rig.clock.Advance(time.Hour)
-			now := time.Now().UTC()
-			rig.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
-				select stream_epoch, last_applied_seq + 1, last_applied_seq + 5, $1, $2 from ci_event_positions where worker = 0`,
-				now.Add(-time.Minute), now)
+			rig.recordLaneGap()
 			for _, sha := range []string{s1, s2} {
 				if rig.whole(sha) {
 					t.Errorf("run 2: %s reads whole after a second gap, want its contexts incomplete again", sha)
@@ -309,10 +308,7 @@ func TestTheStatusesOnlyBackfillClearsAGapPerContext(t *testing.T) {
 	if rig.known(unheld) {
 		t.Fatalf("the head with no row is held after the statuses-only runs; want it left to the full run")
 	}
-	now := time.Now().UTC()
-	rig.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
-		select stream_epoch, last_applied_seq + 1, last_applied_seq + 5, $1, $2 from ci_event_positions where worker = 0`,
-		now.Add(-time.Minute), now)
+	rig.recordLaneGap()
 	for _, sha := range []string{s1, s2} {
 		if rig.whole(sha) {
 			t.Fatalf("%s reads whole after the third gap, want its contexts incomplete again", sha)

@@ -24,14 +24,16 @@ const copyRetryRawTopic = "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow
 const copyRetryReferenceTopic = "notifications.github.scrubbed-login-2.Hello-World.ci.workflow_job.completed"
 const copyRetryReceiptTopic = "notifications.github.scrubbed-login-2.Hello-World.ci.receipt"
 
-func addCopyStream(t *testing.T, js nats.JetStreamContext, maxAge time.Duration) {
+func addCopyStream(t *testing.T, js nats.JetStreamContext, maxAge time.Duration) int64 {
 	t.Helper()
-	if _, err := js.AddStream(&nats.StreamConfig{
+	info, err := js.AddStream(&nats.StreamConfig{
 		Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"},
 		MaxAge: maxAge, Discard: nats.DiscardNew, Storage: nats.FileStorage,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("provision copy stream: %v", err)
 	}
+	return info.Created.UnixMicro()
 }
 
 func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
@@ -43,14 +45,14 @@ func TestCICopyReceiptRefusalCanResumeAfterRawExpiry(t *testing.T) {
 	}}
 	server := testnats.StartGranted(t, user)
 	rig := newCILaneRigOn(t, server.AdminURL, nil)
-	addCopyStream(t, rig.js, time.Second)
+	epoch := addCopyStream(t, rig.js, time.Second)
 	client, err := bus.Connect([]string{server.URL()}, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{},
-		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true), WithCISessionFollowers(alwaysFollowCI))
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, nil), WithCISessionFollowers(alwaysFollowCI))
 	body, delivery := recordedJob(t, "completed"), uuid.NewString()
 	post := func() *httptest.ResponseRecorder { return serveSigned(handler, "workflow_job", delivery, body, "", "") }
 	if result := post(); result.Code != http.StatusServiceUnavailable {
@@ -117,8 +119,8 @@ func TestCICopyRequiresEveryBrokerAck(t *testing.T) {
 func cutCICopyAck(t *testing.T, subject string, storedBeforeRetry int) {
 	t.Helper()
 	_, url := testnats.Start(t)
-	rig := newCILaneRigOn(t, url, nil, WithCICopies(true), WithCILane(nil, nil))
-	addCopyStream(t, rig.js, 12*time.Hour)
+	rig := newCILaneRigOn(t, url, nil, WithCILane(nil, nil))
+	epoch := addCopyStream(t, rig.js, 12*time.Hour)
 	hold := testnats.StartReplyHold(t, url)
 	client, err := bus.Connect([]string{hold.URL()})
 	if err != nil {
@@ -126,7 +128,7 @@ func cutCICopyAck(t *testing.T, subject string, storedBeforeRetry int) {
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{},
-		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true), WithCISessionFollowers(alwaysFollowCI))
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, nil), WithCISessionFollowers(alwaysFollowCI))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	delivery, body := uuid.NewString(), recordedJob(t, "completed")
@@ -161,7 +163,7 @@ func cutCICopyAck(t *testing.T, subject string, storedBeforeRetry int) {
 func TestCICopyAndReceiptExpireAtTheirOwnBrokerBoundaries(t *testing.T) {
 	t.Parallel()
 	rig := newCILaneRig(t, nil)
-	addCopyStream(t, rig.js, time.Second)
+	epoch := addCopyStream(t, rig.js, time.Second)
 	info, err := rig.js.StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +173,7 @@ func TestCICopyAndReceiptExpireAtTheirOwnBrokerBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	handler := GitHubHandler("s", "@legion", "", rig.client, &mockRecorder{},
-		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true), WithCISessionFollowers(alwaysFollowCI))
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, nil), WithCISessionFollowers(alwaysFollowCI))
 	if result := serveSigned(handler, "workflow_job", uuid.NewString(), recordedJob(t, "completed"), "", ""); result.Code != http.StatusOK {
 		t.Fatalf("HTTP %d: %s", result.Code, result.Body.String())
 	}
@@ -204,12 +206,12 @@ func TestCICopyRetryAfterBrokerRestartKeepsOriginalReceipt(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
 	rig := newCILaneRigOn(t, url, nil)
-	addCopyStream(t, rig.js, time.Second)
+	epoch := addCopyStream(t, rig.js, time.Second)
 	observer := &recordingObserver{err: errors.New("downstream store not ready")}
 	delivery, body := uuid.NewString(), recordedJob(t, "completed")
 	post := func(client *bus.Client) *httptest.ResponseRecorder {
 		handler := GitHubHandler("s", "@legion", "", client, &mockRecorder{},
-			bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true), WithCISessionFollowers(alwaysFollowCI), WithMergeState(observer))
+			bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, nil), WithCISessionFollowers(alwaysFollowCI), WithMergeState(observer))
 		return serveSigned(handler, "workflow_job", delivery, body, "", "")
 	}
 	if result := post(rig.client); result.Code != http.StatusServiceUnavailable || len(observer.events) != 1 {

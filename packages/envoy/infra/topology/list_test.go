@@ -80,7 +80,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, "ENVOY_CI_RECEIPTS", receipts.Name)
 	require.Equal(t, "72h0m0s", receipts.MaxAge)
 	require.Equal(t, 3, receipts.Replicas)
-	require.Equal(t, int64(294_000_000_000), receipts.MaxBytes)
+	require.Equal(t, int64(303_000_000_000), receipts.MaxBytes)
 	require.Equal(t, []string{"dispatch-ci-receipts"}, receipts.Consumers)
 	require.Equal(t, "bucket", listed.Stores[0].Kind)
 }

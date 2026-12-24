@@ -66,7 +66,7 @@ func TestSessionRelaysCICopyReferenceWithoutChangingItsResumeStream(t *testing.T
 			}
 			rawSeq := store(raw)
 			input.EventID = "receipt"
-			receipt, err := contracts.GitHubCIReceiptForCopy(input, rawSeq)
+			receipt, err := contracts.GitHubCIReceiptForCopy(input, rawSeq, testCopyEpoch(t, js))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -159,7 +159,7 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 				t.Fatal(err)
 			}
 			relays := sessionRelays{cfg: listenerDeliveryHandlerConfig{client: rig.harness.client, repositoryRenames: renames}}
-			receipt, err := contracts.GitHubCIReceiptForCopy(input, row.seq)
+			receipt, err := contracts.GitHubCIReceiptForCopy(input, row.seq, testCopyEpoch(t, js))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -218,7 +218,9 @@ func TestRegisteredCIFollowerReplaysCopiesPublishedWhileDisconnected(t *testing.
 				return rig.harness.registry.CaughtUpInterest(ctx, topic)
 			}
 			handler := webhook.GitHubHandler(ciLaneSecret, "@legion", "", rig.harness.client, nil,
-				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithCICopies(true), webhook.WithCISessionFollowers(registered))
+				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+				webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, js) }, func(context.Context) {}),
+				webhook.WithCISessionFollowers(registered))
 			self := contracts.LegacyAgentSubject(session)
 			registerFollowedSession(t, rig.sessionConsumerRig, session, "before-webhook", self, filter)
 			if row != "just registered" {
@@ -451,4 +453,13 @@ func TestAGitHubWildcardSessionReceivesNeitherNamedKind(t *testing.T) {
 		}
 		rig.awaitPending(t, session, 0)
 	}
+}
+
+func testCopyEpoch(t *testing.T, js natsgo.JetStreamContext) int64 {
+	t.Helper()
+	info, err := js.StreamInfo("ENVOY_CI_COPIES")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bus.StreamEpoch(info.Created)
 }

@@ -1601,6 +1601,9 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 			if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
 				t.Fatalf("provision private-projects bucket: %v", err)
 			}
+			if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
+				t.Fatalf("provision CI evidence streams: %v", err)
+			}
 		}
 	}
 	if options.SigningKey != "" {

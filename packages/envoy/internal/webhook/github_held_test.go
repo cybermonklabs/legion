@@ -256,7 +256,7 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 			logged := captureLog(t)
 			recorder := &mockRecorder{heldHeads: held, heldErr: row.heldErr}
 			publisher := &mockPublisher{err: row.copyErr}
-			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true))
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies())
 			response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "feature/x", []any{}))
 			if response.Code != row.wantCode || len(recorder.heldCalls) != 1 {
 				t.Fatalf("status = %d, held calls = %d; want %d and one held call", response.Code, len(recorder.heldCalls), row.wantCode)

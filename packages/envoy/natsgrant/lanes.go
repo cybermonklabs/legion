@@ -36,6 +36,11 @@ func WebhookListenerHost(machineID string) Permissions {
 func webhookListener(grant Permissions, table []topology.Store) Permissions {
 	grant = publishing(grant, githubLane, ciLane)
 	grant.Publish = append(grant.Publish, topology.CICopiesSubjects, topology.CIReceiptsSubjects)
+	grant.Publish = append(grant.Publish, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES")
+	grant.Subscribe = append(grant.Subscribe,
+		"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES",
+		"$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES",
+	)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)
 	for _, store := range table {
 		if store.Name() == topology.CIEventsStream {

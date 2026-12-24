@@ -23,8 +23,8 @@ import (
 // A binary that takes fewer slots than it asks lowers its -test.parallel and no process count,
 // since FewestProcesses is this number.
 //
-// A server needs 8 x 131 test process connections + 20 suite connections + 3 reserved
-// superuser connections = 1071 to run all eight processes without shrinking their pools.
+// A server needs 8 x 135 test process connections + 20 suite connections + 3 reserved
+// superuser connections = 1103 to run all eight processes without shrinking their pools.
 // Every CI Postgres service allows 1255 (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and

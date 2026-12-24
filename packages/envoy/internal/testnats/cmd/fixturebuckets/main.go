@@ -39,8 +39,12 @@ func run(args []string, stdout io.Writer) error {
 	replicas := flags.Int("replicas", 1, "the copies each bucket is created with")
 	privateProjects := flags.Bool("private-projects", false, "also provision the private-projects topology row")
 	ciEvidence := flags.Bool("ci-evidence", false, "also provision the dedicated CI copy and receipt streams")
+	ciEvidenceMaxBytes := flags.Int64("ci-evidence-max-bytes", 64<<20, "maximum bytes per dedicated CI stream")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if *ciEvidence && *ciEvidenceMaxBytes <= 0 {
+		return fmt.Errorf("-ci-evidence-max-bytes must be positive")
 	}
 	if *url == "" {
 		*url = os.Getenv("FIXTUREBUCKETS_URL")
@@ -83,7 +87,7 @@ func run(args []string, stdout io.Writer) error {
 			}
 		}
 		if *ciEvidence {
-			if err := bustest.ProvisionCIEvidence(js, *replicas); err != nil {
+			if err := bustest.ProvisionCIEvidenceWithLimit(js, *replicas, *ciEvidenceMaxBytes); err != nil {
 				return err
 			}
 		}

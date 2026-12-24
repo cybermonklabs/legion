@@ -61,14 +61,24 @@ func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 }
 
 func ProvisionCIEvidence(js natsgo.JetStreamContext, replicas int) error {
+	return ProvisionCIEvidenceWithLimit(js, replicas, 64<<20)
+}
+
+func ProvisionCIEvidenceWithLimit(js natsgo.JetStreamContext, replicas int, maxBytes int64) error {
 	for _, row := range topology.Declared() {
 		switch row.Name() {
 		case topology.CICopiesStream, topology.CIReceiptsStream:
 			config := row.Config()
 			config.Replicas = replicas
-			config.MaxBytes = 64 << 20
+			config.MaxBytes = maxBytes
 			if _, err := js.AddStream(&config); err != nil {
 				return fmt.Errorf("provision fixture stream %s: %w", row.Name(), err)
+			}
+			for _, consumer := range row.Consumers {
+				cfg := consumer.Config
+				if _, err := js.AddConsumer(row.Name(), &cfg); err != nil {
+					return fmt.Errorf("provision fixture consumer %s on %s: %w", cfg.Durable, row.Name(), err)
+				}
 			}
 		}
 	}

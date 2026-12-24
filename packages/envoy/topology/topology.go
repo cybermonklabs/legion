@@ -3,10 +3,8 @@
 // webhook listener, which creates the CI events stream and ClickHouse's durable when the hub lacks
 // them. Each call to Declared returns fresh values that callers may change.
 //
-// The package imports the standard library, nats.go and legiontasks for the task bucket's name,
-// and nothing else of the Envoy module. natsgrant builds the topology service's grant from this
-// table and imports internal/bus, and internal/bus takes the listener state bucket's name from
-// here, so an import of either package would make a cycle.
+// The hub grant is built from this table; keep the stream declarations independent of bus and
+// natsgrant.
 package topology
 
 import (
@@ -14,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/legiontasks"
 )
 
@@ -275,7 +274,7 @@ func Declared() []Store {
 				Replicas:   3,
 				Discard:    nats.DiscardNew,
 				MaxAge:     72 * time.Hour,
-				MaxBytes:   294_000_000_000,
+				MaxBytes:   303_000_000_000,
 				DenyDelete: true,
 				Duplicates: 72 * time.Hour,
 			},

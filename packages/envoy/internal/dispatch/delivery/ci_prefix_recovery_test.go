@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,9 +14,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -158,6 +162,136 @@ func (r *stepFRig) missedRun(id int64, guid string) contracts.Envelope {
 	run := runSeed{id: id, suite: 70001, sha: r.sha, status: "completed", conclusion: "success", at: r.origin}
 	r.set(runRead(id), http.StatusOK, run.json())
 	return r.miss(contracts.GithubCheckRun, guid, run.delivery("completed"))
+}
+
+func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
+	t.Parallel()
+	r := newRepairRigWithOptions(t, ciRigOptions{maxAge: 72 * time.Hour})
+	if err := bustest.ProvisionCIEvidence(r.js, 1); err != nil {
+		t.Fatal(err)
+	}
+	r.publisher.RawStream = cievidence.CopiesStream
+	sha := repairSHA(121)
+	r.openHead(121, sha)
+	const prior, missed = 71000, 71001
+	at := time.Now().UTC().Truncate(time.Second)
+	connect := func(name string) (*bus.Client, error) { return bus.Connect([]string{r.url}, bus.WithName(name)) }
+	start := func() func() {
+		t.Helper()
+		ctx, cancel := context.WithCancel(t.Context())
+		stop, err := StartDedicatedCIIntake(ctx, connect, r.pool, storetest.RawLeases(t, r.pool), nil, CIWindow{})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		shutdown := func() { cancel(); stop() }
+		t.Cleanup(shutdown)
+		return shutdown
+	}
+	put := func(item contracts.Envelope, expected string) *natsgo.PubAck {
+		t.Helper()
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ack, err := r.js.Publish(item.Topic, data)
+		if err != nil || ack.Stream != expected {
+			t.Fatalf("publish %s: %+v, %v", item.Topic, ack, err)
+		}
+		return ack
+	}
+	copies := func(eventID string, objectID int64) (contracts.GithubEnvelopeInput, contracts.Envelope, uint64) {
+		t.Helper()
+		seed := runSeed{id: objectID, suite: 70001, sha: sha, status: "completed", conclusion: "success", at: at}
+		body := seed.delivery("completed")
+		input := contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: eventID, EventID: eventID, TraceID: eventID}
+		if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
+			t.Fatal(err)
+		}
+		item, ok := contracts.GithubCICopy(input, []byte(body))
+		if !ok {
+			t.Fatal("reserve a copy: the signed event fixture did not yield one")
+		}
+		item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
+		return input, item, put(item, cievidence.CopiesStream).Sequence
+	}
+	awaitFloor := func(stream, durable string, seq uint64) {
+		t.Helper()
+		if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
+			info, err := r.js.ConsumerInfo(stream, durable)
+			return err == nil && info.AckFloor.Stream >= seq
+		}) {
+			info, err := r.js.ConsumerInfo(stream, durable)
+			t.Fatalf("%s.%s did not acknowledge %d: %+v, %v\n%s", stream, durable, seq, info, err, r.logs.String())
+		}
+	}
+	stop := start()
+	_, _, floor := copies("last-applied-before-outage", prior)
+	awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, floor)
+	stop()
+	stream, err := r.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch := bus.StreamEpoch(stream.Created)
+	var lastCopy, lastReceipt uint64
+	for _, delivery := range []string{"missed-before-reconnect", "missed-before-reconnect-redelivery"} {
+		input, raw, seq := copies(delivery, missed)
+		lastCopy = seq
+		item, err := contracts.GitHubCIReceiptForCopy(input, seq, epoch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lastReceipt = put(contracts.GitHubCIReceiptForDispatch(raw, item), cievidence.ReceiptsStream).Sequence
+	}
+	seed := runSeed{id: missed, suite: 70001, sha: sha, status: "completed", conclusion: "success", at: at}
+	r.set(runRead(missed), http.StatusOK, seed.json())
+	// Shorten the real broker's age limit rather than waiting twelve hours.
+	config := stream.Config
+	config.MaxAge, config.Duplicates = time.Second, time.Second
+	if _, err := r.js.UpdateStream(&config); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the real copy age limit to expire the unread prefix", func() bool {
+		info, err := r.js.StreamInfo(cievidence.CopiesStream)
+		return err == nil && info.State.FirstSeq > lastCopy && bus.StreamEpoch(info.Created) == epoch
+	})
+	if got := r.paths(); len(got) != 0 {
+		t.Fatalf("stopped intake spent a read: %v", got)
+	}
+	stop = start()
+	defer stop()
+	awaitFloor(cievidence.ReceiptsStream, cievidence.ReceiptsDurable, lastReceipt)
+	runRepair := func() {
+		r.clock.set(time.Now().UTC())
+		r.step.Run(t.Context(), time.Now().Add(5*time.Second))
+	}
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
+		runRepair()
+		return len(r.paths()) > 0
+	}) {
+		var receipts, ranges int
+		err := r.pool.QueryRow(t.Context(), `select (select count(*) from ci_receipt_debts),
+			(select count(*) from ci_loss_recovery)`).Scan(&receipts, &ranges)
+		t.Fatalf("receipt-backed recovery read nothing: receipt rows=%d, loss ranges=%d, query=%v\n%s\n%s",
+			receipts, ranges, err, r.logs.String(), r.stepLogs.String())
+	}
+	answer, err := r.js.GetLastMsg(bus.Stream, contracts.GithubCIRepairSubject("octo-org", "octo-repo"))
+	if err != nil {
+		t.Fatalf("repair must publish on the notification stream: %v", err)
+	}
+	awaitFloor(bus.Stream, bus.DispatchCINotificationsDurable, answer.Sequence)
+	var answered int
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where raw_stream=$1
+		and stream_epoch=$2 and head_sha=$3 and answered_through >= raw_seq`, cievidence.CopiesStream, epoch, sha).Scan(&answered); err != nil || answered != 2 {
+		t.Fatalf("the notification repair should settle both receipts: %d, %v", answered, err)
+	}
+	for range 3 {
+		runRepair()
+	}
+	if got := r.paths(); !slices.Equal(got, []string{runRead(missed)}) {
+		t.Fatalf("two retained receipts for the same lost object made reads %v, want one %s", got, runRead(missed))
+	}
 }
 
 func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {

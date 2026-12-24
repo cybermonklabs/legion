@@ -778,6 +778,7 @@ func Dispatch(machineID string) Permissions {
 		jsAPI+"CONSUMER.MSG.NEXT."+receiptConsumer,
 		jsAck+receiptConsumer+".>",
 		jsAPI+"CONSUMER.INFO."+notificationConsumer,
+		jsAPI+"CONSUMER.CREATE."+notificationConsumer,
 		jsAPI+"CONSUMER.MSG.NEXT."+notificationConsumer,
 		jsAck+notificationConsumer+".>",
 	)
@@ -1455,6 +1456,8 @@ func operatorReleased() []string {
 	publish := []string{
 		jsAPI + "INFO",
 		jsAPI + "STREAM.INFO." + bus.Stream,
+		jsAPI + "STREAM.INFO." + topology.CICopiesStream,
+		jsAPI + "CONSUMER.INFO." + topology.CICopiesStream + "." + bus.DispatchCIDurable,
 		jsAPI + "STREAM.INFO." + kvStream + consumernames.SessionBucket,
 	}
 	for _, bucket := range copiedBuckets() {
@@ -1512,7 +1515,8 @@ func operatorHeld() []string {
 		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
 	}
 	publish = append(publish, jsAPI+"STREAM.DELETE.*", jsAPI+"CONSUMER.DELETE.*.*")
-	publish = append(publish, jsAPI+"STREAM.MSG.GET."+bus.Stream, jsAPI+"STREAM.PURGE."+bus.Stream)
+	publish = append(publish, jsAPI+"STREAM.MSG.GET."+bus.Stream,
+		jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.PURGE."+topology.CICopiesStream)
 	for _, stream := range otherDeclaredStreams() {
 		publish = append(publish,
 			jsAPI+"STREAM.SNAPSHOT."+stream,

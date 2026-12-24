@@ -15,9 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// WithCICopies enables the dedicated CI copy and receipt streams for the webhook.
-func WithCICopies(on bool) GitHubOption {
-	return func(o *githubOptions) { o.ciCopies = on }
+// WithCICopies enables the dedicated CI copy and receipt streams. epoch reads a
+// cached stream identity; refresh is called when the copy publish fails.
+func WithCICopies(on bool, epoch func() int64, refresh func(context.Context)) GitHubOption {
+	return func(o *githubOptions) {
+		o.ciCopyEpoch, o.refreshCICopyEpoch = nil, nil
+		if on {
+			o.ciCopyEpoch, o.refreshCICopyEpoch = epoch, refresh
+		}
+	}
 }
 
 // WithStatusApp names the App whose webhook may record and copy commit statuses.
@@ -31,7 +37,7 @@ func githubAppWebhook(targetType, targetID, appID string) bool {
 }
 
 func (o githubOptions) carriesCopy(event, targetType, targetID string) bool {
-	return o.ciCopies && (event != "status" || githubAppWebhook(targetType, targetID, o.statusApp))
+	return o.ciCopyEpoch != nil && (event != "status" || githubAppWebhook(targetType, targetID, o.statusApp))
 }
 
 func copyIsThePublish(event string) bool {
@@ -71,17 +77,32 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		}
 	}
 	sizes := o.ciCopySizes[input.Event]
+	// The acknowledgement only carries a stream name and sequence. Read the
+	// epoch before publishing: a concurrent refresh after the acknowledgement
+	// must not give this sequence the identity of a replacement stream.
+	epoch := o.ciCopyEpoch()
+	if epoch <= 0 && o.refreshCICopyEpoch != nil {
+		o.refreshCICopyEpoch(ctx)
+		epoch = o.ciCopyEpoch()
+	}
+	if epoch <= 0 {
+		failures.deliveryFailed(w, githubPublishAction, errors.New("CI copy stream identity is unavailable"), failedOn{input.Delivery, input.Event, item.Topic})
+		return true, false
+	}
 	sequence, err := store.PublishStoredEachWithin(ctx, item, cievidence.CopiesStream, copyID, observe(sizes[0]))
 	if errors.Is(err, bus.ErrTooLarge) && !errors.Is(err, bus.ErrUnacknowledged) {
 		marker := contracts.GithubCICopyMarker(item, input, len(raw), err.Error())
 		sequence, err = store.PublishStoredEachWithin(ctx, marker, cievidence.CopiesStream, copyID, observe(sizes[1]))
 	}
 	if err != nil {
+		if o.refreshCICopyEpoch != nil {
+			o.refreshCICopyEpoch(ctx)
+		}
 		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
 	input.EventID, input.TraceID = id.New(), id.New()
-	receipt, err := contracts.GitHubCIReceiptForCopy(input, sequence)
+	receipt, err := contracts.GitHubCIReceiptForCopy(input, sequence, epoch)
 	if err != nil {
 		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false

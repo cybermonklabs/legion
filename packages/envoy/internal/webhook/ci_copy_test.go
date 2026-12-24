@@ -110,12 +110,109 @@ func (r *ciLaneRig) notificationMessages(t *testing.T) []*nats.RawStreamMsg {
 
 func alwaysFollowCI(context.Context, string) (bool, error) { return true, nil }
 
+func withFixtureCICopies() GitHubOption {
+	return WithCICopies(true, func() int64 { return 12345 }, nil)
+}
+
+type recreateAfterCopyPublisher struct {
+	*bus.Client
+	recreate func()
+}
+
+func (p recreateAfterCopyPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, stream, key string, observed func(string, bool, bool, int)) (uint64, error) {
+	seq, err := p.Client.PublishStoredEachWithin(ctx, item, stream, key, observed)
+	if err == nil && stream == "ENVOY_CI_COPIES" {
+		p.recreate()
+	}
+	return seq, err
+}
+
+func TestCICopyReceiptKeepsEpochWhenStreamChangesAfterAck(t *testing.T) {
+	t.Parallel()
+	const stream = "ENVOY_CI_COPIES"
+	rig := newCILaneRig(t, nil)
+	original := addCopyStream(t, rig.js, 12*time.Hour)
+	current := original
+	publisher := recreateAfterCopyPublisher{Client: rig.client, recreate: func() {
+		if err := rig.js.DeleteStream(stream); err != nil {
+			t.Fatal(err)
+		}
+		current = addCopyStream(t, rig.js, 12*time.Hour)
+		if current == original {
+			t.Fatalf("recreation did not change broker Created %d", original)
+		}
+	}}
+	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{},
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return current }, nil))
+	post := serveSigned(handler, "workflow_job", uuid.NewString(), recordedJob(t, "completed"), "", "")
+	if post.Code != http.StatusOK || current == original {
+		t.Fatalf("race did not run successfully: HTTP %d %s, epoch %d", post.Code, post.Body, current)
+	}
+	receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
+	if len(receipts) != 1 {
+		t.Fatalf("stored %d dedicated receipts; want one", len(receipts))
+	}
+	receipt, err := contracts.DecodeGitHubCIReceipt(receipts[0].Subject, envelopeOf(t, receipts[0]))
+	if err != nil || receipt.RawStream != stream || receipt.RawSequence != 1 || receipt.RawEpoch != original {
+		t.Fatalf("receipt lost the epoch for the acknowledged sequence: %+v, %v; want epoch %d, not %d", receipt, err, original, current)
+	}
+}
+
+func TestCICopyPublishErrorRefreshesEpoch(t *testing.T) {
+	t.Parallel()
+	publisher := &copyFailingPublisher{copyErr: errors.New("CI copy publish unavailable")}
+	refreshes := 0
+	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{},
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return 12345 }, func(context.Context) { refreshes++ }))
+	post := serveSigned(handler, "workflow_job", uuid.NewString(), recordedJob(t, "completed"), "", "")
+	if post.Code != http.StatusServiceUnavailable || refreshes != 1 {
+		t.Fatalf("copy error returned HTTP %d and refreshed %d times; want 503 and one refresh", post.Code, refreshes)
+	}
+}
+
+func TestCICopyRefreshesAZeroEpochBeforePublishing(t *testing.T) {
+	t.Parallel()
+	rig := newCILaneRig(t, nil)
+	actual := addCopyStream(t, rig.js, 12*time.Hour)
+	var cached int64
+	recoverCache := false
+	refreshes := 0
+	handler := GitHubHandler("s", "@legion", "", rig.client, &mockRecorder{},
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+		WithCICopies(true, func() int64 { return cached }, func(context.Context) {
+			refreshes++
+			if recoverCache {
+				cached = actual
+			}
+		}))
+	send := func() int {
+		return serveSigned(handler, "workflow_job", uuid.NewString(), recordedJob(t, "completed"), "", "").Code
+	}
+	if code := send(); code != http.StatusServiceUnavailable || refreshes != 1 ||
+		len(rig.streamMessages(t, "ENVOY_CI_COPIES")) != 0 || len(rig.streamMessages(t, "ENVOY_CI_RECEIPTS")) != 0 {
+		t.Fatalf("unavailable epoch wrote a record or did not refresh: HTTP %d, refreshes %d", code, refreshes)
+	}
+	recoverCache = true
+	if code := send(); code != http.StatusOK || refreshes != 2 {
+		t.Fatalf("the later request did not recover a missed creation advisory: HTTP %d, refreshes %d", code, refreshes)
+	}
+	receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
+	if len(receipts) != 1 {
+		t.Fatalf("got %d receipts, want exactly one", len(receipts))
+	}
+	receipt, err := contracts.DecodeGitHubCIReceipt(receipts[0].Subject, envelopeOf(t, receipts[0]))
+	if err != nil || receipt.RawEpoch != actual {
+		t.Fatalf("refreshed receipt: %+v, %v; want epoch %d", receipt, err, actual)
+	}
+}
+
 func TestUnfollowedCIDeliveryStillStoresADispatchReceipt(t *testing.T) {
 	t.Parallel()
 	const receiptStream = "ENVOY_CI_RECEIPTS"
 	const receiptSubject = "envoy.ci.receipts.scrubbed-login-2.Hello-World.workflow_job.completed"
-	rig := newCILaneRig(t, nil, WithCICopies(true), WithCILane(nil, nil), WithCISessionFollowers(nil))
-	addCopyStream(t, rig.js, 12*time.Hour)
+	var epoch int64
+	rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, nil), WithCILane(nil, nil), WithCISessionFollowers(nil))
+	epoch = addCopyStream(t, rig.js, 12*time.Hour)
 	delivery := uuid.NewString()
 	for range 2 {
 		if rec := rig.postFrom(t, "workflow_job", delivery, recordedJob(t, "completed"), "", ""); rec.Code != http.StatusOK {
@@ -132,7 +229,7 @@ func TestUnfollowedCIDeliveryStillStoresADispatchReceipt(t *testing.T) {
 	item := envelopeOf(t, receipts[0])
 	receipt, err := contracts.DecodeGitHubCIReceipt(receipts[0].Subject, item)
 	if err != nil || receipts[0].Subject != receiptSubject || receipts[0].Header.Get("Nats-TTL") != "" ||
-		receipt.RawStream != "ENVOY_CI_COPIES" || receipt.RawSequence != copies[0].Sequence || receipt.DeliveryGUID != delivery {
+		receipt.RawStream != "ENVOY_CI_COPIES" || receipt.RawSequence != copies[0].Sequence || receipt.RawEpoch != epoch || receipt.DeliveryGUID != delivery {
 		t.Fatalf("Dispatch receipt does not name the acknowledged copy: %+v, %v", receipt, err)
 	}
 	info, err := rig.js.StreamInfo(receiptStream, testnats.MaxWait(t))
@@ -153,13 +250,16 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 			registry := metrics.New()
 			const metric = "test_ci_copy_bytes"
 			sizes := registry.NewHistogram(metric, "File-store size of each CI copy.", []float64{1024, 16384})
-			rig := newCILaneRig(t, nil, WithCICopies(true), WithCILane(nil, nil), WithCICopySizeHistogram(sizes))
-			if _, err := rig.js.AddStream(&nats.StreamConfig{
+			var epoch int64
+			rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, nil), WithCILane(nil, nil), WithCICopySizeHistogram(sizes))
+			copyInfo, err := rig.js.AddStream(&nats.StreamConfig{
 				Name: copyStream, Subjects: []string{"envoy.ci.copies.>"}, MaxAge: 12 * time.Hour,
 				Retention: nats.LimitsPolicy, Discard: nats.DiscardNew,
-			}); err != nil {
+			})
+			if err != nil {
 				t.Fatal(err)
 			}
+			epoch = copyInfo.Created.UnixMicro()
 			body := recordedJob(t, "completed")
 			if oversize {
 				body = bodyVariant(t, body, func(b map[string]any) {
@@ -219,11 +319,12 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 			var identity struct {
 				RawStream   string `json:"raw_stream"`
 				RawSequence uint64 `json:"raw_sequence"`
+				RawEpoch    int64  `json:"raw_epoch"`
 				Body        json.RawMessage
 			}
 			for _, msg := range []*nats.RawStreamMsg{reference, receipt} {
 				if err := json.Unmarshal([]byte(envelopeOf(t, msg).Payload), &identity); err != nil ||
-					identity.RawStream != copyStream || identity.RawSequence != raw.Sequence || len(identity.Body) != 0 {
+					identity.RawStream != copyStream || identity.RawSequence != raw.Sequence || identity.RawEpoch != info.Created.UnixMicro() || len(identity.Body) != 0 {
 					t.Fatalf("%s does not name the stored copy without a body: %+v, %v", msg.Subject, identity, err)
 				}
 				t.Logf("%s: subject + JetStream headers + stored envelope = %d bytes", msg.Subject,
@@ -261,8 +362,9 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 	} {
 		for _, action := range family.actions {
 			t.Run(family.event+"/"+action, func(t *testing.T) {
-				rig := newCILaneRig(t, nil, WithCICopies(true), WithCILane(nil, nil), WithCISessionFollowers(nil))
-				addCopyStream(t, rig.js, 12*time.Hour)
+				var epoch int64
+				rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, nil), WithCILane(nil, nil), WithCISessionFollowers(nil))
+				epoch = addCopyStream(t, rig.js, 12*time.Hour)
 				body := githubFixtureBody(t, "recorded/"+family.event+"-"+action+".json")
 				post(t, rig, family.event, body)
 				messages := rig.streamMessages(t, copyStream)
@@ -293,8 +395,9 @@ func TestMeasureStoredCICopyExamples(t *testing.T) {
 			continue
 		}
 		t.Run("ceiling/"+row.name, func(t *testing.T) {
-			rig := newCILaneRig(t, nil, WithCICopies(true), WithCILane(nil, nil), WithCISessionFollowers(nil))
-			addCopyStream(t, rig.js, 12*time.Hour)
+			var epoch int64
+			rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, nil), WithCILane(nil, nil), WithCISessionFollowers(nil))
+			epoch = addCopyStream(t, rig.js, 12*time.Hour)
 			limit := rig.client.Conn.MaxPayload()
 			if limit <= 0 {
 				t.Fatal("the broker did not report a payload limit")
@@ -344,9 +447,10 @@ func TestEachCIDeliveryIsStoredOnceOnItsGitHubLaneCISubject(t *testing.T) {
 	for _, row := range ciCopyDeliveries(t) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newCILaneRig(t, smallStream, WithCICopies(true))
+			var epoch int64
+			rig := newCILaneRig(t, smallStream, WithCICopies(true, func() int64 { return epoch }, nil))
 			if row.copy != "" {
-				addCopyStream(t, rig.js, 12*time.Hour)
+				epoch = addCopyStream(t, rig.js, 12*time.Hour)
 			}
 			delivery := uuid.NewString()
 			for attempt := range 2 {
@@ -482,8 +586,9 @@ func TestAStatusFromAnyWebhookButTheAppsPublishesNoCopy(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newCILaneRig(t, smallStream, WithCICopies(true))
-			addCopyStream(t, rig.js, 12*time.Hour)
+			var epoch int64
+			rig := newCILaneRig(t, smallStream, WithCICopies(true, func() int64 { return epoch }, nil))
+			epoch = addCopyStream(t, rig.js, 12*time.Hour)
 			if rec := rig.postFrom(t, "status", uuid.NewString(), body, row.targetType, row.targetID); rec.Code != http.StatusOK {
 				t.Fatalf("status = %d %q, want 200", rec.Code, rec.Body.String())
 			}
@@ -521,7 +626,7 @@ func TestACopyThatIsNotStoredIsAnswered503AfterTheRecordAndTheEnvelopes(t *testi
 			t.Parallel()
 			publisher := &copyFailingPublisher{copyErr: errors.New("the test's bus stores no copy")}
 			recorder := &mockRecorder{}
-			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true), WithStatusApp(ciCopyStatusApp))
+			handler := GitHubHandler("s", "@legion", "", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies(), WithStatusApp(ciCopyStatusApp))
 			delivery := uuid.NewString()
 			if rec := serveSigned(handler, row.event, delivery, row.body, "integration", ciCopyStatusApp); rec.Code != http.StatusServiceUnavailable {
 				t.Fatalf("status = %d %q, want 503", rec.Code, rec.Body.String())
@@ -552,7 +657,7 @@ func TestACICopyPublishFailureCountsTowardThePublishFailureAlarm(t *testing.T) {
 	logged := captureDatedLog(t)
 	publisher := &copyFailingPublisher{copyErr: errors.New("CI copy publish unavailable")}
 	handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{},
-		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true))
+		bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies())
 	post := serveSigned(handler, contracts.GithubWorkflowJob, sharedDelivery, recordedJob(t, "completed"), "", "")
 	if post.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d %q, want 503", post.Code, post.Body.String())
@@ -581,9 +686,10 @@ func TestCICopyReferenceAlsoUsesTheFormerRepositorySubject(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newCILaneRig(t, nil, WithCICopies(true), WithCILane(nil, nil))
+			rig := newCILaneRig(t, nil, WithCILane(nil, nil))
+			var epoch int64
 			if row.provision {
-				addCopyStream(t, rig.js, 12*time.Hour)
+				epoch = addCopyStream(t, rig.js, 12*time.Hour)
 			}
 			const sha = "abcdef1234567890abcdef1234567890abcdef12"
 			const rawSubject = "envoy.ci.copies.acme.widgets.workflow_job.completed"
@@ -595,7 +701,7 @@ func TestCICopyReferenceAlsoUsesTheFormerRepositorySubject(t *testing.T) {
 				t.Fatal(err)
 			}
 			rig.handler = GitHubHandler("s", "@legion", "", ghrename.Publishing(rig.client, renames, logging.New("test")), &mockRecorder{},
-				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true), WithCISessionFollowers(alwaysFollowCI))
+				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithCICopies(true, func() int64 { return epoch }, nil), WithCISessionFollowers(alwaysFollowCI))
 			if row.huge {
 				body = append(body[:len(body)-1], []byte(`,"output":"`+strings.Repeat("z", int(rig.client.Conn.MaxPayload()))+`"}`)...)
 			}
@@ -678,7 +784,7 @@ func TestCICopyReferenceAlsoUsesTheFormerRepositorySubject(t *testing.T) {
 				t.Fatal("raw copy no longer holds the signed body")
 			}
 			receiptPayload := envelopeOf(t, receipt).Payload
-			want := fmt.Sprintf(`{"repository":{"full_name":"acme/widgets","id":900},"head_sha":%q,"kind":"workflow_job","object_id":612,"attempt":3,"raw_stream":"ENVOY_CI_COPIES","raw_sequence":%d}`, sha, raw.Sequence)
+			want := fmt.Sprintf(`{"repository":{"full_name":"acme/widgets","id":900},"head_sha":%q,"kind":"workflow_job","object_id":612,"attempt":3,"raw_stream":"ENVOY_CI_COPIES","raw_sequence":%d,"raw_epoch":%d}`, sha, raw.Sequence, epoch)
 			if receiptPayload != want {
 				t.Errorf("receipt = %s\nwant      %s", receiptPayload, want)
 			}
@@ -692,8 +798,9 @@ func TestCICopyStatusContextSize(t *testing.T) {
 	const receiptTopic = "notifications.github.example-org.Hello-World.ci.receipt"
 	post := func(value string) (stored *nats.RawStreamMsg, limit int) {
 		t.Run(fmt.Sprintf("context-%d-bytes", len(value)), func(t *testing.T) {
-			rig := newCILaneRig(t, nil, WithCICopies(true), WithCILane(nil, nil))
-			addCopyStream(t, rig.js, 12*time.Hour)
+			var epoch int64
+			rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, nil), WithCILane(nil, nil))
+			epoch = addCopyStream(t, rig.js, 12*time.Hour)
 			limit = int(rig.client.Conn.MaxPayload())
 			body := bodyVariant(t, githubFixtureBody(t, "status-example.json"), func(b map[string]any) {
 				b["context"] = value
