@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test", "bun_typecheck_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load(":test-inputs.bzl", "envoy_bun_test")
@@ -240,21 +240,14 @@ bun_test(
     script = None,
 )
 
-bun_script_test(
+bun_typecheck_test(
     name = "typecheck",
     size = "small",
-    command = [
-        "bun",
-        "x",
-        "tsc",
-        "--noEmit",
-    ],
-    data = _TEST_DATA + _CONTRACT_FIXTURES + _TEST_SUPPORT + glob(["**/*.test.ts"]) + [
+    srcs = _TEST_DATA + _CONTRACT_FIXTURES + _TEST_SUPPORT + glob(["**/*.test.ts"]) + [
         "test/nats-wss.integration.ts",
         "test/session-stall.ts",
     ],
     overlay = API_GENERATED,
-    tools = ["node"],
 )
 
 bun_script_test(

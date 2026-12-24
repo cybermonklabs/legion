@@ -11,6 +11,10 @@ bun_test: one `bun test` run of a workspace package (or of one test directory ou
   loads them into the test's Docker first.
 bun_script_test: one other step of a package that a job runs (typecheck, build, lint, pack, ...),
   as `bun run <script>` or as its own command, named after the step.
+bun_typecheck_test: a package's `bun x tsc --noEmit` as a validation action: the target's
+  `_validation` output group holds the stamp tsc's action writes, so Bazel runs tsc whenever it
+  builds the target, a `bazel test` of it among those runs, and a type error fails that build; its
+  test's own run does nothing.
 bun_build: a package script that writes a directory (a web app's bundle), as a build action whose
   output is that directory, so the targets that read it hold its bytes and the remote cache holds
   the build.
@@ -26,9 +30,9 @@ install reads), the install's declared store (or its archive for `store_in_copy`
 their package's own package.json, not every workspace's manifest: an edit to a field no install
 reads (a script, a version, a note) reruns only the targets that hold that manifest themselves,
 those of its package and those that read it by path, which name it. A deadline bounds
-the whole run through //bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and
-bazel/bun/output.sh and the declared @bun_checkout//:install archive to publish the install into
-their build copy.
+the whole run through //bazel/sh:deadline.sh. bun_build, bun_output and bun_typecheck_test use
+bazel/bun/build.sh, bazel/bun/output.sh and bazel/bun/typecheck.sh and the declared
+@bun_checkout//:install archive to publish the install into their build copy.
 
 A test with `tools` (bazel/tools/defs.bzl's TOOLS) runs the runner under
 //bazel/tools:with-tools.sh, which puts each declared tool first on PATH and sets its variables to
@@ -419,6 +423,9 @@ def bun_script_test(
         fail("bun_script_test %s: command replaces script and bun_args" % name)
     _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, store_in_copy = store_in_copy, **kwargs)
 
+def _bun_build_memory_1800(_os, _inputs_size):
+    return {"cpu": 1, "memory": 1800}
+
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}
 
@@ -429,6 +436,7 @@ def _bun_build_memory_5600(_os, _inputs_size):
     return {"cpu": 1, "memory": 5600}
 
 _BUN_BUILD_MEMORY = {
+    1800: _bun_build_memory_1800,
     2300: _bun_build_memory_2300,
     2700: _bun_build_memory_2700,
     5600: _bun_build_memory_5600,
@@ -560,3 +568,89 @@ bun_output = rule(
     },
     doc = "A directory a command writes outside its copy of the declared files, run with the pinned Bun and the workspace's install.",
 )
+
+def _bun_typecheck_test_impl(ctx):
+    sources = {}
+    for file in ctx.files.srcs + ctx.files._install_inputs:
+        if not file.is_source:
+            fail("%s: %s is built by another target, and bun_typecheck_test copies source files by their paths from the root: give a built tree as overlay" % (ctx.label, file.short_path))
+        sources[file.path] = file
+    listing = ctx.actions.declare_file(ctx.label.name + ".files")
+    ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
+    stamp = ctx.actions.declare_file(ctx.label.name + ".typechecked")
+    overlay = ctx.file.overlay
+    ctx.actions.run(
+        executable = ctx.executable._typecheck,
+        arguments = [
+            ctx.file._bun.path,
+            ctx.file._node.path,
+            ctx.file._publisher.path,
+            ctx.file._install_archive.path,
+            ctx.label.package,
+            listing.path,
+            overlay.path if overlay else "",
+            stamp.path,
+        ],
+        inputs = depset(
+            [listing, ctx.file._bun, ctx.file._node, ctx.file._publisher] + sources.values() + ([overlay] if overlay else []),
+            transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
+        ),
+        outputs = [stamp],
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "BunTypecheck",
+        progress_message = "Typechecking %%{label} (bun x tsc --noEmit in %s)" % ctx.label.package,
+        resource_set = _BUN_BUILD_MEMORY.get(ctx.attr.memory),
+    )
+    executable = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(executable, "#!/usr/bin/env bash\nexit 0\n", is_executable = True)
+    return [
+        DefaultInfo(executable = executable),
+        OutputGroupInfo(_validation = depset([stamp])),
+    ]
+
+_bun_typecheck_test = rule(
+    implementation = _bun_typecheck_test_impl,
+    attrs = {
+        "srcs": attr.label_list(
+            allow_files = True,
+            mandatory = True,
+            doc = "Every file tsc reads, each a source file, copied under its path from the root.",
+        ),
+        "overlay": attr.label(
+            allow_single_file = True,
+            doc = "A directory whose files are copied onto the workspace at their paths from the root.",
+        ),
+        "memory": attr.int(
+            default = 0,
+            values = [0] + sorted(_BUN_BUILD_MEMORY.keys()),
+            doc = "The MB of memory tsc holds at its peak, reserved from Bazel's local resources; 0 for Bazel's 250 MB.",
+        ),
+        "_typecheck": attr.label(default = "//bazel/bun:typecheck.sh", executable = True, cfg = "exec", allow_single_file = True),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+        "_node": attr.label(default = "//bazel/tools:node", allow_single_file = True, cfg = "exec"),
+        "_install_archive": attr.label(default = "@bun_checkout//:install", allow_single_file = True),
+        "_install_inputs": attr.label(default = "//:bun_install_inputs"),
+        "_publisher": attr.label(default = "//bazel/tools:bun-checkout.sh", allow_single_file = True),
+    },
+    test = True,
+    doc = "The package's `bun x tsc --noEmit` as a validation action; bun_typecheck_test's rule.",
+)
+
+def bun_typecheck_test(name, srcs, **kwargs):
+    """The package's `bun x tsc --noEmit` as the validation action of a test target.
+
+    tsc runs with the pinned Bun and Node and the workspace's install whenever Bazel builds the
+    target, so a `bazel test` of it, on every CI route that selects it, fails on a type error. The
+    test's own run does nothing, and its result holds no tsc output.
+
+    Args:
+      name: the step's name, typecheck.
+      srcs: every file tsc reads, each a source file; a label given twice is taken once.
+      **kwargs: overlay (a directory whose files are copied onto the copy's root at their paths from
+        it, as bun_build's), memory (the MB tsc holds at its peak: 0, or a size bun_build takes),
+        and the attributes of every test (size, tags).
+    """
+    named = {}
+    for label in srcs:
+        named.setdefault(_canonical(label), label)
+    _bun_typecheck_test(name = name, srcs = named.values(), **kwargs)

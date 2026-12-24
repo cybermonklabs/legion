@@ -1,5 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test", "bun_typecheck_test")
 load("//bazel/go:defs.bzl", "all_files", "go_binary")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
@@ -364,16 +364,10 @@ bun_test(
     ],
 )
 
-bun_script_test(
+bun_typecheck_test(
     name = "typecheck",
     size = "small",
-    command = [
-        "bun",
-        "x",
-        "tsc",
-        "--noEmit",
-    ],
-    data = _PLUGIN_SOURCES + _COMPILED + glob([
+    srcs = _PLUGIN_SOURCES + _COMPILED + glob([
         "**/*.test.ts",
         "scripts/**/*.ts",
         "test/**/*.ts",
@@ -381,9 +375,8 @@ bun_script_test(
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
     ],
+    memory = 1800,
     overlay = API_GENERATED,
-    tags = ["resources:memory:1800"],
-    tools = ["node"],
 )
 
 bun_script_test(
