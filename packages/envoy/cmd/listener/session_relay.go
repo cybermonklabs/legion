@@ -1051,6 +1051,9 @@ func (m *sessionRelays) loop() {
 }
 
 func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
+	if relayAppliedHook != nil {
+		defer relayAppliedHook(sessionID, notice)
+	}
 	event := notice.event
 	run := m.relays[sessionID]
 	if ours, why, revision := m.wanted(sessionID); !ours {
@@ -1560,6 +1563,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		settleLost = m.settleFilter(locked, sessionID, revision)
 	}
 	unlock()
+	if relayRestartUnlockedHook != nil {
+		relayRestartUnlockedHook(sessionID, at, errors.Join(err, settleLost))
+	}
 	if err == nil && settleLost == nil {
 		run.restartedAt.Store(at)
 	}
