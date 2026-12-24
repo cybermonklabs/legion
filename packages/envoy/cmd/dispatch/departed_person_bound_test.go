@@ -30,14 +30,22 @@ import (
 )
 
 // TestAHoldIsAppliedWithinTheBound probes each credential on its own one-second slots from R, the
-// moment the row's bound runs from, to the first slot after the bound. A request is admitted when
-// its credential check passes, and the server records that moment for each probe: Dispatch's
-// BrokerTokenAdmitted for the broker token, the broker's Admitted for introspection and the
-// session route. The pass rule:
+// moment the row's bound runs from, to the first slot after the bound. The probed paths are the
+// held person's broker token at Dispatch (GET /api/v1/whoami with DPoP), broker introspection of
+// that token, the session route at the broker (GET /v1/enrollments/self), and the person's personal
+// dsp_ token at Dispatch (GET /api/v1/whoami with Bearer). A request is admitted when its credential
+// check passes, and the server records that moment for each probe: Dispatch's BrokerTokenAdmitted
+// for the broker token, the broker's Admitted for introspection and the session route. The personal
+// token's check has no such hook, so a 200 answer to it is recorded when Dispatch's handler reports
+// finishing, which is no earlier than its check passed. The pass rule:
 //  1. every scheduled probe starts;
-//  2. no probe's credential check passes after the bound, or after the first refusal completed, at the moment the server records for it;
+//  2. no request is admitted later than the bound after R: no probe's credential check passes after the bound, at the moment the server records for it;
 //  3. at least one probe that starts after the bound completes and is refused;
 //  4. if any gap between consecutive probe starts after R exceeds 2 s, if no probe satisfies (3), or if any probe's server-side result is still unknown when its wait ends, the run reports INCONCLUSIVE with the reason: a distinct result (`t.Skip` is not acceptable; fail with a message beginning `INCONCLUSIVE:` and the reason, so CI shows it and nobody reads it as a pass).
+//
+// Rule 2 is R5's deadline alone: a request admitted after another probe was refused, but before the
+// bound, meets R5, since the broker's 30-second answer cache, the 5-second introspection cache and
+// 5 seconds in flight may each still admit it.
 //
 // The row reads the servers' records only after every probe's handler has finished. Each handler
 // reports when it finishes: Dispatch's when its ServeHTTP returns in the in-process transport, the
@@ -115,7 +123,8 @@ func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 // the window closed, while the window's cause was the cutoff; or it was never claimed and either the
 // step's next claim failed with a context error under that cause, or the step ended with its window
 // closed by that cause after a successful claim. A row whose own broker call timed out is
-// INCONCLUSIVE. Ada's probes follow TestAHoldIsAppliedWithinTheBound's pass rule.
+// INCONCLUSIVE. Ada's session route at the broker and her personal token at Dispatch are probed by
+// TestAHoldIsAppliedWithinTheBound's pass rule.
 func TestAHoldIsAppliedWithinTheBoundByThePass(t *testing.T) {
 	t.Run("worst schedule", testHoldBoundWorstSchedule)
 	t.Run("compiled default sweep", testHoldBoundCompiledDefaultSweep)
@@ -265,7 +274,8 @@ func testHoldBoundWorstSchedule(t *testing.T) {
 		asks[i] = r.personAccessAsks(email)
 	}
 
-	inconclusive := pollBoundReads(t, r.admissions, ada.email, claim.at, arrived.Add(time.Second), refusalBound, []boundRead{boundSessionRead(r, ada)})
+	inconclusive := pollBoundReads(t, r.admissions, ada.email, claim.at, arrived.Add(time.Second), refusalBound,
+		[]boundRead{boundSessionRead(r, ada), boundPersonalTokenRead(r, ada)})
 	result := receiveBound(t, results, time.Now().Add(time.Second), "the membership pass result")
 	n := result.counts
 	if n.Confirmed != len(ahead) || n.Held != 1 || n.Kept != 0 || n.CouldNotAsk != 0 {
@@ -534,6 +544,7 @@ func receiveBound[T any](t *testing.T, values <-chan T, deadline time.Time, even
 
 func boundCredentials(r *credentialsRig, email string) *rigPerson {
 	p := r.signIn(email)
+	r.mintPersonalToken(p)
 	r.mintMachineLogin(p)
 	r.enrollSession(p)
 	r.mintBrokerToken(p)
@@ -546,7 +557,7 @@ type boundRead struct {
 }
 
 func boundReads(r *credentialsRig, p *rigPerson) []boundRead {
-	dispatch := &http.Client{Transport: cipherclient.NewDPoPTransport(p.machineKey, boundRouterTransport{r.handler, r.admissions})}
+	dispatch := &http.Client{Transport: cipherclient.NewDPoPTransport(p.machineKey, boundRouterTransport{handler: r.handler, admissions: r.admissions})}
 	broker := &http.Client{Transport: r.transport}
 	return []boundRead{
 		{"broker token at Dispatch", func(ctx context.Context) (bool, error) {
@@ -587,12 +598,30 @@ func boundReads(r *credentialsRig, p *rigPerson) []boundRead {
 			return a.Held, nil
 		}},
 		boundSessionRead(r, p),
+		boundPersonalTokenRead(r, p),
 	}
 }
 
+func boundPersonalTokenRead(r *credentialsRig, p *rigPerson) boundRead {
+	dispatch := &http.Client{Transport: boundRouterTransport{handler: r.handler, admissions: r.admissions, recordsA200: true}}
+	return boundRead{"personal token at Dispatch", func(ctx context.Context) (bool, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rigOrigin+"/api/v1/whoami", nil)
+		if err != nil {
+			return false, err
+		}
+		req.Header.Set("Authorization", "Bearer "+p.dsp)
+		status, body, err := boundRequest(dispatch, req)
+		if err != nil {
+			return false, err
+		}
+		return boundHeld(answerOf(status, body), http.StatusUnauthorized)
+	}}
+}
+
 type boundRouterTransport struct {
-	handler    http.Handler
-	admissions *boundAdmissions
+	handler     http.Handler
+	admissions  *boundAdmissions
+	recordsA200 bool
 }
 
 func (r boundRouterTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -600,6 +629,9 @@ func (r boundRouterTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	finished := r.admissions.handle(id)
 	response := httptest.NewRecorder()
 	r.handler.ServeHTTP(response, req)
+	if r.recordsA200 && response.Code == http.StatusOK {
+		r.admissions.note(id)
+	}
 	finished()
 	return response.Result(), nil
 }
@@ -964,18 +996,9 @@ func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Ti
 			failed = true
 			break
 		}
-		if !sample.recorded {
-			continue
-		}
-		if sample.admitted.After(deadline) {
+		if sample.recorded && sample.admitted.After(deadline) {
 			t.Errorf("%s's %s: a request that started at second %.3f passed its credential check at second %.3f, after the %s bound%s",
 				email, name, second(sample.started), second(sample.admitted), deadline.Sub(start), sample.answerNote())
-			failed = true
-			break
-		}
-		if !firstRefusal.IsZero() && sample.admitted.After(firstRefusal) {
-			t.Errorf("%s's %s: a request that started at second %.3f passed its credential check at second %.3f, after its first refusal completed at second %.3f%s",
-				email, name, second(sample.started), second(sample.admitted), second(firstRefusal), sample.answerNote())
 			failed = true
 			break
 		}
