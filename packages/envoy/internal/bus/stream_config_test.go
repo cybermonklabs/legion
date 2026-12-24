@@ -65,9 +65,6 @@ func (js *streamInfoJetStream) PurgeStream(_ string, opts ...nats.JSOpt) error {
 	return nil
 }
 
-// heldNoConsumer is the page sender of the stream's consumer names for a start whose stream holds
-// no consumer, or that moves no role lane and so lists none: one page with none, as the server
-// answers a stream with none (TestCaptureConsumerNamesPages' empty page), which ends the list.
 func heldNoConsumer(context.Context, int) (consumerNamesPage, error) {
 	return consumerNamesPage{Limit: namesPage}, nil
 }
@@ -180,7 +177,7 @@ func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testin
 func TestStreamKeepsDirectSendReceiptsAndGitHubRateEvents(t *testing.T) {
 	t.Parallel()
 	subjects := StreamCarriedSubjects()
-	filters := retentionFilters(subjects)
+	filters := RetentionDurableConfig().FilterSubjects
 	for _, lane := range []string{"envoy.private.direct_send.>", "notifications.envoy.github_rate.>"} {
 		if !slices.Contains(subjects, lane) {
 			t.Errorf("stream generation %d does not carry %s", streamConfigGeneration, lane)
