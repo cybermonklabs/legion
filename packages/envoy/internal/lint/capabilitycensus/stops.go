@@ -260,6 +260,23 @@ type Census struct {
 	// package's pass reports a place a value of such a type can outlive its run (scopedEscapes), and
 	// an entry that names no type of its package.
 	RequestScoped map[string]string
+	// RequestStrips are the functions that answer the context they are handed with nil under a
+	// context key of RequestScoped, by the census's name ("store.WithoutRequestWriteCommit"), each
+	// with that key. Work that a runner can run for a request other than the one whose code hands
+	// it over must not commit under that request's steps. So the pass of each package of the
+	// Dispatch server (internal/dispatch, cmd/dispatch) reports each function literal that
+	// captures a context (a context.Context or an *http.Request) and hands it to anything but one
+	// of these functions, where the literal is handed to a method of a singleflight.Group, handed
+	// to sync.Once.Do on a value that is not the function's own, sent on a channel, or stored in
+	// anything but the function's own: a local, a field of a struct value a local holds, or a field
+	// of a value of a type RequestScoped names (sharedWorkFaults). A literal held by a local counts,
+	// and so does one in a composite literal, an append or a sync.OnceFunc, OnceValue or
+	// OnceValues; any other function value is held to nothing. A go statement and a
+	// context.WithoutCancel copy run the request's own work and are held to nothing here. The pass
+	// of the package that declares a key reports an entry of it that names no function of that
+	// package, and one with a return that is not context.WithValue of the key and nil, or such a
+	// call of another key over another entry's call.
+	RequestStrips map[string]string
 	// Admission is why the walk of routeLayers that answers a covered route whose declaration
 	// names no controller rule leaves out routeLayers' installers (Admission).
 	Admission Admission
@@ -677,6 +694,7 @@ var Stops = Census{
 	Seams:          testSeams,
 	BatchCallbacks: batchCallbacks,
 	RequestScoped:  requestScoped,
+	RequestStrips:  requestStrips,
 	Admission:      admission,
 	NotFoundReads:  notFoundReads,
 	Mappings:       mappings,

@@ -206,7 +206,7 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err
 			}
-			flight, err := i.flight(ctx, project, repo)
+			flight, err := i.flight(store.WithoutRequestWriteCommit(ctx), project, repo)
 			flight.err = err
 			i.ended.record(key, flight)
 			return flight, err

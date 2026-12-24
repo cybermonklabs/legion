@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -399,7 +400,7 @@ func (c *Cache) joinOnce(ctx context.Context, key cacheKey, generation int64, re
 				err = fmt.Errorf("identity read panicked: %v\n%s", recovered, stack)
 			}
 		}()
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), identityReadTimeout)
+		readCtx, cancel := context.WithTimeout(context.WithoutCancel(store.WithoutRequestWriteCommit(ctx)), identityReadTimeout)
 		defer cancel()
 		answer, err := read(readCtx, start)
 		if err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) {

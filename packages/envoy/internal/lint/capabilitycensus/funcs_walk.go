@@ -358,19 +358,7 @@ func (c *checker) contextEscape(each caller) string {
 	if !isContext(info.TypeOf(each.call.expr)) {
 		return "in " + each.fn.function() + ", which keeps no context of the call's result the census can follow"
 	}
-	parents := map[ast.Node]ast.Node{}
-	var stack []ast.Node
-	ast.Inspect(each.fn.body, func(visited ast.Node) bool {
-		if visited == nil {
-			stack = stack[:len(stack)-1]
-			return true
-		}
-		if len(stack) > 0 {
-			parents[visited] = stack[len(stack)-1]
-		}
-		stack = append(stack, visited)
-		return true
-	})
+	parents := program.ParentsIn(each.fn.body)
 	var queue []*types.Var
 	held := map[*types.Var]bool{}
 	use := func(expression ast.Expr) string {
