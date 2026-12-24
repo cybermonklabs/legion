@@ -9,7 +9,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/e2e/mockmodel",
     visibility = ["//visibility:private"],
-    deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
+    deps = [
+        "//packages/envoy/agentloop/requestcheck",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
 )
 
 go_binary(
@@ -20,8 +23,11 @@ go_binary(
 
 go_test(
     name = "mockmodel_test",
-    size = "small",
-    srcs = ["billing_test.go"],
+    size = "small",  # keep
+    srcs = [
+        "billing_test.go",
+        "request_test.go",
+    ],
     deadline = 45,
     embed = [":mockmodel_lib"],
     deps = [

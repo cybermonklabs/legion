@@ -37,8 +37,9 @@ type Rule struct {
 
 // Step is one reply: Text, then a call of each tool in Calls. A step with no calls ends the turn.
 // Repeat stands for that many copies of the step. DelayMS holds the reply back. Fail answers with
-// a provider failure instead: overloaded (529), rate_limit (429), server (500), or cut, a stream
-// that breaks after part of its text. Stop sets the stop reason of a step with no calls, such as
+// a provider failure instead: overloaded (529), rate_limit (429), server (500),
+// history_refused (400), or cut, a stream that breaks after part of its text. Stop sets the
+// stop reason of a step with no calls, such as
 // refusal or max_tokens; end_turn when empty.
 type Step struct {
 	Text    string `yaml:"text"`
@@ -86,9 +87,9 @@ func loadScenario(path string) (Scenario, error) {
 func checkSteps(steps []Step) error {
 	for i, st := range steps {
 		switch st.Fail {
-		case "", "overloaded", "rate_limit", "server", "cut":
+		case "", "overloaded", "rate_limit", "server", "history_refused", "cut":
 		default:
-			return fmt.Errorf("step %d: fail %q is none of overloaded, rate_limit, server, cut", i, st.Fail)
+			return fmt.Errorf("step %d: fail %q is none of overloaded, rate_limit, server, history_refused, cut", i, st.Fail)
 		}
 		if st.Repeat < 0 {
 			return fmt.Errorf("step %d: repeat %d is negative", i, st.Repeat)

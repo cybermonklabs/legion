@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "requestcheck",
+    srcs = ["requestcheck.go"],
+    importpath = "github.com/sjawhar/envoy/agentloop/requestcheck",
+    visibility = ["//packages/daemon:__subpackages__"],  # keep
+)
+
+go_test(
+    name = "requestcheck_test",
+    size = "small",  # keep
+    srcs = ["requestcheck_test.go"],
+    embed = [":requestcheck"],
+)

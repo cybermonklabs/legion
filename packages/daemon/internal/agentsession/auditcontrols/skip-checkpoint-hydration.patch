@@ -13,4 +13,4 @@ diff --git a/packages/daemon/internal/agentsession/reqctx/reqctx.go b/packages/d
 +	return w, err
  }
  
- // Target is the model a request is for. A reply's opaque items (thinking signatures, encrypted
+ // Target is the destination of a request. ReplayScope binds opaque items to the

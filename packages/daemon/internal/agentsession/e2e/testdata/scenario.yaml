@@ -196,6 +196,10 @@ rules:
     match: e2e-turn-provider-error
     steps:
       - fail: server
+  - name: turn-history-refused
+    match: e2e-turn-history-refused
+    steps:
+      - fail: history_refused
   - name: turn-output-limit
     match: e2e-turn-output-limit
     steps:

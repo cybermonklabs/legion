@@ -104,6 +104,7 @@ const (
 	CodeClosed
 	CodeOutputLimit
 	CodeStepLimit
+	CodeHistoryRefused
 )
 
 // Fault is why a model call failed: FaultNone for a reply, else the turn code the failure ends the
@@ -121,6 +122,7 @@ const (
 	// FaultOutputLimit is a terminal stop on a partial reply, not a provider failure.
 	FaultOutputLimit
 	FaultStepLimit
+	FaultHistoryRefused
 )
 
 // Code is the turn code a failed model call ends its turn with.
@@ -138,6 +140,8 @@ func (f Fault) Code() TurnCode {
 		return CodeOutputLimit
 	case FaultStepLimit:
 		return CodeStepLimit
+	case FaultHistoryRefused:
+		return CodeHistoryRefused
 	}
 	return CodeProviderError
 }
@@ -147,9 +151,9 @@ var (
 	placementWords = [...]string{"executor", "driver"}
 	resultWords    = [...]string{"ok", "error", "cancelled", "timeout", "may_have_run", "not_started"}
 	codeWords      = [...]string{"done", "cancelled", "", "cost_limit", "context_overflow", "model_refused",
-		"provider_error", "refused_loop", "closed", "output_limit", "step_limit"}
+		"provider_error", "refused_loop", "closed", "output_limit", "step_limit", "history_refused"}
 	faultWords = [...]string{"none", "", "cost_limit", "context_overflow", "model_refused", "provider_error",
-		"refused_loop", "output_limit", "step_limit"}
+		"refused_loop", "output_limit", "step_limit", "history_refused"}
 )
 
 func word(words []string, v uint8) string {

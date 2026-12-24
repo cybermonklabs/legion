@@ -80,7 +80,7 @@ func Init(version int, state []byte) (State, error) {
 		Parent:  r.string(),
 		Turn:    r.int64(),
 		Phase:   Phase(r.enum(uint64(Ending))),
-		Code:    TurnCode(r.enum(uint64(CodeStepLimit))),
+		Code:    TurnCode(r.enum(uint64(CodeHistoryRefused))),
 		EndedBy: CallID(r.string()),
 		Step:    r.int64(),
 		Calling: r.bool(),
@@ -102,7 +102,7 @@ func Init(version int, state []byte) (State, error) {
 	s.Method = r.string()
 	s.CoversTo = r.int64()
 	s.Session = SessionState(r.enum(uint64(SessionClosed)))
-	s.EndCode = TurnCode(r.enum(uint64(CodeStepLimit)))
+	s.EndCode = TurnCode(r.enum(uint64(CodeHistoryRefused)))
 	s.Lost = r.bool()
 	if version >= 1 {
 		s.Shown = r.int64()

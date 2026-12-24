@@ -49,9 +49,11 @@ go_test(
     name = "driver_test",
     size = "small",  # keep
     srcs = [
+        "callids_test.go",
         "compaction_property_test.go",
         "compaction_test.go",
         "driver_test.go",
+        "history_test.go",
         "rig_test.go",
         "supervision_test.go",
     ],
@@ -86,6 +88,7 @@ go_test(
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/requestcheck",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",

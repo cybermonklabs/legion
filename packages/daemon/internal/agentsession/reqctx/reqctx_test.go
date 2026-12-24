@@ -25,6 +25,7 @@ type script struct {
 	t      *testing.T
 	events []event.Event
 	built  int64
+	digest string
 }
 
 func (s *script) add(kind event.Kind, author event.Author, body any) int64 {
@@ -51,7 +52,7 @@ func (s *script) reply(model, text string, calls ...event.Item) int64 {
 	}
 	items = append(items, calls...)
 	return s.add(event.KindModelReply, event.AuthorDriver, event.ModelReply{Provider: "anthropic", API: string(agentloop.AnthropicMessages),
-		Model: model, Items: items, RequestSeq: s.built})
+		Model: model, Items: items, RequestSeq: s.built, ReplayScope: target.ReplayScope, ReplayHead: s.digest})
 }
 
 func (s *script) failedReply(model string) int64 {
@@ -87,7 +88,7 @@ var tools = []agentloop.ToolSpec{{Name: "bash", Description: "Runs a command.", 
 
 const model = "claude-test"
 
-var target = Target{API: agentloop.AnthropicMessages, Model: model}
+var target = Target{API: agentloop.AnthropicMessages, Model: model, ReplayScope: "anthropic-test-account"}
 
 func TestWorkspaceAndCheckpointTextAreLabeledAsHarnessNotices(t *testing.T) {
 	t.Parallel()
@@ -184,8 +185,8 @@ func TestPrefixStable(t *testing.T) {
 			}
 		}
 	}
-	if thoughts != 2 {
-		t.Errorf("the shaken window replays %d thoughts; want the 2 of the replies after the covered range, none of those it covers", thoughts)
+	if thoughts != 0 {
+		t.Errorf("the new prompt head replayed %d thoughts signed under the old head", thoughts)
 	}
 	if !reflect.DeepEqual(after[1].History, opened) {
 		t.Errorf("the second request of the new window is not prefix-stable:\n%s\nwant\n%s", render(after[1].History), text)
@@ -238,6 +239,7 @@ func prefixStableScript(t *testing.T) prefixScript {
 			t.Fatal(err)
 		}
 		requests = append(requests, req)
+		s.digest = req.HeadDigest
 		s.built = s.events[len(s.events)-1].Seq
 	}
 	whole := func() Window { return windowOf(t, open, s.events) }
@@ -553,11 +555,11 @@ func render(msgs []agentloop.Message) string {
 	return b.String()
 }
 
-// TestAReplyOfAnotherModelLosesItsOpaqueItems replays a reply's thinking only to the model that
-// wrote it: a fallback to another model gets the reply's text and calls, not its signature.
-func TestAReplyOfAnotherModelLosesItsOpaqueItems(t *testing.T) {
+// Anthropic Messages lets the provider decide whether an earlier signed block is
+// usable after a model, account or cloud-platform switch.
+func TestAnthropicThinkingCrossesModelAndAccountSwitches(t *testing.T) {
 	t.Parallel()
-	s := &script{t: t}
+	s := &script{t: t, digest: WindowHead(head(), tools).Digest}
 	s.input("Go.")
 	s.reply(model, "Done.")
 	for _, tc := range []struct {
@@ -565,7 +567,9 @@ func TestAReplyOfAnotherModelLosesItsOpaqueItems(t *testing.T) {
 		thinking bool
 	}{
 		{target, true},
-		{Target{API: agentloop.AnthropicMessages, Model: "claude-other"}, false},
+		{Target{API: agentloop.AnthropicMessages, Model: "claude-other"}, true},
+		{Target{API: agentloop.AnthropicMessages, Model: model, ReplayScope: "other-account"}, true},
+		{Target{API: agentloop.AzureAnthropic, Model: model}, true},
 		{Target{API: agentloop.OpenAIResponses, Model: model}, false},
 	} {
 		req, err := Build(WindowHead(head(), tools), Window{Events: s.events}, tc.target)
@@ -580,6 +584,42 @@ func TestAReplyOfAnotherModelLosesItsOpaqueItems(t *testing.T) {
 		}
 		if thinking != tc.thinking {
 			t.Errorf("target %+v: thinking replayed %v; want %v", tc.target, thinking, tc.thinking)
+		}
+	}
+}
+
+func TestResponsesReasoningIsBoundToItsRoute(t *testing.T) {
+	h := WindowHead(head(), tools)
+	s := &script{t: t}
+	s.input("Go.")
+	s.add(event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		API: string(agentloop.OpenAIResponses), Model: model, ReplayScope: "account", ReplayHead: h.Digest,
+		Items: []event.Item{
+			{Type: event.ItemReasoning, ID: "rs_x", EncryptedContent: "ciphertext"},
+			event.Text(event.RoleAssistant, "Done."),
+		},
+	})
+	for _, tc := range []struct {
+		target   Target
+		replayed bool
+	}{
+		{Target{API: agentloop.OpenAIResponses, Model: model, ReplayScope: "account"}, true},
+		{Target{API: agentloop.OpenAIResponses, Model: model, ReplayScope: "other-account"}, false},
+		{Target{API: agentloop.OpenAIResponses, Model: "different-model", ReplayScope: "account"}, false},
+		{Target{API: agentloop.AnthropicMessages, Model: model, ReplayScope: "account"}, false},
+	} {
+		req, err := Build(h, Window{Events: s.events}, tc.target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := false
+		for _, msg := range append(req.History, req.Input...) {
+			for _, block := range msg.Blocks {
+				got = got || block.Kind == agentloop.ReasoningBlock
+			}
+		}
+		if got != tc.replayed {
+			t.Errorf("target %+v: replayed = %v, want %v", tc.target, got, tc.replayed)
 		}
 	}
 }

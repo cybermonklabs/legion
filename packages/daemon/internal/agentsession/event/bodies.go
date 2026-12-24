@@ -36,7 +36,7 @@ type TurnStarted struct {
 
 // ModelReply is the body of KindModelReply: one complete reply. Model is the model the driver
 // asked for, ServedModel the one the provider says served it. Its raw provider output is the
-// event's Raw, replayed only to the same API kind and model.
+// event's Raw. ReplayScope binds opaque history to the route that received it.
 type ModelReply struct {
 	Turn        int    `json:"turn"`
 	Step        int    `json:"step"`
@@ -45,6 +45,8 @@ type ModelReply struct {
 	Model       string `json:"model"`
 	ServedModel string `json:"served_model"`
 	APIVersion  string `json:"api_version"`
+	ReplayScope string `json:"replay_scope,omitempty"`
+	ReplayHead  string `json:"replay_head,omitempty"`
 	Items       []Item `json:"items"`
 	Usage       Usage  `json:"usage"`
 	Finish      string `json:"finish"`
@@ -67,10 +69,19 @@ type Usage struct {
 
 // Fault is a provider's failure of a model call.
 type Fault struct {
-	Detail       string `json:"detail"`
-	Status       int    `json:"status"`
-	RetryAfterMS int64  `json:"retry_after_ms"`
+	Detail         string         `json:"detail"`
+	Status         int            `json:"status"`
+	RetryAfterMS   int64          `json:"retry_after_ms"`
+	HistoryRefusal HistoryRefusal `json:"history_refusal,omitempty"`
 }
+
+// HistoryRefusal records what the provider rejected, so another driver does not repeat it.
+type HistoryRefusal string
+
+const (
+	HistoryRefusedOpaque HistoryRefusal = "opaque"
+	HistoryRefusedPlain  HistoryRefusal = "plain"
+)
 
 // ToolPlanned is the body of KindToolPlanned: the call as the model wrote it, recorded before it
 // runs. EndsTurn marks a call whose result ends the turn once every result of its step is in.
@@ -160,11 +171,16 @@ type CompactionFailed struct {
 	Attempts []Attempt `json:"attempts"`
 	Usage    Usage     `json:"usage"`
 	Reason   string    `json:"reason"`
+	// HistoryRefusalSeq identifies the refused model reply this failed repair was for.
+	HistoryRefusalSeq int64 `json:"history_refusal_seq,omitempty"`
 }
 
 // ReasonNothingToCompact is a compaction_failed's reason when the core finds no exchange boundary
 // after the newest checkpoint.
 const ReasonNothingToCompact = "nothing_to_compact"
+
+// HistoryRecoveryNotice accompanies a checkpoint that replaces a refused window.
+const HistoryRecoveryNotice = "The provider refused the previous context window. The harness compacted it before this request. Earlier history may be summarized or shortened; the original remains in the session log."
 
 // Attempt is one compaction method that fell through, why, and what it spent.
 type Attempt struct {
@@ -253,6 +269,7 @@ const (
 	CodeModelRefused    TurnCode = "model_refused"
 	CodeProviderError   TurnCode = "provider_error"
 	CodeRefusedLoop     TurnCode = "refused_loop"
+	CodeHistoryRefused  TurnCode = "history_refused"
 	// CodeClosed ends a session that a close request ended: session_ended's code, never a turn's.
 	CodeClosed TurnCode = "closed"
 )
@@ -260,7 +277,7 @@ const (
 // turnCodes are the codes a turn_ended may carry.
 var turnCodes = []TurnCode{
 	CodeDone, CodeCancelled, CodeCostLimit, CodeContextOverflow, CodeModelRefused, CodeProviderError,
-	CodeRefusedLoop, CodeOutputLimit, CodeStepLimit,
+	CodeRefusedLoop, CodeOutputLimit, CodeStepLimit, CodeHistoryRefused,
 }
 
 // TurnCodes are the codes a turn_ended may carry, in a copy of the caller's own.
@@ -293,6 +310,8 @@ type Checkpoint struct {
 	Totals CheckpointTotals `json:"totals"`
 	// Usage is what the method that wrote this checkpoint spent.
 	Usage Usage `json:"usage"`
+	// HistoryRefusalSeq identifies the refused model reply that prompted this checkpoint.
+	HistoryRefusalSeq int64 `json:"history_refusal_seq,omitempty"`
 	// ChildEnd retains a completed child's notice until it can be published to its parent.
 	ChildEnd *SessionEnded `json:"child_end,omitempty"`
 }

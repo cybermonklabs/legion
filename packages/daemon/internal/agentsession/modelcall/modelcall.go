@@ -29,14 +29,18 @@ import (
 // request wrote its entry. ToolChanges limit the tools the model may call without changing Tools;
 // a route whose model cannot render them fails its attempt (Call).
 type Request struct {
-	System       string
-	History      []agentloop.Message
-	Input        []agentloop.Message
-	Prefix       *agentloop.RequestPrefix
-	Tools        []agentloop.ToolSpec
-	ToolChoice   agentloop.ToolChoice
-	ToolChanges  []agentloop.ToolChange
-	OutputTokens int
+	System     string
+	HeadDigest string
+	// RefusedHistory is set for a route that already rejected this window without opaque items.
+	// Keep the portable history, but do not send this window to that route again.
+	RefusedHistory bool
+	History        []agentloop.Message
+	Input          []agentloop.Message
+	Prefix         *agentloop.RequestPrefix
+	Tools          []agentloop.ToolSpec
+	ToolChoice     agentloop.ToolChoice
+	ToolChanges    []agentloop.ToolChange
+	OutputTokens   int
 	// MaxOutputTokens caps the combined answer and thinking allowance when the caller
 	// must leave room in a fixed-size context (for example a compaction summary).
 	MaxOutputTokens int
@@ -57,6 +61,7 @@ type Route struct {
 	agentdef.Route
 	Model               agentloop.Model
 	Account, APIVersion string
+	credentialScope     string
 	Entry               agentdef.ModelEntry
 }
 
@@ -73,7 +78,8 @@ func Routes(d agentdef.Deployment, def agentdef.Definition) ([]Route, error) {
 			return nil, err
 		}
 		p := d.Providers[r.Provider]
-		out[i] = Route{Route: r, Model: model, Account: p.Account, APIVersion: p.APIVersion, Entry: d.Entry(r)}
+		out[i] = Route{Route: r, Model: model, Account: p.Account, APIVersion: p.APIVersion, Entry: d.Entry(r),
+			credentialScope: p.TokenFile}
 	}
 	return out, nil
 }
@@ -87,10 +93,12 @@ type Session struct {
 // Attempt is one route tried: its result, or the error that kept the call from being made, and the
 // code the turn would end with if this were the last attempt (empty for a reply).
 type Attempt struct {
-	Route  Route
-	Result agentloop.CallResult
-	Err    error
-	Code   event.TurnCode
+	Route          Route
+	Result         agentloop.CallResult
+	Err            error
+	Code           event.TurnCode
+	HistoryRefusal event.HistoryRefusal
+	ReplayHead     string
 }
 
 // Answered reports whether the attempt brought a usable reply, including a reply whose prose
@@ -137,10 +145,13 @@ const tracerName = "github.com/sjawhar/legion/daemon/internal/agentsession/model
 // more than the route's known context window.
 var ErrContextWindow = errors.New("the request is larger than this model's context window")
 
-// Call tries routes in order until one answers, sending each the request build makes for it: a
-// reply's opaque items go only to the API kind and model that wrote them, so two routes' requests
-// can differ. inputTokens is the caller's estimate of the request's input tokens (0 for unknown):
-// a route whose deployment entry names a context window smaller than it is skipped, as an attempt
+// ErrHistoryNeedsCompaction is recorded without making another provider request.
+var ErrHistoryNeedsCompaction = errors.New("the provider already refused this context window; compact it before sending it again")
+
+// Call tries routes in order until one answers, sending each the history build projects for it.
+// A history refusal records the rejected prefix before retrying once without opaque items.
+// A route whose deployment entry names a context window smaller than inputTokens (0 if unknown)
+// is skipped as an attempt
 // with ErrContextWindow and the code context_overflow, with no request and no span, and the call
 // goes on to the next route. After each attempt, and before the next, it hands the attempt to
 // record, so the attempt is in the log before another model is called; an error from build or
@@ -189,7 +200,9 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 		}
 		skip := window > 0 && size > window
 		var a Attempt
-		if skip {
+		if req.RefusedHistory {
+			a = Attempt{Route: route, Code: event.CodeHistoryRefused, Err: ErrHistoryNeedsCompaction}
+		} else if skip {
 			a = Attempt{Route: route, Code: event.CodeContextOverflow,
 				Err: fmt.Errorf("%w: about %d input tokens, a window of %d", ErrContextWindow, size, window)}
 		} else if (c.RequirePrice || c.CostLimit > 0) && (route.Model.Price.Input <= 0 || route.Model.Price.Output <= 0) {
@@ -197,6 +210,31 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 				Err: errors.New("a model with no input or output price cannot use a turn's dollar budget")}
 		} else {
 			a = c.attempt(ctx, tracer, call, route, req)
+			if a.Code == event.CodeHistoryRefused {
+				plain, changed := withoutOpaque(req)
+				markHistoryRefusal(&a, changed)
+				if changed {
+					out.Attempts = append(out.Attempts, a)
+					c.Spent += a.Result.Step.Usage.CostUSD
+					if record != nil {
+						if err := record(a); err != nil {
+							return out, err
+						}
+					}
+					if ctx.Err() != nil {
+						out.Code = event.CodeCancelled
+						return out, nil
+					}
+					if c.CostLimit > 0 && c.Spent >= c.CostLimit {
+						out.Code = event.CodeCostLimit
+						return out, nil
+					}
+					a = c.attempt(ctx, tracer, call, route, plain)
+					if a.Code == event.CodeHistoryRefused {
+						markHistoryRefusal(&a, false)
+					}
+				}
+			}
 			if a.Code == event.CodeContextOverflow {
 				overflowWindow = window
 			}
@@ -217,7 +255,7 @@ func (c Client) Call(ctx context.Context, routes []Route, inputTokens int, build
 		if a.Code != event.CodeContextOverflow {
 			lastOtherCode = a.Code
 		}
-		if a.Code == event.CodeCancelled {
+		if a.Code == event.CodeCancelled || a.Code == event.CodeHistoryRefused && !req.RefusedHistory {
 			break
 		}
 	}
@@ -260,7 +298,7 @@ func (c Client) attempt(ctx context.Context, tracer trace.Tracer, call Caller, r
 		OnText:       req.OnText,
 		OnWait:       req.OnWait,
 	})
-	a := Attempt{Route: route, Result: result, Err: err}
+	a := Attempt{Route: route, Result: result, Err: err, ReplayHead: req.HeadDigest}
 	a.Code = code(ctx, a)
 	u := result.AttemptUsage()
 	span.SetAttributes(
@@ -327,6 +365,9 @@ func code(ctx context.Context, a Attempt) event.TurnCode {
 		if r.Status == 400 && overflowWords.MatchString(r.Detail) {
 			return event.CodeContextOverflow
 		}
+		if historyWasRefused(r) {
+			return event.CodeHistoryRefused
+		}
 	case agentloop.FaultRefusal, agentloop.FaultContentFilter:
 		return event.CodeModelRefused
 	}
@@ -359,6 +400,8 @@ func ReplyEvent(turn, step int, requestSeq int64, a Attempt) (event.Event, error
 		Model:       a.Route.Model.ID,
 		ServedModel: a.ServedModel(),
 		APIVersion:  a.Route.APIVersion,
+		ReplayScope: a.Route.ReplayScope(),
+		ReplayHead:  a.ReplayHead,
 		Items:       []event.Item{},
 		Usage:       Usage(r.AttemptUsage()),
 		Finish:      r.Step.Finish,
@@ -399,7 +442,8 @@ func ReplyEvent(turn, step int, requestSeq int64, a Attempt) (event.Event, error
 			raw = append(raw, ']')
 		}
 	} else {
-		body.Fault = &event.Fault{Detail: failure(a), Status: r.Status, RetryAfterMS: r.RetryAfter.Milliseconds()}
+		body.Fault = &event.Fault{Detail: failure(a), Status: r.Status, RetryAfterMS: r.RetryAfter.Milliseconds(),
+			HistoryRefusal: a.HistoryRefusal}
 	}
 	ev, err := event.New(event.KindModelReply, event.AuthorDriver, body)
 	if err != nil {

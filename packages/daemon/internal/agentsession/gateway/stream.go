@@ -274,6 +274,20 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 			for _, u := range replyUpdates(reply.Items, shown) {
 				s.notify(ctx, u, meta)
 			}
+			if u, ok := historyFailureUpdate(reply); ok {
+				s.notify(ctx, u, meta)
+			}
+		}
+	case event.KindCheckpoint:
+		type recovery struct {
+			HistoryRefusalSeq int64 `json:"history_refusal_seq"`
+		}
+		if cp, err := event.Decode[recovery](ev.Body); err == nil && cp.HistoryRefusalSeq != 0 {
+			s.notify(ctx, acp.UpdateAgentMessageText("\n["+event.HistoryRecoveryNotice+"]\n"), updateMeta{seq: ev.Seq, checkpoint: true})
+		}
+	case event.KindCompactionFailed:
+		if u, ok := historyRepairFailureUpdate(ev); ok {
+			s.notify(ctx, u, updateMeta{seq: ev.Seq})
 		}
 	case event.KindTurnEnded:
 		if end, err := event.Decode[event.TurnEnded](ev.Body); err == nil {
