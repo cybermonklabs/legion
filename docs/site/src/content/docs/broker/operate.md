@@ -2117,8 +2117,10 @@ held, so a deployment names the Apps that broker handed over raw and no others. 
 agent-secret name, and the start is refused for anything else. A secret tagged
 `proxy-narrowed=true` is never handed over through the field, even where
 `BROKER_GITHUB_APP_FIELD_SECRETS` names it: the request is refused `400 GITHUB_APP_FIELD_REMOVED`,
-and so is each release of a grant made from the field. The tag is read at each policy load, so a
-secret tagged after the broker started is refused from that load on.
+and so is each release of a grant made from the field while the secret carries the tag. The tag
+is read at each policy load and changes the profile's digest, so a grant made from the field
+before the secret was tagged ends at its next release with `403 GRANT_NOT_LIVE` instead. Neither
+release hands anything over.
 
 **Who it is answered for.** `BROKER_GITHUB_APP_FIELD_REQUESTERS` names them: registered services
 and people, separated by commas or spaces, such as
@@ -4229,7 +4231,7 @@ Each sample has three labels:
 A call is a repeat when it is a `GET` handled for the profile `GITHUB_READ`, to a path that is neither `/graphql` nor under it, and one of these is true:
 
 - GitHub answered it `304`, which revalidates a body the cache stored, in this hour or the one before.
-- A `GET` of the same grant to the exact same URL, with the escaped path and the raw query the same byte for byte, was sent from the same pod earlier in the same UTC hour.
+- GitHub answered, on the same pod and earlier in the same UTC hour, a `GET` of the same grant to the exact same URL, with the escaped path and the raw query the same byte for byte. The hour is the one in which GitHub's answer arrives, not the one in which the call was sent.
 
 So the first such `GET` of an hour has `repeat="false"` unless GitHub answers it `304`, and each later one has `repeat="true"`.
 An owner lookup sent for a call of `GITHUB_READ` is such a `GET`, of `/repositories/{id}`, so it follows the same rule: it is a repeat after the grant's `GET` of that URL earlier in the hour, under whichever installation either was sent, and a later `GET` of that URL by the grant is a repeat after it.
