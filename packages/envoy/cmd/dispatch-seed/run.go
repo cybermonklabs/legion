@@ -36,6 +36,8 @@ type seedRun struct {
 	searchItems, excerptFreshness, excerptOwed, taskProgressRules, taskProgressOwed bool
 
 	subject subjects
+
+	docTimes [7]time.Duration
 }
 
 type subjects struct {

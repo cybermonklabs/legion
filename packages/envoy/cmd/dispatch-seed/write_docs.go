@@ -17,6 +17,11 @@ import (
 )
 
 func (r *seedRun) writeDocuments(ctx context.Context) error {
+	defer func() {
+		for i, name := range []string{"draw-markdown", "draw-render", "draw-parse", "rows-copy", "index-blocks", "windows-refs-excerpts", "task-progress"} {
+			fmt.Fprintf(r.out, "  docphase %s in %.3fs\n", name, r.docTimes[i].Seconds())
+		}
+	}()
 	return r.inBatches(ctx, "documents", len(r.plan.documents), batchDocuments,
 		func(ctx context.Context, tx pgx.Tx, from, to int) error {
 			for index := from; index < to; index++ {
@@ -51,11 +56,15 @@ func (r *seedRun) drawDocument(index int, record func(number int, markdown strin
 		bytes, band := r.versionBytes(document, number)
 		r.bands[band]++
 		shouldIndex := number >= firstIndexed
+		t0 := time.Now()
 		markdown := r.plan.documentMarkdown(index, number, r.random, bytes, shouldIndex)
+		r.docTimes[0] += time.Since(t0)
 		schemaVersion := 0
 		switch {
 		case shouldIndex:
+			t1 := time.Now()
 			rendered, offsets, tableRow, tree, err := renderVersion(markdown, blocksPerLatestVersion+document.Tail)
+			r.docTimes[1] += time.Since(t1)
 			if err != nil {
 				return drawnDocument{}, err
 			}
@@ -70,7 +79,9 @@ func (r *seedRun) drawDocument(index int, record func(number int, markdown strin
 				drawn.latestTree = tree
 			}
 		case record != nil && r.form.HasTextForm():
+			t2 := time.Now()
 			tree, err := pmdoc.ParseRendering(markdown)
+			r.docTimes[2] += time.Since(t2)
 			if err != nil {
 				return drawnDocument{}, fmt.Errorf("read version %d back for its schema version: %w", number, err)
 			}
@@ -114,6 +125,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	if err != nil {
 		return err
 	}
+	t3 := time.Now()
 	node := graphstore.ArtifactNode(graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug), projectKey, "", seedAuthor, created)
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
 		return fmt.Errorf("artifact node: %w", err)
@@ -129,6 +141,8 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		return fmt.Errorf("version rows: %w", err)
 	}
 
+	r.docTimes[3] += time.Since(t3)
+	t4 := time.Now()
 	latest := drawn.latest()
 	located := refs.DocumentIndexed(latest.markdown, text.ExtractAt(latest.markdown, seedOrigins))
 	for _, rendered := range drawn.indexed {
@@ -148,6 +162,8 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 			return fmt.Errorf("record what the block index stated: %w", err)
 		}
 	}
+	r.docTimes[4] += time.Since(t4)
+	t5 := time.Now()
 	if err := refs.WriteDocumentWindows(ctx, tx, document.ID, latest.markdown, latest.blocks); err != nil {
 		return fmt.Errorf("write the document's windows: %w", err)
 	}
@@ -171,6 +187,9 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	}); err != nil {
 		return fmt.Errorf("index references: %w", err)
 	}
+	r.docTimes[5] += time.Since(t5)
+	t6 := time.Now()
+	defer func() { r.docTimes[6] += time.Since(t6) }()
 	if document.Primary {
 		if r.taskProgressRules {
 			err = docs.RecordTaskProgress(ctx, tx, document.ID, drawn.latestTree)
