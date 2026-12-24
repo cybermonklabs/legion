@@ -116,17 +116,17 @@ func TestEachBareWriteADaemonRouteReachesIsReported(t *testing.T) {
 // context.Background() in the reread keyedRereads names for a /api/v1 route
 // (rereadMessageReply); context.Background() in a goroutine's literal of a function Allowed
 // does not name (docs.Service.closeElsewhere); and context.Background() handed to a clock's
-// WithTimeout, through the clock interface and through the fake clock called directly.
+// WithTimeout through the clock interface.
 // Not reported: the request's context, through a method value or a method expression, one derived
 // from it in another package (docs.Service.Derive), through store.WithoutBeforeCommit or by a
 // struct literal that embeds it, store.WithFenceStep with legion.TransactionStep's step or with the
 // step store.FenceStepOf reads off the request's context (retryRecordFenced), a function only
 // an allowed function hands its context (refreshTerms), one handed only the context a
 // goroutine's literal of an allowed function makes (docs.Service.closeRoom), and the context a
-// clock's WithTimeout or WithDeadline derives from the request's, through the clock interface,
-// through the fake clock called directly and through a function of package clock that takes a
-// narrower interface of its own (postClocked): the fake clock's contexts embed no context, and the
-// clock's contract, not the fake the program holds, decides what the context derives from.
+// clock's WithTimeout or WithDeadline derives from the request's, through the clock interface and
+// through a function of package clock that takes a narrower interface of its own (postClocked):
+// the clock the server holds is the fake, whose contexts embed no context, and the clock's
+// contract, not the fake, decides what the context derives from.
 func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), contextual)
@@ -160,8 +160,7 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 		tx("docs/docs.go", 16, "docs.Service.Apply", "the parameter ctx, which api.server.postSession's call at internal/dispatch/api/sessions.go:22, which hands it "+background("api/sessions.go", 22)),
 		tx("docs/docs.go", 70, "docs.Service.removeRoom", "the parameter ctx, which the function literal at internal/dispatch/docs/docs.go:58 in docs.Service.closeElsewhere's call at internal/dispatch/docs/docs.go:59, "+
 			"which hands it "+background("docs/docs.go", 59)),
-		tx("api/clocked.go", 32, "api.server.postClocked", background("api/clocked.go", 30)),
-		tx("api/clocked.go", 35, "api.server.postClocked", background("api/clocked.go", 33)),
+		tx("api/clocked.go", 26, "api.server.postClocked", background("api/clocked.go", 24)),
 	}
 	slices.Sort(want)
 	linttest.Expect(t, got, want...)

@@ -458,18 +458,10 @@ func (b *builder) callOrigins(n *node, c *ast.CallExpr, visiting map[*types.Var]
 
 func clockDerives(fn *types.Func) bool {
 	recv := fn.Signature().Recv()
-	if recv == nil {
+	if recv == nil || !types.IsInterface(recv.Type()) || fn.Pkg() == nil || fn.Pkg().Path() != clockPackage {
 		return false
 	}
-	concrete := !types.IsInterface(recv.Type())
-	clock := fn.Pkg()
-	if concrete && clock.Path() != clockPackage {
-		clock = importOf(clock, clockPackage)
-	}
-	if clock == nil || clock.Path() != clockPackage {
-		return false
-	}
-	declared, _ := clock.Scope().Lookup("Clock").(*types.TypeName)
+	declared, _ := fn.Pkg().Scope().Lookup("Clock").(*types.TypeName)
 	if declared == nil {
 		return false
 	}
@@ -477,30 +469,12 @@ func clockDerives(fn *types.Func) bool {
 	if !ok {
 		return false
 	}
-	if concrete {
-		base := recv.Type()
-		if pointer, ok := base.(*types.Pointer); ok {
-			base = pointer.Elem()
-		}
-		if !types.Implements(types.NewPointer(base), iface) {
-			return false
-		}
-	}
 	for method := range iface.Methods() {
 		if method.Name() == fn.Name() && types.Identical(method.Type(), fn.Type()) && returnsContext(method.Signature()) {
 			return true
 		}
 	}
 	return false
-}
-
-func importOf(pkg *types.Package, path string) *types.Package {
-	for _, imported := range pkg.Imports() {
-		if imported.Path() == path {
-			return imported
-		}
-	}
-	return nil
 }
 
 func returnsContext(sig *types.Signature) bool {

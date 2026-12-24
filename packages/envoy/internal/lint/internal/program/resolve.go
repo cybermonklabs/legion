@@ -446,7 +446,7 @@ func (p *Program) Package(path string) *Package {
 // name>"), and in the fields of each unnamed struct type one of them has: each function a field
 // holds, written in place or named, returned by a call stored there or handed to a parameter that
 // fills it; and each call stored in a field of a function type (by an assignment of one value to
-// each target or by a var declaration), whose arguments a rule can read too.
+// each target or as a keyed element of a composite literal), whose arguments a rule can read too.
 func (p *Program) Fields(typ string) (funcs []*Func, calls []*CallSite) {
 	prefix := typ + "."
 	var keys []string

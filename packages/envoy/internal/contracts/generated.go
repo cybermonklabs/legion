@@ -1059,7 +1059,7 @@ const DispatchLoginChanged = "LOGIN_CHANGED"
 // a write below the fence or with no header above 0; EpochNotRaisedCode, a write above the fence;
 // FenceBusyCode and FenceNotCheckedCode, a raise of the fence, answered with a Retry-After. Beside
 // them, RoleHoldersChangedCode refuses a write of an issue's role-holder set whose
-// expected_revision is not the stored set's, whatever its epoch. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
+// expected_revision is not the stored set's, once its epoch passed the fence's first check. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
 // packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
 const (
 	LegionEpochHeader      = "Legion-Epoch"

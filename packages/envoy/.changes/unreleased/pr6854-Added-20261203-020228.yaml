@@ -37,8 +37,9 @@ body: |-
   row there. A database trigger on `server_processes` (migration
   `20261208055908_server_processes_legion_fence_trigger`) refuses the registration of a process
   with no row at 1 once any fence stands, so no earlier build starts once a fence is raised
-  (rolling back past a standing fence requires clearing `legion_fences` first), and a raise beside
-  such a process's row answers `503 FENCE_NOT_CHECKED`. Neither migration takes an `ACCESS EXCLUSIVE` lock on `server_processes`:
+  (rolling back past a standing fence requires clearing `legion_fences` first), and a raise to a
+  higher epoch beside such a process's row answers `503 FENCE_NOT_CHECKED`. Neither migration
+  takes an `ACCESS EXCLUSIVE` lock on `server_processes`:
   the registration table has no foreign key, and the trigger's own migration takes
   `SHARE ROW EXCLUSIVE`, which waits for no reader, under a 500 ms `lock_timeout`.
 

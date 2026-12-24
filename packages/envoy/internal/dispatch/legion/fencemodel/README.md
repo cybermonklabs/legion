@@ -44,7 +44,7 @@ It needs `DISPATCH_TEST_DATABASE_URL` and the pinned Quint, as [Tools](../../../
 
 - `go-step-reads-before-gate.patch` makes `TransactionStep` take the gate and read the fence in one statement, whose snapshot is taken before it waits for the gate, so a write queued behind a raise compares its epoch with the fence the raise replaced.
 
-- `go-raise-reads-before-gate.patch` makes `RaiseFence` read the fence before it takes the gate, so a raise queued behind a raise that moves the fence fails.
+- `go-raise-reads-before-gate.patch` makes `RaiseFence` read the fence before it takes the gate, so a raise to the same epoch queued behind a raise that moves the fence fails.
 
 - `go-raise-at-fence-waits.patch` makes `RaiseFence` answer at once only a raise below the fence it reads, so a raise at the fence's own epoch goes on to the gate, where the model returns at once.
 

@@ -235,9 +235,9 @@ const (
 // context may come from.
 // For a call of a function of no body in the module (another module's, package context's, a
 // function value), the context it returns comes from its first context argument. So does the one
-// a clock returns from a method of clock.Clock that returns a context (WithTimeout, WithDeadline),
-// called on an interface of package clock or on a type that implements clock.Clock: the clock's
-// contract decides it, not whichever implementation the program holds, a test double among them.
+// a clock returns from each method of clock.Clock that returns a context, called on an interface of
+// package clock: the clock's contract decides it, not whichever implementation the program holds, a
+// test double among them.
 type Origin struct {
 	Kind   OriginKind
 	At     Pos
@@ -348,8 +348,8 @@ type Interface struct {
 }
 
 // Store's Calls are the calls whose result the package's function bodies store in a variable
-// or field of a function type, by an assignment of one value to each target or by a var
-// declaration.
+// or field of a function type: by an assignment of one value to each target, by a var
+// declaration, or as a keyed element of a composite literal.
 type Store struct {
 	Var    int
 	Values []Value
