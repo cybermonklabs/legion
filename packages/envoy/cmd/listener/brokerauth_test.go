@@ -94,6 +94,7 @@ func sessionAnswer(session, person, jkt string) ciphertoken.Introspection {
 		Session:      session,
 		Person:       person,
 		ProjectScope: ciphertoken.ProjectScopePerson,
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -105,6 +106,7 @@ func serviceAnswer(session, service, jkt string) ciphertoken.Introspection {
 		Session:      session,
 		Service:      service,
 		ProjectScope: ciphertoken.ProjectScopePerson,
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -117,6 +119,7 @@ func readOnlyAnswer(session, service, jkt string) ciphertoken.Introspection {
 		Service:      service,
 		ProjectScope: ciphertoken.ProjectScopeNone,
 		Scope:        ciphertoken.ScopeRead,
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -135,6 +138,7 @@ func resultsAnswer(session, jkt string) ciphertoken.Introspection {
 			Ref: "refs/heads/topic", SHA: "0123456789abcdef0123456789abcdef01234567", EventName: "push",
 			RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
 		},
+		ValidFor:   new(int64(8)),
 		ClientID:   ciphertoken.ExchangeClientID,
 		Thumbprint: jkt,
 	}
@@ -149,6 +153,7 @@ func jobAnswer(session, scope, jkt string, projects ...string) ciphertoken.Intro
 		Service:      jobService,
 		ProjectScope: scope,
 		Projects:     projects,
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -228,7 +233,7 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 	broker.Says(revokedToken, ciphertoken.Introspection{Active: false})
 	broker.Says(strangerToken, sessionAnswer("ses_person", "ada@example.com", caller.JKT()))
 	broker.Says(machineToken, ciphertoken.Introspection{
-		Active: true, ClientID: "agent-secrets-helper", Thumbprint: caller.JKT(),
+		Active: true, ValidFor: new(int64(8)), ClientID: "agent-secrets-helper", Thumbprint: caller.JKT(),
 	})
 
 	cases := []struct {

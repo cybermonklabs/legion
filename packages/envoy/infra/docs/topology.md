@@ -4,15 +4,14 @@
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
-The table contains `ENVOY_CI_REVISIONS` with `dispatch-ci-revisions`, the key-value buckets `envoy_listener`, `legion_tasks` and `envoy_private_projects`, `ENVOY_MEASURE`, and `ENVOY_CI_EVENTS` with `clickhouse-ci`.
+The table contains the key-value buckets `envoy_listener`, `legion_tasks` and `envoy_private_projects`, `ENVOY_MEASURE`, and `ENVOY_CI_EVENTS` with `clickhouse-ci`.
 It also contains `ENVOY_INTAKE_DELIVERIES` with `envoy-intake-github` and `envoy-intake-slack`, and the object store `envoy_intake_bodies`.
 Apply these intake rows before starting the [webhook intake receiver](../../cmd/intake-receiver/README.md).
-The revisions stream uses interest retention, file storage, three replicas and discard new.
-It has no age limit: its byte limit is a capacity budget, not an expiry.
-Its durable must exist before publication starts, because interest retention keeps no revision
-when no consumer wants it.
+`apply` and `check` read only the stores the table declares. They do not report, change, or
+delete undeclared streams such as `ENVOY_CI_REVISIONS`. The CI evidence lane uses
+`ENVOY_NOTIFICATIONS`; see [the notification stream purge procedure](nats-hub.md#purging-the-notification-stream).
 
-`ENVOY_CI_EVENTS` is the CI lane's stream: it captures `notifications.ci.>`, where the webhook
+`ENVOY_CI_EVENTS` carries workflow events for ClickHouse: it captures `notifications.ci.>`, where the webhook
 listener stores each GitHub `workflow_job` delivery on `notifications.ci.<owner>.<repo>.workflow_job`
 and each `workflow_run` delivery on `notifications.ci.<owner>.<repo>.workflow_run`, of every action,
 with `ENVOY_CI_LANE=on`.
@@ -41,7 +40,7 @@ envoy-infra topology check --servers nats://hub.internal.example:4222 \
 envoy-infra topology list --json
 ```
 
-`list --json` prints the table as one JSON object without connecting: `version`, `inputsDigest`,
+`list --json` prints one JSON object without connecting:
 `fileStore`, the bytes each hub member's JetStream file store needs for the byte limits of the
 stores that have one, with a tenth more for Raft logs and snapshots (`internal/topology.FileStore`;
 an unbounded bucket adds nothing), and `stores`, each with its `name`, `kind`, `owner`,
@@ -80,19 +79,6 @@ It logs each such answer with the time on stderr and prints each item made once;
 A member that knows no leader answers a create or an update `temporarily unavailable` while the leader chosen next can still make it, so `apply` lists such an item once a later run is taken, which finds every store as declared, and leaves it out when it exits 1 unless a later run made it.
 "No suitable peers" for any other reason, every other failed request, a read the signal ended, and any of the three beside another refusal end `apply` at once.
 
-`apply` and `check` read `ENVOY_CONSUMER_NAMES` once.
-Unset or `fixed` selects fixed names: `apply` creates each declared durable when absent.
-With `fresh`, Dispatch creates its durable `dispatch-ci-revisions` under a fresh name and records
-that selection, and the topology command does not create it.
-`check` still compares an existing fixed-name durable.
-When Dispatch's durable is absent, `check` prints one line saying it is owed to its fresh-mode
-creator, Dispatch, without counting it as a difference.
-Publication must wait for Dispatch's durable in this mode.
-ClickHouse's durable `clickhouse-ci` keeps its declared name in either mode: `apply` creates it when
-absent, and `check` counts its absence as a difference.
-Any other setting value is a usage error.
-A value containing an nkey seed is refused without printing the value.
-
 `--admit-wait <duration>` defaults to `0`.
 On an authorization refusal, the command logs the refusal and its time.
 With a positive wait, it retries every 10 seconds until admission or the wait expires.
@@ -106,5 +92,4 @@ With no bound, a member that stays down, or a hub that stays without a leader, h
 If stdout cannot write an output line, the command reports the failure on stderr and keeps the exit status below.
 Exit `0` means apply succeeded or check found no difference.
 Exit `1` means drift, a refused change, a failed request or failed admission.
-Exit `2` means a usage error, including both credential flags, neither credential flag or an
-invalid consumer-name mode.
+Exit `2` means a usage error, including both credential flags or neither credential flag.
