@@ -66,8 +66,8 @@ var OwnTransactionFunctions = []Function{
 
 var AfterFuncPackages = []string{
 	"time",
-	"github.com/sjawhar/envoy/internal/clock",
-	"github.com/sjawhar/envoy/internal/clock/clocktest",
+	"github.com/sjawhar/envoy/clock",
+	"github.com/sjawhar/envoy/clock/clocktest",
 }
 
 type LockTaker struct {
