@@ -1,7 +1,7 @@
 name: Loadtest Image
 
-# The load test's image, from the commit of each run of release-envoy-listener.yaml: that workflow
-# calls this file, so its triggers and its concurrency group are this file's.
+# The load test's image, from each push to main: release.yaml calls this file, so its triggers and
+# its concurrency group are release.yaml's. A branch's image is image-candidate.yaml's.
 on:
   workflow_call:
 
@@ -11,18 +11,6 @@ on:
 permissions: {}
 
 jobs:
-  ref:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions: {}
-    outputs:
-      main: ${{ steps.ref.outputs.main }}
-    steps:
-      - id: ref
-        run: |
-          if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
-          echo "main=$main" >> "$GITHUB_OUTPUT"
-
   # The image the push, index and attestation jobs name, derived here because they may run no
   # script to derive it.
   image:
@@ -46,7 +34,7 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
   # One leg per platform, on a runner of its architecture; each builds and smoke-tests the image and
-  # hands it over as an OCI archive, which loadtest_push pushes on main.
+  # hands it over as an OCI archive, which loadtest_push pushes.
   loadtest_docker:
     name: loadtest docker (${{ matrix.arch }})
     strategy:
@@ -63,7 +51,7 @@ jobs:
       contents: read
     env:
       OCI_ARCHIVE: loadtest
-      OCI_ARTIFACT: loadtest-image-oci
+      OCI_ARTIFACT: loadtest-oci
       IMAGE_ARTIFACT: loadtest-image-digest
       LOADTEST_SMOKE_IMAGE: legion-loadtest-smoke:${{ github.sha }}
     steps:
@@ -112,8 +100,8 @@ jobs:
           fi
           mkdir -p "$RUNNER_TEMP/digests"
           touch "$RUNNER_TEMP/digests/${digest#sha256:}"
-      # Neither artifact is named legion-envoy-*, which the caller's release_publish downloads into
-      # the release's assets.
+      # Neither artifact matches `*-image-oci-*` or `legion-envoy-*`, which the publish job of
+      # release-envoy-listener.yaml downloads from the same run.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ${{ env.IMAGE_ARTIFACT }}-${{ matrix.arch }}
@@ -126,14 +114,12 @@ jobs:
           if-no-files-found: error
       - *tripwire
 
-  # Pushes each leg's archive by its digest, with no tag, on main alone. A branch's image is pushed
-  # by image-candidate.yaml once the caller's run has ended.
+  # Pushes each leg's archive by its digest, with no tag.
   loadtest_push:
     name: loadtest push (${{ matrix.arch }})
-    # image and ref as well as loadtest_docker: this job holds packages: write, so it runs no script
-    # to derive the image, and `needs` is not transitive.
-    needs: [loadtest_docker, image, ref]
-    if: needs.ref.outputs.main == 'true'
+    # image as well as loadtest_docker: this job holds packages: write, so it runs no script to derive
+    # the image, and `needs` is not transitive.
+    needs: [loadtest_docker, image]
     strategy:
       fail-fast: true
       matrix:
@@ -148,7 +134,7 @@ jobs:
     env:
       IMAGE: ${{ needs.image.outputs.image }}
       OCI_ARCHIVE: loadtest
-      OCI_ARTIFACT: loadtest-image-oci
+      OCI_ARTIFACT: loadtest-oci
       IMAGE_ARTIFACT: loadtest-image-digest
     steps:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
