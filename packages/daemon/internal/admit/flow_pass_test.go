@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"encoding/json"
 	"math/big"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -19,14 +21,19 @@ import (
 
 func flowFactCommitsStart(t *testing.T, db *pgxpool.Pool, a *Admission, fact intake.Fact, waiter string) {
 	t.Helper()
+	applyFlowProofFact(t, db, a, fact)
+	if got := flowStarts(t, db, waiter); len(got) != 1 {
+		t.Fatalf("admission in %T's transaction: got starts %v, want [%s] before any other fact", fact, got, waiter)
+	}
+}
+
+func applyFlowProofFact(t *testing.T, db *pgxpool.Pool, a *Admission, fact intake.Fact) {
+	t.Helper()
 	seedFixtureRank(t, db, a)
 	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(db), "flow-proof", "opportunity", fact,
 		Handlers(record.NewStore(), acmeProject, a.engine, a)...)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %T: got %v with %v, want a committed fact", fact, result.Refusal, err)
-	}
-	if got := flowStarts(t, db, waiter); len(got) != 1 {
-		t.Fatalf("admission in %T's transaction: got starts %v, want [%s] before any other fact", fact, got, waiter)
 	}
 }
 
@@ -58,6 +65,50 @@ func TestFlowPassAtRunEnd(t *testing.T) {
 				Status: "backlog", Title: holder, Rank: "A", HandedOver: handed}, waiter)
 		})
 	}
+	t.Run("run ends at a controller tick", func(t *testing.T) {
+		t.Parallel()
+		db := migratedPool(t)
+		a := ruledAdmission(t, 3, record.MainRule, silent())
+		const holder, waiter = "ACME-199", "ACME-200"
+		wait, err := json.Marshal(record.StoredWait{Entered: fixedNow.Add(-time.Hour), EnteredGeneration: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer, err := json.Marshal(record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: holder}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedSlottedInPhase(t, db, acmeProject, holder, "A", phase.Verifying, func(issue *record.Issue) {
+			issue.Status, issue.DispatchStatus, issue.CloseWait = "testing", "testing", wait
+		})
+		seedMirrorIn(t, db, acmeProject, holder, "testing")
+		if _, err := db.Exec(t.Context(), `insert into flow_runs(project,issue,began_at,began_by,delivered_at,delivery_repo,delivery_pr_repo,delivery_pr_number)
+				values ($1,$2,$3,'admission',$3,$4,$4,99)`, acmeProject, holder, fixedNow.Add(-time.Hour), flowRepoA); err != nil {
+			t.Fatal(err)
+		}
+		flowQueue(t, db, acmeProject, waiter, flowRepoA, "B")
+		flowTargets(a, map[string]*big.Rat{flowRepoA: big.NewRat(24, 1)}, nil)
+		flowPass(t, db, a, "waiting")
+		if got := flowStarts(t, db, waiter); len(got) != 0 {
+			t.Fatalf("before the run ends on a tick: got starts %v, want none", got)
+		}
+		inTx(t, db, func(tx pgx.Tx) {
+			kept, err := record.NewStore().PutCheckRead(t.Context(), tx, record.CheckRead{Issue: holder, Generation: 1,
+				ReadAt: fixedNow, Answer: answer, RecordedAt: fixedNow})
+			if err != nil || !kept {
+				t.Fatalf("seed the passing read: kept=%t, error=%v", kept, err)
+			}
+		})
+		applyFlowProofFact(t, db, a, intake.ControllerTick{})
+		var ended bool
+		if err := db.QueryRow(t.Context(), `select ended_at is not null from flow_runs where project=$1 and issue=$2`,
+			acmeProject, holder).Scan(&ended); err != nil || !ended {
+			t.Fatalf("controller tick must end the holder's run: ended=%t, error=%v", ended, err)
+		}
+		if got := flowStarts(t, db, waiter); len(got) != 1 {
+			t.Fatalf("admission in the controller tick's transaction after the run ended: got starts %v, want [%s]", got, waiter)
+		}
+	})
 }
 
 func TestFlowPassAtDelivery(t *testing.T) {
