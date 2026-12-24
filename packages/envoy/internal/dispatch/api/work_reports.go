@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -111,22 +112,31 @@ func readWorkReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in e
 
 func readSubOwnerReportProof(ctx context.Context, tx pgx.Tx, issue engineIssue, in engineevent.EngineWorkReportRequest, session string) (workReportProof, error) {
 	var proof workReportProof
-	var state string
+	var child, state string
 	err := tx.QueryRow(ctx, `
-		select r.task_id, coalesce((
+		select sub_owner_issue, task_id, request_id::text, state from work_session_requests
+		where issue_key = $1 and request_id = $2::text::uuid
+		  and run_epoch = $3 and mode_epoch = $4 and session_id is null
+		  and sub_owner_issue is not null and state in ('wanted', 'reported')
+		for no key update
+	`, issue.Key, in.SessionRequestID, issue.RunEpoch, issue.ModeEpoch).Scan(&child, &proof.task, &proof.agent, &state)
+	if err != nil {
+		return workReportProof{}, err
+	}
+	if err := store.LockOwner(ctx, tx, store.IssueOwner(child)); err != nil {
+		return workReportProof{}, err
+	}
+	err = tx.QueryRow(ctx, `
+		select coalesce((
 		    select f.agent_key from issue_session_facts f
 		    where f.issue_key = c.key and f.run_epoch = c.run_epoch and f.payload->>'role' = 'architect'
 		      and f.payload->>'session_id' = $3 and f.payload->>'state' = 'running'
 		    order by f.recorded_at desc, f.fact_id desc limit 1
-		), r.request_id::text), r.state
-		from work_session_requests r
-		join issues c on c.key = r.sub_owner_issue and c.parent_key = r.issue_key
-		where r.issue_key = $1 and r.request_id = $2::text::uuid
-		  and r.run_epoch = $4 and r.mode_epoch = $5 and r.session_id is null
-		  and r.state in ('wanted', 'reported')
+		), $4)
+		from issues c
+		where c.key = $1 and c.parent_key = $2
 		  and c.claimed_by->>'kind' = 'session' and c.claimed_by->>'id' = $3
-		for no key update of r for share of c
-	`, issue.Key, in.SessionRequestID, session, issue.RunEpoch, issue.ModeEpoch).Scan(&proof.task, &proof.agent, &state)
+	`, child, issue.Key, session, proof.agent).Scan(&proof.agent)
 	if err != nil {
 		return workReportProof{}, err
 	}
