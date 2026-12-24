@@ -336,6 +336,13 @@
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
 //
+// envoy_dispatch_broker_token_live_peak and envoy_dispatch_broker_token_cache_capacity, with no
+// label, are the broker token check's: the most distinct tokens whose introspection answers were
+// live at once since the process started, counted whether or not its answer cache had room for
+// them (ciphertoken.Verifier.LivePeak), and the answers that cache holds at most
+// (ciphertoken.CacheCapacity, 44,000). The capacity must stay at least twice the peak. A Dispatch
+// with no DISPATCH_AGENT_SECRETS_URL takes no broker token and writes no sample of either.
+//
 // Three series count the process's calls to GitHub. Every GitHub client counts on the process's
 // one githubrate.Counter. The process sets its recorder once when it creates the metrics registry,
 // before it builds any GitHub client or starts any loop that calls GitHub, so the series hold
@@ -438,7 +445,7 @@
 // # Default statement timeout
 //
 // Every session of the server's database role starts with a 30-second statement_timeout
-// (store.RoleStatementTimeout). Migration 20261223150000_role_statement_timeout sets this default
+// (store.RoleStatementTimeout). Migration 20261224020000_role_statement_timeout sets this default
 // for the role the server runs as, in the database it runs in (alter role … in database … set). It
 // reaches every session of that role in that database, in every process, that starts after the
 // migration. A statement that runs or waits past it ends with SQLSTATE 57014 and fails its caller.
