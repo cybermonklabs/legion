@@ -21,7 +21,7 @@ import {
 import { asTester, OPTIONS } from "./ask-card";
 import { DOCUMENT_PAGES, savedDocument } from "./document-pages";
 import { doorRowsFault } from "./door-rows";
-import { documentEditor, openSpec, placeCaret } from "./editor";
+import { documentEditor, liveEditable, openSpec, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { expectIssuePageDrawn } from "./issue-page-g";
@@ -740,7 +740,10 @@ test("each box the writing list leaves without a picker opens none at any door",
 
     await page.clock.install();
     await page.goto(`/priorities/${priority.id}`);
-    await page.getByRole("textbox", { exact: true, name: "Description" }).click();
+    const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+    await editor.click();
+    await liveEditable(editor);
+    await expect(editor).toBeFocused();
     await page.keyboard.type("@cache");
     await expect(list).toBeVisible();
     await page.keyboard.press("Escape");

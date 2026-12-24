@@ -103,6 +103,7 @@ import { registerPopoverHookInstance } from "./dispatch-popover-hook";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
 import { type DocumentLoadOptions, loadDocument } from "./document-load";
+import { type EarlyInput, replayEarlyInput } from "./early-input";
 import { BLOCK_ID_DOM_ATTR, blockIdOf } from "./editor/schema/block-ids";
 import { blockIdPlugins } from "./editor/schema/block-ids-plugin";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
@@ -237,6 +238,7 @@ export type {
   TextDecoration,
 } from "./display-decorations";
 export type { DocumentJSON, DocumentMarkJSON } from "./document-json";
+export type { EarlyInput } from "./early-input";
 export {
   BLOCK_ID_ATTR,
   BLOCK_ID_DOM_ATTR,
@@ -359,6 +361,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   removePendingPicture(address: string): RetryPlace | undefined;
   insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
   blockIdAtSelection(): string | null;
+  replayEarlyInput(inputs: readonly EarlyInput[]): void;
   reveal(): void;
   destroy(): Promise<void>;
 }
@@ -842,6 +845,9 @@ async function theConstruction(
         if (id !== null) return id;
       }
       return null;
+    },
+    replayEarlyInput(inputs: readonly EarlyInput[]): void {
+      if (alive) replayEarlyInput(view, inputs);
     },
     reveal(): void {
       if (holdsRoot(root, claim)) show(root);

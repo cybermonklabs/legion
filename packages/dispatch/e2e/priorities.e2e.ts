@@ -28,6 +28,7 @@ import {
   actionBar,
   expectParagraphReadings,
   focusEditable,
+  liveEditable,
   placeCaretAtEnd,
   placeCaretIn,
 } from "./editor";
@@ -863,7 +864,7 @@ test("a priority row opens its description, its title its page, and what is writ
     await expect(titleHeading(page)).toHaveText(renamed);
     const ownEditor = page.getByRole("textbox", { exact: true, name: "Description" });
     await ownEditor.click();
-    await expect(ownEditor).toBeEditable();
+    await liveEditable(ownEditor);
     await expect(ownEditor).toBeFocused();
     await page.keyboard.type(explained);
     await expect(ownEditor).toHaveText(explained);
@@ -1179,7 +1180,7 @@ test("a priority's own page writes its title and description and lists only its 
     const description = section(page, "Description");
     await description.getByRole("button", { exact: true, name: "Description" }).focus();
     await page.keyboard.press("Tab");
-    await expect(editor).toBeEditable();
+    await liveEditable(editor);
     await expect(editor).toBeFocused();
     await editor.blur();
 
@@ -2228,7 +2229,7 @@ test("what a reader types into a priority survives a reload made before the typi
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     await expect(editor).toContainText("nothing is waiting on one");
     await editor.click();
-    await expect(editor).toBeEditable();
+    await liveEditable(editor);
     await expect(editor).toBeFocused();
     await pauseClock(page);
     await page.keyboard.press("ControlOrMeta+End");
@@ -2435,7 +2436,7 @@ test("another person's description the editor cannot keep whole, landing while t
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     await expect(editor).toContainText("second host");
     await editor.click();
-    await expect(editor).toBeEditable();
+    await liveEditable(editor);
     await expect(editor).toBeFocused();
     await pauseClock(page);
     await page.keyboard.press("ControlOrMeta+End");
@@ -2467,7 +2468,7 @@ test("what a reader types into a priority's description is written as the tab cl
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     await expect(editor).toContainText("nothing is waiting on one");
     await editor.click();
-    await expect(editor).toBeEditable();
+    await liveEditable(editor);
     await expect(editor).toBeFocused();
     await pauseClock(page);
     await page.keyboard.press("ControlOrMeta+End");
@@ -2969,7 +2970,7 @@ async function openTableField(cell: TableCell, editor?: Locator): Promise<Locato
     const control = editor ?? cell.page.getByRole("textbox", { exact: true, name: "Description" });
     await expect(async () => {
       await control.click();
-      await expect(control).toBeEditable();
+      await liveEditable(control);
       await expect(control).toBeFocused();
       await cell.page.keyboard.press("ControlOrMeta+End");
       expect(await control.evaluate(caretAtEnd), "the caret stands at the editor's end").toBe(true);

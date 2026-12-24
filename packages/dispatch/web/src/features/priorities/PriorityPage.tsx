@@ -16,8 +16,8 @@ import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { useKeymapScope } from "../shell/keymap";
+import { PriorityDescriptionOnDemand } from "./description-entrance";
 import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
-import { PriorityDescription } from "./PriorityDescription";
 import { PriorityMargin } from "./PriorityMargin";
 import {
   buildPriorityItems,
@@ -201,10 +201,9 @@ const PriorityShown = memo(function PriorityShown({
           {}
           {open || keptDescription.length > 0 ? (
             <div className="space-y-2 pb-3">
-              <PriorityDescription
+              <PriorityDescriptionOnDemand
                 boxed={false}
                 canWrite={canWrite}
-                deferEditor
                 description={description}
                 descriptionTree={descriptionTree}
                 descriptionTreeExact={descriptionTreeExact}

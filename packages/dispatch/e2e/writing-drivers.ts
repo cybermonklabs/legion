@@ -18,6 +18,7 @@ import {
   barAction,
   composer,
   documentEditor,
+  liveEditable,
   marginCard,
   openSpec,
   selectEditorText,
@@ -584,7 +585,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
         await expect(list).toHaveCount(0);
       };
       await editor.click();
-      await expect(editor).toBeEditable();
+      await liveEditable(editor);
       await expect(editor).toBeFocused();
       await keyboardOnly(editor);
       await page.keyboard.type(SCROLL_QUERY);

@@ -409,8 +409,15 @@ test("a press on a task's box before the editor arrives ticks that task once it 
     expect(found).toHaveLength(2);
     return found;
   });
+  const drawn = (task: HTMLElement) =>
+    [
+      [...task.classList].filter((name) => name !== "ProseMirror-widget").join(" "),
+      task.getAttribute("aria-label"),
+      task.parentElement?.tagName,
+    ].join(" | ");
   const pressed = boxes[1];
   if (pressed === undefined) throw new Error("no second task box");
+  const standIn = boxes.map(drawn);
   await user.click(pressed);
   const { box: editor, handle } = await description();
   await waitFor(() =>
@@ -421,6 +428,41 @@ test("a press on a task's box before the editor arrives ticks that task once it 
     ).toEqual([false, true])
   );
   expect(handle.getMarkdown()).toMatch(/\[ \] Ship it\n[^\n]*\[x\] Check it/);
+  const first = within(editor).getAllByRole("checkbox")[0];
+  if (first === undefined) throw new Error("no first task box in the editor");
+  expect(drawn(first), "the stand-in draws an open task's box as the editor does").toBe(standIn[0]);
+});
+
+test("a press made before the editor arrives is not replayed on a text someone else changed meanwhile, and is offered as the reader's text", async () => {
+  const user = userEvent.setup();
+  const { description, writtenElsewhere } = page();
+  const box = await descriptionBox();
+  expect(await within(box).findByText("Speedruns run again.")).toBeDefined();
+  writtenElsewhere({ description: "- [ ] Ship it\n- [ ] Check it" });
+  const pressed = await waitFor(() => {
+    const found = within(box).getAllByRole("checkbox");
+    expect(found).toHaveLength(2);
+    return found[1];
+  });
+  if (pressed === undefined) throw new Error("no second task box");
+  await user.click(pressed);
+  const { box: editor, handle } = await description(() =>
+    writtenElsewhere({ description: "- [ ] Plan it\n- [ ] Ship it\n- [ ] Check it" })
+  );
+  expect(
+    within(editor)
+      .getAllByRole("checkbox")
+      .map((task) => (task as HTMLInputElement).checked)
+  ).toEqual([false, false, false]);
+  expect(handle.getMarkdown()).not.toContain("[x]");
+  expect(await screen.findByRole("button", { name: "Use my text" })).toBeDefined();
+});
+
+test("a writer's description is not announced as read-only while its editor loads", async () => {
+  page();
+  const box = await descriptionBox();
+  expect(box.getAttribute("aria-readonly")).toBe(null);
+  expect(box.getAttribute("contenteditable")).toBe(null);
 });
 
 test("keys typed before the editor arrives are written into it once it has", async () => {
@@ -429,8 +471,41 @@ test("keys typed before the editor arrives are written into it once it has", asy
   const { handle } = await description(() => {
     fireEvent.keyDown(box, { key: "H" });
     fireEvent.keyDown(box, { key: "i" });
+    fireEvent.keyDown(box, { key: "Backspace" });
+    fireEvent.keyDown(box, { key: "!" });
   });
-  expect(handle.getMarkdown()).toContain("Speedruns run again.Hi");
+  expect(handle.getMarkdown()).toContain("Speedruns run again.H!");
+});
+
+test("a list marker typed before the editor arrives starts a list, as typed in the editor", async () => {
+  const { description } = page();
+  const box = await descriptionBox();
+  const { handle } = await description(() => {
+    for (const key of ["Enter", "-", " ", "m", "i", "l", "k"]) fireEvent.keyDown(box, { key });
+  });
+  expect(handle.getMarkdown()).toBe(
+    "# Rocq and Lean speed work restarted\n\nSpeedruns run again.\n\n* milk\n"
+  );
+});
+
+test("a reader's press on a web link opens it in a new tab, as the read-only editor did", async () => {
+  const user = userEvent.setup();
+  const { writtenElsewhere } = page("rocq-lean", [], false);
+  const box = await descriptionBox();
+  expect(await within(box).findByText("Speedruns run again.")).toBeDefined();
+  writtenElsewhere({ description: "See [the runbook](https://example.test/runbook)." });
+  const link = await within(box).findByRole("link", { name: "the runbook" });
+  const opened = spyOn(window, "open").mockImplementation(() => null);
+  try {
+    await user.click(link);
+    expect(opened).toHaveBeenCalledWith(
+      "https://example.test/runbook",
+      "_blank",
+      "noopener,noreferrer"
+    );
+  } finally {
+    opened.mockRestore();
+  }
 });
 
 test("the reader's description kept beside the editor outlives the disclosure closing, and is written when they use it", async () => {
