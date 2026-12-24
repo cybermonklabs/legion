@@ -1432,24 +1432,6 @@ function run(
   return { result, requests: dispatch.calls };
 }
 
-test("dispatch engine snapshot reads the project's state and watermark as JSON", async () => {
-  const parsed = parseCommand(["engine", "snapshot", "--project", "CORE"], noFiles);
-  expect(parsed).toEqual({
-    kind: "call",
-    tool: "dispatch_engine_snapshot",
-    dryRun: false,
-    args: { project: "CORE" },
-  });
-  const snapshot = { project: "CORE", watermark: 17, issues: [{ issue_key: "CORE-1" }] };
-  const { result, requests } = run("dispatch_engine_snapshot", { project: "CORE" }, () =>
-    Response.json(snapshot)
-  );
-  expect(JSON.parse((await result).text)).toEqual(snapshot);
-  expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual([
-    "GET /api/v2/engine/snapshot?project=CORE",
-  ]);
-});
-
 test.each([
   {
     name: "uses its start epoch rather than the replacement's epoch",

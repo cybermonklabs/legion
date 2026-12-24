@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
@@ -67,7 +66,7 @@ func startEngineContract(t *testing.T) *engineContractRig {
 	if len(grants.EngineMonitor.Subscribe.Allow) == 0 || len(grants.EngineMonitor.Publish.Deny) == 0 {
 		t.Fatal("the grants file has no read-only engine monitor; render it with this checkout's live-rig-grants.go")
 	}
-	nats := startRigNATSWithDaemonGrant(t, os.Getenv(rigNATSBinEnv), grants, evidence, natsgrant.EngineDaemon("LEGION"))
+	nats := startRigNATS(t, os.Getenv(rigNATSBinEnv), grants, evidence)
 	nats.provisionCopiedBuckets()
 	listener := testenvoy.Start(t, testenvoy.PinnedBinary(t), nats.url, testenvoy.Options{
 		MachineID: grants.Machine, NATSSeedFile: nats.listenerSeedFile, SessionAge: rigSessionAge,

@@ -42,12 +42,6 @@ A person stops and resumes an issue through the CLI.
 Its open descendants stop in the same commit.
 A child moved to another parent keeps its run.
 
-### `replay`
-
-The issue resumes at the new epoch.
-The daemon reads that epoch and a watermark in one snapshot, then receives each held publication once.
-Its NATS credential cannot create a full-issue consumer or get an unfiltered stored message.
-
 ### `request-answer`
 
 The first authority write returns normally.

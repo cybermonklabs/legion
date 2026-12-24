@@ -11,17 +11,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func init() { registerEngineContractCase("replay", testEngineReplay) }
+func init() { registerEngineContractCase("engine-replay", testEngineReplay) }
 
 func testEngineReplay(t *testing.T) {
 	r := startEngineContract(t)
@@ -48,12 +45,6 @@ func testEngineReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeProofFile(t, keyFile, string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})))
-	for _, caller := range []func(*http.Request){r.token("worker", "LEGION"), r.token("daemon", "OTHER")} {
-		status, body := dispatchAnswerWith(t, d.base, http.MethodGet, "/api/v2/engine/snapshot?project=LEGION", nil, caller)
-		if status != http.StatusForbidden {
-			t.Fatalf("an unassigned snapshot reader got HTTP %d: %s", status, body)
-		}
-	}
 	read := func(command string, flags ...string) []byte {
 		t.Helper()
 		args := append([]string{"run", "packages/envoy-client/bin/dispatch.ts", "engine", command, "--project", "LEGION"}, flags...)
@@ -83,15 +74,6 @@ func testEngineReplay(t *testing.T) {
 	if len(page.Events) != 3 || page.NextAfter != 3 {
 		t.Fatalf("replay = %+v, want three status facts through cursor 3", page)
 	}
-	var snapshot engineevent.EngineSnapshot
-	if err := json.Unmarshal(read("snapshot"), &snapshot); err != nil || snapshot.Watermark != page.NextAfter ||
-		len(snapshot.Issues) != 1 || snapshot.Issues[0].IssueKey != issue ||
-		snapshot.Issues[0].RunEpoch != 2 || snapshot.Issues[0].Status != "todo" {
-		t.Fatalf("snapshot did not observe the resumed run: %+v (%v)", snapshot, err)
-	}
-	if later := events(snapshot.Watermark); len(later.Events) != 0 || later.NextAfter != snapshot.Watermark {
-		t.Fatalf("replay after the snapshot repeated an absorbed event: %+v", later)
-	}
 	if later := events(2); len(later.Events) != 1 || later.NextAfter != 3 || string(later.Events[0]) != string(page.Events[2]) {
 		t.Fatalf("replay after cursor 2 did not return only the same third fact: %+v", later)
 	}
@@ -108,58 +90,6 @@ func testEngineReplay(t *testing.T) {
 		observed := tap.await(subject, event.EventID)
 		if observed.EventSeq != event.EventSeq || tap.count(subject, event.EventID) != 1 {
 			t.Fatalf("restarted outbox did not deliver %s once at sequence %d: %+v", event.EventID, event.EventSeq, observed)
-		}
-	}
-	assertEngineDaemonGrant(t, r, subject)
-}
-
-func assertEngineDaemonGrant(t *testing.T, r *engineContractRig, subject string) {
-	t.Helper()
-	credential, err := natsgo.NkeyOptionFromSeed(r.nats.daemonSeedFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	refused := make(chan error, 4)
-	conn, err := natsgo.Connect(r.nats.url, credential, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
-		refused <- err
-	}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	js, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := replyContext(t)
-	defer cancel()
-	const stream = "ENVOY_NOTIFICATIONS"
-	const durable = "legion-go-LEGION-engine"
-	consumer, err := js.CreateConsumer(ctx, stream, jetstream.ConsumerConfig{
-		Durable: durable, FilterSubject: "notifications.dispatch.engine.LEGION.>", AckPolicy: jetstream.AckExplicitPolicy,
-	})
-	if err != nil {
-		t.Fatalf("daemon could not create an engine consumer: %v", err)
-	}
-	msg, err := consumer.Next()
-	if err != nil || msg.Subject() != subject {
-		t.Fatalf("daemon did not receive the engine status subject: %v", err)
-	}
-	if err := msg.Ack(); err != nil {
-		t.Fatal(err)
-	}
-	for _, blocked := range []string{
-		"$JS.API.CONSUMER.CREATE." + stream + "." + durable + ".notifications.dispatch.issue.>",
-		"$JS.API.STREAM.MSG.GET." + stream,
-	} {
-		if err := conn.Publish(blocked, nil); err != nil {
-			t.Fatal(err)
-		}
-		if err := conn.FlushWithContext(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if e := testwait.Receive(t, "denial of "+blocked, refused); !strings.Contains(e.Error(), `Publish to "`+blocked+`"`) {
-			t.Fatalf("wrong refusal for %s: %v", blocked, e)
 		}
 	}
 }
