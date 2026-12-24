@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -595,7 +596,7 @@ func (f *rigFront) refusals(session string) []rigFrontRefusal {
 
 //nolint:paralleltest // startRig restores the process environment for the live proof.
 func TestRoleClaimSurvivesLostAnswers(t *testing.T) {
-	r := startRig(t, rigOptions{script: "scripts/e2e/lib/live-rig.sh", model: rigModelStandin, headListener: true})
+	r := startRig(t, rigOptions{script: "scripts/e2e/lib/live-rig.sh", model: testsupport.RigModelStandin, headListener: true})
 	key := r.cfg.Project + "-1"
 	token := r.token(key, claim.RoleImplementer)
 	r.seed(rigSeed{issue: key, phase: phase.Implementing, role: claim.RoleImplementer, task: rigSmokeTask})

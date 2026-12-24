@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -123,7 +124,7 @@ func runIssueCreate(t *testing.T, in issueCreateInputs, arm issueCreateArm, use 
 	if arm.board == nil {
 		r = startFirstMessageRig(t, issueCreateProductionScript, "Issue creation proof", options)
 	} else {
-		r = startRig(t, rigOptions{script: issueCreateProductionScript, model: rigModelStandin, project: in.project,
+		r = startRig(t, rigOptions{script: issueCreateProductionScript, model: testsupport.RigModelStandin, project: in.project,
 			listenerBinary: testbuild.EnvoyBinary(t, "./cmd/listener")})
 		r.scratch = arm.board
 	}

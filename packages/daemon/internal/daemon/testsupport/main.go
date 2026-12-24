@@ -1,4 +1,4 @@
-package daemon
+package testsupport
 
 import (
 	"flag"
@@ -22,12 +22,14 @@ const daemonTestParallelism = 4
 
 var processDSN string
 
-func TestMain(m *testing.M) {
+func ProcessDSN() string { return processDSN }
+
+func Main(m *testing.M, idleRigChild bool, scratchDispatchTemplateMain func(func() int) int) {
 	if err := flag.Set("test.parallel", strconv.Itoa(daemonTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)
 		os.Exit(1)
 	}
-	if os.Getenv(idleRigURLVariable) != "" {
+	if idleRigChild {
 		os.Exit(testnats.Main(m))
 	}
 	testtransport.Install()

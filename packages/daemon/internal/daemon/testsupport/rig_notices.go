@@ -1,6 +1,6 @@
 //go:build e2e
 
-package daemon
+package testsupport
 
 import (
 	"encoding/json"
@@ -8,20 +8,20 @@ import (
 	"time"
 )
 
-type rigNotice struct {
-	at     time.Time
-	seq    uint64
-	kind   string
-	claim  string
-	reason string
-	key    string
-	data   []byte
+type RigNotice struct {
+	At     time.Time
+	Seq    uint64
+	Kind   string
+	Claim  string
+	Reason string
+	Key    string
+	Data   []byte
 }
 
-func noticeIn(data []byte) (rigNotice, bool) {
+func NoticeIn(data []byte) (RigNotice, bool) {
 	var value any
 	if err := json.Unmarshal(data, &value); err != nil {
-		return rigNotice{}, false
+		return RigNotice{}, false
 	}
 	var find func(v any) (map[string]any, bool)
 	find = func(v any) (map[string]any, bool) {
@@ -53,11 +53,11 @@ func noticeIn(data []byte) (rigNotice, bool) {
 	}
 	found, ok := find(value)
 	if !ok {
-		return rigNotice{}, false
+		return RigNotice{}, false
 	}
 	text := func(key string) string {
 		s, _ := found[key].(string)
 		return s
 	}
-	return rigNotice{kind: text("kind"), claim: text("claim"), reason: text("reason"), key: text("key")}, true
+	return RigNotice{Kind: text("kind"), Claim: text("claim"), Reason: text("reason"), Key: text("key")}, true
 }

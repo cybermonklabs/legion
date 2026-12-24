@@ -1,4 +1,4 @@
-package daemon
+package startfailure
 
 import (
 	"context"
@@ -31,14 +31,14 @@ func TestStartFailureRetryDoesNotBlockANewerLaunch(t *testing.T) {
 			return generation == 2, nil
 		}
 	}
-	q := newStartFailureQueue(write, time.Millisecond)
+	q := New(write, time.Millisecond)
 	identity := supervise.StartObligation{Project: "LEGION", Issue: "LEGION-208", Generation: 1, Kind: "step", Subject: "LEGION-208/a/1/tester/1", Episode: 5}
-	if _, err := q.record(context.Background(), "legion-legion-legion-208-tester", identity, 1, "real failure"); err == nil {
+	if _, err := q.Record(context.Background(), "legion-legion-legion-208-tester", identity, 1, "real failure"); err == nil {
 		t.Fatal("the unavailable store appeared to record the first failure")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { defer close(done); q.run(ctx) }()
+	go func() { defer close(done); q.Run(ctx) }()
 	select {
 	case <-inRetry:
 	case <-time.After(5 * time.Second):
@@ -46,7 +46,7 @@ func TestStartFailureRetryDoesNotBlockANewerLaunch(t *testing.T) {
 	}
 	newer := make(chan error, 1)
 	go func() {
-		_, err := q.record(context.Background(), "legion-legion-legion-208-tester", identity, 2, "newer failure")
+		_, err := q.Record(context.Background(), "legion-legion-legion-208-tester", identity, 2, "newer failure")
 		newer <- err
 	}()
 	select {
