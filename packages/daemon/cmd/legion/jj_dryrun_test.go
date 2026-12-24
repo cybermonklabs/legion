@@ -101,8 +101,8 @@ func TestTheDryRunParserPlacesEveryCapturedLine(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parseJJDryRun: %v\nof:\n%s", err, stderr)
 			}
-			if len(blocks) == 0 && !strings.Contains(stderr, "\nNothing changed.\n") && !strings.Contains(stderr, "\nDry-run requested, not pushing.\n") {
-				t.Fatalf("the fixture holds no line in a block and neither `Nothing changed.` nor `Dry-run requested, not pushing.`:\n%s", stderr)
+			if lines := strings.Split(stderr, "\n"); len(blocks) == 0 && !slices.Contains(lines, "Nothing changed.") && !slices.Contains(lines, "Dry-run requested, not pushing.") {
+				t.Fatalf("the fixture holds neither a line in a block nor `Nothing changed.` nor `Dry-run requested, not pushing.`:\n%s", stderr)
 			}
 			if want := capturedSends(t, blocks); !slices.Equal(got, want) {
 				t.Errorf("parseJJDryRun = %q, want %q, the commit ids its block lines add or move a ref to, each once:\n%s", got, want, stderr)

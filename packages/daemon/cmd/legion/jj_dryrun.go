@@ -8,16 +8,16 @@ import (
 )
 
 var (
-	jjRefLine    = regexp.MustCompile(`^  (?:bookmark|tag): .+ \[(.+)\]$`)
+	jjRefLine    = regexp.MustCompile(`^(?:bookmark|tag): .+ \[(.+)\]$`)
 	jjRefActions = []*regexp.Regexp{
 		regexp.MustCompile(`^add to ([0-9a-f]+)$`),
 		regexp.MustCompile(`^move (?:forward|backward|sideways) from [0-9a-f]+ to ([0-9a-f]+)$`),
 		regexp.MustCompile(`^delete from [0-9a-f]+$`),
 	}
 	jjOldRefLines = []*regexp.Regexp{
-		regexp.MustCompile(`^  Add (?:bookmark|tag) .+ to ([0-9a-f]+)$`),
-		regexp.MustCompile(`^  Move (?:forward|backward|sideways) (?:bookmark|tag) .+ from [0-9a-f]+ to ([0-9a-f]+)$`),
-		regexp.MustCompile(`^  Delete (?:bookmark|tag) .+ from [0-9a-f]+$`),
+		regexp.MustCompile(`^Add (?:bookmark|tag) .+ to ([0-9a-f]+)$`),
+		regexp.MustCompile(`^Move (?:forward|backward|sideways) (?:bookmark|tag) .+ from [0-9a-f]+ to ([0-9a-f]+)$`),
+		regexp.MustCompile(`^Delete (?:bookmark|tag) .+ from [0-9a-f]+$`),
 	}
 	jjNoAuthorRefusal = regexp.MustCompile(`^Error: Won't push commit ([0-9a-f]+) since it has no author and/or committer set$`)
 	jjDryRunEnds      = []string{"Nothing changed.", "Dry-run requested, not pushing."}
@@ -37,7 +37,7 @@ func parseJJDryRun(stderr string) ([]string, error) {
 	for line := range strings.SplitSeq(strings.TrimSuffix(stderr, "\n"), "\n") {
 		switch {
 		case heading != "" && strings.HasPrefix(line, "  "):
-			id, ok := parseJJRefLine(line)
+			id, ok := parseJJRefLine(line[2:])
 			if !ok {
 				return nil, errors.New(strings.TrimSpace(line))
 			}
@@ -52,10 +52,8 @@ func parseJJDryRun(stderr string) ([]string, error) {
 			heading, placed = line, 0
 			blocks++
 		default:
-			// jj prints indented lines of its own outside a block, such as a skipped commit's summary,
-			// so a line is refused by what it says: a line of changes, whatever its indent.
-			shaped := "  " + strings.TrimLeft(line, " \t")
-			if _, ok := parseJJRefLine(shaped); ok || jjRefLine.MatchString(shaped) {
+			if changes := strings.TrimLeft(line, " \t"); jjRefLine.MatchString(changes) ||
+				slices.ContainsFunc(jjOldRefLines, func(shape *regexp.Regexp) bool { return shape.MatchString(changes) }) {
 				return nil, errors.New("a line of changes under no `Changes to push to` heading: " + strings.TrimSpace(line))
 			}
 			if err := closeBlock(); err != nil {

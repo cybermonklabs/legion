@@ -7,6 +7,6 @@ Caused by: TOML parse error at line 1, column 9
   |         ^
 unclosed table, expected `]`
 
-Hint: Check the config file: /legion/scratch/tmp/tmp.465258150/home/.config/jj/repos/cc3b35c77078ad044eb0/config.toml
+Hint: Check the config file: /tmp/jjcap.Rep1ml/home/.config/jj/repos/755330d1c1c936d126c2/config.toml
 For help, see https://docs.jj-vcs.dev/latest/config/ or use `jj help -k config`.
 --- exit 1

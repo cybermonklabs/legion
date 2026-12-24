@@ -30,8 +30,9 @@ An external test can inherit the caller's `PATH`, since Bazel does not reuse its
 In a developer run, the launcher removes directories of mise shims because the shims would read the caller's configuration from the sandbox and refuse it.
 
 Go package builds run the standard vet analyzers through rules_go's `nogo` validation; non-race builds also apply Envoy's code rules to the Envoy module.
-The daemon's PostgreSQL gate census also runs as a per-package `nogo` analyzer.
-`//packages/daemon/internal/platform/pg:pg_gate_walk_test` runs its PostgreSQL assertions and checks a receipt that depends on those package validations.
+The daemon's PostgreSQL gate census and its tree-barrier census also run as per-package `nogo` analyzers (`pggatewalk`, `barriercensus`).
+`//packages/daemon/internal/platform/pg:pg_gate_walk_test` runs its PostgreSQL assertions and checks a receipt that depends on those package validations; `//packages/daemon/internal/daemon/barriercensus:barriercensus_test` checks the barrier census's receipt.
+Each receipt names its analyzer and the packages whose validations it requires (`bazel/go/nogo_receipt.bzl`).
 An uncached test run does not recompile Go packages to read their type information.
 The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
 `//packages/envoy:code_rules_vet_tag_sets` checks that the configured tag sets cover the Linux builds reported by `.github/scripts/go_build_tags.py`.
@@ -47,6 +48,10 @@ The group joins only the per-package filegroups for the files it reads.
 Every test target declares its non-source reads in `data`.
 A Bun target copies its declared files into `$TEST_TMPDIR` and links to the declared outputs of the frozen install, `@bun_checkout//:store`.
 A target that requires dependencies to resolve inside the copy extracts the same archive there.
+
+When `with-tools.sh` or `bazel run //bazel/tools:publish_bun_checkout` publishes the frozen install on Linux, it locks the checkout directory itself, so publishers sharing a checkout take turns without a lock file or write access to the checkout's parent.
+The publisher stages missing install members in an ignored `.bun-checkout.*` directory at the checkout root so it can rename them into place on the same filesystem.
+
 Targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 A Go test's default `test_files` are the package's `.go` files and the files under its `testdata/` directory (`bazel/go/defs.bzl`).
 Set `package_test_files = False` when the target's `data` names all the files it opens.
@@ -82,16 +87,33 @@ Give it an explicit Bazel label to test the invocation without running the whole
 
 ## Case time caps
 
-Each Bazel Go and Bun test case has a 60-second ceiling unless its public target and case are listed in [`bazel/test-case-exceptions.tsv`](../../bazel/test-case-exceptions.tsv). Bun enforces any lower native timeout while the case runs; the checker applies the case ceiling to the completed report. These are safety bounds, not speed targets.
+Each Bazel Go and Bun test case has a 60-second ceiling unless its public target and case are listed in [`bazel/test-case-exceptions.tsv`](../../bazel/test-case-exceptions.tsv).
+Bun enforces any lower native timeout while the case runs; the checker applies the case ceiling to the completed report.
+These are safety bounds, not speed targets.
 
-The check names the public target, case, measured seconds, cap and its source. A missing or incomplete runner report fails instead of appearing as a fast test. If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception. Existing exceptions can only tighten. For a rename or move, remove the old row and use `from` to name `[old_public_target, old_runner, old_case_id]` in the new row, without increasing the cap.
+The check names the public target, case, measured seconds, cap and its source.
+A missing or incomplete runner report fails instead of appearing as a fast test.
+If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
+Existing exceptions can only tighten.
+For a rename or move, remove the old row and use `from` to name `[old_public_target, old_runner, old_case_id]` in the new row, without increasing the cap.
 
-A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count. Work done by a Go subtest counts toward its parent. A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit. The whole-target limit still bounds `TestMain`, independent suite hooks and service startup. Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
+A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
+Work done by a Go subtest counts toward its parent.
+A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit.
+The whole-target limit still bounds `TestMain`, independent suite hooks and service startup.
+Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
 
-The check does not prevent Go tests from writing forged runner frames to standard output. Bun's static timeout check does not see unimported global test registrations; their runtime case cap still applies. A plain shell test that invokes a Go fixture binary directly has only its whole-target time limit.
+The check does not prevent Go tests from writing forged runner frames to standard output.
+Bun's static timeout check does not see unimported global test registrations; their runtime case cap still applies.
+A plain shell test that invokes a Go fixture binary directly has only its whole-target time limit.
 
-`bazel/test-inventory.sh` compares the list with the trusted change base and with the targets' declarations. When lowering or removing an exception, update the public test's `case_caps` fragment at `bazel/casecap/fragments/<package>/<target>.tsv` at the same time. If its last row is gone, remove the fragment and the declaration. The central list is not a test input, and one case-cap edit does not change unrelated tests' declared inputs.
-Remove stale rows when deleting statically enumerated cases. The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.
+`bazel/test-inventory.sh` compares the list with the trusted change base and with the targets' declarations.
+When lowering or removing an exception, update the public test's `case_caps` fragment at `bazel/casecap/fragments/<package>/<target>.tsv` at the same time.
+If its last row is gone, remove the fragment and the declaration.
+The central list is not a test input, and one case-cap edit does not change unrelated tests' declared inputs.
+A test split into public shards or parts named `<target>_shard_<n>` keeps one set of rows and one fragment under `<target>`, which every shard declares: a case keeps its cap in whichever shard runs it, and a row is stale only when no shard of `<target>` has the case.
+Remove stale rows when deleting statically enumerated cases.
+The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.
 
 ## What a test's deadline does when it passes
 
