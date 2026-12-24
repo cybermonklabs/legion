@@ -31,7 +31,7 @@ The ports are picked free on that address just before compose binds them, since 
 
 Its Postgres is a docker container of its own ([`lib/rig-services.sh`](lib/rig-services.md)'s `start_docker_postgres`), and its Dispatch, daemon, tmux server, state directory and Oh My Pi profile are under its work directory, every process carrying its mark (`LEGION_E2E_RUN`).
 Each container's name ends in the driver's pid, which [`lib/leftovers.sh`](lib/leftovers.md) reads its owner from.
-Nothing is shared with another run but the test repository and the secrets broker.
+Nothing is shared with another run but the test repository, the secrets broker, and the operator's Rust toolchain and Cargo homes, which every pane gets as `RUSTUP_HOME` and `CARGO_HOME` (by default `~/.rustup` and `~/.cargo`, resolved before the daemon's `HOME` moves).
 
 The daemon starts without the operator's own Oh My Pi session, Envoy, NATS, Dispatch, Legion and GitHub routing variables (`session_environment_names`, and `NATS_*`), which every pane would otherwise inherit from it; the driver keeps them, since its `gh` is the proof human.
 An operator's `NATS_AUTH=broker` would make a pane trade an identity the rig does not issue. Only `engine-events` sets NATS permissions for its proof users; the other scenarios continue without credentials.
@@ -115,7 +115,6 @@ It then stops Dispatch and the other services by their recorded pids and sweeps 
 It then takes the compose project down with its volume and the bucket image compose built for it (`down -v --rmi local`) and reads back that docker holds none of its containers, volumes and images, removes the Postgres container by the id docker answered, reading that back too, and releases the run's loopback address.
 A create docker answered no id for, a Postgres `docker run` or a compose `up` cut off or failed before it answered, fails the teardown with its outcome unknown after the removal is tried: docker may still be making it, so its absence proves nothing.
 A cleanup, a list, a read or a removal that fails fails the run: a passing run prints its `PASS` line only after the whole teardown held.
-`bun test scripts/e2e/single-node-acceptance.test.ts` runs these removals against a stand-in docker.
 The script's shell is a child subreaper ([`lib/subreaper.sh`](lib/subreaper.md)), so the sweep passes another session's process whose environment it cannot read by its line of parents.
 A line that changes under the sweep, such as a short test binary of another session whose parent exits during the read, reads as one that may carry the run's mark; the sweep is tried three times, 10 s apart, and only a third failure fails the run, since a process of the run that cannot be read stays and fails each try.
 A run that passed removes its work directory.

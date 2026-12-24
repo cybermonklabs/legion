@@ -1,0 +1,48 @@
+{
+  "properties": {
+    "accepted_commit": {
+      "type": "string"
+    },
+    "authority_epoch": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "expected_revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "mode_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "request_id": {
+      "type": "string"
+    },
+    "run_epoch": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "session_attempt": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session_request_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "task_id": {
+      "type": "string"
+    },
+    "work_round": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

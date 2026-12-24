@@ -6,6 +6,7 @@ import fixtures from "../fixtures/engine-events/events.json";
 import { AskAnsweredEventPayloadSchema } from "../src/dispatch-api-asks";
 import { EVENT_TYPE_MEMBERS } from "../src/dispatch-api-event-members";
 import { CheckStateChangedEventPayloadSchema } from "../src/dispatch-api-issues";
+import { renderArchitectEvents } from "./gen-go-engine";
 
 const source = "engine-events.schema.json";
 const file = Bun.file(new URL(`../schemas/${source}`, import.meta.url));
@@ -18,6 +19,24 @@ const schema = (await file.json()) as {
 const ajv = new Ajv2020({ allErrors: true });
 addFormats(ajv);
 ajv.addSchema(schema, source);
+
+test.each(["definition", "payload"] as const)(
+  "architect rendering rejects unsupported %s keywords",
+  (location) => {
+    const unsupported = { contains: { type: "string" } };
+    const shape = {
+      type: "object",
+      properties: {
+        type: { const: "work.report_recorded" },
+        payload: { type: "string", ...(location === "payload" ? unsupported : {}) },
+      },
+      ...(location === "definition" ? unsupported : {}),
+    };
+    expect(() => renderArchitectEvents({ "work.report_recorded.architect": shape })).toThrow(
+      "work.report_recorded.architect: unsupported keyword contains"
+    );
+  }
+);
 
 function validatorFor(definition: string) {
   const validate = ajv.getSchema(`${source}#/$defs/${definition}`);
@@ -156,7 +175,23 @@ test("the engine subject includes engine facts and not architect-only events", (
       }
     }
   }
-  expect(architectOnly.size).toBe(9);
+  expect(architectOnly.size).toBe(8);
+});
+
+test("the engine session fact only carries request identity and state", () => {
+  const validate = validatorFor("session.fact_recorded.engine");
+  const [unbound, running] = fixtures["session.fact_recorded.engine"];
+  for (const [payload, expected] of [
+    [unbound.payload, true],
+    [running.payload, true],
+    [{ state: "running" }, false],
+    [{ request_id: null }, false],
+    [{ ...running.payload, repo: "example/project" }, false],
+    [{ ...running.payload, request_id: "not a UUID" }, false],
+    [{ ...running.payload, state: "assigned" }, false],
+  ] as const) {
+    expect(validate({ ...running, payload }), ajv.errorsText(validate.errors)).toBe(expected);
+  }
 });
 
 test("the replay header requires an issue epoch and a known mode", () => {

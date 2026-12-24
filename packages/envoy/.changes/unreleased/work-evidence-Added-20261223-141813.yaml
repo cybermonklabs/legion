@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch records review verdicts for the revision checked out, not a different current head. It retains acceptances of former heads without letting a later submission displace an acceptance of newer work. It preserves attester evidence and reports on finished work, sends current CI failure links to the assigned tester or reviewer, and publishes session request identity and state.
+time: 2026-12-23T14:18:13Z
+custom:
+    Issue: INFRA-3570

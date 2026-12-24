@@ -52,8 +52,6 @@ func (r *Runtime) viewOf(name string, s *sandbox) view {
 	return v
 }
 
-// Probe is one observation of loc now, from the stores. A Sandbox the store holds but the runtime
-// cannot decode is an Uncertain observation, never an error, and never a death.
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
 	if err := r.checkLocator(loc); err != nil {
 		return runtime.Observation{}, err

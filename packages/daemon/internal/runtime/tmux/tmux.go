@@ -1,20 +1,3 @@
-// Package tmux is the runtime that runs every agent as a pane on the daemon's private tmux server:
-// `legion worker-shim` in the pane, dialing the daemon's worker stream listener, with the agent's
-// harness under it — Oh My Pi, or another the role's backend names, each run by its Launcher.
-//
-// One window per issue: the issue's first process opens a window named for it, and a later one
-// splits into it while a pane recorded there still verifies as its recorded process. A pane is
-// never known by its id alone — a recreated server reissues ids from %0, and the kernel reissues
-// pids — so every locator records the pane's root pid and that process's /proc start ticks at
-// launch (its incarnation), and nothing is reported alive, killed, or shared until pid, start
-// ticks, and a command line naming a configured harness all check out again.
-//
-// The tmux runtime launches nothing but its Launchers: a third harness is an entry in
-// runtime.Backends, a Launcher here, and a boot resolver in the daemon.
-//
-// The behaviour was ported from the TypeScript runtime LEGION-223 removed; a `tmux.ts:N` or
-// `runtime-tmux.ts:N` citation at a rule names that runtime's source in this repository's history.
-// The structure is Go's.
 package tmux
 
 import (
@@ -52,19 +35,18 @@ const pollInterval = 100 * time.Millisecond
 
 const pipeDrainDelay = time.Second
 
-// Options is what a Runtime is built from. Every field without a stated default is required.
 type Options struct {
 	Project                 string
 	StateDir                string
-	SessionWork             handle.SessionWork
-	ReviewGit               string
-	ProvisionSession        func(context.Context, workspace.Request, workspace.Checkout) (workspace.Copy, error)
 	StreamAddress           string
 	DaemonURL               string
 	EnvoyURL                string
 	NatsURLs                []string
 	DispatchURL             string
 	DispatchTokenFile       string
+	SessionWork             handle.SessionWork
+	ReviewGit               string
+	ProvisionSession        func(context.Context, workspace.Request, workspace.Checkout) (workspace.Copy, error)
 	DispatchTokenBroker     bool
 	GitHubBundles           func() *appauth.Bundles
 	ControllerCredential    runtime.ControllerCredential
@@ -94,7 +76,6 @@ type Options struct {
 	Log                     *slog.Logger
 }
 
-// Runtime is the tmux runtime. Build one with New.
 type Runtime struct {
 	socket                  string
 	stateDir                string
@@ -159,12 +140,10 @@ type trackedProcess struct {
 	ghRepo            ghrepo.Repository
 	ghDefault         string
 	role              claim.Role
-	definition        *appauth.Planned
+	engineWork        bool
 	paneUserConfirmed bool
 }
 
-// New builds a runtime from opts, resolving the tmux and legion binaries now so a daemon that
-// cannot launch anything refuses at boot rather than at its first spawn.
 func New(opts Options) (*Runtime, error) {
 	switch {
 	case opts.Project == "":
@@ -329,53 +308,24 @@ func New(opts Options) (*Runtime, error) {
 	return r, nil
 }
 
-// Socket is the private server's socket and session name, `legion-<project>`.
 func (r *Runtime) Socket() string { return r.socket }
 
-// ProvisionsWorkspaces is false: a pane runs in a workspace the daemon provisioned under its own
-// state directory before the launch.
 func (r *Runtime) ProvisionsWorkspaces() bool { return false }
 
-// ProvisionBound is zero: a pane starts the agent at once, with no init phase to provision
-// first.
 func (r *Runtime) ProvisionBound() time.Duration { return 0 }
 
-// LaunchBound is zero, no bound stated: a pane start is a local tmux command with no cluster wait,
-// each invocation already bounded by its own command timeout (runTmux).
 func (r *Runtime) LaunchBound() time.Duration { return 0 }
 
-// PodDrift is nil: a pane is not a place built from a configuration — it has no pod, no image and
-// no template — so no process of this runtime ever drifts from one, and no update round is ever
-// opened over a pane.
 func (r *Runtime) PodDrift(context.Context, runtime.Known) (runtime.DriftReasons, error) {
 	return nil, nil
 }
 
-// PodRepository is "": a pane shares no place with the other processes of its issue — there is
-// no pod here, and nothing a repository was cloned into once and for all — so this runtime
-// states nothing about what any process of it was built from.
-//
-// So a correction of an issue's repository replaces nothing under this runtime and opens no
-// update round: the daemon reads no drift it could open one over, and ReplacePod below would do
-// nothing if it did. What a correction reaches a pane through is its next launch, which
-// provisions a workspace of the new repository under the daemon's state directory, that
-// directory being the repository's own (workspace.Location), and tells the worker both
-// repositories (daemon's addressingFragment). docs/deployment.md says that ("How workspaces are
-// provisioned on the host"), as do the running and troubleshooting guides under
-// docs/site/src/content/docs/legion; docs/kubernetes/the-disk-dies-with-its-pod.md says the pod replacement is its own
-// runtime's.
 func (r *Runtime) PodRepository(context.Context, runtime.Known) (string, error) { return "", nil }
 
-// ReplacePod does nothing and returns nil: this runtime has no pod to replace, and a pane is
-// ended by the claim's own Suspend and Release. due is never asked, because nothing here waits
-// and nothing here is ended: there is no write for a caller's re-read to come one statement
-// before.
 func (r *Runtime) ReplacePod(context.Context, runtime.Known, func(context.Context) error) error {
 	return nil
 }
 
-// CleanupTree holds nothing per tree: each pane is one claim's process, ended by its Release, and
-// each workspace is the outbox's to remove (workspace_remove).
 func (r *Runtime) CleanupTree(context.Context, string) error { return nil }
 
 type result struct {
@@ -490,8 +440,6 @@ func (r *Runtime) paneOf(loc runtime.Locator) (string, incarnation, error) {
 	return loc.Tmux.Pane, inc, nil
 }
 
-// TakeOverKubernetes is Options.TakeOver taking over the claims a daemon running the project
-// under runtime kubernetes left in the store (`runtime.tmux.take_over: kubernetes`).
 const TakeOverKubernetes = "kubernetes"
 
 func (r *Runtime) foreign(loc runtime.Locator) bool {
@@ -505,20 +453,10 @@ func (r *Runtime) displacedObservation(loc runtime.Locator) runtime.Observation 
 	}
 }
 
-// Suspend stops the process within the configured stop grace; the claim's session file is the
-// caller's to keep, and a later Resume continues from it.
 func (r *Runtime) Suspend(ctx context.Context, loc runtime.Locator) error {
 	return r.stop(ctx, loc)
 }
 
-// Release ends the claim. A pane holds nothing of a claim but its process, so a claim with no
-// locator — suspended, failed, never launched — has no process to stop, and one with a locator is
-// released by stopping that process within the stop grace. What the runtime holds for the claim
-// is its watch, and Release lets go of all of it whether or not the stop succeeds: a pane Release
-// could not stop, or one a failed Suspend left running before the claim's Release with no locator,
-// is then the orphan sweep's once the daemon retires the claim, never protected by the watch until
-// it ends itself. A claim the daemon still knows with its locator — a stop the operator will ask
-// again — is watched again at the next sweep, which adopts exactly the located known claims.
 func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 	if err := k.Validate(); err != nil {
 		return fmt.Errorf("release: %w", err)

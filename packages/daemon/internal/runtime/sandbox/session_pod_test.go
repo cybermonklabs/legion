@@ -125,7 +125,7 @@ func TestSandboxLaunchKeepsReservedSessionID(t *testing.T) {
 			}
 			g := newRig(t, nil, withOptions(func(opts *Options) {
 				row.configure(opts)
-				opts.SessionWork = handle.NewSessionWork("", "", composer, nil)
+				opts.SessionWork = handle.NewSessionWork("", "", composer)
 			}))
 			spec := rootSpec(t)
 			const reserved = "c8278004-bdd9-4fd8-880b-62611dcaf49a"

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -100,7 +101,45 @@ func TestCloseBasisNamesBothPendingCheckAndOpenMergerRequest(t *testing.T) {
 			}
 		}
 	}
-	assertUnmet(close(), "delivery", "request", "after_merge")
+	first := close()
+	assertUnmet(first, "delivery", "request", "after_merge")
+	var event json.RawMessage
+	if err := rig.database.Pool.QueryRow(ctx, `select payload from events where issue_key=$1 and type='issue.close_basis' order by seq desc limit 1`, key).Scan(&event); err != nil {
+		t.Fatal(err)
+	}
+	var schema any
+	if err := json.Unmarshal([]byte(engineevent.EventJSONSchema), &schema); err != nil {
+		t.Fatal(err)
+	}
+	const schemaURL = "https://dispatch.example/engine-events.schema.json"
+	compiler := jsonschema.NewCompiler()
+	compiler.AssertFormat()
+	if err := compiler.AddResource(schemaURL, schema); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, probe := range []struct {
+		definition string
+		payload    []byte
+	}{
+		{"EngineRequestAnswerPayload", body},
+		{"issue.close_basis.architect", event},
+	} {
+		validator, err := compiler.Compile(schemaURL + "#/$defs/" + probe.definition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var value any
+		if err := json.Unmarshal(probe.payload, &value); err != nil {
+			t.Fatal(err)
+		}
+		if err := validator.Validate(value); err != nil {
+			t.Errorf("%s rejects producer output: %v\n%s", probe.definition, err, probe.payload)
+		}
+	}
 	if _, err := rig.database.Pool.Exec(ctx, `update work_pr_finalized set base_ref='main', protected_base=true where issue_key=$1`, key); err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +152,10 @@ func TestCloseBasisNamesBothPendingCheckAndOpenMergerRequest(t *testing.T) {
 		"check": "files", "verdict": "pass", "commit": commit, "observed": "Delivered files were present.",
 	}, "alice")
 	requireTaken(t, "record the after-merge check", record, http.StatusCreated)
+	var holds bool
+	if err := rig.database.Pool.QueryRow(ctx, `select holds from issue_close_basis where issue_key=$1`, key).Scan(&holds); err != nil || !holds {
+		t.Errorf("the check result did not refresh close basis: holds=%t (%v)", holds, err)
+	}
 	if _, err := rig.database.Pool.Exec(ctx, `update work_session_requests set state='running' where request_id=$1`, request); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +205,7 @@ func TestManagingParentNeedsAReasonToCancelInsteadOfVerifyingChild(t *testing.T)
 	}
 	var status, disposition, recordedReason string
 	if err := rig.database.Pool.QueryRow(t.Context(), `select status,
-		(select engine_payload->'payload'->>'reason' from events where issue_key=$1 and type='issue.status_changed' order by seq desc limit 1),
+		(select engine_payload->'payload'->>'reason' from events where engine_issue_key=$1 and type='issue.status_changed' order by event_seq desc limit 1),
 		(select payload->'actions'->0->>'reason' from work_decisions where issue_key=$2)
 		from issues where key=$1`, child, parent).Scan(&status, &disposition, &recordedReason); err != nil ||
 		status != "done" || disposition != "cancelled_by_parent" || recordedReason != reason {

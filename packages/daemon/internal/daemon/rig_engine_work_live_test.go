@@ -31,7 +31,6 @@ func testEngineWorkRecord(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close(t.Context())
-	// The daemon's admission is outside this case; the architect still takes custody itself.
 	if _, err := db.Exec(t.Context(), `update issues set mode='a2', status='in_progress' where key=$1`, key); err != nil {
 		t.Fatal(err)
 	}

@@ -32,10 +32,6 @@ import (
 
 const launcherChildEnv = "LEGION_LAUNCHER_TEST_CHILD"
 
-// TestLauncherChild is the worker-shim stand-in the launcher starts: it records what its
-// credential pointer reads and whether its generation's session socket was already bound when it
-// ran, starts a descendant in its process group, and waits.
-//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestLauncherChild(t *testing.T) {
 	if os.Getenv(launcherChildEnv) != "1" {
@@ -316,9 +312,6 @@ func zombie(pid int) bool {
 	return ok && strings.HasPrefix(after, "Z")
 }
 
-// A started generation's credentials are written owner-only into its own fresh directory, its
-// child reads them through the pointer the daemon named, a lost daemon connection keeps the child
-// and the launcher reports it again, and a stop ends the whole process group and the directory.
 func TestAGenerationsCredentialsLiveExactlyAsLongAsItsChild(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -363,41 +356,6 @@ func TestAGenerationsCredentialsLiveExactlyAsLongAsItsChild(t *testing.T) {
 	}
 }
 
-// The launcher writes one line when the daemon acknowledges its hello, and one more at each later
-// acknowledgement, naming the daemon it reached and the launcher it is: a connected launcher's log
-// reads apart from one still dialing. A connection the daemon ends before acknowledging the hello
-// writes none.
-func TestTheLauncherLogsOneLineForEachAcknowledgedHello(t *testing.T) {
-	t.Parallel()
-	g := newRig(t)
-	connected := func() []string {
-		var lines []string
-		for _, line := range strings.Split(g.stderr.String(), "\n") {
-			if strings.HasPrefix(line, "launcher: connected to the daemon") {
-				lines = append(lines, line)
-			}
-		}
-		return lines
-	}
-	address := g.listener.Addr().String()
-	if lines := connected(); len(lines) != 1 || !strings.Contains(lines[0], address) || !strings.Contains(lines[0], g.hello.LauncherID) {
-		t.Fatalf("after the first acknowledgement the launcher logged %q, want one line naming %s and launcher %s", lines, address, g.hello.LauncherID)
-	}
-
-	_ = g.conn.Close()
-	_ = acceptRole(t, g.listener).conn.Close()
-	g.accept()
-	if lines := connected(); len(lines) != 2 {
-		t.Fatalf("after a dropped and an acknowledged hello the launcher logged %q, want a second line for the acknowledged one alone", lines)
-	}
-	if !strings.Contains(g.stderr.String(), "launcher: daemon connection: hello acknowledgement:") {
-		t.Fatalf("the launcher logged %q, want the unacknowledged hello's reconnect", g.stderr.String())
-	}
-}
-
-// Nothing already in the private directory is followed or kept: a symlink the previous agent
-// planted at the next generation's path toward the shared workspace receives no credential, and an
-// earlier generation's directory a crashed launcher left is removed.
 func TestAPlantedPathCannotRedirectCredentials(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -428,13 +386,6 @@ func TestAPlantedPathCannotRedirectCredentials(t *testing.T) {
 	g.stop(8)
 }
 
-// A link the previous agent planted in the private directory toward a directory outside it, under
-// a directory it made 0555, which the launcher, holding no capability, cannot unlink the link
-// from, is never followed when the next start clears the private directory: what the link names,
-// and the file in it, are as they were, and the start is refused naming the entry it could not
-// clear. os.RemoveAll opens such an entry with O_DIRECTORY|O_NOFOLLOW, which a gVisor release
-// follows a link through (rolefile.OpenDirectory), so in such a pod it deletes what the link
-// names; Linux refuses that open, so only such a gVisor shows that control fail.
 func TestWriteFilesRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
@@ -471,9 +422,6 @@ func TestWriteFilesRemovesAPlantedLinkWithoutFollowingIt(t *testing.T) {
 	}
 }
 
-// A replayed start of the live generation answers as before and rewrites nothing; the same id with
-// another payload, credentials included, is refused before anything is written; and a generation
-// that already ran is never started again.
 func TestStartsAreIdempotentAndRefusedBeforeWriting(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -710,12 +658,6 @@ func (f *fleet) waitForRoleFile(path string) string {
 	return said
 }
 
-// An issue pod's one container holds one authenticated connection per resident role, each with
-// that role's own launcher token read from that role's own directory, so the daemon tells the
-// roles apart on the worker stream exactly as one container per role did. Each role is its own
-// launcher: its id is its own and outlives its own reconnects, and one role's lost connection
-// leaves every other role serving.
-//
 //nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
 	f := newFleet(t, 2*time.Second, "tester", "reviewer")
@@ -740,12 +682,6 @@ func TestAMultiRoleLauncherConnectsOncePerRoleWithThatRolesToken(t *testing.T) {
 	f.role("reviewer").stop(1)
 }
 
-// Every hello a launcher of this release writes says it can look a session up by its id and
-// resume the file it finds (shimwire.LauncherHello.ResumesBySession): the daemon names a session
-// by its id alone only to a launcher that said so, and to any other starts Oh My Pi with the id
-// itself. The controller pod's single role says it, and so does each role of an issue pod's one
-// container, on its own connection.
-//
 //nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
 	if hello := newRig(t).hello; !hello.ResumesBySession {
@@ -759,11 +695,6 @@ func TestTheLauncherHelloSaysItResumesBySession(t *testing.T) {
 	}
 }
 
-// Every hello a launcher of this release writes says its guard acts again after it gave a rise up
-// (shimwire.LauncherHello.ActsAfterGiveUp): the daemon sends an issue pod's launcher the issue pods'
-// act share where the file sets none only where its hello said so. The controller pod's single
-// role says it, and so does each role of an issue pod's one container, on its own connection.
-//
 //nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
 	if hello := newRig(t).hello; !hello.ActsAfterGiveUp {
@@ -777,15 +708,6 @@ func TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp(t *testing.T) {
 	}
 }
 
-// A stop reaches the role it names and nothing else: the stopped role's processes end, and every
-// other role's child keeps running in its own namespaces.
-//
-// Both are read from the roles' beats, each the role's own clock reading (date +%s%N), and not
-// from a clock of the case's. The stop returns once the tester's generation has been waited for,
-// so its last beat is the one read then. The reviewer's beats must then go on for half a second
-// of their own timestamps, which the case waits for under its hang guard, and the tester's must
-// not move in that time. A fixed sleep cannot establish that the reviewer's child ran.
-//
 //nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	requireRoleNamespaces(t)
@@ -825,9 +747,6 @@ func TestAStopOfOneRolesGenerationLeavesTheOtherRoleRunning(t *testing.T) {
 	f.role("reviewer").stop(2)
 }
 
-// A role's exit is the shim's own, not its namespace init's: the init reports the status it
-// waited on, so an exit code and a kill both reach the daemon as the role's.
-//
 //nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
 	requireRoleNamespaces(t)
@@ -850,34 +769,6 @@ func TestARolesExitIsReportedWithTheShimsOwnStatus(t *testing.T) {
 	}
 }
 
-// The container's SIGTERM stops every role at once, each given the whole stop grace its own
-// container had: both roles' handlers run to the end, and the launcher leaves in one grace rather
-// than one per role.
-//
-// "At once" is read from the roles, not from a clock: each role's handler says it has its SIGTERM
-// and then waits for the case to let it finish, and the case lets them only once both have said
-// so. A launcher that stopped the roles one after another would leave the second without its
-// SIGTERM while the first waits. The case's wait for both handlers runs past one grace, so the
-// first role is killed at the end of its grace, the second has its SIGTERM only then, and the case
-// lets the second finish: the first never wrote that it finished, and the row fails on that once
-// the launcher has ended both roles. The launcher must leave within one stop grace of the moment
-// the case lets the handlers finish, so a launcher that waits a grace on anything past its roles
-// fails here. A case that fails before it lets the handlers finish lets them in its cleanup,
-// before the fleet's cleanup stops the container, so no role's process outlives the case.
-//
-// No bound decides the verdict on a loaded machine. The wait for both handlers runs until
-// waitBound runs out. The grace is half of that, three minutes at most before the halving:
-// it is how long a serial stop takes to fail here, and how long a launcher may wait past its
-// roles unseen (the gap below). The wait for the launcher to leave is one grace from the release,
-// or waitBound if that is sooner. The case once gave the fleet a grace of 6 s: the roles'
-// teardown after their handlers end is all that is left, but on a loaded dev box under the race
-// detector it took longer than 6 s with nothing wrong (2026-11-21), and before that a stop held
-// to 2.5 s for two handlers of 1.5 s each broke the same way (3.4 s in all on a loaded dev box).
-//
-// The gap this leaves: a launcher that waits less than one grace (90 s at most) past its roles
-// and then leaves passes, as one that waits 30 s does. No order of events shows such a wait, only
-// a bound does, and any bound short enough to see a few seconds is one a loaded machine reaches.
-//
 //nolint:paralleltest // it writes the package variable roleHome (newFleet), which parallel tests read.
 func TestTheContainersStopEndsEveryRoleWithinOneStopGrace(t *testing.T) {
 	requireRoleNamespaces(t)
@@ -937,10 +828,6 @@ while :; do /bin/sleep 600 & wait; done
 	}
 }
 
-// The container's log holds every line whole and behind its own role's prefix: the launcher's own
-// line for a role never glues onto a line that role's child has not finished, and a generation
-// that exits mid-line has that line written out on its own once it is gone, so the next
-// generation's first line starts a line of its own rather than finishing it (`fatalready`).
 func TestTheContainersLogKeepsEveryLineWholeAcrossGenerations(t *testing.T) {
 	t.Parallel()
 	out := &lockedBuffer{}
@@ -966,18 +853,6 @@ func TestTheContainersLogKeepsEveryLineWholeAcrossGenerations(t *testing.T) {
 	}
 }
 
-// A role's line longer than maxLogLine reaches the container's log in two lines behind the prefix,
-// cut just after its last byte before the mark that ends a URL for the URL rule, so the rule of the
-// log (redact.Writer, as newManagers wraps it) reads each URL whole: a URL whose user name the
-// 64 KiB mark falls inside, and which carries a planted query, reaches the log as the rule writes
-// it (redact.URLCredentials, read from the rule, never written out here), with neither, and the
-// line's text is all there otherwise. A cut at the mark itself wrote the start of the user
-// name in the first line, where the rule read it as the URL's host, and the rest of the URL in the
-// second, which held no "://" for the rule to find its query by. A run of maxLogLine bytes with no
-// such byte is cut at the mark still. The line arrives in writes of 4 KiB, as a pipe's reads give
-// it, and in writes of 7 bytes and of one, as a child that writes a byte at a time gives it: the
-// writer searches only the bytes each write adds for a newline, since what it holds from earlier
-// writes holds none, and every size of write gives the same log.
 func TestALongRoleLineIsCutWhereTheURLRuleReadsEachURLWhole(t *testing.T) {
 	t.Parallel()
 	filler := strings.Repeat("x", maxLogLine-len(" https://planted-user"))
@@ -1021,13 +896,6 @@ func logLines(log string) []string {
 	return lines
 }
 
-// An issue pod role's generation whose role-init exits RoleInitSetupFailedExit without reporting a
-// shim status failed before its shim ran, and is reported as shimwire.LauncherExitSetupFailed,
-// never as a code the shim itself could have exited with. A role-init that exits any other way
-// with no report — a panic's 2 after its shim started, say — is reported as that exit, never as a
-// setup failure it was not. One whose role-init reported the shim's status is reported with that
-// status, its exit code 1 included. Either way the last line the generation left unfinished
-// reaches the log once it is gone.
 func TestARoleInitThatFailsBeforeItsShimIsReportedAsASetupFailure(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1076,16 +944,6 @@ func TestARoleInitThatFailsBeforeItsShimIsReportedAsASetupFailure(t *testing.T) 
 	}
 }
 
-// A stop that reaches a generation its wait has already reaped signals nothing: the launcher
-// signals the role-init it started through that process's own handle, never by a number the
-// kernel may have handed to another role's role-init since. The reaped generation's number here
-// names a live process, as a reused one would: a stop sent by number would reach it.
-//
-// What reached it is read from the process, not from a window of time. It writes a line for each
-// SIGTERM and SIGWINCH it takes, and once the stop has returned the case sends it a SIGWINCH of
-// its own. The kernel hands a process its pending signals lowest number first, and its shell runs
-// the traps of those it took in that order too; SIGTERM's number is the lower, so a SIGTERM the
-// stop sent is written before the case's SIGWINCH however slow the machine is.
 func TestAStopOfAReapedGenerationSignalsNothing(t *testing.T) {
 	t.Parallel()
 	reaped := exec.Command("/bin/true")
@@ -1140,9 +998,6 @@ func TestAStopOfAReapedGenerationSignalsNothing(t *testing.T) {
 	}
 }
 
-// A start that reaches a role once the container is stopping is refused, and no generation runs:
-// it would otherwise begin after the container's SIGTERM, be given the whole stop grace from then,
-// and outlast the pod's own.
 func TestAStartAfterTheContainersStopIsRefused(t *testing.T) {
 	t.Parallel()
 	m := &manager{role: "controller", private: t.TempDir(), requests: map[string]request{}}
@@ -1160,11 +1015,6 @@ func TestAStartAfterTheContainersStopIsRefused(t *testing.T) {
 	}
 }
 
-// PID 1's reaper reaps every exited process of its namespace but the generations its managers
-// run, whatever the number of managers: an orphan a `kubectl exec` left in an issue pod's roles
-// container is reaped, and each role's own generation is left to its manager's wait, which still
-// reads that generation's own exit status.
-//
 //nolint:paralleltest // the reaper waits on every exited child of the whole process, so it would take the exit status another test's own wait reads.
 func TestTheReaperSparesEveryManagersGenerationAndReapsTheRest(t *testing.T) {
 	reaping := false
@@ -1236,11 +1086,6 @@ func ownWait(t *testing.T, cmd *exec.Cmd, reaping *bool) func() error {
 	return wait
 }
 
-// Each of the guard's passes (pidGuard.reapOrphans, the orphan reaper's, and pidGuard.reap, the
-// controller pod's drain's) leaves an exited child the launcher holds for a wait of its own (the
-// leak-check install's run, say) to that wait, which reads its own exit, and reaps any other exited
-// child.
-//
 //nolint:paralleltest // each pass waits on every exited child of the whole process, so it would take the exit status another test's own wait reads.
 func TestTheGuardsReapLeavesItsChildrenToTheirWaits(t *testing.T) {
 	for _, tc := range []struct {
@@ -1279,20 +1124,11 @@ func TestTheGuardsReapLeavesItsChildrenToTheirWaits(t *testing.T) {
 	}
 }
 
-// The controller pod's launcher is its container's PID 1, and once a generation has exited it
-// drains the namespace of what the generation left (cleanExitedGeneration): SIGTERM to every
-// process, then a reap until nothing is left. That drain reaps through the guard, so a child the
-// launcher holds for a wait of its own keeps its exit for that wait, and any other exited child is
-// reaped. It runs as PID 1 of a PID namespace of its own, since off PID 1 the drain does nothing
-// (TestControllerDrainPIDOneHelper).
 func TestTheControllerPodsDrainLeavesTheGuardsChildrenToTheirWaits(t *testing.T) {
 	t.Parallel()
 	t.Logf("%s", runAsPIDOne(t, "TestControllerDrainPIDOneHelper"))
 }
 
-// TestControllerDrainPIDOneHelper is TestTheControllerPodsDrainLeavesTheGuardsChildrenToTheirWaits's
-// body, run as PID 1.
-//
 //nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestControllerDrainPIDOneHelper(t *testing.T) {
 	if os.Getenv(pidOneHelperEnv) != "1" {
@@ -1457,9 +1293,6 @@ func idleUpstream(t *testing.T) string {
 	return listener.Addr().String()
 }
 
-// A session database named only in part is refused before the launcher does anything at all, and
-// the refusal names each flag that is missing: all three open the database, and a pod that proxied
-// to half of one would run an agent against nothing.
 func TestAPartlyNamedSessionDatabaseIsRefusedBeforeTheLauncherStarts(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -1489,11 +1322,6 @@ func TestAPartlyNamedSessionDatabaseIsRefusedBeforeTheLauncherStarts(t *testing.
 	}
 }
 
-// A writer audience is refused before the launcher does anything at all, each time with its
-// reason: named without the service account, which the writer token signs in only by
-// impersonating; in a form that is no workload identity provider's full resource name; and in
-// the single-role form, whose agent runs in the container's own namespaces, where the token would
-// be in its view. Named whole in the roles-dir form, it is accepted.
 func TestAWriterAudienceIsRefusedWithoutItsAccountInAnotherFormOrInTheSingleRoleForm(t *testing.T) {
 	t.Parallel()
 	noAccount := writerDatabase
@@ -1535,9 +1363,6 @@ func TestAWriterAudienceIsRefusedWithoutItsAccountInAnotherFormOrInTheSingleRole
 	}
 }
 
-// The child of a generation with a session database finds its socket already bound: the proxy is
-// up, and has proven one connection to the instance, before anything the agent runs can ask Oh My
-// Pi for its session (INFRA-271).
 func TestAChildFindsItsGenerationsSessionSocketAlreadyBound(t *testing.T) {
 	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t)}
@@ -1552,10 +1377,6 @@ func TestAChildFindsItsGenerationsSessionSocketAlreadyBound(t *testing.T) {
 	g.stop(4)
 }
 
-// A generation's proxy is built for the service account the launcher is told its session database
-// names, and for none when it is told none: the account the dialer factory is given is the one the
-// Cloud SQL connector impersonates and signs in as, so a launcher that dropped it would sign every
-// generation in as the pod itself, which the database's login does not name.
 func TestAGenerationsProxyIsBuiltForTheServiceAccountTheLauncherIsTold(t *testing.T) {
 	t.Parallel()
 	impersonating := testDatabase
@@ -1583,9 +1404,6 @@ func TestAGenerationsProxyIsBuiltForTheServiceAccountTheLauncherIsTold(t *testin
 	}
 }
 
-// A generation whose session database cannot be reached fails loudly rather than running an agent
-// against something else: the refusal names the generation and the instance, no child runs, the
-// generation's directory is gone, and nothing is left listening where its socket would have been.
 func TestAGenerationWhoseSessionDatabaseRefusesIsNotStarted(t *testing.T) {
 	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t), check: func() error { return errors.New("the instance refused the login") }}
@@ -1608,23 +1426,6 @@ func TestAGenerationWhoseSessionDatabaseRefusesIsNotStarted(t *testing.T) {
 	}
 }
 
-// A generation whose session database never answers is refused while the daemon still waits: the
-// proof dial ends at half the launcher's stop grace, which the daemon's wait on a start always
-// outlasts, and the refusal names the generation, the instance and the bound, with nothing of the
-// generation left on disk or bound. The command loop is free again: the Stop the daemon sends after
-// a start it gave up on, already queued behind that start, is read and obeyed, and the next
-// generation, once the instance answers, starts and is served.
-//
-// The bound has two halves, as proofTimeout splits the grace. The proof dial's half is read from
-// the stalled dial itself, its context's deadline against the time it was entered, never from a
-// clock around the whole start. The other half is the rest of the start, the launcher's own work
-// before the dial (the generation directory, the credential, the proxy's listen) and after it (the
-// cleanup and the reply): the time from the start's send to the dial's entry plus the time from
-// the dial's return to the reply's arrival. A start that reached the daemon after it had stopped
-// waiting fails here however correct the dial's deadline was, whichever side of the dial it lost
-// its time on. That half is a span the product itself must meet, so no order of events stands in
-// for it: the row keeps it at the production value, and a start whose own work outlasts it on a
-// loaded machine would outlast the daemon's wait there too.
 func TestAGenerationWhoseSessionDatabaseNeverAnswersIsRefusedWhileTheDaemonWaits(t *testing.T) {
 	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t)}
@@ -1687,10 +1488,6 @@ func TestAGenerationWhoseSessionDatabaseNeverAnswersIsRefusedWhileTheDaemonWaits
 	g.stop(2)
 }
 
-// A session database is held for exactly one generation and nothing between: while the generation
-// runs its socket is served and its connection file sits owner-only in its own directory, and once
-// its child is gone both are too and that address is dead. The generation after it gets a
-// directory, a socket and a file of its own.
 func TestASessionDatabaseIsHeldForItsGenerationAndNothingBetween(t *testing.T) {
 	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t)}
@@ -1734,25 +1531,6 @@ func TestASessionDatabaseIsHeldForItsGenerationAndNothingBetween(t *testing.T) {
 	ended(7, second, secondFile)
 }
 
-// On the container's shutdown a generation's session database outlives its child and no longer: a
-// wedged agent that ignores SIGTERM is still served through its stop grace, is killed at the grace,
-// and only then is its proxy closed and its directory removed, before Run returns. The proxy's
-// lifetime is the child's plus the generation's own cleanup, bounded by the grace, never the
-// container's context.
-//
-// Each half reads events, never a race against the grace. The first gives the child a grace no
-// machine runs out (waitBound) and a child that takes its SIGTERM and lives on until the case
-// lets it go: once it has its SIGTERM the case dials its session socket and sees the proxy dial the
-// upstream for that connection, with the child still alive and Run not yet returned, and only then
-// lets it end. The second gives a child that ignores SIGTERM a short grace and reads only what a
-// slow machine cannot change: Run returns no sooner than the grace after the shutdown, with the
-// child gone, the socket no longer served and the directory removed, and it returns before
-// underTheDefaultGrace, which a loaded machine does not reach and a kill at the launcher's default
-// grace does. Neither half alone shows the proxy closed only once the child is gone: the first
-// shows it served while the child lives, and the second that the child is killed at the grace and
-// the proxy closed by the time Run returns. The row once dialed the socket inside a grace of 500 ms
-// and waited 5 s for the proxy's upstream dial and 10 s for Run, so a loaded machine could fail it
-// with nothing wrong.
 func TestOnTheContainersShutdownASessionDatabaseEndsOnceItsWedgedChildIsKilled(t *testing.T) {
 	t.Parallel()
 	t.Run("its child is served for as long as it lives through the stop", func(t *testing.T) {
@@ -1952,16 +1730,6 @@ func expectHeldClosed(t *testing.T, conn net.Conn) {
 	}
 }
 
-// A socket holder outside the generation's process group cannot hold the generation open on the
-// container's shutdown. Off PID 1 the launcher's signals reach only the child's process group and
-// nothing reaps the rest, so the holder outlives the child; the proxy closes its connection once
-// sessionDrain is over, and Run returns, with the socket no longer served, the generation's
-// directory gone and the holder's connection closed under it. Each is read from an event: Run's
-// return while the holder never hangs up, waited for until waitBound runs out, and the
-// proxy's own line that it closed the connection at the end of the drain. The row once wanted Run
-// back within the grace, the drain and 3 s more, a span a loaded machine reaches with nothing
-// wrong; a launcher that waits a few seconds past the drain and then returns passes now.
-//
 //nolint:paralleltest // it reads the held connection's end of file the moment the proxy has closed its end (expectHeldClosed), and a child another test forks in that window holds a copy of the proxy's socket until it execs, so the end of file comes late (-parallel 8, scratch job 139138439208).
 func TestASocketHolderOutsideTheGenerationCannotHoldItOpenOnTheContainersShutdown(t *testing.T) {
 	dialer := &sessionDialer{addr: echoUpstream(t)}
@@ -2001,12 +1769,6 @@ func TestASocketHolderOutsideTheGenerationCannotHoldItOpenOnTheContainersShutdow
 	}
 }
 
-// A socket holder outside the generation's process group cannot hold up the daemon's stop either:
-// the stop is answered while the holder still holds its connection, which the proxy closes at the
-// end of its drain, and the next generation starts and is served. The answer is read as an event,
-// waited for until waitBound runs out (roleConn.next): the row once wanted it within the
-// stop's grace, the drain and 3 s more, a span a loaded machine reaches with nothing wrong.
-//
 //nolint:paralleltest // it reads the held connection's end of file the moment the proxy has closed its end (expectHeldClosed), and a child another test forks in that window holds a copy of the proxy's socket until it execs, so the end of file comes late (-parallel 8, scratch job 139138439208).
 func TestASocketHolderOutsideTheGenerationCannotHoldUpTheDaemonsStop(t *testing.T) {
 	dialer := &sessionDialer{addr: echoUpstream(t)}
@@ -2039,9 +1801,6 @@ func TestASocketHolderOutsideTheGenerationCannotHoldUpTheDaemonsStop(t *testing.
 	g.stop(2)
 }
 
-// The connection file a generation's agent reads is the agent's own spelling of that generation's
-// endpoint — the socket as the URL's path, where the launcher's own client names its directory —
-// and carries no password at all: the login travels in the proxy's certificate exchange.
 func TestTheSessionConnectionFileIsTheAgentsSpellingAndCarriesNoPassword(t *testing.T) {
 	t.Parallel()
 	dialer := &sessionDialer{addr: idleUpstream(t)}

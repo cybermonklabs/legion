@@ -13,19 +13,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/tables"
 )
 
-// lintPackagesDir is the directory of the lint's package markers, under packages/envoy.
 var lintPackagesDir, _ = tables.EnvoyRel(path.Join(tables.PackageDir, tables.LintPackagesDir))
 
-// output is one file that write writes: its name under packages/envoy and its bytes.
 type output struct {
 	name string
 	data []byte
 }
 
-// runWrite is write: it makes every output before it writes any, so a refusal writes nothing, and
-// then writes each output whose bytes differ and removes each marker that is no output, naming
-// each file. It writes no byte of the lint file, whose two sections lint fills in the copy it
-// lints with.
 func runWrite(dir string, args []string, stdout io.Writer) error {
 	if len(args) > 0 {
 		return fmt.Errorf("%w: write takes no argument, and got %q", errUsage, args)
@@ -45,8 +39,6 @@ func runWrite(dir string, args []string, stdout io.Writer) error {
 	return putOutputs(repo, outputs, stdout)
 }
 
-// putOutputs writes each output whose bytes differ, and then removes each marker of
-// lintPackagesDir that is no output, naming each file that it writes or removes.
 func putOutputs(repo repository, outputs []output, stdout io.Writer) error {
 	stale, err := staleMarkers(repo, outputs)
 	if err != nil {
@@ -76,8 +68,6 @@ func putOutputs(repo repository, outputs []output, stdout io.Writer) error {
 	return nil
 }
 
-// staleMarkers gives each file of lintPackagesDir that is no output, by its name under
-// packages/envoy.
 func staleMarkers(repo repository, outputs []output) ([]string, error) {
 	entries, err := os.ReadDir(filepath.Join(repo.envoy, filepath.FromSlash(lintPackagesDir)))
 	if errors.Is(err, os.ErrNotExist) {
@@ -96,8 +86,6 @@ func staleMarkers(repo repository, outputs []output) ([]string, error) {
 	return stale, nil
 }
 
-// outputsOf prints the model into write's outputs, writing nothing: a marker for each lint
-// pattern, and the baseline with its lines sorted.
 func outputsOf(m *model) ([]output, error) {
 	markers, err := lintMarkers(m.Patterns)
 	if err != nil {
@@ -106,8 +94,6 @@ func outputsOf(m *model) ([]output, error) {
 	return append(markers, output{baselineFile, formatBaseline(m.Baseline)}), nil
 }
 
-// lintMarkers gives the marker of each lint pattern, in lintPackagesDir, which holds the pattern.
-// Two patterns whose markers have one name are an error: one file cannot hold both.
 func lintMarkers(patterns []string) ([]output, error) {
 	markers := make([]output, 0, len(patterns))
 	owner := make(map[string]string, len(patterns))

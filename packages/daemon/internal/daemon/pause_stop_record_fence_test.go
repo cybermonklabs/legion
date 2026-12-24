@@ -19,31 +19,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The stop fence at the record of a replacement (store.PauseStopFence): the record is the daemon's
-// last write before the runtime acts, and it reads the store's stopped rows in its own transaction,
-// after the issue's pause lock. A stop whose record commits after the replacement's last reading of
-// the stops and before the record refuses the record over any read but the clean read of every head
-// of the pod's disk: no record is written and the runtime is asked for no deletion. Each case holds
-// a pause's stop transaction open on a connection of its own, as the stop transaction takes its
-// locks (projectPause.stopTx: the issue's release mark for share, then the issue's pause lock, then
-// the stop's row), so the replacement's readings before the record find no stop and the record
-// waits for that lock; the stop then commits. Over a drift that breaks the pod, a contract below
-// the floor (floorDrift), no hold and no stop covers P before the stop, so the round reads P's disk
-// through its launcher's ordinary read.
-
-// recordFenceOtherPod is a pod Q of the issue other than P, which a control's stop names.
 const recordFenceOtherPod = "5c2a9e7b-3d14-4f6a-8b0c-1e9d7f3a2c64"
 
-// heldStop is a pause's stop transaction of the issue's reviewer on a connection of its own: the
-// issue's release mark for share and the issue's pause lock taken, and the stop's row naming a pod
-// written and not committed, under a pause of LEGION that has ended.
 type heldStop struct {
 	t  *testing.T
 	tx pgx.Tx
 }
 
-// holdStopIn opens a held stop of the reviewer in pod (heldStop). The test's cleanup rolls back
-// whatever it did not commit.
 func holdStopIn(t *testing.T, rig *podUpdateRig, pod string) *heldStop {
 	t.Helper()
 	ctx := context.Background()
@@ -73,7 +55,6 @@ func holdStopIn(t *testing.T, rig *podUpdateRig, pod string) *heldStop {
 	return &heldStop{t: t, tx: tx}
 }
 
-// commit commits the held stop.
 func (h *heldStop) commit() {
 	h.t.Helper()
 	if err := h.tx.Commit(context.Background()); err != nil {
@@ -81,33 +62,13 @@ func (h *heldStop) commit() {
 	}
 }
 
-// awaitRecordWaitsOnTheStop waits until a session waits on the issue's pause lock that the held
-// stop holds: the replacement's record, which takes that lock before it reads the stops.
 func (r *podUpdateRig) awaitRecordWaitsOnTheStop() {
 	r.t.Helper()
 	testwait.Eventually(r.t, "the record of the replacement to wait on the issue's pause lock the held stop holds", func() bool {
-		return waitingOnThePauseLock(r.t, r.pool, podUpdateIssue)
+		return pauseLockWaiters(r.t, r.pool, podUpdateIssue) > 0
 	})
 }
 
-// The tester's launch into the round's pod P, with no process in P, replaces P as the round's own
-// (roundPodEndsAtLaunch) once its readings, the second after the launcher's read of P's disk
-// (launchReadAgain), find nothing that keeps P. A held stop names a pod while the launch reads:
-//
-// a_stop_of_P_commits_while_the_record_waits: the record reads the stop and is refused, so the launch
-// writes no record, the runtime deletes nothing, and the launch keeps P and says why
-// (launchRecordFencedReason).
-//
-// control:_a_stop_of_another_pod_commits_while_the_record_waits: the record waits for the stop, reads
-// it, finds P uncovered, and the launch replaces P.
-//
-// control:_a_clean_read_of_every_head_of_a_covered_P: a stop of an ended pause named P before the
-// launch, so its launcher read every head of P's disk and found nothing; the record reads no stop
-// over that read and takes no lock, so it is written while the held stop of P stands, and the launch
-// replaces P.
-//
-// Where the record reads no stops, the first case records the replacement and the runtime replaces
-// P over the ordinary read.
 func TestALaunchsRecordOfTheRoundsReplacementReadsAStopThatCommittedAfterItsLastReading(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -173,21 +134,6 @@ func TestALaunchsRecordOfTheRoundsReplacementReadsAStopThatCommittedAfterItsLast
 	}
 }
 
-// The round's replacement by issue of P, with no process in P (the implementer suspended unasked,
-// the tester answered and suspended), reads P's disk through its launcher, the ordinary read, which
-// counts no commit that no working copy and no bookmark reaches, and finds nothing. A held stop
-// names a pod while the replacement reads:
-//
-// a_stop_of_P_commits_while_the_record_waits: the record reads the stop and is refused, so no
-// record is written and the runtime is asked for no replacement at all, and the daemon says why
-// (replacementFencedLine). The round stays open, and the next sweep, whose reading of the stops
-// finds the stop, reads every head of P's disk, finds the commit no bookmark names and keeps P.
-//
-// control:_a_stop_of_another_pod_commits_while_the_record_waits: the record waits for the stop,
-// finds P uncovered, and the runtime replaces P by issue.
-//
-// Where the record reads no stops, the replacement is recorded and the runtime is asked to replace
-// P, which only its last word under the pod's launch turn refuses.
 func TestARoundsRecordOfAReplacementByIssueReadsAStopThatCommittedAfterItsLastReading(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -238,10 +184,6 @@ func TestARoundsRecordOfAReplacementByIssueReadsAStopThatCommittedAfterItsLastRe
 	}
 }
 
-// The record of a launch's own replacement of P (recordLaunchTakes), over a read that found a
-// commit origin lacks, reads the stops in its own transaction: a stop that names P refuses it with
-// runtime.ErrPauseStopCovers, which the launch reads as a keep and a wait for P's update round, and
-// no record is written; a stop of another pod, or none, lets the record be written.
 func TestTheRecordOfALaunchsOwnReplacementRefusesAPodAPauseStopCovers(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -275,17 +217,6 @@ func TestTheRecordOfALaunchsOwnReplacementRefusesAPodAPauseStopCovers(t *testing
 	}
 }
 
-// A launch into the round's pod P reads the claims' machines again after the launcher's read of
-// P's disk (launchReadAgain): while a pause of the project is in force, a sibling whose machine is in
-// a decision keeps P, since that decision can be the pause's stop of it, which publishes nothing
-// until its write has answered, so no stop is owed or recorded yet. The launching claim's own
-// machine is in its launch's decision and keeps nothing. As in
-// TestALaunchUnderARoundReadsThePauseHoldsAgainAfterItsWorkspaceRead, the tester launches into P and,
-// while the launcher reads P's disk, a pause of LEGION opens; in the first case the pause's stop of
-// the reviewer, whose launch the wake pacing parked with no process, holds the reviewer's machine in
-// its decision (its transaction is held), and the tester keeps P, writes no record, deletes nothing
-// and says the reviewer's decision kept P. In the control no sibling decides, and the same launch,
-// under the same pause, replaces P.
 func TestALaunchWhilePausedKeepsThePodForASiblingInADecision(t *testing.T) {
 	t.Parallel()
 	for _, deciding := range []bool{true, false} {
@@ -303,8 +234,6 @@ func TestALaunchWhilePausedKeepsThePodForASiblingInADecision(t *testing.T) {
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			rig.parkLaunch(parked)
 
-			// The hook runs on the launching machine's goroutine, inside its decision and under the
-			// pod's launch turn, so it fails nothing itself: it hands what went wrong to the test.
 			m, token, ctx := rig.machineOf(parked), rig.tokens[parked], rig.worker()
 			stopped, hooked := make(chan error, 1), make(chan error, 1)
 			rig.rt.OnWorkspaceWork(func() {
@@ -355,19 +284,6 @@ func TestALaunchWhilePausedKeepsThePodForASiblingInADecision(t *testing.T) {
 	}
 }
 
-// A launch's own replacement or relabel of P asks the daemon at each of its readings of the stops
-// what a stop of a project's pause says of P (pauseStopCovers). While a pause of LEGION is in force,
-// the pause's stop of the reviewer holds the reviewer's machine in its decision (gatedBrokenStop:
-// its transaction is held, and then fails), so the stop is neither owed nor recorded, and no
-// stopped row names P. The daemon has the tester's launch keep P now, with no read, and says that
-// the reviewer's decision keeps it: that stop's write can fail and leave no row for the record of
-// the launch's replacement to read. The controls are answered that no stop covers P: the
-// reviewer's own launch, whose machine is the one deciding; and the tester's, once the pause has
-// ended with the stop still in its decision. When the stop's transaction then fails, the reviewer's
-// machine owes the stop, which names P, and the daemon has a launcher read every head of P first.
-//
-// Where the answer reads no sibling in a decision, the tester's launch is answered that no stop
-// covers P while the pause is in force, and would replace P over its ordinary read.
 func TestALaunchsReadingOfTheStopsKeepsThePodForASiblingInADecisionWhilePaused(t *testing.T) {
 	t.Parallel()
 	const launching, deciding = claim.RoleTester, claim.RoleReviewer

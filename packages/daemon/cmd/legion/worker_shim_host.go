@@ -236,14 +236,7 @@ func (s *hostSession) run(ctx context.Context, asked paneuser.Request) error {
 	}
 	cmd := exec.CommandContext(ctx, wanted.Argv[0], wanted.Argv[1:]...)
 	cmd.Dir = wanted.Dir
-	if wanted.CleanEnv {
-		cmd.Env = make([]string, 0, len(wanted.Env))
-		for name, value := range wanted.Env {
-			cmd.Env = append(cmd.Env, name+"="+value)
-		}
-	} else {
-		cmd.Env = environmentWith(wanted.Env)
-	}
+	cmd.Env = environmentWith(wanted.Env)
 	output := &keptOutput{room: paneuser.LineBound + 1}
 	stdout, stderr := &keptStream{of: output}, &keptStream{of: output}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
@@ -667,8 +660,6 @@ type theDaemonsOwn struct {
 	broken  error
 }
 
-// Lock and Unlock take and let go of the repository's store lock, which the daemon holds for
-// every act on one repository's shared clone.
 func (d *theDaemonsOwn) Lock() { d.takeOrBreak(paneuser.LineLock) }
 
 func (d *theDaemonsOwn) Unlock() { d.takeOrBreak(paneuser.LineUnlock) }

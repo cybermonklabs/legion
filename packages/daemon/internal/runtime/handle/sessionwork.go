@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/engineevent"
@@ -19,12 +18,11 @@ import (
 type SessionWork struct {
 	Resolver *Resolver
 	Prompts  *prompts.Composer
-	Models   []string
 	ReadRole RoleReader
 }
 
-func NewSessionWork(dispatchURL, tokenFile string, composer *prompts.Composer, models []string) SessionWork {
-	return SessionWork{Resolver: New(dispatchURL, tokenFile), Prompts: composer, Models: models}
+func NewSessionWork(dispatchURL, tokenFile string, composer *prompts.Composer) SessionWork {
+	return SessionWork{Resolver: New(dispatchURL, tokenFile), Prompts: composer}
 }
 
 func (s SessionWork) Resolve(ctx context.Context, spec *runtime.SpawnSpec) (Work, error) {
@@ -75,59 +73,24 @@ func (s SessionWork) Compose(ctx context.Context, spec *runtime.SpawnSpec, work 
 	var overlay prompts.RepositoryRole
 	if work.Checkout != nil && work.Checkout.Base != nil {
 		if s.ReadRole == nil {
-			return fmt.Errorf("%w: no configured role overlay reader", runtime.ErrRoleUnavailable)
+			return errors.New("no configured role overlay reader")
 		}
 		text, err := s.ReadRole(ctx, spec.Repository, *work.Checkout.Base, string(role))
 		if err != nil {
-			return fmt.Errorf("%w: %s: %v", runtime.ErrRoleUnavailable, role, err)
+			return err
 		}
 		overlay, err = prompts.ParseRepositoryRole(text)
 		if err != nil {
-			return fmt.Errorf("%w: %s: %v", runtime.ErrRoleUnavailable, role, err)
+			return fmt.Errorf("read repository role %s: %w", role, err)
 		}
-	}
-	model := overlay.Model
-	if work.RoleDefinition != nil {
-		if overlay.Type == "" {
-			overlay.Type = work.RoleDefinition.Type
-		}
-		if model == "" {
-			model = work.RoleDefinition.Model
-		}
-		if overlay.Text == "" {
-			overlay.Text = work.RoleDefinition.Prompt
-		}
-	}
-	if work.Model != nil {
-		model = *work.Model
-	}
-	if model != "" {
-		if !slices.Contains(s.Models, model) {
-			return fmt.Errorf("%w: the requested model is not listed for %s", runtime.ErrRoleUnavailable, role)
-		}
-		spec.Model = model
 	}
 	compose := composer.Compose
 	if overlay.Mode == prompts.Replace {
 		compose = composer.WorkingWithLegion
 	}
-	if overlay.Type != "" {
-		switch overlay.Type {
-		case "implementation":
-			role = claim.RoleImplementer
-		case "testing":
-			role = claim.RoleTester
-		case "review":
-			role = claim.RoleReviewer
-		case "planning":
-			role = claim.RolePlanner
-		default:
-			return fmt.Errorf("%w: unknown type for %s", runtime.ErrRoleUnavailable, role)
-		}
-	}
 	parts, err := compose(role, claim.IsTreeRoot(spec.Issue, spec.Tree))
 	if err != nil {
-		return fmt.Errorf("%w: %v", runtime.ErrRoleUnavailable, err)
+		return err
 	}
 	spec.Prompt.RolePromptPaths = parts.RolePromptPaths
 	spec.Prompt.RepositoryRole = overlay.Text

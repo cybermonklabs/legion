@@ -14,10 +14,17 @@ DROP TRIGGER assign_engine_event_seq ON events;
 
 CREATE OR REPLACE FUNCTION assign_engine_event_seq() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
+    subject_issue text := coalesce(new.engine_issue_key, new.issue_key);
+    issue_revision integer := new.seq;
     event_project text;
     event_identity jsonb;
 BEGIN
-    event_project := coalesce(new.project_key, (select project_key from issues where key = new.issue_key));
+    IF new.engine_issue_key IS NOT NULL THEN
+        SELECT project_key, last_seq INTO STRICT event_project, issue_revision
+        FROM issues WHERE key = subject_issue;
+    ELSE
+        event_project := coalesce(new.project_key, (select project_key from issues where key = subject_issue));
+    END IF;
     IF new.engine_payload IS NOT NULL THEN
         new.engine_project := event_project;
         INSERT INTO project_event_seq (project, last) VALUES (event_project, 1)
@@ -30,9 +37,9 @@ BEGIN
         'event_id', 'dispatch-' || new.id,
         'event_seq', coalesce(new.event_seq, new.seq),
         'type', new.type,
-        'issue_key', new.issue_key,
+        'issue_key', subject_issue,
         'project', event_project,
-        'revision', new.seq,
+        'revision', issue_revision,
         'committed_at', to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
     );
     IF new.engine_payload IS NOT NULL THEN

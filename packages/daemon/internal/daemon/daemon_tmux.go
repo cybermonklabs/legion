@@ -182,7 +182,7 @@ func checkPaneRoleOverlays(ctx context.Context, cfg config.Config, image capabil
 	}
 	declared := experiment.DeclaredVariants(cfg.ExperimentsDeclared())
 	reads := capabilities.OverlayReads{}
-	for _, role := range cfg.OverlayRoles() {
+	for _, role := range config.RoleConfigRoles {
 		own := cfg.RoleConfigFiles[role]
 		ownField := "role_config_files." + string(role)
 		for _, value := range runtime.RoleOverlayValues(role, own, declared) {
@@ -216,15 +216,11 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 		_ func() bool) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 		opts.StreamAddress, opts.Conns, opts.LaunchGate = streamAddress, listener, launchGate
-		opts.SessionWork = handle.NewSessionWork(opts.DispatchURL, cfg.DispatchRuntimeTokenFile, p.prompts, cfg.ListedModels())
+		opts.SessionWork = handle.NewSessionWork(opts.DispatchURL, cfg.DispatchRuntimeTokenFile, p.prompts)
 		if tokens != nil {
 			opts.ReviewGit = reads.tools["git"]
-			var host paneuser.Switch
-			if reads.pane != nil {
-				host = reads.pane.Switch()
-			}
 			readToken := sessionRepositoryReadToken(tokens, served)
-			opts.SessionWork.ReadRole = handle.NewRoleReader(opts.ReviewGit, cfg.GitOrigin, host, readToken)
+			opts.SessionWork.ReadRole = handle.NewRoleReader(opts.ReviewGit, cfg.GitOrigin, readToken)
 			locks := &provisionLocks{}
 			opts.ProvisionSession = func(ctx context.Context, req workspace.Request, target workspace.Checkout) (workspace.Copy, error) {
 				located, err := workspace.Location(req.StateDir, req.Repo, req.Issue)

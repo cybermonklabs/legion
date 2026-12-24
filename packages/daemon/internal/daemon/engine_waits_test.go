@@ -81,12 +81,25 @@ func assertEngineWake(t *testing.T, ctx context.Context, w *workflowRuntime, wai
 			http.Error(rw, "wrong Envoy send", http.StatusBadRequest)
 			return
 		}
+		if err := store.Transact(pg.Worker(req.Context(), pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			a, found, err := record.ReadSessionAttempt(ctx, tx, wait.AttemptID)
+			if err != nil || !found || a.State != record.SessionRunning {
+				return fmt.Errorf("wake recipient sees attempt state %q, want running (error %v)", a.State, err)
+			}
+			return nil
+		}); err != nil {
+			t.Error(err)
+			http.Error(rw, err.Error(), http.StatusConflict)
+			return
+		}
 		requests <- sent
 		_, _ = rw.Write([]byte(`{"event_id":"wake-event"}`))
 	}))
 	defer listener.Close()
 	w.outbox.notices = notify.New(listener.URL, "")
 	facts := make(chan engineevent.EngineSessionFactRequest, 2)
+	now := w.clockNow()
+	w.now = func() time.Time { return now }
 	writer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		var fact engineevent.EngineSessionFactRequest
 		if req.Method != http.MethodPost || req.URL.Path != "/api/v2/issues/"+wait.Issue+"/session-facts" ||
@@ -95,15 +108,28 @@ func assertEngineWake(t *testing.T, ctx context.Context, w *workflowRuntime, wai
 			return
 		}
 		facts <- fact
+		if len(facts) == 1 {
+			http.Error(rw, "the answer was lost", http.StatusServiceUnavailable)
+			return
+		}
 		rw.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(rw, `{"request_id":%q,"request_kind":"session_fact","answer":"committed","reason":null,"current_revision":12,"result":null}`, fact.RequestID)
 	}))
 	defer writer.Close()
 	w.engineFacts = dispatch.New(writer.URL, 1, nil)
-	for range 2 {
-		if err := w.deliverEngineWake(ctx, wait); err != nil {
-			t.Fatal(err)
-		}
+	if err := w.deliverEngineWake(ctx, wait); err != nil {
+		t.Fatal(err)
+	}
+	retries := make(engineDeliveryRetries)
+	if err := w.recordEngineWakeFacts(ctx, retries); err == nil {
+		t.Fatal("the lost wake fact was not reported")
+	}
+	now = now.Add(time.Second)
+	if err := w.deliverEngineWake(ctx, wait); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.recordEngineWakeFacts(ctx, retries); err != nil {
+		t.Fatal(err)
 	}
 	if len(requests) != 1 {
 		t.Fatalf("sent %d wakes, want one", len(requests))
@@ -113,10 +139,13 @@ func assertEngineWake(t *testing.T, ctx context.Context, w *workflowRuntime, wai
 		sent.ID != "engine-wait:"+wait.AttemptID+":"+wait.ID || sent.Text == "" {
 		t.Fatalf("wrong exact-session wake: %d requests, %+v", len(requests), sent)
 	}
-	if len(facts) != 1 {
-		t.Fatalf("posted %d running facts for the wake, want one", len(facts))
+	if len(facts) != 2 {
+		t.Fatalf("posted %d running facts for the wake, want a post and its retry", len(facts))
 	}
-	fact := <-facts
+	first, fact := <-facts, <-facts
+	if first.RequestID != fact.RequestID {
+		t.Fatalf("wake fact changed request identity: %s, %s", first.RequestID, fact.RequestID)
+	}
 	if fact.State != "running" || fact.Cause != "running" || fact.SessionAttempt != wait.AttemptID ||
 		fact.SessionID == nil || *fact.SessionID != wait.SessionID {
 		t.Fatalf("wrong Dispatch wake fact: %+v", fact)

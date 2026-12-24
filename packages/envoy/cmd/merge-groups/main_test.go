@@ -30,7 +30,6 @@ func gitIn(t *testing.T, dir, stdin string, env []string, args ...string) string
 	return strings.TrimSpace(string(out))
 }
 
-// commit writes a commit of one file on parent ("" for a root) in the bare repository dir.
 func commit(t *testing.T, dir, parent, path, content string) string {
 	t.Helper()
 	env := []string{"GIT_INDEX_FILE=" + filepath.Join(t.TempDir(), "index")}
@@ -53,8 +52,6 @@ func writeFile(t *testing.T, content string) string {
 	return path
 }
 
-// The command plans a clone's candidates: #1 and #2 edit one file and conflict, #3 edits another;
-// it prints the plan as JSON, a summary, and leaves round 1's chain in the clone.
 func TestTheCommandPrintsAPlan(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

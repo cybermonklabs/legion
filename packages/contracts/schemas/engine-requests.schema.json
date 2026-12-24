@@ -375,6 +375,16 @@
         "brief": { "type": "string" },
         "checkout": { "$ref": "#/$defs/EngineCheckout" },
         "inputs": { "type": "array", "items": { "$ref": "engine-events.schema.json#/$defs/UUID" } }
+      },
+      "if": { "properties": { "role": { "enum": ["reviewer", "tester"] } } },
+      "then": {
+        "properties": {
+          "checkout": {
+            "type": "object",
+            "required": ["commit"],
+            "properties": { "commit": { "$ref": "engine-events.schema.json#/$defs/CommitKey" } }
+          }
+        }
       }
     },
     "EngineSessionCancelAction": {

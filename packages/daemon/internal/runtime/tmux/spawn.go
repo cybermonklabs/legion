@@ -17,14 +17,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/handle"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -70,12 +68,6 @@ var runtimeOwned = map[string]bool{
 	leakguard.CheckerVar:        true,
 }
 
-// EmptiedGHVariables are the three variables a pane with a gh bundle is told as the empty value,
-// which gh ignores: a token or a host in the daemon's own environment would otherwise outrank
-// the bundle's files (panePairs). It is one row of the `runtime.tmux` table of
-// docs/deployment.md each, which is why it is exported: `legion config check`'s inventory of the
-// names the boot refuses reads it beside VariablesTheRuntimeSets (cmd/legion's
-// TestConfigCheckRefusesWhatTheBootRefuses).
 var EmptiedGHVariables = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_HOST"}
 
 var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true, "LEGION_SLACK_CHANNELS": true}
@@ -157,12 +149,6 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	return dir, nil
 }
 
-// WorkspaceDir is the issue workspace under the state directory stateDir that every pane of
-// issue's roles starts in and is told as LEGION_WORKSPACE (workspaceDir): the issue's jj workspace
-// of repository at `<state_dir>/workspaces/<owner>/<repo>/<issue>` (workspace.Location), and
-// `<state_dir>/workspaces/<issue>` for a configuration with no repository. It reads and makes
-// nothing. The workflow engine names it in every task it composes (workflow.Config.WorkspaceDir,
-// which the daemon reads from here).
 func WorkspaceDir(stateDir string, repository ghrepo.Repository, issue string) (string, error) {
 	if repository.IsZero() {
 		return filepath.Join(workspace.WorkspaceRoot(stateDir), issue), nil
@@ -196,13 +182,13 @@ func secretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFile {
 	return files
 }
 
-// PaneInputs are the runtime's own values a pane's -e pairs carry.
 type PaneInputs struct {
 	StateDir, Workspace, DaemonURL, EnvoyURL, DispatchURL, DispatchTokenFile string
 	Checkout                                                                 workspace.Copy
 	ReviewGit                                                                string
 	NATSURLs                                                                 []string
 	PaneStateDir                                                             string
+	DispatchBroker                                                           []string
 	GHOwnersDir, GHDefault, GH                                               string
 	SessionDSNFile                                                           string
 	OperatorEnv                                                              map[string]string
@@ -210,7 +196,6 @@ type PaneInputs struct {
 	RoleConfigFiles                                                          []string
 	Variants                                                                 []runtime.Variant
 	LeakCheck, LeakCheckManifestSHA256                                       string
-	DispatchBroker                                                           []string
 }
 
 func (r *Runtime) paneStateDir() string {
@@ -302,12 +287,6 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	return pairs
 }
 
-// PaneVariables is a launch's environment without the launch, for a process this runtime does not
-// start that must be told exactly what a pane is: the rigs under packages/pi-legion/scripts, which
-// run Oh My Pi under it. It returns the variables panePairs tells a pane for spec, NAME=value in
-// their order, files being the secret files they point at. The error is the signature's, kept
-// because the rigs call this function against older checkouts of this module as well as this one;
-// nothing here can fail any more, now that the runtime makes no directory for a pane.
 func PaneVariables(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile) ([]string, error) {
 	pairs := panePairs(spec, in, files)
 	variables := make([]string, 0, len(pairs)/2)
@@ -352,14 +331,6 @@ func readPaneReport(command string, res result, expectWindow bool) (paneReport, 
 	return report, nil
 }
 
-// Spawn starts a fresh agent for spec's claim: under the launch lock, a refusal while the claim's
-// process still runs, then the pane's secrets and its composed system prompt written as files and a
-// pane in the issue's window, or a new window for it, running `legion worker-shim` around OMP. The
-// returned locator carries the incarnation read at launch.
-// A spec that names a session to continue, by its file (ResumeSessionFile) or by its id
-// (ResumeSession), or that asks the agent's own command to resolve one (ResumeByAgent), is
-// refused before anything is touched: continuing a recorded agent is Resume's, so there is one
-// path to `--resume`, and a fresh agent continues nothing.
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	switch {
 	case spec.ResumeSessionFile != "":
@@ -372,34 +343,6 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 	return r.launch(ctx, spec)
 }
 
-// Resume starts the agent prev's claim recorded, again, from the session spec names by exactly one
-// of its file (ResumeSessionFile) and its id (ResumeSession, for a claim that records no file of
-// it) — after waiting, up to the stop grace, for prev's incarnation to be gone: one claim, one
-// process. A spec naming neither has nothing to continue, and one naming both names two sessions.
-// A spec asking the agent's own command to resolve the id (ResumeByAgent) is refused, whatever it
-// names: this runtime looks a session up by its id itself, on the daemon's host (launch), so it
-// never answers runtime.ErrSessionLookupUnavailable and no pane's agent resolves an id. Each of
-// these refusals comes before anything is touched. A nil prev means no previous incarnation is
-// known (a claim suspended across a daemon restart) and there is nothing to wait for; under
-// runtime.tmux.take_over, so does a prev of the runtime this one takes over (foreign), whose
-// process this runtime cannot see, and without the key such a prev is refused, naming the key
-// (paneOf). An Oh My Pi session under a session database is a row of the session table rather
-// than a file (sessionInDatabase): a recorded file is resumed where the table holds it, and one
-// the table lacks is refused, never a fresh agent; a session named by its id alone is resumed from
-// the newest row under that id, and with no such row it is found nowhere. Every other session is
-// resumed where it is: at its recorded path, or, by its name, in another working directory's
-// folder of the recorded path's sessions directory, of the pane's own, or of the one under
-// `<state_dir>/home/.local/share/omp` (sessionFileOf, legacySessionsDir), where a session carried
-// over from a pod lands; a session named by its id alone is resumed from its newest file in any
-// working directory's folder of those same directories of the launch (sessionFileByID). Under a
-// pane user it is resumed from the directories that pane keeps its own data in and from nowhere
-// else, a session this daemon's own panes left behind being carried there first (launch). One
-// found nowhere starts nothing and wraps runtime.ErrSessionFileMissing, which the claim's machine
-// answers by forgetting the session and spawning a fresh agent, charged nothing and reported.
-// That holds whether or not take_over is set: the folders searched are the same, and a session no
-// folder holds is gone whichever runtime last wrote it — under the key most such sessions are the
-// taken-over runtime's, which neither the recorded path nor the previous incarnation tells from
-// this host's own.
 func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	switch {
 	case spec.ResumeByAgent:
@@ -447,19 +390,14 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 }
 
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	var definition *appauth.Planned
 	var target workspace.Checkout
-	if spec.Session.Mode == "a2" || spec.Session.RuntimeHandle != "" {
+	engineWork := spec.Session.Mode == "a2" || spec.Session.RuntimeHandle != ""
+	if engineWork {
 		work, err := r.sessionWork.Resolve(ctx, &spec)
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
 		target = handle.Checkout(work)
-		definition = &appauth.Planned{}
-		if work.RoleDefinition != nil {
-			definition.Defines, definition.Type = true, plan.Type(work.RoleDefinition.Type)
-			spec.PlanRole = true
-		}
 		if err := r.sessionWork.Compose(ctx, &spec, work); err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 		}
@@ -519,7 +457,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		}
 		identity = &made
 	}
-	credential, err := r.mintGitHubCredential(ctx, spec, definition)
+	credential, err := r.mintGitHubCredential(ctx, spec, engineWork)
 	if err != nil {
 		return runtime.Locator{}, err
 	}
@@ -599,7 +537,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
 		DispatchBroker: broker,
 	}, files)
-	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command), definition)
+	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command), engineWork)
 	if err != nil {
 		r.releaseUnopened(spec.Claim, identity)
 		return runtime.Locator{}, err
@@ -616,7 +554,7 @@ type launchGitHubCredential struct {
 	noOwner bool
 }
 
-func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSpec, definition *appauth.Planned) (launchGitHubCredential, error) {
+func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSpec, engineWork bool) (launchGitHubCredential, error) {
 	if r.newGitHubBundles == nil {
 		return launchGitHubCredential{}, nil
 	}
@@ -624,8 +562,8 @@ func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSp
 	var err error
 	if spec.Role == claim.RoleController {
 		bundle, err = r.controllerCredential(ctx, "")
-	} else if definition != nil {
-		bundle, err = r.newGitHubBundles().BundleForDefinition(ctx, spec.Issue, spec.Role, spec.Repository, *definition)
+	} else if engineWork {
+		bundle, err = r.newGitHubBundles().BundleForEngine(ctx, spec.Issue, spec.Role, spec.Repository)
 	} else {
 		bundle, err = r.newGitHubBundles().Bundle(ctx, spec.Issue, spec.Role, spec.Repository)
 	}
@@ -657,7 +595,7 @@ func (r *Runtime) writeGitHubCredential(spec runtime.SpawnSpec, credential launc
 	return bundle.Default, nil
 }
 
-func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault string, pane []string, definition *appauth.Planned) (runtime.Locator, error) {
+func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefault string, pane []string, engineWork bool) (runtime.Locator, error) {
 	key := windowKey(spec)
 	window, err := r.issueWindow(ctx, key)
 	if err != nil {
@@ -689,7 +627,7 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 		Incarnation: incarnation{pid: report.pid, ticks: ticks}.String(),
 		Tmux:        &runtime.TmuxLocator{Window: report.window, Pane: report.pane},
 	}
-	r.trackWithDefinition(loc, key, spec.Repository, ghDefault, spec.Role, definition)
+	r.trackWithWorkMode(loc, key, spec.Repository, ghDefault, spec.Role, engineWork)
 	return loc, nil
 }
 

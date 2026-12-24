@@ -29,20 +29,15 @@ func main() {
 	os.Exit(execute(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-// usageError is a command line the program does not take. It is refused like any refusal (exit
-// 1), never with exit 2, which means conflicts left.
 type usageError struct{ err error }
 
 func (u usageError) Error() string { return u.err.Error() }
 
-// exited carries a run's exit code, whose report the run has already printed, out of cobra.
 type exited struct{ code int }
 
 func (exited) Error() string { return "exited" }
 
 func execute(args []string, stdout, stderr io.Writer) int {
-	// Go's own action on SIGINT and SIGTERM ends the process without running a deferred call, which
-	// would leave the bridge's temporary directory and a first install's staging directory behind.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	root := newRoot(stdout, stderr)
@@ -61,7 +56,6 @@ func execute(args []string, stdout, stderr io.Writer) int {
 	return refuse.Print(stderr, err)
 }
 
-// finish turns a run's exit code into cobra's return.
 func finish(code int) error {
 	if code == 0 {
 		return nil
@@ -69,7 +63,6 @@ func finish(code int) error {
 	return exited{code}
 }
 
-// usageArgs makes an argument validator's refusal a usage error.
 func usageArgs(check cobra.PositionalArgs) cobra.PositionalArgs {
 	return func(cmd *cobra.Command, args []string) error {
 		if err := check(cmd, args); err != nil {

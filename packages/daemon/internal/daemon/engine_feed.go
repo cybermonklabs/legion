@@ -69,7 +69,6 @@ func (w *workflowRuntime) runEngineFeed(ctx context.Context) error {
 }
 
 func (w *workflowRuntime) applyEngineDelivery(ctx context.Context, wire []byte) error {
-	// JetStream signals that Dispatch's journal moved. It can deliver committed facts out of order.
 	var hint struct {
 		EventSeq int64  `json:"event_seq"`
 		Project  string `json:"project"`
@@ -120,8 +119,13 @@ func (w *workflowRuntime) applySequencedEngineEvent(ctx context.Context, wire []
 		return err
 	}
 	switch fact := event.Value.(type) {
-	case *engineevent.WorkObligationOpenedEngine:
+	case *engineevent.WorkObligationOpenedEngine, *engineevent.ReviewReadyChangedEngine,
+		*engineevent.EvidenceStandingChangedEngine:
 		w.signalEngineWait()
+	case *engineevent.SessionFactRecordedEngine:
+		if event.Mode == "a2" && fact.Payload.RequestID != nil {
+			w.signalEngineWait()
+		}
 	case *engineevent.WorkSessionRequestedEngine:
 		return w.applyA2SessionRequest(ctx, fact)
 	}
@@ -169,7 +173,8 @@ func applyEngineFeedEvent(ctx context.Context, pool store.TxPool, project string
 	case *engineevent.IssueStatusChangedEngine, *engineevent.IssueLabelsChangedEngine,
 		*engineevent.IssueModeChangedEngine, *engineevent.IssueParentChangedEngine,
 		*engineevent.WorkObligationOpenedEngine, *engineevent.WorkObligationDecidedEngine,
-		*engineevent.WorkObligationCancelledEngine:
+		*engineevent.WorkObligationCancelledEngine, *engineevent.ReviewReadyChangedEngine,
+		*engineevent.EvidenceStandingChangedEngine, *engineevent.SessionFactRecordedEngine:
 	default:
 		return event, nil
 	}
@@ -186,6 +191,16 @@ func projectEngineEvent(ctx context.Context, tx pgx.Tx, event intake.EngineEvent
 	}
 	obligation := record.EngineObligation{IssueKey: event.IssueKey, AppliedEventSeq: event.EventSeq}
 	switch fact := event.Value.(type) {
+	case *engineevent.ReviewReadyChangedEngine:
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.RoundID)
+	case *engineevent.EvidenceStandingChangedEngine:
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.EvidenceID)
+	case *engineevent.SessionFactRecordedEngine:
+		if event.Mode != "a2" || fact.Payload.RequestID == nil {
+			return nil
+		}
+		match := strings.ToLower(*fact.Payload.RequestID) + ":" + string(fact.Payload.State)
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, match)
 	case *engineevent.IssueStatusChangedEngine:
 		issue.Status = fact.Payload.NewStatus
 		_, err := record.ApplyEngineIssueStatus(ctx, tx, issue)

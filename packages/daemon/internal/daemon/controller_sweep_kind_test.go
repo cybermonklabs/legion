@@ -89,7 +89,7 @@ func controllerSweepKindRuntime(ctx context.Context, cfg config.Config, listener
 	}
 	opts.Agent = controllerSweepKindStub
 	repos := newRepositories(cfg.Project, ghrepo.Renames{})
-	return sandboxRuntime(rc, opts, repos.servesRepository, repos.serving, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), githubAPI, &memoryGuardKills{}, &volumeTrimReports{}, nil, leakCheckBuilt)(ctx, listener, listener.Addr(), outboxTokens{}, roleApps(deploymentApps(cfg.Roles), planRoleOf(st)), nil, st, noRepositories, nil)
+	return sandboxRuntime(rc, opts, repos.servesRepository, repos.serving, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), githubAPI, &memoryGuardKills{}, &volumeTrimReports{}, nil, leakCheckBuilt)(ctx, listener, listener.Addr(), outboxTokens{}, roleApps(planRoleOf(st)), nil, st, noRepositories, nil)
 }
 
 func controllerSweepKindSpec(project, bootToken, prompt string) runtime.SpawnSpec {

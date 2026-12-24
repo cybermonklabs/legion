@@ -574,7 +574,6 @@ func (r *Runtime) prepareCheckout(spec runtime.SpawnSpec, checkout workspace.Che
 	return l, nil
 }
 
-// SessionOnVolume maps a recorded pod session path onto a tree or controller volume mounted at root.
 func SessionOnVolume(file, root string) (string, error) {
 	rest, ok := strings.CutPrefix(file, ompSessionsDir+"/")
 	if !ok || rest == "" || filepath.Clean(rest) != rest || strings.HasPrefix(rest, "../") {
@@ -584,8 +583,6 @@ func SessionOnVolume(file, root string) (string, error) {
 	return filepath.Join(root, SessionsSubPath, rest), nil
 }
 
-// SessionFromVolume maps a session file on a tree or controller volume back to its recorded pod
-// session path.
 func SessionFromVolume(file, root string) (string, error) {
 	sessions := filepath.Join(root, SessionsSubPath)
 	relative, err := filepath.Rel(sessions, filepath.Clean(file))
@@ -1128,20 +1125,10 @@ func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
 	}, cache, xdgEnvironment(), r.gitOriginEnvironment())
 }
 
-// ProvisionBound satisfies runtime.Runtime: the sum of the bounds of the provisioning steps whose
-// duration follows the repository's size. The stream from the repository cache is the one part of
-// the fill outside those bounds: it ends when it falls below the low-speed bound rather than on any
-// clock, so a stream that keeps receiving runs on into the slack this bound holds over what its
-// fill actually waited and checked. The sum counts no term for the commands that keep
-// CommandTimeout: what covers them is the boot timeout past the sum, so the sum is no worst case.
 func (r *Runtime) ProvisionBound() time.Duration {
 	return r.provisionBound
 }
 
-// LaunchBound satisfies runtime.Runtime: the longest one launch try of a pod of its roles alone may
-// run once it holds its pod's launch turn. The wait for the launch turn itself is outside it: that
-// is another launch's time, bounded by that launch's own try, and counting it here would end a try
-// that had not yet begun. A pod with more slots than its roles runs to tryBound instead.
 func (r *Runtime) LaunchBound() time.Duration {
 	return r.launchBound
 }
@@ -1234,15 +1221,8 @@ var gitConfigPairs = slices.Concat(workspace.GitHubCredentialPairs(), [][2]strin
 	{"core.hooksPath", "/dev/null"},
 }, workspace.PackWindowConfig())
 
-// GitConfigPairs is the git settings every role process of a pod gets, for `legion gh`, which hands
-// the git gh runs a caller's GIT_CONFIG pair only where it is one of these, key and value alike.
 func GitConfigPairs() [][2]string { return slices.Clone(gitConfigPairs) }
 
-// GitConfigEnv is gitConfigPairs as git's GIT_CONFIG_* environment, which git reads after every
-// configuration file, the repository's own `.git/config` among them, as it reads `-c`. The reset
-// drops every helper a configuration file names for github.com, the image's or a repository's, and
-// the helper it sets is the one the issue's clone already names, so git in the clone asks what it
-// asked before. Any other host is left to the configuration files.
 func GitConfigEnv() []corev1.EnvVar {
 	env := []corev1.EnvVar{{Name: "GIT_CONFIG_COUNT", Value: strconv.Itoa(len(gitConfigPairs))}}
 	for i, pair := range gitConfigPairs {

@@ -22,6 +22,10 @@ $record[0] as $work
 | ($architect_events[0] | map(select(.type == "work.task_terminal"))) as $terminal
 | require($work.mode == "a2" and ($implementer | length) == 1 and ($merger | length) == 1 and ($retro | length) == 1;
     "expected one A2 implementer, retro and merger")
+| require($a1_audit[0].attempts == ["architect", "implementer", "merger", "retro"];
+    "A1 audit did not observe the four A2 session intents")
+| require($a1_audit[0].legacy | type == "array"; "A1 audit did not report legacy effects")
+| require($a1_audit[0].legacy == []; "A1 effects reached the A2 issue: \($a1_audit[0].legacy | join(", "))")
 | $before[0].custodian as $custodian
 | require($custodian != null and
     any($before[0].session_facts[]; .role == "architect" and .state == "running" and .session_id == $custodian) and
@@ -57,6 +61,12 @@ $record[0] as $work
     any(.ends_on[]; .type == "work.obligation_opened") and
     any($waits_before[0][]; .attempt_id == $w.attempt_id and .wait_id == $w.wait_id and .state == "open"));
     "the worker report did not wake a declared architect wait before its deadline")
+| $merger_wait_before[0] as $check_wait
+| require($check_wait.state == "open" and any($merger_waits[0][]; .wait_id == $check_wait.wait_id and
+    .attempt_id == $merger[0].current_attempt and .waiting_on == "rig after-merge check" and
+    .seconds_until_deadline > 0 and .seconds_until_deadline <= 45 and .state == "woken" and .delivered_at_deadline and
+    .declared_event_seq < $merge_report[0].event_seq);
+    "the merger did not wake at its short check deadline before reporting")
 | require(($delivery | length) == 1 and ($finalized | length) == 1 and
     any($work.delivery_set.pull_requests[]; .repo == $repo and .number == $delivery[0].number and .task_id == "build") and
     ($delivery[0].merged_commit | type == "string" and length == 40) and

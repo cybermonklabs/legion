@@ -177,14 +177,6 @@ func (issuePod) prepare(l *launch) error {
 	return nil
 }
 
-// WorkspaceDir is the directory of issue's workspace of repository in its pod: its place on the
-// issue's disk (workspace.Location under TreeRoot), the working directory of every role container
-// of the pod (issuePod.prepare), and the LEGION_WORKSPACE every role is told, which every agent of
-// the issue starts in (internal/launcher's roleWorkspace). The workflow engine names it in every
-// task it composes (workflow.Config.WorkspaceDir, which the daemon reads from here), and the daemon
-// names it to the roles of an issue's next pod for the workspace that a pod of another repository
-// left on a kept volume (internal/daemon's keptDiskMessage), so a change of the pod's layout moves
-// all three. A pod that mounts a virtual workspace has it at VirtualWorkspaceDir instead.
 func WorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
 	working, err := workspace.Location(TreeRoot, repository, issue)
 	if err != nil {
@@ -193,10 +185,6 @@ func WorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
 	return working.Dir, nil
 }
 
-// VirtualWorkspaceDir is WorkspaceDir for a pod that mounts a virtual workspace: the directory
-// under VWSRoot where its vws sidecar mounts the overlay, which every role of the pod is told as
-// LEGION_WORKSPACE and its launcher as --workspace. The roles container works in TreeRoot, so its
-// launcher holds nothing open in the overlay that would keep the sidecar from replacing it.
 func VirtualWorkspaceDir(repository ghrepo.Repository, issue string) (string, error) {
 	working, err := workspace.Location(VWSRoot, repository, issue)
 	if err != nil {

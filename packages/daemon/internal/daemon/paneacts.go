@@ -83,13 +83,6 @@ func (ownActs) credentialDir(stateDir string) string {
 	return stateDir
 }
 
-// Provision makes or brings up to date the workspace request names (workspace.Provision), once
-// it has made the directories above its clone and its workspace (ensureLayout). token mints the
-// GitHub App token the provision presents to GitHub, called under ctx when the provision opens
-// GitHub, under the store lock, and not before; the act writes it to a one-shot credential under
-// the directory it decides (credentialDir), so request's Source is the act's to make, a source
-// over the two (workspace.FromGitHub). So is request's Log: the provision's lines are relayed to
-// log (paneuser.Relay).
 func (a ownActs) Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error) {
 	located, err := workspace.Location(request.StateDir, request.Repo, request.Issue)
 	if err != nil {
@@ -118,12 +111,6 @@ func (a ownActs) ProvisionSession(ctx context.Context, req workspace.Request, ta
 	return (workspace.Runtime{Runner: a.runner(), Request: req}).Provision(ctx, target)
 }
 
-// PrepareReview fills the shared object store of review's workspace with its base and head where
-// it lacks them (workspace.PrepareReviewObjects), holding review's store lock while it runs and
-// running every command through review's compiled Git. A commit the store lacks is fetched by way
-// of origin, its token written to a one-shot credential under the directory a provision under
-// stateDir makes its own in (credentialDir), an origin over the two (workspace.OriginWithToken).
-// The preparation logs nothing of its own, so log hears nothing here.
 func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, _ paneuser.Lines) error {
 	review.store.Lock()
 	defer review.store.Unlock()
@@ -134,55 +121,32 @@ func (a ownActs) PrepareReview(ctx context.Context, stateDir string, review revi
 	return workspace.PrepareReviewObjects(ctx, a.runnerOf(map[string]string{"git": review.git}), review.located.Dir, review.base, review.head, fetch)
 }
 
-// Remove takes the workspace off this host (workspace.Remove), holding store for every step on
-// the shared clone. It logs nothing of its own, so log hears nothing here: the daemon takes the
-// clone's lock across processes itself (CloneLockAcross).
 func (a ownActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
 	return workspace.Remove(ctx, a.runner(), working, store)
 }
 
-// RemoveIssue discovers and removes the issue's task copies as their owner before removing the
-// issue's own working copy, so copies of every generation leave with the issue.
 func (a ownActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, _ paneuser.Lines) error {
 	return workspace.RemoveIssue(ctx, a.runner(), working, store)
 }
 
-// CloneLockAcross is the clone's own lock across processes (workspace.CloneLock), which the
-// daemon takes after its store lock of the clone: every clone is the daemon's own, and a pane's
-// shim holds that lock while it adds a task's working copy to the clone.
 func (ownActs) CloneLockAcross(clone string) sync.Locker {
 	return workspace.CloneLock(clone)
 }
 
-// Unprovisioned is why the workspace needs a provision before a launch works in it, or "" where
-// it needs none (workspace.Unprovisioned).
 func (a ownActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {
 	return workspace.Unprovisioned(ctx, a.runner(), working)
 }
 
-// ConfigureCloneCredential brings every shared clone under stateDir to the credential helper every
-// clone gets now (configureCloneCredentials), and names each clone it rewrote to wrote, within
-// the bound of one step's entries (paneuser.StepLog). It passes nothing over, so passed names
-// nothing: with no pane user every entry there is the daemon's own, and one it cannot configure
-// is its error, which stops the boot, as it always did; log hears nothing of it.
 func (a ownActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote, _ paneuser.Entries, _ *slog.Logger) error {
 	rewrote := paneuser.NewStepLog(wrote)
 	defer rewrote.End()
 	return configureCloneCredentials(ctx, a.runner(), stateDir, func(clone string) { rewrote.Line("clone", clone) })
 }
 
-// SharedClones is every shared clone under stateDir (sharedClones). With no pane user every entry
-// there is the daemon's own, so it passes nothing over, and the first entry it cannot read is its
-// error.
 func (ownActs) SharedClones(stateDir string, _ paneuser.Entries) ([]workspace.Workspace, error) {
 	return sharedClones(stateDir)
 }
 
-// WarmCodegraphIndex starts the warm-up of a freshly provisioned workspace's codegraph index and
-// returns at once, so no launch waits on an index build: a goroutine of this process
-// (workspace.WarmCodegraphIndexInBackground), which the daemon outlives. It reads neither ctx,
-// since it asks no helper and so has no ask to bound, nor stateDir, under which only a helper
-// keeps a build's log (paneUserActs.WarmCodegraphIndex).
 func (ownActs) WarmCodegraphIndex(_ context.Context, _, dir string) error {
 	workspace.WarmCodegraphIndexInBackground(procgroup.NoReaper, dir)
 	return nil
@@ -197,18 +161,6 @@ func (paneUserActs) credentialDir(stateDir string) string {
 	return paneuser.CredentialsDir(stateDir)
 }
 
-// Provision makes or brings up to date the workspace request names, once it has made the
-// directories above its clone and its workspace (ensureLayout), in the helper, which runs
-// workspace.Provision as the pane user. The helper is told the directory the provision's
-// one-shot credential is made under (credentialDir), and asks for the store lock, a checkout
-// place and the token as it needs them: token mints the GitHub App token the provision presents
-// to GitHub, called when the provision opens GitHub, under the store lock, and not before. What
-// the provision logs reaches log, within the bound PaneAct holds every act's lines to.
-//
-// The workspace a provision makes stands where the request's own state directory, repository and
-// issue put it (workspace.Location), which the daemon locates here and the helper locates there:
-// the act answers that workspace or it is refused, so the directory the daemon hands its caller,
-// and starts panes in, is one it named itself and never one a helper chose.
 func (a paneUserActs) Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error) {
 	located, err := workspace.Location(request.StateDir, request.Repo, request.Issue)
 	if err != nil {
@@ -275,15 +227,6 @@ func (a paneUserActs) ProvisionSession(ctx context.Context, req workspace.Reques
 	return workspace.Copy{Workspace: located, Head: line.Checkout.Head, Base: line.Checkout.Base, TargetRef: target.TargetRef()}, nil
 }
 
-// PrepareReview fills the shared object store of review's workspace with its base and head where
-// it lacks them. The shared clone is the pane user's, so the helper runs the preparation
-// (workspace.PrepareReviewObjects) through review's compiled Git, the one tool it is told, and
-// asks for the store lock, after which it takes the clone's own lock as its owner, and — for the
-// fetch of a commit only origin holds — the token, as a provision does, written to a one-shot
-// credential under the directory a provision under stateDir makes its own in (credentialDir).
-// That fetch is told the configured origin's base and CA bundle (paneGitCA), which the helper
-// trusts for that base alone. What it logs reaches log, within the bound PaneAct holds every
-// act's lines to.
 func (a paneUserActs) PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error {
 	asked := paneuser.WorkspaceRequest{
 		Act: paneuser.ActPrepareReview, Tools: map[string]string{"git": review.git},
@@ -309,10 +252,6 @@ func paneGitCA(origin workspace.GitOrigin) (string, error) {
 	return readGitOriginCA(origin.CAFile)
 }
 
-// Remove takes the workspace off this host in the helper (workspace.Remove), holding store for
-// every step on the shared clone: the helper takes and lets go of that same lock over the pipe,
-// since it is the daemon's. What it logs — its wait for the shared clone's own lock, which a pane
-// may hold — reaches log, within the bound PaneAct holds every act's lines to.
 func (a paneUserActs) Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
 	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
 		paneuser.WorkspaceRequest{Act: paneuser.ActRemove, Tools: a.tools, Workspace: WorkspaceAt(working)},
@@ -320,8 +259,6 @@ func (a paneUserActs) Remove(ctx context.Context, working workspace.Workspace, s
 	return err
 }
 
-// RemoveIssue keeps discovery and removal in the owner's helper: the directory of task copies
-// may be unreadable to the daemon, and no path a pane supplies becomes a daemon-side removal.
 func (a paneUserActs) RemoveIssue(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error {
 	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
 		paneuser.WorkspaceRequest{Act: paneuser.ActRemoveIssue, Tools: a.tools, Workspace: WorkspaceAt(working)},
@@ -329,21 +266,10 @@ func (a paneUserActs) RemoveIssue(ctx context.Context, working workspace.Workspa
 	return err
 }
 
-// CloneLockAcross is nil: the daemon takes no lock across processes of a shared clone under a
-// pane user. The clone's git directory, whose flock that lock is (workspace.CloneLock), is the
-// pane user's, and a pane can hold that flock as long as it likes: a wait for it in this process
-// parks one of the daemon's threads in flock(2), which has no deadline, past the end of the act
-// that waited, one more thread at each act, until the daemon has no thread left. So the helper
-// takes that lock as the clone's owner, after the daemon's store lock, and waits for it no longer
-// than the act may run (cmd/legion's workspace act): the act then fails at its bound, naming the
-// lock, and no thread of the daemon's waits on a file of the pane user's.
 func (paneUserActs) CloneLockAcross(string) sync.Locker {
 	return nil
 }
 
-// Unprovisioned is why the workspace needs a provision before a launch works in it, or "" where
-// it needs none (workspace.Unprovisioned). It is one act, and so one helper, because its three
-// reads are one question and every one of them belongs to whoever owns the workspace.
 func (a paneUserActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {
 	line, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWorkspace,
 		paneuser.WorkspaceRequest{Act: paneuser.ActState, Tools: a.tools, Workspace: WorkspaceAt(working)},
@@ -351,11 +277,6 @@ func (a paneUserActs) Unprovisioned(ctx context.Context, working workspace.Works
 	return line.Reason, err
 }
 
-// ConfigureCloneCredential brings every shared clone under stateDir to the credential helper every
-// clone gets now, in the helper (credentialFixUp). The pane user writes every directory the
-// clones stand in and owns the helper, so nothing of the fix-up stops a boot: an act that fails
-// whole — its helper refused, ended at its bound, or a line of its refused as untrusted — is one
-// warning on log with the reason, and it answers nil.
 func (a paneUserActs) ConfigureCloneCredential(ctx context.Context, stateDir string, wrote, passed paneuser.Entries, log *slog.Logger) error {
 	if err := a.credentialFixUp(ctx, stateDir, wrote, passed); err != nil {
 		log.Warn("legion daemon: the boot's credential fix-up as the pane user did not finish, and the boot goes on; each clone it did not configure keeps the helper it had until its repository's next provision writes it again (docs/deployment.md, \"Running panes as their own user\")",
@@ -371,13 +292,6 @@ func (a paneUserActs) credentialFixUp(ctx context.Context, stateDir string, wrot
 	return err
 }
 
-// SharedClones is every shared clone under stateDir as the boot's credential fix-up reads them
-// (paneUsersSharedClones), read in this process: the pane user writes `repos/github.com` and every
-// directory below it, so the clones are read with no symlink followed and only under a
-// repository's name, each other entry passed over with one line naming it and why, and no error
-// at all. How many such entries there are is a pane's to choose, so the lines are one step's
-// (paneuser.StepLog): the first paneuser.EntriesLogged named, each path and reason cut to
-// paneuser.LineKept, and the rest counted in one line.
 func (paneUserActs) SharedClones(stateDir string, passed paneuser.Entries) ([]workspace.Workspace, error) {
 	named := paneuser.NewStepLog(passed)
 	defer named.End()
@@ -386,23 +300,6 @@ func (paneUserActs) SharedClones(stateDir string, passed paneuser.Entries) ([]wo
 
 var thisDaemonsRepairs = sync.OnceValue(rand.Text)
 
-// WarmCodegraphIndex starts the warm-up of a freshly provisioned workspace's codegraph index and
-// returns at once, so no launch waits on an index build: a process of the pane user's own,
-// started by the helper in a session of its own, which outlives both that helper and this act
-// (paneuser.OpWarmCodegraph). ctx is the provision's and bounds no build: it bounds the ask alone.
-//
-// Each build runs in a process of its own, whose own guard on a repair of an index that is not
-// current (workspace's indexed) holds nothing, so the request names this daemon process
-// (thisDaemonsRepairs) and the build keeps that guard on the workspace's disk for it, as a marker
-// of the first repair it makes for this daemon (workspace.WarmCodegraphIndexNow): an index left
-// partial or built by another CodeGraph is repaired at most once per workspace for the life of
-// this daemon, at the first warm-up that needs it, as the daemon's own warm-up repairs it with no
-// pane user. An `init` of a workspace never initialized spends no repair.
-//
-// stateDir is the daemon's state directory, under which `panes` — the pane user's own — holds
-// the detached build's log file. A warm-up that could not be started is the caller's to log and
-// fails no provision: an agent whose workspace has no index reads the source instead, as it does
-// where the host has no codegraph at all.
 func (a paneUserActs) WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error {
 	_, err := PaneAct(ctx, a.pane.Switch(), paneuser.OpWarmCodegraph,
 		paneuser.WarmCodegraphRequest{Dir: dir, LogDir: paneuser.PaneStateDir(stateDir), Repairer: thisDaemonsRepairs()},
@@ -419,10 +316,6 @@ func ensureLayout(located workspace.Workspace, modes paneuser.Modes) error {
 	return nil
 }
 
-// WorkspaceAt is a workspace as the request to a helper names it. The repository travels as
-// `owner/name`, the one spelling both ends read it from, and the helper answers its own
-// provisions with this same function (cmd/legion's workspace act), so neither end names a
-// workspace the other did not.
 func WorkspaceAt(working workspace.Workspace) paneuser.WorkspaceAt {
 	return paneuser.WorkspaceAt{
 		Dir: working.Dir, Bookmark: working.Bookmark, Clone: working.Clone,
@@ -430,15 +323,6 @@ func WorkspaceAt(working workspace.Workspace) paneuser.WorkspaceAt {
 	}
 }
 
-// PaneAnswers is what the daemon answers an act's questions from while that act runs as the pane
-// user, each one nil where the act may ask for it and this daemon grants it to everyone: a nil
-// Store or Slot is a lock or a place that holds nothing back, as a workspace request with neither
-// holds nothing back in this process, and a nil Token mints nothing, which fails the act that
-// asked rather than reach GitHub as nobody.
-//
-// Located and CloneRoot are what the act may name back, which the daemon takes from the request
-// it sent rather than from the answer: an act that may name neither leaves them empty, and a
-// line naming anything else ends the act.
 type PaneAnswers struct {
 	Store     sync.Locker
 	Slot      func(ctx context.Context) (release func(), err error)
@@ -451,36 +335,6 @@ type PaneAnswers struct {
 	Located   paneuser.WorkspaceAt
 }
 
-// PaneAct makes one act of this daemon's as the pane user: it sends request through host as op,
-// answers each question the helper asks while the act runs from answers, logs what the act
-// logged, and returns the act's own answer (its done line). Anything the helper took and did not
-// let go of — the store lock, a checkout place — is let go of here, however the act ended: a
-// helper killed mid-act must not leave a repository's lock held for the life of the daemon.
-//
-// The act runs under its op's bound (paneuser.WithBound), the tighter of it and ctx's own end,
-// which the switch holds the helper to and which every wait of the daemon's own an answer makes
-// is held to too: a wait for the store lock that another act holds ends at that bound, so no act
-// holds its helper's answer, or the goroutine reading it, past the bound (lockWithin). At the
-// bound the switch ends a helper that will not stop before it answers, and what that helper held
-// is let go of only then.
-//
-// What the act logs, and the clones and entries the fix-up names, are logged within the bound the
-// daemon holds a pane's lines to, which PaneAct keeps itself whatever logger its caller hands it:
-// each line of the act relayed (paneuser.Relay), each entry named (paneuser.StepLog), and once the
-// act is over one line naming what it dropped.
-//
-// A helper that ends without its done line ended mid-act, which is the act's error; an act that
-// answers an error of its own is that error here, cut to paneuser.LineKept with the bytes cut
-// named (paneuser.CutError): the helper is the pane user's, which writes it as long as it likes,
-// and every caller logs it, wraps it or keeps it as a launch's failure. The exchange is ordered,
-// and a line out of its order, or one carrying what the act may not name (readable), ends the
-// act, naming the op and the line's kind, cut the same way, and never a token or anything else
-// the line carried.
-//
-// Its callers in the daemon are this package's own acts: paneUserActs, and the boot gate
-// (pluginGate.verifyAsThePaneUser). It is exported because the round trip of this protocol
-// against a real helper is cmd/legion's test, which drives this end of it
-// (TestTheRealSwitchRoundTripsEachOpWithTheHost).
 func PaneAct(ctx context.Context, host paneuser.Switch, op string, request any, answers PaneAnswers) (paneuser.ActLine, error) {
 	ctx, unbound := paneuser.WithBound(ctx, op)
 	defer unbound()
@@ -739,24 +593,6 @@ func configureCloneCredentials(ctx context.Context, run workspace.Runner, stateD
 	return nil
 }
 
-// ConfigurePaneUsersCloneCredentials is the fix-up of a deployment with a pane user, as that user,
-// who owns every clone: it brings each shared clone under stateDir to the credential helper every
-// clone gets now (workspace.ConfigureRepositoryCredential), running git through run, and hands
-// each clone it rewrote to wrote.
-//
-// The pane user writes every directory the clones stand in, so what stands there may be a pane's
-// own. The clones are read with no symlink followed and only under a repository's name
-// (paneUsersSharedClones), and each entry that is no such clone, and each clone git cannot
-// configure — an empty `.git`, a `.git/config` git cannot read — is handed to passed with its path
-// and why; the fix-up goes on to the next, so nothing a pane left there stops a boot. A clone
-// passed keeps the helper it had, and its repository's next provision writes the helper again
-// (workspace.Provision), failing that provision alone where git still cannot.
-//
-// Its error is ctx's end alone, which leaves every clone it had not yet configured as it was: the
-// error names each of them, for the daemon's line of the act's failure.
-//
-// It is exported for `legion worker-shim host configure-credential`, which runs it as the pane
-// user (paneUserActs.ConfigureCloneCredential).
 func ConfigurePaneUsersCloneCredentials(ctx context.Context, run workspace.Runner, stateDir string, wrote func(clone string), passed func(path, why string)) error {
 	clones := paneUsersSharedClones(stateDir, passed)
 	for i, clone := range clones {

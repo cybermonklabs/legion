@@ -16,44 +16,16 @@ import (
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// IsEnvName reports whether name is one a shell accepts as an environment variable's.
 func IsEnvName(name string) bool { return envName.MatchString(name) }
 
-// SecretsDir is `<state_dir>/secrets`, where secret files live under a state directory. Under a
-// daemon's state directory the daemon prunes it (internal/daemon/secrets.go): a claim's files go
-// when the claim is written with no process, and at boot every regular file that no claim with a
-// process owns goes, except the Dispatch token file; subdirectories are never pruned, except a
-// claim's `-gh` directory (GHConfigDir), which goes with the claim's files. A claim owns the names
-// ClaimOwns lists for its token and no other, and a file the daemon holds across claims is a
-// subdirectory (config.ProviderEnvDir) or is kept by name in boot's prune. In a Sandbox pod it is
-// on the worker container's memory-backed state volume, which goes with the pod.
 func SecretsDir(stateDir string) string { return filepath.Join(stateDir, "secrets") }
 
-// SecretFilePath is the secret file name in SecretsDir: `<state_dir>/secrets/<name>`.
 func SecretFilePath(stateDir, name string) string { return filepath.Join(SecretsDir(stateDir), name) }
 
-// ControllerCredential is the daemon's one function a runtime calls for the project controller's
-// own gh bundle (appauth.ControllerCredential), which answers by default owner where a role's
-// credential (appauth.RoleCredential) answers by repository: a controller works no repository,
-// so a bundle asked for by one would take its default from the first owner the project serves,
-// sorted, and a project that gained an owner sorting before it would move a running controller's
-// default away from the directory its launch fixed as GH_CONFIG_DIR. A refresh asks it for the
-// owner the controller's launch recorded; a launch asks for none, taking the first owner, which
-// is the default it then records.
 type ControllerCredential func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error)
 
-// ErrNoGitHubOwner is the refusal of a role's credential (appauth.RoleCredential, which a runtime
-// reaches through a walk's memo, appauth.Bundles) or of a ControllerCredential when the App is
-// installed on no account and the call names no repository, so the bundle has no GitHub owner to
-// mint a lease for (appauth's mintBundle). A controller then runs with gh acting as nobody, its gh
-// directory empty.
 var ErrNoGitHubOwner = errors.New("the App is installed on no account, so there is no GitHub owner to mint a lease for")
 
-// GHConfigDir is the tmux pane's bundle root (LEGION_GH_OWNERS_DIR): `<state_dir>/secrets/<claim>-gh`
-// (claim.GHDirSuffix), the directory holding the claim's gh bundle (ghconfig.WriteBundle), named
-// for its claim token so the daemon prunes it with the claim's other secret files (ClaimOwns). Its
-// default owner's directory (ghconfig.Dir) is the pane's GH_CONFIG_DIR. A pod has no use for it:
-// there the files are a Secret volume the manifest mounts.
 func GHConfigDir(stateDir string, token claim.Token) string {
 	return SecretFilePath(stateDir, string(token)+claim.GHDirSuffix)
 }
@@ -78,11 +50,8 @@ func IsClaimDir(name string) bool {
 	return strings.HasSuffix(name, claim.GHDirSuffix) || strings.HasSuffix(name, "-"+agentSecretsDirName)
 }
 
-// RolePromptFile follows a claim's token and a "-" in the name of the daemon's copy of the prompt of
-// the claim's role, where an owner's plan defines the role (internal/daemon's planRolePromptName).
 const RolePromptFile = "role-prompt.md"
 
-// ClaimFile names a file a launch owns in SecretsDir, after its claim's token.
 func ClaimFile(token claim.Token, name string) string {
 	return string(token) + "-" + name
 }
@@ -95,16 +64,6 @@ var claimFiles = func() []string {
 	return names
 }()
 
-// ClaimOwns reports whether name, an entry of SecretsDir that is a directory where dir is true, is
-// one a launch writes for the claim token: the token itself and token, "-" and a name of
-// claimFiles, each a file, and the claim's gh directory (GHConfigDir) and agent-secrets directory
-// (AgentSecretsDir), each a directory. A name is
-// matched whole, never by a prefix, since one claim's token can extend another's with a "-": a
-// role of an owner's plan can be named `reviewer-security` beside Legion's `reviewer`, a second
-// agent of a role is named `implementer-2`, and the project controller's token
-// `legion-<project>-controller` begins the token of every claim of an issue whose Dispatch
-// project is CONTROLLER. A token can end in `-gh`, so the file of its boot token can bear the name
-// of the gh directory of the token before it; that name is owned as a directory alone.
 func ClaimOwns(token claim.Token, name string, dir bool) bool {
 	rest, ok := strings.CutPrefix(name, string(token))
 	switch {
@@ -131,18 +90,10 @@ type SessionStart struct {
 }
 
 var (
-	ErrRoleUnavailable  = errors.New("role_unavailable")
 	ErrStaleHandle      = errors.New("stale_handle")
 	ErrCheckoutMismatch = errors.New("checkout_mismatch")
 )
 
-// ValidateSpawnSpec is the refusal every runtime makes before anything touches its disk, its
-// server, or its cluster: a spec it could not honour exactly. runtimeOwned is the runtime's own
-// set of the variables it sets in the agent's environment itself — each runtime ties it by a test
-// to the environment it builds — so a spec that sets one, in Env or as a secret's `<NAME>_FILE`
-// pointer, is refused rather than one silently winning. Above all, nothing reaches the agent as a
-// plain value that is shaped like a credential: a secret travels in Secrets, and reaches the
-// process as a file. A runtime adds its own refusals after this one.
 func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 	if spec.Claim == "" {
 		return errors.New("spawn: no claim token")

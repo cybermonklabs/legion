@@ -1,6 +1,3 @@
-// Package launcher runs a launcher container's long-lived process supervisor: one per role it
-// serves, each of which connects to the daemon independently from its child worker shim, reports
-// actual child state after every reconnect, and owns exactly one generation at a time.
 package launcher
 
 import (
@@ -37,21 +34,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// WorkspaceRecreatedVariable is how a role launcher tells the generation it starts whether that
-// generation resumes a session in a workspace recreated since the session was last written: "true"
-// or "false", set on every generation, so no value from the container's environment reaches the
-// child. The Legion plugin tells the agent so in a message it saves to the session at its start,
-// ahead of the next turn (pi-legion, src/workspace-recreated.ts).
 const WorkspaceRecreatedVariable = "LEGION_WORKSPACE_RECREATED"
 
-// Config is the launcher's configuration. The controller's pod names one role: Token, read from
-// its role-private projected Secret before Run is called, Role, and PrivateDir, that container's
-// own memory-backed directory, which no other container mounts. An issue pod's one container
-// names RolesDir and every resident role instead: the launcher reads each role's token from
-// <RolesDir>/<role>/launcher/LAUNCHER_TOKEN, writes that role's generations under
-// <RolesDir>/<role>/private, and starts each of them in namespaces of its own (role-init), so no
-// role reaches another's credentials, processes or files. Either way a generation's credentials
-// live in a fresh `g<generation>` directory for exactly that generation's lifetime.
 type Config struct {
 	Connect, Token, Sandbox, Role, PodUID, PrivateDir string
 	RolesDir                                          string
@@ -88,7 +72,6 @@ func reconnectPause(n int) time.Duration {
 	return min(pause, reconnectCap)
 }
 
-// WorkspaceFlag is the flag of `legion launcher` that names Config.Workspace.
 const WorkspaceFlag = "workspace"
 
 type redialClock interface {
@@ -96,12 +79,6 @@ type redialClock interface {
 	After(d time.Duration) <-chan time.Time
 }
 
-// Run serves launcher commands until ctx ends. A stopped child is reported, never restarted by
-// the launcher: the daemon owns generations and decides whether a new generation should start.
-// Only ctx's end (the container's SIGTERM) stops the children the launcher owns, and in an issue
-// pod's container it stops every role's at once, each with the whole stop grace. Run returns only
-// once each of those generations has ended (stopActive): its child given its stop grace, and its
-// session database proxy, which served it through that grace, closed.
 func Run(ctx context.Context, cfg Config) error {
 	if cfg.StopGrace == 0 {
 		cfg.StopGrace = 30 * time.Second

@@ -64,7 +64,13 @@ func TestEngineWaitRegistersBeforeReadingObligations(t *testing.T) {
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
+		if started, err := BeginEngineWake(ctx, tx, desired); err != nil || !started {
+			t.Fatalf("begin wake: %t, %v", started, err)
+		}
 		if err := DeliverEngineWake(ctx, tx, desired, at); err != nil {
+			t.Fatal(err)
+		}
+		if err := MarkEngineWakeFact(ctx, tx, EngineWaitKey{AttemptID: desired.AttemptID, WaitID: desired.ID}, at); err != nil {
 			t.Fatal(err)
 		}
 		desired.ID, desired.EndsOn = "deadline-only", nil
@@ -149,7 +155,6 @@ func TestEngineWaitDoesNotTreatAnExistingObligationAsNew(t *testing.T) {
 					t.Fatalf("next deadline: %v, error %v; want the obligation deadline %s", next, err, deadline)
 				}
 			})
-			// Dispatch republishes a deferral with a new sequence and unchanged owed_since.
 			deadline = deadline.Add(time.Minute)
 			inTx(t, st, func(tx pgx.Tx) {
 				put(tx, oldID, 9, oldOpened)
@@ -161,7 +166,6 @@ func TestEngineWaitDoesNotTreatAnExistingObligationAsNew(t *testing.T) {
 			})
 			inTx(t, st, func(tx pgx.Tx) {
 				if cause == "new obligation" {
-					// The publisher's clock can lag the daemon's; sequence is authoritative.
 					put(tx, "00000000-0000-4000-8000-000000000005", 10, oldOpened)
 					check(tx, at.Add(time.Second), true)
 				} else {

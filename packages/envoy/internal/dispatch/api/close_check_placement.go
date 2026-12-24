@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// Preflight keeps the identity it read, not the verdict. A read-through may fail to persist
-// what GitHub answered, and the issue can change between the read and the owner lock.
 type closeCheckPlacement struct {
 	artifactID, reviewID string
 	version              int
@@ -304,8 +302,6 @@ func closeResultRepo(result displaymodel.CheckResult, fallback string) string {
 	return fallback
 }
 
-// Only preflight can set reader. The evaluator used under the owner lock has just the
-// transaction's queries for branch membership and commit ancestry.
 type closeCheckReads struct {
 	q        queryer
 	now      time.Time
@@ -372,9 +368,6 @@ func (r *closeCheckReads) defaultBranch(ctx context.Context, repo string) (strin
 	return branch, err
 }
 
-// A close requires evidence for each bound delivery, not just the newest merge in a repository.
-// The candidate branch and merge on it use the same branch-membership plus ancestry tests as the
-// check read. A test run on the branch before its delivery merged cannot pass the close.
 func (s *server) closeBranchCheckStands(ctx context.Context, r *closeCheckReads, check displaymodel.CheckBlock, repo string, merges []closeMerge) (bool, error) {
 	scope, valid := checkapply.RepoScope(check.CIRepo)
 	if !valid {

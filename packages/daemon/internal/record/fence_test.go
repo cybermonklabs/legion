@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// fenceSeed is two trees, A and B, each of one issue with a claim and a pull request.
 const fenceSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 	('A-1', 'A', 'TEST', 'a', 'implementing', 1, 'in_progress', 'A', 1),
 	('B-1', 'B', 'TEST', 'b', 'implementing', 1, 'in_progress', 'B', 1);
@@ -30,7 +29,6 @@ insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_a
 	('A-1', 'acme/widgets', 1, 'A-1', 'a', now(), '[]', 0, 0, '[]', 1, '', ''),
 	('B-1', 'acme/widgets', 2, 'B-1', 'b', now(), '[]', 0, 0, '[]', 1, '', '')`
 
-// fenceWrite is one write of a class under one scope, and whether the fence passes it.
 type fenceWrite struct {
 	name   string
 	scope  *treelock.Scope
@@ -38,10 +36,6 @@ type fenceWrite struct {
 	passes bool
 }
 
-// writeUnder runs writes in order in a transaction of st, after taking scope where it is set, and
-// rolls the transaction back: the error is the first write's, or the take's. The transaction stands
-// for the runner's (treelock.Held.MarkRunner, as testpg.Held marks it): the runner would answer the
-// fence's refusal by running the write again exclusive, and the test reads the refusal itself.
 func writeUnder(ctx context.Context, st *store.Store, scope *treelock.Scope, prepare string, writes ...string) error {
 	tx, err := st.Pool().BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
@@ -69,8 +63,6 @@ func writeUnder(ctx context.Context, st *store.Store, scope *treelock.Scope, pre
 	return nil
 }
 
-// fenceVerdict is "" where err is what the write wants: none where the fence passes it, SQLSTATE
-// LGT01 where it refuses it. Otherwise it says what went wrong.
 func fenceVerdict(err error, passes bool) string {
 	var pgerr *pgconn.PgError
 	refused := errors.As(err, &pgerr) && pgerr.Code == "LGT01"
@@ -85,15 +77,6 @@ func fenceVerdict(err error, passes bool) string {
 	return ""
 }
 
-// A transaction that holds tree keys writes the rows of the trees it holds, and the write fence
-// refuses (LGT01) a row of any other tree, a row moved from a held tree to another or from another
-// to a held one (an update's old row is judged as its new one is), and a row of an exclusive
-// table, in each class: tree, issue (by issue and by issue_key), claim and pull request.
-// A row of an open table, and an outbox row of a state kind, pass. Under None() no tree is held, so
-// a row of A is refused. With nothing taken the fence is unset, and a row of B passes: that is every
-// transaction of the daemon until facts take tree scopes. The control drops issues_tree_fence in the
-// write's own transaction: the write of B's issue then goes through, and the verdict the test asserts
-// fails.
 func TestAWriteOutsideTheHeldTreesRefuses(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -198,7 +181,6 @@ func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
 			}
 		}
 	}
-	// Take the project row lock before recording the origin, as the composed apply does.
 	if err := writeUnder(ctx, st, &scope, "",
 		`update core_obligation_tables set now = 1 where core = 'workflow' and project = 'TEST'`,
 		`insert into core_outage_origins values ('workflow', 'TEST', 1, 'B-1')`); err != nil {
@@ -206,15 +188,6 @@ func TestCoreRowsFollowTheirIssueAndProjectTablesStayOpen(t *testing.T) {
 	}
 }
 
-// cascadeSeed adds, to fenceSeed's trees, a capability of each claim and a hold of each issue
-// (each a child row whose foreign key cascades from its parent), design news A-1's holder was told
-// and a delivery inherited (design_news_inherited cascades from design_news_told, which cascades
-// from issues: two levels), a settled head of A's pull request (its key cascades on the pull
-// request's update and delete), issue A-2 of tree A holding a slot (a row of the exclusive class
-// that cascades from its issue), an outbox row of C-1, an issue with no record (the outbox has no
-// key to issues), and a plan of Z-9, an issue with no record: plan_steps cascades from plan_tasks,
-// which cascades from issue_plans, which has no key to issues, so the chain never reaches the row
-// that names a tree.
 const cascadeSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 	('A-2', 'A', 'TEST', 'a', 'implementing', 1, 'in_progress', 'A', 1);
 insert into slots (issue, index, admitted_at) values ('A-2', 0, now());
@@ -235,16 +208,12 @@ insert into plan_tasks (issue, generation, task, plan_version, block_text, state
 	values ('Z-9', 1, 't1', 1, 'one', 'waiting'), ('Z-9', 1, 't2', 1, 'two', 'waiting');
 insert into plan_steps (issue, generation, task, position, role, type) values ('Z-9', 1, 't2', 1, 'implementer', 'work')`
 
-// orphanTable is a scratch table of the issue class whose cascading key to issues is added NOT
-// VALID over a row of an issue with no record: a key that never checked its rows.
 const orphanTable = `create table fence_orphans (issue text not null);
 insert into fence_orphans (issue) values ('C-1');
 alter table fence_orphans add foreign key (issue) references issues (key) on delete cascade not valid;
 create trigger fence_orphans_tree_fence after insert or update or delete on fence_orphans
 	for each row execute function legion_tree_fence('issue', 'issue')`
 
-// cycleTables are two scratch tables of the issue class whose cascading keys name each other, with
-// an orphan row of an issue with no record in each: a cycle the cascade check must not walk round.
 const cycleTables = `create table fence_cycle_a (issue text not null primary key);
 create table fence_cycle_b (issue text not null primary key);
 insert into fence_cycle_a (issue) values ('Z-7');
@@ -256,10 +225,6 @@ create trigger fence_cycle_a_tree_fence after insert or update or delete on fenc
 create trigger fence_cycle_b_tree_fence after insert or update or delete on fence_cycle_b
 	for each row execute function legion_tree_fence('issue', 'issue')`
 
-// argumentTables plants a scratch chain below issue A-1. The middle table's key cascades from
-// issues, and the leaf's key cascades from that middle column. The leaf passes only if the middle
-// trigger guards the same column. A text trim of the rendered trigger arguments can change a name
-// that ends in 0 or a backslash.
 func argumentTables(column string) string {
 	quoted := `"` + column + `"`
 	return `create table fence_arg_mid (` + quoted + ` text not null primary key references issues (key) on delete cascade);
@@ -272,11 +237,6 @@ create trigger fence_arg_leaf_tree_fence after insert or update or delete on fen
 	for each row execute function legion_tree_fence('issue', 'issue')`
 }
 
-// otherColumnTables plants below issue A-1 a scratch chain whose middle table has two columns
-// that each cascade from issues, col1 and col10, and a trigger that judges col10 alone, while
-// fence_arg_leaf's key cascades from col1: fence_arg_mid's trigger does not hold the issue class
-// over the column the leaf's key maps onto, so the leaf's row is refused. A trim of the rendered
-// arguments read the trigger's col10 as col1.
 const otherColumnTables = `create table fence_arg_mid (col1 text not null unique references issues (key) on delete cascade,
 	col10 text not null references issues (key) on delete cascade);
 insert into fence_arg_mid values ('A-1', 'A-1');
@@ -287,8 +247,6 @@ create trigger fence_arg_mid_tree_fence after insert or update or delete on fenc
 create trigger fence_arg_leaf_tree_fence after insert or update or delete on fence_arg_leaf
 	for each row execute function legion_tree_fence('issue', 'issue')`
 
-// cascadeWrite is a delete under one scope and whether it passes. The refuser is the table whose
-// trigger must refuse the normal write, or the control when the normal write passes.
 type cascadeWrite struct {
 	name    string
 	scope   treelock.Scope
@@ -298,8 +256,6 @@ type cascadeWrite struct {
 	passes  bool
 }
 
-// cascadeVerdict is fenceVerdict, and where the write is refused, that the refusal is the
-// refuser table's trigger's.
 func cascadeVerdict(err error, write cascadeWrite) string {
 	if verdict := fenceVerdict(err, write.passes); verdict != "" || write.passes {
 		return verdict
@@ -310,23 +266,6 @@ func cascadeVerdict(err error, write cascadeWrite) string {
 	return ""
 }
 
-// A delete of an issue or a claim of a held tree passes with the rows its foreign keys cascade to,
-// one level or two: their triggers run after their parent is gone, and a row whose tree the
-// trigger cannot find passes where a validated, immediate ON DELETE CASCADE key over its class
-// columns leads to the class's parent (issues, claims or pull_requests) or to a fenced table whose
-// own rows pass the same way (legion_fence_cascades), because the parent row's own trigger judged
-// it in the same statement. So the same delete under a scope that does not hold the parent's tree
-// is refused, on the parent's trigger. A slot that cascades from its issue is of the exclusive
-// class and is refused. An outbox row of an issue with no record is refused: the outbox has no key
-// to issues. A plan task or a plan step of an issue with no record is refused, under a tree scope
-// and under None(): its chain of keys ends at issue_plans, which has no key to issues, so no row
-// on the chain names a tree. An orphan of a key added NOT VALID is refused on its own delete. A
-// rename of A's pull request is refused on its settled head, whose key cascades the update: the
-// head's old row names a pull request the rename has moved, and the rule takes deletes only, so a
-// rename under a tree scope falls back to exclusive (the rename pass runs exclusive). A chain
-// through a fenced table passes only where that table's trigger holds the class over exactly the
-// columns the key maps onto: one whose column ends in 0 or a backslash passes, and one onto col1
-// of a table whose trigger judges col10 is refused on the leaf.
 func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -359,7 +298,6 @@ func TestADeleteThatCascadesFromAHeldParentPasses(t *testing.T) {
 		}
 	}
 
-	// Let the other tables through so a different child cannot satisfy the control.
 	const refuseCascade = `create or replace function legion_fence_cascades(relid oid, kind text, columns text[], seen oid[] default '{}')
 		returns boolean language sql stable as 'select relid <> ''%s''::regclass'`
 	for _, write := range writes {
@@ -393,20 +331,21 @@ func outboxRow(kind, issue string) string {
 		values ('` + kind + `', '` + issue + `', '{}', 0, now(), '')`
 }
 
-// openTables are the store's tables that no write fence trigger holds, each with the reason a write
-// of any tree may write them: none holds a row of one tree's state.
 var openTables = map[string]string{
 	"processed_events":            "the intake's mark of each event it applied, by source and event id",
 	"dispatch_issues":             "the copy of Dispatch's issues and their blockers that a Dispatch read writes; the daemon's own record of an issue is issues'",
 	"dispatch_claims":             "the copy of Dispatch's claims, by issue key, that a Dispatch read writes",
 	"engine_issues":               "the Dispatch engine issue projection, ordered by issue revision and project event sequence",
 	"engine_obligations":          "the Dispatch engine obligation projection, ordered by project event sequence",
+	"engine_wait_signals":         "typed Dispatch wait signals, ordered by project event sequence",
 	"engine_watermarks":           "the last committed Dispatch journal page applied by each project reader",
 	"session_attempts":            "engine-owned session intents; the attempt row fences the launch and its receipt",
 	"declared_waits":              "engine-owned waits serialized by the session attempt row",
+	"github_rate_installations":   "the GitHub App installations a token_command released, by installation id, which each daemon on the database writes and its rate messages read",
 	"blocker_merge_reads":         "the evidence a blocker's Dispatch and GitHub reads write, by project and blocker; the daemon's own record of an issue is issues'",
 	"intake_failures":             "a consumer's messages that failed, by consumer and stream sequence",
 	"state_publication":           "the project's last published state event, one row a project",
+	"state_published":             "the highest state sequence the outbox has published, one row a project, raised as the state lane finishes its rows",
 	"admission_rank":              "admission's rank decision, one row a project, which each write keeps by its version (M6)",
 	"schema_version":              "the migrator's record of the migrations it applied",
 	"consumer_positions":          "each consumer's stream position, one row a consumer",
@@ -422,9 +361,6 @@ var openTables = map[string]string{
 	"phase_completed_at_backfill": "the migration's rollback record, not read or written by facts",
 }
 
-// Every table has both write-fence triggers or is listed in openTables. The read check uses
-// the row triggers to know which tables hold tree state. The controls add a table without a
-// trigger or drop a trigger from a fenced table.
 func TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)

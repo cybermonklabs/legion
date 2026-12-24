@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Set the explicit protected branches of a configured repository. Its GitHub default, when known, stays protected.",
+    "description": "Set the explicit protected branches of a configured repository. Its GitHub default, when known, stays protected. This repository request uses zero run and mode epochs, zero expected revision and a null authority epoch. Resend the same body under the same request_id to recover its first answer.",
     "operationId": "putApiV2RepositoriesByOwnerByRepoProtectedBases",
     "parameters": [
       {

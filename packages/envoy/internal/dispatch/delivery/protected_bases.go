@@ -33,7 +33,7 @@ func ProjectConfiguresRepository(ctx context.Context, q store.Queryer, project, 
 
 // PutProtectedBases replaces the explicit refs and promotes matching prior merges.
 // Publish the returned events only after committing tx.
-func PutProtectedBases(ctx context.Context, tx pgx.Tx, repo string, bases []string) ([]string, []model.Event, error) {
+func PutProtectedBases(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, bases []string) ([]string, []model.Event, error) {
 	repo = strings.ToLower(repo)
 	if err := lockProtectionPromotion(ctx, tx, repo, bases); err != nil {
 		return nil, nil, err
@@ -54,7 +54,7 @@ func PutProtectedBases(ctx context.Context, tx pgx.Tx, repo string, bases []stri
 	if err != nil {
 		return nil, nil, err
 	}
-	written, err := promoteProtectedMerges(ctx, tx, repo, bases)
+	written, err := reconcileProtection(ctx, tx, broker, repo, bases)
 	return refs, written, err
 }
 
@@ -63,11 +63,17 @@ func lockRepositoryProtection(ctx context.Context, tx pgx.Tx, repo string) error
 	return err
 }
 
-// Finalization locks the issue before the repository. A merge committed while we
-// took those locks may bring in another issue, so retry the lock set under a savepoint.
 func lockProtectionPromotion(ctx context.Context, tx pgx.Tx, repo string, bases []string) error {
-	const query = `select distinct issue_key from work_pr_finalized
-		where repo=$1 and base_ref=any($2) and outcome='merged' and not protected_base and issue_key is not null`
+	const query = `with bound as (
+		select b.number,b.issue_key,b.carrier_issue from work_pr_bindings b
+		where b.repo=$1 and exists (select from work_pr_finalized f where f.repo=b.repo and f.number=b.number)
+	)
+	select issue_key from work_pr_finalized where repo=$1 and issue_key is not null
+		and ((base_ref=any($2) and outcome='merged' and not protected_base) or number in (select number from bound))
+	union select issue_key from bound
+	union select i.key from bound b join issues i on i.key=b.carrier_issue
+	union select issue_key from pull_request_heads where lower(repo)=$1 and number in (select number from bound)
+		and read_via is null and issue_key is not null`
 	readIssues := func(tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, query, repo, bases)
 		if err != nil {
@@ -107,7 +113,10 @@ func lockProtectionPromotion(ctx context.Context, tx pgx.Tx, repo string, bases 
 			complete = complete && held[issue]
 		}
 		if complete {
-			return save.Commit(ctx)
+			if err := save.Commit(ctx); err != nil {
+				return err
+			}
+			return lockFinalizationProjects(ctx, tx, current)
 		}
 		if err := save.Rollback(ctx); err != nil {
 			return err
@@ -115,24 +124,60 @@ func lockProtectionPromotion(ctx context.Context, tx pgx.Tx, repo string, bases 
 	}
 }
 
+func reconcileProtection(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, bases []string) ([]model.Event, error) {
+	rows, err := tx.Query(ctx, `select number from work_pr_finalized f where repo=$1
+		and exists (select from work_pr_bindings b where b.repo=f.repo and b.number=f.number) order by number`, repo)
+	if err != nil {
+		return nil, err
+	}
+	numbers, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return nil, err
+	}
+	var written []model.Event
+	for _, number := range numbers {
+		resolved, err := readFinalization(ctx, tx, repo, number)
+		if err != nil {
+			return nil, err
+		}
+		more, err := writeFinalization(ctx, tx, broker, repo, number, resolved)
+		if err != nil {
+			return nil, err
+		}
+		written = append(written, more...)
+	}
+	promoted, err := promoteProtectedMerges(ctx, tx, repo, bases)
+	return append(written, promoted...), err
+}
+
 func promoteProtectedMerges(ctx context.Context, tx pgx.Tx, repo string, bases []string) ([]model.Event, error) {
 	rows, err := tx.Query(ctx, `update work_pr_finalized f set protected_base=true
 		where repo=$1 and base_ref=any($2) and outcome='merged' and not protected_base
-		returning issue_key,number,task_id,base_ref,merged_commit,obligation_id::text,`+currentDeliveryMembership, repo, bases)
+		returning issue_key,(select project_key from issues where key=f.issue_key),
+			number,task_id,base_ref,merged_commit,obligation_id::text,`+currentDeliveryMembership, repo, bases)
 	if err != nil {
 		return nil, err
 	}
 	type promotion struct {
-		issue *string
-		fact  engineevent.EngineWorkFinalized
+		issue, project *string
+		fact           engineevent.EngineWorkFinalized
 	}
 	protected := true
 	promotions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (promotion, error) {
 		p := promotion{fact: engineevent.EngineWorkFinalized{Repo: repo, Outcome: "merged", ProtectedBase: &protected}}
-		err := row.Scan(&p.issue, &p.fact.Number, &p.fact.TaskID, &p.fact.BaseRef, &p.fact.MergedCommit, &p.fact.ObligationID, &p.fact.InDeliverySet)
+		err := row.Scan(&p.issue, &p.project, &p.fact.Number, &p.fact.TaskID, &p.fact.BaseRef, &p.fact.MergedCommit, &p.fact.ObligationID, &p.fact.InDeliverySet)
 		return p, err
 	})
 	if err != nil {
+		return nil, err
+	}
+	projects := make([]string, 0, len(promotions))
+	for _, p := range promotions {
+		if p.project != nil {
+			projects = append(projects, *p.project)
+		}
+	}
+	if err := events.LockEngineProjects(ctx, tx, projects); err != nil {
 		return nil, err
 	}
 	var written []model.Event
@@ -247,7 +292,7 @@ func processProtectedBaseSeed(ctx context.Context, pool *store.Pool, client *git
 			return nil, err
 		}
 		if tag.RowsAffected() > 0 {
-			written, err = promoteProtectedMerges(ctx, tx, repo, bases)
+			written, err = reconcileProtection(ctx, tx, broker, repo, bases)
 			if err != nil {
 				return nil, err
 			}

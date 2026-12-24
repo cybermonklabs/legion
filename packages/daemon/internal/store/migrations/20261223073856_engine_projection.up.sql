@@ -1,4 +1,11 @@
--- It carries no way back: an earlier image does not read these projection tables.
+-- Way back, with every daemon sharing this database stopped: drop the cached issues,
+-- obligations and replay cursor. Dispatch keeps its journal. On roll-forward the daemon
+-- replays that journal from the start.
+--
+-- begin;
+-- drop table if exists engine_obligations, engine_issues, engine_watermarks;
+-- delete from schema_version where version = 20261223073856;
+-- commit;
 
 create table engine_watermarks (
     project text primary key,

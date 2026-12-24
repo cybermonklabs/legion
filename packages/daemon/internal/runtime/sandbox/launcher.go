@@ -31,17 +31,10 @@ const (
 	annotationIssue          = "legion.dev/issue"
 )
 
-// LeakCheckReader reads the shared public leak check at a tag, packed for a pod's launcher:
-// *leakguard.Source, whose every error is one cause sentence (leakguard.Cause).
 type LeakCheckReader interface {
 	Get(ctx context.Context, tag string) (leakguard.Served, error)
 }
 
-// LeakCheck is this runtime's reader of the shared public leak check (Options.LeakCheck), nil for a
-// deployment that names no check and for a daemon with no GitHub App to read it with. The answer
-// loop's gh tool is to install its own copy through it, held to the same manifest digest
-// (Options.LeakCheckSetting), so that copy and the one a pod's launcher is pushed at the same tag
-// are one read (leakguard.Source keeps one copy per tag).
 func (r *Runtime) LeakCheck() LeakCheckReader { return r.launchers.leakCheck }
 
 type launcherSlot struct {
@@ -273,19 +266,6 @@ func (d *launchers) podLaunchers(issue, podUID string) (reader *launcherSession,
 
 var _ runtime.PodWorkspaceReader = (*Runtime)(nil)
 
-// PodWorkspaceWork has the launcher of issue's pod read whether the issue workspace holds work that
-// no branch or tag on origin holds, where no role process runs to read through
-// (runtime.PodWorkspaceReader), leaving out mergedHeads and their ancestors. The pod is the one the
-// runtime holds
-// for the issue now (IssuePod); the launcher is a connected one of that pod whose hello said it
-// reads a workspace (launchers.podLaunchers). The read uses the greater of its requested budget and
-// Options.SlowCommandTimeout, and one API call's time for the frame each way. The answer names the pod read
-// (runtime.WorkspaceWork.PodUID), and so does the error of a read once it has chosen
-// the pod. A pod whose connected, ready launchers all said nothing of reading a workspace has no
-// reader (*runtime.NoWorkspaceReaderError). A pod the runtime cannot name or holds none of, a pod
-// with no connected, ready launcher, a connection that closes before the answer and a launcher
-// that refuses are each an ordinary error, which the caller reads as a read that could not be
-// made, never as no work.
 func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	pod, read := r.IssuePod(issue)
 	switch {

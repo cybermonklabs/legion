@@ -1,8 +1,11 @@
 package api
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/engineevent"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -93,7 +96,7 @@ func TestEngineLabelsTreatLegionCaseInsensitively(t *testing.T) {
 		"/api/v1/issues/"+issue.Key, map[string]any{"labels": []string{"Legion"}}), http.StatusOK)
 	var legion bool
 	err := rig.database.Pool.QueryRow(t.Context(), `select (engine_payload->'payload'->>'legion')::boolean
-		from events where issue_key=$1 and type='issue.labels_changed'`, issue.Key).Scan(&legion)
+		from events where engine_issue_key=$1 and type='issue.labels_changed'`, issue.Key).Scan(&legion)
 	if err != nil || !legion {
 		t.Fatalf("engine fact recognized Legion=%t, error %v", legion, err)
 	}
@@ -187,7 +190,7 @@ func TestEngineStatusFactNamesTheControllerWithoutTheChildStatusRule(t *testing.
 	for key, want := range map[string]string{twin.Key: "person", issue.Key: "controller"} {
 		var got string
 		err := rig.database.Pool.QueryRow(t.Context(), `select engine_payload->'payload'->>'writer_kind'
-			from events where issue_key=$1 and type='issue.status_changed'`, key).Scan(&got)
+			from events where engine_issue_key=$1 and type='issue.status_changed'`, key).Scan(&got)
 		if err != nil || got != want {
 			t.Errorf("%s writer_kind = %q, want %q (%v)", key, got, want, err)
 		}
@@ -212,9 +215,86 @@ func TestEngineControllerBindingDoesNotOverrideThePersonOrDaemonWriter(t *testin
 			rig.send(t, writer.token, http.MethodPatch, path, map[string]any{"status": "todo"}), http.StatusOK)
 		var got string
 		err := rig.database.Pool.QueryRow(t.Context(), `select engine_payload->'payload'->>'writer_kind'
-			from events where issue_key=$1 and type='issue.status_changed'`, issue.Key).Scan(&got)
+			from events where engine_issue_key=$1 and type='issue.status_changed'`, issue.Key).Scan(&got)
 		if err != nil || got != writer.kind {
 			t.Errorf("%s writer_kind = %q, want %q (%v)", issue.Key, got, writer.kind, err)
+		}
+	}
+}
+
+func TestEngineCopiesDoNotChangeTheLegacyIssueCursor(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{})
+	issue := rig.issue(t, brokerTestProject, "An issue with a legacy cursor", nil)
+	path := "/api/v1/issues/" + issue.Key
+	requireTaken(t, "close the issue", rig.asPerson(t, http.MethodPatch, path, map[string]any{
+		"status": "done", "labels": []string{"legion"},
+	}), http.StatusOK)
+	type legacyEvent struct {
+		ID   int64  `json:"id"`
+		Seq  int    `json:"seq"`
+		Type string `json:"type"`
+	}
+	read := func(after int) []legacyEvent {
+		t.Helper()
+		response := rig.asPerson(t, http.MethodGet, fmt.Sprintf("%s/events?after=%d", path, after), nil)
+		requireTaken(t, "read the legacy event cursor", response, http.StatusOK)
+		return decodeBody[[]legacyEvent](t, response)
+	}
+	next := issue.LastSeq + 1
+	first := read(issue.LastSeq)
+	if len(first) != 1 || first[0].Seq != next || first[0].Type != "issue.closed" {
+		t.Fatalf("legacy cursor after %d returned %+v; want just issue.closed at %d", issue.LastSeq, first, next)
+	}
+	requireTaken(t, "reopen the issue", rig.asPerson(t, http.MethodPatch, path, map[string]any{
+		"status": "todo",
+	}), http.StatusOK)
+	second := read(next)
+	if len(second) != 1 || second[0].Seq != next+1 || second[0].Type != "issue.updated" {
+		t.Fatalf("legacy cursor after %d returned %+v; want just issue.updated at %d", next, second, next+1)
+	}
+	project := brokerTestProject
+	replay := rig.send(t, "daemon-"+project, http.MethodGet, "/api/v2/engine/events?project="+project+"&after=0", nil)
+	requireTaken(t, "read the independent engine cursor", replay, http.StatusOK)
+	page := decodeBody[engineevent.EngineEventsPage](t, replay)
+	if len(page.Events) != 3 || page.NextAfter != 3 {
+		t.Fatalf("engine did not keep the three facts: %s", replay.Body)
+	}
+	for i, want := range []string{"issue.status_changed", "issue.labels_changed", "issue.status_changed"} {
+		var got struct {
+			Type     string `json:"type"`
+			IssueKey string `json:"issue_key"`
+			Revision int64  `json:"revision"`
+			EventSeq int64  `json:"event_seq"`
+		}
+		if err := json.Unmarshal(page.Events[i], &got); err != nil {
+			t.Fatal(err)
+		}
+		revision := next
+		if i == 2 {
+			revision++
+		}
+		if got.Type != want || got.IssueKey != issue.Key || got.Revision != int64(revision) || got.EventSeq != int64(i+1) {
+			t.Errorf("engine fact %d = %+v; want %s for %s at revision %d, event_seq %d", i, got, want, issue.Key, revision, i+1)
+		}
+	}
+	after := first[0].ID - 1
+	for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
+		var rows []legacyEvent
+		testwait.UntilPolling(t, 10*time.Millisecond, "the global log to reach the reopen", func() ([]legacyEvent, bool) {
+			got := rig.asPerson(t, http.MethodGet, fmt.Sprintf("%s?after=%d", route, after), nil)
+			requireTaken(t, route, got, http.StatusOK)
+			if route == "/api/v1/events/log" {
+				rows = decodeBody[[]legacyEvent](t, got)
+			} else {
+				rows = decodeBody[struct {
+					Items []legacyEvent `json:"items"`
+				}](t, got).Items
+			}
+			return rows, len(rows) > 0 && rows[len(rows)-1].ID >= second[0].ID
+		})
+		if len(rows) != 2 || rows[0] != first[0] || rows[1] != second[0] {
+			t.Errorf("%s returned %+v; want only %+v and %+v", route, rows, first[0], second[0])
 		}
 	}
 }

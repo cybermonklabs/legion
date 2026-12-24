@@ -96,26 +96,6 @@ var (
 	errTurnHeld        = fmt.Errorf("its pod's launch turn is held: %w", errDeclined)
 )
 
-// LauncherResolver rejects unknown pods from informer state before consulting credentials. A
-// launcher must name one of its Sandbox's roles (sandboxRoles): a role a pod of its kind is built
-// with now, or one its stored template names, so a role removed from the deployment can still
-// authenticate to let a pending stop reach its child; the project controller's pod is built with,
-// and names, the controller alone. The pod kind derives the claim (podKind.claimToken).
-// Tokens minted here are cached as hashes. After a restart, a known role's Secret is read once
-// however often its launcher says hello (launcherCredential), so unauthenticated hellos cannot
-// turn into an unbounded stream of Kubernetes requests. A hello waits for that read up to
-// apiTimeout.
-//
-// A launcher holding its role's current token from the Sandbox's current pod, which no Secret
-// binds, is of a pod no launch made: the Agent Sandbox controller recreated it after an eviction or
-// a node loss. Its pod is bound at that hello (bindAtHello) once the role's Secret, read afresh,
-// holds the hello's token, which the hello waits for up to the same apiTimeout, and the launcher
-// is accepted once the binding names its pod, so its roles need not wait for the supervisor's next
-// launch, nor that launch replace the pod once more.
-//
-// An accepted launcher is answered with the acknowledgement launcherHelloAck builds for its pod's
-// kind, which the listener writes whole; every refusal answers the zero acknowledgement, which
-// the listener never writes.
 func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 	return func(hello shimwire.LauncherHello) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
 		role := claim.Role(hello.Role)

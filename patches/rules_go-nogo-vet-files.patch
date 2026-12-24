@@ -1,0 +1,124 @@
+diff -r a/go/tools/builders/filter.go b/go/tools/builders/filter.go
+--- a/go/tools/builders/filter.go
++++ b/go/tools/builders/filter.go
+@@ -64,6 +64,9 @@
+ 
+ type archiveSrcs struct {
+ 	goSrcs, cSrcs, cxxSrcs, objcSrcs, objcxxSrcs, sSrcs, hSrcs, sysoSrcs []fileInfo
++	// excluded are the sources the build constraints exclude, which go vet gives its analyzers
++	// as IgnoredFiles.
++	excluded []fileInfo
+ }
+ 
+ // filterAndSplitFiles filters files using build constraints and collates
+@@ -80,6 +83,7 @@
+ 			packageContainsCgo = true
+ 		}
+ 		if !src.matched {
++			res.excluded = append(res.excluded, src)
+ 			continue
+ 		}
+ 		var srcs *[]fileInfo
+diff -r a/go/tools/builders/nogo.go b/go/tools/builders/nogo.go
+--- a/go/tools/builders/nogo.go
++++ b/go/tools/builders/nogo.go
+@@ -86,10 +86,22 @@
+ 		return err
+ 	}
+ 
+-	return runNogo(workDir, nogoPath, goSrcs, ignoreSrcs, facts, factsOnly, importPath, importcfgPath, goVersion, outFactsPath, outPath)
++	// What go vet gives its analyzers beside the compiled Go files: the declared non-Go sources the
++	// build constraints select (OtherFiles), and every declared source they exclude (IgnoredFiles),
++	// whose build tags and directives the buildtag and directive analyzers check.
++	var otherFiles, ignoredFiles []string
++	for _, files := range [][]fileInfo{srcs.cSrcs, srcs.cxxSrcs, srcs.objcSrcs, srcs.objcxxSrcs, srcs.sSrcs, srcs.hSrcs, srcs.sysoSrcs} {
++		for _, file := range files {
++			otherFiles = append(otherFiles, file.filename)
++		}
++	}
++	for _, file := range srcs.excluded {
++		ignoredFiles = append(ignoredFiles, file.filename)
++	}
++	return runNogo(workDir, nogoPath, goSrcs, otherFiles, ignoredFiles, ignoreSrcs, facts, factsOnly, importPath, importcfgPath, goVersion, outFactsPath, outPath)
+ }
+ 
+-func runNogo(workDir string, nogoPath string, srcs, ignores []string, facts []archive, factsOnly bool, packagePath, importcfgPath, goVersion, outFactsPath, outDirPath string) error {
++func runNogo(workDir string, nogoPath string, srcs, otherFiles, ignoredFiles, ignores []string, facts []archive, factsOnly bool, packagePath, importcfgPath, goVersion, outFactsPath, outDirPath string) error {
+ 	if len(srcs) == 0 {
+ 		// emit_compilepkg expects a nogo facts file, even if it's empty.
+ 		err := os.WriteFile(outFactsPath, nil, 0o666)
+@@ -116,6 +128,12 @@
+ 	for _, ignore := range ignores {
+ 		args = append(args, "-ignore", ignore)
+ 	}
++	for _, file := range otherFiles {
++		args = append(args, "-other_file", file)
++	}
++	for _, file := range ignoredFiles {
++		args = append(args, "-ignored_file", file)
++	}
+ 	args = append(args, srcs...)
+ 
+ 	paramsFile := filepath.Join(workDir, "nogo.param")
+diff -r a/go/tools/builders/nogo_main.go b/go/tools/builders/nogo_main.go
+--- a/go/tools/builders/nogo_main.go
++++ b/go/tools/builders/nogo_main.go
+@@ -80,8 +80,10 @@
+ 	packagePath := flags.String("p", "", "The package path (importmap) of the package being compiled")
+ 	xPath := flags.String("x", "", "The archive file where serialized facts should be written")
+ 	nogoFixDir := flags.String("fix_dir", "", "The path of the directory to store the nogo fixes in")
+-	var ignores multiFlag
++	var ignores, otherFiles, ignoredFiles multiFlag
+ 	flags.Var(&ignores, "ignore", "Names of files to ignore")
++	flags.Var(&otherFiles, "other_file", "Names of declared non-Go sources the build constraints select")
++	flags.Var(&ignoredFiles, "ignored_file", "Names of declared sources the build constraints exclude")
+ 	flags.Parse(args)
+ 	srcs := flags.Args()
+ 
+@@ -92,7 +94,7 @@
+ 
+ 	normalizedGoVersion := normalizeGoVersion(*goVersion)
+ 
+-	diagnostics, pkg, err := checkPackage(analyzers, *packagePath, normalizedGoVersion, packageFile, importMap, factMap, *factsOnly, srcs, ignores)
++	diagnostics, pkg, err := checkPackage(analyzers, *packagePath, normalizedGoVersion, packageFile, importMap, factMap, *factsOnly, srcs, ignores, otherFiles, ignoredFiles)
+ 	if err != nil {
+ 		return fmt.Errorf("error running analyzers: %v", err), nogoError
+ 	}
+@@ -232,7 +234,7 @@
+ // It returns an empty string if no source code diagnostics need to be printed.
+ //
+ // This implementation was adapted from that of golang.org/x/tools/go/checker/internal/checker.
+-func checkPackage(analyzers []*analysis.Analyzer, packagePath, goVersion string, packageFile, importMap, factMap map[string]string, factsOnly bool, filenames, ignoreFiles []string) ([]diagnosticEntry, *goPackage, error) {
++func checkPackage(analyzers []*analysis.Analyzer, packagePath, goVersion string, packageFile, importMap, factMap map[string]string, factsOnly bool, filenames, ignoreFiles, otherFiles, ignoredFiles []string) ([]diagnosticEntry, *goPackage, error) {
+ 	// Register fact types and establish dependencies between analyzers.
+ 	actions := make(map[*analysis.Analyzer]*action)
+ 	var visit func(a *analysis.Analyzer) *action
+@@ -302,6 +304,8 @@
+ 		return nil, nil, fmt.Errorf("error loading package: %v", err)
+ 	}
+ 
++	pkg.otherFiles = otherFiles
++	pkg.ignoredFiles = ignoredFiles
+ 	for _, act := range actions {
+ 		act.pkg = pkg
+ 	}
+@@ -448,6 +452,8 @@
+ 		Analyzer:          act.a,
+ 		Fset:              act.pkg.fset,
+ 		Files:             act.pkg.syntax,
++		OtherFiles:        act.pkg.otherFiles,
++		IgnoredFiles:      act.pkg.ignoredFiles,
+ 		Pkg:               act.pkg.types,
+ 		TypesInfo:         act.pkg.typesInfo,
+ 		ResultOf:          inputs,
+@@ -535,6 +541,10 @@
+ 	fset *token.FileSet
+ 	// syntax is the package's syntax trees.
+ 	syntax []*ast.File
++	// otherFiles are the declared non-Go sources the build constraints select.
++	otherFiles []string
++	// ignoredFiles are the declared sources the build constraints exclude.
++	ignoredFiles []string
+ 	// types provides type information for the package.
+ 	types *types.Package
+ 	// facts contains information saved by the analysis framework. Passes may

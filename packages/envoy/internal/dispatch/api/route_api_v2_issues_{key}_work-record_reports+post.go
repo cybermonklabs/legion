@@ -18,7 +18,10 @@ var _ = declareRow(func(s *server) routeRow {
 		CLI: []cliBinding{{
 			Path:     "work report",
 			Bind:     []cliBind{{cliInput: cliInput{partPath, "key"}, Flag: "--issue"}},
-			Examples: []string{"work report --issue CORE-1 --file report.json"},
+			Examples: []string{
+				"work report --issue CORE-1 --file report.json",
+				"work report --issue CORE-1 --file -",
+			},
 		}},
 	}
 })

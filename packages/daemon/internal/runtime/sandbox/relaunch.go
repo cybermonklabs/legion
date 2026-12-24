@@ -30,19 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// Spawn starts a fresh agent for spec's claim, over whatever the claim's Sandbox already holds
-// (decision 3a): a relaunch before the agent's first registration — the registration deadline, a
-// death before registration, a retried launch, boot finishing a launch a crash interrupted — is a
-// Spawn over an existing Sandbox. A spec that names a session to continue, by its file
-// (ResumeSessionFile) or by its id (ResumeSession), or that asks the agent's own command to
-// resolve one (ResumeByAgent), is refused before anything is touched: continuing a recorded agent
-// is Resume's, and a fresh agent continues nothing. spec.Plugins travels with a claim that has
-// registered a session (specs.SpawnSpec), which a Spawn's claim never has yet, and is cleared here
-// anyway, so a Spawn installs nothing and a fresh pod always loads the image's copies. The one
-// Spawn that keeps it is a fresh agent in place of a Resume this runtime refused with
-// runtime.ErrResumeDirectoryUnknown (spec.InPlaceOfResume): that Resume's pod is kept, and its
-// image's plugin is older than this daemon's, so the pair is installed there as a stale-plugin
-// Resume installs it, and relaunch drops it where the launch replaces the pod.
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	switch {
 	case spec.ResumeSessionFile != "":
@@ -58,19 +45,6 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 	return r.relaunch(ctx, nil, spec)
 }
 
-// Resume starts the agent spec's claim recorded, again, from the session spec names by exactly one
-// of its file (ResumeSessionFile) and its id (ResumeSession, for a claim that records no file of
-// it): a spec naming neither has nothing to continue, and one naming both names two sessions. A
-// spec that asks the agent's own command to resolve the id (ResumeByAgent) names that id, or it is
-// refused: there is nothing for the agent to resolve. Each refusal comes before anything is
-// touched. prev is a hint: the issue's Sandbox is found by name. A suspended Sandbox waits out its
-// pod before restarting; an active issue pod starts only this role. The launcher checks the
-// session file before starting the child, and looks a session named by its id alone up in the
-// session table, so a missing retained session never becomes a fresh agent. A session named by its
-// id alone is named only to a launcher whose hello said it can make that lookup: through any other,
-// relaunch answers runtime.ErrSessionLookupUnavailable having sent nothing, and the caller's next
-// Resume, with ResumeByAgent, names no session to the launcher and has Oh My Pi's own
-// `--resume=<id>` resolve it (agentArgv, launcherCommand).
 func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	switch {
 	case spec.ResumeSessionFile == "" && spec.ResumeSession == "":
@@ -252,7 +226,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				return runtime.Locator{}, fmt.Errorf("launch %s: read the App of its role: %w", spec.Claim, err)
 			}
 			if !namesApp {
-				return runtime.Locator{}, fmt.Errorf("launch %s: the pod %s of %s was built without %s, the role of its step, which the deployment no longer defines",
+				return runtime.Locator{}, fmt.Errorf("launch %s: the pod %s of %s was built without %s, the role of its step, which neither Legion nor the issue's plan defines",
 					spec.Claim, pod.UID, spec.Issue, spec.Role)
 			}
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim,

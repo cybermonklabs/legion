@@ -14,15 +14,21 @@ import (
 func TestAStaleRuntimeHandleEndsOnceWithoutCharging(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		refusal error
-		want    []string
+		name     string
+		refusal  error
+		want     []string
+		relaunch bool
 	}{
-		{"stale", runtime.ErrStaleHandle, []string{"failed/stale_handle"}},
-		{"current", nil, nil},
+		{"stale", runtime.ErrStaleHandle, []string{"failed/stale_handle"}, false},
+		{"stale after relaunch", runtime.ErrStaleHandle, []string{"failed/stale_handle"}, true},
+		{"current", nil, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			h := newHarnessOf(t, rootClaim())
+			previous := runtime.Locator{Claim: rootToken, Incarnation: "previous process"}
+			if row.relaunch {
+				h.m.previous = &previous
+			}
 			var facts []string
 			h.m.deps.RecordEngineEnd = func(_ context.Context, _ Claim, status, cause string) error {
 				facts = append(facts, status+"/"+cause)
@@ -41,6 +47,13 @@ func TestAStaleRuntimeHandleEndsOnceWithoutCharging(t *testing.T) {
 				h.wantState(StateFailed)
 			}
 			h.wantCalls("Spawn", 1)
+			if row.relaunch {
+				if got := h.wantCalls("Suspend", 1)[0].Locator; got != previous {
+					t.Fatalf("stopped %+v, want previous process %+v", got, previous)
+				}
+			} else {
+				h.wantCalls("Suspend", 0)
+			}
 			h.wantBudgets(Budgets{})
 		})
 	}

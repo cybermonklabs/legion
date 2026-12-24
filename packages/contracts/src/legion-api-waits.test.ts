@@ -1,11 +1,17 @@
 import { expect, test } from "bun:test";
-import { LegionWaitRequest, LegionWaitResponse } from "./legion-api";
+import type { z } from "zod";
+import {
+  type LegionEngineWaitRequest,
+  LegionWaitEnd,
+  LegionWaitRequest,
+  LegionWaitResponse,
+} from "./legion-api";
 
 test("the wait codecs preserve a typed predicate and still accept an untyped request", () => {
   const wakeAt = "2026-12-23T09:00:00Z";
   const waits = {
     waitId: "request-report",
-    endsOn: [{ type: "work.obligation_opened" }],
+    endsOn: [{ type: "work.obligation_opened" as const }],
   };
   const request = {
     claimToken: "claim",
@@ -15,14 +21,36 @@ test("the wait codecs preserve a typed predicate and still accept an untyped req
     wakeAt,
   };
   expect(LegionWaitRequest.parse(request)).toEqual(request);
-  expect(LegionWaitRequest.parse({ ...request, ...waits })).toEqual({ ...request, ...waits });
+  const typedRequest = { ...request, ...waits } satisfies z.input<typeof LegionEngineWaitRequest>;
+  expect(LegionWaitRequest.parse(typedRequest)).toEqual(typedRequest);
   expect(LegionWaitRequest.safeParse({ ...request, endsOn: waits.endsOn }).success).toBe(false);
   expect(LegionWaitRequest.safeParse({ ...request, waitId: waits.waitId }).success).toBe(false);
-  expect(LegionWaitRequest.safeParse({ ...request, waitId: waits.waitId, endsOn: [] }).success).toBe(
-    false
-  );
+  expect(
+    LegionWaitRequest.safeParse({ ...request, waitId: waits.waitId, endsOn: [] }).success
+  ).toBe(false);
   const view = { id: waits.waitId, wakeAt };
   expect(LegionWaitResponse.parse({ wait: view })).toEqual({ wait: view });
+});
+
+test("a review or acceptance wait names the specific Dispatch record it follows", () => {
+  const id = "00000000-0000-4000-8000-000000000022";
+  for (const type of ["review.ready_changed", "evidence.standing_changed"]) {
+    expect(LegionWaitEnd.parse({ type, id })).toEqual({ type, id });
+    expect(LegionWaitEnd.safeParse({ type }).success).toBe(false);
+  }
+});
+
+test("a session fact wait names an exact Dispatch request and state", () => {
+  const type = "session.fact_recorded";
+  const request_id = "00000000-0000-4000-8000-000000000022";
+  const predicate = { type, request_id, state: "running" };
+  expect(LegionWaitEnd.parse(predicate)).toEqual(predicate);
+  expect(LegionWaitEnd.safeParse({ type, state: "running" }).success).toBe(false);
+  expect(LegionWaitEnd.safeParse({ type, request_id }).success).toBe(false);
+  expect(LegionWaitEnd.safeParse({ ...predicate, request_id: "not-a-uuid" }).success).toBe(false);
+  expect(LegionWaitEnd.safeParse({ ...predicate, state: "ready" }).success).toBe(false);
+  const review = { type: "review.ready_changed", id: request_id, state: "running" };
+  expect(LegionWaitEnd.safeParse(review).success).toBe(false);
 });
 
 test("an architect wait has no legacy task, while an A1 wait keeps a named task", () => {

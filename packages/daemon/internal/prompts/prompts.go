@@ -1,5 +1,3 @@
-// Package prompts composes the role instructions the daemon gives an OMP pane, from the role
-// prompts it embeds.
 package prompts
 
 import (
@@ -32,16 +30,10 @@ const (
 	controllerPart = "controller.md"
 )
 
-// Parts is the ordered role-prompt files a launch concatenates before its addressing and
-// deployment-instruction fragments (runtime.ComposePrompt). The whole text rides one file that one
-// --append-system-prompt names, because OMP applies only the final occurrence of that flag.
 type Parts struct {
 	RolePromptPaths []string
 }
 
-// Composer keeps the state-local prompt snapshots: assembled, each composition's whole text, and
-// legion, the Working with Legion section alone of each composition whose launch reads its
-// repository's role file (WorkingWithLegion, ControllerWorkingWithLegion).
 type Composer struct {
 	dir       string
 	assembled map[rolePromptKey]string
@@ -63,9 +55,6 @@ func eachPart(visit func(name string, body []byte) error) error {
 	})
 }
 
-// RoleReferences are the task agents and skills the shared role prompts name, each file named
-// `roles/<file>`: the daemon hands these prompts to every worker, so a gate or an image probe
-// resolves what they name beside the plugin's own.
 func RoleReferences() promptrefs.Names {
 	names := promptrefs.New()
 	if err := eachPart(func(name string, body []byte) error {
@@ -77,17 +66,10 @@ func RoleReferences() promptrefs.Names {
 	return names
 }
 
-// Review is the review the reviewer of the daemon's project submits on GitHub, as the project's
-// `review_on_github` names it (config.Project.CommentReviews). The reviewer's and the merger's
-// texts differ by it: a line of a part that ends with `<!-- review_on_github: <review> -->`, after
-// one space, is in that Review's texts alone.
 type Review string
 
 const (
-	// ReviewApprove is the reviewer's APPROVE or REQUEST_CHANGES deciding its round.
 	ReviewApprove Review = "approve"
-	// ReviewComment is the reviewer's COMMENT, which decides nothing, beside the verdict its
-	// completion carries.
 	ReviewComment Review = "comment"
 )
 
@@ -135,18 +117,10 @@ func markedFor(line []byte) (unmarked []byte, review Review, ok bool) {
 	return nil, "", false
 }
 
-// New is NewForReview for ReviewApprove, the texts of a project whose reviewer approves on GitHub,
-// for a caller whose roles' texts no project's `review_on_github` sets: the controller's, and a
-// test's.
 func New(stateDir string) (*Composer, error) {
 	return NewForReview(stateDir, ReviewApprove)
 }
 
-// NewForReview snapshots the role catalog for every launch, each part as review reads it
-// (forReview). The daemon owns these files; an operator's own texts are the deployment
-// `instructions`, for every agent, and `plan_guidance`, for an owner alone. A file already holding
-// the current content is left as it is, so an ordinary restart changes nothing, and one an older
-// daemon wrote, or one written for another Review, is rewritten.
 func NewForReview(stateDir string, review Review) (*Composer, error) {
 	source := make(map[string][]byte)
 	if err := eachPart(func(name string, body []byte) error {
@@ -196,9 +170,6 @@ func syncPrompt(path string, body []byte) error {
 	return nil
 }
 
-// ControllerPromptPaths returns the assembled file for the selected controller launch.
-// The daemon supervises a headless pod or tmux pane. An operator starts an interactive
-// controller in their terminal with `legion controller start`.
 func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
@@ -206,9 +177,6 @@ func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	return c.prompt(claim.RoleController, controllerVariant(headless)).RolePromptPaths, nil
 }
 
-// ControllerWorkingWithLegion is ControllerPromptPaths' text cut to its `Working with Legion`
-// section, under its title: what the controller keeps of Legion's role text where its repository's
-// role file says `mode: replace` (RepositoryRole).
 func (c *Composer) ControllerWorkingWithLegion(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
@@ -223,7 +191,6 @@ func controllerVariant(headless bool) roleVariant {
 	return terminalController
 }
 
-// Part returns a snapshot path for an extra backend instruction file.
 func (c *Composer) Part(name string) string {
 	return filepath.Join(c.dir, name)
 }
@@ -296,9 +263,6 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	return Parts{RolePromptPaths: []string{path}}, nil
 }
 
-// WorkingWithLegion is Compose's text cut to its `Working with Legion` section, under its title:
-// what a launch keeps of Legion's role text where its repository's role file says `mode: replace`
-// (RepositoryRole). The section keeps the selected workflow's operating instructions.
 func (c *Composer) WorkingWithLegion(role claim.Role, isRoot bool) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
@@ -322,9 +286,6 @@ func (c *Composer) composedVariant(role claim.Role, isRoot bool) roleVariant {
 
 var subOwnerRoles = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
 
-// ComposeSubOwner returns the assembled prompt for a sub-owner of the named task role.
-// It includes the task role and architect material as context. It includes neither of
-// the architect's issue variants. An unsupported role returns the allowed roles.
 func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose sub-owner prompt: nil composer")
@@ -352,15 +313,10 @@ func (c *Composer) prompt(role claim.Role, variant roleVariant) Parts {
 	return Parts{RolePromptPaths: []string{c.assembled[rolePromptKey{role, variant}]}}
 }
 
-// ComposeStep puts a deployment-defined role's prompt, or a plan role's prompt from the issue's
-// plan, between the shared pod and common guidance.
-// The runtime adds addressing and deployment instructions.
 func (c *Composer) ComposeStep(promptFile string) Parts {
 	return c.composeStep(promptFile)
 }
 
-// ComposeStepWithPrompt replaces the built-in step role's job text and keeps its Legion-specific
-// part. The role is one of the four steps that `role_prompt_files` allows.
 func (c *Composer) ComposeStepWithPrompt(role claim.Role, promptFile string) Parts {
 	return c.composeStep(promptFile, c.assembled[rolePromptKey{role, configuredStep}])
 }

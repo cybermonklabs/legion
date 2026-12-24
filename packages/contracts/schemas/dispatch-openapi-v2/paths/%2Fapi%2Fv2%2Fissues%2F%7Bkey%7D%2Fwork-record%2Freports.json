@@ -82,7 +82,8 @@
             }
           ],
           "examples": [
-            "work report --issue CORE-1 --file report.json"
+            "work report --issue CORE-1 --file report.json",
+            "work report --issue CORE-1 --file -"
           ]
         }
       ]

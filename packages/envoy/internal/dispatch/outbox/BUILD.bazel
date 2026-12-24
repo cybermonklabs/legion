@@ -15,6 +15,8 @@ ALONE = [
     "TestTheOutboxDoesNotScanWhileIdle",
 ]
 
+EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
+
 go_library(
     name = "outbox",
     srcs = [
@@ -22,6 +24,11 @@ go_library(
         "batch_read.go",
         "delivered_graph.go",
         "held_copies.go",
+        "intents.go",
+        "intents_adoption.go",
+        "intents_claims.go",
+        "intents_copy.go",
+        "intents_relay.go",
         "lease.go",
         "lease_expiry_pass.go",
         "lookups.go",
@@ -68,7 +75,7 @@ go_library(
 
 go_test(
     name = "outbox_test",
-    timeout = "eternal",  # keep
+    size = "medium",  # keep
     srcs = [
         "answer_parties_test.go",
         "ask_answer_cases_test.go",
@@ -77,8 +84,23 @@ go_test(
         "claim_test.go",
         "copy_rule_snapshot_test.go",
         "core_denied_test.go",
+        "delivery_intents_copy_decision_test.go",
+        "delivery_intents_day_bound_test.go",
+        "delivery_intents_expiry_boundary_test.go",
+        "delivery_intents_kill_test.go",
+        "delivery_intents_mention_rule_test.go",
+        "delivery_intents_no_nats_test.go",
+        "delivery_intents_old_build_test.go",
+        "delivery_intents_old_hold_compat_test.go",
+        "delivery_intents_order_test.go",
+        "delivery_intents_owner_release_test.go",
+        "delivery_intents_pass_cost_test.go",
+        "delivery_intents_pass_order_test.go",
+        "delivery_intents_retry_test.go",
+        "delivery_intents_rig_test.go",
+        "delivery_intents_side_by_side_test.go",
+        "delivery_intents_unpublished_order_test.go",
         "delivery_point_facts_test.go",
-        "delivery_rank_cutover_summary_test.go",
         "event_share_nats_test.go",
         "expects_reply_never_false_test.go",
         "fallback_delete_test.go",
@@ -86,6 +108,7 @@ go_test(
         "held_copies_test.go",
         "held_role_lane_bound_test.go",
         "issue_subject_test.go",
+        "kept_role_mention_order_test.go",
         "late_mention_delivery_test.go",
         "lease_expiry_pass_test.go",
         "lease_keep_handover_test.go",
@@ -147,10 +170,9 @@ go_test(
         "window_test.go",
         "write_recipients_test.go",
     ],
-    # outbox_alone_test runs the rows that need to run alone.
     args = [
         "-test.skip",
-        anchored(ALONE),
+        anchored(ALONE + EXPECTS_REPLY),
     ],  # keep
     data = [
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
@@ -158,10 +180,11 @@ go_test(
         "//packages/contracts:fixtures/dispatch-events/plan-recorded.json",  # keep
         "//packages/contracts:fixtures/dispatch-events/step-recorded.json",  # keep
     ],
-    deadline = 3600,  # keep
+    deadline = 300,  # keep
     embed = [":outbox"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],
+    shards = 2,  # keep
     deps = [
         "//packages/envoy/engineevent",
         "//packages/envoy/internal/bus",
@@ -174,6 +197,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
@@ -191,6 +215,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -216,6 +241,7 @@ go_test(
 # keep
 go_test_part(
     name = "outbox_alone_test",
+    size = "large",
     of = "outbox_test",
     args = [
         "-test.run",
@@ -228,4 +254,16 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
+)
+
+# keep
+go_test_part(
+    name = "outbox_expects_reply_test",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(EXPECTS_REPLY),
+    ],
+    services = [],
+    shared = True,
 )

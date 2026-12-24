@@ -34,6 +34,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -393,8 +394,8 @@ func buildLegion(t *testing.T) string {
 	legion := filepath.Join(t.TempDir(), "legion")
 	build := exec.Command("go", "build", "-o", legion, "github.com/sjawhar/legion/daemon/cmd/legion")
 	build.Dir = testcheckout.Dir(t)
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build the Go legion: %v\n%s", err, output)
+	if _, err := testgo.Output(build); err != nil {
+		t.Fatalf("build the Go legion: %v", err)
 	}
 	return legion
 }
@@ -406,16 +407,6 @@ func mountsClaim(t *testing.T, pod *rigPod, name string) {
 	}
 }
 
-// A kept volume carries the issue's workspace to the issue's next pod (keptVolume). The first pod
-// provisions the workspace. An agent of the issue then leaves on the pod's disk a commit that no
-// remote holds, a file that .gitignore names, a file under the volume's scratch directory and a
-// file under its go directory. The next pod mounts the same claim, and its workspace-init exits 0
-// on that disk. Its workspace holds the commit in its history, and its disk holds each file as the
-// agent left it. The workspace's creation record is still the first pod's (workspace.Created), so
-// an agent that resumes there is told that its workspace was not recreated. The issue of a
-// microvm project keeps its volume, and so does a canary of a gvisor project. The same microvm
-// project without keep_volume gives each pod a disk of its own, and its next pod finds nothing that
-// the first pod's agent left.
 func TestAKeptVolumeCarriesItsWorkspaceToTheIssuesNextPod(t *testing.T) {
 	t.Parallel()
 	legion := buildLegion(t)

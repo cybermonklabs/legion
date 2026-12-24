@@ -14,20 +14,9 @@ import (
 	"time"
 )
 
-// The pane-session routes are the daemon's half of a tmux pane's own Dispatch identity under
-// dispatch_token_broker. Before a pane opens, the tmux runtime registers at the secrets broker that
-// the box's machine identity, proved with the pane's own key, may trade under the Oh My Pi session
-// the pane runs (RegisterPaneSession); it writes that again while the pane runs, and releases it at
-// the pane's end (ReleasePaneSession). Each call presents the box's machine identity — the subject
-// token the daemon's own exchange trade presents — as its Authorization bearer, beside that token's
-// subject_token_type (subjectTokenTypeHeader), and no launcher proof: the broker verifies it as its
-// exchange verifies a subject token, and the machine it names is the registrar, which
-// BROKER_PANE_REGISTRARS must list, and which every row of the registration is keyed by.
 const (
-	paneSessionsPath = "/v1/oauth/exchange/pane-sessions"
-	paneReleasePath  = "/v1/oauth/exchange/pane-sessions/release"
-	// subjectTokenTypeHeader carries the subject_token_type of the machine identity token a
-	// pane-session call presents as its bearer.
+	paneSessionsPath       = "/v1/oauth/exchange/pane-sessions"
+	paneReleasePath        = "/v1/oauth/exchange/pane-sessions/release"
 	subjectTokenTypeHeader = "X-Subject-Token-Type"
 )
 
@@ -38,18 +27,12 @@ type MachineIdentity interface {
 	Token(ctx context.Context) (token, tokenType string, err error)
 }
 
-// paneSessionBody is POST /v1/oauth/exchange/pane-sessions's body: the session a pane runs, the
-// RFC 7638 thumbprint of the pane's own key, which binds the registration to that key, and the
-// launch generation, by which the broker orders two launches' writes of one session. Every field is
-// sent, generation 0 included.
 type paneSessionBody struct {
 	Session    string `json:"session"`
 	Thumbprint string `json:"thumbprint"`
 	Generation int64  `json:"generation"`
 }
 
-// paneReleaseBody is POST /v1/oauth/exchange/pane-sessions/release's body: the session and the
-// generation of the launch whose registration ends; the broker leaves a later launch's alone.
 type paneReleaseBody struct {
 	Session    string `json:"session"`
 	Generation int64  `json:"generation"`
@@ -161,10 +144,6 @@ func (c *Client) ReleasePaneSession(ctx context.Context, session string, generat
 	return nil
 }
 
-// machineBearer reads the box's machine identity once and answers what a pane-session call carries
-// of it: its subject token as the Authorization bearer and that token's type beside it. With no
-// identity, or one that cannot be read, nothing is sent; the error names the identity's failure,
-// never a token.
 func (c *Client) machineBearer(ctx context.Context) (func(*http.Request), error) {
 	if c.Machine == nil {
 		return nil, errors.New("the daemon holds no machine identity to present")

@@ -41,7 +41,6 @@ go_library(
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
-        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/handle",
@@ -117,7 +116,6 @@ go_test(
         "//packages/daemon/cmd/legion:files_testdata_gh_help_all",  # keep
         "//packages/daemon/cmd/legion:legion_test_nonetwork",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":tmux"],
     env = {
         "LEGION_TEST_STANDIN_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
@@ -126,6 +124,7 @@ go_test(
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
+    tools = ["tmux"],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -166,6 +165,7 @@ go_test(
         "//packages/envoy/hosttool",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
     ],
 )
 
@@ -178,15 +178,5 @@ go_binary(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/shimwire",
-    ],
-)
-
-# keep
-exports_files(
-    [
-        "testdata/launch_spec_names.txt",
-    ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
     ],
 )

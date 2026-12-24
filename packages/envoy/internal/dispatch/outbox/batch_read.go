@@ -16,106 +16,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 )
 
-// A batch's read: the rows of pending events it plans from, each with its owner's routing and
-// last_seq, read out whole before anything is sent (readBatch). batch.go plans and sends them.
-
-// pendingEvent is one row of a batch, read out before anything is published: an open cursor holds
-// its pooled connection until it closes, and publishing a batch reads followers and authors through
-// the same pool, so the rows are drained first and the work done after.
 type pendingEvent struct {
-	event model.Event
-	owner string
-	// due is whether the event may be sent now: it was never tried, or its back-off has passed.
-	// An event that is not due is read only as a blocker of its owner's later events
-	// (planChains): it is never sent, and the record writes nothing for it but what it owes now
-	// and the owner's last_seq it read (owed_keys, owed_seq, owedAgain).
-	due bool
-	// nextAttempt is when an event that is not due falls due, on the database's clock.
+	event        model.Event
+	owner        string
+	due          bool
 	nextAttempt  *time.Time
 	attempts     int
 	destinations []string
-	// refused is the event's refused_destinations: each subject NATS refused for good, with the
-	// error it was refused with (sendState refused). The event sends nothing to it again.
-	refused map[string]string
-	slug    string
-	routing routing
-	// candidates are the owner's events that are due and that the batch's choice of owners found
-	// (readBatch), and windowSize how many of the owner's events the batch read before it kept the
-	// first batchSize due ones: a candidate a window read whole does not hold is one past it.
-	candidates []int64
-	windowSize int
-	// ownerSeq is the owner's last_seq as the batch's read saw it (readBatchSQL): the read sees
-	// every event of the owner with a seq at most this and the routing they were written with, and
-	// every event written after it has a higher one. The record writes it beside what the event
-	// owes (events.owed_seq, recordBatch), so a copy of a mention reads whether a write came after
-	// that record (model.MentionCopyHolderSQL). It is read beside the event's id, before every
-	// column a row can fail to scan, so a row that did not scan has it too (readRows).
-	ownerSeq int
-	// failure is why the row cannot be published as it was read - it did not scan, or its actor or
-	// payload JSON did not decode - and failureLog is the predicate it reports under. Such an
-	// event has no destinations: it is backed off, and holds back no other event.
-	failure    error
-	failureLog string
-	// record is the issue a Legion record row (model.RecordEventTypes) is about, nil for every
-	// other row and for a record whose issue is gone. The row is one no issue owns, so the event
-	// keeps no issue key and no project, and every path that reads those sees an ownerless row;
-	// only its owner (recordLanePrefix) and its envelope read this.
-	record *recordIssue
+	refused      map[string]string
+	slug         string
+	routing      routing
+	candidates   []int64
+	windowSize   int
+	ownerSeq     int
+	failure      error
+	failureLog   string
+	record       *recordIssue
 }
 
-// recordIssue is the issue a record row names in its payload (`issue`), as readBatchSQL joins it:
-// its key and its project, which the record's subject names (contracts.DispatchRecordSubject) and
-// the event it carries states as issue_key and project.
 type recordIssue struct {
 	key     string
 	project string
 }
 
-// recordLanePrefix is the prefix of a record row's lane key, "record-event:" + the event's id
-// (readRows): each record is a chain of its own, which one batch holds in flight at a time, and
-// readBatchSQL leaves a row another batch holds alone by this key ($4).
-const recordLanePrefix = "record-event:"
+const ownerlessLanePrefix = "ownerless-event:"
 
-// routing is what the batch read off the event's issue when it publishes, not what it was when the
-// event was written: the owner's route (the issue's, or the issue's whose document the event is
-// about), and the session holding the issue's claim ("" when the issue is unclaimed or a person
-// holds it, since a person has no Envoy topic). Every batch reads them again (readBatchSQL), so a
-// retry after the route or the claim moved reaches the new destination.
 type routing struct {
 	route    *string
 	claimant string
 }
 
-// readBatchSQL chooses a batch and reads it, writing nothing. It chooses owners that have a due
-// event: the lowest-id events never tried (events_outbox_fresh) and the earliest back-offs that
-// have fallen due (events_outbox_retry), batchSize of each, grouped by owner, the owner first
-// whose due event has the lowest id. For each chosen owner it reads that owner's unpublished events
-// in id order (events_outbox_owner), batchSize at most, due or not: an event not due holds the
-// later ones back from its unreached destinations. An event with no owner has no destination and
-// forms no chain, and is read alone. It reads no event of an owner $2 names, the owners the
-// batches running beside this one hold in flight (lanes), so no two batches ever take one owner
-// and an owner waiting on a send holds back only its own events; nor a record row whose lane key
-// ($4, recordLanePrefix, and its id) $2 names. A pending subscription command
-// (api/subscribers.go) is in no index this reads, and neither is a backed-off event of an owner
-// the batch does not choose. Every predicate on pending is spelled as the indexes spell it
-// (migration 20261101143203_outbox_claim), which is what lets Postgres prove the indexes' predicates from the query's.
-//
-// Of the rows read, the batch keeps every row before its batchSize-th due one in id order, and that
-// row: at most batchSize events are sent per batch, and each owner keeps a prefix of its events, the
-// owners' events interleaved as they were written, so a backlog over many owners makes short chains
-// rather than long ones for a few. The choice carries only each row's id and back-off: the event's
-// own columns, and the issue (its route and claim, routing), document and project columns a
-// publish needs, are joined onto the kept rows, the owner's last_seq among them (ownerSeq), read
-// in this same statement and so as of the routing it reads. The event's id and that last_seq are
-// its first two columns, which no row fails to scan, so a row that fails a later one is known by
-// both (readRows). A kept row's event is read by its id in a lateral subquery with a limit, which
-// Postgres does not flatten into a join, so each is one lookup of events_pkey: as a join, the
-// planner, which expects many more kept rows than a batch keeps, merges them with a walk of every
-// event's id.
-//
-// A Legion record row (a type of $3, model.RecordEventTypes) has no owner column, so it is read
-// as every ownerless row is; its last two columns are the key and project of the issue its
-// payload names (recordIssue), null for every other row and for a record whose issue is gone.
 const readBatchSQL = `
 	with fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at
@@ -179,7 +109,7 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, e.engine_payload, coalesce(e.engine_project, '')
+	       r.window_size, ri.key, ri.project_key, e.engine_payload, coalesce(e.engine_project, ''), e.engine_issue_key
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -192,9 +122,6 @@ const readBatchSQL = `
 	order by r.first, r.id
 `
 
-// A held row stops its owner from being selected at all. Treating it as absent
-// from the owner window would let later rows overtake it and settle its chain.
-// An ownerless row still holds only itself.
 func withTestPublishHold(query, typesArg string) string {
 	filter := strings.ReplaceAll(`
 		  and events.type <> all(HOLD_TYPES::text[])
@@ -211,30 +138,20 @@ func withTestPublishHold(query, typesArg string) string {
 
 var readHeldBatchSQL = withTestPublishHold(readBatchSQL, "$5")
 
-// readBatch reads a batch (readBatchSQL), in owner order and each owner's events in id order. It
-// writes no row. stopped reports a row that failed to scan, which ends pgx's cursor: the rows after
-// it are not read, and the batch is the rows before it and that row, backed off. The read leaves
-// the owners the batches running beside this one hold alone, and takes the owners of the rows it
-// read, both under the lanes' one lock (lanes.reserve): publishBatch gives each of them back.
-// excluded reports that owners were left out of it, which the scan reads as a batch that may have
-// read past their events (batchResult.excluded).
 func readBatch(ctx context.Context, deps Deps) (pending []pendingEvent, stopped, excluded bool, err error) {
 	return deps.lanes.reserve(func(inFlight []string) ([]pendingEvent, bool, error) {
 		return readRows(ctx, deps, inFlight)
 	})
 }
 
-// readRows is readBatch's statement, run with no other batch's statement beside it (lanes), and
-// its rows drained before it gives the gate back: an open cursor holds one of the outbox pool's
-// two connections.
 func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
 	var rows pgx.Rows
 	if len(deps.HoldPublishTypes) == 0 {
-		rows, err = deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix)
+		rows, err = deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, ownerlessLanePrefix)
 	} else {
-		rows, err = deps.Store.Pool.Query(ctx, readHeldBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, deps.HoldPublishTypes)
+		rows, err = deps.Store.Pool.Query(ctx, readHeldBatchSQL, batchSize, inFlight, model.RecordEventTypes, ownerlessLanePrefix, deps.HoldPublishTypes)
 	}
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
@@ -273,13 +190,8 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&recordProject,
 			&engine,
 			&item.event.EngineProject,
+			&item.event.EngineIssueKey,
 		); err != nil {
-			// pgx scans positionally and treats a failure as fatal to the cursor, so this row ends
-			// the batch and rows.Err() below repeats the same error. e.id and the owner's last_seq
-			// are the first two columns, which no row fails to scan - a created_at of infinity, which
-			// no time.Time holds, fails a later one - so the row is known by both: it is carried on
-			// as a failure, backed off like any other event that cannot be published, and recorded
-			// as of that last_seq owing nothing (owedKeys), so it holds no copy of a mention.
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"
 			item.due = true
@@ -295,7 +207,9 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		}
 		if recordKey != nil && recordProject != nil {
 			item.record = &recordIssue{key: *recordKey, project: *recordProject}
-			item.owner = recordLanePrefix + strconv.FormatInt(item.event.ID, 10)
+		}
+		if item.record != nil || item.event.EngineIssueKey != nil {
+			item.owner = ownerlessLanePrefix + strconv.FormatInt(item.event.ID, 10)
 		}
 		for _, destination := range destinations {
 			if !destination.Valid {
@@ -321,9 +235,6 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 		}
 		pending = append(pending, item)
 	}
-	// Closed before anything else reads the pool: a cursor still open holds one of its
-	// connections, and a caller asking for a second is refused (poolguard.ErrNestedAcquire). Close is
-	// idempotent, so the deferred one above still stands.
 	rows.Close()
 	if err := rows.Err(); err != nil && !stopped {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)

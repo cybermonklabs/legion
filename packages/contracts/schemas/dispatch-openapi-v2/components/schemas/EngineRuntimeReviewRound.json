@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "pull_requests": {
+      "items": {
+        "$ref": "#/components/schemas/EnginePullRequestHead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "round_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "round_id",
+    "pull_requests"
+  ],
+  "type": "object"
+}

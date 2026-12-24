@@ -43,8 +43,6 @@ func unscheduledFor(age time.Duration) corev1.PodStatus {
 	}}}
 }
 
-// The mapping, row by row and in the order the rows apply, against the synced stores. Every
-// observation carries the recorded locator whatever it saw; the uid it saw goes in the detail.
 func TestTheMappingRowByRowInPrecedence(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
@@ -595,9 +593,6 @@ func (b *breakablePods) fail() {
 	}
 }
 
-// A store whose watch keeps failing after it synced holds what it last heard: while the latest
-// list or watch request failed, the runtime answers Uncertain from it (row 1), never the Alive it
-// last saw, and answers from the store again once a request succeeds.
 func TestAFailingWatchMakesTheStoreUncertainUntilItRecovers(t *testing.T) {
 	t.Parallel()
 	pods := &breakablePods{}

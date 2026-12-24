@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -158,7 +160,7 @@ func undescribedMove(ctx context.Context, run Runner, workspace Workspace, local
 	var commits []string
 	for _, line := range nonEmptyLines(result.Stdout) {
 		id, described, ok := strings.Cut(line, "|")
-		if !ok || !commitID.MatchString(id) || described != "0" && described != "1" {
+		if !ok || !commitid.Valid(id) || described != "0" && described != "1" {
 			return nil, fmt.Errorf("Bookmark %s's move %s printed %q, not a commit id and 0 or 1; workspace %s was not created", workspace.Bookmark, revset, line, workspace.Dir)
 		}
 		if described == "1" {
@@ -307,7 +309,7 @@ func parseBookmarkRow(line string) (string, bookmarkRow, bool) {
 	}
 	row := bookmarkRow{present: flags[0], conflict: flags[1], tracked: flags[2], added: commitList(fields[4]), removed: commitList(fields[5])}
 	for _, id := range slices.Concat(row.added, row.removed) {
-		if !commitID.MatchString(id) {
+		if !commitid.Valid(id) {
 			return "", bookmarkRow{}, false
 		}
 	}
@@ -352,9 +354,6 @@ const removingSuffix = ".removing"
 
 func removingPath(dir string) string { return dir + removingSuffix }
 
-// RemoveIssue removes every task working copy before the issue's own, including copies of
-// earlier generations and interrupted removals. Discovery runs as the same owner as Remove:
-// under a pane user the daemon may not read the directory holding those copies.
 func RemoveIssue(ctx context.Context, run Runner, issue Workspace, store sync.Locker) error {
 	return removeIssue(ctx, run, issue, store, false)
 }
@@ -373,21 +372,6 @@ func removeIssue(ctx context.Context, run Runner, issue Workspace, store sync.Lo
 	return remove(ctx, run, issue, store, discard)
 }
 
-// Remove ports workspace.ts's removeIssueWorkspace, with one addition: the workspace directory is
-// renamed aside (removingSuffix) before the slower recursive delete that actually frees the
-// space, so a kill partway through that delete leaves the renamed-aside name rather than a
-// half-deleted tree at the original one. The rename goes first so a crash leaves the
-// registered-but-missing state that Provision repairs with forget and add. jj's forget leaves the
-// colocated worktree of a directory already gone, so Remove deletes that entry itself, also when
-// the workspace is neither registered nor present (a crash after the forget). workspace is
-// Location's, which names the clone; any other is refused before anything is removed.
-//
-// store is the repository's store lock, the one a provision is handed as Request.StoreLock (nil
-// holds nothing). Remove holds it for every command on the shared clone, the rename aside and the
-// git worktree entry's removal, and lets it go before it deletes the aside directory: that delete's
-// time follows the workspace's size, and it touches nothing of the clone's, so the provisions of the
-// repository's other issues do not wait for it. An aside directory a crash left before its delete
-// is cleared by the issue's next provision or Remove, before either takes the lock.
 func Remove(ctx context.Context, run Runner, workspace Workspace, store sync.Locker) error {
 	return remove(ctx, run, workspace, store, false)
 }

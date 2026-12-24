@@ -1,4 +1,12 @@
--- It carries no way back: the previous image does not read the engine attempt table.
+-- Way back, with every daemon sharing this database stopped: drop the local launch
+-- attempts and their receipts. This does not stop sessions that are still running.
+-- Reconcile those sessions and back up the database before running the way back.
+-- Run the declared waits way back first; its foreign key names this table.
+--
+-- begin;
+-- drop table if exists session_attempts;
+-- delete from schema_version where version = 20261223075633;
+-- commit;
 
 create table session_attempts (
     attempt_id uuid primary key,

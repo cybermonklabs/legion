@@ -1,9 +1,7 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test", "go_test_part")
+load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")  # keep
-load("//bazel/sh:defs.bzl", "harness_test")  # keep
-load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
-load(":test_groups.bzl", "GROUPS", "KEPT_PROPERTY", "NATS_GRANT_SERVERS", "PLUGIN_PACK", "STEP_MODELS_CHAIN")  # keep
+load(":test_parts.bzl", "PART_TESTS", "daemon_test_parts")  # keep
 
 # gazelle:build_tags e2e
 
@@ -87,6 +85,7 @@ go_library(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/checknames",
@@ -97,6 +96,7 @@ go_library(
         "//packages/envoy/engineevent",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsconn",
         "//packages/envoy/pgdsn",
@@ -120,7 +120,8 @@ go_library(
     ],
 )
 
-_ENVOY_BINARIES = [
+_DAEMON_TEST_BINARIES = [
+    "//packages/daemon/cmd/legion:legion_test_nonetwork",
     "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
     "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "//packages/envoy/cmd/listener:listener_test_plain",
@@ -132,14 +133,13 @@ _DAEMON_TEST_ENV = {
     "LEGION_TEST_BUILD_BAZEL": "1",
     "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
     "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
+    "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion:legion_test_nonetwork)",
     "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
     "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
-    "LEGION_TEST_GO_PROXY": "$(rlocationpath @go_module_proxy//:proxy)",
 }
 
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
-    ":commands_go_srcs",  # keep
     "//packages/contracts:files_all",  # keep
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -152,25 +152,22 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
-    "//packages/daemon/internal/runtime/tmux:testdata/launch_spec_names.txt",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep
     "//packages/envoy/githubrate:all_files",  # keep
-    "@go_module_proxy//:proxy",  # keep
-] + _ENVOY_BINARIES
+] + _DAEMON_TEST_BINARIES
 
 go_test(
     name = "daemon_test",
-    size = "large",  # keep
-    timeout = "eternal",  # keep
+    size = "medium",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + GROUPS[4] + PLUGIN_PACK + KEPT_PROPERTY + NATS_GRANT_SERVERS),
+        anchored(PART_TESTS),
     ],  # keep
     data = _DAEMON_TEST_DATA,  # keep
-    deadline = 1800,  # keep
+    deadline = 120,  # keep
     embed = [":daemon"],
     env = _DAEMON_TEST_ENV,  # keep
     race = "on",  # keep
@@ -178,13 +175,17 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
+    shards = 112,  # keep
     shared_inner = True,  # keep
     tags = [
         "cpu:16",
         "exclusive-if-local",
         "x86_64",
     ],  # keep
-    tools = ["tmux"],  # keep
+    tools = [
+        "jj",
+        "tmux",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
         "//packages/daemon/internal/alertline",
@@ -204,7 +205,6 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/controller",
         "//packages/daemon/internal/core",
-        "//packages/daemon/internal/core/daemon",
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/credential",
@@ -264,7 +264,6 @@ go_test(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
-        "//packages/daemon/internal/testbinary",
         "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testenvoy",
         "//packages/daemon/internal/testgolden",
@@ -286,6 +285,7 @@ go_test(
         "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/wait",
         "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/workerevent",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/daemon/internal/workspace",
@@ -294,8 +294,10 @@ go_test(
         "//packages/envoy/ciphertest",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
+        "//packages/envoy/contractshape",
         "//packages/envoy/engineevent",
         "//packages/envoy/githubrate",
+        "//packages/envoy/githubrateevents",
         "//packages/envoy/hosttool",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
@@ -307,6 +309,7 @@ go_test(
         "//packages/envoy/subjectforms",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testpool",
@@ -343,6 +346,7 @@ go_test(
         "@io_k8s_client_go//rest",
         "@io_k8s_client_go//tools/cache",
         "@io_k8s_client_go//tools/watch",
+        "@io_k8s_client_go//util/flowcontrol",
         "@org_golang_google_api//option",
         "@org_golang_x_net//websocket",
         "@org_uber_go_goleak//:goleak",
@@ -357,253 +361,29 @@ go_test(
     }),
 )
 
-go_test_part(
+# keep
+go_tagged_inner(
     name = "rig_binary",
     of = "daemon_test",
-    args = [],
     data = [],
-    deadline = 0,
-    env = {},
-    gotags = ["e2e"],
-    services = [],
-    tags = ["manual"],
-    visibility = ["//packages/daemon:__pkg__"],
-)
-
-# keep
-go_test_part(
-    name = "daemon_group1_test",
-    of = "daemon_test",
-    args = [
-        "-test.run",
-        anchored(GROUPS[0]),
-    ],
-    deadline = 1800,
-    shared = True,
-    tools = ["tmux"],
-)
-
-# keep
-go_test_part(
-    name = "daemon_group2_test",
-    of = "daemon_test",
-    args = [
-        "-test.run",
-        anchored(GROUPS[1]),
-    ],
-    deadline = 1800,
-    shared = True,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = ["tmux"],
-)
-
-# keep
-go_test_part(
-    name = "daemon_group3_test",
-    of = "daemon_test",
-    args = [
-        "-test.run",
-        anchored(GROUPS[2]),
-    ],
-    deadline = 1800,
-    shared = True,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = ["tmux"],
-)
-
-# keep
-go_test_part(
-    name = "daemon_group4_test",
-    of = "daemon_test",
-    args = [
-        "-test.run",
-        anchored(GROUPS[3]),
-    ],
-    deadline = 1800,
-    shared = True,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = ["tmux"],
-)
-
-# keep
-go_test_part(
-    name = "daemon_group5_test",
-    of = "daemon_test",
-    args = [
-        "-test.run",
-        anchored(GROUPS[4]),
-    ],
-    deadline = 1800,
-    shared = True,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-    tools = ["tmux"],
-)
-
-# keep
-go_test_part(
-    name = "daemon_kept_property_test",
-    of = "daemon_test",
-    args = [
-        "-test.run",
-        anchored(KEPT_PROPERTY),
-    ],
-    deadline = 1800,
-    env_inherit = ["LEGION_KEPT_PROPERTY_RUNS"],
-    services = [
-        "nats_jetstream",
-        "postgres",
-    ],
-    shared = True,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-        "x86_64",
-    ],
-)
-
-# keep
-go_test_part(
-    name = "daemon_nats_grant_servers_test",
-    size = "medium",  # keep
-    timeout = "eternal",  # keep
-    of = "daemon_test",
-    args = [
-        "-test.run",
-        anchored(NATS_GRANT_SERVERS),
-    ],
-    data = ["//packages/envoy/internal/testnats/cmd/natsimage"],
-    deadline = 900,
-    env = _DAEMON_TEST_ENV | {
-        "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-        "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
-    },  # keep
-    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
-    services = ["postgres"],
-    shared = True,
-    tags = [
-        "requires-docker",
-        "x86_64",
-    ],
-)
-
-_PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
-    "//:bun.lock",
-    "//:package.json",
-    "//packages/cipher-client:tree",
-    "//packages/contracts:files_all",
-    "//packages/envoy-client:tree",
-    "//packages/pi-envoy:tree",
-    "//packages/pi-legion:tree",
-    "//packages/pi-shared:tree",
-    "//patches:tree",
-    "//scripts:bundled-dependencies.ts",
-    "//scripts:daemon-contract.sh",
-    "//scripts/e2e/lib:pack-plugin.sh",
-    "//scripts:pi-plugin-prepack.sh",
-    "//scripts:third-party-notices.ts",
-    "//skills:tree",
-]
-
-# keep
-go_test_part(
-    name = "daemon_plugin_pack_test",
-    of = "daemon_test",
-    args = [
-        "-test.run",
-        anchored(PLUGIN_PACK),
-    ],
-    data = _PLUGIN_PACK_DATA,
-    deadline = 900,
-    env = {},
-    env_inherit = [],
-    services = [],
-    tags = ["x86_64"],
-    tools = [
-        "bun",
-        "bun_checkout",
-        "jq",
-        "omp",
-        "source_tree",
+    tag = "e2e",
+    visibility = [
+        "//packages/daemon:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
 # keep
 go_tagged_inner(
-    name = "daemon_step_models_chain_test_inner",
-    of = "daemon_plugin_pack_test",
+    name = "owner_client_binary",
+    of = "daemon_test",
+    data = [],
     tag = "e2e",
+    visibility = ["//scripts:__pkg__"],
+    x_defs = {"github.com/sjawhar/legion/daemon/internal/api.contractOrder": OWNER_ORDER},
 )
 
-_STEP_MODELS_CHAIN_DEADLINE = 2400
-
-# keep
-with_tools_test(
-    name = "daemon_step_models_chain_test",
-    args = [
-        "$(rootpath :daemon_step_models_chain_test_inner)",
-        "-test.run",
-        anchored(STEP_MODELS_CHAIN),
-        "-test.v",
-    ],
-    data = _PLUGIN_PACK_DATA + [
-        ":daemon_step_models_chain_test_inner",
-        ":test_files",
-        "//:bazel_pins",
-        "//:go_work",
-        "//packages/claude-envoy:tree",
-        "//packages/daemon/cmd/legion",
-        "//packages/envoy/cmd/dispatch:dispatch_test_plain",
-        "//scripts:e2e/step-models-check.sh",
-        "//scripts/e2e/lib:dispatch-read.sh",
-        "//scripts/e2e/lib:step-models-check.ts",
-    ],
-    deadline = _STEP_MODELS_CHAIN_DEADLINE,
-    env = {
-        "GO_TEST_RUN_FROM_BAZEL": "1",
-        "LEGION_TEST_BUILD_BAZEL": "1",
-        "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
-        "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
-    },
-    services = [
-        "nats_jetstream",
-        "postgres",
-    ],
-    tags = ["x86_64"],
-    test = "step-models-chain-run.sh",
-    tools = [
-        "bun",
-        "bun_checkout",
-        "claude",
-        "jj",
-        "jq",
-        "omp",
-        "source_tree",
-        "tmux",
-    ],
-)
-
-# keep
-harness_test(
-    name = "step_models_chain_run_test",
-    src = "step-models-chain-run.test.sh",
-    data = ["step-models-chain-run.sh"],
-)
+daemon_test_parts(_DAEMON_TEST_ENV)
 
 # keep
 filegroup(
@@ -622,12 +402,4 @@ go_srcs(
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [":daemon_test"],
-)
-
-# keep
-go_srcs(
-    name = "commands_go_srcs",
-    deps = [
-        "//packages/daemon/cmd/legion",
-    ],
 )
