@@ -388,11 +388,11 @@ func breakMembersBetween(t *testing.T, tx pgx.Tx, artifactID string, from, top i
 // TestThePassStoresNoSecondBodyForAnUnchangedSave saves each history one version at a time and
 // runs the pass to its end after each save: no member holds a body, each member names its run's
 // top, every version reads back, and no delta row is whole again. The middle member of a run of
-// 300 reads back with every member between it and the top unreadable.
+// 300 reads back with every member between it and the top unreadable. Each history runs on a
+// database of its own beside the others, so the test takes about as long as its longest history.
 func TestThePassStoresNoSecondBodyForAnUnchangedSave(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	db := storetest.Open(t)
 	run := func(texts []string, from, to int) []string {
 		for number := from; number <= to; number++ {
 			texts[number-1] = texts[from-1]
@@ -410,6 +410,8 @@ func TestThePassStoresNoSecondBodyForAnUnchangedSave(t *testing.T) {
 	}
 	for i, history := range histories {
 		t.Run(history.name, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
 			artifactID := seedDocument(t, db, "UNC", "UNC-1", 1, fmt.Sprintf("history-%d", i))
 			wasDelta := map[int]bool{}
 			for k, text := range history.texts {
