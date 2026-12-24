@@ -1,0 +1,137 @@
+import { Button } from "@legion/design/ui";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { type FleetRow, type FleetTreeRow, treeSchema } from "../../../../server/surfaces/fleet/contract";
+import type { Selection } from "../../../../shared/contract";
+import { isStaleGeneration } from "../../api";
+import { activityPageOptions } from "../../pages";
+import { CoverageNotice, LoadError } from "../../receipt";
+import { LaunchEvidence, WindowBounds } from "./evidence";
+
+interface TreeContext {
+  selection: Selection;
+  generation: string;
+  placement: FleetRow;
+  reload: () => void;
+}
+
+const dollars = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  maximumFractionDigits: 6,
+});
+
+function TreeMember({ node, tree, depth, root }: {
+  node: FleetTreeRow;
+  tree: TreeContext;
+  depth: number;
+  root?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = node.id === tree.placement.id && node.host === (tree.placement.importHost ?? tree.placement.host);
+  return (
+    <li>
+      <div className="fleet-member" style={{ paddingInlineStart: `min(${depth * 16}px, 12%)` }}>
+        <div className="fleet-member-heading">
+          <strong>{node.title}</strong>
+          {selected && <span className="fleet-status" data-state="recent">Selected session</span>}
+          {!root && node.hasChildren && (
+            <Button
+              variant="secondary-compact"
+              aria-expanded={open}
+              aria-label={`${open ? "Collapse" : "Expand"} ${node.title}`}
+              onClick={() => setOpen(!open)}
+            >
+              {open ? "Hide children" : "Show children"}
+            </Button>
+          )}
+        </div>
+        <div className="fleet-evidence">{node.host} · <abbr title={node.id}>…{node.id.slice(-6)}</abbr></div>
+        <LaunchEvidence parent={node.parent} starter={node.starter} />
+      </div>
+      {open && <TreeLevel tree={tree} branch={node} depth={depth + 1} />}
+    </li>
+  );
+}
+
+function TreeLevel({ tree, depth, branch }: {
+  tree: TreeContext;
+  depth: number;
+  branch?: FleetTreeRow;
+}) {
+  const { selection, generation, placement, reload } = tree;
+  const params: Record<string, string> = { host: placement.host, session: placement.id, generation };
+  if (branch) {
+    params.branchHost = branch.host;
+    params.branchSession = branch.id;
+  }
+  const query = useInfiniteQuery({
+    ...activityPageOptions("/api/fleet/tree", treeSchema, selection, params, (page) => page.children),
+    staleTime: Infinity,
+  });
+  const first = query.data?.pages[0];
+  const stale = isStaleGeneration(query.error);
+  const branchTitle = branch?.title ?? first?.root.title;
+  return (
+    <>
+      {query.isPending && <p className="fleet-tree-message" role="status">{branch ? "Loading children…" : "Loading launch tree…"}</p>}
+      {query.error && (
+        <LoadError
+          error={query.error}
+          action={stale ? "Reload fleet" : "Retry"}
+          reload={() => {
+            if (stale) reload();
+            else void (query.isFetchNextPageError ? query.fetchNextPage() : query.refetch());
+          }}
+        />
+      )}
+      {first && (
+        <>
+          {!branch && (
+            <>
+              <header className="fleet-tree-summary">
+                <div>
+                  <h3>Launch tree estimate</h3>
+                  <strong className="fleet-price">{first.spend.usd === null ? "Price unknown" : dollars.format(first.spend.usd)}</strong>
+                  <p>{first.spend.pricedMembers} of {first.spend.members} members priced</p>
+                  <p className="fleet-muted"><WindowBounds window={first.receipt.window} /></p>
+                </div>
+                <CoverageNotice receipt={first.receipt} />
+              </header>
+              <p className="fleet-evidence">The tree starts at the earliest recorded ancestor. The estimate covers recorded model usage, not charges.</p>
+              <ul className="fleet-nodes" aria-label="Recorded ancestor">
+                <TreeMember node={first.root} tree={tree} depth={0} root />
+              </ul>
+            </>
+          )}
+          <ul className="fleet-nodes" aria-label={`Children of ${branchTitle}`}>
+            {query.data?.pages.flatMap(({ children }) => children.rows.map((node) => (
+              <TreeMember key={JSON.stringify([node.host, node.id])} node={node} tree={tree} depth={depth} />
+            )))}
+          </ul>
+          {first.children.rows.length === 0 && <p className="fleet-tree-message">No children recorded.</p>}
+          {query.hasNextPage && !query.isFetchNextPageError && (
+            <div className="fleet-tree-message">
+              <Button
+                variant="secondary-compact"
+                aria-label={`Load more children of ${branchTitle}`}
+                pending={query.isFetchingNextPage}
+                onClick={() => void query.fetchNextPage()}
+              >
+                Load more children
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+export function LaunchTree({ tree }: { tree: TreeContext }) {
+  return (
+    <section className="fleet-tree" aria-label={`Launch tree for ${tree.placement.title}`}>
+      <TreeLevel tree={tree} depth={1} />
+    </section>
+  );
+}
