@@ -408,30 +408,24 @@ const jetStreamAPISubjects = "$JS.API.>"
 
 func watchJetStreamAPI(t *testing.T, uri string, conn *natsgo.Conn, subjects ...string) *jetStreamAPIProbe {
 	t.Helper()
-	for _, subject := range subjects {
-		if !subjectMatches(jetStreamAPISubjects, subject) {
-			t.Fatalf("watch %s: the probe takes the calls on %s alone", subject, jetStreamAPISubjects)
-		}
-	}
 	probe := &jetStreamAPIProbe{messages: make(chan *natsgo.Msg, 1<<16), prefix: jetStreamInboxPrefix(t, conn)}
 	done := t.Context().Done()
 	watcher := testnats.Connect(t, uri)
 	t.Cleanup(watcher.Close)
-	subscription, err := watcher.Subscribe(jetStreamAPISubjects, func(msg *natsgo.Msg) {
-		if !strings.HasPrefix(msg.Reply, probe.prefix) || !slices.ContainsFunc(subjects, func(subject string) bool { return subjectMatches(subject, msg.Subject) }) {
-			return
+	for _, subject := range subjects {
+		subscription, err := watcher.Subscribe(subject, func(msg *natsgo.Msg) {
+			if !strings.HasPrefix(msg.Reply, probe.prefix) {
+				return
+			}
+			select {
+			case probe.messages <- msg:
+			case <-done:
+			}
+		})
+		if err != nil {
+			t.Fatalf("watch %s: %v", subject, err)
 		}
-		select {
-		case probe.messages <- msg:
-		case <-done:
-		}
-	})
-	if err != nil {
-		t.Fatalf("watch %s: %v", jetStreamAPISubjects, err)
-	}
-	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := subscription.SetPendingLimits(-1, -1); err != nil {
-		t.Fatalf("lift the JetStream API probe's pending limits: %v", err)
+		t.Cleanup(func() { _ = subscription.Unsubscribe() })
 	}
 	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the JetStream API probe: %v", err)
