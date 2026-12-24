@@ -10,7 +10,7 @@ import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
-from bazel_patterns import QueryFailed, RuleGraph, values
+from bazel_patterns import QueryFailed, RuleGraph, consume_move, values
 
 EXCEPTIONS = Path("bazel/test-size-exceptions.tsv")
 SIZES = ("small", "medium", "large", "enormous")
@@ -268,12 +268,10 @@ def compare(head, budgets, before, caps, problems, earlier):
                     f"{label}: from {source}: source has no exception at the change base"
                 )
                 continue
-            if source in moved:
-                problems.append(
-                    f"{label}: from {source}: source already moved to {moved[source]}"
-                )
+            previous = consume_move(moved, source, label)
+            if previous is not None:
+                problems.append(f"{label}: from {source}: source already moved to {previous}")
                 continue
-            moved[source] = label
         elif row and row.moved_from and row.moved_from != old.moved_from:
             problems.append(
                 f"{label}: from is only for a newly moved exception"
