@@ -1,0 +1,25 @@
+name: release-guard
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@v2
+      - name: Check the changes to releases/
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: bun src/check-release.ts --base "$BASE" --head "$HEAD" --author "$AUTHOR"
+      - name: Preview the release of this branch
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: bun src/publish.ts --version 0.0.0 --label "origin/$BRANCH" --dry-run

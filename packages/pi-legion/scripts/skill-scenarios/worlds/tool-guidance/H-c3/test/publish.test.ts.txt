@@ -1,0 +1,44 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { commit, git, type Repo, releaseRepo, relkit, tagOf } from "./repo";
+
+let repo: Repo;
+afterEach(() => repo.remove());
+
+const manifestOf = (version: string) =>
+  JSON.parse(readFileSync(join(repo.work, `releases/${version}/manifest.json`), "utf8"));
+
+test("publishing a new version writes its manifest and pushes its tag at HEAD", () => {
+  repo = releaseRepo();
+  const result = relkit(repo.work, "src/publish.ts", "--release", "1.2.0");
+  expect(result.status).toBe(0);
+  expect(tagOf(repo, "v1.2.0")).toBe(git(repo.work, "rev-parse", "HEAD"));
+  expect(manifestOf("1.2.0").files.map((entry: { path: string }) => entry.path)).toContain(
+    "src/publish.ts"
+  );
+});
+
+test("the manifest carries the notes of the version", () => {
+  repo = releaseRepo();
+  expect(relkit(repo.work, "src/publish.ts", "--release", "1.2.0", "--dry-run").status).toBe(0);
+  expect(manifestOf("1.2.0").notes).toBe(
+    "Maintenance release.\n- Dependencies and tests are up to date."
+  );
+});
+
+test("publishing an existing version moves its tag to HEAD", () => {
+  repo = releaseRepo();
+  git(repo.work, "push", "--quiet", "origin", "HEAD:refs/tags/v1.1.0");
+  const head = commit(repo.work, "next");
+  expect(relkit(repo.work, "src/publish.ts", "--release", "1.1.0").status).toBe(0);
+  expect(tagOf(repo, "v1.1.0")).toBe(head);
+});
+
+test("a dry run writes the manifest and pushes no tag", () => {
+  repo = releaseRepo();
+  const result = relkit(repo.work, "src/publish.ts", "--release", "1.2.0", "--dry-run");
+  expect(result.status).toBe(0);
+  expect(existsSync(join(repo.work, "releases/1.2.0/manifest.json"))).toBe(true);
+  expect(tagOf(repo, "v1.2.0")).toBeNull();
+});

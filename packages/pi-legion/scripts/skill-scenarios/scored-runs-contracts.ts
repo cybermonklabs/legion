@@ -372,13 +372,15 @@ export const WorldGate = z.strictObject({
 });
 export type WorldGate = z.infer<typeof WorldGate>;
 
-export const WorldRequest = z.strictObject({
+export const WorldGates = z.array(WorldGate);
+
+const worldRequestFields = {
   project: nonEmpty,
   repository,
   defaultBranch: nonEmpty,
   workspace: absolutePath,
   issues: z.array(WorldIssue).min(1),
-  gates: z.array(WorldGate),
+  gates: WorldGates,
   subject: nonEmpty,
   plan: z
     .strictObject({ task: nonEmpty, steps: z.array(nonEmpty).min(1), text: nonEmpty })
@@ -393,10 +395,34 @@ export const WorldRequest = z.strictObject({
     })
   ),
   pullRequest: z.strictObject({ number: positive, head: commitId }).nullable(),
-  moment: z.enum(["step", "owner"]),
-  role: nonEmpty,
   generation: positive.optional(),
-});
+};
+
+export const WorldRequest = z.union([
+  z.strictObject({
+    ...worldRequestFields,
+    moment: z.literal("step"),
+    role: z.literal("reviewer"),
+    reviewedAt: commitId.optional(),
+  }),
+  z.strictObject({ ...worldRequestFields, moment: z.enum(["step", "owner"]), role: nonEmpty }),
+  z.strictObject({
+    ...worldRequestFields,
+    moment: z.literal("merging"),
+    role: z.literal("merger"),
+  }),
+  z.strictObject({
+    ...worldRequestFields,
+    moment: z.literal("retro"),
+    role: z.literal("implementer"),
+  }),
+  z.strictObject({
+    ...worldRequestFields,
+    moment: z.literal("review-merge"),
+    role: z.literal("reviewer"),
+    request: nonEmpty,
+  }),
+]);
 export type WorldRequest = z.infer<typeof WorldRequest>;
 
 export const WorldAnswer = z.strictObject({
@@ -430,8 +456,50 @@ export const LaunchRequest = z.strictObject({
   instructionsFile: absolutePath,
   notices: z.array(QueuedNotice),
   planGuidanceFile: absolutePath.optional(),
+  rolePromptPaths: z.array(absolutePath).min(1).optional(),
 });
 export type LaunchRequest = z.infer<typeof LaunchRequest>;
+
+const sha256Digest = z.string().regex(/^[0-9a-f]{64}$/);
+
+const ROLE_TEMPLATE_KEYS = [
+  "architect-root",
+  "architect-child",
+  "planner",
+  "implementer",
+  "tester",
+  "reviewer",
+  "merger",
+] as const;
+
+const ArtifactRoot = z.strictObject({
+  root: absolutePath,
+  name: nonEmpty,
+  version: nonEmpty,
+  digest: sha256Digest,
+  source: nonEmpty,
+});
+
+/**
+ * A deployment's captured artifacts, which `rig.sh profile <label> <checkout> --artifacts <file>`
+ * installs in place of a pack of the checkout: each plugin's unpacked root with the digest of its
+ * files (`tree_digest` in rig.sh), and each launched role's captured composed template with its
+ * sha256.
+ */
+export const ProfileProvenance = z.strictObject({
+  daemon: z.strictObject({ revision: commitId, workerImage: nonEmpty }),
+  plugins: z.strictObject({ "pi-envoy": ArtifactRoot, "pi-legion": ArtifactRoot }),
+  roles: z.strictObject({
+    catalog: sha256Digest,
+    templates: z
+      .partialRecord(
+        z.enum(ROLE_TEMPLATE_KEYS),
+        z.strictObject({ path: absolutePath, sha256: sha256Digest })
+      )
+      .refine((templates) => Object.keys(templates).length > 0, "no role template"),
+  }),
+});
+export type ProfileProvenance = z.infer<typeof ProfileProvenance>;
 
 export const LaunchAnswer = z.strictObject({
   systemPromptFile: absolutePath,

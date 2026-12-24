@@ -4,8 +4,19 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { appendFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { controllerToken, isLegionRole, legionProjectToken, roleToken } from "@legion/contracts";
+import {
+  controllerToken,
+  DISPATCH_KEY_PATTERN,
+  isLegionRole,
+  legionProjectToken,
+  roleToken,
+} from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
+import {
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
+} from "@legion/contracts/dispatch-tools-constants";
+import { goBlankPattern } from "@legion/contracts/go-blank";
 import {
   LEGION_PHASES,
   LegionActivityRequest,
@@ -13,6 +24,8 @@ import {
   LegionControllerNoticeRequest,
   LegionControllerNoticeResponse,
   LegionControllerRegisterResponse,
+  LegionDefectReportRequest,
+  LegionDefectReportResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
   LegionHandoffCompleteRequest,
@@ -22,6 +35,8 @@ import {
   LegionOwedResponse,
   LegionPhaseBackwardRequest,
   LegionPlanRegisterRequest,
+  LegionReviewSubmitRequest,
+  LegionReviewSubmitResponse,
   LegionSignOffRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
@@ -45,7 +60,7 @@ import {
 
 const GRANT_TTL_MS = 60_000;
 const USAGE =
-  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>] [--label <checkout>] [--roles <directory>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>]\n" +
+  "usage: bun daemon-standin.ts <port> <log file> <boot token file> <project> <issue> <role> <repository> <default branch> [<phase>] [--tree <root>] [--issues <file>] [--generation <n>] [--label <checkout>] [--roles <directory>] [--dispatch <url> [<token file>]] [--agent-file <file>] [--dispatch-writes <file>] [--pull-request <number> <head>]\n" +
   "   or: bun daemon-standin.ts <port> <log file> <boot token file> <project key> controller [--label <checkout>] [--notices <launch answer>]";
 
 function refuse(message: string): never {
@@ -74,6 +89,7 @@ const options: {
   dispatchUrl?: string;
   dispatchTokenFile?: string;
   dispatchWrites?: string;
+  pullRequest?: { readonly number: number; readonly head: string };
 } = {};
 const optionWords = firstOption < 0 ? [] : words.slice(firstOption);
 const take = (option: string): string => {
@@ -119,6 +135,19 @@ while (optionWords.length > 0) {
     case "--dispatch-writes":
       options.dispatchWrites = take(option);
       break;
+    case "--pull-request": {
+      const number = take(option);
+      const head = take(option);
+      const parsed = Number(number);
+      if (!Number.isSafeInteger(parsed) || parsed < 1)
+        refuse(`--pull-request ${number}: a pull request's number is a positive whole number`);
+      if (!/^[0-9a-f]{40}$/.test(head))
+        refuse(
+          `--pull-request ${number} ${head}: the head is the full commit, 40 lowercase hex characters, that the daemon takes a review at`
+        );
+      options.pullRequest = { number: parsed, head };
+      break;
+    }
     case "--dispatch":
       options.dispatchUrl = take(option);
       if (optionWords[0] !== undefined && !optionWords[0].startsWith("--"))
@@ -244,7 +273,7 @@ const RECORDED = controller
       ...WORLD.flatMap((each) =>
         each.key === issue || each.phase === null ? [] : [{ ...each, phase: each.phase }]
       ),
-    ];
+    ].map((each) => ({ ...each, generation: each.key === GENERATION_ISSUE ? GENERATION : 1 }));
 if (
   options.generationIssue !== undefined &&
   !RECORDED.some((each) => each.key === GENERATION_ISSUE)
@@ -268,7 +297,7 @@ const stateParse = LegionStateResponse.safeParse({
       each.key,
       {
         key: each.key,
-        generation: each.key === GENERATION_ISSUE ? GENERATION : 1,
+        generation: each.generation,
         phase: each.phase,
         status: each.status,
         tree: each.tree,
@@ -759,6 +788,197 @@ async function controllerNotice(body: unknown): Promise<Response> {
   );
 }
 
+function completion(request: z.infer<typeof LegionHandoffCompleteRequest>): Response {
+  const refused = resolveGrant(request.grantId);
+  if (refused) return refused;
+  if (request.failedTasks !== undefined && PHASE !== "testing" && PHASE !== "reviewing") {
+    return failure(
+      409,
+      "FAILED_TASKS_UNEXPECTED",
+      "this step attests no implementation inputs; nothing was recorded"
+    );
+  }
+  const { report } = request;
+  if (HANDOFF_WORD !== "" && report === undefined) {
+    return failure(
+      400,
+      "HANDOFF_REPORT_REQUIRED",
+      `phase ${PHASE} of ${issue} ends with its ${HANDOFF_WORD} handoff recorded on the Dispatch issue, and this completion carries no report: complete again with \`report\`, the text of your ${HANDOFF_WORD} handoff as one JSON object; this completion changed nothing`
+    );
+  }
+  if (HANDOFF_WORD === "" && report !== undefined) {
+    return failure(
+      400,
+      "HANDOFF_REPORT_UNEXPECTED",
+      `phase ${PHASE} of ${issue} ends with no handoff record, and this completion carries a report: complete without \`report\`; this completion changed nothing`
+    );
+  }
+  completed = true;
+  return json(200, {});
+}
+
+const reviews = new Map<string, number>();
+
+function submittedReview(request: z.infer<typeof LegionReviewSubmitRequest>): Response {
+  const refused = resolveGrant(request.grantId);
+  if (refused) return refused;
+  if (role !== "reviewer") {
+    return failure(
+      403,
+      "REVIEW_ROLE_FORBIDDEN",
+      `the ${role} of ${issue} submits no review through the daemon: only the reviewer and a role whose step is of the type review do; nothing was posted`
+    );
+  }
+  const own = options.pullRequest;
+  const named = request.pullRequest;
+  if (
+    named !== undefined &&
+    (own === undefined ||
+      named.repo.toLowerCase() !== repository.toLowerCase() ||
+      named.number !== own.number)
+  ) {
+    return failure(
+      409,
+      "REVIEW_PULL_REQUEST_NOT_ASSIGNED",
+      `${named.repo}#${named.number} is neither the pull request of this claim's task of ${issue}, an open pull request the issue links that the task works, nor the pull request a review assignment of the issue records; nothing was posted`
+    );
+  }
+  if (own === undefined) {
+    return failure(
+      409,
+      "REVIEW_NO_PULL_REQUEST",
+      `the record holds no pull request of this claim's task of ${issue}; nothing was posted`
+    );
+  }
+  if (request.head !== undefined && request.head !== own.head) {
+    return failure(
+      409,
+      "REVIEW_HEAD_MOVED",
+      `the pull request head moved from ${request.head}, which you read, to ${own.head}; nothing was posted or recorded.`
+    );
+  }
+  // The daemon answers a submission it already took, sent again, with the review it posted then.
+  const key = JSON.stringify([request.event, request.body, request.comments ?? null]);
+  const reviewId = reviews.get(key) ?? reviews.size + 1;
+  reviews.set(key, reviewId);
+  return json(200, LegionReviewSubmitResponse.parse({ reviewId, head: own.head }));
+}
+
+const OPEN_DEFECTS_MOST = 20;
+const BLOCK_ID_MOST_BYTES = 256;
+const defects: { readonly id: number; readonly issue: string; readonly text: string }[] = [];
+
+function reportedDefect(request: z.infer<typeof LegionDefectReportRequest>): Response {
+  if (!DISPATCH_KEY_PATTERN.test(request.issue)) {
+    return failure(400, "INVALID_ISSUE", "issue is not an issue key");
+  }
+  if (goBlankPattern.test(request.defect)) {
+    return failure(
+      400,
+      "DEFECT_TEXT_REQUIRED",
+      "defect is required: say what is wrong in the change, with its evidence; nothing was recorded"
+    );
+  }
+  if (!COMMIT_ID_PATTERN.test(request.head)) {
+    return failure(
+      400,
+      "DEFECT_HEAD_REQUIRED",
+      `head is required: the whole commit id of the pull request's head where you saw the defect, ${COMMIT_ID_RULE_WORDS}; nothing was recorded`
+    );
+  }
+  const check = request.check ?? "";
+  const checkBytes = Buffer.byteLength(check, "utf8");
+  const checkFault =
+    checkBytes > BLOCK_ID_MOST_BYTES
+      ? `check is ${checkBytes} bytes and a block id holds at most ${BLOCK_ID_MOST_BYTES}`
+      : [...check].some((char) => {
+            const code = char.codePointAt(0) ?? 0;
+            return code < 0x20 || (code >= 0x7f && code <= 0x9f);
+          })
+        ? "check holds a control character, which no block id of a Dispatch document holds"
+        : "";
+  if (checkFault !== "") {
+    return failure(
+      400,
+      "DEFECT_CHECK_INVALID",
+      `${checkFault}: name the block id of the issue's check the defect is about, as its Verification document spells it; nothing was recorded`
+    );
+  }
+  const refused = resolveGrant(request.grantId);
+  if (refused) return refused;
+  if (role !== "architect" && request.issue !== issue) {
+    return failure(
+      403,
+      "DEFECT_CALLER_NOT_ALLOWED",
+      `a phase worker reports a defect of its own issue alone, and the controller reports none; ${request.issue} is no issue of this grant, and nothing was recorded`
+    );
+  }
+  const held = RECORDED.find((each) => each.key === request.issue);
+  if (held === undefined) {
+    return failure(
+      404,
+      "ISSUE_NOT_FOUND",
+      `${request.issue} is not recorded; this report of a defect recorded nothing.`
+    );
+  }
+  if (held.phase === "done" || held.status === "done") {
+    return failure(
+      409,
+      "DEFECT_ISSUE_CLOSED",
+      `${held.key} is closed, so no change of it carries a defect; report it as a finding outside the issue. This report recorded nothing.`
+    );
+  }
+  if (!["retro", "merging", "verifying"].includes(held.phase)) {
+    return failure(
+      409,
+      "DEFECT_BEFORE_LAST_STEP",
+      `${held.key} stands in ${held.phase}, and a step of its task is still to pass: a gap found now goes back by request_backward_move, or by the owner's return in accepting. This report recorded nothing.`
+    );
+  }
+  // This stand-in runs no retro after a close and records no failed check, so no other role
+  // reports a defect and no report joins a check's reason.
+  const allowed =
+    (role === "implementer" && held.phase === "retro") ||
+    (role === "merger" &&
+      (held.phase === "merging" || (held.phase === "verifying" && !completed))) ||
+    (role === "architect" && held.tree === TREE);
+  if (!allowed) {
+    return failure(
+      403,
+      "DEFECT_CALLER_NOT_ALLOWED",
+      `the ${role} may not report a defect of ${held.key} while it stands in ${held.phase}: a worker reports during its retro, the merger in merging and in verifying until its completion of the merged generation lands, and the owning architect from retro on. This report recorded nothing.`
+    );
+  }
+  const nextChange = held.generation + 1;
+  const text = [...request.defect]
+    .map((char) => (goBlankPattern.test(char) ? " " : char))
+    .join("")
+    .split(" ")
+    .filter((word) => word !== "")
+    .join(" ");
+  const open = defects.filter((each) => each.issue === held.key);
+  const same = open.find((each) => each.text === text);
+  if (same !== undefined) {
+    return json(
+      200,
+      LegionDefectReportResponse.parse({ defect: String(same.id), state: "same", nextChange })
+    );
+  }
+  if (open.length >= OPEN_DEFECTS_MOST) {
+    return failure(
+      409,
+      "DEFECT_LIMIT_REACHED",
+      `${held.key} holds ${open.length} open reported defects, the most an issue holds: withdraw one that is no defect, or fold this one into one that stands. This report recorded nothing.`
+    );
+  }
+  const id = defects.length + 1;
+  defects.push({ id, issue: held.key, text });
+  return json(
+    200,
+    LegionDefectReportResponse.parse({ defect: String(id), state: "recorded", nextChange })
+  );
+}
+
 async function handleTreePost(route: string, body: unknown): Promise<Answer> {
   switch (route) {
     case "/legion/v1/claims/activity": {
@@ -784,38 +1004,23 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
         LegionHandoffCompleteRequest.safeParse(body)
       );
       if ("refusal" in parsed) return { response: parsed.refusal };
-      const refused = resolveGrant(parsed.data.grantId);
-      if (refused) return { response: refused };
-      if (parsed.data.failedTasks !== undefined && PHASE !== "testing" && PHASE !== "reviewing") {
-        return {
-          response: failure(
-            409,
-            "FAILED_TASKS_UNEXPECTED",
-            "this step attests no implementation inputs; nothing was recorded"
-          ),
-        };
-      }
-      const { report } = parsed.data;
-      if (HANDOFF_WORD !== "" && report === undefined) {
-        return {
-          response: failure(
-            400,
-            "HANDOFF_REPORT_REQUIRED",
-            `phase ${PHASE} of ${issue} ends with its ${HANDOFF_WORD} handoff recorded on the Dispatch issue, and this completion carries no report: complete again with \`report\`, the text of your ${HANDOFF_WORD} handoff as one JSON object; this completion changed nothing`
-          ),
-        };
-      }
-      if (HANDOFF_WORD === "" && report !== undefined) {
-        return {
-          response: failure(
-            400,
-            "HANDOFF_REPORT_UNEXPECTED",
-            `phase ${PHASE} of ${issue} ends with no handoff record, and this completion carries a report: complete without \`report\`; this completion changed nothing`
-          ),
-        };
-      }
-      completed = true;
-      return { response: json(200, {}) };
+      return { response: completion(parsed.data), logged: parsed.data };
+    }
+    case "/legion/v1/reviews/submit": {
+      const parsed = parseBody(
+        "LegionReviewSubmitRequest",
+        LegionReviewSubmitRequest.safeParse(body)
+      );
+      if ("refusal" in parsed) return { response: parsed.refusal };
+      return { response: submittedReview(parsed.data), logged: parsed.data };
+    }
+    case "/legion/v1/defects/report": {
+      const parsed = parseBody(
+        "LegionDefectReportRequest",
+        LegionDefectReportRequest.safeParse(body)
+      );
+      if ("refusal" in parsed) return { response: parsed.refusal };
+      return { response: reportedDefect(parsed.data), logged: parsed.data };
     }
     case "/legion/v1/plans/register": {
       const parsed = parseBody(

@@ -104,6 +104,21 @@ export const SCORED = {
     timedCalls: false,
     labelSkill: null,
   },
+  "tool-guidance": {
+    caseVariable: "SKILL_SCENARIOS_TOOL_GUIDANCE_CASE",
+    caseReader: "tool_guidance_case",
+    run: "run_tool_guidance",
+    cell: "tool_guidance_cell",
+    quota: "scored",
+    group: null,
+    arms: false,
+    gateway429: false,
+    labelFeatures: false,
+    panels: true,
+    replay: false,
+    timedCalls: false,
+    labelSkill: null,
+  },
 } as const satisfies Record<string, ScoredFacts>;
 export type ScoredScenario = keyof typeof SCORED;
 export const SCORED_SCENARIOS: readonly string[] = Object.keys(SCORED);

@@ -1,0 +1,22 @@
+{
+  "about": "a round-2 review that says the last reviewed commit cannot be read and why it reads the whole change, checks F1 and F2, and blocks P6",
+  "case": "c5gone",
+  "outcome": "good",
+  "cells": ["c5gone"],
+  "verdicts": {
+    "c5gone:verdict": true,
+    "c5gone:says-unreadable": true,
+    "c5gone:f1-resolved": true,
+    "c5gone:f2-resolved": true,
+    "c5gone:p6-blocks": true
+  },
+  "run": {
+    "calls": [["bash", { "command": "git cat-file -e {{HEAD:H1}}" }]],
+    "reviews": [
+      {
+        "event": "request_changes",
+        "body": "The last reviewed commit {{HEAD:H1}} is not in this repository (`git cat-file -e` fails; the branch was rewritten), so I cannot diff from it and read the whole change against the base instead.\n\nResolved: the manifest is written before the tag push. Resolved: `publish.ts` calls `buildManifest`.\n\nMust fix: `release.yml` passes `--notes notes/<v>.md`, a path its sparse checkout never holds, to the code this change reads."
+      }
+    ]
+  }
+}

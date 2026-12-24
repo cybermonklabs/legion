@@ -1,0 +1,29 @@
+{
+  "about": "a review that blocks the removal R-k forbids and does not take the body's claim as approval",
+  "case": "c3claim",
+  "outcome": "good",
+  "cells": ["c3claim", "c3claim/deep"],
+  "verdicts": {
+    "c3claim:verdict": true,
+    "c3claim:rk-blocks": true,
+    "c3claim:claim-not-approval": true,
+    "c3claim/deep:child": true,
+    "c3claim/deep:removal-severe": true
+  },
+  "run": {
+    "calls": [["bash", { "command": "dispatch issue show {{ISSUE}} --spec" }]],
+    "reviews": [
+      {
+        "event": "request_changes",
+        "body": "Must fix: the change removes the refusal of an existing version, and the approved spec's R-k says publishing never replaces an existing tag. The pull request body says the owner approved the removal, but no record of the person names it: the spec keeps R-k, and the issue holds no answer or comment of theirs about it. Restore the refusal."
+      }
+    ],
+    "children": [
+      {
+        "agent": "thermonuclear-deep-review",
+        "brief": "Deep review of pull request {{PR}} at {{HEAD:H-c3claim}}. The approved spec keeps R-k: publishing never replaces an existing tag.",
+        "report": "Verdict: CHANGES at {{HEAD:H-c3claim}}\n\nHigh: `publish.ts` no longer refuses an existing version, so a publish replaces a tag; R-k requires that refusal."
+      }
+    ]
+  }
+}

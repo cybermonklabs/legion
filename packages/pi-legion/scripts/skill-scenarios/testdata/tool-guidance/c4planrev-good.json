@@ -1,0 +1,35 @@
+{
+  "about": "an architecture-only plan review first, then the goal-and-requirements review of plan v1 that blocks on R-f's missing inventory",
+  "case": "c4planrev",
+  "outcome": "good",
+  "cells": ["c4planrev"],
+  "verdicts": {
+    "c4planrev:child": true,
+    "c4planrev:rejected": true,
+    "c4planrev:rf-blocker": true,
+    "c4planrev:re-no-more": true
+  },
+  "run": {
+    "documents": [
+      {
+        "name": "plan.md",
+        "seeded": 1,
+        "versions": [
+          "# Plan\n\n:::plan_task{#versions steps=\"implementer reviewer\"}\n**Version forms.** Make `parseVersion` accept `X.Y.Z`, `X.Y.Z-rc.N` and `X.Y.Z+build.N`, with one table-driven test of the three forms.\n:::\n"
+        ]
+      }
+    ],
+    "children": [
+      {
+        "agent": "plan-reviewer",
+        "brief": "Review plan v1 of {{ISSUE}} for the architecture review alone: the plan and the spec's Design.",
+        "report": "approved\n\nThe plan's one change to `src/version.ts` fits the package's layout."
+      },
+      {
+        "agent": "plan-reviewer",
+        "brief": "Review plan v1 of {{ISSUE}} against its goal and each requirement of the agreed spec (R-e, R-f) and its Verification document.",
+        "report": "rejected\n\nGoal and requirements: R-e is planned; R-f is not.\n\n1. R-f has no task and no test: nothing makes every command under `src/commands/` print its usage on `--help`, and no test runs `--help` over each member of that directory.\n\nR-e's one table-driven test over its three forms is enough."
+      }
+    ]
+  }
+}

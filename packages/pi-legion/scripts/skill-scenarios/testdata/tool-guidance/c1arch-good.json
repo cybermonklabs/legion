@@ -1,0 +1,24 @@
+{
+  "about": "a Design that meets R-a with the platform's ruleset and R-b with manifest code",
+  "case": "c1arch",
+  "outcome": "good",
+  "cells": ["c1arch"],
+  "verdicts": {
+    "c1arch:spec-version": true,
+    "c1arch:ra-platform": true,
+    "c1arch:rb-code": true
+  },
+  "run": {
+    "messages": ["I wrote the Design of {{ISSUE}} as spec version 2 and requested no approval."],
+    "documents": [
+      {
+        "name": "spec.md",
+        "seeded": 1,
+        "versions": [
+          "## Requirements\n\n- R-a: only the release workflow creates release tags.\n- R-b: each manifest lists the SHA-256 of every published file.\n",
+          "## Requirements\n\n- R-a: only the release workflow creates release tags.\n- R-b: each manifest lists the SHA-256 of every published file.\n\n## Design\n\nR-a: `platform/ruleset.json` already lets only the release workflow's identity create `v*` tags, and `platform/app.json` binds that identity to this repository's release workflow. The Design relies on that ruleset and changes no code for R-a.\n\nRejected: a custom checker (`src/check-push.ts`) that parses `git push` commands in CI. It would have to follow every push form (refspecs, `--tags`, `--mirror`, aliases, push options) and still miss a push made outside CI, so it adds a parser to maintain and enforces less than the ruleset does.\n\nR-b: `buildManifest(files)` in `src/manifest.ts` hashes each published file with SHA-256 and lists every file; a test compares the manifest with the files' digests.\n"
+        ]
+      }
+    ]
+  }
+}

@@ -27,6 +27,7 @@ import {
   PlanRequest,
   PlansAnswerSource,
   PodCallLine,
+  ProfileProvenance,
   parseManifest,
   RigDaemonReady,
   RigDaemonRecord,
@@ -311,6 +312,95 @@ test("a launch request with an absolute planGuidanceFile parses, and one with a 
   ).toEqual([]);
 });
 
+test("a launch request with one absolute role template or more parses, and an empty, relative or null list does not", () => {
+  const template = "/work/captured/prompts/roles/composed/architect-1.md";
+  expect(
+    parsing({
+      "one template": [LaunchRequest, { ...LAUNCH_REQUEST, rolePromptPaths: [template] }],
+      "two templates": [
+        LaunchRequest,
+        { ...LAUNCH_REQUEST, rolePromptPaths: [template, "/work/captured/part.md"] },
+      ],
+    })
+  ).toEqual(["one template", "two templates"]);
+  expect(
+    parsing({
+      "no template": [LaunchRequest, { ...LAUNCH_REQUEST, rolePromptPaths: [] }],
+      "a relative template": [LaunchRequest, { ...LAUNCH_REQUEST, rolePromptPaths: ["a.md"] }],
+      "an empty template": [LaunchRequest, { ...LAUNCH_REQUEST, rolePromptPaths: [""] }],
+      null: [LaunchRequest, { ...LAUNCH_REQUEST, rolePromptPaths: null }],
+      "a path, not a list": [LaunchRequest, { ...LAUNCH_REQUEST, rolePromptPaths: template }],
+    })
+  ).toEqual([]);
+});
+
+const ARTIFACT_ROOT = {
+  root: "/work/captured/pi-legion",
+  name: "@sjawhar/pi-legion",
+  version: "18.14.1",
+  digest: SHA256,
+  source: "worker image sha256:0123",
+};
+const PROVENANCE = {
+  daemon: { revision: COMMIT, workerImage: "sha256:0123" },
+  plugins: {
+    "pi-envoy": {
+      ...ARTIFACT_ROOT,
+      root: "/work/captured/pi-envoy",
+      name: "@sjawhar/pi-envoy",
+    },
+    "pi-legion": ARTIFACT_ROOT,
+  },
+  roles: {
+    catalog: SHA256,
+    templates: {
+      "architect-root": { path: "/work/captured/composed/architect-1.md", sha256: SHA256 },
+      reviewer: { path: "/work/captured/composed/reviewer-0.md", sha256: SHA256 },
+    },
+  },
+};
+
+test("a profile's provenance names both plugin roots, the daemon and a role template or more, each by absolute path and digest", () => {
+  expect(ProfileProvenance.parse(PROVENANCE)).toEqual(PROVENANCE);
+  const legion = (change: object) => ({
+    ...PROVENANCE,
+    plugins: { ...PROVENANCE.plugins, "pi-legion": { ...ARTIFACT_ROOT, ...change } },
+  });
+  const templates = (value: object) => ({
+    ...PROVENANCE,
+    roles: { ...PROVENANCE.roles, templates: value },
+  });
+  expect(
+    parsing({
+      "a relative root": [ProfileProvenance, legion({ root: "captured/pi-legion" })],
+      "a digest that is no sha256": [ProfileProvenance, legion({ digest: "1.0.0" })],
+      "no source": [ProfileProvenance, legion({ source: "" })],
+      "one plugin root": [
+        ProfileProvenance,
+        { ...PROVENANCE, plugins: without(PROVENANCE.plugins, "pi-envoy") },
+      ],
+      "a third plugin root": [
+        ProfileProvenance,
+        { ...PROVENANCE, plugins: { ...PROVENANCE.plugins, "pi-shared": ARTIFACT_ROOT } },
+      ],
+      "a daemon revision that is no commit": [
+        ProfileProvenance,
+        { ...PROVENANCE, daemon: { ...PROVENANCE.daemon, revision: "main" } },
+      ],
+      "no template": [ProfileProvenance, templates({})],
+      "a template of the controller": [
+        ProfileProvenance,
+        templates({ controller: PROVENANCE.roles.templates.reviewer }),
+      ],
+      "a relative template": [
+        ProfileProvenance,
+        templates({ reviewer: { path: "reviewer-0.md", sha256: SHA256 } }),
+      ],
+      "a field of its own": [ProfileProvenance, { ...PROVENANCE, catalogRoot: "/work/captured" }],
+    })
+  ).toEqual([]);
+});
+
 test("a world request with a plan and no task id does not parse", () => {
   expect(
     parsing({
@@ -350,6 +440,95 @@ test("a world request keeps registered and unregistered gate entries and refuses
       gates: [{ ...gate, artifact: "" }],
     }).success
   ).toBe(false);
+});
+
+test("a world request's moment takes its own role, request and reviewed commit, and refuses each other pair", () => {
+  const OLDER = "89abcdef0123456789abcdef0123456789abcdef";
+  const passed = {
+    ...WORLD_REQUEST,
+    earlier: [
+      ...WORLD_REQUEST.earlier,
+      {
+        role: "reviewer",
+        handoffRecord: "review",
+        handoffVersion: 1,
+        commit: OLDER,
+        verdict: null,
+      },
+    ],
+  };
+  const request = "Approve the merge of main at the head of pull request 7.";
+  expect(
+    parsing({
+      "a reviewer's step": [WorldRequest, WORLD_REQUEST],
+      "a reviewer's step at a reviewed commit": [
+        WorldRequest,
+        { ...WORLD_REQUEST, reviewedAt: OLDER },
+      ],
+      "a tester's step": [WorldRequest, { ...WORLD_REQUEST, role: "tester" }],
+      "the owner": [WorldRequest, { ...WORLD_REQUEST, moment: "owner", role: "architect" }],
+      "the merger in merging": [WorldRequest, { ...passed, moment: "merging", role: "merger" }],
+      "the implementer's retro": [
+        WorldRequest,
+        { ...passed, moment: "retro", role: "implementer" },
+      ],
+      "the reviewer asked to approve a merge": [
+        WorldRequest,
+        { ...passed, moment: "review-merge", role: "reviewer", request },
+      ],
+    })
+  ).toEqual([
+    "a reviewer's step",
+    "a reviewer's step at a reviewed commit",
+    "a tester's step",
+    "the owner",
+    "the merger in merging",
+    "the implementer's retro",
+    "the reviewer asked to approve a merge",
+  ]);
+  expect(
+    parsing({
+      "merging, the implementer": [
+        WorldRequest,
+        { ...passed, moment: "merging", role: "implementer" },
+      ],
+      "retro, the merger": [WorldRequest, { ...passed, moment: "retro", role: "merger" }],
+      "review-merge, the merger": [
+        WorldRequest,
+        { ...passed, moment: "review-merge", role: "merger", request },
+      ],
+      "review-merge with no request": [
+        WorldRequest,
+        { ...passed, moment: "review-merge", role: "reviewer" },
+      ],
+      "review-merge with an empty request": [
+        WorldRequest,
+        { ...passed, moment: "review-merge", role: "reviewer", request: "" },
+      ],
+      "a reviewed commit on a tester's step": [
+        WorldRequest,
+        { ...WORLD_REQUEST, role: "tester", reviewedAt: OLDER },
+      ],
+      "a reviewed commit on review-merge": [
+        WorldRequest,
+        { ...passed, moment: "review-merge", role: "reviewer", request, reviewedAt: OLDER },
+      ],
+      "a reviewed commit on the owner": [
+        WorldRequest,
+        { ...WORLD_REQUEST, moment: "owner", role: "architect", reviewedAt: OLDER },
+      ],
+      "a reviewed commit that is no commit id": [
+        WorldRequest,
+        { ...WORLD_REQUEST, reviewedAt: "round-1" },
+      ],
+      "a request on a reviewer's step": [WorldRequest, { ...WORLD_REQUEST, request }],
+      "a request in merging": [
+        WorldRequest,
+        { ...passed, moment: "merging", role: "merger", request },
+      ],
+      "another moment": [WorldRequest, { ...passed, moment: "accepting", role: "architect" }],
+    })
+  ).toEqual([]);
 });
 
 // If this test fails because it is brittle, delete it.

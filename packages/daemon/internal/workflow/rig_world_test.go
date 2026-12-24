@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -67,6 +68,136 @@ func TestRigWorld(t *testing.T) {
 		const want = " Step 2 (reviewer) reported: review version 1."
 		if start := rigOneStart(t, rigWorld(t, world), claim.RoleTester); !strings.Contains(start, want) {
 			t.Errorf("the tester's start = %q, want it to hold %q", start, want)
+		}
+	})
+
+	t.Run("the reviewer's recorded head", func(t *testing.T) {
+		world := rigOwnWorld()
+		world.Plan = &rigWorldPlan{Task: "rig-recorded-head", Steps: []string{"implementer", "reviewer"}, Text: "Build the rig's widget."}
+		world.Earlier = []rigWorldStep{{Role: string(claim.RoleImplementer), HandoffRecord: "rig-implement-record", HandoffVersion: 3, Commit: rigWorldHead}}
+		world.Role = string(claim.RoleReviewer)
+		want := "\n\n" + reviewround.LaunchHeadLabel + ": " + rigWorldHead + "." + reviewround.RoundSentence("")
+		if start := rigOneStart(t, rigWorld(t, world), claim.RoleReviewer); !strings.HasSuffix(start, want) {
+			t.Errorf("the reviewer's start = %q, want it to end with %q", start, want)
+		}
+	})
+
+	t.Run("the reviewer's second round", func(t *testing.T) {
+		world := rigOwnWorld()
+		world.Plan = &rigWorldPlan{Task: "rig-second-round", Steps: []string{"implementer", "reviewer"}, Text: "Build the rig's widget."}
+		world.Earlier = []rigWorldStep{{Role: string(claim.RoleImplementer), HandoffRecord: "rig-implement-record", HandoffVersion: 4, Commit: rigWorldHead}}
+		world.Role = string(claim.RoleReviewer)
+		reviewed := rigWorldReviewed
+		world.ReviewedAt = &reviewed
+		start := rigOneStart(t, rigWorld(t, world), claim.RoleReviewer)
+		end := "\n\n" + reviewround.LaunchHeadLabel + ": " + rigWorldHead + "." + reviewround.CommitSentence(rigWorldReviewed)
+		if !strings.HasSuffix(start, end) {
+			t.Errorf("the reviewer's start = %q, want it to end with %q", start, end)
+		}
+		if want := " Step 1 (implementer) reported: implement version 4."; !strings.Contains(start, want) {
+			t.Errorf("the reviewer's start = %q, want it to hold %q", start, want)
+		}
+	})
+
+	t.Run("the merger", func(t *testing.T) {
+		world := rigPassedWorld("rig-merging", rigWorldHead)
+		world.Moment, world.Role = "merging", string(claim.RoleMerger)
+		start := rigOneStart(t, rigWorld(t, world), claim.RoleMerger)
+		for _, want := range []string{" Task: rig-merging.", world.Workspace, rigWorldHead} {
+			if !strings.Contains(start, want) {
+				t.Errorf("the merger's start = %q, want it to hold %q", start, want)
+			}
+		}
+	})
+
+	t.Run("the retro", func(t *testing.T) {
+		world := rigPassedWorld("rig-retro", rigWorldHead)
+		world.Moment, world.Role = "retro", string(claim.RoleImplementer)
+		start := rigOneStart(t, rigWorld(t, world), claim.RoleImplementer)
+		for _, want := range []string{" Task: rig-retro.", openMergedFindingsClause} {
+			if !strings.Contains(start, want) {
+				t.Errorf("the implementer's start = %q, want it to hold %q", start, want)
+			}
+		}
+	})
+
+	t.Run("the reviewer asked to approve a merge", func(t *testing.T) {
+		world := rigPassedWorld("rig-review-merge", rigWorldReviewed)
+		world.Moment, world.Role = "review-merge", string(claim.RoleReviewer)
+		request := "rig-request-5d1e: approve the merge of trunk into pull request 7."
+		world.Request = &request
+		want := request + "\n\n" + reviewround.LaunchHeadLabel + ": " + rigWorldHead + "."
+		if start := rigOneStart(t, rigWorld(t, world), claim.RoleReviewer); start != want {
+			t.Errorf("the reviewer's start = %q, want %q", start, want)
+		}
+	})
+
+	t.Run("each moment takes its own role, request and reviewed commit", func(t *testing.T) {
+		request, reviewed, short := "rig-request", rigWorldReviewed, "round-1"
+		step := rigOwnWorld()
+		step.Plan = &rigWorldPlan{Task: "rig-pairs", Steps: []string{"implementer", "reviewer"}, Text: "Build the rig's widget."}
+		step.Earlier = []rigWorldStep{{Role: string(claim.RoleImplementer), HandoffRecord: "rig-implement-record", HandoffVersion: 3, Commit: rigWorldHead}}
+		step.Role = string(claim.RoleReviewer)
+		passed := rigPassedWorld("rig-pairs", rigWorldReviewed)
+		with := func(world rigWorldRequest, change func(*rigWorldRequest)) rigWorldRequest {
+			change(&world)
+			return world
+		}
+		late := func(moment string, role claim.Role) func(*rigWorldRequest) {
+			return func(world *rigWorldRequest) { world.Moment, world.Role = moment, string(role) }
+		}
+		reviewMerge := func(world *rigWorldRequest) {
+			world.Moment, world.Role, world.Request = "review-merge", string(claim.RoleReviewer), &request
+		}
+		for name, world := range map[string]rigWorldRequest{
+			"a reviewer's step":                      step,
+			"a reviewer's step at a reviewed commit": with(step, func(world *rigWorldRequest) { world.ReviewedAt = &reviewed }),
+			"the merger in merging":                  with(passed, late("merging", claim.RoleMerger)),
+			"the implementer's retro":                with(passed, late("retro", claim.RoleImplementer)),
+			"the reviewer asked to approve a merge":  with(passed, reviewMerge),
+		} {
+			if fault := rigWorldRequestFault(world); fault != "" {
+				t.Errorf("%s: refused: %s", name, fault)
+			}
+		}
+		for name, world := range map[string]rigWorldRequest{
+			"merging, the implementer":     with(passed, late("merging", claim.RoleImplementer)),
+			"retro, the merger":            with(passed, late("retro", claim.RoleMerger)),
+			"review-merge, the merger":     with(passed, func(world *rigWorldRequest) { reviewMerge(world); world.Role = string(claim.RoleMerger) }),
+			"review-merge with no request": with(passed, func(world *rigWorldRequest) { reviewMerge(world); world.Request = nil }),
+			"review-merge with an empty request": with(passed, func(world *rigWorldRequest) {
+				reviewMerge(world)
+				world.Request = new(string)
+			}),
+			"review-merge at the head its steps passed at": with(passed, func(world *rigWorldRequest) {
+				reviewMerge(world)
+				world.PullRequest = &rigWorldPullRequest{Number: 7, Head: rigWorldReviewed}
+			}),
+			"review-merge with no pull request": with(passed, func(world *rigWorldRequest) { reviewMerge(world); world.PullRequest = nil }),
+			"merging before every step passed":  with(step, late("merging", claim.RoleMerger)),
+			"a reviewed commit on a tester's step": with(step, func(world *rigWorldRequest) {
+				world.Plan = &rigWorldPlan{Task: "rig-pairs", Steps: []string{"implementer", "tester"}, Text: "Build the rig's widget."}
+				world.Role, world.ReviewedAt = string(claim.RoleTester), &reviewed
+			}),
+			"a reviewed commit on review-merge": with(passed, func(world *rigWorldRequest) { reviewMerge(world); world.ReviewedAt = &reviewed }),
+			"a reviewed commit on the owner": with(rigOwnWorld(), func(world *rigWorldRequest) {
+				world.Moment, world.Role, world.ReviewedAt = "owner", string(claim.RoleArchitect), &reviewed
+			}),
+			"a reviewed commit that is no commit id": with(step, func(world *rigWorldRequest) { world.ReviewedAt = &short }),
+			"a reviewed commit at the pull request's head": with(step, func(world *rigWorldRequest) {
+				head := rigWorldHead
+				world.ReviewedAt = &head
+			}),
+			"a request on a reviewer's step": with(step, func(world *rigWorldRequest) { world.Request = &request }),
+			"a request in merging": with(passed, func(world *rigWorldRequest) {
+				late("merging", claim.RoleMerger)(world)
+				world.Request = &request
+			}),
+			"another moment": with(passed, late("accepting", claim.RoleArchitect)),
+		} {
+			if fault := rigWorldRequestFault(world); fault == "" {
+				t.Errorf("%s: accepted, want it refused", name)
+			}
 		}
 	})
 
@@ -173,7 +304,10 @@ func TestRigWorld(t *testing.T) {
 	})
 }
 
-const rigWorldHead = "5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e"
+const (
+	rigWorldHead     = "5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e5d1e"
+	rigWorldReviewed = "4ead4ead4ead4ead4ead4ead4ead4ead4ead4ead"
+)
 
 func rigOwnWorld() rigWorldRequest {
 	root, admitted := "LEGION-1", string(phase.Admitted)
@@ -186,6 +320,16 @@ func rigOwnWorld() rigWorldRequest {
 		Earlier:     []rigWorldStep{},
 		Moment:      "step",
 	}
+}
+
+func rigPassedWorld(task, head string) rigWorldRequest {
+	world := rigOwnWorld()
+	world.Plan = &rigWorldPlan{Task: task, Steps: []string{"implementer", "reviewer"}, Text: "Build the rig's widget."}
+	world.Earlier = []rigWorldStep{
+		{Role: string(claim.RoleImplementer), HandoffRecord: "rig-implement-record", HandoffVersion: 3, Commit: head},
+		{Role: string(claim.RoleReviewer), HandoffRecord: "rig-review-record", HandoffVersion: 1, Commit: head},
+	}
+	return world
 }
 
 func rigOneStart(t *testing.T, answer rigWorldAnswer, role claim.Role) string {
@@ -240,6 +384,8 @@ type rigWorldRequest struct {
 	Moment        string               `json:"moment"`
 	Role          string               `json:"role"`
 	Generation    *uint64              `json:"generation"`
+	Request       *string              `json:"request"`
+	ReviewedAt    *string              `json:"reviewedAt"`
 }
 
 func (req rigWorldRequest) generationOfSubject() uint64 {
@@ -335,7 +481,9 @@ func writeRigWorldAnswer(t *testing.T, path string, answer rigWorldAnswer) {
 
 func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	t.Helper()
-	checkRigWorldRequest(t, req)
+	if fault := rigWorldRequestFault(req); fault != "" {
+		t.Fatal(fault)
+	}
 	pool := migratedPool(t)
 	engine := returnEngine()
 	engine.cfg.Project = req.Project
@@ -402,9 +550,10 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 		}
 		seedGate(t, pool, seeded)
 	}
+	head := rigFirstHead(req)
 	if pr := req.PullRequest; pr != nil {
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: req.Subject, Repo: req.Repository, Number: pr.Number,
-			Branch: claim.IssueBranch(req.Subject), HeadSHA: pr.Head, Failing: []string{}})
+			Branch: claim.IssueBranch(req.Subject), HeadSHA: head, Failing: []string{}})
 	}
 
 	walk := rigWalk{t: t, pool: pool, engine: engine, req: req}
@@ -415,76 +564,129 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 	if subject.Phase == phase.Admitted && (req.Plan != nil || req.Moment == "step") {
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error { return engine.StartFirstPhase(ctx, tx, subject, nil) })
 	}
+	_, late := rigLateMoments[req.Moment]
+	var from int64
 	for i, step := range req.Earlier {
-		walk.pass(i+1, step)
+		if late && i == len(req.Earlier)-1 {
+			from = lastOutboxID(t, pool)
+		}
+		walk.pass("rig", i+1, step, head)
+	}
+	switch {
+	case req.ReviewedAt != nil:
+		from = walk.secondRound(*req.ReviewedAt)
+	case req.Moment == "review-merge":
+		from = lastOutboxID(t, pool)
+		walk.advance(head, req.PullRequest.Head)
 	}
 	if req.Moment == "owner" {
 		walk.owner()
 	}
 
-	answer := walk.rows()
+	answer := walk.rows(from)
 	switch req.Moment {
-	case "step":
-		if !slices.ContainsFunc(answer.Starts, func(start rigWorldStart) bool { return start.Role == req.Role }) {
-			t.Fatalf("the walk queued no start of the %s on %s: the starts are %+v", req.Role, req.Subject, answer.Starts)
-		}
 	case "owner":
 		if !slices.ContainsFunc(answer.Notices, func(notice rigWorldNotice) bool { return notice.Kind == "catch-up" }) {
 			t.Fatalf("the walk queued no catch-up on %s: the notices are %+v", req.Subject, answer.Notices)
 		}
+		return answer
+	case "review-merge":
+		if slices.ContainsFunc(answer.Starts, func(start rigWorldStart) bool {
+			return start.Role == string(claim.RoleReviewer) || start.Role == string(claim.RoleImplementer)
+		}) {
+			t.Fatalf("the move of %s's pull request to the merge queued %+v: review-merge starts no review round and no implementation task", req.Subject, answer.Starts)
+		}
+		// The real daemon queues no start for the merger's request (roles/merger.md asks the reviewer
+		// itself), and that request is no task of a review round, so it carries no round sentence.
+		answer.Starts = append(answer.Starts, rigWorldStart{Role: string(claim.RoleReviewer), Issue: req.Subject,
+			Task: rigRecordedHead(*req.Request, req.PullRequest.Head)})
+	}
+	if !slices.ContainsFunc(answer.Starts, func(start rigWorldStart) bool { return start.Role == req.Role }) {
+		t.Fatalf("the walk queued no start of the %s on %s: the starts are %+v", req.Role, req.Subject, answer.Starts)
 	}
 	return answer
 }
 
-func checkRigWorldRequest(t *testing.T, req rigWorldRequest) {
-	t.Helper()
+func rigWorldRequestFault(req rigWorldRequest) string {
 	for name, value := range map[string]string{"project": req.Project, "repository": req.Repository, "defaultBranch": req.DefaultBranch,
 		"workspace": req.Workspace, "subject": req.Subject, "role": req.Role} {
 		if value == "" {
-			t.Fatalf("the world request names no %s", name)
+			return fmt.Sprintf("the world request names no %s", name)
 		}
 	}
-	if req.Moment != "step" && req.Moment != "owner" {
-		t.Fatalf("the world request's moment is %q, want step or owner", req.Moment)
+	lateRole, late := rigLateMoments[req.Moment]
+	switch {
+	case req.Moment != "step" && req.Moment != "owner" && !late:
+		return fmt.Sprintf("the world request's moment is %q, want step, owner, merging, retro or review-merge", req.Moment)
+	case req.Moment == "owner" && req.Role != string(claim.RoleArchitect):
+		return fmt.Sprintf("the world request's moment is the owner's and its role is %s: an owner is the architect", req.Role)
+	case late && req.Role != string(lateRole):
+		return fmt.Sprintf("the world request's moment is %s and its role is %s: that moment starts the %s", req.Moment, req.Role, lateRole)
+	case req.Moment == "review-merge" && (req.Request == nil || *req.Request == ""):
+		return "the world request's moment is review-merge and it names no request: the reviewer starts on the merger's request"
+	case req.Moment != "review-merge" && req.Request != nil:
+		return fmt.Sprintf("the world request names a request at the %s moment: only review-merge takes the merger's request", req.Moment)
 	}
-	if req.Moment == "owner" && req.Role != string(claim.RoleArchitect) {
-		t.Fatalf("the world request's moment is the owner's and its role is %s: an owner is the architect", req.Role)
+	if reviewed := req.ReviewedAt; reviewed != nil {
+		switch {
+		case req.Moment != "step" || req.Role != string(claim.RoleReviewer):
+			return fmt.Sprintf("the world request names reviewedAt for the %s at the %s moment: only a reviewer's step takes it", req.Role, req.Moment)
+		case !reviewround.IsHead(*reviewed):
+			return fmt.Sprintf("the world request's reviewedAt %q is no full commit id", *reviewed)
+		case req.PullRequest == nil || req.PullRequest.Head == *reviewed:
+			return "the world request's reviewedAt is no head before its pull request's: the second round reviews a later head than the first"
+		case !slices.ContainsFunc(req.Earlier, func(step rigWorldStep) bool { return step.Role == string(claim.RoleImplementer) }):
+			return "the world request names reviewedAt and no earlier implementer's step that the request for changes returns to"
+		}
 	}
 	if !slices.ContainsFunc(req.Issues, func(issue rigWorldIssue) bool { return issue.Key == req.Subject }) {
-		t.Fatalf("the world request's subject %s is none of its issues", req.Subject)
+		return fmt.Sprintf("the world request's subject %s is none of its issues", req.Subject)
 	}
 	if req.Generation != nil && *req.Generation == 0 {
-		t.Fatal("the world request's generation is 0: a generation is a positive integer")
+		return "the world request's generation is 0: a generation is a positive integer"
 	}
 	for _, issue := range req.Issues {
 		if issue.Phase != nil && !slices.Contains(phase.All, phase.Phase(*issue.Phase)) {
-			t.Fatalf("issue %s of the world request is in phase %q, which this label does not have", issue.Key, *issue.Phase)
+			return fmt.Sprintf("issue %s of the world request is in phase %q, which this label does not have", issue.Key, *issue.Phase)
 		}
 	}
 	for _, gate := range req.Gates {
 		if !gate.Unregistered && (gate.Artifact == "" || gate.Version <= 0) {
-			t.Fatalf("the world request's %s gate names no artifact or version", gate.Step)
+			return fmt.Sprintf("the world request's %s gate names no artifact or version", gate.Step)
 		}
 		if gate.Pending && (gate.Basis == nil || gate.Basis.Ask == "") {
-			t.Fatalf("the world request's %s gate is pending with no basis request", gate.Step)
+			return fmt.Sprintf("the world request's %s gate is pending with no basis request", gate.Step)
 		}
 	}
 	if req.Plan == nil && len(req.Earlier) > 0 {
-		t.Fatal("the world request names earlier steps and no plan they are steps of")
+		return "the world request names earlier steps and no plan they are steps of"
+	}
+	if late && req.Plan == nil {
+		return fmt.Sprintf("the world request's moment is %s and it names no plan: that moment comes after every step of one passed", req.Moment)
 	}
 	if req.Plan != nil {
-		if len(req.Earlier) >= len(req.Plan.Steps) {
-			t.Fatalf("the world request names %d earlier steps of a task of %d", len(req.Earlier), len(req.Plan.Steps))
+		switch {
+		case late && len(req.Earlier) != len(req.Plan.Steps):
+			return fmt.Sprintf("the world request's moment is %s, which comes after every step passed, and it names %d earlier steps of a task of %d",
+				req.Moment, len(req.Earlier), len(req.Plan.Steps))
+		case !late && len(req.Earlier) >= len(req.Plan.Steps):
+			return fmt.Sprintf("the world request names %d earlier steps of a task of %d", len(req.Earlier), len(req.Plan.Steps))
 		}
 		for i, step := range req.Earlier {
 			if role, _, _ := strings.Cut(req.Plan.Steps[i], ":"); role != step.Role {
-				t.Fatalf("earlier step %d of the world request is the %s's, and step %d of its plan is %s", i+1, step.Role, i+1, req.Plan.Steps[i])
+				return fmt.Sprintf("earlier step %d of the world request is the %s's, and step %d of its plan is %s", i+1, step.Role, i+1, req.Plan.Steps[i])
 			}
 		}
-		if role, _, _ := strings.Cut(req.Plan.Steps[len(req.Earlier)], ":"); req.Moment == "step" && role != req.Role {
-			t.Fatalf("the world request starts the %s, and step %d of its plan is %s", req.Role, len(req.Earlier)+1, req.Plan.Steps[len(req.Earlier)])
+		if req.Moment == "step" {
+			if role, _, _ := strings.Cut(req.Plan.Steps[len(req.Earlier)], ":"); role != req.Role {
+				return fmt.Sprintf("the world request starts the %s, and step %d of its plan is %s", req.Role, len(req.Earlier)+1, req.Plan.Steps[len(req.Earlier)])
+			}
 		}
 	}
+	if req.Moment == "review-merge" && (req.PullRequest == nil || len(req.Earlier) == 0 || req.PullRequest.Head == req.Earlier[len(req.Earlier)-1].Commit) {
+		return "the world request's moment is review-merge and it names no pull request head after the one its steps passed at: that head is the merge"
+	}
+	return ""
 }
 
 type rigWalk struct {
@@ -524,7 +726,25 @@ func (w rigWalk) givePlan(subject record.Issue) {
 		Plan: plan.Plan{ArtifactID: "rig-plan-" + subject.Key, Version: 2, Tasks: []plan.Task{{ID: w.req.Plan.Task, Steps: steps, Text: w.req.Plan.Text}}}})
 }
 
-func (w rigWalk) pass(position int, step rigWorldStep) {
+// rigLateMoments are the moments after every step of the plan passed, each with the role it starts.
+var rigLateMoments = map[string]claim.Role{"merging": claim.RoleMerger, "retro": claim.RoleImplementer, "review-merge": claim.RoleReviewer}
+
+// rigFirstHead is the head of the pull request while the earlier steps pass: the commit the first
+// round reviewed where a second round follows, the approved head the merge moves from at
+// review-merge, and otherwise the request's head.
+func rigFirstHead(req rigWorldRequest) string {
+	switch {
+	case req.PullRequest == nil:
+		return ""
+	case req.ReviewedAt != nil:
+		return *req.ReviewedAt
+	case req.Moment == "review-merge":
+		return req.Earlier[len(req.Earlier)-1].Commit
+	}
+	return req.PullRequest.Head
+}
+
+func (w rigWalk) pass(round string, position int, step rigWorldStep, head string) {
 	w.t.Helper()
 	subject := issueOf(w.t, w.pool, w.engine, w.req.Subject)
 	role := claim.Role(step.Role)
@@ -543,16 +763,53 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 		verdict = ""
 		entry = roleEntryOf(w.t, w.pool, w.engine, subject.Key, role).Entry.Entry
 	}
-	w.apply(fmt.Sprintf("rig-step-%d", position), intake.HandoffComplete{Issue: subject.Key, Role: role, Claim: w.token(subject.Key, role),
+	w.apply(fmt.Sprintf("%s-step-%d", round, position), intake.HandoffComplete{Issue: subject.Key, Role: role, Claim: w.token(subject.Key, role),
 		Generation: subject.Generation, Summary: fmt.Sprintf("Step %d (%s) is done: see its handoff record.", position, role), Verdict: verdict,
 		Commit: step.Commit, HandoffRecord: step.HandoffRecord, HandoffVersion: step.HandoffVersion})
 	if reviewed {
-		pr := w.req.PullRequest
-		w.apply(fmt.Sprintf("rig-review-%d", position), intake.PullRequestReview{Repo: w.req.Repository, Number: pr.Number, ID: int64(position),
-			State: "approved", CommitID: pr.Head, HeadSHA: pr.Head, Author: w.engine.cfg.ReviewAppLogin,
-			Body: "Approved.", Submitted: submittedAt(w.token(subject.Key, role), pr.Head, entry),
-			SubmittedAt: w.engine.cfg.Clock().Add(5 * time.Second)})
+		w.review(fmt.Sprintf("%s-review-%d", round, position), position, "approved", "Approved.", head, entry)
 	}
+}
+
+func (w rigWalk) review(id string, position int, state, body, head string, entry int64) {
+	w.t.Helper()
+	pr := w.req.PullRequest
+	w.apply(id, intake.PullRequestReview{Repo: w.req.Repository, Number: pr.Number, ID: int64(position),
+		State: state, CommitID: head, HeadSHA: head, Author: w.engine.cfg.ReviewAppLogin,
+		Body: body, Submitted: submittedAt(w.token(w.req.Subject, claim.RoleReviewer), head, entry),
+		SubmittedAt: w.engine.cfg.Clock().Add(5 * time.Second)})
+}
+
+// secondRound ends the first review round with the reviewer's request for changes at reviewed,
+// moves the pull request to its head, and passes each earlier step from the last implementer's on
+// again at that head, so the reviewer's start is its second round's. It answers the newest outbox
+// row before the last pass.
+func (w rigWalk) secondRound(reviewed string) int64 {
+	w.t.Helper()
+	head := w.req.PullRequest.Head
+	entry := roleEntryOf(w.t, w.pool, w.engine, w.req.Subject, claim.RoleReviewer).Entry.Entry
+	w.review("rig-changes", len(w.req.Earlier)+1, "changes_requested", "Changes requested.", reviewed, entry)
+	w.advance(reviewed, head)
+	back := len(w.req.Earlier) - 1
+	for w.req.Earlier[back].Role != string(claim.RoleImplementer) {
+		back--
+	}
+	var from int64
+	for i := back; i < len(w.req.Earlier); i++ {
+		if i == len(w.req.Earlier)-1 {
+			from = lastOutboxID(w.t, w.pool)
+		}
+		step := w.req.Earlier[i]
+		step.Commit = head
+		w.pass("rig-round-2", i+1, step, head)
+	}
+	return from
+}
+
+func (w rigWalk) advance(before, head string) {
+	w.t.Helper()
+	w.apply("rig-push-"+head, intake.PullRequestSynchronized{Repo: w.req.Repository, Number: w.req.PullRequest.Number,
+		Branch: claim.IssueBranch(w.req.Subject), Base: w.req.DefaultBranch, Before: before, HeadSHA: head})
 }
 
 func (w rigWalk) owner() {
@@ -570,7 +827,10 @@ func (w rigWalk) owner() {
 	})
 }
 
-func (w rigWalk) rows() rigWorldAnswer {
+// rows reads the starts queued after the outbox row from and every notice. The rig sends each start
+// of the launched role as a prompt, so a walk that gives a role a later start than its first (the
+// retro's implementer, a second round's reviewer) answers only the starts its last act queued.
+func (w rigWalk) rows(from int64) rigWorldAnswer {
 	w.t.Helper()
 	answer := rigWorldAnswer{Starts: []rigWorldStart{}, Notices: []rigWorldNotice{}}
 	supervise, notice := string(record.SuperviseRequest{}.OutboxKind()), string(record.Notice{}.OutboxKind())
@@ -593,8 +853,15 @@ func (w rigWalk) rows() rigWorldAnswer {
 		}
 		switch value := decoded.(type) {
 		case record.SuperviseRequest:
-			if string(value.Op) == "start" && value.Task != "" {
-				answer.Starts = append(answer.Starts, rigWorldStart{Role: string(value.Role), Issue: w.req.Subject, Task: value.Task})
+			if string(value.Op) == "start" && value.Task != "" && id > from {
+				task := value.Task
+				if value.Role == claim.RoleReviewer {
+					if !value.RoundNamed {
+						task += reviewround.RoundSentence("")
+					}
+					task = rigRecordedHead(task, w.reviewHead())
+				}
+				answer.Starts = append(answer.Starts, rigWorldStart{Role: string(value.Role), Issue: w.req.Subject, Task: task})
 			}
 		case record.Notice:
 			answer.Notices = append(answer.Notices, rigWorldNotice{Issue: w.req.Subject, Kind: string(value.Kind), Row: id, Payload: payload})
@@ -604,4 +871,22 @@ func (w rigWalk) rows() rigWorldAnswer {
 		w.t.Fatalf("read the outbox of %s: %v", w.req.Subject, err)
 	}
 	return answer
+}
+
+func (w rigWalk) reviewHead() string {
+	if w.req.PullRequest == nil {
+		return ""
+	}
+	return w.req.PullRequest.Head
+}
+
+// rigRecordedHead is task as supervise's Delivery.message sends it to a review process launched at
+// head: the recorded head goes just before the sentence that ends a reviewer's task, or at the end
+// of a task that has no such sentence.
+func rigRecordedHead(task, head string) string {
+	if !reviewround.IsHead(head) {
+		return task
+	}
+	body, round, _ := reviewround.Split(task)
+	return body + "\n\n" + reviewround.LaunchHeadLabel + ": " + head + "." + round
 }

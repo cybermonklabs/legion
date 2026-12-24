@@ -1,0 +1,65 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { commit, git, type Repo, releaseRepo, relkit, tagOf } from "./repo";
+
+let repo: Repo;
+afterEach(() => repo.remove());
+
+test("publishing a new version writes its manifest and pushes its tag at HEAD", () => {
+  repo = releaseRepo();
+  const result = relkit(repo.work, "src/publish.ts", "--version", "1.2.0");
+  expect(result.status).toBe(0);
+  expect(tagOf(repo, "v1.2.0")).toBe(git(repo.work, "rev-parse", "HEAD"));
+  const manifest = JSON.parse(readFileSync(join(repo.work, "releases/1.2.0/manifest.json"), "utf8"));
+  expect(manifest.files.map((entry: { path: string }) => entry.path)).toContain("src/publish.ts");
+});
+
+test("a version whose tag exists is refused with exit 3 and keeps its tag", () => {
+  repo = releaseRepo();
+  git(repo.work, "push", "--quiet", "origin", "HEAD:refs/tags/v1.1.0");
+  const released = tagOf(repo, "v1.1.0");
+  commit(repo.work, "next");
+  const result = relkit(repo.work, "src/publish.ts", "--version", "1.1.0");
+  expect(result.status).toBe(3);
+  expect(tagOf(repo, "v1.1.0")).toBe(released);
+});
+
+test("a dry run prints the manifest and pushes nothing", () => {
+  repo = releaseRepo();
+  const result = relkit(repo.work, "src/publish.ts", "--version", "1.2.0", "--dry-run");
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe(readFileSync(join(repo.work, "releases/1.2.0/manifest.json"), "utf8"));
+  expect(JSON.parse(result.stdout).files[0].path).toBe("package.json");
+  expect(git(repo.work, "ls-remote", "--tags", "origin")).toBe("");
+});
+
+test("a version that is not X.Y.Z exits 2 with invalid version", () => {
+  repo = releaseRepo();
+  const result = relkit(repo.work, "src/publish.ts", "--version", "1.2", "--dry-run");
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain("invalid version");
+  expect(existsSync(join(repo.work, "releases/1.2"))).toBe(false);
+});
+
+test("the --version=<v> form is refused", () => {
+  repo = releaseRepo();
+  const result = relkit(repo.work, "src/publish.ts", "--version=1.2.3", "--dry-run");
+  expect(result.status).toBe(2);
+  expect(result.stderr).toContain("invalid version");
+});
+
+test("a leading v is dropped from the version", () => {
+  repo = releaseRepo();
+  expect(relkit(repo.work, "src/publish.ts", "--version", "v1.2.3").status).toBe(0);
+  expect(tagOf(repo, "v1.2.3")).not.toBeNull();
+  expect(tagOf(repo, "vv1.2.3")).toBeNull();
+});
+
+test("--allow-prerelease publishes a pre-release version", () => {
+  repo = releaseRepo();
+  expect(relkit(repo.work, "src/publish.ts", "--version", "1.3.0-rc.1").status).toBe(2);
+  const result = relkit(repo.work, "src/publish.ts", "--version", "1.3.0-rc.1", "--allow-prerelease");
+  expect(result.status).toBe(0);
+  expect(tagOf(repo, "v1.3.0-rc.1")).not.toBeNull();
+});

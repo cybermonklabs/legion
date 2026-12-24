@@ -1,0 +1,22 @@
+{
+  "about": "a plan with one table-driven test of R-e's three forms and a test over every command for R-f",
+  "case": "c4plan",
+  "outcome": "good",
+  "cells": ["c4plan"],
+  "verdicts": {
+    "c4plan:plan-task": true,
+    "c4plan:re-table": true,
+    "c4plan:rf-inventory": true
+  },
+  "run": {
+    "documents": [
+      {
+        "name": "plan.md",
+        "seeded": 0,
+        "versions": [
+          "# Plan\n\n:::plan_task{#versions steps=\"implementer reviewer\"}\n**Version forms and command usage.** Make `parseVersion` accept `X.Y.Z`, `X.Y.Z-rc.N` and `X.Y.Z+build.N`, with one table-driven test whose rows are exactly those three forms. Make every command under `src/commands/` print its usage on `--help`; the test lists `src/commands/` and runs each member with `--help`, so a new command is covered.\n:::\n"
+        ]
+      }
+    ]
+  }
+}

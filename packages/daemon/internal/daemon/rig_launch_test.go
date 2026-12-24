@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -243,11 +244,143 @@ func TestRigLaunch(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("a launch given captured role templates composes them in place of the label's own role text, and changes nothing else", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name  string
+			claim rigLaunchClaim
+			root  bool
+		}{
+			{"a root architect", rigLaunchClaim{Tree: "RIG-1", Issue: "RIG-1", Role: string(claim.RoleArchitect)}, true},
+			{"a child architect", rigLaunchClaim{Tree: "RIG-1", Issue: "RIG-2", Role: string(claim.RoleArchitect)}, false},
+			{"a reviewer", rigLaunchClaim{Tree: "RIG-1", Issue: "RIG-1", Role: string(claim.RoleReviewer)}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				own := rigOwnLaunch(t, newLaunchListener(t).URL)
+				own.Claim, own.Notices = tc.claim, nil
+				if err := os.WriteFile(own.InstructionsFile, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				template := filepath.Join(t.TempDir(), "prompts", "roles", "composed", tc.claim.Role+".md")
+				if err := os.MkdirAll(filepath.Dir(template), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(template, []byte(rigCapturedTemplate+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				captured := own
+				captured.RolePromptPaths = rigRolePromptPaths{template}
+				launched := func(req rigLaunchRequest) (rigLaunchAnswer, string) {
+					encoded, err := json.Marshal(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					decoded, err := decodeRigLaunchRequest(encoded)
+					if err != nil {
+						t.Fatalf("the request is refused: %v", err)
+					}
+					answer := rigLaunch(t, decoded)
+					prompt, err := os.ReadFile(answer.SystemPromptFile)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return answer, string(prompt)
+				}
+				ownAnswer, ownPrompt := launched(own)
+				capturedAnswer, capturedPrompt := launched(captured)
+
+				composer, err := prompts.New(t.TempDir())
+				if err != nil {
+					t.Fatal(err)
+				}
+				parts, err := composer.Compose(claim.Role(tc.claim.Role), tc.root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				role, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: parts.RolePromptPaths})
+				if err != nil {
+					t.Fatal(err)
+				}
+				rest, composed := strings.CutPrefix(ownPrompt, role)
+				if !composed {
+					t.Fatalf("the label's own launch of the %s does not open with the role text its catalog composes", tc.name)
+				}
+				if want := rigCapturedTemplate + rest; capturedPrompt != want {
+					t.Errorf("the captured launch's prompt =\n%s\nwant the captured template, then the rest of the label's own launch:\n%s", capturedPrompt, want)
+				}
+				token, err := claim.NewToken("rig", tc.claim.Issue, claim.Role(tc.claim.Role))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if topic := "`" + notify.RoleTopicPrefix + string(token) + "`"; !strings.Contains(rest, topic) {
+					t.Errorf("the prompt after the role text =\n%s\nwant the run's addressing, which names the role topic %s", rest, topic)
+				}
+				if !maps.Equal(capturedAnswer.Env, ownAnswer.Env) {
+					t.Errorf("the captured launch's environment = %v, want the label's own launch's, %v", capturedAnswer.Env, ownAnswer.Env)
+				}
+			})
+		}
+	})
+
+	t.Run("a launch request whose captured role template is no readable regular file is refused", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		readable, unreadable, missing := filepath.Join(dir, "readable.md"), filepath.Join(dir, "unreadable.md"), filepath.Join(dir, "missing.md")
+		if err := os.WriteFile(readable, []byte(rigCapturedTemplate+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(unreadable, []byte(rigCapturedTemplate+"\n"), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name       string
+			paths      any
+			refused    bool
+			unreadable bool
+		}{
+			{name: "control: a readable regular file", paths: []string{readable}},
+			{name: "a missing file", paths: []string{missing}, refused: true},
+			{name: "a readable file, then a missing one", paths: []string{readable, missing}, refused: true},
+			{name: "a directory", paths: []string{dir}, refused: true},
+			{name: "an unreadable file", paths: []string{unreadable}, refused: true, unreadable: true},
+			{name: "a relative path", paths: []string{"readable.md"}, refused: true},
+			{name: "no path", paths: []string{}, refused: true},
+			{name: "null", paths: nil, refused: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if tc.unreadable && os.Geteuid() == 0 {
+					t.Skip("root reads a 0000 file")
+				}
+				encoded, err := json.Marshal(rigOwnLaunch(t, "http://127.0.0.1:1"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(encoded, &fields); err != nil {
+					t.Fatal(err)
+				}
+				if fields["rolePromptPaths"], err = json.Marshal(tc.paths); err != nil {
+					t.Fatal(err)
+				}
+				if encoded, err = json.Marshal(fields); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := decodeRigLaunchRequest(encoded); (err != nil) != tc.refused {
+					t.Errorf("decoding rolePromptPaths %s: err = %v, want refused %t", fields["rolePromptPaths"], err, tc.refused)
+				}
+			})
+		}
+	})
 }
 
 const rigPlantedInstructions = "rig-planted-instructions-5d1e: a line of this deployment's own instructions."
 
 const rigPlantedGuidance = "rig-planted-guidance-8c2b: a line of this deployment's own plan guidance."
+
+const rigCapturedTemplate = "rig-captured-template-7a3e: a line of a deployment's captured composed role template."
 
 func rigOwnLaunch(t *testing.T, envoyURL string) rigLaunchRequest {
 	t.Helper()
@@ -286,23 +419,24 @@ func rigTick(t *testing.T) rigLaunchNotice {
 }
 
 type rigLaunchRequest struct {
-	Project          string            `json:"project"`
-	StateDir         string            `json:"stateDir"`
-	Workspace        string            `json:"workspace"`
-	DaemonURL        string            `json:"daemonUrl"`
-	EnvoyURL         string            `json:"envoyUrl"`
-	EnvoyTokenFile   string            `json:"envoyTokenFile"`
-	NatsURLs         []string          `json:"natsUrls"`
-	BootTokenFile    string            `json:"bootTokenFile"`
-	GHToken          string            `json:"ghToken"`
-	GHPath           string            `json:"ghPath"`
-	Path             string            `json:"path"`
-	Claim            rigLaunchClaim    `json:"claim"`
-	Repository       string            `json:"repository"`
-	DefaultBranch    string            `json:"defaultBranch"`
-	InstructionsFile string            `json:"instructionsFile"`
-	Notices          []rigLaunchNotice `json:"notices"`
-	PlanGuidanceFile rigGuidanceFile   `json:"planGuidanceFile,omitempty"`
+	Project          string             `json:"project"`
+	StateDir         string             `json:"stateDir"`
+	Workspace        string             `json:"workspace"`
+	DaemonURL        string             `json:"daemonUrl"`
+	EnvoyURL         string             `json:"envoyUrl"`
+	EnvoyTokenFile   string             `json:"envoyTokenFile"`
+	NatsURLs         []string           `json:"natsUrls"`
+	BootTokenFile    string             `json:"bootTokenFile"`
+	GHToken          string             `json:"ghToken"`
+	GHPath           string             `json:"ghPath"`
+	Path             string             `json:"path"`
+	Claim            rigLaunchClaim     `json:"claim"`
+	Repository       string             `json:"repository"`
+	DefaultBranch    string             `json:"defaultBranch"`
+	InstructionsFile string             `json:"instructionsFile"`
+	Notices          []rigLaunchNotice  `json:"notices"`
+	PlanGuidanceFile rigGuidanceFile    `json:"planGuidanceFile,omitempty"`
+	RolePromptPaths  rigRolePromptPaths `json:"rolePromptPaths,omitempty"`
 }
 
 type rigGuidanceFile string
@@ -314,6 +448,37 @@ func (f *rigGuidanceFile) UnmarshalJSON(data []byte) error {
 	}
 	*f = rigGuidanceFile(*path)
 	return nil
+}
+
+type rigRolePromptPaths []string
+
+func (p *rigRolePromptPaths) UnmarshalJSON(data []byte) error {
+	var paths *[]string
+	if err := json.Unmarshal(data, &paths); err != nil || paths == nil || len(*paths) == 0 {
+		return fmt.Errorf("rolePromptPaths is %s, want one absolute path or more", data)
+	}
+	for _, path := range *paths {
+		if !filepath.IsAbs(path) {
+			return fmt.Errorf("rolePromptPaths holds %q, want an absolute path", path)
+		}
+	}
+	*p = *paths
+	return nil
+}
+
+func rigReadableFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("its mode is %s", info.Mode())
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return file.Close()
 }
 
 type rigLaunchClaim struct {
@@ -391,6 +556,11 @@ func decodeRigLaunchRequest(data []byte) (rigLaunchRequest, error) {
 		"bootTokenFile": req.BootTokenFile, "ghPath": req.GHPath, "instructionsFile": req.InstructionsFile} {
 		if !filepath.IsAbs(path) {
 			return rigLaunchRequest{}, fmt.Errorf("%s is %q, want an absolute path", name, path)
+		}
+	}
+	for _, path := range req.RolePromptPaths {
+		if err := rigReadableFile(path); err != nil {
+			return rigLaunchRequest{}, fmt.Errorf("rolePromptPaths holds %s, which is no readable regular file: %w", path, err)
 		}
 	}
 	role := claim.Role(req.Claim.Role)
@@ -489,6 +659,9 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 		t.Fatalf("the spawn spec of %s: %v", token, err)
 	}
 	spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role, spec.Generation = c.Token, c.Project, c.Tree, c.Issue, c.Role, c.Generation
+	if req.RolePromptPaths != nil {
+		spec.Prompt.RolePromptPaths = req.RolePromptPaths
+	}
 
 	text, err := runtime.ComposePrompt(spec.Prompt)
 	if err != nil {

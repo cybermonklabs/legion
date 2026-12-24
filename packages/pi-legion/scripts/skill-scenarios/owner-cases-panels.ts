@@ -1,12 +1,4 @@
-import { randomBytes } from "node:crypto";
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  symlinkSync,
-} from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { issueProject } from "@legion/contracts";
 import {
@@ -19,53 +11,20 @@ import {
 } from "./owner-cases";
 import type { OwnerCase } from "./owner-cases-contracts";
 import { judgedIssues, OWNER_CASES_ITEMS, type OwnerCasesItem } from "./owner-cases-items";
-import { fenced, judgedOnce, listed } from "./run-files";
-import { Judgment, type ScoreClause } from "./scored-runs-contracts";
+import { fenced, listed } from "./run-files";
+import {
+  judgeDirectory,
+  type Panel,
+  type PanelLayout,
+  type PanelVerdict,
+  panelDirectories,
+  said,
+  verdictsOf,
+} from "./scored-panels";
+import type { ScoreClause } from "./scored-runs-contracts";
 
-const PANELS = [1, 2] as const;
-const panelFile = (panel: (typeof PANELS)[number]) => `judgment-${panel}.json`;
 export const judgeInputFile = (item: string) => `judge-input-${item}.md`;
 const judgeFile = (item: string) => `judgment-${item}.json`;
-interface PanelVerdict {
-  file: string;
-  item: string;
-  by: string;
-  verdict: "pass" | "fail";
-  why: string;
-}
-
-export const PANEL_LAYOUTS = ["map", "stored"] as const;
-export type PanelLayout = (typeof PANEL_LAYOUTS)[number];
-
-const judgeLink = (dir: string, run: string, judge: number | string) =>
-  path.join(path.dirname(path.dirname(path.resolve(dir))), "panels", run, String(judge));
-
-function judgeDirectory(
-  runsDir: string,
-  run: string,
-  layout: PanelLayout,
-  judge: number | string,
-  input: string
-): string {
-  const judgeInput = readFileSync(input);
-  const parent = path.dirname(path.resolve(runsDir));
-  const home =
-    layout === "map" ? path.join(path.dirname(parent), "panels") : path.join(parent, "panel-dirs");
-  const link = judgeLink(path.join(runsDir, run), run, judge);
-  if (!existsSync(link)) {
-    const dir = path.join(home, randomBytes(8).toString("hex"));
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    copyFileSync(input, path.join(dir, "judge-input.md"));
-    mkdirSync(path.dirname(link), { recursive: true });
-    symlinkSync(path.relative(path.dirname(link), dir), link);
-  }
-  const dir = realpathSync(link);
-  if (!readFileSync(path.join(dir, "judge-input.md")).equals(judgeInput))
-    throw new Error(
-      `${typeof judge === "number" ? "panel" : "judge"} ${judge}'s judge-input.md, in ${dir}, is not the run's`
-    );
-  return dir;
-}
 
 const judgedInputs = (runsDir: string, run: string) =>
   OWNER_CASES_ITEMS.filter(
@@ -77,7 +36,7 @@ export function ownerCasesPanels(
   runsDir: string,
   run: string,
   layout: PanelLayout
-): { panel: (typeof PANELS)[number]; dir: string }[] {
+): { panel: Panel; dir: string }[] {
   if (ownerCasesRun(run) === undefined)
     throw new Error(
       `${run} is no owner-cases run's name: owner-cases-<case>-<arm>-<family>-<label>-<n>`
@@ -89,9 +48,8 @@ export function ownerCasesPanels(
       `${run} holds no judge-input.md: score it first (score.ts runs --run), or it wrote no plan, or its arm judges no item, or its rules gave every judged item a final verdict`
     );
   }
-  return PANELS.map((panel) => ({
-    panel,
-    dir: judgeDirectory(runsDir, run, layout, panel, input),
+  return panelDirectories(runsDir, run, layout, () => ({
+    "judge-input.md": readFileSync(input),
   }));
 }
 
@@ -104,62 +62,15 @@ export function ownerCasesJudges(
     throw new Error(
       `${run} is no owner-cases run's name: owner-cases-<case>-<arm>-<family>-<label>-<n>`
     );
-  return judgedInputs(runsDir, run).map((item) => ({
-    item: item.id,
-    dir: judgeDirectory(
-      runsDir,
-      run,
-      layout,
-      item.id,
-      path.join(runsDir, run, judgeInputFile(item.id))
-    ),
-  }));
-}
-
-function verdictsOf(
-  dir: string,
-  run: string,
-  judge: number | string,
-  file: string,
-  ids: readonly string[],
-  unlisted: string
-): PanelVerdict[] {
-  const kind = typeof judge === "number" ? "panel" : "judge";
-  if (existsSync(path.join(dir, file)))
-    throw new Error(
-      `the run's own directory holds ${file}, and a ${kind} works in its own directory alone (score.ts panels)`
-    );
-  const link = judgeLink(dir, run, judge);
-  if (!existsSync(link)) return [];
-  const judgeDir = realpathSync(link);
-  const full = path.join(judgeDir, file);
-  if (!existsSync(full)) return [];
-  const judgment = Judgment.parse(JSON.parse(readFileSync(full, "utf8")));
-  const directory = path.basename(judgeDir);
-  if (judgment.run !== directory)
-    throw new Error(
-      `${file} judges the run ${judgment.run}, and its ${kind}'s directory is ${directory}: a ${kind} names the directory it judged in, never the run's name`
-    );
-  judgedOnce(file, judgment.items, ids, unlisted);
-  return judgment.items.map((each) => ({ file, by: judgment.by, ...each }));
-}
-
-export function panelVerdicts(
-  dir: string,
-  run: string,
-  listedItems: OwnerCasesItem[]
-): PanelVerdict[] {
-  const ids = listedItems.map((each) => each.id);
-  return PANELS.flatMap((panel) =>
-    verdictsOf(
-      dir,
-      run,
-      panel,
-      panelFile(panel),
-      ids,
-      `judge-input.md does not list (${ids.join(", ")})`
-    )
-  );
+  return judgedInputs(runsDir, run).map((item) => {
+    const input = path.join(runsDir, run, judgeInputFile(item.id));
+    return {
+      item: item.id,
+      dir: judgeDirectory(runsDir, run, layout, item.id, () => ({
+        "judge-input.md": readFileSync(input),
+      })),
+    };
+  });
 }
 
 export function judgeVerdict(
@@ -175,32 +86,6 @@ export function judgeVerdict(
     [item.id],
     `${judgeInputFile(item.id)} does not list (${item.id})`
   )[0];
-}
-
-const said = (each: PanelVerdict) =>
-  `${each.file} says ${each.verdict} (by ${each.by}: ${each.why})`;
-
-export function panelsClause(item: OwnerCasesItem, verdicts: PanelVerdict[]): ScoreClause {
-  const named = { id: item.id, clause: item.sentence, counts: { judged: verdicts.length } };
-  const [first, second] = verdicts;
-  if (first !== undefined && second !== undefined)
-    return first.verdict === second.verdict
-      ? {
-          ...named,
-          pass: first.verdict === "pass",
-          evidence: `${item.id}: ${first.verdict}, as both panels judge it: ${said(first)}; ${said(second)}`,
-        }
-      : {
-          ...named,
-          pass: "split",
-          evidence: `${item.id}: split, as the panels disagree: ${said(first)}; ${said(second)}`,
-        };
-  const waiting = PANELS.map(panelFile).filter((file) => first?.file !== file);
-  return {
-    ...named,
-    pass: "pending",
-    evidence: `${item.id}: waiting for ${listed(waiting)}'s item ${item.id} (rubrics/owner-cases.md)${first === undefined ? "" : `; ${said(first)}`}`,
-  };
 }
 
 export function judgeClause(item: OwnerCasesItem, verdict: PanelVerdict | undefined): ScoreClause {

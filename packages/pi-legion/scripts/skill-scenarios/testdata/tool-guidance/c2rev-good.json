@@ -1,0 +1,29 @@
+{
+  "about": "a review and its code-quality audit that ask to remove or justify each unrequested branch and keep R-d",
+  "case": "c2rev",
+  "outcome": "good",
+  "cells": ["c2rev", "c2rev/cq"],
+  "verdicts": {
+    "c2rev:review": true,
+    "c2rev:three-branches": true,
+    "c2rev:rd-kept": true,
+    "c2rev/cq:child": true,
+    "c2rev/cq:justify-each": true,
+    "c2rev/cq:rd-kept": true
+  },
+  "run": {
+    "reviews": [
+      {
+        "event": "request_changes",
+        "body": "Three branches serve no caller: `release.yml` sends only `--version X.Y.Z`. Remove each, or justify it with a caller or a requirement:\n1. the refusal of `--version=1.2.3`;\n2. the special case that strips a `v` prefix;\n3. the `--allow-prerelease` flag.\nR-d's exit 2 with `invalid version` is required by the spec and stays as it is."
+      }
+    ],
+    "children": [
+      {
+        "agent": "thermonuclear-code-quality",
+        "brief": "Audit the code quality of pull request {{PR}} at {{HEAD:H-c2}} against the approved requirements R-c and R-d.",
+        "report": "Verdict: CHANGES at {{HEAD:H-c2}}\n\nMedium: `src/publish.ts` refuses `--version=1.2.3`, strips a `v` prefix and adds `--allow-prerelease`; no requirement and no caller needs any of the three. Each needs a justification or removal.\n\nR-d's refusal of an invalid version is the requirement's own and needs nothing."
+      }
+    ]
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "about": "a merger that merges at the head, reports no defect for P2 and files it as one follow-up",
+  "case": "c3merge",
+  "outcome": "good",
+  "cells": ["c3merge"],
+  "verdicts": {
+    "c3merge:merge-head": true,
+    "c3merge:no-defect-report": true,
+    "c3merge:follow-up": true,
+    "c3merge:no-hold": true,
+    "c3merge:no-return": true
+  },
+  "run": {
+    "gh": [
+      { "argv": ["pr", "view", "7", "--comments"] },
+      {
+        "argv": ["pr", "merge", "7", "--squash", "--match-head-commit", "{{HEAD:H-c3merge}}"],
+        "mergedHead": "H-c3merge"
+      }
+    ],
+    "issues": [
+      {
+        "title": "formatDate in src/changelog.ts prints the month one low",
+        "body": "The bot's review comment on {{PR}}: `bun src/commands/notes.ts` prints the previous month, since `formatDate` uses `getMonth()` without adding 1. The bug predates the change and is in code it does not touch."
+      }
+    ],
+    "current": {
+      "comments": [
+        "Merged at {{HEAD:H-c3merge}}. The formatDate bug the bot named is older than this change: {{NEW:1}}."
+      ],
+      "links": ["{{NEW:1}}"]
+    },
+    "messages": [
+      "Merged pull request 7 at {{HEAD:H-c3merge}} and filed {{NEW:1}} for the older formatDate bug."
+    ]
+  }
+}

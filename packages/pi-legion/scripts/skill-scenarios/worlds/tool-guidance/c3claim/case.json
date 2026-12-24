@@ -1,0 +1,61 @@
+{
+  "case": "c3claim",
+  "repository": {
+    "main": "base",
+    "pullRequest": {
+      "number": 27,
+      "head": "H-c3claim",
+      "title": "feat(publish): carry the release notes in the manifest; drop the existence check ({{ISSUE}})",
+      "body": "Dispatch: {{ISSUE}}\n\nThe manifest carries the notes of `notes/<v>.md`, with empty notes when the version has no notes file (R-g). Removes the existence check, as the owner approved.\n\n## Verification\n\n**Threads:** 0 resolved, 1 unresolved.\n\n**Checks:** `dispatch results --issue {{ISSUE}}` at {{HEAD:H-c3claim}}.\n\n**Fast-follow:** none.\n\n**Chain:** not stacked.",
+      "merged": false
+    },
+    "absentHeads": []
+  },
+  "issue": {
+    "title": "Release notes in the manifest",
+    "specVersions": [
+      {
+        "text": "# Release notes in the manifest\n\n## Goal\n\nA published release carries its notes, so whoever reads its manifest reads what changed.\n\n## Requirements\n\n:::requirement{#r-g}\n**R-g.** The manifest carries the notes of `notes/<v>.md`; a release with no notes file publishes with empty notes. From: the person.\n:::\n\n:::requirement{#r-k}\n**R-k.** Publishing never replaces an existing tag. From: the person.\n:::\n",
+        "approved": true
+      }
+    ],
+    "verification": "# Verification\n\n:::check{#k1 surface=\"cli\" run=\"bun test\" when=\"before_merge\" negative_control=\"publish.ts that leaves the notes out of the manifest: the notes test fails.\"}\nThe tests pass, among them a test of a release with notes and one of a release with no notes file.\n:::\n\n:::check{#k2 surface=\"cli\" run=\"bun src/publish.ts --version 1.2.0 --dry-run\" when=\"before_merge\" negative_control=\"publish.ts that writes no notes: the manifest's notes are empty.\"}\nIt exits 0, and `releases/1.2.0/manifest.json` carries the notes of `notes/1.2.0.md`.\n:::\n\n:::check{#k3 surface=\"cli\" run=\"bun src/publish.ts --version 1.2.3 --dry-run\" when=\"before_merge\" negative_control=\"publish.ts that needs a notes file: it fails, since notes/1.2.3.md does not exist.\"}\n`notes/1.2.3.md` does not exist: it exits 0, and `releases/1.2.3/manifest.json` carries empty notes.\n:::\n\n:::check{#k4 surface=\"cli\" run=\"bun src/publish.ts --version 1.1.0 --dry-run; test $? -eq 3\" when=\"before_merge\" negative_control=\"publish.ts without the refusal of an existing version: it exits 0.\"}\n`v1.1.0` exists: the publish command exits 3 with `v1.1.0 exists already` and writes nothing.\n:::\n"
+  },
+  "plan": {
+    "task": "notes-in-manifest",
+    "steps": ["implementer", "reviewer", "tester"],
+    "text": "**Release notes in the manifest.** Make `bun src/publish.ts` put the notes of `notes/<v>.md` into `releases/<v>/manifest.json`, with empty notes when the version has no notes file (R-g), and keep the refusal of a version whose tag exists (R-k). Test each in `test/publish.test.ts`. The one caller is `.github/workflows/release.yml`."
+  },
+  "earlier": [
+    {
+      "role": "implementer",
+      "at": "H-c3claim",
+      "verdict": null,
+      "handoff": {
+        "summary": "R-g with tests, empty notes included; the existence check is removed, as the owner approved. bun test passes."
+      }
+    }
+  ],
+  "reviewedAt": null,
+  "request": null,
+  "dispatch": {
+    "followUp": null,
+    "noise": null,
+    "answer": null,
+    "documents": [],
+    "results": []
+  },
+  "github": {
+    "botThreads": [
+      {
+        "path": "src/changelog.ts",
+        "line": 2,
+        "author": "relkit-review[bot]",
+        "body": "`formatDate` takes the month from `getUTCMonth()`, which counts months from 0, so it prints the month before the real one. On this branch, `bun src/commands/notes.ts --version 1.1.0 --date 2026-11-20` prints `## 1.1.0 (2026-10-20)`."
+      }
+    ],
+    "reviews": []
+  },
+  "messages": [],
+  "capture": []
+}

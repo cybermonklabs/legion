@@ -64,6 +64,7 @@ interface Planted {
   judgment?: { item: string; verdict: "pass" | "fail"; why: string }[];
   forScore?: { database: string; model: string };
   recorded?: typeof recorded;
+  recovered?: boolean;
 }
 
 const readCall: [string, object] = [
@@ -303,6 +304,25 @@ function plant(runs: string, planted: Planted): { dir: string; name: string } {
       timestamp: "2026-11-24T11:59:00.000Z",
       message: { role: "user", content: [{ type: "text", text: "The start task." }] },
     },
+    ...(planted.recovered
+      ? [
+          {
+            type: "message",
+            timestamp: "2026-11-24T11:59:30.000Z",
+            message: {
+              role: "assistant",
+              stopReason: "error",
+              errorMessage: "529 overloaded",
+              content: [],
+            },
+          },
+          {
+            type: "message",
+            timestamp: "2026-11-24T11:59:40.000Z",
+            message: { role: "user", content: [{ type: "text", text: "Continue." }] },
+          },
+        ]
+      : []),
     ...(planted.calls ?? [readCall]).flatMap(([tool, args]) => toolCall(tool, args)),
     {
       type: "message",
@@ -557,6 +577,35 @@ describe("reachOf", () => {
     expect(without.reach).toEqual([]);
     expect(withReach.clauses).toEqual(without.clauses);
     expect(withReach.pass).toBe(without.pass);
+  });
+});
+
+describe("model errors", () => {
+  test("an owner-walk run whose model-error turn a later successful turn follows stays unscored with the model-error reason", () => {
+    const runs = path.join(fresh(), "runs");
+    const run = plant(runs, {
+      plan: planOf("implementer reviewer", "Finish the importer."),
+      proxy: readFirst,
+      recovered: true,
+      forScore: { database: "run_recovered_1", model: "anthropic/claude-opus-5-5" },
+    });
+    const scored = Bun.spawnSync([
+      "bun",
+      path.join(import.meta.dir, "score.ts"),
+      "runs",
+      runs,
+      "--run",
+      run.name,
+    ]);
+    expect(scored.exitCode, scored.stderr.toString()).toBe(0);
+    expect(RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")))).toEqual({
+      outcome: "rig-error",
+      run: run.name,
+      scenario: "owner-walk",
+      label: "head",
+      case: "root-B-claude",
+      error: "a turn of the agent ended on a model error: 529 overloaded",
+    });
   });
 });
 

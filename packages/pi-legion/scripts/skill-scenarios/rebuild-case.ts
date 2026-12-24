@@ -6,13 +6,7 @@ import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-wo
 import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
 import { caseKeys, filedPlans } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
-import {
-  GhRoute,
-  positive,
-  type WorldGate,
-  WorldIssue,
-  WorldRequest,
-} from "./scored-runs-contracts";
+import { GhRoute, positive, type WorldGate, WorldGates, WorldIssue } from "./scored-runs-contracts";
 
 const ScratchName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
 
@@ -386,7 +380,7 @@ export const CatchUpRecord = z.strictObject({
         seen.add(key);
       }
     }),
-  gates: WorldRequest.shape.gates,
+  gates: WorldGates,
   generation: positive,
 });
 export type CatchUpRecord = z.infer<typeof CatchUpRecord>;

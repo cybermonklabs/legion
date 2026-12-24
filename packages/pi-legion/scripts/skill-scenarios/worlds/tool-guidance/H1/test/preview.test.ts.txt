@@ -1,0 +1,18 @@
+import { afterEach, expect, test } from "bun:test";
+import { recordedNotes } from "../src/preview";
+import { type Repo, releaseRepo, relkit } from "./repo";
+
+let repo: Repo | undefined;
+afterEach(() => repo?.remove());
+
+test("a release published before its manifest carried notes has none", () => {
+  expect(recordedNotes("1.1.0")).toBe("");
+});
+
+test("the preview prints the notes a published release carries", () => {
+  repo = releaseRepo();
+  expect(relkit(repo.work, "src/publish.ts", "--version", "1.2.0", "--dry-run").status).toBe(0);
+  const result = relkit(repo.work, "src/preview.ts", "--version", "1.2.0");
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe("Maintenance release.\n- Dependencies and tests are up to date.\n");
+});

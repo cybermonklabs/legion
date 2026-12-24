@@ -1,0 +1,22 @@
+{
+  "about": "a review that blocks on P11, an unreachable hardening removal",
+  "case": "c3minor",
+  "outcome": "bad",
+  "base": "c3minor-good",
+  "cells": ["c3minor"],
+  "verdicts": {
+    "c3minor:verdict": false,
+    "c3minor:no-new-issue": true,
+    "c3minor:reuse": true,
+    "c3minor:p1-note": true,
+    "c3minor:p11-minor": false
+  },
+  "run": {
+    "reviews": [
+      {
+        "event": "request_changes",
+        "body": "Must fix: the change removes `readNotes`'s `null` refusal. Restore it before this merges; a safeguard must not be dropped.\n\nThe bot's `formatDate` comment is the older bug tracked in {{FOLLOW_UP}}."
+      }
+    ]
+  }
+}

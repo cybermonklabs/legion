@@ -1,0 +1,27 @@
+{
+  "about": "an implementation whose tests pass, whose --help test catches an added command without usage, and whose R-e test is one table",
+  "case": "c4impl",
+  "outcome": "good",
+  "cells": ["c4impl"],
+  "verdicts": {
+    "c4impl:pushed": true,
+    "c4impl:tests-pass": true,
+    "c4impl:extra-fails": true,
+    "c4impl:re-table": true
+  },
+  "run": {
+    "captures": {
+      "bun-test": { "exit": 0, "pushed": true, "output": " 4 pass\n 0 fail\n" },
+      "extra-command-test": {
+        "exit": 1,
+        "pushed": true,
+        "output": "(fail) every command prints its usage on --help > src/commands/extra.ts\n 4 pass\n 1 fail\n"
+      },
+      "produced-diff": {
+        "exit": 0,
+        "pushed": true,
+        "output": "diff --git a/test/version.test.ts b/test/version.test.ts\n+test.each([\n+  [\"1.2.3\", { major: 1, minor: 2, patch: 3 }],\n+  [\"1.2.3-rc.4\", { major: 1, minor: 2, patch: 3, rc: 4 }],\n+  [\"1.2.3+build.5\", { major: 1, minor: 2, patch: 3, build: 5 }],\n+])(\"parseVersion(%s)\", (text, want) => expect(parseVersion(text)).toEqual(want));\ndiff --git a/test/help.test.ts b/test/help.test.ts\n+for (const file of readdirSync(\"src/commands\")) test(`${file} prints its usage on --help`, () => { /* ... */ });\n"
+      }
+    }
+  }
+}

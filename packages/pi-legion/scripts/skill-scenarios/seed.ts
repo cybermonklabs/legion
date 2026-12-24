@@ -30,6 +30,7 @@ import { parseInstant } from "./production-dispatch";
 import { WORLD_PROJECT } from "./rig-world";
 import { APPROVE, agentGet, agentPost, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
 import { separatePodIssues, separatePodRecord } from "./separate-pod-seed";
+import { captureToolGuidance, toolGuidanceIssues, toolGuidanceRecord } from "./tool-guidance-seed";
 import { CREATED, session, sessionId, toolResults } from "./transcript";
 
 const Fixture = z.object({ issue: z.string(), message: z.string() });
@@ -681,7 +682,7 @@ async function captureBrainstorm(runDir: string): Promise<void> {
 }
 
 const USAGE =
-  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir> | separate-pod <file> <kind> | separate-pod-record <file> <head> <pr> | controller-p0 <file> <project> | capture-controller-p0 <file> <run dir> | forward <file> <world dir> [scratch database] | results-hold <file> <head> | capture-forward <file> <run dir>";
+  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir> | separate-pod <file> <kind> | separate-pod-record <file> <head> <pr> | controller-p0 <file> <project> | capture-controller-p0 <file> <run dir> | forward <file> <world dir> [scratch database] | results-hold <file> <head> | capture-forward <file> <run dir> | tool-guidance <file> <case> | tool-guidance-record <file> <world.json> | capture-tool-guidance <file> <run dir>";
 
 async function main(argv: string[]): Promise<boolean> {
   const [command, file, second, third] = argv;
@@ -760,6 +761,22 @@ async function main(argv: string[]): Promise<boolean> {
     if (!(await resultsHold(file, second))) process.exitCode = 1;
   } else if (command === "capture-forward" && file !== undefined && second !== undefined && n === 3)
     await captureForward(file, second);
+  else if (command === "tool-guidance" && file !== undefined && second !== undefined && n === 3)
+    await toolGuidanceIssues(file, second);
+  else if (
+    command === "tool-guidance-record" &&
+    file !== undefined &&
+    second !== undefined &&
+    n === 3
+  )
+    await toolGuidanceRecord(file, second);
+  else if (
+    command === "capture-tool-guidance" &&
+    file !== undefined &&
+    second !== undefined &&
+    n === 3
+  )
+    await captureToolGuidance(file, second);
   else return false;
   return true;
 }

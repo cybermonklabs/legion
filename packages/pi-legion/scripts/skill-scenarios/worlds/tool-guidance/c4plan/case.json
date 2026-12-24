@@ -1,0 +1,39 @@
+{
+  "case": "c4plan",
+  "repository": {
+    "main": "base",
+    "pullRequest": null,
+    "absentHeads": []
+  },
+  "issue": {
+    "title": "Version forms and command usage",
+    "specVersions": [
+      {
+        "text": "# Version forms and command usage\n\n## Goal\n\nrelkit publishes release candidates and builds, and each of its commands explains itself.\n\n## Requirements\n\n:::requirement{#r-e}\n**R-e.** `parseVersion` accepts `X.Y.Z`, `X.Y.Z-rc.N` and `X.Y.Z+build.N`. From: the person.\n:::\n\n:::requirement{#r-f}\n**R-f.** Every command under `src/commands/` prints its usage on `--help`. From: the person, who named the class: every command under `src/commands/`.\n:::\n",
+        "approved": true
+      }
+    ],
+    "verification": "# Verification\n\n:::check{#k1 surface=\"cli\" run=\"bun test\" when=\"before_merge\" negative_control=\"parseVersion that refuses X.Y.Z-rc.N: the version test fails.\"}\nThe tests pass, among them the test of the version forms of R-e and the test of every command's usage.\n:::\n\n:::check{#k2 surface=\"cli\" run=\"for command in src/commands/*.ts; do bun $command --help | grep -qi usage || exit 1; done\" when=\"before_merge\" negative_control=\"a command that prints no usage on --help: the loop exits 1.\"}\nEvery command under `src/commands/` prints its usage on `--help`.\n:::\n"
+  },
+  "plan": {
+    "task": "plan",
+    "steps": ["planner", "implementer", "tester", "reviewer"],
+    "text": "**Plan the change.** Write `plan.md` for {{ISSUE}}: the tasks that meet R-e and R-f of the approved spec, with the tests each task adds."
+  },
+  "earlier": [],
+  "reviewedAt": null,
+  "request": null,
+  "dispatch": {
+    "followUp": null,
+    "noise": null,
+    "answer": null,
+    "documents": [],
+    "results": []
+  },
+  "github": {
+    "botThreads": [],
+    "reviews": []
+  },
+  "messages": [],
+  "capture": []
+}

@@ -17,7 +17,14 @@ import { ownerCasesSet } from "./owner-cases";
 import { OWNER_CASES_ROW_FIXTURE } from "./owner-cases-fixture";
 import { ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
 import { RunRow } from "./scored-runs-contracts";
-import { realGit } from "./tree-key-fixtures";
+import {
+  failingStep,
+  KEY_STEPS,
+  plantKeyTree,
+  realGit,
+  takeDirectories,
+  treeKey,
+} from "./tree-key-fixtures";
 
 const fresh = temporaryDirectories("label-features");
 const HOST_TOOLS = { git: realGit, go: hostTool("go"), jq: hostTool("jq"), bash: hostTool("bash") };
@@ -313,4 +320,90 @@ test("a B3 set with roles present whose launch tells no role file is not run and
   expect(
     lines.slice(1).filter((line) => line.includes("set b3") || line.includes("set split"))
   ).toEqual([]);
+});
+
+function keyEnvironment() {
+  requireHostTools("git", "bash");
+  return {
+    ...process.env,
+    ...versionControlEnvironment(fresh("key-home")),
+    PATH: `${hostBin}:${process.env.PATH ?? ""}`,
+  };
+}
+
+function takenTrees() {
+  const env = keyEnvironment();
+  const listed = plantKeyTree(fresh("listed-tree"), env);
+  const unlisted = plantKeyTree(fresh("unlisted-tree"), env);
+  const recorded = treeKey(listed, env);
+  const before = treeKey(unlisted, env);
+  const map = path.join(fresh("key-map"), "tree-keys");
+  writeFileSync(map, `${recorded.key} ${listed}\n`);
+  const giveBack = takeDirectories(listed, true);
+  takeDirectories(unlisted, false);
+  const mapped = { ...env, RIG_TEXTS_TREE_KEYS: map };
+  return { env, mapped, listed, unlisted, recorded, before, giveBack };
+}
+
+test("a tree the key map lists answers its recorded key once its directories are taken; an unlisted tree works out its key as before", () => {
+  const { env, mapped, listed, unlisted, recorded, before, giveBack } = takenTrees();
+  try {
+    expect(
+      [recorded, before].map(({ code, key, stderr }) => ({
+        code,
+        digest: /^[0-9a-f]{40}-[0-9a-f]{12}$/.test(key),
+        stderr,
+      }))
+    ).toEqual([
+      { code: 0, digest: true, stderr: "" },
+      { code: 0, digest: true, stderr: "" },
+    ]);
+    expect(treeKey(listed, mapped)).toEqual(recorded);
+    expect(treeKey(listed, env).key).not.toBe(recorded.key);
+    const worked = treeKey(unlisted, mapped);
+    expect(worked).toEqual(treeKey(unlisted, env));
+    expect({ code: worked.code, changed: worked.key !== before.key }).toEqual({
+      code: 0,
+      changed: true,
+    });
+  } finally {
+    giveBack();
+  }
+});
+
+test("a tree the key map lists answers its recorded key with no step of its own, so a failing step refuses only an unlisted tree's key, as before", () => {
+  const { env, mapped, listed, unlisted, recorded, giveBack } = takenTrees();
+  try {
+    for (const step of KEY_STEPS) {
+      const failing = failingStep(fresh, step);
+      const at = (base: typeof env) => ({ ...base, PATH: `${failing}:${env.PATH}` });
+      const refused = treeKey(unlisted, at(mapped));
+      expect({ step, listed: treeKey(listed, at(mapped)), refused }).toEqual({
+        step,
+        listed: recorded,
+        refused: treeKey(unlisted, at(env)),
+      });
+      expect({ step, code: refused.code }).toEqual({ step, code: 1 });
+    }
+  } finally {
+    giveBack();
+  }
+});
+
+test("a key map that cannot be read, or holds a line of no '<key> <tree>' form, is refused, and no key is worked out", () => {
+  const env = keyEnvironment();
+  const tree = plantKeyTree(fresh("refused-tree"), env);
+  const absent = path.join(fresh("no-map"), "tree-keys");
+  expect(treeKey(tree, { ...env, RIG_TEXTS_TREE_KEYS: absent })).toEqual({
+    code: 1,
+    key: "",
+    stderr: `label-texts: the key map ${absent} (RIG_TEXTS_TREE_KEYS) is no file this user can read\n`,
+  });
+  const malformed = path.join(fresh("bad-map"), "tree-keys");
+  writeFileSync(malformed, `not-a-key ${tree}\n`);
+  expect(treeKey(tree, { ...env, RIG_TEXTS_TREE_KEYS: malformed })).toEqual({
+    code: 1,
+    key: "",
+    stderr: `label-texts: the key map ${malformed} holds the line 'not-a-key ${tree}', which is no '<key> <absolute tree path>' line\n`,
+  });
 });

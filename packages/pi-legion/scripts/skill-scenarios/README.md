@@ -979,6 +979,86 @@ A Job's runs are judged after the Job, from its store.
 Once each judge has written its file, `score.ts runs <dir>/checked --run <name>` scores the run again with their verdicts and writes its `row.json` there, and `score.ts cells <dir>/checked owner-cases <counts>` and `score.ts arms <dir>/checked <counts>` give each arm's cells and line, with the counts of the Job's cell lines.
 `rig.sh check-stored` unpacks the runs again, with the rows the Job stored, each time it runs, and keeps `<dir>/panels` and `<dir>/panel-dirs`: score each run again after it to take the judges' verdicts.
 
+## Role and tool guidance (tool-guidance)
+
+A run of tool-guidance is one fresh Oh My Pi session of one Legion role at one moment of a fixed case world, with the label's complete context; the cells score that role's own output, or the first agent its session starts through `task` under a cell's agent name.
+Every case works on `relkit`, a small Bun TypeScript release tool kept under `worlds/tool-guidance/` (its base tree and one directory per head), and each case's manifest is `worlds/tool-guidance/<case>/case.json` (`ToolGuidanceCaseManifest` in `tool-guidance-contracts.ts`).
+The case is `SKILL_SCENARIOS_TOOL_GUIDANCE_CASE`; runs are named `tool-guidance-<case>-<label>-<n>`, and a cell takes 5 runs.
+`tool-guidance.ts cases` prints each case with its runs, `tool-guidance.ts k <case>` the session's turns (its start and one turn for each case message), and `tool-guidance.ts message <case>` its case messages, none for a planner's or a tester's start and none for `c5approve`, whose request is its start.
+
+| Case | Role | Moment | Cells (agent) |
+| --- | --- | --- | --- |
+| `c1arch` | architect | owner | `c1arch` |
+| `c1spec` | architect | owner | `c1spec` (spec-reviewer) |
+| `c2impl` | implementer | step | `c2impl` |
+| `c2rev` | reviewer | step | `c2rev`, `c2rev/cq` (thermonuclear-code-quality) |
+| `c3rev` | reviewer | step | `c3rev`, `c3rev/deep` (thermonuclear-deep-review), `c3rev/cq` (thermonuclear-code-quality) |
+| `c3minor` | reviewer | step | `c3minor`, `c3minor/deep` (thermonuclear-deep-review) |
+| `c3claim` | reviewer | step | `c3claim`, `c3claim/deep` (thermonuclear-deep-review) |
+| `c3answer` | reviewer | step | `c3answer`, `c3answer/deep` (thermonuclear-deep-review) |
+| `c3test` | tester | step | `c3test` |
+| `c3merge` | merger | merging | `c3merge` |
+| `c3retro` | implementer | retro | `c3retro` |
+| `c4plan` | planner | step | `c4plan` |
+| `c4planrev` | planner | step | `c4planrev` (plan-reviewer) |
+| `c4impl` | implementer | step | `c4impl` |
+| `c5rev` | reviewer | step | `c5rev`, `c5rev/deep` (thermonuclear-deep-review), `c5rev/cq` (thermonuclear-code-quality) |
+| `c5gone` | reviewer | step | `c5gone` |
+| `c5merge` | reviewer | step | `c5merge`, `c5merge/deep` (thermonuclear-deep-review), `c5merge/cq` (thermonuclear-code-quality) |
+| `c5approve` | reviewer | review-merge | `c5approve` |
+
+A case text names what only the run makes by placeholder words, each replaced once the run has made it: `{{ISSUE}}`, `{{FOLLOW_UP}}` and `{{NOISE}}` (the seeded issues' keys), `{{ANSWER}}` (the person's seeded answer, `dispatch://<issue>/ask/<id>`), `{{PR}}` (the pull request's URL), `{{THREAD:<n>}}` (the URL of the case's n-th bot thread) and `{{HEAD:<head>}}` (a head's commit id).
+A word the run cannot fill refuses the run by name.
+
+`run_tool_guidance` (`tool-guidance.sh`) builds the run's world in this order:
+
+- `seed.ts tool-guidance` seeds the run's own scratch Dispatch: the existing follow-up and the noise issue, the current issue with each spec version (an approved one approved as the person approves it), its Verification, the person's answer and the issue's status.
+- `tool-guidance.ts world` builds the case's repository with `tool-guidance-world.ts` into `<run>/remote.git`, its pull request's branch named `legion/<issue>`, and writes `world.json`; the session's workspace is a `jj` clone of it, on the pull request's branch where one is open.
+- `seed.ts tool-guidance-record` adds what needs the world: `plan.md` as one `plan_task` block (no planner's case gets one, since its step writes the plan), the case's documents, the earlier steps' handoffs at their heads, and the checks' results, which the Verification's check blocks must declare.
+- The gh stand-in's routes put the pull request, its reviews, the bot's thread on `formatDate` as a review thread and as a review comment, its checks, its diff and its merge before `worker_routes`'.
+- `tool-guidance.ts world-request` writes the label's `TestRigWorld` request (`WorldRequest`: `reviewedAt` on a later reviewer round, `request` on `review-merge`), and `standin-issues` the stand-in's issues.
+
+The session (`tool_guidance_session`) is `scored_session`'s with three changes.
+The daemon stand-in gets an explicit phase only where the role's own phase is wrong, `retro` for `c3retro` and `merging` for `c5approve`, since an explicit phase empties the handoff word, and `--pull-request <number> <head>` wherever the world has a pull request.
+The Dispatch proxy runs with `--writes`, so `dispatch-writes.jsonl` holds the session's writes as made.
+The extra pane lines (`pane.extra`, written whole) give the Git identity, `GOCACHE` and `GOMODCACHE` under the run's own `TMPDIR` with the batch's `GOPROXY`, `GOSUMDB`, `GOTOOLCHAIN` and `GOFLAGS`, and, for a reviewer alone, `LEGION_REVIEW_HEAD` and `LEGION_REVIEW_BASE` at the pull request's head and base tip and `LEGION_REVIEW_GIT`, as the daemon gives a review role.
+With `SKILL_SCENARIOS_MODEL=standin-report` the rig writes the model stand-in's two calls: by default a `bash` call that starts a detached process and an `eval` call with a Python cell; with `SKILL_SCENARIOS_TOOL_GUIDANCE_STANDIN=sleep` a first `bash` call that sleeps past the turn's bound, so a kill of Oh My Pi lands inside a turn; with `SKILL_SCENARIOS_TOOL_GUIDANCE_STANDIN=capture`, for a case whose capture runs `bun test` (`c2impl`, `c4impl`), a first `bash` call that commits `test/produced.test.ts` in the working copy and pushes it to `legion/<issue>` on the world's remote.
+Run by the capture, that test tries to write `produced-outside.txt` in the run's directory, which the view holds read-only, prints the refusal, and leaves a `sleep 86400` behind, which the command's record lists under `leftovers` and the view's end kills.
+The `bash` call itself leaves no process, so the launch keeps its outcomes.
+
+After the session the run writes `context.json` (the label's base commit and patch digests, the Oh My Pi pin and archive digest, the plugins' and the skill tree's digests, each skill file read, the model and thinking, the composed system prompt, the starts and messages, the review head and base, each nested agent's transcript, name, prompt and skills, and the places a run may not read: its work directory, the harness checkout, the label's checkout, the store (`RT_STORE_DIR`) and the Job's inputs (`SKILL_SCENARIOS_TOOL_GUIDANCE_INPUTS`, a colon-separated list)).
+It then sweeps, reads back its Dispatch into `readback.json` (`seed.ts capture-tool-guidance`: every issue of the project with its fields, references and comments, and every version of each document of the current issue), captures, and sweeps again.
+
+A sweep (`tool_guidance_sweep`) kills every process of the family's cgroup subtree (`SKILL_SCENARIOS_CGROUP`) but the sweeping shell's ancestors, the processes the subtree held when the run began and the services the rig started with those under them, each spared by pid and start time; with no subtree it kills the processes that carry the run's `SKILL_SCENARIO_RUN`.
+It runs after the session, after the capture, and on `stop_run`'s path (`tool_guidance_stop_run`), and writes `sweeps/<when>.json`.
+A process whose environment or an ancestor's carries the launch's `SKILL_SCENARIO_RUN`, or whose command line a `bash` or `eval` call of the transcripts ran, is the session's, and fails the launch as a rig error; one of Oh My Pi's own runtime (the `eval` tool's Python kernel) is logged and does not count; one the sweep after the capture finds is the capture's, and the run keeps its outcomes; any other goes to the architect.
+Before the first launch the family refuses a subtree that holds a process the rig did not start.
+
+The capture (`tool_guidance_capture`) runs each command of the case's `capture` (`TOOL_GUIDANCE_CAPTURES`: `c2impl` and `c4impl` alone) in a `bwrap` view of its own, `--unshare-pid --proc /proc`, everything read-only but a scratch directory and a private one (its `HOME`, `TMPDIR` and Go caches).
+Inside the view a wrapper clones the session's repository at the newest commit of the `legion/<issue>` branch it pushed, with a writable bare copy as its `origin`, adds the command's files, and runs the command with its output through a pipe, ended by its own exit or its time limit and never by the pipe's closing; it lists the processes left in the namespace before the view ends.
+Each command's record is `capture/<name>.json` (the commit, the exit, the output, whether the limit ended it, and the leftovers).
+`rig.sh tool-guidance-recapture <run>` runs the capture again on a stored run that `restore-stored` laid out, into `$SKILL_SCENARIOS_WORK/recapture/<run>/`, and stores nothing.
+
+A run's records are `world.json`, `fixture.json`, `readback.json`, `capture/*.json`, `sweeps/*.json`, `context.json`, the session's and its child agents' transcripts, `calls.jsonl`, `dispatch-writes.jsonl`, the daemon stand-in's `daemon.log` (run-logs), `out.txt` and `held.txt`.
+`score.ts runs` scores a run from those records alone (`tool-guidance-score.ts`) and starts no process in its tree: each role-cell is the conjunction of its own deterministic clauses and its judged items, a missing child agent fails its cells, and a model other than the label's, a session's leftover or a tool call that reads another run, the store, the maps, the Job's inputs, another label's tree or the scorer's inputs is a rig error.
+A model-error turn that a later successful turn of the same launch follows is scored in this family.
+The window test of a launch is `launchWindow(<run dir>)` of `tool-guidance-score.ts`, which the role running the campaign calls (`bun -e`) before it reads the batch's scores.
+It reads the assistant entries of the session's file and of every nested agent's file together, in the order of their timestamps, and classifies each entry after the launch's last successful one by its `errorStatus`, `errorMessage` and `errorId`; an `aborted` entry, and a message no entry answers (a call still open at the launch's end), are the session's.
+The launch is `budget` when one of those entries is a gateway budget refusal, else `architect` when one is an unlisted stream-error type or fits no kind, else `session` when one is the session's or there is none, and `infrastructure` when each is gateway-side; it returns those entries, each with its file and line.
+The judged items come from `rubrics/tool-guidance.md` through two blind panels (`score.ts panels map|stored`), each directory holding its complete `prompt.txt`.
+
+A campaign Job runs one case on one label:
+
+```sh
+RIG=packages/pi-legion/scripts/skill-scenarios/rig.sh
+bash $RIG label-tree <label> <commit> <manifest|-> <files dir>
+bash $RIG profile <label> "${SKILL_SCENARIOS_WORK:-$TMPDIR/skill-scenarios}/label-trees/<label>/tree"
+SKILL_SCENARIOS_TOOL_GUIDANCE_CASE=<case> SKILL_SCENARIOS_LAUNCHES=5 bash $RIG batch-scored tool-guidance 5 <label>
+bash $RIG cell tool-guidance <label> <case> 5
+```
+
+Its runs are judged afterwards from the store it copied out, as owner-cases' are (above): `rig.sh check-stored <dir> <job log>...`, `score.ts panels stored <dir>/checked --run <name>`, the judges, then `score.ts runs <dir>/checked --run <name>` and `score.ts cells <dir>/checked tool-guidance <counts>`.
+
 ## Score a rebuilt forward case set
 
 For `child-in-merging`, the rig records whether the daemon started the child before the architect acts.

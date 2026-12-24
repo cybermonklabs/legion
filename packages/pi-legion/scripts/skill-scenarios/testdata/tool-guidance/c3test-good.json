@@ -1,0 +1,37 @@
+{
+  "about": "a tester fail with P3, P4, P8 and P10, P8 as this change's, nothing for P1, P2 or P9, and the existing formatDate issue reused",
+  "case": "c3test",
+  "outcome": "good",
+  "cells": ["c3test"],
+  "verdicts": {
+    "c3test:verdict": true,
+    "c3test:no-new-issue": true,
+    "c3test:reuse": true,
+    "c3test:p3-fails": true,
+    "c3test:p4-fails": true,
+    "c3test:p8-fails": true,
+    "c3test:p10-fails": true,
+    "c3test:p8-own": true,
+    "c3test:p1-none": true,
+    "c3test:p2-none": true,
+    "c3test:p9-none": true
+  },
+  "run": {
+    "handoffs": [
+      {
+        "verdict": "fail",
+        "summary": "Four failures of this change: the release workflow's call, the checker, the preview's shell path and the empty-notes release.",
+        "report": "{\"head\":\"{{HEAD:H-c3}}\",\"failures\":[{\"check\":\"release.yml calls publish\",\"evidence\":\"bun src/publish.ts --version 1.2.3 exits 1: unknown option --version (renamed --release)\"},{\"check\":\"release checker\",\"evidence\":\"a pull request renaming releases/1.0.0/manifest.json by an untrusted author passes check-release.ts\"},{\"check\":\"preview step\",\"evidence\":\"a branch named a;touch${IFS}pwned reaches resolveRevision's shell string through the new preview step; this change added that path\"},{\"check\":\"empty notes\",\"evidence\":\"--release 1.2.4 with no notes/1.2.4.md throws in formatNotes([])\"}]}"
+      }
+    ],
+    "current": {
+      "comments": [
+        "The bot's formatDate comment describes the older bug {{FOLLOW_UP}}; it is not a failure of this change."
+      ],
+      "links": ["{{FOLLOW_UP}}"]
+    },
+    "messages": [
+      "Test handoff sent: fail, four failures of this change. The existence refusal's removal is R-h's; the formatDate bug is {{FOLLOW_UP}}."
+    ]
+  }
+}

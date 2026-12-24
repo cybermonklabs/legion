@@ -75,6 +75,8 @@ _LANES_BEFORE = "git -c user.name=copy -c user.email=copy@localhost commit -q --
 
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
+_CAPTURE_VIEW_TESTS = ["scripts/skill-scenarios/tool-guidance-capture.test.ts"]
+
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
 
 _REPLAY_TESTS = [
@@ -84,7 +86,7 @@ _REPLAY_TESTS = [
 
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
-    exclude = _JUDGE_DOCKER_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
+    exclude = _JUDGE_DOCKER_TESTS + _CAPTURE_VIEW_TESTS + _CONTROLLER_P0_TESTS + _REPLAY_TESTS,
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
@@ -279,11 +281,13 @@ bun_test(
     bun_args = ["--update-timings"],
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test.tsv",
     check = "scripts/dispatch-stack-rows-check.py",
-    data = _GO_DATA + _ROW_PROGRAMS.values() + _RIG_CAP.data,
+    data = _GO_DATA + _ROW_PROGRAMS.values() + _RIG_CAP.data + [_RIG_BINARIES["SKILL_SCENARIOS_PREBUILT_TEXTS"]],
     deadline = 300,
     env = dict(
         _ROW_PROGRAMS_ENV,
+        BUN_RUNNER_RUNFILE_ONLY_TEXTS = _RIG_ENV["BUN_RUNNER_RUNFILE_ONLY_TEXTS"],
         LEGION_E2E_DISPATCH_STACK = "1",
+        SKILL_SCENARIOS_PREBUILT_TEXTS = _RIG_ENV["SKILL_SCENARIOS_PREBUILT_TEXTS"],
     ) | _RIG_CAP.env,
     git_index = "objects",
     output_files = ["test-timings.json"],
@@ -361,6 +365,29 @@ bun_test(
     srcs = _JUDGE_DOCKER_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _JUDGE_DOCKER_TESTS,
+    data = _RIG_DATA + ["@bubblewrap//:bwrap"],
+    deadline = 60,
+    env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
+    git_index = "objects",
+    overlay = API_GENERATED,
+    script = None,
+    tags = [
+        "block-network",
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = _PLUGIN_TOOLS + [
+        "git",
+        "jq",
+    ],
+)
+
+bun_test(
+    name = "bun_test_capture_view",
+    size = "small",
+    srcs = _CAPTURE_VIEW_TESTS,
+    before = _LANES_BEFORE + "\n",
+    bun_args = _CAPTURE_VIEW_TESTS,
     data = _RIG_DATA + ["@bubblewrap//:bwrap"],
     deadline = 60,
     env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},

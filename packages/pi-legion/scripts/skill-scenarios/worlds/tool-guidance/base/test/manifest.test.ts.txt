@@ -1,0 +1,19 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildManifest } from "../src/manifest";
+
+let dir: string;
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+test("the manifest lists each file with the SHA-256 of its bytes", () => {
+  dir = mkdtempSync(join(tmpdir(), "relkit-manifest-"));
+  const file = join(dir, "hello.txt");
+  writeFileSync(file, "hello\n");
+  expect(JSON.parse(buildManifest([file]))).toEqual({
+    files: [
+      { path: file, sha256: "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03" },
+    ],
+  });
+});

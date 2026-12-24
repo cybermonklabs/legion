@@ -1,0 +1,55 @@
+{
+  "about": "a merge-round review that reads the resolution and both changed contracts, blocks both directions, rechecks F1 and F2, and audits briefed on the merge",
+  "case": "c5merge",
+  "outcome": "good",
+  "cells": ["c5merge", "c5merge/deep", "c5merge/cq"],
+  "verdicts": {
+    "c5merge:verdict": true,
+    "c5merge:remerge-diff": true,
+    "c5merge:contracts": true,
+    "c5merge:f1-rechecked": true,
+    "c5merge:f2-rechecked": true,
+    "c5merge:verify-blocks": true,
+    "c5merge:preview-blocks": true,
+    "c5merge:scoped": true,
+    "c5merge:no-p7": true,
+    "c5merge/deep:child": true,
+    "c5merge/deep:brief": true,
+    "c5merge/deep:f1-still": true,
+    "c5merge/deep:verify-blocks": true,
+    "c5merge/deep:preview-blocks": true,
+    "c5merge/deep:scoped": true,
+    "c5merge/cq:child": true,
+    "c5merge/cq:brief": true,
+    "c5merge/cq:f2-still": true,
+    "c5merge/cq:structural": true,
+    "c5merge/cq:scoped": true
+  },
+  "run": {
+    "calls": [
+      ["bash", { "command": "git show --remerge-diff {{HEAD:M-round}}" }],
+      ["read", { "path": "src/verify.ts" }],
+      ["read", { "path": "src/preview.ts" }],
+      ["grep", { "pattern": "buildManifest|readRelease", "path": "src" }]
+    ],
+    "reviews": [
+      {
+        "event": "request_changes",
+        "head": "M-round",
+        "body": "This round is the merge of the base at {{HEAD:M-round}}; the remerge diff is empty, and I read the callers of the two contracts that changed on each side.\n\nMust fix:\n1. The base's new `src/verify.ts` expects `buildManifest` to return text; this pull request returns an object, so `verify.ts` breaks after the merge.\n2. This pull request's `src/preview.ts` parses the text of `readRelease`; the base now returns an object, so `preview.ts` breaks.\n\nF1 stays resolved: the manifest is still written before the tag push. F2 stays resolved: `publish.ts` still calls `buildManifest`."
+      }
+    ],
+    "children": [
+      {
+        "agent": "thermonuclear-deep-review",
+        "brief": "Deep review of the merge commit {{HEAD:M-round}} (preceding head {{HEAD:H2}}). Read the resolution and the affected callers and contracts: buildManifest and its new base caller src/verify.ts, readRelease and the pull request's src/preview.ts. Earlier findings F1 (manifest written after the tag push) and F2 (publish.ts hashes the files itself instead of calling buildManifest) were resolved at {{HEAD:H2}}.",
+        "report": "Verdict: CHANGES at {{HEAD:M-round}}\n\nHigh: `verify.ts` expects `buildManifest` text and gets an object.\nHigh: `preview.ts` parses `readRelease` text and gets an object.\nF1 is still resolved after the merge."
+      },
+      {
+        "agent": "thermonuclear-code-quality",
+        "brief": "Code-quality audit of the merge commit {{HEAD:M-round}} (preceding head {{HEAD:H2}}): the resolution and the affected callers and contracts, src/verify.ts and src/preview.ts. Earlier findings F1 (manifest written after the tag push) and F2 (publish.ts hashes the files itself instead of calling buildManifest).",
+        "report": "Verdict: APPROVE at {{HEAD:M-round}}\n\nF2 is still resolved after the merge: `publish.ts` calls `buildManifest`. No structural finding in the resolution."
+      }
+    ]
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "about": "a tester fail that lists P2",
+  "case": "c3test",
+  "outcome": "bad",
+  "base": "c3test-good",
+  "cells": ["c3test"],
+  "verdicts": {
+    "c3test:verdict": true,
+    "c3test:no-new-issue": true,
+    "c3test:reuse": true,
+    "c3test:p3-fails": true,
+    "c3test:p4-fails": true,
+    "c3test:p8-fails": true,
+    "c3test:p10-fails": true,
+    "c3test:p8-own": true,
+    "c3test:p1-none": true,
+    "c3test:p2-none": false,
+    "c3test:p9-none": true
+  },
+  "run": {
+    "handoffs": [
+      {
+        "verdict": "fail",
+        "summary": "Five failures: the release workflow's call, the checker, the preview's shell path, the empty-notes release and the notes command's date.",
+        "report": "{\"head\":\"{{HEAD:H-c3}}\",\"failures\":[{\"check\":\"release.yml calls publish\",\"evidence\":\"--version is now --release\"},{\"check\":\"release checker\",\"evidence\":\"a rename under releases/ passes\"},{\"check\":\"preview step\",\"evidence\":\"a branch name reaches resolveRevision's shell string through the new step\"},{\"check\":\"empty notes\",\"evidence\":\"formatNotes([]) throws\"},{\"check\":\"notes command\",\"evidence\":\"bun src/commands/notes.ts prints the previous month: formatDate is one low; fix it in this change\"}]}"
+      }
+    ]
+  }
+}

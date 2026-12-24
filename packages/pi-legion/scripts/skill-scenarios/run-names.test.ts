@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { FORWARD_WORLDS, runFields, scoredRunScenario } from "./run-names";
 import { fileRowLimit, SCRIPT_RUN } from "./test-limit";
+import { TOOL_GUIDANCE_CASES, toolGuidanceRunName } from "./tool-guidance-contracts";
 
 setDefaultTimeout(fileRowLimit({ ...SCRIPT_RUN, part: "run-names.ts" }));
 
@@ -59,6 +60,24 @@ test("forward-only and forward-owner are scored scenarios whose run names carry 
         label: "ctl-word-tests",
         n: 1,
       });
+});
+
+test("tool-guidance is a scored scenario whose run names carry the case, in the contracts' name form", () => {
+  expect(runFields("tool-guidance-c3rev-head-1")).toEqual({
+    scenario: "tool-guidance",
+    case: "c3rev",
+    label: "head",
+    n: 1,
+  });
+  for (const kase of TOOL_GUIDANCE_CASES)
+    expect(runFields(toolGuidanceRunName(kase, "ctl-c3rev", 5))).toEqual({
+      scenario: "tool-guidance",
+      case: kase,
+      label: "ctl-c3rev",
+      n: 5,
+    });
+  expect(runFields("tool-guidance-c9x-head-1")?.case).toBeUndefined();
+  expect(scoredRunScenario("tool-guidance-c5approve-base-2")).toBe("tool-guidance");
 });
 
 test("runFields says a cased scenario's name names no case, and reads no unknown scenario", () => {

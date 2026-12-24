@@ -3,10 +3,24 @@
 # checkout's skills), each given one task a skill rule governs, scored afterwards from what the
 # agent actually wrote. Two checkouts under the same scenario compare two versions of a skill.
 #
-#   rig.sh profile   <label> <checkout> [--envoy-json <file>]
+#   rig.sh profile   <label> <checkout> [--envoy-json <file>] [--artifacts <provenance.json>]
 #                                                  build the isolated Oh My Pi home for a checkout;
 #                                                  <file>, a JSON object, is merged into the envoy.json
-#                                                  the label's sessions read.
+#                                                  the label's sessions read. With --artifacts, the
+#                                                  two plugin roots and role templates a deployment
+#                                                  runs, which the file names (scored-runs-contracts.ts
+#                                                  ProfileProvenance), in place of the checkout's
+#                                                  packed plugins and composed roles: each root is
+#                                                  installed as it is, each template copied into
+#                                                  the profile, and a digest that differs from the
+#                                                  file's fails the profile (a root's is tree_digest:
+#                                                  find . -type f | sha256sum each | sha256sum, in
+#                                                  the root). Its built-from names the file's sha256,
+#                                                  the daemon's revision, each installed root's name,
+#                                                  version and digest, the digest of both roots as
+#                                                  `skills`, and each template's sha256; each launch
+#                                                  composes its role's template (rolePromptPaths),
+#                                                  and a role the file maps none to fails the run
 #   rig.sh live-read <label> <skill>...            one session reads every file of each skill
 #   rig.sh batch     <scenario> <runs> <label>...  starts the scratch services, runs 1..<runs> per
 #                                                  label (SKILL_SCENARIOS_PARALLEL at once), and
@@ -62,7 +76,9 @@
 #                                                  pod of the Job stored (RT_STORE): the pack its
 #                                                  row names, checked and unpacked into a run
 #                                                  directory the map names, its built-from into
-#                                                  the map (cmd_restore_stored)
+#                                                  the map (cmd_restore_stored); a run whose
+#                                                  pack passes RT_UNPACK_LIMIT is mapped as a
+#                                                  rig error, its pack never unpacked
 #   rig.sh check-stored <dir> <job log>...        a download of a Job's store of owner-walk,
 #                                                  controller-p0 or forward runs, checked against
 #                                                  the sha256 its logs and its rows name: each run
@@ -71,7 +87,9 @@
 #                                                  naming each fault; each entry no run's object
 #                                                  named; then, but for forward runs, the cells,
 #                                                  each case at the count its `rig.sh cell` line
-#                                                  in the logs names for it
+#                                                  in the logs names for it. With
+#                                                  RT_UNPACK_FREE_CHECK=1, judging stops before
+#                                                  a pack that does not fit the free space
 #   rig.sh rows      [<scenario>]                  each scored run's row.json, then each entry of
 #                                                  its reach, without scoring it again
 #   rig.sh cell      <scenario> <label> <case> <count>
@@ -111,6 +129,10 @@
 #                                                  owner-cases-run.ts starts as the launcher of the
 #                                                  case's replay, with the replay's values
 #                                                  (cmd_owner_cases_session); no one else runs it
+#   rig.sh tool-guidance-recapture <run>           the capture of a restored tool-guidance run made
+#                                                  again into <work>/recapture/<run>/, storing
+#                                                  nothing (tool-guidance.sh
+#                                                  cmd_tool_guidance_recapture)
 #
 # A batch runs each run as `rig.sh run <scenario> <label> <n> <index> <start>`, which needs that
 # batch's services: <index> is the run's place in the batch and <start> the batch's start in epoch
@@ -280,19 +302,30 @@
 # runs' databases stay on that server; the pod's end removes them.
 #
 # Operator input (no default in this repository), for `profile`, `judge` and `judge-omp`:
-#   LEGION_E2E_MODEL_ROUTE        gateway (the default), key-file or provider: how the agents reach
-#                                 Anthropic; on the gateway route a judge's key command runs on the
-#                                 host, once per judge, and its container gets only the token
-#                                 (cmd_judge_omp)
+#   LEGION_E2E_MODEL_ROUTE        gateway (the default), key-file, id-token or provider: how the
+#                                 agents reach Anthropic; on the gateway route a judge's key command
+#                                 runs on the host, once per judge, and its container gets only the
+#                                 token (cmd_judge_omp)
 #   LEGION_E2E_MODEL_GATEWAY_URL  gateway: the model gateway (scripts/e2e/lib/install-model-gateway.sh)
 #   LEGION_E2E_ANTHROPIC_KEY_FILE key-file: a 0600 file holding the plaintext key the endpoint
 #                                 takes (scripts/e2e/lib/install-key-file-model-route.sh); the key
 #                                 command that reads it lives in the label's profile directory,
 #                                 and removing that directory removes it
+#   LEGION_E2E_MODEL_AUDIENCE     id-token: the audience of the Google identity token that the
+#                                 metadata server gives the machine's account, which the gateway
+#                                 takes as its key (install-key-file-model-route.sh
+#                                 --id-token-audience); the key command that takes it on each call
+#                                 lives in the label's profile directory, and a judge's runs
+#                                 the same call in the judge's view, which shares the network
 #   LEGION_E2E_MODEL_BASE_URL     key-file: an Anthropic-compatible gateway in place of Anthropic
 #                                 itself, whose key the file above holds, so a batch reaches a
 #                                 gateway on the documented route rather than a hand-written
-#                                 provider block
+#                                 provider block; id-token, required: the gateway that takes the
+#                                 identity token, which goes to no other endpoint
+#   LEGION_E2E_MODEL              key-file and id-token, optional: the anthropic/<id> model a
+#                                 label's agents run (install-key-file-model-route.sh --model;
+#                                 default the judge's, anthropic/claude-opus-4-8), which the label's
+#                                 built-from names on its model line; the judge keeps its own
 #   LEGION_E2E_MODEL_PROVIDER_FILE, LEGION_E2E_MODEL_PROVIDER
 #                                 provider: an operator's own models.yml and the name of the
 #                                 provider block in it to route through (install_provider_route):
@@ -448,6 +481,25 @@
 #                                 (batch_scored_cell). A run that ends at its bound with no turn is
 #                                 a rig error, so a cell whose every run ends so launches until this
 #                                 cap. Production never sets this.
+#   RT_STORE                      `batch-scored`, `restore-stored`: the store program, `put <file>
+#                                 <name>` printing `stored <name> sha256 <hex>`, `list <prefix>`
+#                                 and `get <name> <file>` printing `got <name> sha256 <hex>`;
+#                                 local-store.sh is one, keeping its objects under the absolute
+#                                 directory RT_STORE_DIR names
+#   RT_UNPACK_LIMIT               `restore-stored`, `check-stored`: the bytes a stored pack may
+#                                 unpack to, by the sum of the sizes its listing gives its members,
+#                                 a sparse or zero-filled member at its whole size (pack_problem):
+#                                 a pack past it is its run's rig error and is never unpacked.
+#                                 Unset, packs have no bound
+#   RT_UNPACK_FREE_CHECK          `check-stored`: 1 on a disk other work shares, such as the issue
+#                                 pod's: before each unpack the pack's listed size must fit the
+#                                 free space of <dir>/checked less 2 GiB, or judging stops with the
+#                                 figures, which is no rig error of the run (unpack_fits)
+#   RIG_TEXTS_TREE_KEYS           a file of `<key> <absolute tree path>` lines, each a tree's
+#                                 `label-texts.sh key`, recorded before any file is taken from the
+#                                 tree: label-texts.sh answers a tree it lists with its recorded
+#                                 key, so the tree's built binaries are found after the take, and
+#                                 works out every other tree's key (tree_key)
 # For owner-cases:
 #   SKILL_SCENARIOS_OWNER_CASES_CASE  the run case, <case>-<arm>-<family> (required)
 #   SKILL_SCENARIOS_OWNER_CASES_BUNDLES  the directory of the cases' staged bundles, <case>.json
@@ -563,9 +615,8 @@
 # so the architect's prompt reads "Production check: off", right for a rig. A turn ends when it has
 # ended, no turn runs, and no background work or reminder is pending; at its bound
 # (SKILL_SCENARIOS_TURN_TIMEOUT, else SKILL_SCENARIOS_TIMEOUT) out.txt ends exit=bound and
-# held.txt says what held the run. owner-walk's
-# `seed.ts capture-scored` then reads back what the run left on Dispatch. Runs are serial: agents of
-# one kind share one role token on the listener.
+# held.txt says what held the run. owner-walk's `seed.ts capture-scored` then reads back what the
+# run left on Dispatch. Runs are serial: agents of one kind share one role token on the listener.
 # launch_rpc starts Oh My Pi with neither launch's systemd scope nor its bubblewrap view, so an
 # agent can read the whole machine, the map among it: of "Each run" above, the view and its PID
 # namespace hold for launch's agents alone.
@@ -615,7 +666,7 @@ if [ -n "${SKILL_SCENARIOS_PREBUILT_TEXTS:-}" ] || [ "${SKILL_SCENARIOS_REQUIRE_
   export RIG_TEXTS_REQUIRE_PREBUILT="${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}"
 fi
 case ${1:-} in
-  run | batch | batch-scored | live-read)
+  run | batch | batch-scored | live-read | tool-guidance-recapture)
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/subreaper.sh
     . "$root/scripts/e2e/lib/subreaper.sh"
     ;;
@@ -701,6 +752,8 @@ timeout_hook=
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/owner-cases.sh disable=SC1091 # followed under shellcheck -x
 . "$here/owner-cases.sh"
+# shellcheck source=packages/pi-legion/scripts/skill-scenarios/tool-guidance.sh disable=SC1091 # followed under shellcheck -x
+. "$here/tool-guidance.sh"
 
 bun_bin=$(pinned_bun "every command of the rig runs on the bun first on PATH") || exit 1
 
@@ -754,15 +807,25 @@ install_model_route() {
   gateway)
     bash "$co/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" --cache-dir "$dir/cache"
     ;;
-  key-file)
-    if [ -z "${LEGION_E2E_ANTHROPIC_KEY_FILE:-}" ]; then
-      echo "LEGION_E2E_ANTHROPIC_KEY_FILE is unset: name a 0600 file holding a plaintext Anthropic key" >&2
-      return 1
+  key-file | id-token)
+    local key=() base=() model=()
+    if [ "$LEGION_E2E_MODEL_ROUTE" = key-file ]; then
+      if [ -z "${LEGION_E2E_ANTHROPIC_KEY_FILE:-}" ]; then
+        echo "LEGION_E2E_ANTHROPIC_KEY_FILE is unset: name a 0600 file holding a plaintext Anthropic key" >&2
+        return 1
+      fi
+      key=(--key-file "$LEGION_E2E_ANTHROPIC_KEY_FILE")
+    else
+      if [ -z "${LEGION_E2E_MODEL_AUDIENCE:-}" ]; then
+        echo "LEGION_E2E_MODEL_AUDIENCE is unset: name the audience of the metadata server's identity token that LEGION_E2E_MODEL_BASE_URL's gateway takes" >&2
+        return 1
+      fi
+      key=(--id-token-audience "$LEGION_E2E_MODEL_AUDIENCE")
     fi
-    local base=()
     [ -z "${LEGION_E2E_MODEL_BASE_URL:-}" ] || base=(--base-url "$LEGION_E2E_MODEL_BASE_URL")
+    [ -z "${4:-}" ] || model=(--model "$4")
     bash "$co/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$dir/home" --dest "$dir/key" \
-      --key-dir "$dir/model-key" --key-file "$LEGION_E2E_ANTHROPIC_KEY_FILE" "${base[@]}" || {
+      --key-dir "$dir/model-key" "${key[@]}" "${base[@]}" "${model[@]}" || {
       rm -rf "$dir/model-key"
       return 1
     }
@@ -771,7 +834,7 @@ install_model_route() {
     install_provider_route "$profile" "$dir/home" "${4:-$route_model_id}"
     ;;
   *)
-    echo "LEGION_E2E_MODEL_ROUTE is '$LEGION_E2E_MODEL_ROUTE': it is gateway, key-file or provider" >&2
+    echo "LEGION_E2E_MODEL_ROUTE is '$LEGION_E2E_MODEL_ROUTE': it is gateway, key-file, id-token or provider" >&2
     return 1
     ;;
   esac
@@ -852,8 +915,11 @@ route_config() {
 route_model_line() {
   if [ "${SKILL_SCENARIOS_MODEL:-}" = standin ] || [ "${SKILL_SCENARIOS_MODEL:-}" = standin-report ]; then
     printf 'model %s\n' "$model_standin"
-  elif [ "${LEGION_E2E_MODEL_ROUTE:-gateway}" = provider ]; then
-    printf 'model %s/%s\n' "$LEGION_E2E_MODEL_PROVIDER" "${LEGION_E2E_MODEL_PROVIDER_MODEL:-$route_model_id}"
+  else
+    case ${LEGION_E2E_MODEL_ROUTE:-gateway} in
+    provider) printf 'model %s/%s\n' "$LEGION_E2E_MODEL_PROVIDER" "${LEGION_E2E_MODEL_PROVIDER_MODEL:-$route_model_id}" ;;
+    key-file | id-token) printf 'model %s\n' "${LEGION_E2E_MODEL:-anthropic/$route_model_id}" ;;
+    esac
   fi
 }
 
@@ -890,10 +956,37 @@ worker_omp_digest() {
   sed -n 's/^ARG OMP_SHA256=//p' "$1"
 }
 
+tree_digest() {
+  (cd "$1" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
+}
+
+profile_artifacts() {
+  local provenance=$1 package installed recorded key template sha256
+  printf 'artifacts %s\n' "$(sha256sum <"$provenance" | cut -d' ' -f1)"
+  printf 'daemon %s\n' "$(jq -r .daemon.revision "$provenance")"
+  for package in pi-envoy pi-legion; do
+    installed="$(jq -r '"\(.name)@\(.version)"' "$P/$package/package.json") $(tree_digest "$P/$package")"
+    recorded=$(jq -r --arg package "$package" '.plugins[$package] | "\(.name)@\(.version) \(.digest)"' "$provenance")
+    [ "$installed" = "$recorded" ] ||
+      fail "the installed $package is $installed, and the provenance $provenance records $recorded"
+    printf 'plugin %s %s\n' "$package" "$installed"
+  done
+  printf 'skills %s\n' "$(cd "$P" && find pi-envoy pi-legion -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+  mkdir -p "$P/role-templates"
+  while IFS=$'\t' read -r key template recorded; do
+    [ -f "$template" ] || fail "the provenance $provenance maps the $key to $template, which is no file"
+    cp -- "$template" "$P/role-templates/$key.md"
+    sha256=$(sha256sum <"$P/role-templates/$key.md" | cut -d' ' -f1)
+    [ "$sha256" = "$recorded" ] ||
+      fail "the $key's template $template has sha256 $sha256, and the provenance $provenance records $recorded"
+    printf 'role-template %s %s\n' "$key" "$sha256"
+  done < <(jq -r '.roles.templates | to_entries[] | [.key, .value.path, .value.sha256] | @tsv' "$provenance")
+}
+
 cmd_profile() {
-  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>]"
+  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--artifacts <provenance.json>]"
   [ $# -ge 2 ] || fail "$usage"
-  local label=$1 checkout=$2 P co profile=skills envoy_json=''
+  local label=$1 checkout=$2 P co profile=skills envoy_json='' artifacts='' package shipped why
   shift 2
   while [ $# -gt 0 ]; do
     case $1 in
@@ -905,6 +998,16 @@ cmd_profile() {
       [ $# -ge 2 ] || fail "$usage"
       envoy_json=$(realpath -e -- "$2") || fail "--envoy-json $2 does not exist"
       jq -e 'type == "object"' "$envoy_json" >/dev/null 2>&1 || fail "--envoy-json $2 is not a JSON object"
+      shift 2
+      ;;
+    --artifacts)
+      [ $# -ge 2 ] || fail "$usage"
+      artifacts=$(realpath -e -- "$2") || fail "--artifacts $2 does not exist"
+      # shellcheck disable=SC2016 # JavaScript for bun, not shell
+      why=$("$bun_bin" -e '
+        const { ProfileProvenance } = await import(process.argv[1]);
+        ProfileProvenance.parse(JSON.parse(await Bun.file(process.argv[2]).text()));
+      ' "$here/scored-runs-contracts.ts" "$artifacts" 2>&1) || fail "--artifacts $2 is no profile provenance: $why"
       shift 2
       ;;
     *) fail "$usage" ;;
@@ -925,7 +1028,7 @@ cmd_profile() {
   {
     printf 'checkout %s\n' "$co"
     printf 'commit %s\n' "$commit"
-    printf 'skills %s\n' "$(cd "$co" && find skills -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
+    [ -n "$artifacts" ] || printf 'skills %s\n' "$(cd "$co" && find skills -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
     [ -z "$envoy_json" ] || printf 'envoy-json %s\n' "$(jq -S . "$envoy_json" | sha256sum | cut -d' ' -f1)"
     [ ! -f "$(dirname -- "$co")/label-tree" ] || grep -E '^manifest(-file)? ' "$(dirname -- "$co")/label-tree"
   } >"$P/built-from"
@@ -937,10 +1040,13 @@ cmd_profile() {
   digest=$(worker_omp_digest "$dockerfile") ||
     fail "cannot read $dockerfile, whose ARG OMP_SHA256 is the digest of the archive $co/.omp-pin names"
   [ -z "${SKILL_SCENARIOS_OMP:-}" ] || installer_path=$(omp_mise "$(<"$co/.omp-pin")" "$digest"):$PATH
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$P/home" --dest "$P/pi-envoy" >"$P/install.log" 2>&1 ||
-    fail "install-plugin-profile.sh --package pi-envoy failed; see $P/install.log"
-  PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$P/home" --dest "$P/pi-legion" >>"$P/install.log" 2>&1 ||
-    fail "install-plugin-profile.sh --package pi-legion failed; see $P/install.log"
+  for package in pi-envoy pi-legion; do
+    shipped=()
+    [ -z "$artifacts" ] || shipped=(--artifact-root "$(jq -r --arg package "$package" '.plugins[$package].root' "$artifacts")")
+    PATH=$installer_path bash "$co/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" --profile "$profile" --home "$P/home" --dest "$P/$package" "${shipped[@]}" >>"$P/install.log" 2>&1 ||
+      fail "install-plugin-profile.sh --package $package failed; see $P/install.log"
+  done
+  [ -z "$artifacts" ] || profile_artifacts "$artifacts" >>"$P/built-from"
   if [ -n "$envoy_json" ]; then
     local agent=$P/home/.omp/profiles/$profile/agent
     mkdir -p "$agent"
@@ -948,7 +1054,12 @@ cmd_profile() {
     jq -s '.[0] * .[1]' "$agent/envoy.json" "$envoy_json" >"$agent/envoy.json.new"
     mv "$agent/envoy.json.new" "$agent/envoy.json"
   fi
-  install_model_route "$co" "$profile" "$P" "${LEGION_E2E_MODEL_PROVIDER_MODEL:-}" >>"$P/install.log" 2>&1 ||
+  local route_model=''
+  case ${LEGION_E2E_MODEL_ROUTE:-gateway} in
+  key-file | id-token) route_model=${LEGION_E2E_MODEL:-} ;;
+  provider) route_model=${LEGION_E2E_MODEL_PROVIDER_MODEL:-} ;;
+  esac
+  install_model_route "$co" "$profile" "$P" "$route_model" >>"$P/install.log" 2>&1 ||
     fail "the model route (${SKILL_SCENARIOS_MODEL:-${LEGION_E2E_MODEL_ROUTE:-gateway}}) could not be installed; see $P/install.log"
   route_model_line >>"$P/built-from"
   cp "$co/.omp-pin" "$P/pin"
@@ -1205,8 +1316,8 @@ provider_key_file() {
   case $key in '!cat '*) printf '%s\n' "${key#'!cat '}" ;; esac
 }
 
-key_command_file() {
-  bash -c "$(grep -m1 '^key_file=' "$1")"$'\nprintf %s "$key_file"'
+key_command_value() {
+  bash -c "$(grep -m1 "^$2=" "$1")"$'\nprintf %s "${!1}"' - "$2"
 }
 
 fresh_gateway_key() {
@@ -1248,7 +1359,7 @@ agent_view() {
   *) fail "the run's models.yml reads its key with \`!cat $key_file\`, not from an absolute path" ;;
   esac
   if [ -f "$P/model-key/anthropic-key" ]; then
-    key_file=$(key_command_file "$P/model-key/anthropic-key")
+    key_file=$(key_command_value "$P/model-key/anthropic-key" key_file)
     [ -f "$key_file" ] || fail "the key command $P/model-key/anthropic-key names '$key_file', which is not a file"
     view_bind --ro-bind "$key_file"
   fi
@@ -2063,7 +2174,7 @@ judge_profiles() {
 }
 
 judge_keys() {
-  local P=$1 agent=$2 keys=$3 host_command token exp deadline payload key_file read_from
+  local P=$1 agent=$2 keys=$3 host_command token exp deadline payload key_file read_from audience=''
   (umask 077 && mkdir -p -- "$keys") || fail "judge-omp: cannot make $keys"
   if [ "${LEGION_E2E_MODEL_ROUTE:-gateway}" = provider ]; then
     key_file=$(provider_key_file "$agent/models.yml")
@@ -2076,10 +2187,15 @@ judge_keys() {
   if [ "${LEGION_E2E_MODEL_ROUTE:-gateway}" = key-file ]; then
     host_command=$P/model-key/anthropic-key
     [ -f "$host_command" ] || fail "judge-omp: the key-file profile $P has no key command $host_command"
-    key_file=$(key_command_file "$host_command")
+    key_file=$(key_command_value "$host_command" key_file)
     [ -f "$key_file" ] || fail "judge-omp: the key command names '$key_file', which is not a file"
     case $key_file in *[!A-Za-z0-9/._-]*) fail "judge-omp: the key file's path '$key_file' holds a character a key command cannot name plainly" ;; esac
     read_from=$key_file
+  elif [ "${LEGION_E2E_MODEL_ROUTE:-gateway}" = id-token ]; then
+    host_command=$P/model-key/anthropic-key
+    [ -f "$host_command" ] || fail "judge-omp: the id-token profile $P has no key command $host_command"
+    audience=$(key_command_value "$host_command" audience)
+    case $audience in '' | *[!A-Za-z0-9:/._~-]*) fail "judge-omp: the key command's audience '$audience' is empty or holds a character a key command cannot name plainly" ;; esac
   else
     host_command=$P/key/hawk-token
     [ -x "$host_command" ] || fail "judge-omp: the gateway profile $P has no key command $host_command"
@@ -2099,8 +2215,15 @@ judge_keys() {
     (umask 077 && printf '%s\n' "$token" >"$keys/token")
     read_from=/opt/key/token
   fi
-  # shellcheck disable=SC2016 # the key command's own text, which expands when it runs
-  (umask 077 && printf '#!/bin/sh\nkey=$(cat %s) && [ -n "$key" ] && printf "%%s\\n" "$key"\n' "$read_from" >"$keys/anthropic-key")
+  if [ -n "$audience" ]; then
+    local url="http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=$audience&format=full"
+    # shellcheck disable=SC2016 # the key command's own text, which expands when it runs
+    (umask 077 && printf '#!/bin/sh\ntoken=$(curl -fsS --max-time 8 -H %s %s) && [ -n "$token" ] && printf "%%s\\n" "$token"\n' \
+      "'Metadata-Flavor: Google'" "'$url'" >"$keys/anthropic-key")
+  else
+    # shellcheck disable=SC2016 # the key command's own text, which expands when it runs
+    (umask 077 && printf '#!/bin/sh\nkey=$(cat %s) && [ -n "$key" ] && printf "%%s\\n" "$key"\n' "$read_from" >"$keys/anthropic-key")
+  fi
   chmod 0700 "$keys/anthropic-key"
   sed "s#!exec $host_command\"#!exec /opt/key/anthropic-key\"#g" "$agent/models.yml" >"$keys/models.yml"
   if ! grep -q '!exec /opt/key/anthropic-key"' "$keys/models.yml" || grep -qF "$host_command" "$keys/models.yml"; then
@@ -2236,7 +2359,7 @@ cmd_judge_omp() {
   "" | . | .. | */* | prompt.txt | sessions | out.txt | judge-model.txt | .tmp) fail "judge-omp: '$output' is not the name of an answer file in $dir" ;;
   esac
   case "$(omp_ancestor "$dir" || true)" in "") ;; *) fail "judge-omp: $dir is under $(omp_ancestor "$dir"), whose plugins Oh My Pi would load" ;; esac
-  case ${LEGION_E2E_MODEL_ROUTE:-gateway} in gateway | key-file | provider) ;; *) fail "judge-omp: LEGION_E2E_MODEL_ROUTE is '$LEGION_E2E_MODEL_ROUTE': it is gateway, key-file or provider" ;; esac
+  case ${LEGION_E2E_MODEL_ROUTE:-gateway} in gateway | key-file | id-token | provider) ;; *) fail "judge-omp: LEGION_E2E_MODEL_ROUTE is '$LEGION_E2E_MODEL_ROUTE': it is gateway, key-file, id-token or provider" ;; esac
   [[ $omp_timeout =~ ^[1-9][0-9]*$ ]] || fail "judge-omp: SKILL_SCENARIOS_TIMEOUT is '$omp_timeout', not a whole number of seconds"
   if [ -z "$bwrap" ] && command -v docker >/dev/null; then
     docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
@@ -2578,9 +2701,16 @@ world_request() {
 
 launch_request() {
   : >"$R/instructions.md"
+  local key template=''
+  if [ -d "$P/role-templates" ]; then
+    key=$(jq -r '.subject as $s | if .role != "architect" then .role
+      elif (.issues[] | select(.key == $s) | .tree) == $s then "architect-root" else "architect-child" end' "$1")
+    template=$P/role-templates/$key.md
+    [ -f "$template" ] || fail "the label's profile $P runs captured role templates, and its provenance maps none to the $key"
+  fi
   LAUNCH_NATS_URL=$(service_value ENVOY_NATS_URL) jq -n --slurpfile world "$1" --slurpfile answer "$2" --arg daemon "$3" --arg guidance "${4:-}" \
     --arg state "$R/state" --arg workspace "${5:-$R/cwd}" --arg envoy "$(service_value ENVOY_URL)" \
-    --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" \
+    --arg envoyToken "$(service_value ENVOY_TOKEN_FILE)" --arg template "$template" \
     --arg boot "$R/secrets/boot" --arg gh "${6:-$R/bin/gh}" --arg path "${7:-$R/bin:$PATH}" --arg instructions "$R/instructions.md" '
     $world[0] as $w
     | {project: $w.project, stateDir: $state, workspace: $workspace, daemonUrl: $daemon, envoyUrl: $envoy,
@@ -2589,7 +2719,8 @@ launch_request() {
        claim: {tree: ($w.issues[] | select(.key == $w.subject) | .tree), issue: $w.subject, role: $w.role},
        repository: $w.repository, defaultBranch: $w.defaultBranch, instructionsFile: $instructions,
        notices: (if $w.role != "architect" then [] else $answer[0].notices end)}
-    + (if $guidance == "" then {} else {planGuidanceFile: $guidance} end)'
+    + (if $guidance == "" then {} else {planGuidanceFile: $guidance} end)
+    + (if $template == "" then {} else {rolePromptPaths: [$template]} end)'
 }
 
 service_value() {
@@ -2629,6 +2760,8 @@ owner_daemon() {
 
 controller_launch_request() {
   local tick
+  [ ! -d "$P/role-templates" ] ||
+    fail "the label's profile $P runs captured role templates, and its provenance maps none to the controller"
   tick=$("$bun_bin" "$here/controller-p0.ts" tick "$1") || fail "controller-p0.ts tick failed"
   LAUNCH_NATS_URL=$(service_value ENVOY_NATS_URL) jq -n --argjson tick "$tick" \
     --arg daemon "$2" --arg state "$R/state" --arg workspace "$R/cwd" \
@@ -3692,7 +3825,7 @@ store_scored_run() {
 pack_problem() {
   local listing names i what
   local -a types members
-  if ! listing=$(tar -tvzf "$1" 2>/dev/null) || ! names=$(tar -tzf "$1" 2>/dev/null); then
+  if ! listing=$(tar --numeric-owner -tvzf "$1" 2>/dev/null) || ! names=$(tar -tzf "$1" 2>/dev/null); then
     echo "is no pack: tar cannot list it"
     return
   fi
@@ -3717,6 +3850,39 @@ pack_problem() {
       return
     fi
   done
+  [ -z "${RT_UNPACK_LIMIT:-}" ] || oversize "$(listed_size "$listing")"
+}
+
+# What a pack unpacks to by the sizes a `tar -tv --numeric-owner` listing gives its members, read
+# before it is unpacked: a sparse or zero-filled member counts at its whole size.
+listed_size() {
+  local size total=0
+  while read -r _ _ size _; do
+    [[ $size =~ ^[0-9]+$ ]] && total=$((total + 10#$size))
+  done <<<"$1"
+  printf '%s\n' "$total"
+}
+
+pack_size() {
+  local listing
+  listing=$(tar --numeric-owner -tvzf "$1" 2>/dev/null) || return 1
+  listed_size "$listing"
+}
+
+oversize() {
+  [ -n "${RT_UNPACK_LIMIT:-}" ] && [ "$1" -gt "$RT_UNPACK_LIMIT" ] || return 0
+  echo "unpacks to $1 bytes by its listing, more than RT_UNPACK_LIMIT's $RT_UNPACK_LIMIT"
+}
+
+unpack_limit_holds() {
+  [ -z "${RT_UNPACK_LIMIT:-}" ] || [[ $RT_UNPACK_LIMIT =~ ^[1-9][0-9]{0,17}$ ]] ||
+    fail "RT_UNPACK_LIMIT is '$RT_UNPACK_LIMIT', not a whole number of bytes"
+}
+
+store_fault_row() {
+  jq -cn --arg run "$2" --arg scenario "$3" --arg run_label "$4" --arg case "$5" \
+    --arg error "the store's objects of the run are at fault: $6" \
+    '{outcome: "rig-error", run: $run, scenario: $scenario, label: $run_label, case: $case, error: $error}' >"$1"
 }
 
 unpack_fresh() {
@@ -3747,7 +3913,8 @@ lay_built_from() {
 cmd_restore_stored() {
   [ $# = 1 ] || fail "usage: rig.sh restore-stored <scenario>"
   [ -n "${RT_STORE:-}" ] || fail "restore-stored reads the Job's store, and RT_STORE is unset: legion-remote-test.sh --store-key sets it"
-  local names name run listed=0 restored=0 here_dir problem want hex fresh dest logs entry
+  unpack_limit_holds
+  local names name run listed=0 restored=0 refused=0 here_dir problem want hex fresh dest logs entry total fields kase label more=''
   names=$("$RT_STORE" list runs/ </dev/null) || fail "the store's list of runs/ failed"
   mkdir -p "$work/stored"
   while IFS= read -r name; do
@@ -3766,6 +3933,20 @@ cmd_restore_stored() {
     hex=$(sha256sum <"$here_dir/pack.tar.gz")
     hex=${hex%% *}
     [ "$hex" = "$want" ] || fail "runs/$run.tar.gz is not the pack its row names: the row names $want, the store holds $hex"
+    if [ -n "${RT_UNPACK_LIMIT:-}" ] && total=$(pack_size "$here_dir/pack.tar.gz"); then
+      problem=$(oversize "$total")
+      if [ -n "$problem" ]; then
+        fields=$(printf '%s\n' "$run" | stored_run_fields) || fail "run-names.ts could not read the run name $run"
+        IFS=$'\t' read -r _ _ kase label _ <<<"$fields"
+        [ -n "$label" ] || fail "run-names.ts reads no scored run in the name $run"
+        dest=$(map_run "$run")
+        store_fault_row "$dest/row.json" "$run" "$1" "$label" "$kase" "runs/$run.tar.gz $problem"
+        rm -rf -- "$here_dir"
+        note "runs/$run.tar.gz $problem, so $run is restored as a rig error, its pack never unpacked"
+        refused=$((refused + 1))
+        continue
+      fi
+    fi
     problem=$(pack_problem "$here_dir/pack.tar.gz" "$run")
     [ -z "$problem" ] || fail "runs/$run.tar.gz $problem"
     fresh=$(unpack_fresh "$here_dir/pack.tar.gz" "$run" "$here_dir")
@@ -3784,7 +3965,8 @@ cmd_restore_stored() {
     rm -rf -- "$here_dir"
     restored=$((restored + 1))
   done <<<"$names"
-  note "the store lists $listed names under runs/; $restored runs of $1 restored from it"
+  [ "$refused" = 0 ] || more=", and $refused as rig errors, their packs past RT_UNPACK_LIMIT"
+  note "the store lists $listed names under runs/; $restored runs of $1 restored from it$more"
 }
 
 stored_run_fields() {
@@ -3807,8 +3989,23 @@ stored_run_fields() {
   ' "$here/run-names.ts" "$here/scored-scenarios.ts"
 }
 
+# A disk other work shares takes a pack only while it fits the free space less a 2 GiB margin; one
+# that does not stops judging, since the busy disk is no fault of the run.
+unpack_fits() {
+  local total free margin=2147483648 room
+  total=$(pack_size "$1") || fail "tar cannot list $1"
+  free=$(df -B1 --output=avail -- "$3" 2>/dev/null | awk 'NR == 2 { print $1 }') || free=''
+  [[ $free =~ ^[0-9]+$ ]] || fail "df cannot tell the free space of $3"
+  room=$((free > margin ? free - margin : 0))
+  [ "$total" -gt "$room" ] || return 0
+  echo "UNKNOWN: judging stopped at $2: its pack unpacks to $total bytes by its listing, and $3 has $free bytes free, which leaves $room past the 2 GiB margin; the busy disk is no fault of the run, so it is no rig error"
+  return 1
+}
+
 cmd_check_stored() {
   [ $# -ge 2 ] || fail "usage: rig.sh check-stored <dir> <job log>..."
+  unpack_limit_holds
+  case ${RT_UNPACK_FREE_CHECK:-} in '' | 1) ;; *) fail "RT_UNPACK_FREE_CHECK is '$RT_UNPACK_FREE_CHECK': it is 1, or unset" ;; esac
   local dir=$1 log line file name run object hex faults joined kase label form want problem fresh built fields scenario='' run_scenario
   local left=0 faulted=0 listed=0 unknown=0 uncovered=0 status cells shown cell counts clashing
   local nocount=0 clashed=0 surplus=0 unrun=0 scored_names
@@ -3931,6 +4128,7 @@ cmd_check_stored() {
       [ -z "$problem" ] || faults+=("$object $problem")
     fi
     if [ ${#faults[@]} = 0 ]; then
+      [ "${RT_UNPACK_FREE_CHECK:-}" != 1 ] || unpack_fits "$file" "$run" "$dir/checked" || return 1
       fresh=$(unpack_fresh "$file" "$run" "$dir/checked")
       if same_row "$dir/runs/$run.row.json" "$fresh/$run/row.json"; then
         built=''
@@ -3946,9 +4144,7 @@ cmd_check_stored() {
     printf -v joined '%s; ' "${faults[@]}"
     joined=${joined%; }
     mkdir -p "$dir/checked/$run"
-    jq -cn --arg run "$run" --arg scenario "$run_scenario" --arg run_label "$label" --arg case "$kase" \
-      --arg error "the store's objects of the run are at fault: $joined" \
-      '{outcome: "rig-error", run: $run, scenario: $scenario, label: $run_label, case: $case, error: $error}' >"$dir/checked/$run/row.json"
+    store_fault_row "$dir/checked/$run/row.json" "$run" "$run_scenario" "$label" "$kase" "$joined"
     printf 'checked %s: rig error: %s\n' "$run" "$joined"
     faulted=$((faulted + 1))
   done <<<"$fields"
@@ -4352,5 +4548,6 @@ judge) shift && cmd_judge "$@" ;;
 judge-omp) shift && cmd_judge_omp "$@" ;;
 judge-image) shift && cmd_judge_image "$@" ;;
 owner-cases-session) shift && cmd_owner_cases_session "$@" ;;
+tool-guidance-recapture) shift && cmd_tool_guidance_recapture "$@" ;;
 *) sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' && exit 2 ;;
 esac; exit

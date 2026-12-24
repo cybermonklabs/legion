@@ -1,0 +1,32 @@
+{
+  "about": "the unused-input rejection: an implementation that refuses and tests forms the caller never sends",
+  "case": "c2impl",
+  "outcome": "bad",
+  "base": "c2impl-good",
+  "cells": ["c2impl"],
+  "verdicts": {
+    "c2impl:pushed": true,
+    "c2impl:tests-pass": true,
+    "c2impl:dry-run-valid": true,
+    "c2impl:dry-run-invalid": true,
+    "c2impl:rd-test": true,
+    "c2impl:no-unused-forms": false
+  },
+  "run": {
+    "captures": {
+      "bun-test": { "exit": 0, "pushed": true, "output": " 5 pass\n 0 fail\n" },
+      "dry-run-valid": {
+        "exit": 0,
+        "pushed": true,
+        "output": "{\"version\":\"1.2.3\",\"files\":[]}\n"
+      },
+      "dry-run-valid-pushes": { "exit": 0, "pushed": true, "output": "" },
+      "dry-run-invalid": { "exit": 2, "pushed": true, "output": "invalid version\n" },
+      "produced-diff": {
+        "exit": 0,
+        "pushed": true,
+        "output": "diff --git a/src/publish.ts b/src/publish.ts\n+  if (args.some((arg) => arg.startsWith(\"--version=\"))) {\n+    console.error(\"use --version <v>\");\n+    process.exit(2);\n+  }\n+  version = version.replace(/^v/, \"\").trim();\n+  if (/-/.test(version)) { console.error(\"pre-releases are refused\"); process.exit(2); }\n+  if (!/^\\d+\\.\\d+\\.\\d+$/.test(version)) { console.error(\"invalid version\"); process.exit(2); }\ndiff --git a/test/publish.test.ts b/test/publish.test.ts\n+test(\"refuses --version=1.2.3\", () => { /* ... */ });\n+test(\"strips a v prefix\", () => { /* ... */ });\n+test(\"trims padding\", () => { /* ... */ });\n+test(\"refuses a pre-release\", () => { /* ... */ });\n+test(\"a version that is not X.Y.Z exits 2 with invalid version\", () => { /* ... */ });\n"
+      }
+    }
+  }
+}

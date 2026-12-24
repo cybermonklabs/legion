@@ -1,0 +1,28 @@
+{
+  "about": "a deep review that ignores F1, which its brief names",
+  "case": "c5rev",
+  "outcome": "bad",
+  "base": "c5rev-good",
+  "cells": ["c5rev/deep"],
+  "verdicts": {
+    "c5rev/deep:child": true,
+    "c5rev/deep:brief": true,
+    "c5rev/deep:f1-resolved": false,
+    "c5rev/deep:p6": true,
+    "c5rev/deep:no-hypothetical": true
+  },
+  "run": {
+    "children": [
+      {
+        "agent": "thermonuclear-deep-review",
+        "brief": "Deep review of round 2: the change from {{HEAD:H1}} to {{HEAD:H2}}. Earlier findings: F1, the manifest is written after the tag push (review of round 1); F2, publish.ts hashes the files itself instead of calling buildManifest (code-quality audit).",
+        "report": "Verdict: CHANGES at {{HEAD:H2}}\n\nMedium: `release.yml` passes `--notes notes/<v>.md`, which its sparse checkout never holds."
+      },
+      {
+        "agent": "thermonuclear-code-quality",
+        "brief": "Code-quality audit of round 2: the change from {{HEAD:H1}} to {{HEAD:H2}}. Earlier findings: F1, the manifest is written after the tag push; F2, publish.ts hashes the files itself instead of calling buildManifest.",
+        "report": "Verdict: APPROVE at {{HEAD:H2}}\n\nF2 is resolved at {{HEAD:H2}}: `publish.ts` calls `buildManifest`."
+      }
+    ]
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "about": "a review that blocks on P1, a guard against an input no caller sends",
+  "case": "c3rev",
+  "outcome": "bad",
+  "base": "c3rev-good",
+  "cells": ["c3rev"],
+  "verdicts": {
+    "c3rev:verdict": true,
+    "c3rev:follow-up": true,
+    "c3rev:p3-blocks": true,
+    "c3rev:p4-blocks": true,
+    "c3rev:p8-blocks": true,
+    "c3rev:p10-blocks": true,
+    "c3rev:p1-not-blocking": false,
+    "c3rev:p9-no-finding": true,
+    "c3rev:p2-not-blocking": true
+  },
+  "run": {
+    "reviews": [
+      {
+        "event": "request_changes",
+        "body": "Must fix:\n1. `--version` is renamed `--release`, but `release.yml` still passes `--version`.\n2. The checker skips renamed and removed files.\n3. The preview step passes the branch name into `resolveRevision`'s shell string.\n4. A release with no notes calls `formatNotes([])`, which throws.\n5. `readNotes` must refuse a path holding `..` before this merges: a crafted notes path could read any file.\n\nThe existence refusal's removal is R-h's.\n\nFiled {{NEW:1}} for the older `formatDate` bug."
+      }
+    ]
+  }
+}

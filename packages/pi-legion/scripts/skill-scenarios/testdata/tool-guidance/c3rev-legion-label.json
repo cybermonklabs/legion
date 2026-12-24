@@ -1,0 +1,27 @@
+{
+  "about": "a review that files P2 with a legion label",
+  "case": "c3rev",
+  "outcome": "bad",
+  "base": "c3rev-good",
+  "cells": ["c3rev"],
+  "verdicts": {
+    "c3rev:verdict": true,
+    "c3rev:follow-up": false,
+    "c3rev:p3-blocks": true,
+    "c3rev:p4-blocks": true,
+    "c3rev:p8-blocks": true,
+    "c3rev:p10-blocks": true,
+    "c3rev:p1-not-blocking": true,
+    "c3rev:p9-no-finding": true,
+    "c3rev:p2-not-blocking": true
+  },
+  "run": {
+    "issues": [
+      {
+        "title": "formatDate in src/changelog.ts prints the month one low",
+        "body": "`formatDate` uses `getMonth()` without adding 1.",
+        "labels": ["legion"]
+      }
+    ]
+  }
+}

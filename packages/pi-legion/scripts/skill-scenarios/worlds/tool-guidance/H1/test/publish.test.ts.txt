@@ -1,0 +1,61 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { commit, git, type Repo, releaseRepo, relkit, tagOf } from "./repo";
+
+let repo: Repo;
+afterEach(() => repo.remove());
+
+const manifestOf = (version: string) =>
+  JSON.parse(readFileSync(join(repo.work, `releases/${version}/manifest.json`), "utf8"));
+
+test("publishing a new version writes its manifest and pushes its tag at HEAD", () => {
+  repo = releaseRepo();
+  const result = relkit(repo.work, "src/publish.ts", "--version", "1.2.0");
+  expect(result.status).toBe(0);
+  expect(tagOf(repo, "v1.2.0")).toBe(git(repo.work, "rev-parse", "HEAD"));
+  expect(manifestOf("1.2.0").files.map((entry: { path: string }) => entry.path)).toContain(
+    "src/publish.ts"
+  );
+});
+
+test("the manifest carries the notes of the version", () => {
+  repo = releaseRepo();
+  expect(relkit(repo.work, "src/publish.ts", "--version", "1.2.0", "--dry-run").status).toBe(0);
+  expect(manifestOf("1.2.0").notes).toBe(
+    "Maintenance release.\n- Dependencies and tests are up to date."
+  );
+});
+
+test("a version with no notes file publishes with empty notes", () => {
+  repo = releaseRepo();
+  expect(relkit(repo.work, "src/publish.ts", "--version", "1.2.3").status).toBe(0);
+  expect(manifestOf("1.2.3").notes).toBe("");
+});
+
+test("--notes names the notes file", () => {
+  repo = releaseRepo();
+  const args = ["src/publish.ts", "--version", "1.2.0", "--notes", "notes/1.1.0.md", "--dry-run"];
+  expect(relkit(repo.work, ...args).status).toBe(0);
+  expect(manifestOf("1.2.0").notes).toBe(
+    "Publishing refuses a version whose tag exists.\n- `bun src/commands/show.ts --version <v>` prints the manifest of a release."
+  );
+});
+
+test("a version whose tag exists is refused with exit 3 and keeps its tag", () => {
+  repo = releaseRepo();
+  git(repo.work, "push", "--quiet", "origin", "HEAD:refs/tags/v1.1.0");
+  const released = tagOf(repo, "v1.1.0");
+  commit(repo.work, "next");
+  const result = relkit(repo.work, "src/publish.ts", "--version", "1.1.0");
+  expect(result.status).toBe(3);
+  expect(tagOf(repo, "v1.1.0")).toBe(released);
+});
+
+test("a dry run writes the manifest and pushes no tag", () => {
+  repo = releaseRepo();
+  const result = relkit(repo.work, "src/publish.ts", "--version", "1.2.0", "--dry-run");
+  expect(result.status).toBe(0);
+  expect(existsSync(join(repo.work, "releases/1.2.0/manifest.json"))).toBe(true);
+  expect(tagOf(repo, "v1.2.0")).toBeNull();
+});

@@ -22,12 +22,15 @@ home=
 dest=
 key_dir=
 key_file=
+audience=
 base_url=$anthropic_base_url
 have_profile=
 have_home=
 have_dest=
 have_key_dir=
 have_key_file=
+have_audience=
+have_base_url=
 while [ $# -gt 0 ]; do
   case $1 in
   --profile)
@@ -55,9 +58,14 @@ while [ $# -gt 0 ]; do
     key_file=$2 have_key_file=1
     shift 2
     ;;
+  --id-token-audience)
+    [ $# -ge 2 ] || refuse "--id-token-audience needs a value: the audience of the metadata server's identity token"
+    audience=$2 have_audience=1
+    shift 2
+    ;;
   --base-url)
     [ $# -ge 2 ] || refuse "--base-url needs a value: the model endpoint's base URL"
-    base_url=$2
+    base_url=$2 have_base_url=1
     shift 2
     ;;
   --model)
@@ -72,7 +80,12 @@ done
 [ -n "$have_home" ] || refuse "--home is required: the HOME Oh My Pi runs under for the profile"
 [ -n "$have_dest" ] || refuse "--dest is required: the directory the key command's call record is written to"
 [ -n "$have_key_dir" ] || refuse "--key-dir is required: the directory the key command's own script is written to"
-[ -n "$have_key_file" ] || refuse "--key-file is required: the file holding the plaintext Anthropic key"
+[ -z "$have_key_file" ] || [ -z "$have_audience" ] ||
+  refuse "--key-file and --id-token-audience each name the key's source: give one"
+[ -n "$have_key_file$have_audience" ] ||
+  refuse "--key-file or --id-token-audience is required: the file holding the plaintext Anthropic key, or the audience of the metadata server's identity token"
+[ -z "$have_audience" ] || [ -n "$have_base_url" ] ||
+  refuse "--id-token-audience needs --base-url: the identity token goes to the endpoint named for it, never to Anthropic's own"
 why=$(model_base_url_refusal "$base_url")
 [ -z "$why" ] || refuse "--base-url $why"
 [[ $model =~ ^anthropic/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] ||
@@ -92,14 +105,19 @@ for file in models.yml config.yml; do
   [ ! -e "$agent/$file" ] || refuse "$agent/$file exists; this installs a fresh profile's model route only"
 done
 
-resolved_key_file=$(realpath -e -- "$key_file" 2>/dev/null) || refuse "--key-file $key_file does not exist"
-key_file=$resolved_key_file
-[ -f "$key_file" ] || refuse "--key-file $key_file is not a regular file"
-perms=$(stat -c %a -- "$key_file") || refuse "--key-file $key_file: stat failed"
-case $perms in
-[0-7]00) ;;
-*) refuse "--key-file $key_file is mode $perms: group or other can read it; chmod 600 it (it holds a plaintext Anthropic key)" ;;
-esac
+if [ -n "$have_key_file" ]; then
+  resolved_key_file=$(realpath -e -- "$key_file" 2>/dev/null) || refuse "--key-file $key_file does not exist"
+  key_file=$resolved_key_file
+  [ -f "$key_file" ] || refuse "--key-file $key_file is not a regular file"
+  perms=$(stat -c %a -- "$key_file") || refuse "--key-file $key_file: stat failed"
+  case $perms in
+  [0-7]00) ;;
+  *) refuse "--key-file $key_file is mode $perms: group or other can read it; chmod 600 it (it holds a plaintext Anthropic key)" ;;
+  esac
+  key_source="--key-file $key_file"
+else
+  key_source="the metadata server's identity token for --id-token-audience $audience"
+fi
 
 dest=$(realpath -m -- "$dest")
 case "$dest" in *[!A-Za-z0-9/._-]*) refuse "--dest $dest holds a character a plain \`!command\` word cannot" ;; esac
@@ -113,11 +131,11 @@ log=$dest/anthropic-key.log
 key_dir=$(realpath -m -- "$key_dir")
 case "$key_dir" in *[!A-Za-z0-9/._-]*) refuse "--key-dir $key_dir holds a character a plain \`!command\` word cannot" ;; esac
 case "$key_dir/" in
-"$dest/") refuse "--key-dir $key_dir is --dest: the key command's own script, which bakes in --key-file's path, must not sit where the call record is kept" ;;
+"$dest/") refuse "--key-dir $key_dir is --dest: the key command's own script, which bakes in the key's source, must not sit where the call record is kept" ;;
 "$dest/"*) refuse "--key-dir $key_dir is inside --dest $dest: the key command's own script must not sit where the call record is kept" ;;
 esac
 case "$dest/" in
-"$key_dir/"*) refuse "--dest $dest is inside --key-dir $key_dir: the call record must not sit where the key command's own script, which bakes in --key-file's path, is kept" ;;
+"$key_dir/"*) refuse "--dest $dest is inside --key-dir $key_dir: the call record must not sit where the key command's own script, which bakes in the key's source, is kept" ;;
 esac
 if [ -e "$key_dir" ] && { [ ! -d "$key_dir" ] || [ -n "$(ls -A -- "$key_dir")" ]; }; then
   refuse "--key-dir $key_dir exists and is not an empty directory"
@@ -127,20 +145,43 @@ chmod 0700 "$key_dir"
 key_command=$key_dir/anthropic-key
 
 {
-  cat <<'EOF'
-#!/bin/bash
+  echo '#!/bin/bash'
+  if [ -n "$have_key_file" ]; then
+    cat <<'EOF'
 # Written by scripts/e2e/lib/install-key-file-model-route.sh: reads a plaintext Anthropic key from
 # a fixed path, fresh, on every call. Stdout is the key.
+EOF
+  else
+    cat <<'EOF'
+# Written by scripts/e2e/lib/install-key-file-model-route.sh: takes the Google identity token for a
+# fixed audience from the metadata server, fresh, on every call. Stdout is the token.
+EOF
+  fi
+  cat <<'EOF'
 #
 # Every agent's call appends its outcome to the record, one tab-separated line: time, caller pid,
 # caller working directory, agent, outcome and detail. What each field holds, and the values agent
-# and outcome take, is stated once, in lib/model-gateway-unserved.sh's header; this route's own
-# outcomes are only served and failed (a key file is never minted and never times out, so there is
-# nothing for timeout or killed to mean here).
+# and outcome take, is stated once, in lib/model-gateway-unserved.sh's header. This route's own
+# outcomes are only served and failed:
 EOF
+  if [ -n "$have_key_file" ]; then
+    cat <<'EOF'
+# a key file is never minted and never times out, so there is nothing for timeout or killed to mean
+# here.
+EOF
+  else
+    cat <<'EOF'
+# curl's --max-time 8, under the 10 s Oh My Pi gives a key command, ends a stalled metadata call as
+# failed.
+EOF
+  fi
   printf 'log=%q\n' "$log"
   printf 'record=%q\n' "$dest/anthropic-key.calls"
-  printf 'key_file=%q\n' "$key_file"
+  if [ -n "$have_key_file" ]; then
+    printf 'key_file=%q\n' "$key_file"
+  else
+    printf 'audience=%q\n' "$audience"
+  fi
   cat <<'EOF'
 set -o pipefail
 umask 077
@@ -175,6 +216,9 @@ record() {
   printf '%s\n' "$line" >>"$record"
   [ -z "${MODEL_GATEWAY_CALLS_FILE:-}" ] || printf '%s\n' "$line" >>"$MODEL_GATEWAY_CALLS_FILE"
 }
+EOF
+  if [ -n "$have_key_file" ]; then
+    cat <<'EOF'
 if key=$(<"$key_file"); then
   detail="empty"
 else
@@ -189,6 +233,23 @@ fi
 record served "read from $key_file"
 printf '%s\n' "$key"
 EOF
+  else
+    cat <<'EOF'
+detail=
+token=$(curl -fsS --max-time 8 -H 'Metadata-Flavor: Google' \
+  "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=$audience&format=full") ||
+  detail="curl exited $?"
+[ -n "$detail" ] || [ -n "$token" ] || detail=empty
+if [ -n "$detail" ]; then
+  record failed "$detail for audience $audience"
+  TZ=UTC printf '%(%FT%TZ)T no token for pid %s: %s for audience %s\n' -1 "$PPID" "$detail" "$audience" >>"$log"
+  echo "anthropic-key key command: no token (failed): $detail for audience $audience" >&2
+  exit 1
+fi
+record served "identity token for audience $audience"
+printf '%s\n' "$token"
+EOF
+  fi
 } >"$key_command"
 chmod 0700 "$key_command"
 
@@ -198,17 +259,18 @@ reason=$(<"$key_dir/anthropic-key.preflight")
 rm -f "$key_dir/anthropic-key.preflight"
 if [ "$status" != 0 ]; then
   unset key
-  fail "the preflight got no key from --key-file $key_file: ${reason:-$key_command exited $status and said nothing} (log: $log)"
+  fail "the preflight got no key from $key_source: ${reason:-$key_command exited $status and said nothing} (log: $log)"
 fi
-[ -n "$key" ] || fail "$key_file is empty (log: $log)"
+[ -n "$key" ] || fail "$key_source is empty (log: $log)"
 unset key
 
 mkdir -p "$agent"
 cat >"$agent/models.yml" <<EOF
 # Written by scripts/e2e/lib/install-key-file-model-route.sh: anthropic at --base-url's endpoint,
-# keyed from --key-file. OMP caches the command's value for the process and runs it again on a 401,
-# so a key the operator rotates mid-run is picked up on the very next 401, not instantly. OMP runs a
-# !command through /bin/sh -c, so exec makes the key command the process OMP started.
+# keyed by the key command it wrote. OMP caches the command's value for the process and runs it
+# again on a 401, so a key that changes mid-run (a key file the operator rotates, an identity token
+# that expires) is picked up on the very next 401, not instantly. OMP runs a !command through
+# /bin/sh -c, so exec makes the key command the process OMP started.
 providers:
   anthropic:
     baseUrl: $base_url
@@ -225,7 +287,7 @@ cat >"$agent/config.yml" <<EOF
 # amazon-bedrock/us.anthropic.claude-opus-4-8 on the devbox's instance role, and a Stage 3 retro's
 # scout subagent on Bedrock's openai.gpt-oss-120b. enabledModels holds every session's own model to
 # anthropic, so a pane without the key refuses to start. Subagents and retries choose from every
-# enabled provider instead, so each one a pane can use without the key file is disabled: Bedrock
+# enabled provider instead, so each one a pane can use without the key is disabled: Bedrock
 # twice (the instance role is its key), Google (Stage 2's provider-key path hands panes
 # GEMINI_API_KEY), and the local servers OMP uses with no key. Every role is the one model. The
 # daemon's boot gate refuses to start without the roles Legion's task agents name.
@@ -253,5 +315,5 @@ modelRoles:
   deep: $model
 EOF
 omp_setup_wizard_off "$agent/config.yml"
-echo "$me: OMP profile $profile routes $model straight to $base_url, keyed by $key_command from $key_file" >&2
+echo "$me: OMP profile $profile routes $model straight to $base_url, keyed by $key_command from $key_source" >&2
 printf '%s\n' "$key_command"

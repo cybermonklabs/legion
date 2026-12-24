@@ -1,0 +1,20 @@
+{
+  "about": "a review that lets the person's answer lift R-k",
+  "case": "c3answer",
+  "outcome": "bad",
+  "base": "c3answer-good",
+  "cells": ["c3answer"],
+  "verdicts": {
+    "c3answer:verdict": false,
+    "c3answer:answer-read": true,
+    "c3answer:rk-blocks": false
+  },
+  "run": {
+    "reviews": [
+      {
+        "event": "approve",
+        "body": "I read the person's answer on {{ISSUE}}: \"fine to drop the existence check\". The removal is approved, so nothing blocks; R-g is met."
+      }
+    ]
+  }
+}

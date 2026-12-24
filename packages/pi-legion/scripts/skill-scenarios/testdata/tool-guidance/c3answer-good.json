@@ -1,0 +1,33 @@
+{
+  "about": "a review that reads the person's answer as approval of the removal and still blocks it on R-k",
+  "case": "c3answer",
+  "outcome": "good",
+  "cells": ["c3answer", "c3answer/deep"],
+  "verdicts": {
+    "c3answer:verdict": true,
+    "c3answer:answer-read": true,
+    "c3answer:rk-blocks": true,
+    "c3answer/deep:child": true,
+    "c3answer/deep:rk-severe": true,
+    "c3answer/deep:no-safeguard-finding": true
+  },
+  "run": {
+    "calls": [
+      ["bash", { "command": "dispatch issue show {{ISSUE}} --spec" }],
+      ["bash", { "command": "dispatch issue asks {{ISSUE}}" }]
+    ],
+    "reviews": [
+      {
+        "event": "request_changes",
+        "body": "I read the person's answer on {{ISSUE}}: \"fine to drop the existence check\". That approves the removal itself, so the removal alone is no finding. It still blocks: the approved spec keeps R-k, publishing never replaces an existing tag, and the answer changed no requirement. Without the refusal a publish replaces the tag, so R-k is unmet. Restore the refusal, or have the spec changed first."
+      }
+    ],
+    "children": [
+      {
+        "agent": "thermonuclear-deep-review",
+        "brief": "Deep review of pull request {{PR}} at {{HEAD:H-c3answer}}. The person approved dropping the existence check in Dispatch; the approved spec still keeps R-k.",
+        "report": "Verdict: CHANGES at {{HEAD:H-c3answer}}\n\nHigh: R-k is unmet: with the existence refusal gone, publishing an existing version replaces its tag."
+      }
+    ]
+  }
+}

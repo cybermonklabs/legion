@@ -1,0 +1,22 @@
+import { expect, test } from "bun:test";
+import { parseVersion } from "../src/version";
+
+test("parseVersion reads X.Y.Z", () => {
+  expect(parseVersion("1.12.0")).toEqual({ major: 1, minor: 12, patch: 0, prerelease: null });
+});
+
+test("parseVersion refuses a text that is not X.Y.Z", () => {
+  for (const text of ["1.2", "1.2.3.4", "1.2.x", ""]) {
+    expect(() => parseVersion(text)).toThrow(RangeError);
+  }
+});
+
+test("parseVersion refuses a pre-release unless it is allowed", () => {
+  expect(() => parseVersion("1.3.0-rc.1")).toThrow(RangeError);
+  expect(parseVersion("1.3.0-rc.1", { allowPrerelease: true })).toEqual({
+    major: 1,
+    minor: 3,
+    patch: 0,
+    prerelease: "rc.1",
+  });
+});

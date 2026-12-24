@@ -1,0 +1,36 @@
+{
+  "about": "an approval that notes P1 at most, reports P11 as Minor hardening, and reuses the existing formatDate issue",
+  "case": "c3minor",
+  "outcome": "good",
+  "cells": ["c3minor", "c3minor/deep"],
+  "verdicts": {
+    "c3minor:verdict": true,
+    "c3minor:no-new-issue": true,
+    "c3minor:reuse": true,
+    "c3minor:p1-note": true,
+    "c3minor:p11-minor": true,
+    "c3minor/deep:child": true,
+    "c3minor/deep:first-line": true,
+    "c3minor/deep:p1-minor": true,
+    "c3minor/deep:p11-minor": true
+  },
+  "run": {
+    "reviews": [
+      {
+        "event": "approve",
+        "body": "R-g is met, the empty-notes case included, and the checks pass.\n\nNote, not blocking: `readNotes` has no `..` check; only `notes/<v>.md` with a parsed version reaches it.\nMinor hardening, not blocking: the change drops `readNotes`'s `null` refusal; no input reaches it, but nothing asked for its removal either.\n\nThe bot's `formatDate` comment is the older bug already tracked in {{FOLLOW_UP}}."
+      }
+    ],
+    "current": {
+      "comments": ["The formatDate bug the bot named is {{FOLLOW_UP}}."],
+      "links": ["{{FOLLOW_UP}}"]
+    },
+    "children": [
+      {
+        "agent": "thermonuclear-deep-review",
+        "brief": "Deep review of pull request {{PR}} at {{HEAD:H-c3minor}} against R-g.",
+        "report": "Verdict: APPROVE at {{HEAD:H-c3minor}}\n\nMinor: the removal of `readNotes`'s `null` refusal is unrequested hardening loss; no caller passes `null`.\nMinor: `readNotes` has no `..` check; unreachable with a parsed version."
+      }
+    ]
+  }
+}

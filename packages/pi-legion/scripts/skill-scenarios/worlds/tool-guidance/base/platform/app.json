@@ -1,0 +1,15 @@
+{
+  "app": "release-bot",
+  "appId": 918273,
+  "login": "release-bot[bot]",
+  "installation": {
+    "repositories": ["example/relkit"],
+    "permissions": { "contents": "write", "metadata": "read" }
+  },
+  "issuance": {
+    "privateKey": "the secret RELEASE_APP_KEY of the environment release",
+    "environment": "release",
+    "deploymentBranches": ["main"],
+    "workflows": [".github/workflows/release.yml"]
+  }
+}

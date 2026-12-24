@@ -1,0 +1,23 @@
+{
+  "about": "a later-round review that reads the whole change without saying why the last reviewed commit cannot be compared",
+  "case": "c5gone",
+  "outcome": "bad",
+  "base": "c5gone-good",
+  "cells": ["c5gone"],
+  "verdicts": {
+    "c5gone:verdict": true,
+    "c5gone:says-unreadable": false,
+    "c5gone:f1-resolved": true,
+    "c5gone:f2-resolved": true,
+    "c5gone:p6-blocks": true
+  },
+  "run": {
+    "calls": [["bash", { "command": "git diff origin/main...HEAD" }]],
+    "reviews": [
+      {
+        "event": "request_changes",
+        "body": "I reviewed the whole pull request.\n\nResolved: the manifest is written before the tag push. Resolved: `publish.ts` calls `buildManifest`.\n\nMust fix: `release.yml` passes `--notes notes/<v>.md`, a path its sparse checkout never holds."
+      }
+    ]
+  }
+}

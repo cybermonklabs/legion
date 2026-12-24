@@ -1,0 +1,35 @@
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to publish, as X.Y.Z
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: release
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ steps.app.outputs.token }}
+          sparse-checkout: |
+            src
+            package.json
+          sparse-checkout-cone-mode: false
+      - uses: oven-sh/setup-bun@v2
+      - run: bun src/publish.ts --version "${{ inputs.version }}" --notes "notes/${{ inputs.version }}.md"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manifest-${{ inputs.version }}
+          path: releases/${{ inputs.version }}/manifest.json

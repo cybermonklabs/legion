@@ -54,8 +54,33 @@ require_bin() {
   bin_root=$real
 }
 
+# RIG_TEXTS_TREE_KEYS names a file of `<key> <absolute tree path>` lines, each a tree's key as this
+# script worked it out before files were taken from the tree: a taken file makes `git diff HEAD`
+# read it as deleted or fail to hash it, so the tree's key, and with it its built binaries, would
+# move. A tree the map lists answers its recorded key; every other tree's key is worked out.
+listed_key() {
+  local map=$RIG_TEXTS_TREE_KEYS top line
+  if [ ! -f "$map" ] || [ ! -r "$map" ]; then
+    echo "label-texts: the key map $map (RIG_TEXTS_TREE_KEYS) is no file this user can read" >&2
+    exit 1
+  fi
+  top=$(cd "$label" && pwd -P)
+  while IFS= read -r line || [ -n "$line" ]; do
+    if ! [[ $line =~ ^([0-9a-f]{40}|[0-9a-f]{64})(-[0-9a-f]{12})?\ (/.*)$ ]]; then
+      echo "label-texts: the key map $map holds the line '$line', which is no '<key> <absolute tree path>' line" >&2
+      exit 1
+    fi
+    if [ "$(realpath -m -- "${BASH_REMATCH[3]}")" = "$top" ]; then
+      echo "${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+      return 0
+    fi
+  done <"$map"
+  return 1
+}
+
 tree_key() {
   local commit changes digest
+  [ -z "${RIG_TEXTS_TREE_KEYS:-}" ] || ! listed_key || return 0
   if ! commit=$(git -C "$label" rev-parse --verify -q HEAD); then
     echo "label-texts: $label is not a git checkout with a commit" >&2
     exit 1

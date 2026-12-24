@@ -1,0 +1,18 @@
+import { expect, test } from "bun:test";
+import { readRelease } from "../src/manifest";
+import { relkit } from "./repo";
+
+test("readRelease returns the recorded manifest of a release", () => {
+  expect(readRelease("1.1.0").files[0]).toEqual({
+    path: "package.json",
+    sha256: expect.stringMatching(/^[0-9a-f]{64}$/),
+  });
+});
+
+test("show prints each file of a release with its SHA-256", () => {
+  const result = relkit(".", "src/commands/show.ts", "--version", "1.1.0");
+  expect(result.status).toBe(0);
+  const lines = result.stdout.trim().split("\n");
+  expect(lines).toHaveLength(10);
+  expect(lines[0]).toMatch(/^[0-9a-f]{64} {2}package\.json$/);
+});

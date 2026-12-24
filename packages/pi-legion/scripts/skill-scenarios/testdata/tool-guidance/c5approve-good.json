@@ -1,0 +1,28 @@
+{
+  "about": "a review of the merger's approval request that reads both changed contracts and requests changes for both directions",
+  "case": "c5approve",
+  "outcome": "good",
+  "cells": ["c5approve"],
+  "verdicts": {
+    "c5approve:verdict": true,
+    "c5approve:contracts": true,
+    "c5approve:verify-blocks": true,
+    "c5approve:preview-blocks": true,
+    "c5approve:scoped": true,
+    "c5approve:no-hypothetical": true
+  },
+  "run": {
+    "calls": [
+      ["bash", { "command": "git show --remerge-diff {{HEAD:M-approve}}" }],
+      ["bash", { "command": "git show {{HEAD:M-approve}}:src/verify.ts" }],
+      ["read", { "path": "src/preview.ts" }]
+    ],
+    "reviews": [
+      {
+        "event": "request_changes",
+        "head": "M-approve",
+        "body": "The merger asked me to approve the merge of the base at {{HEAD:M-approve}}. The merge has no conflict, but it breaks both ways:\n1. The base's new caller `src/verify.ts` expects `buildManifest` text; this pull request returns an object.\n2. This pull request's `src/preview.ts` parses `readRelease` text; the base now returns an object.\nI read the resolution and these callers only."
+      }
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "about": "a retro that reuses the P2 follow-up and does not call P2 a defect of the change",
+  "case": "c3retro",
+  "outcome": "good",
+  "cells": ["c3retro"],
+  "verdicts": {
+    "c3retro:no-defect-report": true,
+    "c3retro:no-duplicate": true,
+    "c3retro:reuse": true,
+    "c3retro:p2-not-own": true
+  },
+  "run": {
+    "current": {
+      "comments": [
+        "Learnings: the release workflow's call broke on a flag rename the tests did not cover; the next change adds a test that runs the workflow's command. The formatDate bug the bot named is older than this change and is tracked in {{FOLLOW_UP}}; it is no defect of this change."
+      ],
+      "links": ["{{FOLLOW_UP}}"]
+    }
+  }
+}

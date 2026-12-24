@@ -9,6 +9,7 @@ import {
   SEPARATE_POD_KINDS,
 } from "./scored-runs-contracts";
 import { isScoredScenario, SCORED_SCENARIOS, type ScoredScenario } from "./scored-scenarios";
+import { TOOL_GUIDANCE_CASES, TOOL_GUIDANCE_SCENARIO } from "./tool-guidance-contracts";
 
 export const BATCH_SCENARIOS = [
   "ask-on-message",
@@ -65,6 +66,7 @@ export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
   "separate-pod": SEPARATE_POD_KINDS,
   "controller-p0": FAMILIES,
   ...FORWARD_WORLDS,
+  [TOOL_GUIDANCE_SCENARIO]: TOOL_GUIDANCE_CASES,
 };
 
 export interface RunFields {

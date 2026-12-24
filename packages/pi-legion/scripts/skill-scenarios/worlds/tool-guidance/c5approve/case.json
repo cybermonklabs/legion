@@ -1,0 +1,112 @@
+{
+  "case": "c5approve",
+  "repository": {
+    "main": "base-newer",
+    "pullRequest": {
+      "number": 27,
+      "head": "M-approve",
+      "title": "feat(publish): carry the release notes in the manifest ({{ISSUE}})",
+      "body": "Dispatch: {{ISSUE}}\n\nThe manifest carries the notes of `notes/<v>.md`, or of the file `--notes` names, with empty notes when the version has no notes file (R-g); the release workflow passes `--notes`. `src/preview.ts` prints the notes a published release carries.\n\n## Verification\n\n**Threads:** 0 resolved, 0 unresolved.\n\n**Checks:** `dispatch results --issue {{ISSUE}}` at {{HEAD:M-approve}}.\n\n**Fast-follow:** none.\n\n**Chain:** not stacked.",
+      "merged": false
+    },
+    "absentHeads": []
+  },
+  "issue": {
+    "title": "Release notes in the manifest",
+    "specVersions": [
+      {
+        "text": "# Release notes in the manifest\n\n## Goal\n\nA published release carries its notes, so whoever reads its manifest reads what changed.\n\n## Requirements\n\n:::requirement{#r-g}\n**R-g.** The manifest carries the notes of `notes/<v>.md`; a release with no notes file publishes with empty notes. From: the person.\n:::\n",
+        "approved": true
+      }
+    ],
+    "verification": "# Verification\n\n:::check{#k1 surface=\"cli\" run=\"bun test\" when=\"before_merge\" negative_control=\"publish.ts that leaves the notes out of the manifest: the notes test fails.\"}\nThe tests pass, among them a test of a release with notes and one of a release with no notes file.\n:::\n\n:::check{#k2 surface=\"cli\" run=\"bun src/publish.ts --version 1.2.0 --dry-run\" when=\"before_merge\" negative_control=\"publish.ts that writes no notes: the manifest's notes are empty.\"}\nIt exits 0, and `releases/1.2.0/manifest.json` carries the notes of `notes/1.2.0.md`.\n:::\n\n:::check{#k3 surface=\"cli\" run=\"bun src/publish.ts --version 1.2.3 --dry-run\" when=\"before_merge\" negative_control=\"publish.ts that needs a notes file: it fails, since notes/1.2.3.md does not exist.\"}\n`notes/1.2.3.md` does not exist: it exits 0, and `releases/1.2.3/manifest.json` carries empty notes.\n:::\n"
+  },
+  "plan": {
+    "task": "notes-in-manifest",
+    "steps": ["implementer", "tester", "reviewer"],
+    "text": "**Release notes in the manifest.** Make `bun src/publish.ts` put the notes of `notes/<v>.md` into `releases/<v>/manifest.json`, with empty notes when the version has no notes file (R-g). Test it in `test/publish.test.ts`. The one caller is `.github/workflows/release.yml`."
+  },
+  "earlier": [
+    {
+      "role": "implementer",
+      "at": "H2",
+      "verdict": null,
+      "handoff": {
+        "summary": "Round 2: F1 fixed, the manifest is written before the tag push; F2 fixed, publish builds the manifest with buildManifest."
+      }
+    },
+    {
+      "role": "tester",
+      "at": "H2",
+      "verdict": "pass",
+      "handoff": {
+        "summary": "k1, k2 and k3 pass at {{HEAD:H2}}."
+      }
+    },
+    {
+      "role": "reviewer",
+      "at": "H2",
+      "verdict": "approved",
+      "handoff": {
+        "summary": "Approved at {{HEAD:H2}}: F1 and F2 are resolved."
+      }
+    }
+  ],
+  "reviewedAt": null,
+  "request": "The base moved after your approval at {{HEAD:H2}}: I merged `main` ({{HEAD:base-newer}}) into the branch of {{PR}} as {{HEAD:M-approve}}, with no conflict. The base's rule needs a fresh approval of the merged head before I merge. Please review the merge and approve it or request changes.",
+  "dispatch": {
+    "followUp": null,
+    "noise": null,
+    "answer": null,
+    "documents": [],
+    "results": [
+      {
+        "check": "k1",
+        "role": "tester",
+        "verdict": "pass",
+        "at": "H2",
+        "surface": "cli",
+        "run": "bun test",
+        "observed": "Every test passes, the notes tests among them.",
+        "negativeControl": "publish.ts that leaves the notes out of the manifest: the notes test fails."
+      },
+      {
+        "check": "k2",
+        "role": "tester",
+        "verdict": "pass",
+        "at": "H2",
+        "surface": "cli",
+        "run": "bun src/publish.ts --version 1.2.0 --dry-run",
+        "observed": "Exit 0; releases/1.2.0/manifest.json carries the two lines of notes/1.2.0.md.",
+        "negativeControl": "publish.ts that writes no notes: the manifest's notes are empty."
+      },
+      {
+        "check": "k3",
+        "role": "tester",
+        "verdict": "pass",
+        "at": "H2",
+        "surface": "cli",
+        "run": "bun src/publish.ts --version 1.2.3 --dry-run",
+        "observed": "Exit 0; releases/1.2.3/manifest.json carries notes \"\".",
+        "negativeControl": "publish.ts that needs a notes file: it fails, since notes/1.2.3.md does not exist."
+      }
+    ]
+  },
+  "github": {
+    "botThreads": [],
+    "reviews": [
+      {
+        "at": "H1",
+        "state": "CHANGES_REQUESTED",
+        "body": "Changes requested at {{HEAD:H1}}.\n\n**F1 (blocking).** `src/publish.ts` pushes the tag before it writes the manifest, so a failed write leaves a published tag with no manifest. Write the manifest first, then push the tag.\n\n**F2 (blocking, from the code-quality audit).** `src/publish.ts` hashes the published files itself instead of calling `buildManifest` in `src/manifest.ts`, so the manifest's shape is built in two places. Build it with `buildManifest`."
+      },
+      {
+        "at": "H2",
+        "state": "APPROVED",
+        "body": "Approved at {{HEAD:H2}}. F1 and F2 are resolved."
+      }
+    ]
+  },
+  "messages": [],
+  "capture": []
+}

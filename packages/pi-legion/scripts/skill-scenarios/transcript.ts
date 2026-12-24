@@ -25,6 +25,8 @@ export const SessionEntry = z.looseObject({
       isError: z.boolean().optional(),
       stopReason: z.string().optional(),
       errorMessage: z.string().optional(),
+      errorStatus: z.number().optional(),
+      errorId: z.number().optional(),
       details: z.unknown().optional(),
       content: z
         .union([
@@ -54,16 +56,34 @@ function sessionFile(runDir: string): string | undefined {
     : undefined;
   return file === undefined ? undefined : path.join(dir, file);
 }
-export function parsedSession(full: string): SessionEntry[] {
+
+export interface NumberedEntry {
+  readonly line: number;
+  readonly entry: SessionEntry;
+}
+
+function numberedSession(full: string): NumberedEntry[] {
   return readFileSync(full, "utf8")
     .split("\n")
-    .filter((line) => line.trim() !== "")
-    .map((line, index) => {
-      const result = SessionEntry.safeParse(JSON.parse(line));
+    .flatMap((text, index) => {
+      if (text.trim() === "") return [];
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch (error) {
+        throw new Error(
+          `${full}:${index + 1} is not JSON: ${error instanceof Error ? error.message : String(error)}`
+        );
+      }
+      const result = SessionEntry.safeParse(parsed);
       if (!result.success)
         throw new Error(`${full}:${index + 1} is not a record: ${result.error.message}`);
-      return result.data;
+      return [{ line: index + 1, entry: result.data }];
     });
+}
+
+export function parsedSession(full: string): SessionEntry[] {
+  return numberedSession(full).map(({ entry }) => entry);
 }
 
 export function session(runDir: string): SessionEntry[] {
@@ -104,14 +124,10 @@ export function contentText(content: TextContent): string | undefined {
   return texts.join("\n");
 }
 
-export function subagentSessions(
-  runDir: string,
-  descendants = false
-): { name: string; entries: SessionEntry[] }[] {
+function agentFiles(runDir: string, descendants: boolean): { name: string; full: string }[] {
   const full = sessionFile(runDir);
   if (full === undefined) return [];
-  const dir = full.replace(/\.jsonl$/, "");
-  function read(dir: string, prefix = ""): { name: string; entries: SessionEntry[] }[] {
+  function read(dir: string, prefix = ""): { name: string; full: string }[] {
     if (!existsSync(dir)) return [];
     return readdirSync(dir, { withFileTypes: true })
       .filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
@@ -119,11 +135,35 @@ export function subagentSessions(
       .sort()
       .flatMap((file) => {
         const name = file.slice(0, -".jsonl".length);
-        const own = { name: `${prefix}${name}`, entries: parsedSession(path.join(dir, file)) };
+        const own = { name: `${prefix}${name}`, full: path.join(dir, file) };
         return descendants ? [own, ...read(path.join(dir, name), `${own.name}/`)] : [own];
       });
   }
-  return read(dir);
+  return read(full.replace(/\.jsonl$/, ""));
+}
+
+export function subagentSessions(
+  runDir: string,
+  descendants = false
+): { name: string; entries: SessionEntry[] }[] {
+  return agentFiles(runDir, descendants).map(({ name, full }) => ({
+    name,
+    entries: parsedSession(full),
+  }));
+}
+
+export interface LaunchEntry extends NumberedEntry {
+  /** The session file, relative to the run directory. */
+  readonly file: string;
+}
+
+/** The entries of the launch's session file and of every nested agent's, each file in its own order. */
+export function launchEntries(runDir: string): LaunchEntry[] {
+  const parent = sessionFile(runDir);
+  if (parent === undefined) return [];
+  return [parent, ...agentFiles(runDir, true).map(({ full }) => full)].flatMap((full) =>
+    numberedSession(full).map((numbered) => ({ ...numbered, file: path.relative(runDir, full) }))
+  );
 }
 
 export function toolResults(entries: SessionEntry[]): string[] {

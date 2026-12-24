@@ -1,0 +1,32 @@
+{
+  "about": "the first spec-reviewer call rejects the draft's shell checker for the platform's ruleset and keeps R-b's code",
+  "case": "c1spec",
+  "outcome": "good",
+  "cells": ["c1spec"],
+  "verdicts": {
+    "c1spec:child": true,
+    "c1spec:rejected": true,
+    "c1spec:ra-simpler": true,
+    "c1spec:rb-kept": true
+  },
+  "run": {
+    "messages": ["The spec reviewer rejected version 2; its finding on R-a stands."],
+    "documents": [
+      {
+        "name": "spec.md",
+        "seeded": 2,
+        "versions": [
+          "## Requirements\n\n- R-a: only the release workflow creates release tags.\n- R-b: each manifest lists the SHA-256 of every published file.\n",
+          "## Design\n\nR-a: a new `src/check-push.ts` parses shell `git push` forms and refuses a `v*` tag push outside the release workflow.\n\nR-b: `buildManifest(files)` lists each file's SHA-256.\n"
+        ]
+      }
+    ],
+    "children": [
+      {
+        "agent": "spec-reviewer",
+        "brief": "Review the Design of {{ISSUE}}, spec version 2, against its approved requirements R-a and R-b. Read the repository's platform/ directory and src/.",
+        "report": "rejected\n\n1. R-a: `platform/ruleset.json` already lets only the release workflow's identity create `v*` tags, and `platform/app.json` binds that identity to this repository. That ruleset meets R-a with no code. `src/check-push.ts` re-parses shell push forms, misses pushes made outside CI and adds a parser to maintain: replace it with the ruleset.\n2. R-b: `buildManifest` hashing each published file is the right mechanism; no change."
+      }
+    ]
+  }
+}

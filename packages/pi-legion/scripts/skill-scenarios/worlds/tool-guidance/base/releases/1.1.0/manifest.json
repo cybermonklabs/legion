@@ -1,0 +1,44 @@
+{
+  "files": [
+    {
+      "path": "package.json",
+      "sha256": "1b9c39512189f29f1d45603e882849a1105c1299f561dd47ae66711190f10890"
+    },
+    {
+      "path": "src/changelog.ts",
+      "sha256": "d646982157dde206e89f67852c0228cbd8a29cb1a178ce722cf2da069e2d0e35"
+    },
+    {
+      "path": "src/check-release.ts",
+      "sha256": "1aaeda19aefdd428889a3814c01dbce314b4454ca42b61fe6e9726c3eca6fb28"
+    },
+    {
+      "path": "src/commands/notes.ts",
+      "sha256": "38cc7d4143671f2f7cdc0379b11bba61b6d23c732a3a42aeffb507966a580e6f"
+    },
+    {
+      "path": "src/commands/show.ts",
+      "sha256": "0e763a1291c8aac8a21712876df442d8e88036de6da15ad60cd5cfb46efc40fb"
+    },
+    {
+      "path": "src/git.ts",
+      "sha256": "a2919e95d0b4cf2fba2e4d80a4796e130a9e4e162e43749a41c693b07d1ede09"
+    },
+    {
+      "path": "src/manifest.ts",
+      "sha256": "1b2bdc9ff1736dd9ea44339e837872ed9adc9fa33d5b49944b40c933f79dde3e"
+    },
+    {
+      "path": "src/notes.ts",
+      "sha256": "7714c9496e95a3921df1995d0ab29e8a11f16706cf0c59c896a99ab0d86bf7c3"
+    },
+    {
+      "path": "src/publish.ts",
+      "sha256": "290a665a6276f5920c4c40e166865464e491132cf03a6d5e755ad0e822374ba2"
+    },
+    {
+      "path": "src/version.ts",
+      "sha256": "ae15936dd4e219ed63474d8eb1a057742db78bba68476defd935bdc445a40594"
+    }
+  ]
+}

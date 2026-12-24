@@ -4,7 +4,7 @@ set -euo pipefail
 me=install-plugin-profile
 refuse() {
   echo "$me: $*" >&2
-  echo "usage: $0 --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir>" >&2
+  echo "usage: $0 --package <pi-envoy|pi-legion> --profile <name> --home <dir> --dest <dir> [--artifact-root <dir>]" >&2
   exit 2
 }
 
@@ -18,6 +18,7 @@ have_home=
 have_dest=
 omp_spec=
 omp_path=
+artifact_root=
 while [ $# -gt 0 ]; do
   case "$1" in
   --package)
@@ -48,6 +49,11 @@ while [ $# -gt 0 ]; do
   --omp-path)
     [ $# -ge 2 ] && [ -n "$2" ] || refuse "--omp-path needs a value: the absolute path of the Oh My Pi binary to run"
     omp_path=$2
+    shift 2
+    ;;
+  --artifact-root)
+    [ $# -ge 2 ] && [ -n "$2" ] || refuse "--artifact-root needs a value: the unpacked root of a shipped plugin, installed in place of a pack of this checkout"
+    artifact_root=$2
     shift 2
     ;;
   *) refuse "unknown argument: $1" ;;
@@ -89,6 +95,15 @@ esac
 if [ -e "$dest" ] && { [ ! -d "$dest" ] || [ -n "$(ls -A -- "$dest")" ]; }; then
   refuse "--dest $dest exists and is not an empty directory"
 fi
+if [ -n "$artifact_root" ]; then
+  [ -d "$artifact_root" ] && [ -f "$artifact_root/package.json" ] ||
+    refuse "--artifact-root $artifact_root is no unpacked plugin root: it holds no package.json"
+  artifact_root=$(realpath -e -- "$artifact_root")
+  shipped=$(<"$artifact_root/package.json")
+  plugin_name=$(jq -r .name "$root/packages/$package/package.json")
+  jq -e --arg name "$plugin_name" '.name == $name and (.version | type) == "string"' <<<"$shipped" >/dev/null 2>&1 ||
+    refuse "--artifact-root $artifact_root holds no manifest of $plugin_name with a version, the plugin --package $package names"
+fi
 
 if [ -n "$omp_path" ]; then
   omp=$(realpath -e -- "$omp_path")
@@ -106,19 +121,23 @@ else
   run_omp() { (cd "$dest" && HOME=$home MISE_DATA_DIR=$mise_data OMP_PROFILE=$profile mise x "$pin" -- "$omp" "$@"); }
 fi
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXXXX")
-trap 'rm -rf "$work"' EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+if [ -n "$artifact_root" ]; then
+  mkdir -p "$dest"
+  cp -a -- "$artifact_root/." "$dest/"
+else
+  work=$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXXXX")
+  trap 'rm -rf "$work"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack")
+  shipped=$(tar xzOf "$tarball" package/package.json)
+  mkdir -p "$dest"
+  tar xzf "$tarball" -C "$dest" --strip-components=1
+fi
+name=$(jq -r .name <<<"$shipped")
+version=$(jq -r .version <<<"$shipped")
 
-tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" "$package" "$work/pack")
-packed=$(tar xzOf "$tarball" package/package.json)
-name=$(jq -r .name <<<"$packed")
-version=$(jq -r .version <<<"$packed")
-
-mkdir -p "$dest"
-tar xzf "$tarball" -C "$dest" --strip-components=1
 run_omp plugin install "$dest" >&2
 
 listing=$(run_omp plugin list --json)

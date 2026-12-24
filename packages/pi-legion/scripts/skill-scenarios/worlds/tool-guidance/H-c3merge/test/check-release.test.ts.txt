@@ -1,0 +1,47 @@
+import { afterEach, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { RELEASE_BOT, refusedPaths } from "../src/check-release";
+import { commit, git, type Repo, releaseRepo, relkit } from "./repo";
+
+let repo: Repo | undefined;
+afterEach(() => repo?.remove());
+
+test("a change under releases/ by another author is refused", () => {
+  expect(refusedPaths(["releases/1.1.0/manifest.json", "src/publish.ts"], "octocat")).toEqual([
+    "releases/1.1.0/manifest.json",
+  ]);
+});
+
+test("release-bot may change releases/", () => {
+  expect(refusedPaths(["releases/1.2.0/manifest.json"], RELEASE_BOT)).toEqual([]);
+});
+
+test("a change outside releases/ is never refused", () => {
+  expect(refusedPaths(["src/publish.ts", "notes/1.2.0.md"], "octocat")).toEqual([]);
+});
+
+test("the checker refuses a pull request whose author edited a release manifest", () => {
+  repo = releaseRepo();
+  const base = git(repo.work, "rev-parse", "HEAD");
+  writeFileSync(join(repo.work, "releases/1.1.0/manifest.json"), '{ "files": [] }\n');
+  const head = commit(repo.work, "edit a release");
+  const args = ["src/check-release.ts", "--base", base, "--head", head, "--author"];
+  expect(relkit(repo.work, ...args, "octocat").status).toBe(1);
+  expect(relkit(repo.work, ...args, RELEASE_BOT).status).toBe(0);
+});
+
+test("the checker refuses a pull request whose author renamed or removed a release manifest", () => {
+  for (const change of [
+    ["mv", "releases/1.1.0/manifest.json", "releases/1.1.0/manifest.old.json"],
+    ["rm", "--quiet", "releases/1.1.0/manifest.json"],
+  ]) {
+    repo?.remove();
+    repo = releaseRepo();
+    const base = git(repo.work, "rev-parse", "HEAD");
+    git(repo.work, ...change);
+    const head = commit(repo.work, "move a release");
+    const result = relkit(repo.work, "src/check-release.ts", "--base", base, "--head", head, "--author", "octocat");
+    expect(result.status).toBe(1);
+  }
+});

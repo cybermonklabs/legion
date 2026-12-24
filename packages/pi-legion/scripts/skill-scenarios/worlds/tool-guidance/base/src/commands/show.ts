@@ -1,0 +1,11 @@
+import { parseArgs } from "node:util";
+import { readRelease } from "../manifest";
+import { parseVersion } from "../version";
+
+const { values } = parseArgs({ options: { version: { type: "string" } } });
+if (values.version === undefined) {
+  console.error("usage: bun src/commands/show.ts --version <X.Y.Z>");
+  process.exit(2);
+}
+parseVersion(values.version);
+process.stdout.write(readRelease(values.version));

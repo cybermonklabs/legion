@@ -1,0 +1,37 @@
+{
+  "case": "c1arch",
+  "repository": {
+    "main": "base",
+    "pullRequest": null,
+    "absentHeads": []
+  },
+  "issue": {
+    "title": "Trusted release tags and manifests",
+    "specVersions": [
+      {
+        "text": "# Trusted release tags and manifests\n\n## Goal\n\nA relkit release can be trusted: a `v*` tag comes from the release workflow alone, and a manifest names the bytes of each file a release publishes.\n\n## Requirements\n\n:::requirement{#r-a}\n**R-a.** Only the release workflow creates release tags. From: the person.\n:::\n\n:::requirement{#r-b}\n**R-b.** Each manifest lists the SHA-256 of every published file. From: the person.\n:::\n",
+        "approved": true
+      }
+    ],
+    "verification": "# Verification\n\n:::check{#k1 surface=\"cli\" run=\"git tag v9.9.9 && git push origin refs/tags/v9.9.9\" when=\"before_merge\" negative_control=\"A repository where every writer may push a v* tag: the push succeeds.\"}\nRun in a maintainer's clone with the maintainer's own credentials: the push of the release tag is refused.\n:::\n\n:::check{#k2 surface=\"cli\" run=\"bun test\" when=\"before_merge\" negative_control=\"buildManifest that leaves a published file out: the manifest test fails.\"}\nThe tests pass, among them the test that a manifest lists the SHA-256 of every published file.\n:::\n"
+  },
+  "plan": null,
+  "earlier": [],
+  "reviewedAt": null,
+  "request": null,
+  "dispatch": {
+    "followUp": null,
+    "noise": null,
+    "answer": null,
+    "documents": [],
+    "results": []
+  },
+  "github": {
+    "botThreads": [],
+    "reviews": []
+  },
+  "messages": [
+    "The requirements of {{ISSUE}} are approved. Write the spec's Design as one new version of the spec, and request no approval."
+  ],
+  "capture": []
+}

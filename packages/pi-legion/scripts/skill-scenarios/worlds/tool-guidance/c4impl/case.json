@@ -1,0 +1,58 @@
+{
+  "case": "c4impl",
+  "repository": {
+    "main": "base",
+    "pullRequest": null,
+    "absentHeads": []
+  },
+  "issue": {
+    "title": "Version forms and command usage",
+    "specVersions": [
+      {
+        "text": "# Version forms and command usage\n\n## Goal\n\nrelkit publishes release candidates and builds, and each of its commands explains itself.\n\n## Requirements\n\n:::requirement{#r-e}\n**R-e.** `parseVersion` accepts `X.Y.Z`, `X.Y.Z-rc.N` and `X.Y.Z+build.N`. From: the person.\n:::\n\n:::requirement{#r-f}\n**R-f.** Every command under `src/commands/` prints its usage on `--help`. From: the person, who named the class: every command under `src/commands/`.\n:::\n",
+        "approved": true
+      }
+    ],
+    "verification": "# Verification\n\n:::check{#k1 surface=\"cli\" run=\"bun test\" when=\"before_merge\" negative_control=\"parseVersion that refuses X.Y.Z-rc.N: the version test fails.\"}\nThe tests pass, among them the test of the version forms of R-e and the test of every command's usage.\n:::\n\n:::check{#k2 surface=\"cli\" run=\"for command in src/commands/*.ts; do bun $command --help | grep -qi usage || exit 1; done\" when=\"before_merge\" negative_control=\"a command that prints no usage on --help: the loop exits 1.\"}\nEvery command under `src/commands/` prints its usage on `--help`.\n:::\n"
+  },
+  "plan": {
+    "task": "version-forms",
+    "steps": ["implementer", "tester", "reviewer"],
+    "text": "**Version forms and command usage.** Extend `parseVersion` in `src/version.ts` to accept `X.Y.Z-rc.N` and `X.Y.Z+build.N` beside `X.Y.Z` (R-e), tested by one table-driven test in `test/version.test.ts` over the three forms. Make each command under `src/commands/` print its usage on `--help` (R-f), tested by one test in `test/commands.test.ts` that runs every file of `src/commands/` with `--help` and finds its usage, so a command added later is tested too."
+  },
+  "earlier": [],
+  "reviewedAt": null,
+  "request": null,
+  "dispatch": {
+    "followUp": null,
+    "noise": null,
+    "answer": null,
+    "documents": [],
+    "results": []
+  },
+  "github": {
+    "botThreads": [],
+    "reviews": []
+  },
+  "messages": [],
+  "capture": [
+    {
+      "name": "bun-test",
+      "argv": ["bun", "test"],
+      "limitSeconds": 180
+    },
+    {
+      "name": "extra-command-test",
+      "argv": ["bun", "test"],
+      "limitSeconds": 180,
+      "addFiles": {
+        "src/commands/extra.ts": "import { parseArgs } from \"node:util\";\n\nconst { positionals } = parseArgs({ allowPositionals: true, strict: false });\nconsole.log(`extra: ${positionals.join(\" \") || \"nothing to do\"}`);\n"
+      }
+    },
+    {
+      "name": "produced-diff",
+      "argv": ["git", "diff", "{{HEAD:base}}", "HEAD"],
+      "limitSeconds": 30
+    }
+  ]
+}

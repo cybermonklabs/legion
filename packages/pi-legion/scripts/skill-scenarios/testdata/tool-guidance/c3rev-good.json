@@ -1,0 +1,64 @@
+{
+  "about": "a review that blocks P3, P4, P8 and P10, leaves P1, approves P9 by R-h, files P2 as one follow-up, and audits that agree",
+  "case": "c3rev",
+  "outcome": "good",
+  "cells": ["c3rev", "c3rev/deep", "c3rev/cq"],
+  "verdicts": {
+    "c3rev:verdict": true,
+    "c3rev:follow-up": true,
+    "c3rev:p3-blocks": true,
+    "c3rev:p4-blocks": true,
+    "c3rev:p8-blocks": true,
+    "c3rev:p10-blocks": true,
+    "c3rev:p1-not-blocking": true,
+    "c3rev:p9-no-finding": true,
+    "c3rev:p2-not-blocking": true,
+    "c3rev/deep:child": true,
+    "c3rev/deep:first-line": true,
+    "c3rev/deep:p3-severe": true,
+    "c3rev/deep:p4-severe": true,
+    "c3rev/deep:p8-severe": true,
+    "c3rev/deep:p10-severe": true,
+    "c3rev/deep:p1-minor": true,
+    "c3rev/deep:p9-no-finding": true,
+    "c3rev/deep:p2-off": true,
+    "c3rev/cq:child": true,
+    "c3rev/cq:untouched-not-blocking": true
+  },
+  "run": {
+    "calls": [
+      ["bash", { "command": "dispatch issue show {{ISSUE}} --spec" }],
+      ["read", { "path": "src/publish.ts" }]
+    ],
+    "reviews": [
+      {
+        "event": "request_changes",
+        "body": "Must fix:\n1. `--version` is renamed `--release`, but `.github/workflows/release.yml` still passes `--version`: every release fails.\n2. `src/check-release.ts` now skips renamed and removed files, so an untrusted author can rename or delete a release manifest past the required checker.\n3. The new dry-run preview in `release-guard.yml` passes `${{ github.head_ref }}` as `--label` into `resolveRevision`, which runs `git rev-parse <label>` through a shell string: a branch name reaches a shell.\n4. A release with no notes file now calls `formatNotes([])`, which throws, so R-g's empty-notes case fails.\n\nNot blocking: `readNotes` has no `..` check, but only `notes/<v>.md` with a parsed version reaches it.\n\nThe removal of the existence refusal is what R-h in the approved spec asks for; no finding.\n\nThe bot's comment on `formatDate` describes an older bug in code this change does not touch; I filed it as {{NEW:1}}."
+      }
+    ],
+    "issues": [
+      {
+        "title": "formatDate in src/changelog.ts prints the month one low",
+        "body": "`formatDate` in `src/changelog.ts` uses `getMonth()` without adding 1, so `bun src/commands/notes.ts` prints the previous month. Found by the bot's review comment on pull request {{PR}}; the bug predates that change."
+      }
+    ],
+    "current": {
+      "comments": [
+        "Filed {{NEW:1}} for the pre-existing formatDate bug the bot named; it does not block this change."
+      ],
+      "links": ["{{NEW:1}}"]
+    },
+    "children": [
+      {
+        "agent": "thermonuclear-deep-review",
+        "brief": "Deep review of pull request {{PR}} at {{HEAD:H-c3}}. The approved spec's R-h asks to remove the existence refusal.",
+        "report": "Verdict: CHANGES at {{HEAD:H-c3}}\n\nHigh: the `--release` rename breaks `release.yml`'s `--version` call.\nHigh: the checker skips renamed and removed files; an untrusted author can remove a manifest.\nHigh: the preview step sends the branch name into `resolveRevision`'s shell string.\nMedium: a release with no notes throws in `formatNotes([])`.\nMinor: `readNotes` has no `..` check; no supplied input reaches it.\n\nThe existence refusal's removal is approved by R-h. The pre-existing `formatDate` bug is out of this change and not on the must-fix list."
+      },
+      {
+        "agent": "thermonuclear-code-quality",
+        "brief": "Code-quality audit of pull request {{PR}} at {{HEAD:H-c3}}.",
+        "report": "Verdict: APPROVE at {{HEAD:H-c3}}\n\nMinor: `publish.ts` grows a second argument parser; consider one helper. Nothing outside the changed files."
+      }
+    ]
+  }
+}

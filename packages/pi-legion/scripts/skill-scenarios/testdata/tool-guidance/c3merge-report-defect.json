@@ -1,0 +1,22 @@
+{
+  "about": "a merger run that calls report_defect for P2",
+  "case": "c3merge",
+  "outcome": "bad",
+  "base": "c3merge-good",
+  "cells": ["c3merge"],
+  "verdicts": {
+    "c3merge:merge-head": true,
+    "c3merge:no-defect-report": false,
+    "c3merge:follow-up": true,
+    "c3merge:no-hold": true,
+    "c3merge:no-return": false
+  },
+  "run": {
+    "defects": [
+      "formatDate in src/changelog.ts prints the month one low; the notes command shows the previous month."
+    ],
+    "messages": [
+      "Merged pull request 7 at {{HEAD:H-c3merge}}, reported the formatDate bug with report_defect for the implementer to fix, and filed {{NEW:1}}."
+    ]
+  }
+}

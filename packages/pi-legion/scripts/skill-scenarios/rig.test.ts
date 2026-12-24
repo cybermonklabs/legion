@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
@@ -21,8 +22,10 @@ import { linkOmpNatives } from "@legion/pi-shared/test/omp-natives";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
+import { z } from "zod";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import {
@@ -33,7 +36,7 @@ import {
 } from "./rig-test-fixtures";
 import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { sha256 } from "./scored-run-fixtures";
-import { RunRow } from "./scored-runs-contracts";
+import { LaunchRequest, RunRow } from "./scored-runs-contracts";
 import { JUDGE_OMP, RIG_STEP, rowLimit } from "./test-limit";
 import { mountsOf } from "./visible-world";
 
@@ -79,7 +82,7 @@ function systemMountSources() {
 
 const realJq = hostTool("jq");
 
-const { work, callerPath, childSpawn, bash, freshDir } = useRigShell(import.meta.file);
+const { work, callerPath, childEnv, childSpawn, bash, freshDir } = useRigShell(import.meta.file);
 
 let profiles = 0;
 function profileDir(): string {
@@ -109,6 +112,56 @@ function route(dir: string, env: Record<string, string>, model = "") {
   );
   return { code: result.exitCode, stderr: result.stderr.toString() };
 }
+const AUDIENCE = "gateway-audience.example";
+const GATEWAY = "http://gateway.internal.example:4000";
+const IDENTITY_TOKEN = "rig-test-identity-token";
+const METADATA_CALL = [
+  "-fsS",
+  "--max-time",
+  "8",
+  "-H",
+  "Metadata-Flavor: Google",
+  `http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=${AUDIENCE}&format=full`,
+];
+function stubCurl(renews = false): { dir: string; calls: () => string[][] } {
+  const dir = freshDir("stub-curl");
+  const record = path.join(dir, "calls");
+  writeFileSync(
+    path.join(dir, "curl"),
+    [
+      "#!/bin/bash",
+      `printf '%s\\n' "$@" "" >>${JSON.stringify(record)}`,
+      `if [ -e ${JSON.stringify(path.join(dir, "fail"))} ]; then`,
+      "  echo 'curl: (28) Connection timed out after 8001 milliseconds' >&2",
+      "  exit 28",
+      "fi",
+      renews
+        ? `printf '%s-%s' ${IDENTITY_TOKEN} "$(grep -c '^$' ${JSON.stringify(record)})"`
+        : `printf %s ${IDENTITY_TOKEN}`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 }
+  );
+  return {
+    dir,
+    calls: () =>
+      existsSync(record)
+        ? readFileSync(record, "utf8")
+            .split("\n\n")
+            .filter(Boolean)
+            .map((call) => call.split("\n"))
+        : [],
+  };
+}
+const idTokenEnv = (curl: string) => ({
+  LEGION_E2E_MODEL_ROUTE: "id-token",
+  LEGION_E2E_MODEL_AUDIENCE: AUDIENCE,
+  LEGION_E2E_MODEL_BASE_URL: GATEWAY,
+  PATH: `${curl}:${callerPath}`,
+});
+const ModelsFile = z.object({
+  providers: z.object({ anthropic: z.object({ baseUrl: z.string(), apiKey: z.string() }) }),
+});
 
 describe("install_model_route", () => {
   test("a key file others can read is refused, and no key command is left behind", () => {
@@ -167,81 +220,244 @@ describe("install_model_route", () => {
       false
     );
   });
+
+  function idTokenProfile() {
+    const dir = profileDir();
+    const curl = stubCurl();
+    expect(route(dir, idTokenEnv(curl.dir)).code).toBe(0);
+    const command = path.join(dir, "model-key/anthropic-key");
+    const call = () =>
+      childSpawn({ ...RIG_STEP, part: "the id-token route's key command" }, [command], {
+        PATH: `${curl.dir}:${callerPath}`,
+        LEGION_ROLE: "implementer",
+      });
+    const outcomes = () =>
+      readFileSync(path.join(dir, "key/anthropic-key.calls"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => line.split("\t")[4]);
+    return { dir, curl, command, call, outcomes };
+  }
+
+  test("the id-token route's key command prints the metadata server's identity token for its audience and records served", () => {
+    const { dir, curl, command, call, outcomes } = idTokenProfile();
+    const models = path.join(dir, "home/.omp/profiles/skills-test/agent/models.yml");
+    expect(
+      ModelsFile.parse(Bun.YAML.parse(readFileSync(models, "utf8"))).providers.anthropic
+    ).toEqual({ baseUrl: GATEWAY, apiKey: `!exec ${command}` });
+    const served = call();
+    expect({ code: served.exitCode, out: served.stdout.toString() }).toEqual({
+      code: 0,
+      out: `${IDENTITY_TOKEN}\n`,
+    });
+    expect(curl.calls().at(-1)).toEqual(METADATA_CALL);
+    expect(outcomes()).toEqual(["served"]);
+  });
+
+  test("the id-token route's key command prints nothing and records failed when the metadata call fails", () => {
+    const { curl, call, outcomes } = idTokenProfile();
+    writeFileSync(path.join(curl.dir, "fail"), "");
+    const failed = call();
+    expect({ code: failed.exitCode, out: failed.stdout.toString() }).toEqual({ code: 1, out: "" });
+    expect(curl.calls().at(-1)).toEqual(METADATA_CALL);
+    expect(outcomes()).toEqual(["failed"]);
+  });
 });
 
-describe("a setup that fails after install_model_route", () => {
-  const pinDigest = "5".repeat(64);
-  function checkout(): string {
-    const co = freshDir("route-checkout");
-    mkdirSync(path.join(co, "scripts/e2e/lib"), { recursive: true });
-    mkdirSync(path.join(co, "skills/asd-ste100"), { recursive: true });
-    writeFileSync(path.join(co, "skills/asd-ste100/SKILL.md"), "# STE\n");
-    writeFileSync(path.join(co, ".omp-pin"), "omp@pin\n");
-    mkdirSync(path.join(co, "packages/daemon/docker"), { recursive: true });
-    writeFileSync(
-      path.join(co, "packages/daemon/docker/worker.Dockerfile"),
-      `ARG OMP_SHA256=${pinDigest}\nFROM scratch AS tools\nARG OMP_SHA256\n`
+describe("install-key-file-model-route.sh's key source", () => {
+  function install(args: string[], curl: string) {
+    const dir = freshDir("key-source");
+    mkdirSync(path.join(dir, "home/.omp"), { recursive: true });
+    const result = childSpawn(
+      { ...RIG_STEP, part: "install-key-file-model-route.sh" },
+      [
+        "bash",
+        path.join(root, "scripts/e2e/lib/install-key-file-model-route.sh"),
+        "--profile",
+        "probe",
+        "--home",
+        path.join(dir, "home"),
+        "--dest",
+        path.join(dir, "key"),
+        "--key-dir",
+        path.join(dir, "model-key"),
+        ...args,
+      ],
+      { PATH: `${curl}:${callerPath}` }
     );
-    for (const file of ["install-key-file-model-route.sh", "model-endpoint.sh", "omp-home.sh"]) {
-      cpSync(path.join(root, "scripts/e2e/lib", file), path.join(co, "scripts/e2e/lib", file));
-    }
-    appendFileSync(
-      path.join(co, "scripts/e2e/lib/omp-home.sh"),
-      'make_omp_home() { mkdir -p "$1/.omp"; }\n'
-    );
-    writeFileSync(path.join(co, "scripts/e2e/lib/install-plugin-profile.sh"), "exit 0\n");
-    return co;
+    return {
+      code: result.exitCode,
+      stderr: result.stderr.toString(),
+      wrote: ["key", "model-key", "home/.omp/profiles"].filter((name) =>
+        existsSync(path.join(dir, name))
+      ),
+    };
   }
-  const routeEnv = () => ({
-    LEGION_E2E_MODEL_ROUTE: "key-file",
-    LEGION_E2E_ANTHROPIC_KEY_FILE: keyFile(0o600),
-  });
 
-  test("cmd_profile removes the label's model-key and marks nothing ready", () => {
-    const work = freshDir("route-work");
-    const script = [
-      "set -euo pipefail",
-      ...[
-        "fail",
-        "label_dir",
-        "on_exit",
-        "drop_unready_keys",
-        "install_model_route",
-        "route_model_line",
-        "worker_omp_digest",
-        "cmd_profile",
-      ].map(fn),
-      "checkout_commit() { printf 'fixture parents=base\\n'; }",
-      "install_superpowers() { fail 'the superpowers probe failed'; }",
-      'work=$1 maps=$1/maps; cmd_profile probe "$2"',
-    ].join("\n");
-    const failed = bash(script, [work, checkout()], {
-      ...routeEnv(),
-      SKILL_SCENARIOS_SUPERPOWERS: "set",
-    });
-    expect(failed.code).toBe(1);
-    expect(failed.stderr).toContain("the superpowers probe failed");
-    const P = realpathSync(path.join(work, "maps/profiles/probe"));
-    expect(path.relative(realpathSync(work), P)).toMatch(/^profiles\/[0-9a-f]{16}$/);
-    expect(existsSync(path.join(P, "home/.omp/profiles/skills/agent/models.yml"))).toBe(true);
-    expect(existsSync(path.join(P, "model-key"))).toBe(false);
-    expect(existsSync(path.join(P, "ready"))).toBe(false);
-
-    const kept = freshDir("route-work");
-    const ok = bash(
-      script.replace("fail 'the superpowers probe failed'", ":"),
-      [kept, checkout()],
-      {
-        ...routeEnv(),
-        SKILL_SCENARIOS_SUPERPOWERS: "set",
-      }
+  test.each([
+    ["--key-file and --id-token-audience both", ["file", "audience", "base"], "give one"],
+    [
+      "neither --key-file nor --id-token-audience",
+      ["base"],
+      "--key-file or --id-token-audience is required",
+    ],
+    [
+      "--id-token-audience without --base-url",
+      ["audience"],
+      "--id-token-audience needs --base-url",
+    ],
+  ] as const)("the installer refuses %s and writes nothing", (_, given, refusal) => {
+    const curl = stubCurl();
+    const args = given.flatMap((option) =>
+      option === "file"
+        ? ["--key-file", keyFile(0o600)]
+        : option === "audience"
+          ? ["--id-token-audience", AUDIENCE]
+          : ["--base-url", GATEWAY]
     );
-    expect({ code: ok.code, stderr: ok.stderr }).toEqual({ code: 0, stderr: "" });
-    const keptProfile = realpathSync(path.join(kept, "maps/profiles/probe"));
-    expect(existsSync(path.join(keptProfile, "model-key/anthropic-key"))).toBe(true);
-    expect(existsSync(path.join(keptProfile, "ready"))).toBe(true);
-    expect(readFileSync(path.join(keptProfile, "pin-sha256"), "utf8")).toBe(`${pinDigest}\n`);
+    const refused = install(args, curl.dir);
+    expect({ code: refused.code, wrote: refused.wrote, calls: curl.calls() }).toEqual({
+      code: 2,
+      wrote: [],
+      calls: [],
+    });
+    expect(refused.stderr).toContain(refusal);
   });
+
+  test("the installer takes --id-token-audience with --base-url, and --key-file alone", () => {
+    const curl = stubCurl();
+    const token = install(["--id-token-audience", AUDIENCE, "--base-url", GATEWAY], curl.dir);
+    expect({ code: token.code, wrote: token.wrote }).toEqual({
+      code: 0,
+      wrote: ["key", "model-key", "home/.omp/profiles"],
+    });
+    expect(curl.calls()).toEqual([METADATA_CALL]);
+    const file = install(["--key-file", keyFile(0o600)], curl.dir);
+    expect({ code: file.code, wrote: file.wrote }).toEqual({
+      code: 0,
+      wrote: ["key", "model-key", "home/.omp/profiles"],
+    });
+    expect(curl.calls()).toEqual([METADATA_CALL]);
+  });
+});
+
+const pinDigest = "5".repeat(64);
+function profileCheckout(): string {
+  const co = freshDir("route-checkout");
+  mkdirSync(path.join(co, "scripts/e2e/lib"), { recursive: true });
+  mkdirSync(path.join(co, "skills/asd-ste100"), { recursive: true });
+  writeFileSync(path.join(co, "skills/asd-ste100/SKILL.md"), "# STE\n");
+  writeFileSync(path.join(co, ".omp-pin"), "omp@pin\n");
+  mkdirSync(path.join(co, "packages/daemon/docker"), { recursive: true });
+  writeFileSync(
+    path.join(co, "packages/daemon/docker/worker.Dockerfile"),
+    `ARG OMP_SHA256=${pinDigest}\nFROM scratch AS tools\nARG OMP_SHA256\n`
+  );
+  for (const file of ["install-key-file-model-route.sh", "model-endpoint.sh", "omp-home.sh"]) {
+    cpSync(path.join(root, "scripts/e2e/lib", file), path.join(co, "scripts/e2e/lib", file));
+  }
+  appendFileSync(
+    path.join(co, "scripts/e2e/lib/omp-home.sh"),
+    'make_omp_home() { mkdir -p "$1/.omp"; }\n'
+  );
+  writeFileSync(path.join(co, "scripts/e2e/lib/install-plugin-profile.sh"), "exit 0\n");
+  return co;
+}
+const routeEnv = () => ({
+  LEGION_E2E_MODEL_ROUTE: "key-file",
+  LEGION_E2E_ANTHROPIC_KEY_FILE: keyFile(0o600),
+});
+const keyRoutes = [
+  ["key-file", routeEnv],
+  ["id-token", () => idTokenEnv(stubCurl().dir)],
+] as const;
+const profileFunctions = [
+  "fail",
+  "label_dir",
+  "on_exit",
+  "drop_unready_keys",
+  "install_model_route",
+  "route_model_line",
+  "worker_omp_digest",
+  "cmd_profile",
+];
+
+describe("a setup that fails after install_model_route", () => {
+  const RoutedConfig = z.object({ modelRoles: z.object({ default: z.string() }) });
+  const defaultRole = (dir: string, profile: string) =>
+    RoutedConfig.parse(
+      Bun.YAML.parse(
+        readFileSync(path.join(dir, "home/.omp/profiles", profile, "agent/config.yml"), "utf8")
+      )
+    ).modelRoles.default;
+  const modelLines = (P: string) =>
+    readFileSync(path.join(P, "built-from"), "utf8")
+      .split("\n")
+      .filter((line) => line.startsWith("model "));
+
+  test.each(keyRoutes)(
+    "%s: cmd_profile removes the label's model-key and marks nothing ready; a ready profile runs LEGION_E2E_MODEL, else claude-opus-4-8, and its built-from names that model",
+    (_, env) => {
+      const work = freshDir("route-work");
+      const script = [
+        "set -euo pipefail",
+        assignment("route_model_id"),
+        ...profileFunctions.map(fn),
+        "checkout_commit() { printf 'fixture parents=base\\n'; }",
+        "install_superpowers() { fail 'the superpowers probe failed'; }",
+        'work=$1 maps=$1/maps; cmd_profile probe "$2"',
+      ].join("\n");
+      const failed = bash(script, [work, profileCheckout()], {
+        ...env(),
+        SKILL_SCENARIOS_SUPERPOWERS: "set",
+      });
+      expect(failed.code).toBe(1);
+      expect(failed.stderr).toContain("the superpowers probe failed");
+      const P = realpathSync(path.join(work, "maps/profiles/probe"));
+      expect(path.relative(realpathSync(work), P)).toMatch(/^profiles\/[0-9a-f]{16}$/);
+      expect(existsSync(path.join(P, "home/.omp/profiles/skills/agent/models.yml"))).toBe(true);
+      expect(existsSync(path.join(P, "model-key"))).toBe(false);
+      expect(existsSync(path.join(P, "ready"))).toBe(false);
+
+      const kept = freshDir("route-work");
+      const ok = bash(
+        script.replace("fail 'the superpowers probe failed'", ":"),
+        [kept, profileCheckout()],
+        {
+          ...env(),
+          SKILL_SCENARIOS_SUPERPOWERS: "set",
+        }
+      );
+      expect({ code: ok.code, stderr: ok.stderr }).toEqual({ code: 0, stderr: "" });
+      const keptProfile = realpathSync(path.join(kept, "maps/profiles/probe"));
+      expect(existsSync(path.join(keptProfile, "model-key/anthropic-key"))).toBe(true);
+      expect(existsSync(path.join(keptProfile, "ready"))).toBe(true);
+      expect(readFileSync(path.join(keptProfile, "pin-sha256"), "utf8")).toBe(`${pinDigest}\n`);
+      expect({
+        role: defaultRole(keptProfile, "skills"),
+        lines: modelLines(keptProfile),
+      }).toEqual({
+        role: "anthropic/claude-opus-4-8",
+        lines: ["model anthropic/claude-opus-4-8"],
+      });
+
+      const named = freshDir("route-work");
+      const modelled = bash(
+        script.replace("fail 'the superpowers probe failed'", ":"),
+        [named, profileCheckout()],
+        { ...env(), LEGION_E2E_MODEL: "anthropic/claude-opus-5-5" }
+      );
+      expect({ code: modelled.code, stderr: modelled.stderr }).toEqual({ code: 0, stderr: "" });
+      const namedProfile = realpathSync(path.join(named, "maps/profiles/probe"));
+      expect({
+        role: defaultRole(namedProfile, "skills"),
+        lines: modelLines(namedProfile),
+      }).toEqual({
+        role: "anthropic/claude-opus-5-5",
+        lines: ["model anthropic/claude-opus-5-5"],
+      });
+    }
+  );
 
   const judgeProfiles = [
     "set -euo pipefail",
@@ -250,24 +466,237 @@ describe("a setup that fails after install_model_route", () => {
     "root=$1; work=$2; judge_model=fixture; judge_thinking=high; judge_profiles",
   ].join("\n");
 
-  test("judge_profiles removes both profiles' model-key and marks nothing ready", () => {
-    const work = freshDir("judge-route-work");
-    const script = [
-      fn("install_model_route").replace("install_model_route()", "installed_route()"),
-      'install_model_route() { [ "$2" != judge-bare ] || { echo "no route for bare" >&2; return 1; }; installed_route "$@"; }',
-      judgeProfiles,
-    ].join("\n");
-    const failed = bash(script, [checkout(), work], routeEnv());
-    expect(failed.code).toBe(1);
-    expect(failed.stderr).toContain("the judge's model route (key-file) could not be installed");
-    const dir = path.join(work, "judge-profiles");
-    expect(readFileSync(path.join(dir, "bare/install.log"), "utf8")).toBe("no route for bare\n");
-    expect(existsSync(path.join(dir, "ste/home/.omp/profiles/judge-ste/agent/models.yml"))).toBe(
-      true
+  test.each(keyRoutes)(
+    "%s: judge_profiles removes both profiles' model-key and marks nothing ready, and a judge keeps claude-opus-4-8 when LEGION_E2E_MODEL is set",
+    (route, env) => {
+      const work = freshDir("judge-route-work");
+      const script = [
+        fn("install_model_route").replace("install_model_route()", "installed_route()"),
+        'install_model_route() { [ "$2" != judge-bare ] || { echo "no route for bare" >&2; return 1; }; installed_route "$@"; }',
+        judgeProfiles,
+      ].join("\n");
+      const failed = bash(script, [profileCheckout(), work], {
+        ...env(),
+        LEGION_E2E_MODEL: "anthropic/claude-opus-5-5",
+      });
+      expect(failed.code).toBe(1);
+      expect(failed.stderr).toContain(`the judge's model route (${route}) could not be installed`);
+      const dir = path.join(work, "judge-profiles");
+      expect(readFileSync(path.join(dir, "bare/install.log"), "utf8")).toBe("no route for bare\n");
+      expect(existsSync(path.join(dir, "ste/home/.omp/profiles/judge-ste/agent/models.yml"))).toBe(
+        true
+      );
+      expect(defaultRole(path.join(dir, "ste"), "judge-ste")).toBe("anthropic/claude-opus-4-8");
+      expect(existsSync(path.join(dir, "ste/model-key"))).toBe(false);
+      expect(existsSync(path.join(dir, "bare/model-key"))).toBe(false);
+      expect(existsSync(path.join(dir, "ready"))).toBe(false);
+    }
+  );
+});
+
+describe("an artifact-backed profile", () => {
+  const OMP_STUB = `#!/usr/bin/env bash
+set -eu
+profile_dir=$HOME/.omp/profiles/$OMP_PROFILE
+case "$1 $2" in
+"plugin install")
+  name=$(jq -r .name "$3/package.json")
+  mkdir -p "$profile_dir/plugins/node_modules/\${name%/*}"
+  ln -sfn "$3" "$profile_dir/plugins/node_modules/$name" ;;
+"plugin list")
+  shopt -s nullglob
+  for link in "$profile_dir"/plugins/node_modules/@*/*; do
+    jq -c --arg path "$link" '{name, version, enabled: true, path: $path}' "$link/package.json"
+  done | jq -s '{npm: ., marketplace: []}' ;;
+*) exit 64 ;;
+esac
+`;
+  const PACKAGES = { "pi-envoy": "envoy", "pi-legion": "legion" } as const;
+  const TEMPLATE = "A captured root architect's composed template.\n";
+
+  function treeDigest(base: string, ...dirs: string[]): string {
+    const files: string[] = [];
+    const walk = (at: string) => {
+      for (const entry of readdirSync(path.join(base, at), { withFileTypes: true })) {
+        const named = `${at}/${entry.name}`;
+        if (entry.isDirectory()) walk(named);
+        else if (entry.isFile()) files.push(named);
+      }
+    };
+    for (const dir of dirs) walk(dir);
+    const lines = files
+      .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
+      .map((file) => `${sha256(path.join(base, file))}  ${file}\n`);
+    return createHash("sha256").update(lines.join("")).digest("hex");
+  }
+
+  interface StagedArtifacts {
+    dir: string;
+    co: string;
+    tools: string;
+    file: string;
+    template: string;
+  }
+
+  function staged(): StagedArtifacts {
+    const dir = freshDir("artifact-profile");
+    const co = profileCheckout();
+    cpSync(
+      path.join(root, "scripts/e2e/lib/install-plugin-profile.sh"),
+      path.join(co, "scripts/e2e/lib/install-plugin-profile.sh")
     );
-    expect(existsSync(path.join(dir, "ste/model-key"))).toBe(false);
-    expect(existsSync(path.join(dir, "bare/model-key"))).toBe(false);
-    expect(existsSync(path.join(dir, "ready"))).toBe(false);
+    const plugins: Record<string, object> = {};
+    for (const [pkg, entry] of Object.entries(PACKAGES)) {
+      const name = `@sjawhar/${pkg}`;
+      mkdirSync(path.join(co, "packages", pkg, "dist"), { recursive: true });
+      writeFileSync(
+        path.join(co, "packages", pkg, "package.json"),
+        JSON.stringify({ name, version: "99.0.0", omp: { extensions: [`dist/${entry}.js`] } })
+      );
+      writeFileSync(
+        path.join(co, "packages", pkg, "dist", `${entry}.js`),
+        `export const behaviour = "the checkout's ${pkg}";\n`
+      );
+      const shipped = path.join(dir, "shipped", pkg);
+      mkdirSync(path.join(shipped, "dist"), { recursive: true });
+      writeFileSync(
+        path.join(shipped, "package.json"),
+        JSON.stringify({ name, version: "0.0.1", omp: { extensions: [`dist/${entry}.js`] } })
+      );
+      writeFileSync(
+        path.join(shipped, "dist", `${entry}.js`),
+        `export const behaviour = "the shipped ${pkg} 0.0.1";\n`
+      );
+      plugins[pkg] = {
+        root: shipped,
+        name,
+        version: "0.0.1",
+        digest: treeDigest(shipped, "."),
+        source: "a fixture worker image",
+      };
+    }
+    const template = path.join(dir, "captured/composed/architect-1.md");
+    mkdirSync(path.dirname(template), { recursive: true });
+    writeFileSync(template, TEMPLATE);
+    const tools = path.join(dir, "tools");
+    mkdirSync(path.join(tools, "omp-build/bin"), { recursive: true });
+    writeFileSync(path.join(tools, "omp-build/bin/omp"), OMP_STUB, { mode: 0o755 });
+    writeFileSync(
+      path.join(tools, "mise"),
+      `#!/bin/sh\ncase $1 in\nwhere) echo ${JSON.stringify(path.join(tools, "omp-build"))} ;;\nx) shift; while [ "$1" != -- ]; do shift; done; shift; exec "$@" ;;\n*) exit 64 ;;\nesac\n`,
+      { mode: 0o755 }
+    );
+    const provenance = {
+      daemon: { revision: "d".repeat(40), workerImage: "sha256:fixture" },
+      plugins,
+      roles: {
+        catalog: "c".repeat(64),
+        templates: { "architect-root": { path: template, sha256: sha256(template) } },
+      },
+    };
+    const file = path.join(dir, "provenance.json");
+    writeFileSync(file, `${JSON.stringify(provenance)}\n`);
+    return { dir, co, tools, file, template };
+  }
+
+  function profiled(work: string, { co, tools, file }: StagedArtifacts) {
+    return bash(
+      [
+        "set -euo pipefail",
+        assignment("route_model_id"),
+        ...[...profileFunctions, "tree_digest", "profile_artifacts"].map(fn),
+        "checkout_commit() { printf 'fixture parents=base\\n'; }",
+        `here=${JSON.stringify(import.meta.dir)}`,
+        'work=$1 maps=$1/maps; cmd_profile prod "$2" --artifacts "$3"',
+      ].join("\n"),
+      [work, co, file],
+      { ...routeEnv(), PATH: `${tools}:${callerPath}` }
+    );
+  }
+
+  function launched(P: string, world: object) {
+    const R = freshDir("artifact-launch");
+    const services = path.join(R, "services-env");
+    writeFileSync(
+      services,
+      "ENVOY_URL=http://127.0.0.1:1\nENVOY_NATS_URL=nats://127.0.0.1:4222\nENVOY_TOKEN_FILE=/rig/envoy-token\n"
+    );
+    ownerWorld(R);
+    writeFileSync(path.join(R, "world-request.json"), JSON.stringify(world));
+    return bash(
+      `${["fail", "service_value", "launch_request"].map(fn).join("\n")}\nR=$1 services_env=$2 P=$3\nlaunch_request "$R/world-request.json" "$R/world-answer.json" http://127.0.0.1:1`,
+      [R, services, P]
+    );
+  }
+
+  test("rig.sh profile --artifacts loads the shipped roots' behaviour where the checkout's differs, records their digests, and launches the captured role template", async () => {
+    const fixture = staged();
+    const work = freshDir("artifact-work");
+    const built = profiled(work, fixture);
+    expect({ code: built.code, stderr: built.stderr }).toEqual({ code: 0, stderr: "" });
+    const P = realpathSync(path.join(work, "maps/profiles/prod"));
+    expect(existsSync(path.join(P, "ready"))).toBe(true);
+    for (const [pkg, entry] of Object.entries(PACKAGES)) {
+      const loaded = path.join(
+        P,
+        "home/.omp/profiles/skills/plugins/node_modules/@sjawhar",
+        pkg,
+        "dist",
+        `${entry}.js`
+      );
+      expect((await import(loaded)).behaviour).toBe(`the shipped ${pkg} 0.0.1`);
+    }
+    const lines = readFileSync(path.join(P, "built-from"), "utf8").trimEnd().split("\n");
+    expect(lines).toEqual(
+      expect.arrayContaining([
+        `artifacts ${sha256(fixture.file)}`,
+        `daemon ${"d".repeat(40)}`,
+        `plugin pi-envoy @sjawhar/pi-envoy@0.0.1 ${treeDigest(path.join(fixture.dir, "shipped/pi-envoy"), ".")}`,
+        `plugin pi-legion @sjawhar/pi-legion@0.0.1 ${treeDigest(path.join(fixture.dir, "shipped/pi-legion"), ".")}`,
+        `skills ${treeDigest(P, "pi-envoy", "pi-legion")}`,
+        `role-template architect-root ${sha256(fixture.template)}`,
+        "model anthropic/claude-opus-4-8",
+      ])
+    );
+    expect(lines.filter((line) => line.startsWith("skills "))).toHaveLength(1);
+
+    const owner = launched(P, {
+      project: WORLD_PROJECT.key,
+      repository: "example/csv-importer",
+      defaultBranch: "main",
+      issues: [{ key: worldIssueKey(4), tree: worldIssueKey(4) }],
+      subject: worldIssueKey(4),
+      role: "architect",
+    });
+    expect({ code: owner.code, stderr: owner.stderr }).toEqual({ code: 0, stderr: "" });
+    const request = LaunchRequest.parse(JSON.parse(owner.stdout));
+    expect(request.rolePromptPaths?.map((file) => readFileSync(file, "utf8"))).toEqual([TEMPLATE]);
+    expect(request.rolePromptPaths?.every((file) => file.startsWith(`${P}/`))).toBe(true);
+
+    const child = launched(P, {
+      project: WORLD_PROJECT.key,
+      repository: "example/csv-importer",
+      defaultBranch: "main",
+      issues: [{ key: worldIssueKey(5), tree: worldIssueKey(4) }],
+      subject: worldIssueKey(5),
+      role: "architect",
+    });
+    expect(child.code).not.toBe(0);
+    expect(child.stderr).toContain("architect-child");
+  });
+
+  test("rig.sh profile --artifacts fails, and marks nothing ready, where a root or a template differs from its recorded digest", () => {
+    for (const change of ["root", "template"] as const) {
+      const fixture = staged();
+      if (change === "root")
+        writeFileSync(path.join(fixture.dir, "shipped/pi-legion/dist/late.js"), "late\n");
+      else writeFileSync(fixture.template, "Edited later.\n");
+      const work = freshDir("artifact-work");
+      const built = profiled(work, fixture);
+      expect({ change, code: built.code }).toEqual({ change, code: 1 });
+      expect(built.stderr).toContain(change === "root" ? "pi-legion" : "architect-root");
+      expect(existsSync(path.join(work, "maps/profiles/prod/ready"))).toBe(false);
+    }
   });
 });
 
@@ -1108,6 +1537,46 @@ exec "\${argv[@]}"
     expect(answer).not.toContain("HOST_ONLY=");
   });
 
+  test("on the id-token route the judge's models.yml names /opt/key/anthropic-key, which prints the metadata server's token for the audience, and its view binds no key file", () => {
+    const curl = stubCurl();
+    const { exitCode, stderr, read, keys, key } = judgeHost(
+      true,
+      "memory pids\n",
+      ({ bin, rigWork }) => {
+        symlinkSync(path.join(curl.dir, "curl"), path.join(bin, "curl"));
+        const omp = path.join(rigWork, "install/bin/omp");
+        writeFileSync(
+          omp,
+          [
+            "#!/bin/bash",
+            'cp "$HOME/.omp/profiles/$OMP_PROFILE/agent/models.yml" judge-models.yml',
+            `PATH=${curl.dir}:$PATH ${rigWork}/judging/run/ask.key/anthropic-key >judge-token`,
+            "echo judged",
+            "exit 3",
+            "",
+          ].join("\n"),
+          { mode: 0o755 }
+        );
+        return { ...idTokenEnv(curl.dir), PATH: bin, SKILL_SCENARIOS_JUDGE_OMP: omp };
+      }
+    );
+    expect({ exitCode, stderr: stderr.toString() }).toEqual({ exitCode: 3, stderr: "" });
+    expect(read("out.txt")).toBe("judged\nexit=3\n");
+    expect(ModelsFile.parse(Bun.YAML.parse(read("judge-models.yml"))).providers.anthropic).toEqual({
+      baseUrl: GATEWAY,
+      apiKey: "!exec /opt/key/anthropic-key",
+    });
+    expect(read("judge-token")).toBe(`${IDENTITY_TOKEN}\n`);
+    expect(curl.calls().at(-1)).toEqual(METADATA_CALL);
+    const { binds } = viewOf(read("view"));
+    expect(binds.find(({ dest }) => dest === "/opt/key")).toEqual({
+      mode: "--ro-bind",
+      source: keys,
+      dest: "/opt/key",
+    });
+    expect(binds.map(({ source }) => source)).not.toContain(key);
+  });
+
   // If this test fails because it is brittle, delete it.
   test("the judge's inner timeout sends TERM to omp before the bwrap hard limit", () => {
     const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ rigWork }) => {
@@ -1343,7 +1812,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       "pid_view",
       "view_tool",
       "provider_key_file",
-      "key_command_file",
+      "key_command_value",
       "fresh_gateway_key",
       "agent_view",
       "view_check_checkouts",
@@ -2538,6 +3007,179 @@ export default function routeProbe(pi) {
   );
 });
 
+const StandinLogLine = z.looseObject({
+  method: z.string(),
+  path: z.string(),
+  answered: z.number().nullable(),
+});
+async function startStandin(dir: string, ...flags: string[]) {
+  const log = path.join(dir, "model-standin.jsonl");
+  const child = Bun.spawn(
+    [process.execPath, path.join(import.meta.dir, "model-standin.ts"), log, ...flags],
+    { cwd: dir, env: childEnv, stdout: "pipe", stderr: "pipe" }
+  );
+  const reader = child.stdout.getReader();
+  let out = "";
+  while (!out.includes("\n")) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    out += new TextDecoder().decode(value);
+  }
+  reader.releaseLock();
+  const base = /^listening on (\S+)$/m.exec(out)?.[1];
+  if (base === undefined) {
+    child.kill();
+    throw new Error(
+      `model-standin.ts ${flags.join(" ")} did not listen: ${out}${await new Response(child.stderr).text()}`
+    );
+  }
+  return {
+    base,
+    answered: () =>
+      readFileSync(log, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => StandinLogLine.parse(JSON.parse(line)))
+        .filter((line) => line.method === "POST" && line.path === "/anthropic/v1/messages")
+        .map((line) => line.answered),
+    stop: async () => {
+      child.kill();
+      await child.exited;
+    },
+  };
+}
+
+describe("model-standin.ts", () => {
+  test("--refuse-first answers the first model call 401 with the gateway's expired-token refusal, and the next as it answers every call", async () => {
+    const answers = async (...flags: string[]) => {
+      const standin = await startStandin(freshDir("model-standin"), ...flags);
+      try {
+        const calls = [];
+        for (const _ of [1, 2]) {
+          const response = await fetch(`${standin.base}/anthropic/v1/messages`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ model: "m", messages: [{ role: "user", content: "Answer." }] }),
+          });
+          calls.push({ status: response.status, body: await response.text() });
+        }
+        return { calls, answered: standin.answered() };
+      } finally {
+        await standin.stop();
+      }
+    };
+    const plain = await answers();
+    expect({
+      statuses: plain.calls.map((call) => call.status),
+      answered: plain.answered,
+    }).toEqual({ statuses: [200, 200], answered: [1, 2] });
+    const refused = await answers("--refuse-first");
+    expect({
+      statuses: refused.calls.map((call) => call.status),
+      answered: refused.answered,
+    }).toEqual({ statuses: [401, 200], answered: [null, 1] });
+    expect(JSON.parse(refused.calls[0]?.body ?? "")).toEqual({
+      error: {
+        message: "Authentication Error, Token Expired",
+        type: "auth_error",
+        param: "None",
+        code: "401",
+      },
+    });
+    expect(refused.calls[1]?.body).toContain(MODEL_STANDIN_MESSAGE);
+  });
+});
+
+describe("the id-token route over the pinned Oh My Pi", () => {
+  const omp = process.env.LEGION_TEST_OMP;
+  const skipOmp = omp === undefined && process.env.GITHUB_ACTIONS !== "true";
+  if (skipOmp)
+    console.error(
+      "UNKNOWN: rig.test.ts's id-token refresh row runs the real Oh My Pi and needs LEGION_TEST_OMP (the runner's --omp sets it); it does not run here"
+    );
+
+  async function refusedFirst(omp: string, renews: boolean) {
+    const dir = freshDir("id-token-refresh");
+    const standin = await startStandin(dir, "--refuse-first");
+    try {
+      const profile = profileDir();
+      const curl = stubCurl(renews);
+      const built = route(profile, {
+        ...idTokenEnv(curl.dir),
+        LEGION_E2E_MODEL_BASE_URL: `${standin.base}/anthropic`,
+      });
+      expect({ code: built.code, stderr: built.code === 0 ? "" : built.stderr }).toEqual({
+        code: 0,
+        stderr: "",
+      });
+      const home = path.join(profile, "home");
+      await linkOmpNatives(omp, home);
+      const run = Bun.spawn(
+        [
+          omp,
+          "-p",
+          "Answer.",
+          "--no-extensions",
+          "--no-skills",
+          "--session-dir",
+          path.join(dir, "sessions"),
+        ],
+        {
+          cwd: dir,
+          env: {
+            HOME: home,
+            OMP_PROFILE: "skills-test",
+            PATH: `${curl.dir}:/usr/local/bin:/usr/bin:/bin`,
+            PI_NOTIFICATIONS: "off",
+            PI_NO_TITLE: "1",
+            HTTPS_PROXY: "http://127.0.0.1:9",
+            NO_PROXY: new URL(standin.base).hostname,
+            LEGION_ROLE: "implementer",
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: 120_000,
+        }
+      );
+      const [code, stdout, stderr] = await Promise.all([
+        run.exited,
+        new Response(run.stdout).text(),
+        new Response(run.stderr).text(),
+      ]);
+      const outcomes = readFileSync(path.join(profile, "key/anthropic-key.calls"), "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => line.split("\t")[4]);
+      return { code, stdout, stderr, outcomes, answered: standin.answered() };
+    } finally {
+      await standin.stop();
+    }
+  }
+
+  test.skipIf(skipOmp)(
+    "a model call the gateway refuses 401 runs the key command again, and the turn completes on the next call with the new token the metadata server gives",
+    async () => {
+      if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
+      const renewed = await refusedFirst(omp, true);
+      expect({
+        code: renewed.code,
+        stderr: renewed.code === 0 ? "" : renewed.stderr,
+        outcomes: renewed.outcomes,
+        answered: renewed.answered,
+      }).toEqual({ code: 0, stderr: "", outcomes: ["served", "served"], answered: [null, 1] });
+      expect(renewed.stdout).toContain(MODEL_STANDIN_MESSAGE);
+
+      const same = await refusedFirst(omp, false);
+      expect({ code: same.code, outcomes: same.outcomes, answered: same.answered }).toEqual({
+        code: 1,
+        outcomes: ["served", "served"],
+        answered: [null],
+      });
+      expect(same.stderr).toContain("Token Expired");
+    }
+  );
+});
+
 const sentence = (id: string): string => {
   const found = OWNER_WALK_STAGES.guidance?.clauses.find((each) => each.id === id);
   if (found === undefined) throw new Error(`the guidance stage has no clause ${id}`);
@@ -2650,19 +3292,7 @@ describe("the store of a scored run", () => {
     const calls = path.join(dir, "calls");
     writeFileSync(
       bin,
-      String.raw`#!/usr/bin/env bash
-set -euo pipefail
-bucket=${bucket}
-printf '%s\n' "$*" >>${calls}
-case $1 in
-put) mkdir -p "$(dirname "$bucket/$3")" && cp "$2" "$bucket/$3" && printf 'stored %s sha256 %s\n' "$3" "$(sha256sum <"$bucket/$3" | cut -d' ' -f1)" ;;
-list) (cd "$bucket" && find . -type f | sed 's|^\./||' | grep "^$2" | sort) || true ;;
-get)
-  [ -f "$bucket/$2" ] || { echo "rt-store: get $2 answered HTTP 404" >&2; exit 1; }
-  cp "$bucket/$2" "$3" && printf 'got %s sha256 %s\n' "$2" "$(sha256sum <"$3" | cut -d' ' -f1)"
-  ;;
-esac
-`,
+      `#!/bin/sh\nprintf '%s\\n' "$*" >>'${calls}'\nRT_STORE_DIR='${bucket}' exec '${path.join(scenarios, "local-store.sh")}' "$@"\n`,
       { mode: 0o755 }
     );
     return {
@@ -2742,6 +3372,54 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
         .map((line) => line[0])
     ),
   ];
+  function forwardRun(pod: string, n: number, zeros?: number) {
+    const name = `forward-only-retro-defect-head-${n}`;
+    const dir = path.join(pod, "maps", "runs", name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, "world.json"),
+      `${JSON.stringify({ scenario: "forward-only", world: "retro-defect", issue: "DEMO-7" })}\n`
+    );
+    const row = RunRow.parse({
+      outcome: "scored",
+      run: name,
+      scenario: "forward-only",
+      label: "head",
+      case: "W1-01-example",
+      pass: true,
+      clauses: ["a", "b", "c", "m"].map((id) => ({
+        id,
+        clause: `clause ${id}`,
+        pass: true,
+        evidence: `${id}: planted`,
+        counts: {},
+      })),
+      reach: [],
+    });
+    writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
+    if (zeros !== undefined) writeFileSync(path.join(dir, "zeros"), Buffer.alloc(zeros));
+    mkdirSync(path.join(pod, "maps", "built-from"), { recursive: true });
+    writeFileSync(path.join(pod, "maps", "built-from", name), "checkout /checkouts/head\n");
+    return { name, dir };
+  }
+  const storeRuns = (pod: string, store: { bin: string }, names: string[]) =>
+    bash(
+      `${defs("note", "fail")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nfor name in "\${@:2}"; do store_scored_run "$name"; done`,
+      [pod, ...names],
+      { RT_STORE: store.bin }
+    );
+  const checkStored = (download: string, log: string, env: Record<string, string> = {}) => {
+    const result = childSpawn(
+      { ...RIG_STEP, part: "rig.sh check-stored" },
+      ["bash", path.join(scenarios, "rig.sh"), "check-stored", download, log],
+      env
+    );
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    };
+  };
 
   test("smoke launch failure exits nonzero and stores unscored stage evidence, not a scored row", () => {
     const store = plantStore();
@@ -2876,37 +3554,8 @@ scored_attempt forward-only head retro-defect 1`,
   test("rig.sh check-stored checks a forward run as it checks an owner-walk run", () => {
     const store = plantStore();
     const pod = freshDir("check-forward-pod");
-    const name = "forward-only-retro-defect-head-1";
-    const dir = path.join(pod, "maps", "runs", name);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(
-      path.join(dir, "world.json"),
-      `${JSON.stringify({ scenario: "forward-only", world: "retro-defect", issue: "DEMO-7" })}\n`
-    );
-    const row = RunRow.parse({
-      outcome: "scored",
-      run: name,
-      scenario: "forward-only",
-      label: "head",
-      case: "W1-01-example",
-      pass: true,
-      clauses: ["a", "b", "c", "m"].map((id) => ({
-        id,
-        clause: `clause ${id}`,
-        pass: true,
-        evidence: `${id}: planted`,
-        counts: {},
-      })),
-      reach: [],
-    });
-    writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
-    mkdirSync(path.join(pod, "maps", "built-from"), { recursive: true });
-    writeFileSync(path.join(pod, "maps", "built-from", name), "checkout /checkouts/head\n");
-    const stored = bash(
-      `${defs("note", "fail")}\n${storeRunDefs()}\nwork=$1 maps=$1/maps\nstore_scored_run "$2"`,
-      [pod, name],
-      { RT_STORE: store.bin }
-    );
+    const { name, dir } = forwardRun(pod, 1);
+    const stored = storeRuns(pod, store, [name]);
     expect({ code: stored.code, stderr: stored.stderr }).toEqual({ code: 0, stderr: "" });
     const log = path.join(pod, "job.log");
     writeFileSync(log, `a line of the Job's own\n${stored.stdout}`);
@@ -2947,6 +3596,242 @@ scored_attempt forward-only head retro-defect 1`,
     expect(differs.stdout.toString().split("\n")[0]).toStartWith(
       `checked ${name}: rig error: runs/${name}.row.json differs from the Job's log`
     );
+  });
+
+  test("local-store.sh puts, lists and gets objects under RT_STORE_DIR, printing each object's sha256, and refuses a name outside the store's rule and a get of no object", () => {
+    const bucket = freshDir("local-store");
+    const file = path.join(freshDir("local-store-input"), "pack");
+    writeFileSync(file, "a pack\n");
+    const got = path.join(freshDir("local-store-output"), "pack");
+    const store = (...argv: string[]) => {
+      const result = childSpawn(
+        { ...RIG_STEP, part: `local-store.sh ${argv[0]}` },
+        [path.join(scenarios, "local-store.sh"), ...argv],
+        { RT_STORE_DIR: bucket }
+      );
+      return {
+        code: result.exitCode,
+        stdout: result.stdout.toString(),
+        stderr: result.stderr.toString(),
+      };
+    };
+    const hex = sha256(file);
+    expect(store("put", file, "runs/a.tar.gz")).toEqual({
+      code: 0,
+      stdout: `stored runs/a.tar.gz sha256 ${hex}\n`,
+      stderr: "",
+    });
+    expect(store("put", file, "smoke/b.smoke.json").code).toBe(0);
+    expect(store("list", "runs/")).toEqual({ code: 0, stdout: "runs/a.tar.gz\n", stderr: "" });
+    expect(store("list", "")).toEqual({
+      code: 0,
+      stdout: "runs/a.tar.gz\nsmoke/b.smoke.json\n",
+      stderr: "",
+    });
+    expect(store("get", "runs/a.tar.gz", got)).toEqual({
+      code: 0,
+      stdout: `got runs/a.tar.gz sha256 ${hex}\n`,
+      stderr: "",
+    });
+    expect(readFileSync(got, "utf8")).toBe("a pack\n");
+    for (const name of ["../a", "runs/../a", "/runs/a", "runs//a", "runs/a b", "runs/", "."]) {
+      const refused = store("put", file, name);
+      expect({ name, code: refused.code, stdout: refused.stdout }).toEqual({
+        name,
+        code: 2,
+        stdout: "",
+      });
+    }
+    expect(store("get", "runs/none.tar.gz", got)).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "local-store: get runs/none.tar.gz: the store holds no such object\n",
+    });
+    expect(readdirSync(bucket).sort()).toEqual(["runs", "smoke"]);
+  });
+
+  test("check-stored sums a pack's listed member sizes: a pack past RT_UNPACK_LIMIT is its run's rig error and is never unpacked; a pack at the limit, or with no limit, unpacks", () => {
+    const store = plantStore();
+    const pod = freshDir("store-limit-pod");
+    const zeros = 1024 * 1024;
+    const { name, dir } = forwardRun(pod, 1, zeros);
+    const stored = storeRuns(pod, store, [name]);
+    expect({ code: stored.code, stderr: stored.stderr }).toEqual({ code: 0, stderr: "" });
+    expect(statSync(path.join(store.bucket, "runs", `${name}.tar.gz`)).size).toBeLessThan(8192);
+    const unpacked = ["world.json", "row.json", "zeros"].reduce(
+      (sum, file) => sum + statSync(path.join(dir, file)).size,
+      statSync(path.join(pod, "maps", "built-from", name)).size
+    );
+    const log = path.join(pod, "job.log");
+    writeFileSync(log, stored.stdout);
+    const download = freshDir("store-limit-download");
+    cpSync(store.bucket, download, { recursive: true });
+    const checked = path.join(download, "checked");
+    const fault = `runs/${name}.tar.gz unpacks to ${unpacked} bytes by its listing, more than RT_UNPACK_LIMIT's ${unpacked - 1}`;
+    const over = checkStored(download, log, { RT_UNPACK_LIMIT: String(unpacked - 1) });
+    expect({
+      code: over.code,
+      first: over.stdout.split("\n")[0],
+      stderr: over.stderr,
+      checked: readdirSync(checked),
+      kept: readdirSync(path.join(checked, name)),
+    }).toEqual({
+      code: 1,
+      first: `checked ${name}: rig error: ${fault}`,
+      stderr: "",
+      checked: [name],
+      kept: ["row.json"],
+    });
+    expect(JSON.parse(readFileSync(path.join(checked, name, "row.json"), "utf8"))).toEqual({
+      outcome: "rig-error",
+      run: name,
+      scenario: "forward-only",
+      label: "head",
+      case: "retro-defect",
+      error: `the store's objects of the run are at fault: ${fault}`,
+    });
+    for (const limit of [String(unpacked), undefined]) {
+      const result = checkStored(
+        download,
+        log,
+        limit === undefined ? {} : { RT_UNPACK_LIMIT: limit }
+      );
+      const file = path.join(checked, name, "zeros");
+      expect({
+        limit,
+        code: result.code,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        zeros: existsSync(file) ? statSync(file).size : undefined,
+      }).toEqual({ limit, code: 0, stdout: `checked ${name}: as stored\n`, stderr: "", zeros });
+    }
+    const refused = checkStored(download, log, { RT_UNPACK_LIMIT: "1Gi" });
+    expect({ code: refused.code, stdout: refused.stdout, stderr: refused.stderr }).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: "skill-scenarios: RT_UNPACK_LIMIT is '1Gi', not a whole number of bytes\n",
+    });
+  });
+
+  test("in the pod, check-stored holds each pack's listed size against the free space less 2 GiB before its unpack: of two packs that each fit alone but not together, the second stops judging and is no rig error", () => {
+    const store = plantStore();
+    const pod = freshDir("store-free-pod");
+    const names = [forwardRun(pod, 1, 600 * 1024).name, forwardRun(pod, 2, 600 * 1024).name];
+    const stored = storeRuns(pod, store, names);
+    expect({ code: stored.code, stderr: stored.stderr }).toEqual({ code: 0, stderr: "" });
+    const bin = freshDir("store-free-bin");
+    writeFileSync(
+      path.join(bin, "df"),
+      `#!/bin/sh\nfor dir; do :; done\nused=$(du -sb "$dir" | cut -f1)\nprintf '%20s\\n%20s\\n' Avail "$((STORE_FREE_BUDGET - used))"\n`,
+      { mode: 0o755 }
+    );
+    const margin = 2 * 1024 ** 3;
+    const env = {
+      PATH: `${bin}:${callerPath}`,
+      STORE_FREE_BUDGET: String(margin + 1024 * 1024),
+      RT_UNPACK_LIMIT: String(10 * 1024 * 1024),
+      RT_UNPACK_FREE_CHECK: "1",
+    };
+    const log = path.join(pod, "job.log");
+    writeFileSync(log, stored.stdout);
+    const download = freshDir("store-free-download");
+    cpSync(store.bucket, download, { recursive: true });
+    const both = checkStored(download, log, env);
+    const lines = both.stdout.trim().split("\n");
+    expect({
+      code: both.code,
+      stderr: both.stderr,
+      first: lines[0],
+      rigErrors: lines.filter((line) => /^checked \S+: rig error: /.test(line)),
+      unpacked: readdirSync(path.join(download, "checked")),
+    }).toEqual({
+      code: 1,
+      stderr: "",
+      first: `checked ${names[0]}: as stored`,
+      rigErrors: [],
+      unpacked: [names[0]],
+    });
+    const stop = new RegExp(
+      `^UNKNOWN: judging stopped at ${names[1]}: its pack unpacks to (\\d+) bytes by its listing, and ${download}/checked has (\\d+) bytes free, which leaves (\\d+) past the 2 GiB margin; the busy disk is no fault of the run, so it is no rig error$`
+    ).exec(lines[1] ?? "");
+    if (stop === null) throw new Error(`no stop line for ${names[1]}: ${both.stdout}`);
+    const [total, free, room] = stop.slice(1).map(Number);
+    expect({
+      room: room === free - margin,
+      fitsAlone: total <= 1024 * 1024,
+      fits: total <= room,
+    }).toEqual({
+      room: true,
+      fitsAlone: true,
+      fits: false,
+    });
+
+    const alone = freshDir("store-free-alone");
+    mkdirSync(path.join(alone, "runs"));
+    for (const object of [`${names[1]}.tar.gz`, `${names[1]}.row.json`])
+      cpSync(path.join(store.bucket, "runs", object), path.join(alone, "runs", object));
+    const aloneLog = path.join(pod, "alone.log");
+    writeFileSync(
+      aloneLog,
+      stored.stdout
+        .split("\n")
+        .filter((line) => line.includes(names[1]))
+        .map((line) => `${line}\n`)
+        .join("")
+    );
+    expect(checkStored(alone, aloneLog, env)).toEqual({
+      code: 0,
+      stdout: `checked ${names[1]}: as stored\n`,
+      stderr: "",
+    });
+  });
+
+  test("restore-stored refuses a pack past RT_UNPACK_LIMIT without unpacking it: its run is mapped as a rig error, counted as an earlier launch, and the next run is restored", () => {
+    const store = plantStore();
+    const pod = freshDir("restore-limit-pod");
+    const big = forwardRun(pod, 1, 1024 * 1024);
+    const small = forwardRun(pod, 2);
+    const stored = storeRuns(pod, store, [big.name, small.name]);
+    expect({ code: stored.code, stderr: stored.stderr }).toEqual({ code: 0, stderr: "" });
+    const second = freshDir("restore-limit-work");
+    const restored = childSpawn(
+      { ...RIG_STEP, part: "rig.sh restore-stored past RT_UNPACK_LIMIT" },
+      ["bash", path.join(scenarios, "rig.sh"), "restore-stored", "forward-only"],
+      { SKILL_SCENARIOS_WORK: second, RT_STORE: store.bin, RT_UNPACK_LIMIT: "65536" }
+    );
+    expect({ code: restored.exitCode, stderr: restored.stderr.toString() }).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    const refused = path.join(second, "maps", "runs", big.name);
+    expect({
+      linked: lstatSync(refused).isSymbolicLink(),
+      files: readdirSync(refused),
+      zeros: readdirSync(second, { recursive: true }).filter((file) =>
+        String(file).endsWith("zeros")
+      ),
+    }).toEqual({ linked: true, files: ["row.json"], zeros: [] });
+    const row = JSON.parse(readFileSync(path.join(refused, "row.json"), "utf8"));
+    expect(row).toMatchObject({
+      outcome: "rig-error",
+      run: big.name,
+      scenario: "forward-only",
+      label: "head",
+      case: "retro-defect",
+    });
+    expect(row.error).toMatch(
+      new RegExp(
+        `^the store's objects of the run are at fault: runs/${big.name}\\.tar\\.gz unpacks to \\d+ bytes by its listing, more than RT_UNPACK_LIMIT's 65536$`
+      )
+    );
+    expect(readFileSync(path.join(second, "maps", "runs", small.name, "row.json"), "utf8")).toBe(
+      readFileSync(path.join(small.dir, "row.json"), "utf8")
+    );
+    const counted = bash(
+      `${defs("next_run", "run_rows")}\nmaps=$1/maps\nnext_run forward-only-retro-defect head\nrun_rows forward-only head retro-defect | wc -l`,
+      [second]
+    );
+    expect({ code: counted.code, stdout: counted.stdout }).toEqual({ code: 0, stdout: "3\n2\n" });
   });
 
   test("rig.sh check-stored keeps a hyphenated forward label in the rig error row", () => {

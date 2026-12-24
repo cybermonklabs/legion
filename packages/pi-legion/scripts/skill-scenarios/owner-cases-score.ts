@@ -61,8 +61,6 @@ import {
   judgeInputFile,
   judgeVerdict,
   ownerCasesJudgeInput,
-  panelsClause,
-  panelVerdicts,
 } from "./owner-cases-panels";
 import { ownerTextReads } from "./owner-text-reads";
 import {
@@ -80,6 +78,7 @@ import {
   readJson,
 } from "./run-files";
 import { OWNER_CASES } from "./run-names";
+import { panelsClause, panelVerdicts } from "./scored-panels";
 import {
   APPROVAL_PATHS,
   CellLine,
@@ -186,7 +185,7 @@ export function ownerCases(
   const own = itemsOf(arm, kase.set);
   const panelled = own.filter((item) => item.rule === undefined && item.judge === undefined);
   const listedItems = judgedItemsOf(kase.set);
-  const verdicts = panelVerdicts(dir, run, listedItems);
+  const verdicts = panelVerdicts(dir, run, listedItems, "judge-input.md");
   const judging = new Set<OwnerCasesItem>();
   const clauses: ScoreClause[] = own.map((item) => {
     if (item.rule !== undefined) {
@@ -214,7 +213,8 @@ export function ownerCases(
     }
     return panelsClause(
       item,
-      verdicts.filter((verdict) => verdict.item === item.id)
+      verdicts.filter((verdict) => verdict.item === item.id),
+      "rubrics/owner-cases.md"
     );
   });
   const bounded = [

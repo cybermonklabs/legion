@@ -1,0 +1,40 @@
+import { afterEach, expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { formatNotes, readNotes } from "../src/notes";
+import { type Repo, releaseRepo, relkit } from "./repo";
+
+let repo: Repo | undefined;
+afterEach(() => repo?.remove());
+
+test("readNotes reads the lines of a notes file without its trailing blank lines", () => {
+  expect(readNotes("notes/1.1.0.md")).toEqual([
+    "Publishing refuses a version whose tag exists.",
+    "- `bun src/commands/show.ts --version <v>` prints the manifest of a release.",
+  ]);
+});
+
+test("readNotes reads no lines when there is no notes file", () => {
+  expect(readNotes("notes/0.0.1.md")).toEqual([]);
+  expect(readNotes(null)).toEqual([]);
+});
+
+test("formatNotes trims the first line and keeps the rest", () => {
+  expect(formatNotes(["  Faster hashing. ", "- one", "  - two"])).toBe(
+    "Faster hashing.\n- one\n  - two"
+  );
+});
+
+test("the notes command prints the notes of a version under its heading", () => {
+  const result = relkit(".", "src/commands/notes.ts", "--version", "1.1.0", "--date", "2026-10-14");
+  expect(result.status).toBe(0);
+  expect(result.stdout.split("\n").slice(1, 3)).toEqual(readNotes("notes/1.1.0.md"));
+});
+
+test("the notes command refuses an empty notes file", () => {
+  repo = releaseRepo();
+  writeFileSync(join(repo.work, "notes/1.3.0.md"), "\n");
+  const result = relkit(repo.work, "src/commands/notes.ts", "--version", "1.3.0");
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("notes/1.3.0.md is empty");
+});

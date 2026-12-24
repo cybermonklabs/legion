@@ -1,9 +1,68 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { daemonContract } from "@legion/contracts/daemon-contract";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import type { Subprocess } from "bun";
 import pkg from "../../package.json";
+import { StandinLogLine } from "./scored-runs-contracts";
 
 export const OWN_CONTRACT = daemonContract(pkg, import.meta.dir);
+
+const STANDIN = path.join(import.meta.dir, "daemon-standin.ts");
+
+export interface StartedStandin {
+  readonly url: string;
+  readonly bootToken: string;
+  readonly logLines: () => StandinLogLine[];
+}
+
+async function listening(child: Subprocess<"ignore", "pipe", "pipe">): Promise<string> {
+  const reader = child.stdout.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) {
+      const code = await child.exited;
+      const stderr = await new Response(child.stderr).text();
+      throw new Error(`the daemon stand-in exited ${code} before it listened: ${stderr}`);
+    }
+    text += decoder.decode(value, { stream: true });
+    const match = /^listening on (http:\/\/127\.0\.0\.1:\d+)$/m.exec(text);
+    if (match?.[1] !== undefined) {
+      reader.releaseLock();
+      return match[1];
+    }
+  }
+}
+
+export async function withStandin<T>(
+  dir: string,
+  claim: readonly string[],
+  body: (standin: StartedStandin) => Promise<T>
+): Promise<T> {
+  const log = path.join(dir, "daemon.log");
+  const bootFile = path.join(dir, "boot");
+  const bootToken = fixtureSecret("boot");
+  writeFileSync(bootFile, `${bootToken}\n`);
+  const child = Bun.spawn([process.execPath, STANDIN, "0", log, bootFile, ...claim], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  try {
+    const url = await listening(child);
+    const logLines = () =>
+      readFileSync(log, "utf8")
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => StandinLogLine.parse(JSON.parse(line)));
+    return await body({ url, bootToken, logLines });
+  } finally {
+    child.kill();
+    await child.exited;
+  }
+}
 
 export function plantLabel(dir: string, contract: number): { label: string; entryDir: string } {
   const label = path.join(dir, "label");

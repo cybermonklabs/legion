@@ -1,0 +1,10 @@
+import { expect, test } from "bun:test";
+import { changedSince } from "../src/verify";
+
+test("a file whose bytes match the recorded release has not changed", () => {
+  expect(changedSince("1.1.0", ["package.json"])).toEqual([]);
+});
+
+test("a file changed since the release is named", () => {
+  expect(changedSince("1.1.0", ["package.json", "src/manifest.ts"])).toEqual(["src/manifest.ts"]);
+});

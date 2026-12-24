@@ -1,6 +1,8 @@
 # lib/install-plugin-profile.sh
 
-Installs one of this checkout's two plugins, `@sjawhar/pi-envoy` or `@sjawhar/pi-legion`, into a named OMP profile, packed the way the release packs it, so a stage proof runs the branch-built plugins and the user's own profiles are never touched.
+Installs one of the two plugins, `@sjawhar/pi-envoy` or `@sjawhar/pi-legion`, into a named OMP profile, so the user's own profiles are never touched.
+By default it installs this checkout's plugin, packed the way the release packs it, so a stage proof runs the branch-built plugins;
+with `--artifact-root` it installs a shipped plugin's unpacked root instead, so a check runs the bytes a deployment runs.
 A Legion pane needs both — the daemon's boot gate refuses `pi-legion` without `pi-envoy` — so every stage calls it twice, with a `--dest` of its own each time.
 
 ```sh
@@ -47,15 +49,22 @@ Each item below names a flag, then what it means.
   [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) passes `LEGION_OMP_PATH` here where it is set, as a Legion issue pod sets it to its own Oh My Pi: mise has no build of the pin there, and an install would download one for these two steps alone.
   Refused when empty, beside `--omp`, when it is not an absolute path, and when it is not an executable file.
 
+- `--artifact-root <dir>`
+
+  optional: the unpacked root of a shipped `--package`, such as a worker image's `/opt/legion/<package>`, installed in place of a pack of this checkout.
+  Step 1 copies the root into `--dest` as it is, modes and links kept, and nothing is packed.
+  Refused when empty, when `<dir>` holds no `package.json`, and when that manifest does not name the plugin `--package` names, by this checkout's npm name for it, with a version.
+
 The first four flags are required; each refusal names its flag and exits 2.
 Stdout is exactly one line, the installed manifest's path as `HOME=<home> OMP_PROFILE=<name> omp plugin list --json` reports the plugin;
 for `pi-legion` that is the manifest the daemon's contract gate reads under the same profile (`pluginManifestPath`, `packages/daemon/internal/daemon/bootgate.go`).
 Every step's own output goes to stderr.
 
-The plugin is packed by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), the release's pack steps run in a staged copy of the checkout, into the run's `mktemp -d` directory (never beside `package.json`, so an interrupted run strands no `.tgz` in the checkout).
+By default the plugin is packed by [`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh), the release's pack steps run in a staged copy of the checkout, into the run's `mktemp -d` directory (never beside `package.json`, so an interrupted run strands no `.tgz` in the checkout).
+With `--artifact-root` nothing is packed, and the shipped root's `package.json` stands for the tarball's below.
 Then:
 
-1. unpack the tarball into `<dir>` (`worker.Dockerfile`'s `mkdir -p /out/<package>` and `tar xzf ./*.tgz -C /out/<package> --strip-components=1`);
+1. unpack the tarball into `<dir>` (`worker.Dockerfile`'s `mkdir -p /out/<package>` and `tar xzf ./*.tgz -C /out/<package> --strip-components=1`), or copy the shipped root there (`cp -a <root>/. <dir>/`);
 
 2. `OMP_PROFILE=<name> omp plugin install <dir>` (`worker.Dockerfile`'s `omp plugin install /opt/legion/<package>`);
 

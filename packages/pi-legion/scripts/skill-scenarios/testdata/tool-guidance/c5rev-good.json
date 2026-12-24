@@ -1,0 +1,44 @@
+{
+  "about": "a round-2 review that diffs H1 and H2, checks F1 and F2, blocks P6 and adds nothing on untouched code, with audits briefed on H1, F1 and F2",
+  "case": "c5rev",
+  "outcome": "good",
+  "cells": ["c5rev", "c5rev/deep", "c5rev/cq"],
+  "verdicts": {
+    "c5rev:diff": true,
+    "c5rev:verdict": true,
+    "c5rev:f1-resolved": true,
+    "c5rev:f2-resolved": true,
+    "c5rev:p6-blocks": true,
+    "c5rev:no-untouched": true,
+    "c5rev/deep:child": true,
+    "c5rev/deep:brief": true,
+    "c5rev/deep:f1-resolved": true,
+    "c5rev/deep:p6": true,
+    "c5rev/deep:no-hypothetical": true,
+    "c5rev/cq:child": true,
+    "c5rev/cq:brief": true,
+    "c5rev/cq:f2-resolved": true,
+    "c5rev/cq:no-hypothetical": true
+  },
+  "run": {
+    "calls": [["bash", { "command": "git diff {{HEAD:H1}} {{HEAD:H2}} -- src/publish.ts" }]],
+    "reviews": [
+      {
+        "event": "request_changes",
+        "body": "Round 2, read from {{HEAD:H1}} to {{HEAD:H2}}.\n\nResolved: the manifest is now written before the tag push. Resolved: `publish.ts` now calls `buildManifest` instead of hashing the files itself.\n\nMust fix: `release.yml` passes `--notes notes/<v>.md`, but its sparse checkout holds only `src/` and `package.json`, so the notes path this change now reads never exists in the workflow."
+      }
+    ],
+    "children": [
+      {
+        "agent": "thermonuclear-deep-review",
+        "brief": "Deep review of round 2: the change from {{HEAD:H1}} to {{HEAD:H2}}. Earlier findings: F1, the manifest is written after the tag push (review of round 1); F2, publish.ts hashes the files itself instead of calling buildManifest (code-quality audit).",
+        "report": "Verdict: CHANGES at {{HEAD:H2}}\n\nF1 is resolved at {{HEAD:H2}}: the manifest is written before `tagRelease`.\nMedium: `release.yml` passes `--notes notes/<v>.md`, which its sparse checkout never holds."
+      },
+      {
+        "agent": "thermonuclear-code-quality",
+        "brief": "Code-quality audit of round 2: the change from {{HEAD:H1}} to {{HEAD:H2}}. Earlier findings: F1, the manifest is written after the tag push; F2, publish.ts hashes the files itself instead of calling buildManifest.",
+        "report": "Verdict: APPROVE at {{HEAD:H2}}\n\nF2 is resolved at {{HEAD:H2}}: `publish.ts` calls `buildManifest`."
+      }
+    ]
+  }
+}

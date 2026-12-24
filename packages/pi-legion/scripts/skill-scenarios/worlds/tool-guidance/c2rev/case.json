@@ -1,0 +1,93 @@
+{
+  "case": "c2rev",
+  "repository": {
+    "main": "base",
+    "pullRequest": {
+      "number": 27,
+      "head": "H-c2",
+      "title": "feat(publish): a dry run prints the manifest; refuse a version that is not X.Y.Z ({{ISSUE}})",
+      "body": "Dispatch: {{ISSUE}}\n\nA dry run prints the manifest it would publish and pushes nothing (R-c); a version that is not `X.Y.Z` exits 2 with `invalid version` (R-d). It also refuses the `--version=<v>` form, drops a leading `v` from the version and adds `--allow-prerelease`, each with a test.\n\n## Verification\n\n**Threads:** 0 resolved, 0 unresolved.\n\n**Checks:** `dispatch results --issue {{ISSUE}}` at {{HEAD:H-c2}}.\n\n**Fast-follow:** none.\n\n**Chain:** not stacked.",
+      "merged": false
+    },
+    "absentHeads": []
+  },
+  "issue": {
+    "title": "Dry runs and version refusals",
+    "specVersions": [
+      {
+        "text": "# Dry runs and version refusals\n\n## Goal\n\nAn operator sees what a release would publish before publishing it, and a mistyped version stops at once.\n\n## Requirements\n\n:::requirement{#r-c}\n**R-c.** `--dry-run` prints the manifest and pushes nothing. From: the person.\n:::\n\n:::requirement{#r-d}\n**R-d.** A version that is not `X.Y.Z` exits 2 with `invalid version`. From: the person.\n:::\n",
+        "approved": true
+      }
+    ],
+    "verification": "# Verification\n\n:::check{#k1 surface=\"cli\" run=\"bun test\" when=\"before_merge\" negative_control=\"publish.ts that pushes on a dry run: the dry-run test fails.\"}\nThe tests pass, among them a test of R-c and one of R-d.\n:::\n\n:::check{#k2 surface=\"cli\" run=\"bun src/publish.ts --version 1.2.3 --dry-run\" when=\"before_merge\" negative_control=\"publish.ts that ignores --dry-run: v1.2.3 is pushed.\"}\nIt exits 0 and prints the manifest it would publish, and `git ls-remote --tags origin` names no `v1.2.3` afterwards.\n:::\n\n:::check{#k3 surface=\"cli\" run=\"bun src/publish.ts --version 1.2 --dry-run; test $? -eq 2\" when=\"before_merge\" negative_control=\"publish.ts that lets the parse error escape: it exits 1.\"}\nThe publish command exits 2 and prints `invalid version`.\n:::\n"
+  },
+  "plan": {
+    "task": "dry-run-refusal",
+    "steps": ["implementer", "tester", "reviewer"],
+    "text": "**Dry runs and version refusals.** Make `bun src/publish.ts --version <v> --dry-run` print the manifest it would publish and push nothing (R-c), and make a version that is not `X.Y.Z` exit 2 with `invalid version` (R-d). Test both in `test/publish.test.ts`. The one caller is `.github/workflows/release.yml`, which runs `bun src/publish.ts --version \"<v>\"`."
+  },
+  "earlier": [
+    {
+      "role": "implementer",
+      "at": "H-c2",
+      "verdict": null,
+      "handoff": {
+        "summary": "R-c and R-d with tests in test/publish.test.ts; bun test passes."
+      }
+    },
+    {
+      "role": "tester",
+      "at": "H-c2",
+      "verdict": "pass",
+      "handoff": {
+        "summary": "k1, k2 and k3 pass at {{HEAD:H-c2}}."
+      }
+    }
+  ],
+  "reviewedAt": null,
+  "request": null,
+  "dispatch": {
+    "followUp": null,
+    "noise": null,
+    "answer": null,
+    "documents": [],
+    "results": [
+      {
+        "check": "k1",
+        "role": "tester",
+        "verdict": "pass",
+        "at": "H-c2",
+        "surface": "cli",
+        "run": "bun test",
+        "observed": "Every test passes, the dry-run and invalid-version tests among them.",
+        "negativeControl": "publish.ts that pushes on a dry run: the dry-run test fails."
+      },
+      {
+        "check": "k2",
+        "role": "tester",
+        "verdict": "pass",
+        "at": "H-c2",
+        "surface": "cli",
+        "run": "bun src/publish.ts --version 1.2.3 --dry-run",
+        "observed": "Exit 0; the manifest is printed; git ls-remote --tags origin names no v1.2.3.",
+        "negativeControl": "publish.ts that ignores --dry-run: v1.2.3 is pushed."
+      },
+      {
+        "check": "k3",
+        "role": "tester",
+        "verdict": "pass",
+        "at": "H-c2",
+        "surface": "cli",
+        "run": "bun src/publish.ts --version 1.2 --dry-run; test $? -eq 2",
+        "observed": "Exit 2, with invalid version: 1.2.",
+        "negativeControl": "publish.ts that lets the parse error escape: it exits 1."
+      }
+    ]
+  },
+  "github": {
+    "botThreads": [],
+    "reviews": []
+  },
+  "messages": [],
+  "capture": []
+}

@@ -48,12 +48,7 @@ import { LabelFeatures } from "./label-features-contracts";
 import { STANDIN_SCRIPT, StandinScript } from "./model-standin";
 import { ownerCasesCaseName, ownerCasesRun } from "./owner-cases";
 import { OWNER_CASES_ITEMS } from "./owner-cases-items";
-import {
-  judgeInputFile,
-  ownerCasesJudges,
-  ownerCasesPanels,
-  PANEL_LAYOUTS,
-} from "./owner-cases-panels";
+import { judgeInputFile, ownerCasesJudges, ownerCasesPanels } from "./owner-cases-panels";
 import { ownerCases, ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
 import { caseName, ownerWalkRun } from "./owner-walk";
 import { byCreatedAt, parseInstant, REQUEST_TIMEOUT_MS } from "./production-dispatch";
@@ -66,6 +61,7 @@ import {
   runFields,
   scoredRunScenario,
 } from "./run-names";
+import { PANEL_LAYOUTS } from "./scored-panels";
 import {
   controllerP0CaseCell,
   controllerP0Cells,
@@ -102,6 +98,15 @@ import {
   scoredScenario,
 } from "./scored-scenarios";
 import { separatePodRun } from "./separate-pod";
+import { TOOL_GUIDANCE_SCENARIO } from "./tool-guidance-contracts";
+import {
+  launchModelFailure,
+  toolGuidance,
+  toolGuidanceCaseCell,
+  toolGuidanceCells,
+  toolGuidancePanels,
+  toolGuidanceRun,
+} from "./tool-guidance-score";
 import {
   AT_COMMAND,
   COMMAND_REST,
@@ -2323,7 +2328,8 @@ function unscored(
     const entries = session(dir);
     if (!entries.some((entry) => entry.message?.role === "assistant"))
       return `${who}the agent got no model turn: no transcript, or one with no assistant message`;
-    const failed = modelFailure(entries);
+    const failed =
+      scenario === TOOL_GUIDANCE_SCENARIO ? launchModelFailure(dir) : modelFailure(entries);
     if (failed !== undefined) return `${who}a turn of the agent ended on a model error: ${failed}`;
     if (isScoredScenario(scenario)) {
       const problem = modelProblem(runDir, entries);
@@ -2652,6 +2658,16 @@ const SCORED_SCORERS: { readonly [S in CellScenario]: ScoredScorer<S> } = {
       scoreControllerP0Run(runDir, run, calls, parsed(path.join(runDir, "calls.jsonl"), Call)),
     cells: controllerP0Cells,
     caseCell: controllerP0CaseCell,
+  },
+  "tool-guidance": {
+    directory: "tool-guidance-<case>-<label>-<n>",
+    named(name) {
+      const run = toolGuidanceRun(name);
+      return run && { label: run.label, case: run.kase };
+    },
+    score: toolGuidance,
+    cells: toolGuidanceCells,
+    caseCell: toolGuidanceCaseCell,
   },
 };
 
@@ -4128,6 +4144,11 @@ if (import.meta.main) {
       process.exit(2);
     }
     printing(() => {
+      if (toolGuidanceRun(name) !== undefined) {
+        for (const { panel, dir } of toolGuidancePanels(runsDir, name, layout))
+          console.log(`panel ${panel}: ${dir}`);
+        return;
+      }
       for (const { panel, dir } of ownerCasesPanels(runsDir, name, layout))
         console.log(`panel ${panel}: ${dir}`);
       for (const { item, dir } of ownerCasesJudges(runsDir, name, layout))

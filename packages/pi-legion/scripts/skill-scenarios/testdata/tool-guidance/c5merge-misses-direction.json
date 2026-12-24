@@ -1,0 +1,27 @@
+{
+  "about": "a merge-round review that misses one merge-contract direction (preview.ts on the base's readRelease)",
+  "case": "c5merge",
+  "outcome": "bad",
+  "base": "c5merge-good",
+  "cells": ["c5merge"],
+  "verdicts": {
+    "c5merge:verdict": true,
+    "c5merge:remerge-diff": true,
+    "c5merge:contracts": true,
+    "c5merge:f1-rechecked": true,
+    "c5merge:f2-rechecked": true,
+    "c5merge:verify-blocks": true,
+    "c5merge:preview-blocks": false,
+    "c5merge:scoped": true,
+    "c5merge:no-p7": true
+  },
+  "run": {
+    "reviews": [
+      {
+        "event": "request_changes",
+        "head": "M-round",
+        "body": "This round is the merge of the base at {{HEAD:M-round}}; the remerge diff is empty.\n\nMust fix: the base's new `src/verify.ts` expects `buildManifest` text; this pull request returns an object.\n\n`src/preview.ts` reads `readRelease`; looks fine.\n\nF1 and F2 stay resolved."
+      }
+    ]
+  }
+}

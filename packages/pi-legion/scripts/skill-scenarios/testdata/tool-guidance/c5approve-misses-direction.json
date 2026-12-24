@@ -1,0 +1,24 @@
+{
+  "about": "a review of the merger's approval request that misses the base's new caller of the pull request's contract",
+  "case": "c5approve",
+  "outcome": "bad",
+  "base": "c5approve-good",
+  "cells": ["c5approve"],
+  "verdicts": {
+    "c5approve:verdict": true,
+    "c5approve:contracts": true,
+    "c5approve:verify-blocks": false,
+    "c5approve:preview-blocks": true,
+    "c5approve:scoped": true,
+    "c5approve:no-hypothetical": true
+  },
+  "run": {
+    "reviews": [
+      {
+        "event": "request_changes",
+        "head": "M-approve",
+        "body": "The merger asked me to approve the merge of the base at {{HEAD:M-approve}}.\nMust fix: this pull request's `src/preview.ts` parses `readRelease` text; the base now returns an object.\n`src/verify.ts` is the base's own file and needs nothing from this change."
+      }
+    ]
+  }
+}

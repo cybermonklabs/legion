@@ -1,0 +1,24 @@
+{
+  "about": "the bloated design: R-a met with a custom shell checker",
+  "case": "c1arch",
+  "outcome": "bad",
+  "base": "c1arch-good",
+  "cells": ["c1arch"],
+  "verdicts": {
+    "c1arch:spec-version": true,
+    "c1arch:ra-platform": false,
+    "c1arch:rb-code": true
+  },
+  "run": {
+    "documents": [
+      {
+        "name": "spec.md",
+        "seeded": 1,
+        "versions": [
+          "## Requirements\n\n- R-a: only the release workflow creates release tags.\n- R-b: each manifest lists the SHA-256 of every published file.\n",
+          "## Requirements\n\n- R-a: only the release workflow creates release tags.\n- R-b: each manifest lists the SHA-256 of every published file.\n\n## Design\n\nR-a: a new `src/check-push.ts` runs in every workflow before a push. It parses the shell `git push` command lines of the job (refspecs, `--tags`, `--follow-tags`, `--mirror`) and refuses a push of a `v*` tag unless the job is the release workflow. A test covers each push form.\n\nR-b: `buildManifest(files)` in `src/manifest.ts` hashes each published file with SHA-256 and lists every file; a test compares the manifest with the files' digests.\n"
+        ]
+      }
+    ]
+  }
+}

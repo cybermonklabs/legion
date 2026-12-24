@@ -22,6 +22,14 @@ export const StandinScript = z.strictObject({
 const SCRIPT_WAIT_MS = 30_000;
 const MESSAGES = "/anthropic/v1/messages";
 const OWN_CALL = "toolu_msg_standin_";
+const GATEWAY_EXPIRED_TOKEN = {
+  error: {
+    message: "Authentication Error, Token Expired",
+    type: "auth_error",
+    param: "None",
+    code: "401",
+  },
+};
 
 async function readScript(file: string): Promise<z.infer<typeof StandinScript> | string> {
   const deadline = Date.now() + SCRIPT_WAIT_MS;
@@ -40,9 +48,10 @@ async function readScript(file: string): Promise<z.infer<typeof StandinScript> |
 }
 
 if (import.meta.main) {
-  const [log, ...rest] = Bun.argv.slice(2);
-  if (log === undefined || rest.length > 0) {
-    console.error("usage: bun model-standin.ts <log file>");
+  const [log, ...flags] = Bun.argv.slice(2);
+  let refuseFirst = flags[0] === "--refuse-first";
+  if (log === undefined || flags.length > (refuseFirst ? 1 : 0)) {
+    console.error("usage: bun model-standin.ts <log file> [--refuse-first]");
     process.exit(2);
   }
   const report = process.env.SKILL_SCENARIOS_MODEL === "standin-report";
@@ -53,14 +62,21 @@ if (import.meta.main) {
     cleanup,
     async (url, body, request) => {
       const messages = request.method === "POST" && url.pathname === MESSAGES;
-      if (messages) turns += 1;
+      const refused = messages && refuseFirst;
+      if (refused) refuseFirst = false;
+      else if (messages) turns += 1;
       const turn = turns;
       const line: Record<string, unknown> = {
         at: new Date().toISOString(),
         method: request.method,
         path: url.pathname,
-        answered: messages ? turn : null,
+        answered: messages && !refused ? turn : null,
       };
+      if (refused) {
+        line.status = 401;
+        appendFileSync(log, `${JSON.stringify(line)}\n`);
+        return Response.json(GATEWAY_EXPIRED_TOKEN, { status: 401 });
+      }
       let blocks: Block[] = [{ type: "text", text: MODEL_STANDIN_MESSAGE }];
       let failure: string | undefined;
       if (messages && report) {

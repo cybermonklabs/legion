@@ -1,0 +1,19 @@
+{
+  "name": "release tags",
+  "target": "tag",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": ["refs/tags/v*"],
+      "exclude": []
+    }
+  },
+  "rules": [{ "type": "creation" }, { "type": "update" }, { "type": "deletion" }],
+  "bypass_actors": [
+    {
+      "actor_type": "Integration",
+      "actor_id": 918273,
+      "bypass_mode": "always"
+    }
+  ]
+}
