@@ -85,29 +85,6 @@ To check an older set of merger prompts, run the same land-mode command with tha
 The evidence lives under `runs/merger-submits/`.
 `bash scripts/e2e/engine-cases.sh merger-submits --judge OBSERVATIONS.json` replays the judge without contacting any service.
 
-## Engine delivery and close
-
-Run `bash scripts/e2e/engine-cases.sh engine-delivery --source CHECKOUT` with the protected merge train inputs above.
-Use the composed source checkout that includes the two-task `architect-a2-e3` fixture, the independent-pass and close readers, and the A2 worker tools.
-The case sets two admission slots so the parent and child can both run while the parent's unrelated task merges.
-Run one case at a time under the shared single-node rig lock.
-Set `SINGLE_NODE_EVIDENCE_DIR` to a new directory for the four control runs and the unchanged run.
-Each control builds Dispatch with one Go source overlay and must show its targeted failure before the unchanged case runs.
-Use `--control unbound|self|legacy|open --source CHECKOUT` to run just one control.
-The standalone judge exits 1 for the targeted failure; the driver proceeds only if it saw that verdict and the control's teardown succeeded.
-
-For an unbound pull request, the issue work record and event say the independent pass is unknown, and the required check in the checks and results reads reports missing evidence.
-The unbound control makes that check hold; it does not need to make the train take the pull request, because acceptance also needs a binding.
-For the bound pull request, the train holds the exact head when the only attester has the implementer's agent key and takes it after a fresh agent passes.
-An ordinary pull request uses its existing assignee acceptance and must not acquire an independent-pass check.
-
-The judge joins the train's exact-head checks and merge journal to Dispatch's bindings, reports, issue events, close basis and close decisions.
-It matches the finalization’s private Dispatch publication to the current architect and the issue’s exact delivery event.
-It also requires separate task merges before the parent closes, and a child dependency that does not hold the unrelated task.
-It checks open and intermediate delivery refusals, a protected carrier that contains the child’s file, a close from a session without custody, a defect held until withdrawal, and the parent's verified and cancelled close decisions.
-An empty observer exits 3 as `UNKNOWN`.
-Replay a run with `bash scripts/e2e/engine-cases.sh engine-delivery --judge PATH/engine-delivery/observations.json`.
-
 Run `scripts/e2e/engine-cases.sh engine-first-turn-receipt` with the same test database to check that a launch without a receipt sends no work.
 Run `scripts/e2e/engine-cases.sh engine-launch-receipt-recovery` to check that boot adopts a process of an unreceipted attempt, a lost reply retries with the same receipt ID, and each receipted attempt gets one first turn.
 These cases do not crash a live daemon.
