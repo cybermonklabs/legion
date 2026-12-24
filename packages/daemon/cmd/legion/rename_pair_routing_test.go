@@ -40,7 +40,6 @@ func pairRoutedBundle(t *testing.T) string {
 }
 
 func TestThePairsRepositoryTakesTheDirectoryOfTheOwnerHoldingItAndItsSiblingsTheirOwn(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable gitCredentialStdin (runGitCredentialHere).
 	root := pairRoutedBundle(t)
 	for _, tc := range []struct{ name, owner, repository, dir string }{
 		{"the pair's from repository", "sjawhar", "legion", "cybermonklabs"},
@@ -137,7 +136,6 @@ func TestAGhCommandRunsWithTheOneDirectoryEveryRepositoryItNamesRoutesTo(t *test
 }
 
 func TestAPairWhoseNewOwnerHasNoDirectoryRefusesNamingThePair(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable gitCredentialStdin (runGitCredentialHere).
 	root := filepath.Join(t.TempDir(), "gh")
 	if _, err := ghconfig.WriteBundle(root, ghconfig.Bundle{
 		Default: "sjawhar",
@@ -168,7 +166,6 @@ func TestAPairWhoseNewOwnerHasNoDirectoryRefusesNamingThePair(t *testing.T) {
 }
 
 func TestAMalformedPairsFileRefusesNamingTheLine(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable gitCredentialStdin (runGitCredentialHere).
 	root := pairRoutedBundle(t)
 	if err := os.WriteFile(filepath.Join(root, ghconfig.PairsFile), []byte("sjawhar/legion cybermonklabs/legion\nsjawhar/ygo\n"), 0o600); err != nil {
 		t.Fatal(err)

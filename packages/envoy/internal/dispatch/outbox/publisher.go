@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -859,6 +860,11 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) outcome
 	if event.failure != nil {
 		return d.backOff(result, event.pendingEvent, event.failureLog, event.failure)
 	}
+	for subject := range event.directRefusals {
+		if event.refused[subject] != invalidDirectSubject {
+			result.refused = append(result.refused, refusedDestination{subject: subject, err: invalidDirectSubject})
+		}
+	}
 	var failures []error
 	// holds are the forwards behind those failures that are a holder's hold and nothing else: an
 	// event all of whose failures are holds is a wait rather than a failure.
@@ -1157,7 +1163,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	// added to or dropped from the record statement would otherwise misnumber every $n the
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
-		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors,
+		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject,
 		recipientIDs, recipientKinds, recipientAddressees, recipientReasons, recipientPlaces}
 	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
 	if err != nil {
@@ -1168,9 +1174,10 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	}
 	args = append(args, stored...)
 	var holds bool
+	var recordedWarnings []int64
 	if err := deps.lanes.statement(func() error {
 		return deps.Store.Pool.QueryRow(ctx, `
-		with hold as (
+		with event_record_hold as (
 			select exists (
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
 			) as mine
@@ -1186,9 +1193,19 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			from unnest($12::bigint[], $13::text[]) with ordinality as w(id, key, position)
 			group by id
 		), refused as (
-			select id, jsonb_object_agg(subject, reason) as subjects
+			select id, jsonb_object_agg(subject, reason) as subjects, bool_or(reason = $18) as direct
 			from unnest($15::bigint[], $16::text[], $17::text[]) as f(id, subject, reason)
 			group by id
+		), first_direct_refusal as (
+			select e.id
+			from refused f join events e on e.id = f.id
+			where f.direct and e.published_at is null
+			  and not exists (
+				select 1 from jsonb_each_text(e.refused_destinations) as previous(subject, reason)
+				where previous.reason = $18
+			  )
+			order by e.id
+			for no key update of e
 		), recorded as (
 			update events e set
 				published_destinations = e.published_destinations || array(
@@ -1218,26 +1235,31 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 				owed_keys = case when o.owed_known and h.mine then coalesce(w.keys, '{}') else e.owed_keys end,
 				owed_seq = case when o.owed_known and h.mine then o.owed_seq else e.owed_seq end
 			from outcome o
-			cross join hold h
+			cross join event_record_hold h
 			left join reached r on r.id = o.id
 			left join owed w on w.id = o.id
 			left join refused f on f.id = o.id
+			left join first_direct_refusal d on d.id = o.id
 			where e.id = o.id and e.published_at is null
 			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
+			returning d.id as warning_id
 		), recipients as (
 			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
 			select e.id, r.kind, r.addressee, r.reason, r.place,
 			       e.actor->>'kind' = 'user' and e.type in `+model.PersonWordsEventTypesSQL+`, false, e.created_at
-			from unnest($18::bigint[], $19::text[], $20::text[], $21::text[], $22::bigint[]) as r(id, kind, addressee, reason, place)
+			from unnest($19::bigint[], $20::text[], $21::text[], $22::text[], $23::bigint[]) as r(id, kind, addressee, reason, place)
 			join events e on e.id = r.id
 			order by r.id, r.kind, r.addressee
 			on conflict (event_id, addressee_kind, addressee) do nothing
 		)`+arms+`
-		select mine from hold
-	`, args...).Scan(&holds)
+		select mine, (select array_agg(warning_id) from recorded where warning_id is not null) from event_record_hold
+	`, args...).Scan(&holds, &recordedWarnings)
 	}); err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
+	}
+	for _, id := range recordedWarnings {
+		deps.log().Warn("dispatch outbox: invalid direct session destination", "event_id", id)
 	}
 	return holds, nil
 }
@@ -1300,6 +1322,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	for _, event := range resolvable {
 		to, err := eventDestinations(ctx, deps, event, found)
 		event.destinationsOf, event.mentionPending, event.resolveErr = to.list, to.mentionPending, err
+		event.directRefusals = to.directRefusals
 		event.resolveLost = lostToContextEnd(ctx, event.resolveErr)
 		var unanswered *unansweredRecipients
 		event.incomplete = errors.As(event.resolveErr, &unanswered)
@@ -1317,6 +1340,7 @@ type destinations struct {
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
+	directRefusals map[string]struct{}
 	// hasIntents is true when this event has delivery_intents rows committed for it (D4):
 	// no mentionPending wait, no comment_fallback_copies row, no unnamedForwardBound wait;
 	// non-intent copies of the comment go on their chain behind the intent and decide
@@ -1337,19 +1361,6 @@ func (d *destinations) markPostIntentCopy(dest *destination) {
 		dest.postIntentComment = d.commentID
 		dest.postIntentTargets = d.intentTargets
 	}
-}
-
-// addPostIntentCopy adds sessionID's own subject as a copy D4 decides behind the comment's
-// mention intents and reports whether it did. Copies are decided in sendChains behind the intent,
-// without reading mention attempts here or keeping fallback rows.
-func (d *destinations) addPostIntentCopy(sessionID, label, id, route, reason string) bool {
-	if !d.hasIntents || d.commentID == "" {
-		return false
-	}
-	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id, route: route, reason: reason}
-	d.markPostIntentCopy(&dest)
-	d.addDestination(dest)
-	return true
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1386,20 +1397,7 @@ func (d *destinations) addDestination(dest destination) {
 // publishFallbackCopies). What reaches this keying is a session whose mentions have settled, or
 // one no attempt of the comment names, which is published to under the event's own key.
 func (d *destinations) addSession(sessionID, label, id, route, reason string) {
-	if d.addPostIntentCopy(sessionID, label, id, route, reason) {
-		return
-	}
-	if d.leftToMention(sessionID) {
-		return
-	}
-	d.addDestination(destination{
-		subject:   contracts.LegacyAgentSubject(sessionID),
-		label:     label,
-		id:        id,
-		dedupeKey: d.mentions.fallbackKeys[sessionID],
-		route:     route,
-		reason:    reason,
-	})
+	d.addDirectSession(sessionID, label, id, route, reason, false)
 }
 
 // addWorkingSession adds the subject of a session the owner's own work names - the session its
@@ -1429,22 +1427,32 @@ func (d *destinations) addSession(sessionID, label, id, route, reason string) {
 // row of the role's own topic, so the holder's later events flow again and the comment reaches
 // it once, by that row (holdsTheForwardAsARow, unnamedForwardBound).
 func (d *destinations) addWorkingSession(sessionID, label, id, route, reason string) {
-	if d.addPostIntentCopy(sessionID, label, id, route, reason) {
+	d.addDirectSession(sessionID, label, id, route, reason, true)
+}
+
+const invalidDirectSubject = "session ID is not one literal NATS subject token"
+
+func (d *destinations) addDirectSession(sessionID, label, id, route, reason string, waitForLiveUnnamedMention bool) {
+	if !native.ValidSubjectToken(sessionID) {
+		if d.directRefusals == nil {
+			d.directRefusals = make(map[string]struct{})
+		}
+		d.directRefusals[contracts.LegacyAgentSubject(sessionID)] = struct{}{}
 		return
 	}
-	hold := d.workingSessionHold(sessionID)
+	dest := destination{subject: contracts.LegacyAgentSubject(sessionID), label: label, id: id, route: route, reason: reason}
+	if d.hasIntents && d.commentID != "" {
+		d.markPostIntentCopy(&dest)
+		d.addDestination(dest)
+		return
+	}
+	hold := d.leftTo(d.mentions.holds(), sessionID, dest.subject, waitForLiveUnnamedMention)
 	if hold == copyLeftToTheMention {
 		return
 	}
-	d.addDestination(destination{
-		subject:   contracts.LegacyAgentSubject(sessionID),
-		label:     label,
-		id:        id,
-		dedupeKey: d.mentions.fallbackKeys[sessionID],
-		waiting:   hold == copyWaitsForAnUnnamedMention,
-		route:     route,
-		reason:    reason,
-	})
+	dest.dedupeKey = d.mentions.fallbackKeys[sessionID]
+	dest.waiting = hold == copyWaitsForAnUnnamedMention
+	d.addDestination(dest)
 }
 
 // mentionDecidesCopy reports whether a mention of this event's comment decides the copy bound for

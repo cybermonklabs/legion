@@ -5,7 +5,6 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
 
-# The live proofs of scripts/e2e, each entry script a test on declared inputs (proofs.bzl).
 live_proofs()
 
 # gazelle:exclude nats-census
@@ -236,7 +235,6 @@ exports_files(
     visibility = [
         "//docs/site:__pkg__",
         "//packages/claude-envoy:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
@@ -247,18 +245,16 @@ exports_files(
 )
 
 exports_files(
-    ["e2e/daemon-go-job.yaml"],
+    [
+        "e2e/daemon-go-job.sh",
+        "e2e/daemon-go-job.yaml",
+    ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
-)
-
-exports_files(
-    ["daemon-contract-order.sh"],
-    visibility = ["//packages/daemon:__pkg__"],
 )
 
 exports_files(
@@ -331,7 +327,6 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
-        "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
     ],
 )
