@@ -145,10 +145,8 @@ describe("the Codex session record", () => {
     expect(record.codex_started).not.toBeNull()
     expect(recordOfProcess(record, started)).toBe(true)
     expect(recordOfProcess({ ...record, codex_started: "1" }, started)).toBe(false)
-    // A record whose start was not read, or a process whose start cannot be read, is not taken.
     expect(recordOfProcess({ ...record, codex_started: null }, started)).toBe(false)
     expect(recordOfProcess(record, undefined)).toBe(false)
-    // A process gone has no start: with /proc no `ps` runs for it, and without, `ps` names none.
     const exited = Bun.spawnSync(["true"]).pid
     expect(processStarted(exited, 5_000)).toBeUndefined()
     expect(await processStartedLater(exited)).toBeUndefined()
@@ -162,8 +160,6 @@ describe("the Codex session record", () => {
     try {
       await untilListedAs(shared, sharedArgv)
       await untilListedAs(own, ownArgv)
-      // Where there is no /proc, `ps` gets a minute, inside the row's guard, so no shorter timer
-      // decides it.
       expect(sharedAppServer(shared.pid, 60_000)).toBe(true)
       expect(sharedAppServer(own.pid, 60_000)).toBe(false)
       expect(await sharedAppServerLater(shared.pid)).toBe(true)
@@ -189,16 +185,13 @@ describe("the Codex session record", () => {
     expect(lineNamesSharedAppServer("codex agents --no-daemon")).toBe(true)
     expect(lineNamesSharedAppServer("codex -c model=x app-server")).toBe(true)
     expect(lineNamesSharedAppServer("codex -- app-server")).toBe(true)
-    // A value that holds blanks: a path, a config value, or the shell's script (the fixture's lines).
     expect(lineNamesSharedAppServer("codex -C /My Project app-server --managed-daemon")).toBe(true)
     expect(lineNamesSharedAppServer("codex -C /My Project app-server --listen unix://x")).toBe(true)
     expect(lineNamesSharedAppServer('codex -c model="o3 mini" agents')).toBe(true)
     expect(lineNamesSharedAppServer("sh -c read line; : app-server")).toBe(true)
     expect(lineNamesSharedAppServer("sh -c read line; :")).toBe(false)
-    // After a value option, a plain session's prompt runs on past a shared subcommand's word.
     expect(lineNamesSharedAppServer("codex -m gpt-5 list the agents in this repo")).toBe(false)
     expect(lineNamesSharedAppServer("codex -m gpt-5 fix app-server tests")).toBe(false)
-    // A word after a subcommand's option is that option's value; a prompt word is not.
     expect(lineNamesSharedAppServer("codex -m gpt-5 fix app-server --now tests please")).toBe(false)
     expect(lineNamesSharedAppServer("codex -C app-server")).toBe(false)
     expect(lineNamesSharedAppServer("codex resume app-server")).toBe(false)

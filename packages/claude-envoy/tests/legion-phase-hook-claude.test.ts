@@ -175,8 +175,6 @@ afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
 })
 
-// Every row keeps its own guard, 180 s, above the command's, and declares it for its waits
-// (`useRowGuard`), so each wait ends at the row's deadline under that guard.
 const ROW_TIMEOUT_MS = 180_000
 beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
 
@@ -495,8 +493,6 @@ async function runWorker(options: {
         if (ended >= (options.runs ?? options.prompts.length)) child.stdin.end()
         continue
       }
-      // Through the shared wait, so a pane whose MCP server never starts fails the row by this
-      // name before the row's guard ends it.
       await until(
         "the pane's ready report to the daemon stand-in (POST /legion/v1/claims/ready), which its legion MCP server sends once the claim boots",
         () => ready,

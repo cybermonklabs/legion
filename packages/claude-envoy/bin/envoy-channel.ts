@@ -9,8 +9,6 @@ const args = process.argv.slice(2)
 const standby = args[0] === "--codex-standby"
 const codex = standby || args.join(" ") === "--host codex"
 
-// Before the server's or the standby's first read, so that every signal from then on stops the
-// process through its one stop. The Claude Code server installs its own.
 if (codex) stopOnSignals()
 
 if (standby) installCodexStandbyLog()

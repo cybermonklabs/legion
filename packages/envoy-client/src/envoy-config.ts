@@ -313,7 +313,6 @@ async function readOutput(file: FileHandle): Promise<string> {
   return output.toString("utf-8", 0, read);
 }
 
-/** Runs `command` with its stdout to `file`, which it closes before it answers. */
 async function runCommand(
   command: string,
   env: EnvoyConfigEnvironment,
@@ -375,12 +374,6 @@ async function runCommand(
   }
 }
 
-/**
- * The outcome of the run of `command` under `key` that a read awaits: one running or freshly
- * retained after asynchronous setup, or one it starts. A function given as `commands` is asked
- * only when a command would start, so a caller on a deadline answers with the time setup left;
- * undefined where it answers `kept` with no retained outcome.
- */
 async function commandRun(
   key: string,
   command: string,
@@ -404,7 +397,6 @@ async function commandRun(
     await file.close();
     return started ?? completed;
   }
-  // No await separates this lookup and registration, so one run serves concurrent readers.
   const run = runCommand(command, env, cwd, file)
     .then((ran) => {
       const kept = { ...ran, at: Date.now() };

@@ -89,9 +89,6 @@ export interface ProcessProbe {
 }
 
 const startedOf = new Map<number, string>()
-/** Each pid whose start `ps` is reading now, with that read's own token. `gone` takes the pid off,
- *  so a read that began before the pid exited caches nothing once it ends: its start is the old
- *  process's, and the pid may already be another's. */
 const reading = new Map<number, symbol>()
 
 const SYSTEM_PROBE: ProcessProbe = {
@@ -102,8 +99,6 @@ const SYSTEM_PROBE: ProcessProbe = {
       startedOf.set(pid, known)
       return known
     }
-    // Off Linux: `ps` reads it without holding the event loop, and until it has, the start says
-    // nothing either way (`serverAlive`), so a slow `ps` never judges a live server gone.
     if (!reading.has(pid)) {
       const token = Symbol(String(pid))
       reading.set(pid, token)
@@ -117,12 +112,6 @@ const SYSTEM_PROBE: ProcessProbe = {
   },
 }
 
-/**
- * A probe for a caller that exits before a `ps` in the background would end (a hook), for which
- * `SYSTEM_PROBE`'s start off Linux would never come: it reads each start at once, giving `ps` what
- * `psTimeoutMs()` leaves at that moment (`processStarted`), and keeps each start it read for its
- * own life. A start not read in that time says nothing either way (`serverAlive`).
- */
 export function deadlineProbe(psTimeoutMs: () => number): ProcessProbe {
   const read = new Map<number, string>()
   return {
@@ -135,8 +124,6 @@ export function deadlineProbe(psTimeoutMs: () => number): ProcessProbe {
   }
 }
 
-/** Whether `probe` finds no process at `pid`. Any probe's `ESRCH` drops the start kept for that
- *  pid, since the next process to take it has another. */
 function gone(pid: number, probe: ProcessProbe): boolean {
   try {
     probe.signal(pid)

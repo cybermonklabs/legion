@@ -445,8 +445,6 @@ export function sharedAppServer(
   return args === undefined ? undefined : namesSharedAppServer(args)
 }
 
-/** `sharedAppServer` for a caller with no deadline (a server): `ps` runs without holding the event
- *  loop and is given as long as it takes (`psLater`). */
 export async function sharedAppServerLater(pid: number): Promise<boolean> {
   const args = await commandLineLater(pid)
   return args !== undefined && namesSharedAppServer(args)
@@ -466,14 +464,8 @@ export function sharedAppServerExit(
   return namesSharedAppServer(args) ? "running" : "exited"
 }
 
-/** A process's arguments as they were read: each apart (`/proc/<pid>/cmdline`), or, where there is
- *  no /proc, the one line `ps -o args=` prints of them. That line joins the arguments with single
- *  blanks and keeps no bound between them, so an argument that holds a blank (the script of
- *  `sh -c 'read line; :' app-server`, a path) reads the same as several. */
 type ProcessArguments = { readonly argv: readonly string[] } | { readonly line: string }
 
-/** Process `pid`'s arguments: `/proc/<pid>/cmdline`, else, where there is no /proc, the line `ps`
- *  prints, given `psTimeoutMs` (`psNow`); undefined where neither can be read, telling `why`. */
 function commandLine(
   pid: number,
   psTimeoutMs?: number,
@@ -483,13 +475,11 @@ function commandLine(
   return argv !== undefined ? { argv } : psLine(psNow("args", pid, psTimeoutMs), why)
 }
 
-/** `commandLine` for a caller with no deadline: `ps` without holding the event loop (`psLater`). */
 async function commandLineLater(pid: number): Promise<ProcessArguments | undefined> {
   const argv = procArguments(pid)
   return argv !== undefined ? { argv } : psLine(await psLater("args", pid))
 }
 
-/** Process `pid`'s arguments by `/proc/<pid>/cmdline`; undefined where that cannot be read. */
 function procArguments(pid: number): string[] | undefined {
   try {
     return readFileSync(`${processReads.proc}/${pid}/cmdline`, "utf8").split("\0")
@@ -498,7 +488,6 @@ function procArguments(pid: number): string[] | undefined {
   }
 }
 
-/** The line `ps -o args=` printed, whole; undefined where it gave none, telling `why`. */
 function psLine(
   outcome: PsOutcome,
   why: (failure: string) => void = () => {},
@@ -508,7 +497,6 @@ function psLine(
   return undefined
 }
 
-/** Whether no process has id `pid`: `kill(pid, 0)` answers ESRCH (EPERM: one runs). */
 function noSuchProcess(pid: number): boolean {
   try {
     process.kill(pid, 0)
@@ -520,36 +508,12 @@ function noSuchProcess(pid: number): boolean {
 
 const SHARED_SUBCOMMANDS = new Set(["agents", "app-server"])
 
-/** Whether a `codex` process's arguments name one of `SHARED_SUBCOMMANDS`. */
 function namesSharedAppServer(args: ProcessArguments): boolean {
   return "argv" in args
     ? SHARED_SUBCOMMANDS.has(codexSubcommand(args.argv.slice(1)) ?? "")
     : lineNamesSharedAppServer(args.line)
 }
 
-/**
- * Whether `line`, a `codex` process's arguments as `ps -o args=` prints them (`ProcessArguments`),
- * names one of `SHARED_SUBCOMMANDS`. Its first word is the program, and the words after it are read
- * as `codexSubcommand` reads arguments, but for one thing: the value a value option takes may hold
- * blanks, so it starts at the word after the option and may run on over any number of the words
- * after that. After a value option, then, a shared subcommand is read only in a word past the
- * value's first word that only the subcommand's options follow: each later word starts with `-`,
- * or is the one value right after such an option. Codex starts its shared app server as
- * `codex [options] app-server [options]` or `codex [options] agents [options]`, so that line ends in
- * the subcommand and its options, where a plain session's prompt runs on past such a word
- * (`codex -m gpt-5 fix app-server tests`). The line keeps no bound between arguments, so some
- * readings cannot be told apart, and this reading misreads them where a split of the line on its
- * blanks read them right, which is the trade for reading a value that holds blanks whole. After a
- * value option, a prompt that ends in a shared subcommand's word
- * (`codex -m gpt-5 list the agents`) reads as the shared app server's, and so does a prompt whose
- * words after such a word all follow an option (`codex -m gpt-5 fix app-server --now please`); and
- * a shared app server whose subcommand option takes a value that holds blanks
- * (`codex -c x=y app-server --listen unix:///Application Support/x.sock`) reads as a process of
- * its own. So `sh -c read line; : app-server` names the shared app server, as its arguments do,
- * and `codex -C app-server` and `codex fix the app-server tests` do not, as theirs do not. What
- * procps-ng's `ps` printed for the processes of the row that tells the two apart is
- * `tests/fixtures/ps/procps-ng-4.0.4-args.json`.
- */
 export function lineNamesSharedAppServer(line: string): boolean {
   const words = line.split(" ")
   for (let index = 1; index < words.length; index++) {
@@ -557,8 +521,6 @@ export function lineNamesSharedAppServer(line: string): boolean {
     if (word === "--") return SHARED_SUBCOMMANDS.has(words[index + 1] ?? "")
     if (!word.startsWith("-")) return SHARED_SUBCOMMANDS.has(word)
     if (VALUE_OPTIONS.has(word)) {
-      // Past the value's first word: a shared subcommand that only options, each with at most one
-      // value, follow to the end of the line.
       for (let at = index + 2; at < words.length; at++) {
         if (SHARED_SUBCOMMANDS.has(words[at] ?? "") && onlyOptionsAfter(words, at)) return true
       }
@@ -568,8 +530,6 @@ export function lineNamesSharedAppServer(line: string): boolean {
   return false
 }
 
-/** Whether each word of `words` after `at` is an option (starts with `-`) or the one word after an
- *  option, its value. */
 function onlyOptionsAfter(words: readonly string[], at: number): boolean {
   for (let later = at + 1; later < words.length; later++) {
     if (!(words[later] ?? "").startsWith("-") && !(words[later - 1] ?? "").startsWith("-"))

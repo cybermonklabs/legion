@@ -69,13 +69,6 @@ async function sessionEnd(raw: unknown): Promise<void> {
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (pluginData === undefined) return
   const pid = codexProcessId()
-  // The session's record is the process's own file or, in a shared app server, its thread's, and
-  // each names the start of the process that wrote it. So the start alone tells which is this
-  // process's, and the hook's one read of the codex process, its start, gets all that Codex's
-  // timeout leaves, less the marker's write, and never less than `PS_TIMEOUT_MS`. A slow start of
-  // Bun's own can leave less; the read may then run past this hook's deadline, and Codex's kill at
-  // its 3 s is the bound that holds. One read of `PS_TIMEOUT_MS` and the marker's write end before
-  // two such reads would, so an end that two reads of that bound would have marked is marked.
   const deadline = hookDeadline(SESSION_END_HOOK_TIMEOUT_MS)
   const files = [
     { file: codexSessionRecordFile(pluginData, pid), shared: false },
@@ -110,10 +103,6 @@ async function sessionEnd(raw: unknown): Promise<void> {
 
 async function sessionStart(raw: unknown): Promise<void> {
   const input = SessionStartInput.parse(raw)
-  // Codex ends this hook at its timeout and then drops everything it printed, so every step gets
-  // what that leaves: the reads of the codex process leave the steps after them their whole time
-  // (`AFTER_READS_MS`), the token command runs only while its own bound still fits, and the open
-  // asks read gets what is left.
   const deadline = hookDeadline(SESSION_START_HOOK_TIMEOUT_MS)
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (pluginData === undefined) {
@@ -152,8 +141,6 @@ async function sessionStart(raw: unknown): Promise<void> {
           argsFailure = why
         })
         if (shared === undefined) {
-          // Unread arguments cannot tell a process of its own from a shared app server, whose
-          // owner reads only its threads' records: either record could be the wrong one.
           process.stderr.write(
             `envoy: this session was not recorded, because the arguments of codex process ${pid} cannot be read (${argsFailure}); it gets no Envoy messages\n`,
           )
@@ -213,9 +200,6 @@ async function sessionStart(raw: unknown): Promise<void> {
   }
 
   const chosen = sessionConfigFile("codex", process.env)
-  // A `!` command may run for its whole bound, so it starts only while that and the asks read
-  // still fit just before it would start, after the config reads: with less left, the read takes
-  // only an outcome this process already has, and says when it has none.
   let commandKept = false
   const { dispatch, warnings } = await sessionDispatchSettings(chosen, process.env, {
     cwd: input.cwd,
@@ -229,7 +213,6 @@ async function sessionStart(raw: unknown): Promise<void> {
   for (const warning of warnings) process.stdout.write(`envoy: ${warning}\n`)
   if (!dispatch.enabled) {
     if (dispatch.error !== null) {
-      // Only a command the budget kept from running is the budget's doing.
       const why = commandKept ? " (too little of this hook's time was left to run a command)" : ""
       process.stdout.write(`Dispatch authored-ask summary unavailable${why}: ${dispatch.error}\n`)
     }

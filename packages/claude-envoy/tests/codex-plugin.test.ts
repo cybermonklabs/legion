@@ -164,8 +164,6 @@ describe("the built Codex plugin", () => {
     expect(sessionHooks.length).toBeGreaterThan(0)
     for (const command of sessionHooks) expect(command).toEndWith("--host codex")
     expect(commands.some((command) => command.endsWith('codex-hook.js" session-end'))).toBe(true)
-    // The constants are codex/hooks/hooks.json's own timeouts, so this holds only that their read
-    // takes the codex-hook.js commands' entries and that the build ships those entries unchanged.
     const timeoutOf = (ending: string): number[] =>
       Object.values(hooks.hooks)
         .flat()

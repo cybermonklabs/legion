@@ -615,18 +615,11 @@ function waitForRecord(
   })
 }
 
-/** A fact read once (`observe`): its value once it has one, and the waiter of each `within` still
- *  waiting on it, which that `within` takes off again when it ends. */
 interface Observed<T> {
   known?: { readonly value: T }
   readonly waiters: Set<(value: T) => void>
 }
 
-/** `fact` with the one reaction it ever gets: a `within` that ends on a stop, its caller's signal or
- *  its deadline takes its own waiter off, so repeated waits on a fact that never settles leave
- *  nothing behind on it. Neither fact observed here rejects: `psLater` answers every failure of
- *  `ps` as a value. A settlement once `stopped()` holds is not kept: the stop kills each `ps` it
- *  started, so such a read says nothing of the process. */
 function observe<T>(fact: Promise<T>, stopped: () => boolean): Observed<T> {
   const observed: Observed<T> = { waiters: new Set() }
   void fact.then((value) => {
@@ -638,8 +631,6 @@ function observe<T>(fact: Promise<T>, stopped: () => boolean): Observed<T> {
   return observed
 }
 
-/** The Codex plugin's MCP server. However it ends, its stop has begun (`beginStop`), and every
- *  `ps` it started has exited, before it returns. */
 export async function runCodexEnvoyServer(): Promise<void> {
   try {
     await serveCodex()
@@ -653,10 +644,7 @@ async function serveCodex(): Promise<void> {
   const stopping = new AbortController()
   onStop(() => stopping.abort())
   const stopped = (): boolean => stopping.signal.aborted
-  /** Whether the codex process is the shared app server, read once, without holding the event
-   *  loop. */
   const sharedness = observe(sharedAppServerLater(codexPid), stopped)
-  /** The codex process's start, read once: it never changes while this server, its child, runs. */
   const codexStarted = processStartedLater(codexPid)
   const observedCodexStart = observe(codexStarted, stopped)
   let legacy: CodexThreadRuntime | undefined
@@ -671,11 +659,6 @@ async function serveCodex(): Promise<void> {
   let recheck: ReturnType<typeof setInterval> | undefined
   const endedNow = (sessionId: string): Promise<boolean> =>
     sessionEnded(codexEndedFile(stateDirectory, codexPid, sessionId))
-  /** `fact` (one of the reads of a process above, observed once), or undefined once this server is
-   *  asked to stop, the caller's `signal` aborts or the `performance.now()` reading `by` passes: a
-   *  `ps` that hangs holds neither a stop nor a caller past its own end. A fact that has settled
-   *  answers as it settled, even once a stop was asked; a read that settled once the stop had
-   *  begun is no fact (`observe`). */
   const within = async <T>(
     fact: Observed<T>,
     signal?: AbortSignal,
@@ -821,7 +804,6 @@ async function serveCodex(): Promise<void> {
     }, OWNER_RECHECK_MS)
     recheck.unref?.()
     const shared = await within(sharedness)
-    // Asked to stop before it was known: there is nothing more to start.
     if (shared === undefined) return
     if (shared) {
       await runSharedCodexOwner(serversDirectory, owning, options, stopping.signal)
@@ -839,8 +821,6 @@ async function serveCodex(): Promise<void> {
       await legacy.done
     }
   } finally {
-    // Every way out begins the stop before the rest of the teardown, so a signal during that
-    // teardown finds no `ps` left to outlive the process.
     void beginStop()
     clearInterval(recheck)
     process.stdin.off("end", stop)
@@ -877,8 +857,6 @@ async function standBy(codexPid: number, appServerStart: string, fromHook: boole
   const stop = (): void => void beginStop()
   let entry: CodexServerEntry | undefined
   let lifetime: ReturnType<typeof setInterval> | undefined
-  /** Whether an owner that accepts threads was found before the election: the threads'
-   *  registrations are that owner's to keep or delete. */
   let leftToOwner = false
   try {
     if (!appServerRuns(codexPid, appServerStart)) return
@@ -922,7 +900,6 @@ async function standBy(codexPid: number, appServerStart: string, fromHook: boole
             stop()
         }
       } catch {
-        // A read failure does not establish that Codex unloaded its threads.
       } finally {
         checking = false
       }
@@ -945,8 +922,6 @@ async function standBy(codexPid: number, appServerStart: string, fromHook: boole
     waiting = false
     await runSharedCodexOwner(serversDirectory, owner, options, stopping.signal, appServerStart)
   } finally {
-    // Every way out begins the stop before the rest of the teardown, so a signal during that
-    // teardown finds no `ps` left to outlive the process.
     void beginStop()
     clearInterval(lifetime)
     if (entry !== undefined) await unregisterServer(serversDirectory, entry).catch(() => undefined)

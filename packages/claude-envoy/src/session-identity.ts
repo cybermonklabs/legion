@@ -99,10 +99,6 @@ export function processExists(pid: number): boolean {
   }
 }
 
-/** Where the plugin reads a process: `proc` (/proc) when `hasProc`, a pid with no entry there being
- *  a process gone. Where there is no /proc, the Codex plugin reads `ps` instead
- *  (`./codex/codex-process-reads`). A test points these elsewhere to run the no-/proc path on a
- *  host that has /proc. */
 export const processReads = {
   hasProc: existsSync("/proc/self/stat"),
   proc: "/proc",

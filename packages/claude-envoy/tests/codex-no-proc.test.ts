@@ -1,11 +1,3 @@
-// The Codex plugin's reads of a process on a host with no /proc (macOS), run on any host by
-// pointing `processReads` at a directory that is no /proc and `psReads` at a stand-in `ps`: the
-// start and the arguments `ps` gives, the line a real `ps` printed of arguments one of which holds
-// blanks, a `ps` that does not answer in the time a hook has, one that cannot run, a spawn that
-// fails (`ENOENT`, `EAGAIN`, `EMFILE`) where the server reads without a deadline, the owner probe,
-// the hooks' budgets against Codex's timeouts, the `ps` a stop of the server or the standby
-// leaves running, a read once the stop has begun, and a signal during the stop or before it.
-
 import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import {
   chmodSync,
@@ -60,13 +52,6 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
 
-/**
- * What `ps -o args=` printed for the two processes of codex-session.test.ts's row "Codex's shared
- * app server is told apart from a codex process of its own", in a gVisor pod whose `/usr/bin/ps` is
- * procps-ng 4.0.4. Each process was started with the row's arguments, read from that file, and its
- * line read with `LC_ALL=C TZ=UTC /usr/bin/ps -o args= -p <pid>` (the environment `ps` runs in
- * here) once `/proc/<pid>/cmdline` listed those arguments.
- */
 const PS_ARGS: {
   readonly captures: Readonly<
     Record<"sharedAppServer" | "ownProcess", { readonly argv: string[]; readonly stdout: string }>
@@ -75,7 +60,6 @@ const PS_ARGS: {
   readFileSync(join(import.meta.dir, "fixtures", "ps", "procps-ng-4.0.4-args.json"), "utf8"),
 )
 const root = temporaryDirectory("codex-no-proc")
-/** Where the hook's preload goes: Bun loads it as a module. */
 const moduleRoot = temporaryDirectory("codex-no-proc-preload", { root: bunModuleRoot() })
 const socketDirectory = temporaryDirectories("codex-stop-sock", {
   root: socketRoot("codex-no-proc.test.ts's shared-owner socket", (parent) =>
@@ -85,7 +69,6 @@ const socketDirectory = temporaryDirectories("codex-stop-sock", {
 const saved = { ...processReads }
 const savedPs = { ...psReads }
 
-/** A stand-in `ps` at `name` running `body` (sh), which logs each call to `<name>.calls`. */
 function standInPs(name: string, body: string): string {
   const path = join(root, name)
   writeFileSync(path, `#!/bin/sh\necho "$*" >> ${shellWord(`${path}.calls`)}\n${body}\n`)
@@ -93,20 +76,13 @@ function standInPs(name: string, body: string): string {
   return path
 }
 
-/** Answers `-o lstart=` with a fixed start and `-o args=` with a shared app server's arguments. */
 const answering = join(root, "ps-answers")
-/** Never answers. */
 const hanging = join(root, "ps-hangs")
-/** Never answers; the hook's own, so its calls are counted alone. */
 const hookHanging = join(root, "ps-hangs-hook")
-/** Answers `-o lstart=` with `answering`'s start and never answers `-o args=`. */
 const startOnly = join(root, "ps-start-only")
-/** Takes 0.7 s on each call, then answers as `answering` does. */
 const slow = join(root, "ps-slow")
-/** Answers `-o lstart=` with `answering`'s start and `-o args=` with a codex process of its own. */
 const own = join(root, "ps-own")
 
-// After `root`'s own beforeAll, which makes the directory.
 beforeAll(() => {
   standInPs(
     "ps-answers",
@@ -128,7 +104,6 @@ beforeAll(() => {
   )
 })
 
-/** Points the reads at no /proc and at `ps`. */
 function noProc(ps: string): void {
   processReads.hasProc = false
   processReads.proc = join(root, "no-proc")
@@ -140,7 +115,6 @@ afterEach(() => {
   Object.assign(psReads, savedPs)
 })
 
-/** A spawn that fails as Bun's does when it cannot start a process, with errno `code`. */
 function failingSpawn(code: string): () => never {
   return () => {
     throw Object.assign(new Error(`spawn ps ${code}`), { code })
@@ -208,17 +182,13 @@ describe("with no /proc, the server's read of a process", () => {
     const holder = Bun.spawn(["sh", "-c", "read line"], { stdin: "pipe" })
     const entry = { pid: holder.pid, seq: 1, started: "ps:another start" }
     try {
-      // The read fails: the start says nothing either way, so the server is alive.
       expect(serverAlive(entry)).toBe(true)
-      // With ps working again, the probe reads anew rather than keeping the failure, and the start
-      // it reads is not the entry's: the pid was used again.
       psReads.spawn = savedPs.spawn
       await until("the owner probe to read the start ps gives now", () => !serverAlive(entry))
       expect(serverAlive(entry)).toBe(false)
     } finally {
       holder.kill()
       await holder.exited
-      // ESRCH clears this owned pid's cached start without affecting another file's process.
       serverAlive({ pid: holder.pid, started: null })
     }
   })
@@ -270,9 +240,6 @@ describe("the SessionStart hook with no /proc and a ps that never answers", () =
       { ENVOY_CONFIG_FILE: config },
     )
     expect(exitCode).toBe(0)
-    // ps got what was left after the steps that follow it (the writes, the shared record's 3 s gate
-    // and the 3 s asks read), well inside Codex's 20 s, or none when Bun's own start took that
-    // much. Either way the reason is named, and ps ran at most once.
     const waited = /\((ps did not answer within (\d+) ms|no time was left to run ps)\)/.exec(stderr)
     expect(waited).not.toBeNull()
     expect(Number(waited?.[2] ?? 0)).toBeLessThanOrEqual(
@@ -280,7 +247,6 @@ describe("the SessionStart hook with no /proc and a ps that never answers", () =
     )
     expect(stderr).toContain("this session was not recorded")
     expect(existsSync(codexSessionRecordFile(data, process.pid))).toBe(false)
-    // With less left than the command's 10 s, the token command does not run, and the hook says so.
     expect(stdout).toContain(
       "Dispatch authored-ask summary unavailable (too little of this hook's time was left to run a command)",
     )
@@ -292,8 +258,6 @@ describe("the SessionStart hook with no /proc and a ps that never answers", () =
   })
 })
 
-/** A preload that points `processReads` at no /proc and `psReads` at the stand-in `ps` at `ps`, for
- *  a process this file starts. */
 function noProcPreload(ps: string): string {
   const preload = join(moduleRoot, `no-proc-preload-${basename(ps)}.ts`)
   writeFileSync(
@@ -306,10 +270,6 @@ function noProcPreload(ps: string): string {
   return preload
 }
 
-/** Runs the Codex hook's `event` as Codex does, with `input` on its stdin, `data` as its
- *  PLUGIN_DATA and `env` beside it, in a process whose reads see no /proc and run the stand-in `ps`
- *  at `ps` (a preload sets `processReads` and `psReads` there); answers its exit and what it
- *  printed. Its parent, this process, is the codex process it reads (`codexProcessId`). */
 async function runCodexHook(
   event: "session-start" | "session-end",
   input: Readonly<Record<string, unknown>>,
@@ -384,7 +344,6 @@ describe("the SessionStart hook's Dispatch error with no /proc and a ps that nev
       { ENVOY_CONFIG_FILE: config },
     )
     expect(exitCode).toBe(0)
-    // The start read left too little time to run a command, but this token runs none.
     expect(stdout).toContain("Dispatch authored-ask summary unavailable: ")
     expect(stdout).not.toContain("too little of this hook's time was left to run a command")
   })
@@ -403,8 +362,6 @@ describe("the SessionStart hook with no /proc and a config read slower than the 
         token: `!touch ${shellWord(marker)}; printf token`,
       },
     })
-    // The hook's read of its config ends 2 s after the command and the asks read stopped fitting
-    // in its time: the ps reads before it are quick, so the read alone spends that time.
     const commandAndAsksMs = COMMAND_TIMEOUT_MS + OPEN_ASKS_TIMEOUT_MS
     const readMs = hookDeadline(SESSION_START_HOOK_TIMEOUT_MS) - commandAndAsksMs + 2_000
     const writer = Bun.spawn([
@@ -445,8 +402,6 @@ describe("the SessionEnd hook with no /proc", () => {
   test("with a ps that takes 0.7 s a call, marks the end of a shared app server's thread", async () => {
     const data = join(root, "end-slow-ps")
     const session = "s-end-slow-ps"
-    // The thread's record, as SessionStart wrote it in the shared app server this process stands
-    // for, under the start the stand-in ps gives.
     const file = sharedCodexRecordFile(data, process.pid, session)
     await writeSharedCodexRecord(file, {
       codex_executable: null,
@@ -472,8 +427,6 @@ describe("the SessionEnd hook with no /proc", () => {
   test("marks no end of a record whose start is not the codex process's", async () => {
     const data = join(root, "end-other-start")
     const session = "s-end-other-start"
-    // Records that an earlier process with this pid left, both files naming the session under a
-    // start other than the one the stand-in ps gives.
     const record = {
       codex_executable: null,
       codex_home: join(data, "home", ".codex"),
@@ -529,8 +482,6 @@ describe("the SessionStart hook with no /proc in a shared app server", () => {
     const data = join(root, "owner-pid-reused")
     const session = "s-owner-pid-reused"
     const servers = codexServersDirectory(data, process.pid)
-    // An owner SIGKILLed, whose pid another process reused: this process answers `kill(pid, 0)`,
-    // and the stand-in ps gives it a start other than the one the owner registered.
     await registerServer(servers, process.pid, "ps:Fri Nov 20 21:00:00 2026")
     const { exitCode, stderr } = await runCodexHook(
       "session-start",
@@ -541,25 +492,17 @@ describe("the SessionStart hook with no /proc in a shared app server", () => {
     expect(exitCode).toBe(0)
     expect(stderr).not.toContain("was not recorded")
     expect(existsSync(sharedCodexRecordFile(data, process.pid, session))).toBe(true)
-    // The standby's log is opened when, and only when, the hook starts it.
     expect(existsSync(codexStandbyLogFile(servers))).toBe(true)
   })
 })
 
-/** How a stand-in `ps` answers as `answering` does, for the calls it answers. */
 const ANSWERS =
   'case "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; args=) echo "codex app-server --listen x" ;; esac'
 
-/** How a stand-in `ps` that never answers a call records it: it appends the pid asked about and
- *  its own pid, one call a line, to `pids`, then runs `exec sleep 60`, so only a kill ends it
- *  within a row. */
 function recordsCall(pids: string): string {
   return `echo "$4 $$" >> ${shellWord(pids)}; exec sleep 60`
 }
 
-/** A stand-in `ps` at `name` that answers `-p <answered>` as `answering` does, `answerAfterS`
- *  seconds after the call where that is given, and records and never answers a call about any
- *  other pid (`recordsCall`), in `<name>.pids`. */
 function recordingPs(
   name: string,
   answered: number,
@@ -574,8 +517,6 @@ function recordingPs(
   return { ps, pids }
 }
 
-/** A stand-in `ps` at `name` that records and never answers a call about pid `hung`
- *  (`recordsCall`), in `<name>.pids`, and answers a call about any other pid as `answering` does. */
 function psHangingOn(name: string, hung: number): { readonly ps: string; readonly pids: string } {
   const pids = join(root, `${name}.pids`)
   const ps = standInPs(
@@ -585,8 +526,6 @@ function psHangingOn(name: string, hung: number): { readonly ps: string; readonl
   return { ps, pids }
 }
 
-/** The calls the stand-in writing `pids` never answered: the pid each asked about, and its own. A
- *  line that names no pid reads as `NaN`, which `processRunning` refuses. */
 function unanswered(pids: string): { readonly asked: number; readonly ps: number }[] {
   if (!existsSync(pids)) return []
   return readFileSync(pids, "utf8")
@@ -598,9 +537,6 @@ function unanswered(pids: string): { readonly asked: number; readonly ps: number
     })
 }
 
-/** Starts `bin/envoy-channel.ts` with `args`, as Codex does, with `data` as its PLUGIN_DATA, in a
- *  process whose reads see no /proc and run the stand-in `ps` at `ps`. Its parent, this process, is
- *  the codex process a server reads. */
 function startEnvoyChannel(
   args: readonly string[],
   ps: string,
@@ -629,7 +565,6 @@ function startEnvoyChannel(
   )
 }
 
-/** Kills each `ps` the stand-in that writes `pids` left running, so a failed row leaves none. */
 function killUnanswered(pids: string): void {
   for (const call of unanswered(pids)) {
     if (processRunning(call.ps)) process.kill(call.ps, "SIGKILL")
@@ -641,8 +576,6 @@ describe("with no /proc and a ps that never answers, a stop", () => {
     const { ps, pids } = recordingPs("ps-hangs-server", 0)
     const server = startEnvoyChannel(["--host", "codex"], ps, join(root, "server-stop"))
     try {
-      // Its reads of the codex process, this one: whether it is the shared app server, and its
-      // start.
       await until("the server's ps reads of the codex process", () =>
         unanswered(pids).some((call) => call.asked === process.pid),
       )
@@ -659,7 +592,6 @@ describe("with no /proc and a ps that never answers, a stop", () => {
     const data = join(root, "standby-stop")
     const started = "ps:Sat Nov 21 22:00:00 2026"
     const session = "s-standby-stop"
-    // A thread the app server, this process, still has loaded, so the standby keeps standing by.
     await writeSharedCodexRecord(sharedCodexRecordFile(data, process.pid, session), {
       codex_executable: null,
       codex_home: join(data, "home", ".codex"),
@@ -670,8 +602,6 @@ describe("with no /proc and a ps that never answers, a stop", () => {
       source: "startup",
       transcript_path: join(root, "t.jsonl"),
     })
-    // An owner older than the standby, alive, whose start only a ps in the background reads: the
-    // standby's look at it starts that ps.
     const owner = Bun.spawn(["sleep", "300"])
     const { ps, pids } = recordingPs("ps-hangs-standby", process.pid)
     let standby: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined
@@ -692,21 +622,14 @@ describe("with no /proc and a ps that never answers, a stop", () => {
   })
 })
 
-/** Half the 60 s a stand-in `ps` that never answers runs (`recordsCall`): a process that exits
- *  within it did not wait for such a `ps` to end on its own, so its stop ended each one. */
 const STOP_EXIT_MS = 30_000
 
-/** How soon a signal ends a process whose stop has begun once every `ps` it started has ended. */
 const LATER_SIGNAL_EXIT_MS = 5_000
 
-/** The path of the Codex module `name`, as a module of `runModule` imports it. */
 function codexModule(name: string): string {
   return JSON.stringify(join(packageRoot, "src", "codex", `${name}.ts`))
 }
 
-/** Runs `body` as a module in a Bun process of its own whose reads see no /proc and run the
- *  stand-in `ps` at `ps`: the stop of the `ps` reads holds for the rest of a process's life, so no
- *  row stops this one's. */
 function runModule(name: string, body: string, ps: string): Bun.Subprocess<"pipe", "pipe", "pipe"> {
   const file = join(moduleRoot, `${name}.ts`)
   writeFileSync(file, body)
@@ -718,7 +641,6 @@ function runModule(name: string, body: string, ps: string): Bun.Subprocess<"pipe
   })
 }
 
-/** Sends `child` `signal`, and answers how many milliseconds it took to exit after it. */
 async function exitAfter(
   child: Bun.Subprocess<"pipe", "pipe", "pipe">,
   signal: NodeJS.Signals,
@@ -762,9 +684,6 @@ describe("with no /proc and a ps that never answers, a ps read once the stop has
     const servers = codexServersDirectory(data, process.pid)
     const session = "s-scan-after-stop"
     const file = sharedCodexRecordFile(data, process.pid, session)
-    // The thread's record names the start the stand-in gives, and the owner and the standby were
-    // registered under another: were `ps` to answer, the record would read as this process's,
-    // and the owner and the standby, once their starts were read, as gone.
     await writeSharedCodexRecord(file, {
       codex_executable: null,
       codex_home: join(data, "home", ".codex"),
@@ -789,8 +708,6 @@ describe("with no /proc and a ps that never answers, a ps read once the stop has
         undefined,
         true,
       )
-      // A look starts each start it has not read in the background; once the stop has begun,
-      // `psLater` answers at once, so the second look follows every answer the first asked for.
       scan = runModule(
         "scan-after-stop",
         `import { currentOwner, hasSeparateStandby, registerServer } from ${codexModule("codex-owner")}\n` +
@@ -928,8 +845,6 @@ await exitProcess(0)
   })
 })
 
-/** A server the row holds in its teardown: its stand-in `ps`, what that stand-in recorded, its
- *  entry, and the descriptor that holds that entry's FIFO open to write. */
 interface HeldServer {
   readonly server: Bun.Subprocess<"pipe", "pipe", "pipe">
   readonly ps: string
@@ -938,9 +853,6 @@ interface HeldServer {
   writer: number | undefined
 }
 
-/** Starts the server as Codex does, with a stand-in `ps` that records and never answers a call
- *  about this process, the codex process it reads, and answers its own start, so it publishes its
- *  entry. */
 function heldServer(name: string): HeldServer {
   const { ps, pids } = psHangingOn(`ps-${name}`, process.pid)
   const data = join(root, name)
@@ -949,10 +861,6 @@ function heldServer(name: string): HeldServer {
   return { server, ps, pids, entry, writer: undefined }
 }
 
-/** Waits until `held`'s server owns, with its reads of the codex process running, then makes its
- *  entry a FIFO, which the read of that entry in its teardown (`unregisterServer`) waits on. Its
- *  own start, read once before it publishes and once more as its look finds its entry alive, says
- *  that look has read the entry and reads it no more. */
 async function entryMadeFifo(held: HeldServer): Promise<void> {
   const ownStart = `-o lstart= -p ${held.server.pid}`
   await until("the server's ownership, and its ps reads of the codex process", () => {
@@ -965,8 +873,6 @@ async function entryMadeFifo(held: HeldServer): Promise<void> {
   expect(Bun.spawnSync(["mkfifo", held.entry]).exitCode).toBe(0)
 }
 
-/** `fifo` opened to write once a process holds it open to read; false before. `O_NONBLOCK` makes
- *  the open fail with ENXIO while no process reads it, rather than wait for one. */
 function fifoWriter(fifo: string): number | false {
   try {
     return openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK)
@@ -976,33 +882,25 @@ function fifoWriter(fifo: string): number | false {
   }
 }
 
-/** Waits until the teardown of `held`'s server holds its entry's FIFO open to read, then holds it
- *  open to write and never writes, so that read waits on until the row ends. */
 async function teardownHeld(held: HeldServer): Promise<void> {
   held.writer = await until("the teardown's read of the server's entry", () => {
     return fifoWriter(held.entry)
   })
 }
 
-/** Ends what `held` left: the FIFO's writer, the server and each `ps` the stand-in recorded. */
 function release(held: HeldServer): void {
   if (held.writer !== undefined) closeSync(held.writer)
   held.server.kill("SIGKILL")
   killUnanswered(held.pids)
 }
 
-/** What the generated Codex MCP server entry of `dispatchDuringHeldTeardown` reports over IPC. */
 interface HeldTeardownState {
   owned: boolean
   argsSettled: boolean
-  /** The legacy runtime's record watch took the process-wide record as this process's. */
   recordTaken: boolean
   teardown: boolean
 }
 
-/** The process-wide record and `thread`'s shared record under `data`, both naming the start the
- *  stand-in `ps` gives. The process-wide one names a home of its own, so a command run with it
- *  shows which record the server used. */
 async function writeTeardownRecords(data: string, thread: string): Promise<void> {
   const record = {
     codex_executable: null,
@@ -1023,14 +921,6 @@ async function writeTeardownRecords(data: string, thread: string): Promise<void>
   })
 }
 
-/**
- * Starts the Codex MCP server as Codex does, with no /proc, the stand-in `ps` at `ps`, `data` as
- * its PLUGIN_DATA and a `dispatch` command that records the `CODEX_HOME` and thread it runs with.
- * Once `ready` holds of what the server reported, sends it SIGTERM and holds its teardown in
- * `unregisterServer`; once its arguments read has settled as well, makes one `dispatch` tool call
- * as `thread`. Answers the call's answer, the session records the server read for that call, and
- * what the command recorded.
- */
 async function dispatchDuringHeldTeardown(
   data: string,
   ps: string,
@@ -1200,8 +1090,6 @@ describe("a Codex MCP request during held teardown", () => {
     const data = join(root, "known-facts-request")
     const thread = "s-known-facts"
     await writeTeardownRecords(data, thread)
-    // `waitForRecord` skips an ended session, so the legacy runtime never starts, while the
-    // dispatch tool still reads the record.
     await markSessionEnded(data, process.pid, thread)
     const ready = (state: HeldTeardownState): boolean =>
       state.owned && state.argsSettled && state.recordTaken
@@ -1266,12 +1154,7 @@ describe("with no /proc and a ps that never answers, a SIGTERM to a standby the 
     const data = join(root, "standby-early-signal")
     const started = "ps:Sat Nov 21 22:00:00 2026"
     const servers = codexServersDirectory(data, process.pid)
-    // An owner older than the standby, alive but stopping, whose start only a ps in the background
-    // reads: the standby's look at it starts that ps, finds no owner that accepts threads, and
-    // reads the app server again.
     const owner = Bun.spawn(["sleep", "300"])
-    // The app server, this process, is answered 0.8 s after each call, inside the 1 s the
-    // standby's synchronous reads give `ps`, so that read still runs when the signal comes.
     const { ps, pids } = recordingPs("ps-standby-early", process.pid, 0.8)
     let standby: Bun.Subprocess<"pipe", "pipe", "pipe"> | undefined
     try {
