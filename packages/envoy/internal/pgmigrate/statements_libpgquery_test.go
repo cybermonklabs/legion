@@ -422,7 +422,7 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 		w.emit(CreateTable{Table: w.rangeVar(s.Into.Rel), IfNotExists: s.IfNotExists, Temporary: temporary(s.Into.Rel)}, whole, rangeVarParts(s.Into.Rel)...)
 	case *pg_query.Node_ViewStmt:
 		view := n.ViewStmt.View
-		w.emit(NoTable{refusal: relationRefusal("creates", w.rangeVar(view), temporary(view))}, whole)
+		w.emit(NoTable{Created: w.rangeVar(view), refusal: relationRefusal("creates", w.rangeVar(view), temporary(view))}, whole)
 	case *pg_query.Node_IndexStmt:
 		s := n.IndexStmt
 		w.emit(IndexBuildStatement{

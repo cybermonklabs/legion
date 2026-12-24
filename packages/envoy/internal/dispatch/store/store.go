@@ -471,8 +471,8 @@ func refuseAnotherSchema(ctx context.Context, tx pgx.Tx) error {
 	var schema *string
 	var path string
 	var resolved []string
-	if err := tx.QueryRow(ctx, `select pg_catalog.current_schema(), pg_catalog.current_setting('search_path'),
-		array(select dispatch_measure_n.nspname::pg_catalog.text `+resolvedSchemas+`)`).Scan(&schema, &path, &resolved); err != nil {
+	if err := tx.QueryRow(ctx, `select pg_catalog.current_schema(), pg_catalog.current_setting('search_path'), `+
+		resolvedSchemaNames).Scan(&schema, &path, &resolved); err != nil {
 		return fmt.Errorf("read the schema the migrations would be created in: %w", err)
 	}
 	const remedy = "give the connection a search_path that resolves to pg_catalog and then public alone, as search_path=public in " + DSNSetting + " does"

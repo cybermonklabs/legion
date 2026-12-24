@@ -75,24 +75,17 @@ const catalogDefinitionsQuery = `select p.proname::text, p.oid::text, pg_get_fun
 		and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
 	order by p.proname, p.oid`
 
-// overloads is each function of public the guard follows a call to, by overload
-// (pgmigrate.CreateFunction.Overload): the catalog's definition of each function a recorded
-// migration defines, replaced or joined, statement by statement of the run, by each pending
-// migration's definitions.
-type overloads struct {
-	order []pgmigrate.Overload
-	defs  map[pgmigrate.Overload]pgmigrate.CreateFunction
-}
+// overloads is each function of public the guard follows a call to (pgmigrate.Overloads): the
+// catalog's definition of each function a recorded migration defines, then, statement by statement
+// of the run, each pending migration's definitions and each statement that moves a type name
+// (pgmigrate.MovedTypes).
+type overloads struct{ all pgmigrate.Overloads }
 
-func (o *overloads) add(f pgmigrate.CreateFunction) {
-	if !inPublic(f.Name) {
+func (o *overloads) read(st pgmigrate.Statement) {
+	if f, ok := st.(pgmigrate.CreateFunction); ok && !inPublic(f.Name) {
 		return
 	}
-	key := f.Overload()
-	if _, ok := o.defs[key]; !ok {
-		o.order = append(o.order, key)
-	}
-	o.defs[key] = f
+	o.all.Read(st)
 }
 
 // define is pgmigrate.FollowCalls' lookup: every overload of call's name in public. A call of
@@ -102,13 +95,7 @@ func (o *overloads) define(call pgmigrate.RelationName) []pgmigrate.CreateFuncti
 	if !inPublic(call) {
 		return nil
 	}
-	var found []pgmigrate.CreateFunction
-	for _, key := range o.order {
-		if f := o.defs[key]; f.Name.Name == call.Name {
-			found = append(found, f)
-		}
-	}
-	return found
+	return o.all.Define(call)
 }
 
 // catalogDefinitionReads is how many times catalogOverloads reads the definitions in a row where
@@ -123,7 +110,7 @@ const catalogDefinitionReads = 3
 // that migration may have made it again under a new oid, which only a later snapshot lists, so the
 // statement runs again, up to catalogDefinitionReads times, until it reads every definition it lists.
 func catalogOverloads(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Locking, name string, names []string) (*overloads, error) {
-	o := &overloads{defs: map[pgmigrate.Overload]pgmigrate.CreateFunction{}}
+	o := &overloads{}
 	if len(names) == 0 {
 		return o, nil
 	}
@@ -158,7 +145,7 @@ func catalogOverloads(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Lo
 		return nil, err
 	}
 	for _, d := range definitions {
-		o.add(catalogFunction(d.name, d.oid, d.text))
+		o.read(catalogFunction(d.name, d.oid, d.text))
 	}
 	return o, nil
 }
@@ -247,7 +234,8 @@ func onProcessors(count int, read func(i int)) {
 
 // readPending reads each pending migration (readPieces), with its entry of admitted, and, but for a
 // landed text, follows each call of its pieces in order to the definitions of overloads, which each
-// top-level definition of a piece joins for the pieces after it.
+// top-level definition of a piece, and each of its statements that moves a type name, changes for
+// the pieces after it.
 func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted pgmigrate.AdmittedTexts) []migrationRead {
 	var bodies pgmigrate.FunctionBodies
 	reads := make([]migrationRead, len(pending))
@@ -261,8 +249,8 @@ func readPending(pending []pgmigrate.Migration, overloads *overloads, admitted p
 			}
 			read.pieces = append(read.pieces, p)
 			for _, placed := range piece.Placed {
-				if f, ok := placed.Statement.(pgmigrate.CreateFunction); ok && !placed.InBody && !placed.Template {
-					overloads.add(f)
+				if _, ok := placed.Statement.(pgmigrate.CreateFunction); !ok || !placed.InBody && !placed.Template {
+					overloads.read(placed.Statement)
 				}
 			}
 		}

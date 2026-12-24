@@ -217,15 +217,17 @@ type laterReading struct {
 }
 
 // laterPiece is a top-level statement of a migration: its line, its text, each statement it runs,
-// its do bodies' and the bodies' of the functions it defines included, the names it calls, and the
-// name of each function or procedure it defines, none where the statement reader cannot read a
-// statement of the migration, since PostgreSQL refuses the whole text then.
+// its do bodies' and the bodies' of the functions it defines included, the names it calls, and each
+// of those statements that pgmigrate.Overloads reads, each definition of a function or procedure of
+// a known name and each statement that moves a type name (pgmigrate.MovedTypes), none where the
+// statement reader cannot read a statement of the migration, since PostgreSQL refuses the whole
+// text then.
 type laterPiece struct {
 	line       int
 	text       string
 	statements []laterStatement
 	calls      []pgmigrate.RelationName
-	defines    []string
+	overloads  []pgmigrate.Statement
 }
 
 // laterStatement is a statement a piece runs and the line of the migration it stands on: the
@@ -266,8 +268,9 @@ func readLaterText(sql string) *laterReading {
 				at = lineAt(sql, piece.Start+placed.At)
 			}
 			later.statements = append(later.statements, laterStatement{line: at, statement: placed.Statement})
-			if f, ok := placed.Statement.(pgmigrate.CreateFunction); ok && f.Name.Known() && !unread {
-				later.defines = append(later.defines, f.Name.Name)
+			moved, anyName := pgmigrate.MovedTypes(placed.Statement)
+			if f, ok := placed.Statement.(pgmigrate.CreateFunction); !unread && (ok && f.Name.Known() || len(moved) > 0 || anyName) {
+				later.overloads = append(later.overloads, placed.Statement)
 			}
 		}
 		reading.pieces = append(reading.pieces, later)
@@ -319,16 +322,19 @@ func writtenIndexTargets(st pgmigrate.Statement) []indexTarget {
 
 // callLookup finds, for a call of a migration, the functions the migrations before it define, as
 // pgmigrate.DefinedBelow finds them in the set. It gives DefinedBelow only the top-level statements
-// that define a function of the called name, each as a migration of its own with its migration's
-// version and name: DefinedBelow reads the text of each migration it is given, and the rest define
-// nothing it could answer for that name.
+// that define a function of the called name, and those that move a type name an earlier one of
+// those definitions writes in its Args, or a name a placeholder stands for (pgmigrate.MovedTypes),
+// each as a migration of its own with its migration's version and name: DefinedBelow reads the text
+// of each migration it is given, and the rest neither define a function of that name nor change
+// which of its definitions replaces which.
 type callLookup struct {
-	definers map[string][]pgmigrate.Migration // each function's name, and the statements that define one of it, in version order
+	definers map[string][]pgmigrate.Migration // each function's name, and the statements that define one of it or move a type name one of those writes, in version order
 	lookups  map[lookupKey]func(pgmigrate.RelationName) []pgmigrate.CreateFunction
 	bodies   pgmigrate.FunctionBodies
 }
 
-// lookupKey is a called name and how many of its definers stand below the calling migration.
+// lookupKey is a called name and how many of the statements callLookup gives DefinedBelow for it
+// stand below the calling migration.
 type lookupKey struct {
 	name  string
 	below int
@@ -336,13 +342,45 @@ type lookupKey struct {
 
 func newCallLookup(ordered []pgmigrate.Migration) *callLookup {
 	c := &callLookup{definers: map[string][]pgmigrate.Migration{}, lookups: map[lookupKey]func(pgmigrate.RelationName) []pgmigrate.CreateFunction{}}
+	naming := map[string][]string{}
+	given := map[string]int{}
+	pieces := 0
 	for _, m := range ordered {
 		if m.Baseline != nil {
 			continue
 		}
 		for _, piece := range readLater(m.SQL).pieces {
-			for _, name := range piece.defines {
-				c.definers[name] = append(c.definers[name], pgmigrate.Migration{Version: m.Version, Name: m.Name, SQL: piece.text})
+			pieces++
+			if len(piece.overloads) == 0 {
+				continue
+			}
+			give := func(name string) {
+				if given[name] != pieces {
+					given[name] = pieces
+					c.definers[name] = append(c.definers[name], pgmigrate.Migration{Version: m.Version, Name: m.Name, SQL: piece.text})
+				}
+			}
+			for _, st := range piece.overloads {
+				if f, ok := st.(pgmigrate.CreateFunction); ok {
+					give(f.Name.Name)
+					for _, t := range f.ArgTypes() {
+						if !slices.Contains(naming[t], f.Name.Name) {
+							naming[t] = append(naming[t], f.Name.Name)
+						}
+					}
+					continue
+				}
+				moved, anyName := pgmigrate.MovedTypes(st)
+				if anyName {
+					for name := range c.definers {
+						give(name)
+					}
+				}
+				for _, t := range moved {
+					for _, name := range naming[t] {
+						give(name)
+					}
+				}
 			}
 		}
 	}

@@ -78,6 +78,7 @@ go_test(
         "set_test.go",
         "sources_test.go",
         "statements_libpgquery_test.go",
+        "statements_overload_test.go",
         "statements_test.go",
         "testmain_test.go",
         "touch_test.go",

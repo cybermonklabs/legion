@@ -70,6 +70,7 @@ type NoTable struct {
 	Head     string         // its first words, lower case
 	DropKind DropKind       // for a drop, the type of the objects it drops; zero for any other statement
 	Dropped  []RelationName // for a drop of a DropKind that names its objects, the objects it drops
+	Created  RelationName   // for a create view, the view it creates, whose row type bears its name
 	// role says it is a role's statement, which names no relation: a create role, user or group,
 	// an alter of one, or a grant or revoke of one.
 	role bool
@@ -273,18 +274,20 @@ type CreateFunction struct {
 	// copiesType says that a parameter's type is written as a column's (%type), which names the
 	// type the column has when the definition runs, so Args cannot say which type it is.
 	copiesType bool
+	moved      bool
 }
 
 // Overload is the identity of a function's overload, under which a later definition replaces an
 // earlier one, as CREATE OR REPLACE does. It is only compared.
 type Overload struct{ definition CreateFunction }
 
-// Overload is f's identity: its name and Args, or, where a parameter copies a column's type, f's
-// whole definition, since two definitions of one such Args, around a change of the column's type,
-// can define two overloads. Such a definition then replaces, and is replaced by, only a definition
-// of its own text, whose body reads as its own.
+// Overload is f's identity: its name and Args, or f's whole definition where a parameter copies a
+// column's type, since two definitions of one such Args, around a change of the column's type, can
+// define two overloads, and where Overloads read it after a move of a type name its Args writes
+// (MovedTypes). Such a definition then replaces, and is replaced by, only a definition of its own
+// text, whose body reads as its own.
 func (f CreateFunction) Overload() Overload {
-	if f.copiesType {
+	if f.copiesType || f.moved {
 		return Overload{f}
 	}
 	return Overload{CreateFunction{Name: f.Name, Args: f.Args}}
@@ -720,16 +723,15 @@ func (n RelationName) String() string {
 	return n.Name
 }
 
-// DefinedBelow is the define of the text callers (store's later-migrations rule):
-// for a called name, the last CreateFunction of each CreateFunction.Overload that a migration of
-// set below version defines, matched by name as FollowCalls says. The guard's define reads the
-// catalog and the run's pending text instead. A migration whose text the reader refuses defines
-// nothing here: Postgres refuses that text too, so no database holds what it defines.
+// DefinedBelow is the define of the text callers (store's later-migrations rule): for a called
+// name, what Overloads gives once it has read each statement of each migration of set below
+// version, in version order. The guard's define reads the catalog and the run's pending text
+// instead. A migration whose text the reader refuses defines nothing here: Postgres refuses that
+// text too, so no database holds what it defines.
 func DefinedBelow(set []Migration, version int) func(RelationName) []CreateFunction {
 	ordered := slices.Clone(set)
 	slices.SortStableFunc(ordered, func(a, b Migration) int { return a.Version - b.Version })
-	last := map[Overload]CreateFunction{}
-	var order []Overload
+	var overloads Overloads
 	for _, m := range ordered {
 		if m.Version >= version {
 			break
@@ -744,24 +746,133 @@ func DefinedBelow(set []Migration, version int) func(RelationName) []CreateFunct
 			continue
 		}
 		for _, st := range statements {
-			f, ok := st.(CreateFunction)
-			if !ok || !f.Name.Known() {
+			overloads.Read(st)
+		}
+	}
+	return overloads.Define
+}
+
+// Overloads is every overload of the functions the statements it reads define, in the order each
+// was first defined: the last definition of each CreateFunction.Overload, as CREATE OR REPLACE
+// keeps it. PostgreSQL binds a parameter to the type its name denotes when the definition runs, so
+// a definition read after a move of a type name its Args writes (MovedTypes), where that move
+// follows the definition of the same name and Args it would replace, replaces nothing, and its
+// Overload is its whole definition, so that nothing replaces it but a definition of its own text.
+// The zero value holds none; it is not safe for concurrent use.
+type Overloads struct {
+	order    []Overload
+	defined  map[Overload]definedAt
+	moved    map[string]int
+	movedAny int
+	read     int
+}
+
+type definedAt struct {
+	function CreateFunction
+	at       int
+}
+
+// Read reads st, the statement after those o has read: a CreateFunction of a known name defines its
+// overload, and a statement that moves a type name (MovedTypes) moves it for the definitions after
+// it. Read the catalog's definitions before the statements of a run: PostgreSQL writes each under
+// the names as they stand.
+func (o *Overloads) Read(st Statement) {
+	o.read++
+	f, ok := st.(CreateFunction)
+	if !ok {
+		types, anyName := MovedTypes(st)
+		if anyName {
+			o.movedAny = o.read
+		}
+		for _, t := range types {
+			if o.moved == nil {
+				o.moved = map[string]int{}
+			}
+			o.moved[t] = o.read
+		}
+		return
+	}
+	if !f.Name.Known() {
+		return
+	}
+	if earlier, ok := o.defined[f.Overload()]; ok && o.movedSince(f, earlier.at) {
+		f.moved = true
+	}
+	key := f.Overload()
+	if o.defined == nil {
+		o.defined = map[Overload]definedAt{}
+	}
+	if _, ok := o.defined[key]; !ok {
+		o.order = append(o.order, key)
+	}
+	o.defined[key] = definedAt{f, o.read}
+}
+
+func (o *Overloads) movedSince(f CreateFunction, at int) bool {
+	if f.Args != "" && o.movedAny > at {
+		return true
+	}
+	for _, t := range f.ArgTypes() {
+		if o.moved[t] > at {
+			return true
+		}
+	}
+	return false
+}
+
+// Define is FollowCalls' define over what o has read: every overload of call's name, matched by
+// name as FollowCalls says, in the order each was first defined.
+func (o *Overloads) Define(call RelationName) []CreateFunction {
+	var found []CreateFunction
+	for _, key := range o.order {
+		if f := o.defined[key].function; f.Name.Name == call.Name && (call.Schema == "" || f.Name.Schema == "" || f.Name.Schema == call.Schema) {
+			found = append(found, f)
+		}
+	}
+	return found
+}
+
+// MovedTypes is each type name, as CreateFunction.Args writes a type, that st may make denote
+// another type, or none: the name before and the name after of a type, a domain, a table, a view
+// or a materialized view st renames or moves to another schema, and the name of one it creates or
+// drops, each with its array type's name; and whether st does so to a name a placeholder stands
+// for, which may be any name. A name of public stands both bare and public-qualified, as Args
+// writes a name no pg_catalog type bears and one such a type bears.
+func MovedTypes(st Statement) (types []string, anyName bool) {
+	var names []RelationName
+	switch s := st.(type) {
+	case RenameType:
+		names = []RelationName{s.From, s.To}
+	case RenameRelation:
+		names = []RelationName{s.Relation, s.To}
+	case CreateType:
+		names = []RelationName{s.Type}
+	case CreateTable:
+		names = []RelationName{s.Table}
+	case AlterDomain:
+		names = []RelationName{s.Domain}
+	case NoTable:
+		names = []RelationName{s.Created}
+		switch s.DropKind {
+		case DropTable, DropView, DropMaterializedView, DropForeignTable, DropType:
+			names = append(names, s.Dropped...)
+		}
+	}
+	for _, n := range names {
+		if n.Placeholder != "" {
+			anyName = true
+			continue
+		}
+		if n.Name == "" {
+			continue
+		}
+		for _, name := range []string{n.Name, "_" + n.Name} {
+			if n.Schema != "" {
+				types = append(types, pgType{parts: []string{n.Schema, name}}.identity())
 				continue
 			}
-			key := f.Overload()
-			if _, seen := last[key]; !seen {
-				order = append(order, key)
-			}
-			last[key] = f
+			types = append(types, pgType{parts: []string{name}}.identity(), pgType{parts: []string{"public", name}}.identity())
 		}
 	}
-	return func(call RelationName) []CreateFunction {
-		var found []CreateFunction
-		for _, key := range order {
-			if f := last[key]; f.Name.Name == call.Name && (call.Schema == "" || f.Name.Schema == "" || f.Name.Schema == call.Schema) {
-				found = append(found, f)
-			}
-		}
-		return found
-	}
+	return types, anyName
 }

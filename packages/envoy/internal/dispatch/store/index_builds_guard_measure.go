@@ -109,6 +109,8 @@ const resolvedSchemas = `from pg_catalog.unnest(pg_catalog.current_schemas(true)
 	where dispatch_measure_n.oid operator(pg_catalog.<>) pg_catalog.pg_my_temp_schema()
 	order by dispatch_measure_p.ord`
 
+const resolvedSchemaNames = `array(select dispatch_measure_n.nspname::pg_catalog.text ` + resolvedSchemas + `)`
+
 // resolvedGuardSchemas is the SQL text of the oids of the schemas the guard judges names in
 // (resolvedSchemas). A SET ROLE leaves search_path's text as it was and can still change what
 // "$user" resolves to, so the guard compares these too, by oid, which also moves where a schema of

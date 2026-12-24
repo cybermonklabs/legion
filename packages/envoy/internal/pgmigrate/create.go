@@ -28,7 +28,8 @@ func (s *stmt) create() error {
 		if i = s.find(i, "view") + 1; s.is(i, "if", "not", "exists") {
 			i += 3
 		}
-		s.emit(NoTable{Head: s.head(), refusal: relationRefusal("creates", s.name(i).name, temporary)}, s.all())
+		n := s.name(i).name
+		s.emit(NoTable{Head: s.head(), Created: n, refusal: relationRefusal("creates", n, temporary)}, s.all())
 	case s.is(i, "unique"), s.is(i, "index"):
 		s.createIndex(i)
 	case s.is(i, "function"), s.is(i, "procedure"):
@@ -457,6 +458,25 @@ func (s *stmt) functionArgs(from, to int) (string, bool) {
 		copies = copies || t.pct
 	}
 	return strings.Join(args, ", "), copies
+}
+
+// ArgTypes is each type f's Args writes, as Args writes it but for an array's [], so that an array
+// parameter names its element's type, whose array type it is.
+func (f CreateFunction) ArgTypes() []string {
+	var types []string
+	quoted, from := false, 0
+	for i := 0; i <= len(f.Args); i++ {
+		switch {
+		case i < len(f.Args) && f.Args[i] == '"':
+			quoted = !quoted
+		case i == len(f.Args) || f.Args[i] == ',' && !quoted:
+			if t := strings.TrimSuffix(strings.TrimSpace(f.Args[from:i]), "[]"); t != "" {
+				types = append(types, t)
+			}
+			from = i + 1
+		}
+	}
+	return types
 }
 
 // pgType is a type name as PostgreSQL's grammar reads it: int reads int4, double precision float8.
