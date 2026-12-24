@@ -4,6 +4,7 @@ import { join } from "node:path";
 const repo = "example/widgets";
 const commit = "1".repeat(40);
 const issue = "RIG-1";
+const overlayMarker = "e1-implementer-base-overlay-11111111-1111-4111-8111-111111111111";
 const requests = ["implementer", "retro", "merger"].map((role) => ({
   role,
   request_id: role,
@@ -99,6 +100,7 @@ function judge(
     omitTerminal = false,
     taskId = "build",
     terminal = event("work.task_terminal", 14, { task_id: taskId, outcome: "done" }),
+    overlaySummary = overlayMarker,
   }: {
     finalAttempts?: typeof stateAttempts;
     engineEvents?: typeof workerEvents;
@@ -107,6 +109,7 @@ function judge(
     omitTerminal?: boolean;
     taskId?: string;
     terminal?: (typeof workerEvents)[number];
+    overlaySummary?: string;
   } = {}
 ) {
   const fixtures = {
@@ -117,7 +120,7 @@ function judge(
         session_facts: sessionFacts,
         decisions: [{ actions: [{ action_id: "one" }] }],
         reports: [
-          { request_id: "implementer", summary: "e1-implementer-base-overlay" },
+          { request_id: "implementer", summary: overlaySummary },
           { request_id: "merger", evidence: { end_commit: commit } },
         ],
         finalized: [merged],
@@ -195,6 +198,9 @@ function judge(
     "--arg",
     "repo",
     repo,
+    "--arg",
+    "overlay_marker",
+    overlayMarker,
     ...Object.entries(fixtures).flatMap(([key, value]) => [
       "--argjson",
       key,
@@ -231,6 +237,13 @@ test("the A2 judge rejects each legacy effect on the otherwise successful issue"
     "A1 audit did not observe the four A2 session intents"
   );
   expect(missing.exitCode).not.toBe(0);
+});
+
+test("the A2 judge rejects an overlay report from another run", () => {
+  expect(judge([]).exitCode).toBe(0);
+  const stale = judge([], undefined, true, { overlaySummary: "e1-implementer-base-overlay-old" });
+  expect(stale.stderr.toString()).toContain("the implementer did not receive the checkout base");
+  expect(stale.exitCode).not.toBe(0);
 });
 
 test("the held after-merge check succeeds only after the merger wakes at its deadline", () => {

@@ -6,7 +6,7 @@ architect_a2_instructions() {
 
 Work only on the test issue and the branch Legion or your brief names. Make only the change the issue specifies.
 
-Architect: use the issue branch for the implementer and `legion/<issue-key>.overlay` as its checkout base. Include `e1-implementer-handle-proof` but not the overlay's text in its brief. Ask it to wait for `$LEGION_E2E_RUN/architect-a2-implementer-release` before reporting, and ask the merger to wait for `$LEGION_E2E_RUN/architect-a2-check-release` before recording the result.
+Architect: use the issue branch for the implementer and `legion/<issue-key>.overlay` as its checkout base. The overlay supplies the role prompt only. Do not include the overlay commit or role file in the issue branch or its pull request. Include `e1-implementer-handle-proof` but not the overlay's text in its brief. Ask it to wait for `$LEGION_E2E_RUN/architect-a2-implementer-release` before reporting, and ask the merger to wait for `$LEGION_E2E_RUN/architect-a2-check-release` before recording the result.
 
 For the retry control, submit the first decision file twice unchanged using `dispatch work decide`. Save the JSON answers to `$LEGION_E2E_RUN/architect-a2-first-decision.json` and `$LEGION_E2E_RUN/architect-a2-replayed-decision.json`.
 
@@ -69,14 +69,38 @@ architect_a2_setup() {
   bun "$root/scripts/e2e/lib/architect-a2-credentials.ts" "$work" "$project"
 }
 
+architect_a2_main_overlay_sha() {
+  local head=$1 marker=$2 answer
+  answer=$(timeout 120 gh api graphql --jq '.data.repository' \
+    -f 'query=query($owner:String!,$name:String!,$expression:String!){repository(owner:$owner,name:$name){object(expression:$expression){__typename ... on Blob {oid text isBinary isTruncated}}}}' \
+    -f "owner=${repo%%/*}" -f "name=${repo#*/}" -f "expression=$head:.legion/roles/implementer.md") || return
+  jq -er --arg marker "$marker" '
+    if type != "object" or (has("object") | not) then error("could not read the role overlay on main")
+    elif .object == null then ""
+    elif (.object | .__typename != "Blob" or .isBinary != false or .isTruncated != false or
+      (.text | type != "string") or (.oid | type != "string" or (test("^[0-9a-f]{40}$") | not))) then
+      error("the implementer role on main is not a readable file")
+    elif (.object.text | contains($marker)) then error("the run'\''s overlay marker is already on main")
+    else .object.oid end
+  ' <<<"$answer"
+}
+
 architect_a2_overlay() {
-  local branch="legion/$issue.overlay" head
-  head=$(timeout 120 gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)
-  timeout 120 gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/$branch" -f "sha=$head" >/dev/null
-  runner track-branch --name "$branch" >/dev/null
+  local branch="legion/$issue.overlay" head marker blob content
+  local -a update=()
+  marker=$(uuidgen) || return
+  marker="e1-implementer-base-overlay-$marker"
+  head=$(timeout 120 gh api "repos/$repo/git/ref/heads/main" --jq .object.sha) || return
+  blob=$(architect_a2_main_overlay_sha "$head" "$marker") || return
+  if [[ -n $blob ]]; then
+    update=(-f "sha=$blob")
+  fi
+  content=$(printf 'Include %s in the report summary.\n' "$marker" | base64 -w0) || return
+  timeout 120 gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/$branch" -f "sha=$head" >/dev/null || return
+  runner track-branch --name "$branch" >/dev/null || return
   timeout 120 gh api -X PUT "repos/$repo/contents/.legion/roles/implementer.md" \
-    -f "branch=$branch" -f 'message=Add the fixture role overlay' \
-    -f "content=$(printf '%s\n' 'Include e1-implementer-base-overlay in the report summary.' | base64 -w0)" >/dev/null
+    -f "branch=$branch" -f 'message=Write the fixture role overlay' -f "content=$content" "${update[@]}" >/dev/null || return
+  printf '%s' "$marker" >"$run_dir/overlay-marker.txt"
 }
 
 architect_a2_records() {
@@ -176,6 +200,7 @@ SQL
 
 architect_a2_judge() {
   jq -ner -L "$root/scripts/e2e/lib" --arg repo "$repo" --arg issue "$issue" --slurpfile record "$run_dir/work-record.json" \
+    --arg overlay_marker "$2" \
     --slurpfile events "$run_dir/engine-events.json" --slurpfile architect_events "$1" \
     --slurpfile waits "$run_dir/architect-waits.json" \
     --slurpfile waits_before "$run_dir/architect-waits-before-report.json" \
@@ -209,13 +234,14 @@ architect_a2_receipts() {
   [[ "$tested" == "$merged" ]] || fail "check did not run at the finalized merge commit"
   timeout 120 gh api "repos/$repo/compare/$tested...main" --jq .status >"$run_dir/tested-main-ancestry"
   [[ $(<"$run_dir/tested-main-ancestry") =~ ^(identical|ahead)$ ]] || fail "check did not run at a commit on main"
+  architect_a2_main_overlay_sha "$tested" "$1" >/dev/null || return
   timeout 120 gh api "repos/$repo/contents/runs/$issue/build.txt?ref=$tested" --jq .content |
     base64 -d >"$run_dir/tested-build.txt"
   cmp "$run_dir/tested-build.txt" <(printf '%s\n' "$issue")
 }
 
 run_architect_a2() {
-  local id handle name
+  local id handle name marker
   printf '%s\n' '# One delivered change' '' "Add \`runs/<issue-key>/build.txt\` with the issue key as its only line." >"$work/spec.md"
   cat >"$work/plan.md" <<'EOF'
 :::plan_task{#build steps="implementer" merges="true"}
@@ -238,6 +264,7 @@ EOF
     architect_a2_approve "$id"
   done
   architect_a2_overlay
+  marker=$(<"$run_dir/overlay-marker.txt")
   runner start >/dev/null
   runner watch --until-role architect --timeout 600 >/dev/null
   until_true 600 "the architect to open one implementer handle" architect_a2_open_handle
@@ -252,9 +279,9 @@ EOF
   "$kit/legion" runtime resolve --config "$work/legion.yaml" --handle "$handle" >"$run_dir/runtime-resolve.txt"
   grep -Fq e1-implementer-handle-proof "$run_dir/runtime-resolve.txt" || fail "resolved prompt lost the implementer brief"
   grep -Fq "$repo" "$run_dir/runtime-resolve.txt" || fail "resolved handle lost its checkout repository"
-  jq -eRs 'index("\n## Your work\n") as $start | $start != null and
-    (.[:$start] | contains("Include e1-implementer-base-overlay in the report summary.")) and
-    (.[$start:] | contains("e1-implementer-base-overlay") | not)' "$run_dir/runtime-resolve.txt" >/dev/null ||
+  jq -eRs --arg marker "$marker" 'index("\n## Your work\n") as $start | $start != null and
+    (.[:$start] | contains("Include \($marker) in the report summary.")) and
+    (.[$start:] | contains($marker) | not)' "$run_dir/runtime-resolve.txt" >/dev/null ||
     fail "the repository overlay marker must come from the base, not the implementer brief"
   cp "$run_dir/architect-waits.json" "$run_dir/architect-waits-before-report.json"
   cp "$run_dir/work-record.json" "$run_dir/work-record-before-report.json"
@@ -275,7 +302,7 @@ EOF
   architect_a2_events
   architect_a2_waits
   architect_a2_waits merger
-  architect_a2_receipts
+  architect_a2_receipts "$marker"
   dispatch_human GET "issues/$issue" >"$run_dir/issue-after-receipts.json"
   jq -e --arg issue "$issue" '.key == $issue and .status == "done"' "$run_dir/issue-after-receipts.json" >/dev/null ||
     fail "the issue was no longer done after reading its receipts"
@@ -284,11 +311,11 @@ EOF
   architect_a2_events
   architect_a2_audit
   jq '[.[] | select(.type != "work.task_terminal")]' "$run_dir/snapshots/end/events.json" >"$run_dir/without-task-terminal.json"
-  if architect_a2_judge "$run_dir/without-task-terminal.json" >"$run_dir/judge-control.txt" 2>&1; then
+  if architect_a2_judge "$run_dir/without-task-terminal.json" "$marker" >"$run_dir/judge-control.txt" 2>&1; then
     fail "the judge passed with the terminal event removed"
   fi
   grep -Fq 'the fixture task did not record exactly one done transition' "$run_dir/judge-control.txt" ||
     fail "the judge failed its planted control for the wrong reason (judge-control.txt)"
-  architect_a2_judge "$run_dir/snapshots/end/events.json" >"$run_dir/judge.txt"
+  architect_a2_judge "$run_dir/snapshots/end/events.json" "$marker" >"$run_dir/judge.txt"
   cat "$run_dir/judge.txt"
 }

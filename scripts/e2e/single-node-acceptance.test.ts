@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { Buffer } from "node:buffer";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -90,6 +91,103 @@ run_architect_a2`,
   const check = /^:::check\{[^\n]*when="after_merge"\}\n([^\n]*)\n:::$/m.exec(markdown);
   expect(check, markdown).not.toBeNull();
   expect(check?.[1], markdown).toContain("30 seconds");
+});
+
+const overlayID = "11111111-1111-4111-8111-111111111111";
+const overlayMarker = `e1-implementer-base-overlay-${overlayID}`;
+const mainHead = "a".repeat(40);
+const priorBlob = "b".repeat(40);
+
+function installOverlay(mainText: string | null, runDir: string) {
+  const source = join(import.meta.dir, "lib/architect-a2.sh");
+  const mainBlob =
+    mainText === null
+      ? null
+      : { __typename: "Blob", oid: priorBlob, text: mainText, isBinary: false, isTruncated: false };
+  return Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      `set -euo pipefail
+. "$source"
+repo=scratch/widgets issue=RIG-1
+timeout() { shift; "$@"; }
+uuidgen() { printf '%s\\n' "$overlayID"; }
+fail() { printf '%s\\n' "$*" >&2; exit 1; }
+runner() {
+  [[ "$*" == "track-branch --name legion/RIG-1.overlay" ]]
+}
+gh() {
+  [[ $1 == api ]] || return 9
+  shift
+  case "$1" in
+    repos/scratch/widgets/git/ref/heads/main) printf '%s\\n' "$mainHead" ;;
+    graphql)
+      [[ " $* " == *" expression=$mainHead:.legion/roles/implementer.md "* ]] || return 9
+      printf '%s\\n' "$mainRead"
+      ;;
+    -X)
+      case "$2 $3" in
+        "POST repos/scratch/widgets/git/refs")
+          [[ " $* " == *" ref=refs/heads/legion/RIG-1.overlay "* && " $* " == *" sha=$mainHead "* ]] || return 9
+          : >"$run_dir/overlay-created"
+          ;;
+        "PUT repos/scratch/widgets/contents/.legion/roles/implementer.md")
+          local arg content= sha=
+          for arg in "$@"; do
+            case "$arg" in
+              content=*) content=\${arg#content=} ;;
+              sha=*) sha=\${arg#sha=} ;;
+            esac
+          done
+          [[ -f "$run_dir/overlay-created" && " $* " == *" branch=legion/RIG-1.overlay "* ]] || return 9
+          [[ $sha == "$existingSHA" ]] || fail "GitHub refused the overlay write (HTTP 422): wrong or missing blob sha"
+          printf '%s' "$content" >"$run_dir/overlay-upload"
+          ;;
+        *) return 9 ;;
+      esac
+      ;;
+    *) return 9 ;;
+  esac
+}
+architect_a2_overlay`,
+    ],
+    {
+      env: {
+        ...process.env,
+        source,
+        run_dir: runDir,
+        overlayID,
+        mainHead,
+        existingSHA: mainBlob?.oid ?? "",
+        mainRead: JSON.stringify({ object: mainBlob }),
+      },
+    }
+  );
+}
+
+for (const [scenario, mainText] of [
+  ["when the file is absent", null],
+  ["when the file already exists", "Keep an unrelated base role file."],
+  ["after a prior merge", "Include e1-implementer-base-overlay-old-run in the report summary."],
+] as const) {
+  test(`the A2 overlay installs its own marker ${scenario}`, () => {
+    const runDir = mkdtempSync(join(dir, "a2-overlay-"));
+    const result = installOverlay(mainText, runDir);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(
+      Buffer.from(readFileSync(join(runDir, "overlay-upload"), "utf8"), "base64").toString()
+    ).toBe(`Include ${overlayMarker} in the report summary.\n`);
+    expect(readFileSync(join(runDir, "overlay-marker.txt"), "utf8")).toBe(overlayMarker);
+  });
+}
+
+test("the A2 overlay refuses its current marker on main before it creates a branch", () => {
+  const runDir = mkdtempSync(join(dir, "a2-overlay-collision-"));
+  const result = installOverlay(`Include ${overlayMarker} in the report summary.`, runDir);
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stderr.toString()).toContain("the run's overlay marker is already on main");
+  expect(() => readFileSync(join(runDir, "overlay-created"))).toThrow();
 });
 
 test("the A2 check gate needs the architect-only refusal after the protected merge", () => {

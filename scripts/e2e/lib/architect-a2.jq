@@ -66,7 +66,8 @@ $record[0] as $work
       ([$state_attempts[] | select(.requestId == $request.request_id) | [.attemptId, .role]] ==
         [[$request.current_attempt, $request.role]]));
     "legion state did not show exactly one matching attempt for every worker request")
-| require(any($work.reports[]; .request_id == $implementer[0].request_id and (.summary | contains("e1-implementer-base-overlay")));
+| require(($overlay_marker | length) > 0 and
+    any($work.reports[]; .request_id == $implementer[0].request_id and (.summary | contains($overlay_marker)));
     "the implementer did not receive the checkout base's role overlay")
 | require(any($waits[0][]; . as $w | .declared_event_seq < $implementation[0].event_seq and
     .state == "woken" and .delivered_at != null and .delivered_at < .deadline and

@@ -4,8 +4,9 @@ Run `bash scripts/e2e/engine-cases.sh architect-a2 --source CHECKOUT` with the c
 Use a short private `TMPDIR`: the daemon binds `state/worker-stream.sock` inside a run directory below it, and the full Unix socket path must fit in 107 bytes on Linux.
 Use `SINGLE_NODE_EVIDENCE_DIR` for a longer evidence path.
 The case changes only a scratch Dispatch project and a runner-owned branch of the test repository, aside from the fixture's real merge into the test repository's `main`.
-The overlay branch keeps the implementer guidance off both `main` and the pull request's head.
-The driver checks that the runtime supplies its marker outside the brief, then requires that marker in the report.
+The driver writes a fresh marker to the implementer role file on the overlay branch.
+It checks that the marker is absent from `main` before it creates that branch and at the tested merge commit.
+The driver checks that the runtime supplies the marker outside the brief, then requires the same marker in the report.
 
 Dispatch uses a throwaway App and a loopback GitHub stand-in that reads only the smoke repository.
 The implementer and merger use their own GitHub credentials for real writes, and the existing relay delivers the signed pull request events to the listener.
