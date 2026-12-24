@@ -78,6 +78,13 @@ const inboxReadLockThreads = `
 	order by thread_id
 	for no key update`
 
+func lockInboxThreads(ctx context.Context, tx pgx.Tx, login string, threads []string) error {
+	if err := store.ExecLockWait(ctx, tx, inboxReadLockThreads, login, threads); err != nil {
+		return fmt.Errorf("lock the caller's threads: %w", err)
+	}
+	return nil
+}
+
 const inboxReadMarkThreads = `
 	update user_threads set read_through = least($2::text::timestamptz, now())
 	where login = $1 and thread_id = any($3::uuid[])
@@ -584,8 +591,8 @@ func writeInboxThreadMarks(
 	ctx context.Context, tx pgx.Tx, login string, threads []string, query string, mark []any, seen ...any,
 ) (inboxReadMarked, error) {
 	moved := inboxReadMarked{}
-	if _, err := tx.Exec(ctx, inboxReadLockThreads, login, threads); err != nil {
-		return moved, fmt.Errorf("lock the caller's threads: %w", err)
+	if err := lockInboxThreads(ctx, tx, login, threads); err != nil {
+		return moved, err
 	}
 	rows, err := tx.Query(ctx, query, inboxMarkArgs(login, mark, threads, seen...)...)
 	if err != nil {

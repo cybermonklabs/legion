@@ -72,11 +72,11 @@ const (
 )
 
 func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.Time) ArchitectRelaunch {
-	stop := actingStop(run, root)
+	stop := ActingStop(run, root)
 	lastStart := lastStartRow(run)
 	relaunch := RelaunchNone
 	for _, queued := range run.Queued {
-		if !startActs(queued, stop, "") || queued.Request.Tree != root.Tree || queued.Request.Generation != root.TreeRun() {
+		if !StartActs(queued, stop, "") || queued.Request.Tree != root.Tree || queued.Request.Generation != root.TreeRun() {
 			continue
 		}
 		launch := queued.Request.RecheckFailedLaunch
