@@ -20,7 +20,7 @@ jq -c -n -R --slurpfile results <directory>/ordinary/test-results.jsonl '
   def key: [.label, .configuration.id, .run, .shard, .attempt] | tojson;
   (reduce $results[] as $r ({}; .[$r.id | key] = $r.execution)) as $execution
   | inputs
-  | fromjson?
+  | fromjson? | objects
   | select(.id.testResult)
   | .id.testResult as $id
   | {target: $id.label, run: $id.run, shard: $id.shard, attempt: $id.attempt,

@@ -1388,7 +1388,7 @@ stdin_path() { printf '%s/stdin' "${home[$1]}"; }
 rpc_log() { printf '%s/rpc-%s.log' "${home[$1]}" "${launches[$1]}"; }
 err_log() { printf '%s/stderr-%s.log' "${home[$1]}" "${launches[$1]}"; }
 rpc_frame() {
-  jq -ecnR --arg type "$2" --arg id "$3" 'first(inputs | fromjson? | select(.type == $type and .id == $id))' "$(rpc_log "$1")"
+  jq -ecnR --arg type "$2" --arg id "$3" 'first(inputs | fromjson? | objects | select(.type == $type and .id == $id))' "$(rpc_log "$1")"
 }
 open_stdin() {
   local label=$1 f fifo
@@ -1959,10 +1959,10 @@ publish_rest() {
 readonly marker_scan='[scan("LDT[0-9a-f]+-[0-9]{3}Z")] | unique | .[] as $m | "\($m) \(input_line_number)"'
 # shellcheck disable=SC2016 # jq's variables, not the shell's
 readonly pi_entries='def text: if type == "string" then . else (map(.text? // empty) | join("\n")) end;
-  inputs | fromjson? | select((.type == "custom_message" and .customType == "envoy-message")
+  inputs | fromjson? | objects | select((.type == "custom_message" and .customType == "envoy-message")
     or (.type == "message" and .message.role == "user")) | (.content // .message.content | text)'
 readonly cc_entries='def text: if type == "string" then . else (map(select(.type? == "text") | .text) | join("\n")) end;
-  inputs | fromjson? | select((.type == "user" and (.isMeta | not) and (.message.role == "user"))
+  inputs | fromjson? | objects | select((.type == "user" and (.isMeta | not) and (.message.role == "user"))
     or (.type == "attachment" and .attachment.type == "queued_command"))
   | (if .type == "user" then .message.content else .attachment.prompt end | text)'
 markers_in() {

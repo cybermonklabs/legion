@@ -126,7 +126,7 @@ keep_ledger() {
   fi
   if ! configured=$(jq -R -r --rawfile listed "$gotests" '
     ($listed | split("\n") | map(select(length > 0))) as $go |
-    fromjson? | select(.id.targetConfigured) | .id.targetConfigured["label"] | ltrimstr("@@") |
+    fromjson? | objects | select(.id.targetConfigured) | .id.targetConfigured["label"] | ltrimstr("@@") |
     select(. as $label | any($go[]; . == $label))' "$bep"); then
     echo "::error::leg-evidence.sh: $job leg $leg: reading the $run run's BEP $bep for its Go targets failed" >&2
     return 1
@@ -154,7 +154,7 @@ cache_hits() {
     echo "the run from nothing left no BEP at $bep"
     return 0
   fi
-  metrics=$(jq -R -c 'fromjson? | select(.id.buildMetrics != null) | .buildMetrics' "$bep")
+  metrics=$(jq -R -c 'fromjson? | objects | select(.id.buildMetrics != null) | .buildMetrics' "$bep")
   if [ -z "$metrics" ]; then
     echo "the run from nothing left no build metrics in $bep"
     return 0
@@ -178,7 +178,7 @@ if [ ! -f "$bep" ]; then
 fi
 
 if [ "$skip" = /dev/null ]; then
-  jq -R -c 'fromjson? | select(.id.testResult) |
+  jq -R -c 'fromjson? | objects | select(.id.testResult) |
     {id: .id.testResult, status: .testResult.status,
      execution: (if .testResult.cachedLocally then "reused-local"
                  elif .testResult.executionInfo.cachedRemotely then "reused-remote"
@@ -186,7 +186,7 @@ if [ "$skip" = /dev/null ]; then
 fi
 
 logs=$(jq -R -r --rawfile skip "$skip" '
-  ($skip | split("\n")) as $retry | fromjson? | select(.id.testResult)
+  ($skip | split("\n")) as $retry | fromjson? | objects | select(.id.testResult)
   | select((.id.testResult.label | sub("^@@?(?=//)"; "")) as $label | ($retry | index($label)) == null)
   | .testResult.testActionOutput[]? | select(.name == "test.log") | .uri
 ' "$bep")
@@ -217,7 +217,7 @@ while IFS= read -r uri; do
   copied=$((copied + 1))
 done <<< "$logs"
 
-stderrs=$(jq -R -r 'fromjson? | select(.id.actionCompleted) | .action.stderr.uri? // empty' "$bep")
+stderrs=$(jq -R -r 'fromjson? | objects | select(.id.actionCompleted) | .action.stderr.uri? // empty' "$bep")
 kept_stderr=0
 while IFS= read -r uri; do
   [ -n "$uri" ] || continue
@@ -245,7 +245,7 @@ else
   # id and its attempt's seconds, one tab-separated line each.
   results=$(jq -R -r --rawfile listed "$gotests" '
     ($listed | split("\n") | map(select(length > 0))) as $go |
-    fromjson? | select(.id.testResult) |
+    fromjson? | objects | select(.id.testResult) |
     select(.id.testResult.label as $label | any($go[]; . == $label)) |
     select((.testResult.cachedLocally // false) == false and
            (.testResult.executionInfo.cachedRemotely // false) == false) |

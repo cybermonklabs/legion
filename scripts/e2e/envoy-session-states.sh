@@ -751,10 +751,10 @@ omp_launch() {
 }
 
 rpc_answered() {
-  [ -n "$(jq -r -R --arg id "$2" 'fromjson? | select(.id == $id) | @json' "$1" | sed -n 1p)" ]
+  [ -n "$(jq -r -R --arg id "$2" 'fromjson? | objects | select(.id == $id) | @json' "$1" | sed -n 1p)" ]
 }
 
-rpc_answer() { jq -r -R --arg id "$2" 'fromjson? | select(.id == $id) | @json' "$1" | sed -n 1p; }
+rpc_answer() { jq -r -R --arg id "$2" 'fromjson? | objects | select(.id == $id) | @json' "$1" | sed -n 1p; }
 
 running() { kill -0 "$1" 2>/dev/null; }
 

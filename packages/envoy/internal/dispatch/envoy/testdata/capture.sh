@@ -66,7 +66,7 @@ reported_address() {
 
 # listener_address reads the address from the listener's JSON log.
 listener_address() {
-  jq -Rnr 'first(inputs | fromjson? | select(.msg == "envoy-listener listening") | .addr)' "$1"
+  jq -Rnr 'first(inputs | fromjson? | objects | select(.msg == "envoy-listener listening") | .addr)' "$1"
 }
 
 # ready reports only once the listener can serve /v1.

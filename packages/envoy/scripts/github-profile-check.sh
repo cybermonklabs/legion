@@ -242,7 +242,7 @@ tls_calls() {
 
 asked_permissions() {
 	records | jq -c --arg path "/app/installations/$1/access_tokens" --argjson at "$2" \
-		'[(. // [])[] | select(.path == $path)][$at:][] | (.body | fromjson? // {} | .permissions // {})' | jq -cS .
+		'[(. // [])[] | select(.path == $path)][$at:][] | (.body | (fromjson? | objects) // {} | .permissions // {})' | jq -cS .
 }
 asked_since() {
 	asked_permissions "$DEV_BROKER_GITHUB_INSTALLATION" "$1" | sort -u | tr '\n' ' ' | sed 's/ $//'

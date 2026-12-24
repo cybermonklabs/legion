@@ -1037,7 +1037,7 @@ missing_browser_cache_outputs() {
     | ($expected[0].targets | map(select(.project != null and (.label | endswith("_alone")))
       | {key: (.label | canonical), value: .project}
       | select(.key as $label | $requested | index($label))) | from_entries) as $alone
-    | [inputs | fromjson? |
+    | [inputs | fromjson? | objects |
         ((.id.testResult // .id.testSummary).label // "" | canonical) as $label
         | select($alone[$label] != null) | {label: $label, result: .testResult, summary: .testSummary}]
     | group_by(.label)[]
@@ -1073,12 +1073,12 @@ merge_browser_retry() {
       .testResult // .testSummary // .testProgress).label // "" | sub("^@@?(?=//)"; "");
     def infrastructure_exit: . != 0 and . != 1 and . != 3;
     ($targets | split("\n") | map(select(length > 0))) as $wanted
-    | ($retry | split("\n") | map(select(length > 0) | try fromjson catch null)) as $events
+    | ($retry | split("\n") | map(select(length > 0) | try fromjson catch null | objects // null)) as $events
     | ([ $events[] | select(.id.buildFinished != null) ][0]) as $finished
     | ($events[-1].lastMessage == true and $finished.finished.exitCode != null and all($events[]; . != null)) as $ended
     # Numeric file-set IDs from the two invocations can collide.
     | inputs as $line
-    | ($line | try fromjson catch null) as $event
+    | ($line | try fromjson catch null | objects // null) as $event
     | if $event.id.buildFinished != null then
         ($events[] | select(.id.actionCompleted != null or (event_label as $label | $wanted | index($label))) |
           del(.completed.outputGroup) | tojson),
