@@ -134,4 +134,87 @@ theorem activeLegacySettlesDurableDuty (r : Runner Original) (input : InputTrace
 #print axioms liveDeliveryWhileNative
 #print axioms reverseAbortOfLateBirthExcludesLive
 
+/-- A reverse abort cannot lose a durable duty. Its real first writer is
+either in this drain, in an earlier legacy window, or before the last
+native fence whose typed carry installed the duty. -/
+theorem reverseAbortSettlesDurableDuty (r : Runner Original) (input : InputTrace)
+    (boot : Boots r) (causal : CausalInputs r input)
+    {n id fence settled old : Nat} {key : EscalationKey} {duty : DutyId} {res : Admission.Reservation}
+    (notParent : ∀ parent, duty ≠ .parent parent)
+    (first : FirstExecutable r n key duty) (reader : (world (r.state n)).currentArchitect key id)
+    (inDrain : fence < n) (beforeAbort : n ≤ settled)
+    (fenced : IssueFenceAt r key.issue old fence .a1 .a2) (before : CutoverRunAt (r.state fence) key old res)
+    (inside : ∀ k, fence < k → k ≤ settled →
+      CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue .a1 .a2 ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = old + 1 ∧
+      (timed (r.state k)).current key)
+    (abort : CutoverConclusion r settled key.issue (old + 1) .a1 .a2 true)
+    (installed : CutoverRunAt (r.state (settled + 1)) key (old + 2) res)
+    (currentAfter : (timed (r.state (settled + 1))).current key)
+    (stillOpen : ∀ k ≥ n, DutyOpen (r.state k) key duty) :
+    DeliveryOutcome r (project r input) n key duty ∨ LegacyCarriedDuty r (project r input) n key duty ∨
+      LegacyOwnsDeliveryDuty r (project r input) n key duty := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, configured⟩ := causal.1
+  let b := project r input
+  have opened := first.1.1
+  have current := first.1.2.1
+  have reverse := (inside n inDrain beforeAbort).2.1
+  obtain ⟨nativeFence, install, oldNative, nativeSlot, ordered, earlier, nativeFenced, ⟨nativeRun, nativeCurrent⟩,
+    nativeDrain, handoff, newLegacyRun, tenure⟩ :=
+    runningLegacyArchHasLastNativeHandoff r b boot configured n key id reader current (Or.inr reverse)
+  have installedBeforeFence : install < fence := by
+    apply Classical.byContradiction
+    intro notLater
+    by_cases equal : install = fence
+    · subst install
+      cases handoff.2.2.1.symm.trans fenced.1
+    · have wrong := (inside install (by omega) (by omega)).2.1
+      have different := (OpaqueModeDrain.Phase.draining.inj (handoff.2.2.1.symm.trans wrong)).1
+      cases different
+  have currentReverseRun := (inside n inDrain beforeAbort).1
+  have sameSlot := Outbox.occupiedReservationsAgree r boot n res nativeSlot currentReverseRun.2.1
+    (tenure n earlier (Nat.le_refl _)).1 (congrArg EscalationKey.issue (currentReverseRun.2.2.trans nativeRun.2.2.symm))
+  subst nativeSlot
+  rcases openDispatchDutyOriginAtFence r boot opened nativeFenced (Nat.lt_trans ordered earlier) with
+    ⟨debt, stored, _⟩ | ⟨birth, debt, afterNativeFence, beforeQuery, writer, sameKey, missing, born⟩
+  · have past := durableDutyOpenFromSource r boot notParent (Nat.le_of_lt (Nat.lt_trans ordered earlier)) stored opened
+    have scope (k : Nat) (lower : nativeFence < k) (upper : k ≤ install) :
+        DutyOpen (r.state k) key duty ∧ ¬ IssueReplaced r k key := by
+      obtain ⟨_, atK, _⟩ := dutySourceKeepsKeyAndClock r boot nativeFence k duty debt stored (by omega)
+      exact ⟨durableDutyOpenFromSource r boot notParent (by omega) atK opened,
+        R9.currentRunIsNotReplaced r boot k key
+          (currentBetweenExactCuts r nativeFence n key nativeCurrent current k (by omega) (by omega))⟩
+    have retain (carried : NativeDutyDrain.Debt) (belongs : carried.key = key)
+        (written : NativeDutyDrain.source (timed (r.state (install + 1))) duty.native = some carried) :=
+      reverseCarryAtExactConclusion r b boot configured installedBeforeFence inDrain beforeAbort fenced before
+        (fun k lo hi => ⟨(inside k lo hi).1, (inside k lo hi).2.1, (inside k lo hi).2.2.1⟩)
+        written belongs (fun k lower _ => stillOpen k lower) abort installed (fun _ impossible _ => by cases impossible)
+    rcases historicalCarryAtKnownLegacyHandoff r b boot configured ordered earlier nativeFenced nativeRun nativeCurrent
+      nativeDrain handoff tenure past scope (fun carried belongs written => Or.inr (Or.inr (retain carried belongs written))) with
+      delivered | carried
+    · exact Or.inl delivered
+    · exact Or.inr (Or.inl carried)
+  · by_cases beforeReverse : birth < fence
+    · have past (k : Nat) (lower : birth < k) (upper : k ≤ n) : DutyOpen (r.state k) key duty := by
+        obtain ⟨_, atK, _⟩ := dutySourceKeepsKeyAndClock r boot (birth + 1) k duty debt born (by omega)
+        exact durableDutyOpenFromSource r boot notParent upper atK opened
+      obtain ⟨entry, afterInstall, beforeFence, afterBirth, entryOwner, authored⟩ :=
+        legacyBirthHasEntryBeforeActiveCut r boot configured afterNativeFence beforeReverse installedBeforeFence
+          nativeFenced nativeRun nativeDrain handoff newLegacyRun fenced.1 (fun k lo hi => tenure k lo (by omega))
+          writer sameKey missing born (fun k lo hi => past k lo (by omega))
+      have excluded := reverseAbortRetainsEarlierOwner r b boot ((r.configurationIsImmutable settled).trans configured)
+        (by omega : entry ≤ n) inDrain beforeAbort entryOwner (Or.inl authored) (past entry afterBirth (by omega))
+        (fun k lo hi => tenure k (by omega) hi) fenced before inside abort installed currentAfter
+        (stillOpen (settled + 1) (by omega))
+      exact Or.inr (Or.inr excluded)
+    · have afterReverse : fence < birth := by
+        by_cases equal : birth = fence
+        · subst birth
+          exact ((dutyBirthIsNotControlEdge r missing born).1 _ _ _ _ fenced).elim
+        · omega
+      exact Or.inr (Or.inr (reverseAbortOwnsLateSource r b boot configured afterReverse beforeQuery beforeAbort
+        fenced before writer sameKey missing born inside abort installed currentAfter stillOpen))
+
+#print axioms reverseAbortSettlesDurableDuty
+
 end Engine.V7.Contracts.Proofs.R9ADelivery
