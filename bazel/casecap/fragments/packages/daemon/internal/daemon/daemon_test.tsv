@@ -386,7 +386,6 @@
 ["TestAPhaseEndedMessageReachesTheClaimItNames"]	120
 ["TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder"]	120
 ["TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce"]	120
-["TestAPhaseOwnerTheReleaseAskedMidTurnIsGivenItsTaskAgainAtTheBoot"]	120
 ["TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends"]	120
 ["TestAPhaseWorkerHoldingOwedNewsIsNamedWithItsEntryByOneReadOfItsRuns"]	120
 ["TestAPlanRecordIsWrittenUnderItsIssueAndItsID"]	120
@@ -399,6 +398,7 @@
 ["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectIsInATurn"]	120
 ["TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectSends"]	120
 ["TestAPodClosedBetweenThePassReadsIsNotClosedAgain"]	120
+["TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]	120
 ["TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop"]	120
 ["TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot"]	120
 ["TestAPodWithNoRecordGetsNoUpdateRoundForItsOverlays"]	120
@@ -480,7 +480,6 @@
 ["TestARelaunchSentenceDeliveryLeavesAPhaseWorkerItsResumeTask"]	120
 ["TestAReleaseIsRefusedWhileItsProjectIsPaused"]	120
 ["TestAReleaseOfAClaimWithNoProcessPrunesItsSecretFiles"]	120
-["TestAPodEndThatKeepsTheVolumeLeavesTheIssueOnItsOldName"]	120
 ["TestAReleasedDaemonOpensNoRoundForAClaimThatWaitsOnItsPod"]	120
 ["TestAReleasedDaemonStartsNoRoleForAFollowedTopicMessage"]	120
 ["TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHoldsTheRole"]	120
@@ -995,26 +994,17 @@
 ["TestProductionLookRetryHoldsAfterTreeCleanup"]	120
 ["TestProductionLookRetryReachesItsLiveTester"]	120
 ["TestProductionLookRetryRestartsItsRetiredTester"]	120
-["TestProjectReleaseAsksARoleThatReportsBackgroundWork"]	120
-["TestProjectReleaseAsksARoleWhoseSessionTakesItsTopicLate"]	120
-["TestProjectReleaseAsksAndWaitsForALoneReviewerWhoseReportNamesBackgroundWork"]	120
-["TestProjectReleaseAsksEachRoleOfAPodOnce"]	120
-["TestProjectReleaseAsksNothingOnceItFinished"]	120
 ["TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance"]	120
 ["TestProjectReleaseCancelsItsWaitForASweepInFlight"]	120
 ["TestProjectReleaseConfirmsSettlementOfAnEvictedClaim"]	120
+["TestProjectReleaseCutsTheControllersTurnAtOnce"]	120
 ["TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired"]	120
-["TestProjectReleaseDryRunNamesEachKeyedAgentAsked"]	120
 ["TestProjectReleaseHandsNoTaskWhenATurnEnds"]	120
-["TestProjectReleaseHoldsAnAnsweredPodWhileARoleReportsBackgroundWork"]	120
 ["TestProjectReleaseHoldsEveryLaunchCheck"]	120
 ["TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole"]	120
 ["TestProjectReleaseHoldsTheClaimOfAControllerWhosePodItLeaves"]	120
 ["TestProjectReleaseHoldsThePeriodicWork"]	120
 ["TestProjectReleaseKeepsAFarSidesErrorTextAsTheStoreKeepsIt"]	120
-["TestProjectReleaseLeavesAPodWhoseAskItCouldNotWrite"]	120
-["TestProjectReleaseLeavesAPodWhoseAskLandedAtTheBound"]	120
-["TestProjectReleaseLeavesAPodWhoseAskReachedNoSession"]	120
 ["TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake"]	120
 ["TestProjectReleaseListsTheProjectAgainAfterAFirstListThatFailed"]	120
 ["TestProjectReleaseListsTheProjectAgainAfterAListThatFailed"]	120
@@ -1032,9 +1022,7 @@
 ["TestProjectReleaseTakesEachPodOfTheProject"]	120
 ["TestProjectReleaseTakesTheSandboxesItsFirstListDidNotHold"]	120
 ["TestProjectReleaseWaitsForAPodUpdateSweepInFlight"]	120
-["TestProjectReleaseCutsTheControllersTurnAtOnce"]	120
 ["TestProjectReleaseWaitsForTheInitialRepositoryCachePass"]	120
-["TestProjectReleaseWritesAgainAnAskItCouldNotWrite"]	120
 ["TestProjectReleaseWritesItsFinishAgainAfterAWriteThatFailed"]	120
 ["TestProjectVisibilityCompletesAfterCallerCancels"]	120
 ["TestProjectVisibilityCountsUnderItsOwnKind"]	120
@@ -1306,7 +1294,6 @@
 ["TestTheRecreatedWorkspaceSentenceNamesTheClaimsOwnBranch"]	120
 ["TestTheRefreshGateAdmitsTheRateAtEachSweepAndPostsTheControllerWhateverItHolds"]	120
 ["TestTheRefresherCountsUnderItsOwnKind"]	120
-["TestTheReleaseAsksAndWaitsForEachAgentOfOneRole"]	120
 ["TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDeliveryWaitsForIt"]	120
 ["TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy"]	120
 ["TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt"]	120
@@ -1386,7 +1373,6 @@
 ["TestUndeliveredConflictNoticeFollowsThePhase"]	120
 ["TestUnderOneAppForBothRolesOnlyAPersonsWriteAccessDecides"]	120
 ["TestUnserializedBootRecorderDoesNotDeadlockWithSerializedFact"]	120
-["TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim"]	120
 ["TestWhenACopyIsDueAtOnce"]	120
 ["TestWithNoPacingTheBootWaveGoesOutInOneTick"]	120
 ["TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick"]	120

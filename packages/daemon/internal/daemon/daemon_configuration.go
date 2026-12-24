@@ -66,6 +66,7 @@ type overrides struct {
 	bootClaimClock          legionclock.Clock
 	bootCallBegan           func(call string, began, deadline time.Time)
 	appCalls                *appCallBounds
+	refreshClock            legionclock.Clock
 	entrySweep              time.Duration
 	owedRest                time.Duration
 	owedPasses              func(*owedPassTimer)

@@ -422,7 +422,6 @@
 ["TestProjectReleaseExitsOneWhenTheWaitEndsFirst"]	300
 ["TestProjectReleaseFindsTheDaemonAsLegionStateDoes"]	300
 ["TestProjectReleaseMoveJobContract"]	300
-["TestProjectReleaseNamesKeyedAgentsBesideTheirRole"]	300
 ["TestProjectReleasePrintsOneJSONObject"]	300
 ["TestProjectReleasePrintsOneLinePerSandboxAndPerStoppedClaim"]	300
 ["TestProjectReleasePrintsTheReleaseItHoldsWhenTheWaitCutsARead"]	300

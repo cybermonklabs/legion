@@ -59,7 +59,7 @@ The release does five things, in this order:
 
 4. When a pod's wait ends, it stops the pod's role processes.
    It waits until the database holds each of the pod's claims queued, which the release's end leaves with its session kept and the release's mark set (`claims.release_stopped`), or until `worker_stop_timeout_seconds` passed after the later of the stop and the bound.
-   A role in a turn is stopped when its turn ends or at the bound, whichever comes first; at the bound the release cuts the turn off and keeps its task for the claim's next start.
+   A role in a turn is stopped at once: the release's end cuts the turn off and keeps its task for the claim's next start, so the release does not wait for the turn.
    It reads each claim from the database, not from the daemon's memory, so a claim whose end the database did not take keeps the pod from being deleted, and the pod is left.
    A claim that failed meanwhile, or that another end left queued first, holds no process, so the release does not wait for it, and its line names how it ended.
    Then it deletes the pod's Sandbox, with the pod and its disk.
@@ -82,7 +82,7 @@ The release does five things, in this order:
 5. Once every issue pod ended, it lists the project's Sandboxes again, from the Kubernetes API rather than the daemon's watch of it, since a Sandbox whose create the daemon sent just before the mark can land after the first list.
    Each Sandbox that the first list did not hold gets a line: an issue's pod is taken as in steps 2 to 4, from its claims as they stand then, and every other Sandbox goes with the rest of this step.
    A list that fails here is tried again, up to four tries 10 seconds apart, as the release's first list is, and one that fails each time stops the release short.
-   Then it stops the claim of the project's controller, where the daemon runs one, and waits for it as for an issue pod's claims, so a controller in a turn is stopped when its turn ends or at the bound.
+   Then it stops the claim of the project's controller, where the daemon runs one, and waits for it as for an issue pod's claims; a controller in a turn has its turn cut off at once.
    Then it deletes the project's other Sandboxes one at a time, in the order of their names, those of the second list after those of the first: the repository caches (`legion-<project>-cache-…`) come before the controller's pod (`legion-<project>-controller`), and any image-probe Sandbox (`legion-probe-<project>-…`) takes its place in that order.
 
 Then the release finishes: it writes its finish and its result to the daemon's database, and a finish the database does not take is written again, a second later and then up to 10 seconds apart, until the database takes it or the daemon stops.
@@ -164,7 +164,7 @@ A restart on another cluster's configuration finds none of those pods, so the mo
 
 A pod is left when its claims were not stored stopped in time (`worker_stop_timeout_seconds` after the later of the stop and the bound), when a recorded replacement of it could not be settled before its delete (step 4), or when its delete failed.
 The release then gives each claim that ran there the daemon's stop: it ends the claim's session, keeps the task of its phase for the start that brings it back, and clears the release's mark, so no boot starts it, and the pod keeps its disk and the work on it.
-A claim in a turn is stopped when its turn ends or at the bound, which cuts the turn off.
+A claim in a turn is stopped at once, which cuts the turn off.
 It also takes each claim of the pod out of any pod update round, so a round opened before the release does not replace the pod once its claims start again.
 The release waits up to twice `worker_stop_timeout_seconds` for each such stop to be stored before it finishes.
 Each such claim's line ends `queued (the next boot does not start it)`.

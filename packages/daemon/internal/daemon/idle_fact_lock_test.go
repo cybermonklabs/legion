@@ -135,8 +135,10 @@ func TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoRead(t *testing.T) {
 		SessionFile: "/tmp/standing.jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
 		t.Fatalf("seed the standing child's planner: %v", err)
 	}
-	if _, err := rig.pool.Exec(ctx, `update claims set updated_at = now() - interval '1 minute' where issue = $1`, standing); err != nil {
-		t.Fatal(err)
+	if _, err := rig.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('supervise', $1, jsonb_build_object('op', 'end_session', 'tree', $2::text, 'role', 'planner', 'generation', 1),
+		0, now() + interval '1 hour', '')`, standing, rig.issue.Tree); err != nil {
+		t.Fatalf("queue the standing child's close stop: %v", err)
 	}
 	seedHistory(t, rig.pool, true)
 	rig.w.idleRuntime = &sandboxGoneFor{issuePods: rig.rt, gone: map[string]bool{gone: true}}
