@@ -26,20 +26,16 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     let registered = 0;
-    const capabilities: unknown[] = [];
     const claimed = Promise.withResolvers<void>();
     const session = await startController({
       onRoleClaim: () => claimed.resolve(),
-      listener: (url, body) => {
-        if (url.pathname === "/v1/interests/subscribe") capabilities.push(body.capabilities);
+      listener: (url) => {
         if (url.pathname === "/v1/roles/set") registered += 1;
         return undefined;
       },
     });
     await settled("the terminal controller's role claim", claimed.promise);
     expect(registered).toBe(1);
-    expect(capabilities[0]).toContain("no-secret-request-wake");
-    expect(capabilities[0]).toContain("aside");
     await submit(session, START_COMMAND);
     await session.shows(
       "the repeated command's no-op notice",

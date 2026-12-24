@@ -47,7 +47,6 @@ import {
 } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
 import { goTrimSpace } from "@legion/contracts/go-blank";
-import { controllerToken, isLegionProjectToken } from "@legion/contracts/legion-roles";
 import {
   type BrokerSessionName,
   forgetBrokerSession,
@@ -303,7 +302,7 @@ import {
   readLateCommandReceipt,
   recordLateCommandReceipt,
 } from "../src/dispatch-command-receipts";
-import { withDispatchFirst, withoutDispatchFirst } from "../src/dispatch-first";
+import { withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import {
   createWorkerDirectReplyLink,
@@ -509,26 +508,16 @@ const LATE_BTW_NOTE =
 const CONTROLLER_UNMATCHED_REQUEST =
   "The message was not sent: it does not match the request Dispatch stored for this controller.";
 
-function controllerRequest(messages: readonly unknown[], aged: unknown[] | undefined) {
-  const noSkill = withoutDispatchFirst(aged ?? messages);
-  const incoming = noSkill ?? aged ?? messages;
+function withoutSessionAnswers(messages: readonly unknown[]): unknown[] | undefined {
   let kept: unknown[] | undefined;
-  for (const [index, item] of incoming.entries()) {
-    if (
-      typeof item === "object" &&
-      item !== null &&
-      "role" in item &&
-      item.role === "user" &&
-      (storedTag(item) === LEGACY_CONTROLLER_START_TAG ||
-        (isPerRequestMessage(item) && isSessionAnswersText(leadingText(item, "user") ?? "")))
-    ) {
-      kept ??= incoming.slice(0, index);
+  for (const [index, item] of messages.entries()) {
+    if (isPerRequestMessage(item) && isSessionAnswersText(leadingText(item, "user") ?? "")) {
+      kept ??= messages.slice(0, index);
     } else {
       kept?.push(item);
     }
   }
-  const result = kept ?? noSkill ?? aged;
-  return result === undefined ? undefined : { messages: result };
+  return kept;
 }
 
 const PENDING_SHELL_MAX_AGE_MS = 60_000;
@@ -591,8 +580,6 @@ const REGISTRATION_CAPABILITIES = {
     withShell: [...CAPABILITIES_WITHOUT_BTW, SHELL_INPUT_CAPABILITY],
   },
 } as const;
-
-const NO_SECRET_REQUEST_WAKE = "no-secret-request-wake";
 
 const ClaimIdentitySchema = DedupeIdentitySchema.extend({
   event_id: DedupeIdentitySchema.shape.event_id.catch(undefined),
@@ -861,18 +848,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
   logger.debug("extension instance loaded", { extension: import.meta.url });
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
-  const isController = (id: string): boolean =>
-    id !== "" && publishedInterface?.controllerSession === id;
-  const omitsBrokerWake = (id: string): boolean =>
-    isController(id) || publishedInterface?.roleClaim.controllerProcess === true;
-  const controllerPromptFor = (id: string): boolean =>
-    isController(id) ||
-    (publishedInterface?.roleClaim.controllerProcess === true && id === hostSessionID());
-  const clearControllerSession = (id: string): void => {
-    if (publishedInterface !== undefined && isController(id)) {
-      publishedInterface.controllerSession = undefined;
-    }
-  };
+  const controllerHost = (id: string): boolean =>
+    publishedInterface?.roleClaim.controllerProcess === true && id !== "" && id === hostSessionID();
   const reportLocalDiagnostic = (
     context: SessionContext | undefined,
     text: string,
@@ -882,10 +859,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     else logger.warn(text);
     notify(context, text, level);
   };
-  const project = process.env.LEGION_PROJECT?.trim();
-  const controllerRole =
-    project !== undefined && isLegionProjectToken(project) ? controllerToken(project) : undefined;
-  let controllerClaimSession: string | undefined;
   const atStart = await sessionSettings(CONFIG_FILE, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
@@ -959,15 +932,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   let heartbeatRegistered = false;
   let extraTick: (() => void) | undefined;
   let announced:
-    | {
-        readonly from: string;
-        readonly reason: SessionSwitchReason | undefined;
-        readonly controller: boolean;
-      }
+    | { readonly from: string; readonly reason: SessionSwitchReason | undefined }
     | undefined;
   let runUnderAnnouncement: typeof announced;
   const continues = new Map<string, string>();
-  let controllerMove: string | undefined;
   const continuedBy = (id: string): readonly string[] => {
     const lineage = [id];
     for (let at = continues.get(id); at !== undefined && !lineage.includes(at); ) {
@@ -3660,9 +3628,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     daemonRpc: boolean,
     dispatch: boolean
   ): LegionTurnOrigin | undefined => {
-    if (!dispatch && turn.role === "user" && storedTag(turn) === LEGACY_CONTROLLER_START_TAG) {
-      return "legion-controller";
-    }
     const origin = agentStreamUserOrigins
       .get(stream)
       ?.originOf(entry, turn, (data) => writeUserTurnOrigin(context, session, data), dispatch);
@@ -4820,19 +4785,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     deadlineMs: passDeadlineMs,
     notify: (message, level) => notify(activeSessionContext, message, level),
     log: logger,
-    roleEnded: clearControllerSession,
-    roleConfirmed: (id, role, controllerClaim) => {
-      if (
-        publishedInterface !== undefined &&
-        (controllerClaim === true || id === controllerClaimSession) &&
-        role === controllerRole &&
-        !shuttingDown &&
-        sessionOpen(id)
-      ) {
-        controllerClaimSession = id;
-        publishedInterface.controllerSession = id;
-      }
-    },
     appendRoleClaimEntry: ({ role, sessionID: claimedFor, clientInstanceID }) => {
       if (shuttingDown) return;
       const newest =
@@ -4922,14 +4874,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT);
       logger.warn(lines.log(outage.why));
       notify(activeSessionContext, lines.pane(outage.why, retrying), "warning");
-      if (!isController(hostSessionID())) sendNotice(inboundUnavailableNoticeText(outage, retrying));
+      if (!controllerHost(hostSessionID())) sendNotice(inboundUnavailableNoticeText(outage, retrying));
     },
     {
       restored: ({ kind }) => {
         const lines = INBOUND_RESTORED_LINES[kind];
         logger.info(lines.log);
         notify(activeSessionContext, lines.pane, "info");
-        if (!isController(hostSessionID())) sendNotice(inboundRestoredNoticeText(kind));
+        if (!controllerHost(hostSessionID())) sendNotice(inboundRestoredNoticeText(kind));
       },
       held: (relayMissing) => {
         logger.warn(
@@ -4976,10 +4928,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const asking =
       relay?.sessionID === registeringFor && relay.subscription !== undefined ? relay : undefined;
     const role = registrationState.heldRole();
-    const capabilities =
-      REGISTRATION_CAPABILITIES[
-        sideTurn(activeSessionContext) === undefined ? "withoutBtw" : "withBtw"
-      ][pi.sendUserInput === undefined ? "modes" : "withShell"];
     return registerWithRelay({
       relay: asking?.delivery,
       relayMissing:
@@ -5007,9 +4955,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           exactTopics: hasRelayedSubagentTopics,
           port: 0,
           title: activeSessionContext?.sessionManager.getSessionName?.() ?? "",
-          capabilities: omitsBrokerWake(registeringFor)
-            ? [...capabilities, NO_SECRET_REQUEST_WAKE]
-            : capabilities,
+          capabilities:
+            REGISTRATION_CAPABILITIES[
+              sideTurn(activeSessionContext) === undefined ? "withoutBtw" : "withBtw"
+            ][pi.sendUserInput === undefined ? "modes" : "withShell"],
           driving: false,
           selfSubscribed: true,
           plugin: { name: packageName, version: packageVersion },
@@ -5058,7 +5007,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           );
         });
         const text = `envoy: the listener refused ${stillFollowed.join(", ")} for this session's projects (${reason}); the session no longer follows them`;
-        if (sessionOpen(registeringFor) && isController(registeringFor)) {
+        if (sessionOpen(registeringFor) && controllerHost(registeringFor)) {
           reportLocalDiagnostic(activeSessionContext, text, "warning");
         } else {
           notify(activeSessionContext, text, "warning");
@@ -5492,8 +5441,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       },
     });
     if (shuttingDown) return;
-    if (controllerMove === current || isController(current)) {
-      controllerMove = undefined;
+    if (controllerHost(current)) {
       reportLocalDiagnostic(activeSessionContext, content, "warning");
       return;
     }
@@ -5517,20 +5465,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const from = announced?.from ?? sessionID;
     const told = announced !== undefined || reason !== undefined;
     const kind = announced !== undefined ? announced.reason : reason?.kind;
-    const wasAnnouncedController = announced?.controller === true;
     announced = undefined;
     if (from !== "" && from !== host) {
-      const wasController =
-        wasAnnouncedController ||
-        isController(from) ||
-        (controllerClaimSession === from &&
-          registrationState.holdSessionID() === from &&
-          registrationState.heldRole() === controllerRole);
-      controllerMove =
-        wasController && (told ? carriesSession(kind) : !knownSessions.has(host))
-          ? host
-          : undefined;
-      clearControllerSession(from);
       if (told) {
         if (carriesSession(kind)) continues.set(host, from);
         else continues.delete(host);
@@ -5686,16 +5622,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   let unsettledPredecessor:
     | { readonly host: string; readonly role: string; readonly previous: string }
     | undefined;
-  const registerRoleTopics = async (
-    handle: TaskHandle,
-    host: string,
-    brokerWakeChanged = false
-  ): Promise<void> => {
-    if (brokerWakeChanged) {
-      await registerAgain(handle, host, "topics and broker wake preference");
-    } else if (roleTopicFollows.owed()) {
-      await registerAgain(handle, host, "the held role's topics");
-    }
+  const registerRoleTopics = async (handle: TaskHandle, host: string): Promise<void> => {
+    if (roleTopicFollows.owed()) await registerAgain(handle, host, "the held role's topics");
   };
   const registerAgain = async (handle: TaskHandle, host: string, what: string): Promise<void> => {
     try {
@@ -5797,17 +5725,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       if (holder !== undefined && holder !== host && lineage.includes(holder)) supersedes = holder;
     }
     let roleSettled = true;
-    const wakeWasOmitted = omitsBrokerWake(host);
     try {
       const claimed = await handle.claimRole(
         desired,
-        launched
-          ? {}
-          : {
-              soft: true,
-              previousSessionID: supersedes,
-              controllerClaim: desired === controllerRole,
-            }
+        launched ? {} : { soft: true, previousSessionID: supersedes }
       );
       if (unsettledPredecessor?.host === host && unsettledPredecessor.role === desired) {
         unsettledPredecessor = undefined;
@@ -5826,7 +5747,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         error: messageFor(error),
       });
     }
-    await registerRoleTopics(handle, host, wakeWasOmitted !== omitsBrokerWake(host));
+    await registerRoleTopics(handle, host);
     if (roleSettled) handle.markRoleSettled(host);
     return { decided: true, role: desired };
   };
@@ -5863,18 +5784,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const claimed = await registrationState.roleMoves.run(
       async (handle) => {
         handle.actFor(targetSessionID);
-        const isControllerClaim = role === controllerRole;
-        const wakeWasOmitted = omitsBrokerWake(targetSessionID);
         await handle.claimRole(role, {
           previousSessionID: replaces,
-          ...(isControllerClaim && { controllerClaim: true }),
           ...(retryState ? { retryUnansweredConditionally: true, retryState } : {}),
         });
-        await registerRoleTopics(
-          handle,
-          targetSessionID,
-          wakeWasOmitted !== omitsBrokerWake(targetSessionID)
-        );
+        await registerRoleTopics(handle, targetSessionID);
         return true;
       },
       (refusal) => {
@@ -6423,7 +6337,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const from = context.sessionManager.getSessionId();
     noteMove(from);
     if (from === "" || sessionID === "") return;
-    announced = { from, reason, controller: isController(from) };
+    announced = { from, reason };
   };
   pi.on("session_before_switch", async (event, context) => announce(event.reason, context));
   pi.on("session_before_branch", async (_event, context) => announce(undefined, context));
@@ -6459,9 +6373,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     shuttingDown = true;
     registrations.stop();
     clearSubagentTopics();
-    clearControllerSession(sessionID);
-    clearControllerSession(registrationState.holdSessionID() ?? "");
-    controllerClaimSession = undefined;
     settleAgentStreamTurn();
     tmuxPlaces.shutDown();
     cardWake.cancel();
@@ -6612,11 +6523,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         if (context.sessionManager.getSessionId() !== id) return undefined;
       }
       const aged = cardAges.annotate(event.messages, readBranch, id, context.models?.current());
-      if (controllerPromptFor(id)) return controllerRequest(event.messages, aged);
-      if (!atStart.dispatch.enabled) return aged === undefined ? undefined : { messages: aged };
-      const withSkill = withDispatchFirst(aged ?? event.messages, DISPATCH_FIRST_CONTEXT);
+      const answered = controllerHost(id)
+        ? withoutSessionAnswers(aged ?? event.messages)
+        : undefined;
+      const messages = answered ?? aged;
+      if (!atStart.dispatch.enabled) return messages === undefined ? undefined : { messages };
+      const withSkill = withDispatchFirst(messages ?? event.messages, DISPATCH_FIRST_CONTEXT);
       if (mainContext && withSkill !== undefined) recordStreamDispatchFirst(id, context);
-      const result = withSkill ?? aged;
+      const result = withSkill ?? messages;
       return result === undefined ? undefined : { messages: result };
     });
   }
@@ -7134,9 +7048,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                   `This session holds role ${held}, and ${bound.join(", ")} lasts only while it does; envoy_role_set does not move it to ${role}`
                 );
               }
-              const wakeWasOmitted = omitsBrokerWake(target);
               const claimed = await handle.claimRole(role);
-              await registerRoleTopics(handle, target, wakeWasOmitted !== omitsBrokerWake(target));
+              await registerRoleTopics(handle, target);
               return {
                 released: moving ? held : undefined,
                 warnings: claimed.claimed ? claimed.warnings : [],

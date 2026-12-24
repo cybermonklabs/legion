@@ -29,7 +29,6 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - Store only process-wide state on the interface, never a function bound to one extension instance:
   Oh My Pi re-binds every extension factory for each in-process `task` subagent, so a stored callback would be a subagent's.
-  The controller's session ID is shared so Envoy can route local diagnostics to the host instead of the model.
 
 ## Invariants
 

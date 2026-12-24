@@ -2,7 +2,7 @@ import { logger } from "@oh-my-pi/pi-utils";
 import type { SessionUserTurns } from "./injected-user-turns";
 import type { LegionRoleClaimBridge } from "./role-claim-bridge";
 
-export const ENVOY_PLUGIN_INTERFACE_VERSION = 12;
+export const ENVOY_PLUGIN_INTERFACE_VERSION = 11;
 export const ENVOY_PLUGIN_INTERFACE_KEY = Symbol.for("legion.pi-shared.envoy-plugin-interface");
 export const LEGION_PLUGIN_LOADED_KEY = Symbol.for("legion.pi-legion.loaded");
 export const LEGACY_LEGION_LOADED_KEY = Symbol.for("legion.pi-envoy.legion-loaded");
@@ -14,7 +14,6 @@ export interface EnvoyPluginInterface {
   readonly roleClaim: LegionRoleClaimBridge;
   readonly injectedUserTurns: Map<string, SessionUserTurns>;
   readonly bootstrappedSession: { file: string | undefined };
-  controllerSession: string | undefined;
 }
 
 type EnvoyPluginInterfaceReading =
@@ -50,7 +49,6 @@ export function envoyPluginInterface(): EnvoyPluginInterface {
     },
     injectedUserTurns: new Map(),
     bootstrappedSession: { file: undefined },
-    controllerSession: undefined,
   };
   store[ENVOY_PLUGIN_INTERFACE_KEY] = created;
   return created;

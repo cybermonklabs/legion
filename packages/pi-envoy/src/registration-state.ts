@@ -9,7 +9,6 @@ import {
   type SubscribeInput,
   type SubscribeResult,
 } from "@legion/envoy-client/transport";
-import { claimStandsWithoutHandover } from "@legion/pi-shared/legion-claim-core";
 import type { RoleRegainReason } from "@legion/pi-shared/role-claim-bridge";
 import { createHandBackLedger } from "./hand-back-ledger";
 import {
@@ -57,8 +56,6 @@ export interface RegistrationStateDeps {
   readonly deadlineMs: () => number;
   readonly notify: (message: string, level: "warning") => void;
   readonly log: RegistrationStateLog;
-  readonly roleEnded?: (sessionID: string) => void;
-  readonly roleConfirmed?: (sessionID: string, role: string, controllerClaim?: boolean) => void;
   readonly appendRoleClaimEntry: (claim: {
     readonly role: string;
     readonly sessionID: string;
@@ -103,7 +100,6 @@ export interface TaskHandle {
     options?: {
       readonly soft?: boolean;
       readonly previousSessionID?: string;
-      readonly controllerClaim?: boolean;
       readonly retryUnansweredConditionally?: boolean;
       readonly retryState?: RoleClaimRetryState;
     }
@@ -203,7 +199,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     claimedRoleSessionID = undefined;
     roleEnds += 1;
     roleNoticeSubjects.clear();
-    if (held !== "") deps.roleEnded?.(held);
     if (closed.length > 0) deps.closeSubjects(held, closed);
   };
 
@@ -229,9 +224,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   ): Promise<void> => {
     const movedOff = previousTopic === topic ? undefined : previousTopic;
     if (movedOff !== undefined) endRole();
-    else if (previousHoldID !== undefined && previousHoldID !== sessionID) {
-      deps.roleEnded?.(previousHoldID);
-    }
     landHold(topic, sessionID);
     recordClaim?.();
     if (movedOff !== undefined && previousHoldID) {
@@ -337,7 +329,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       options: {
         readonly soft?: boolean;
         readonly previousSessionID?: string;
-        readonly controllerClaim?: boolean;
         readonly retryUnansweredConditionally?: boolean;
         readonly retryState?: RoleClaimRetryState;
       } = {}
@@ -351,29 +342,15 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           ? previousTopic
           : ROLE_TOPIC_PREFIX + role;
       const previousHoldID = claimedRoleSessionID;
-      let handoverError: unknown;
-      const result = await deps
-        .client()
-        .setRole({
-          sessionID: id,
-          role,
-          soft: options.soft,
-          previousSessionID: options.previousSessionID,
-          retryUnansweredConditionally: options.retryUnansweredConditionally,
-          retryState: options.retryState,
-          clientInstanceID,
-        })
-        .catch((error: unknown) => {
-          if (
-            options.soft ||
-            options.controllerClaim !== true ||
-            !claimStandsWithoutHandover(error)
-          ) {
-            throw error;
-          }
-          handoverError = error;
-          return { claimed: true as const, warnings: [] };
-        });
+      const result = await deps.client().setRole({
+        sessionID: id,
+        role,
+        soft: options.soft,
+        previousSessionID: options.previousSessionID,
+        retryUnansweredConditionally: options.retryUnansweredConditionally,
+        retryState: options.retryState,
+        clientInstanceID,
+      });
       refuseOnceStopping(
         `the role move that claimed ${role} for session ${id} ended: the session's stop began while the claim was in flight`
       );
@@ -395,9 +372,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           refusal.claimAdopted = true;
         }
         refuse(`the session moved on while its claim of role ${role} was in flight`);
-      }
-      if (!result.claimed && previousTopic === topic && previousHoldID === id) {
-        deps.roleEnded?.(id);
       }
       if (!result.claimed && !options.soft) {
         throw new Error(`role ${role} is held by session ${result.holder}; the claim was refused`);
@@ -425,18 +399,16 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         );
         return { claimed: false };
       }
-      await moveHold(topic, id, previousTopic, previousHoldID, () => {
-        deps.roleConfirmed?.(id, role, options.controllerClaim);
+      await moveHold(topic, id, previousTopic, previousHoldID, () =>
         deps.appendRoleClaimEntry({
           role: topic.slice(ROLE_TOPIC_PREFIX.length),
           sessionID: id,
           clientInstanceID,
-        });
-      });
+        })
+      );
       refuseOnceStopping(
         `the role move that claimed ${role} for session ${id} ended: the session's stop began as the claim landed`
       );
-      if (handoverError !== undefined) throw handoverError;
       return { claimed: true, warnings: result.warnings };
     };
 
@@ -456,7 +428,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       guard();
       if (!stillHolds()) return { decided: false };
       if (roleHeldBy(holding, id, clientInstanceID)) {
-        deps.roleConfirmed?.(id, role);
         return afterOutage ? { decided: true, regain: "reregistered" } : { decided: true };
       }
       const result = await client.setRole({ sessionID: id, role, soft: true, clientInstanceID });
@@ -464,7 +435,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       if (!stillHolds()) return { decided: false };
       if (!result.claimed) {
         if (result.holder === id) {
-          deps.roleEnded?.(id);
           return { decided: true };
         }
         endRole();
@@ -480,7 +450,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         );
         return { decided: true };
       }
-      deps.roleConfirmed?.(id, role);
       logClaimWarnings(deps.log, role, id, result.warnings);
       deps.log.warn("envoy: role re-asserted after the listener lost the claim", {
         role,

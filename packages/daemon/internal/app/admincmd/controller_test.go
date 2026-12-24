@@ -117,8 +117,7 @@ if [ "$1" = models ]; then
   pwd -P >%[1]s/probe-cwd
   readlink /proc/self/fd/0 >%[1]s/probe-stdin
   if [ -f %[1]s/loaded-from ]; then
-    legion_interface=$(cat %[1]s/legion-interface 2>/dev/null || echo 1)
-    printf 'LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=%%s\nLEGION_PLUGIN_ENVOY_INTERFACE=%%s\n' "$(cat %[1]s/loaded-from)" "$legion_interface" >&2
+    printf 'LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=%%s\nLEGION_PLUGIN_ENVOY_INTERFACE=1\n' "$(cat %[1]s/loaded-from)" >&2
   else
     echo LEGION_PLUGIN_LOADED=no >&2
   fi
@@ -1164,7 +1163,7 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 		c.wantNoMintRequest()
 		c.wantNothingLaunchedOrWritten(c.defaultDir)
 	})
-	t.Run("the paired v11 plugins cannot replace the incumbent", func(t *testing.T) {
+	t.Run("a plugin pair built before the silent start cannot replace the incumbent", func(t *testing.T) {
 		const beforeSilentStart = 403
 		const incumbent = "incumbent-controller"
 		d := legiontest.NewControllerDaemon(t)
@@ -1178,8 +1177,6 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 		}
 		c := newControllerStart(t, d, controllerOptions{})
 		c.installPlugin(beforeSilentStart)
-		c.tells("legion-interface", "11")
-		c.loadsEnvoyAt("11")
 
 		code, _, stderr := c.run()
 		record, found, err := d.Controller.Controller(ctx, "demo")

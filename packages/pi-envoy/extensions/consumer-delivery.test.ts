@@ -625,9 +625,7 @@ describe("consumer delivery", () => {
               })
             : undefined,
       });
-      const plugin = envoyPluginInterface();
-      plugin.roleClaim.controllerProcess = true;
-      plugin.controllerSession = SESSION;
+      envoyPluginInterface().roleClaim.controllerProcess = true;
       await onPassClock(async (clock) => {
         const inbox = session.relay(1, targetedDispatchEnvelope("aside", "verified-aside"));
         await clock.wait("the verified request to settle", () =>

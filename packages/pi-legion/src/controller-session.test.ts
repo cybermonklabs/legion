@@ -3,10 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { slackMentionTopic } from "@legion/contracts";
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
-import {
-  envoyPluginInterface,
-  resetEnvoyPluginInterfaceForTests,
-} from "@legion/pi-shared/interface";
+import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
@@ -264,7 +261,6 @@ test("a daemon-launched controller whose Slack subscription is refused naming th
     expect(run.claims).toEqual(["legion-legion-controller"]);
     expect(run.subscriptions).toEqual([slackMentionTopic(channel)]);
     expect(run.exits).toEqual([]);
-    expect(envoyPluginInterface().controllerSession).toBeUndefined();
     expect(run.lines).toEqual([]);
     expect(run.posted).not.toContain("/legion/v1/claims/ready");
   } finally {
@@ -423,9 +419,6 @@ test.each([false, true])(
       expect(run.posted).toContain("/legion/v1/claims/ready");
       expect(run.told).toEqual([]);
       expect(run.userTurns).toEqual([]);
-      expect(envoyPluginInterface().controllerSession).toBe(CONTROLLER_SESSION);
-      run.controller.stop();
-      expect(envoyPluginInterface().controllerSession).toBeUndefined();
       expect(run.exits).toEqual([]);
     } finally {
       run.stopSink();
@@ -504,24 +497,13 @@ function operatorLaunchedController(answers: {
   };
 }
 
-test("terminal start claims without sending a turn and clears the old identity before re-claiming", async () => {
-  const registration = () =>
-    new Response(daemonFixture("register-controller.json"), {
-      headers: { "content-type": "application/json" },
-    });
-  const registerNext = Promise.withResolvers<void>();
-  const finishRegistration = Promise.withResolvers<void>();
-  let registrations = 0;
+test("terminal start claims without sending a turn, and a session change claims the new session", async () => {
   const run = operatorLaunchedController({
-    register: async () => {
-      if (++registrations === 2) {
-        registerNext.resolve();
-        await finishRegistration.promise;
-      }
-      return registration();
-    },
+    register: () =>
+      new Response(daemonFixture("register-controller.json"), {
+        headers: { "content-type": "application/json" },
+      }),
   });
-  const iface = envoyPluginInterface();
   const claims: string[] = [];
   const subscriptions: string[] = [];
   legionRoleClaimBridge().instances.push({
@@ -535,59 +517,17 @@ test("terminal start claims without sending a turn and clears the old identity b
   });
   try {
     await run.controller.handleSessionStart(run.context);
-    expect(iface.controllerSession).toBeUndefined();
     expect(claims).toEqual([]);
     await run.controller.startCommand(run.context);
-    expect(iface.controllerSession).toBe(CONTROLLER_SESSION);
     expect(claims).toEqual([CONTROLLER_SESSION]);
     expect(run.userTurns).toEqual([]);
     expect(subscriptions).toEqual([]);
 
     run.changeSession("ses_replacement");
-    const moving = run.controller.reclaimAfterSessionChange(run.context);
-    await registerNext.promise;
-    expect(iface.controllerSession).toBeUndefined();
-    finishRegistration.resolve();
-    await moving;
-    expect(iface.controllerSession).toBe("ses_replacement");
+    await run.controller.reclaimAfterSessionChange(run.context);
     expect(claims).toEqual([CONTROLLER_SESSION, "ses_replacement"]);
     expect(run.userTurns).toEqual([]);
   } finally {
-    finishRegistration.resolve();
-    run.controller.stop();
-    run.stopSink();
-  }
-});
-
-test("a hand-started claim overtaken by navigation reports that it did not take the role", async () => {
-  const registering = Promise.withResolvers<void>();
-  const finishRegistration = Promise.withResolvers<void>();
-  const run = operatorLaunchedController({
-    register: async () => {
-      registering.resolve();
-      await finishRegistration.promise;
-      return Response.json(JSON.parse(daemonFixture("register-controller.json")));
-    },
-  });
-  delete process.env.LEGION_CONTROLLER;
-  const claims: string[] = [];
-  legionRoleClaimBridge().instances.push({
-    claim: async (id) => {
-      claims.push(id);
-    },
-    subscribe: async () => undefined,
-    sessionID: () => run.context.sessionManager.getSessionId(),
-  });
-  try {
-    const claiming = run.controller.claim(run.context);
-    await registering.promise;
-    run.changeSession("ses_new_terminal");
-    finishRegistration.resolve();
-    await expect(claiming).rejects.toThrow("the session changed while the controller claim ran");
-    expect(claims).toEqual([]);
-    expect(envoyPluginInterface().controllerSession).toBeUndefined();
-  } finally {
-    finishRegistration.resolve();
     run.controller.stop();
     run.stopSink();
   }

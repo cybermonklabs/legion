@@ -469,12 +469,8 @@ func main() {
 		w := wake.Envoy{URL: cfg.EnvoyURL, Account: ciphertoken.NewAccountToken("BROKER_ENVOY_ACCOUNT_TOKEN_FILE", cfg.EnvoyAccountTokenFile), HTTP: &http.Client{Timeout: 10 * time.Second}}
 		waker = func(ctx context.Context, enrollmentID, requestID, state string) {
 			sid, _ := reqMachine.SessionID(ctx, requestID)
-			target, err := enr.WakeTarget(ctx, enrollmentID)
-			if err != nil {
-				slog.Warn("broker wake: read enrollment target", "request", requestID, "error", err)
-				return
-			}
-			if sid == "" && !target.Revoked {
+			target, _ := enr.WakeTarget(ctx, enrollmentID)
+			if sid == "" {
 				sid = target.SessionID
 			}
 			if sid == "" || (sid == target.SessionID && wake.ControllerClaim(target.Claim)) {

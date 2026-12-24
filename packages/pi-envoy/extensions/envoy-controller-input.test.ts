@@ -31,7 +31,7 @@ import { inRow, response } from "../test/listener-stand-in";
 useExtensionHarness();
 
 const markController = () => {
-  envoyPluginInterface().controllerSession = SESSION;
+  envoyPluginInterface().roleClaim.controllerProcess = true;
 };
 const OTHER = "ses_other";
 const ROLE = "legion-demo-controller";
@@ -140,15 +140,16 @@ test(
 );
 
 test(
-  "a branch from a controller notifies once even when Legion clears the old identity first",
+  "a branch from a controller notifies the pane and the log once",
   inRow(async () => {
     const logs = noticeLog();
     let id = SESSION;
-    const session = await bootConsumer("controller-id-changed", { hostSessionID: () => id });
-    markController();
+    const session = await bootConsumer("controller-id-changed", {
+      beforeStart: markController,
+      hostSessionID: () => id,
+    });
     await session.fixture.handlers.get("session_before_branch")?.({}, session.context);
     id = OTHER;
-    envoyPluginInterface().controllerSession = undefined;
     await session.fixture.handlers.get("session_branch")?.({}, session.context);
     await session.navigate();
     expectNotice(session.notifications, logs, "session id changed");
@@ -224,6 +225,19 @@ test(
       sendUserInput: async () => {
         throw new Error("the host must not take a shell command as model input");
       },
+      dispatch: (url) =>
+        url.pathname.endsWith(`/messages/${MESSAGE}`)
+          ? response({
+              message: {
+                id: MESSAGE,
+                body,
+                author: { kind: "user", id: "alice" },
+                deleted_at: null,
+                deliveries: [{ session_id: SESSION, attempt: 1, delivery: "steer" }],
+              },
+              replies: [],
+            })
+          : undefined,
       respond: (url, init) =>
         url.pathname.endsWith(`/messages/${MESSAGE}/deliveries/1/accept`) ||
         url.pathname.endsWith(`/messages/${MESSAGE}/reply`)
@@ -342,7 +356,7 @@ test(
 );
 
 test(
-  "the controller omits synthetic context and another session gets only Dispatch-first",
+  "the controller omits session answers and keeps Dispatch-first, and another session keeps both",
   inRow(async () => {
     const reads: string[] = [];
     const session = await bootConsumer("controller-context", {
@@ -385,236 +399,19 @@ test(
       ...historical,
       tail,
     ];
-    expect(await hook({ messages: stale }, session.context)).toEqual({ messages: conversation });
+    expect(await hook({ messages: stale }, session.context)).toEqual({
+      messages: [summary, userTextMessage(DISPATCH_FIRST_MARKER), human, ...historical, tail],
+    });
     expect(await hook({ messages: conversation }, session.context)).toBeUndefined();
     expect(reads).toEqual([]);
 
-    const bridge = envoyPluginInterface();
-    bridge.controllerSession = undefined;
-    bridge.roleClaim.controllerProcess = true;
-    expect(await hook({ messages: stale }, session.context)).toEqual({ messages: conversation });
-    expect(reads).toEqual([]);
-    bridge.roleClaim.controllerProcess = false;
-
-    envoyPluginInterface().controllerSession = OTHER;
+    envoyPluginInterface().roleClaim.controllerProcess = false;
+    expect(await hook({ messages: stale }, session.context)).toBeUndefined();
     const result = JSON.stringify(await hook({ messages: [summary, tail] }, session.context));
     expect(result).toContain("<dispatch-first-skill>");
-    expect(result).not.toContain(SESSION_ANSWERS_MARKER);
     expect(reads).toEqual([]);
   })
 );
-
-test(
-  "a resumed controller omits the tagged startup turn but keeps the same words from its operator",
-  inRow(async () => {
-    const text =
-      "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn.";
-    const addressed = {
-      role: "user",
-      content: [{ type: "text", text }],
-      timestamp: 2,
-    };
-    const startup = { ...addressed, timestamp: 1, tag: "legion:controller-start" };
-    const session = await bootConsumer("controller-old-startup", {
-      beforeStart: markController,
-      entries: [
-        { type: "message", id: "old-startup", parentId: null, message: startup },
-        { type: "message", id: "addressed", parentId: "old-startup", message: addressed },
-      ],
-    });
-    const hook = session.fixture.handlers.get("context");
-    if (hook === undefined) throw new Error("Envoy did not register the context hook");
-
-    const messages = [startup, addressed];
-    expect(await hook({ messages }, session.context)).toEqual({ messages: [addressed] });
-  })
-);
-
-test(
-  "the controller registers its broker wake preference before claiming the role",
-  inRow(async () => {
-    const capabilities: string[][] = [];
-    await bootConsumer("controller-broker-wake", {
-      beforeStart: () => {
-        envoyPluginInterface().roleClaim.controllerProcess = true;
-      },
-      respond: (url, init) => {
-        if (url.pathname === "/v1/interests/subscribe") {
-          capabilities.push(JSON.parse(String(init?.body)).capabilities);
-        }
-        return undefined;
-      },
-    });
-    expect(capabilities[0]).toContain("no-secret-request-wake");
-    expect(capabilities[0]).toContain("aside");
-  })
-);
-
-test(
-  "only the confirmed controller session registers the broker wake preference",
-  inRow(async () => {
-    const restore = captureEnvironment(["LEGION_PROJECT", "ENVOY_TOKEN"]);
-    process.env.LEGION_PROJECT = "demo";
-    process.env.ENVOY_TOKEN = "fixture-listener-token";
-    const registrations: { session_id: string; capabilities: string[] }[] = [];
-    let refuse = true;
-    const released: unknown[] = [];
-    const respond = (url: URL, init?: RequestInit) => {
-      if (url.pathname === "/v1/interests/subscribe") {
-        expect(new Headers(init?.headers).get("authorization")).toBe(
-          "Bearer fixture-listener-token"
-        );
-        registrations.push(JSON.parse(String(init?.body)));
-      }
-      if (url.pathname === "/v1/roles/set") {
-        const body = JSON.parse(String(init?.body));
-        if (refuse) {
-          return Response.json({ error: "role held", role: ROLE, holder: OTHER }, { status: 409 });
-        }
-        return response({
-          session_id: body.session_id,
-          machine_id: "test",
-          dir: "/tmp",
-          topics: [`notifications.role.${body.role}`],
-        });
-      }
-      if (url.pathname === "/v1/interests/unsubscribe") {
-        released.push(...JSON.parse(String(init?.body)).topics);
-      }
-      return undefined;
-    };
-    try {
-      const controller = await bootConsumer("broker-wake-hand-claim", { respond });
-      const iface = envoyPluginInterface();
-      const host = iface.roleClaim.instances[0];
-      if (host === undefined) throw new Error("Envoy did not publish the claim bridge");
-      const preference = "no-secret-request-wake";
-      await expect(host.claim(SESSION, ROLE)).rejects.toThrow("the claim was refused");
-      expect(iface.controllerSession).toBeUndefined();
-      await controller.tick();
-      expect(registrations.every((row) => !row.capabilities.includes(preference))).toBe(true);
-
-      refuse = false;
-      await host.claim(SESSION, ROLE);
-      expect(iface.controllerSession).toBe(SESSION);
-      await host.claim(SESSION, "legion-demo-demo-9-reviewer");
-      expect(iface.controllerSession).toBeUndefined();
-      expect(registrations.at(-1)?.capabilities).not.toContain(preference);
-      await host.claim(SESSION, ROLE);
-      const confirmed = registrations.at(-1);
-      const beforeStop = released.length;
-      await controller.stop();
-      expect(released.slice(beforeStop)).toContain(`notifications.role.${ROLE}`);
-      expect(iface.controllerSession).toBeUndefined();
-
-      const worker = await bootConsumer("broker-wake-reuses-session", { respond });
-      const workerHost = envoyPluginInterface().roleClaim.instances.at(-1);
-      if (workerHost === undefined)
-        throw new Error("Envoy did not publish the worker claim bridge");
-      await workerHost.claim(SESSION, "legion-demo-demo-9-reviewer");
-      const ordinary = registrations.at(-1);
-      await worker.stop();
-      expect(confirmed).toMatchObject({
-        session_id: SESSION,
-        capabilities: expect.arrayContaining([preference, "aside"]),
-      });
-      expect(ordinary?.session_id).toBe(SESSION);
-      expect(ordinary?.capabilities).toContain("aside");
-      expect(ordinary?.capabilities).not.toContain(preference);
-    } finally {
-      restore();
-    }
-  })
-);
-
-for (const { name, role, allowed } of [
-  { name: "fresh restored controller", role: ROLE, allowed: true },
-  { name: "refused controller replay", role: ROLE, allowed: false },
-  { name: "fresh worker replay", role: "legion-demo-demo-9-reviewer", allowed: true },
-]) {
-  test(
-    `${name} registers only confirmed controller receipt preferences`,
-    inRow(async () => {
-      const restore = captureEnvironment(["LEGION_PROJECT"]);
-      process.env.LEGION_PROJECT = "demo";
-      const preference = "no-secret-request-wake";
-      const wire: { kind: string; capabilities?: string[] }[] = [];
-      try {
-        const session = await bootConsumer(`broker-wake-${name}`, {
-          beforeStart: () => {
-            expect(envoyPluginInterface().controllerSession).toBeUndefined();
-            expect(envoyPluginInterface().roleClaim.controllerProcess).toBe(false);
-          },
-          entries: [
-            {
-              type: "custom",
-              customType: "envoy-role-claim",
-              data: {
-                role,
-                session_id: SESSION,
-                client_instance_id: "11111111111111111111111111111111",
-              },
-            },
-          ],
-          respond: (url, init) => {
-            if (url.pathname === "/v1/interests/subscribe") {
-              const body = JSON.parse(String(init?.body));
-              expect(body.session_id).toBe(SESSION);
-              wire.push({ kind: "registration", capabilities: body.capabilities });
-            }
-            if (url.pathname === "/v1/roles/set") {
-              expect(JSON.parse(String(init?.body))).toMatchObject({
-                role,
-                session_id: SESSION,
-                soft: true,
-              });
-              wire.push({ kind: "claim" });
-              return allowed
-                ? response({ session_id: SESSION, machine_id: "test", dir: "/tmp", topics: [] })
-                : Response.json(
-                    { error: "role held by another session", role, holder: OTHER },
-                    { status: 409 }
-                  );
-            }
-            return undefined;
-          },
-        });
-        const claim = wire.findIndex(({ kind }) => kind === "claim");
-        expect(claim).toBeGreaterThan(0);
-        expect(wire.filter(({ kind }) => kind === "claim")).toHaveLength(1);
-        for (const row of wire.slice(0, claim)) {
-          expect(row.capabilities).toContain("aside");
-          expect(row.capabilities).not.toContain(preference);
-        }
-        const context = session.fixture.handlers.get("context");
-        if (context === undefined) throw new Error("Envoy did not register the context hook");
-        const reply = await context(
-          {
-            messages: [
-              { role: "user", timestamp: 1, content: [{ type: "text", text: "Addressed input" }] },
-            ],
-          },
-          session.context
-        );
-        if (allowed && role === ROLE) {
-          expect(wire.slice(claim + 1)).toContainEqual({
-            kind: "registration",
-            capabilities: expect.arrayContaining([preference, "aside"]),
-          });
-          expect(envoyPluginInterface().controllerSession).toBe(SESSION);
-          expect(JSON.stringify(reply ?? {})).not.toContain("<dispatch-first-skill>");
-        } else {
-          expect(wire.every((row) => !row.capabilities?.includes(preference))).toBe(true);
-          expect(envoyPluginInterface().controllerSession).toBeUndefined();
-          expect(JSON.stringify(reply ?? {})).toContain("<dispatch-first-skill>");
-        }
-        await session.stop();
-      } finally {
-        restore();
-      }
-    })
-  );
-}
 
 test(
   "a controller leaves its retired topic out of restored interests",
@@ -641,127 +438,6 @@ test(
     expect(session.registrations.at(-1)?.topics).toContain(kept);
     expect(session.registrations.at(-1)?.topics).not.toContain(old);
     expect(session.registrations.at(-1)?.topics).not.toContain(`${old}.>`);
-  })
-);
-
-test(
-  "an incomplete handover marks the holder and a restart after failed release retries its predecessor",
-  inRow(async () => {
-    const restore = captureEnvironment(["LEGION_PROJECT"]);
-    process.env.LEGION_PROJECT = "demo";
-    try {
-      const predecessors: string[] = [];
-      const released: string[] = [];
-      let restarted = false;
-      const respond = (url: URL, init?: RequestInit) => {
-        if (!restarted && url.pathname === "/v1/interests/unsubscribe") {
-          released.push(...JSON.parse(String(init?.body)).topics);
-          return Response.json({ error: "release refused" }, { status: 409 });
-        }
-        if (url.pathname !== "/v1/roles/set") return undefined;
-        const body = JSON.parse(String(init?.body));
-        if (!body.soft) predecessors.push(body.previous_session_id);
-        return restarted
-          ? response({ session_id: SESSION, machine_id: "test", dir: "/tmp", topics: [] })
-          : Response.json(
-              { error: "handover was not recorded", code: "handover_unrecorded" },
-              { status: 503 }
-            );
-      };
-      const session = await bootConsumer("controller-handover-pending", { respond });
-      const iface = envoyPluginInterface();
-      const host = iface.roleClaim.instances[0];
-      if (host === undefined) throw new Error("Envoy did not publish the claim bridge");
-      await expect(host.claim(SESSION, ROLE, undefined, OTHER)).rejects.toThrow(
-        "handover was not recorded"
-      );
-      expect(iface.controllerSession).toBe(SESSION);
-      expect(session.entries()).toContainEqual(
-        expect.objectContaining({
-          data: expect.objectContaining({ role: ROLE, session_id: SESSION }),
-        })
-      );
-      expect(predecessors).toEqual([OTHER, OTHER]);
-      await session.stop();
-      expect(released).toContain(`notifications.role.${ROLE}`);
-      expect(iface.controllerSession).toBeUndefined();
-
-      restarted = true;
-      const resumed = await bootConsumer("controller-handover-restart", {
-        entries: session.entries(),
-        respond,
-      });
-      await claimEnvoyRole(SESSION, ROLE, undefined, OTHER);
-      expect(predecessors).toEqual([OTHER, OTHER, OTHER]);
-      expect(iface.controllerSession).toBe(SESSION);
-      await resumed.stop();
-    } finally {
-      restore();
-    }
-  })
-);
-
-test(
-  "a controller stops being live when ownership is lost and becomes live on a new claim",
-  inRow(async () => {
-    const restore = captureEnvironment(["LEGION_PROJECT"]);
-    process.env.LEGION_PROJECT = "demo";
-    try {
-      let lost = false;
-      const session = await bootConsumer("controller-role-lost", {
-        respond: (url) => {
-          if (url.pathname === "/v1/roles/set") {
-            return lost
-              ? Response.json(
-                  { error: "role held by another session", role: ROLE, holder: OTHER },
-                  { status: 409 }
-                )
-              : response({
-                  session_id: SESSION,
-                  machine_id: "test",
-                  dir: "/tmp",
-                  topics: [`notifications.role.${ROLE}`],
-                });
-          }
-          if (url.pathname === `/v1/roles/${ROLE}`) {
-            return response({ role: ROLE, holder: OTHER, state: "live", last_seen: 1 });
-          }
-          return undefined;
-        },
-      });
-      const iface = envoyPluginInterface();
-      const host = iface.roleClaim.instances[0];
-      if (host === undefined) throw new Error("Envoy did not publish the claim bridge");
-      await host.claim(SESSION, ROLE);
-      expect(iface.controllerSession).toBe(SESSION);
-      lost = true;
-      await session.tick();
-      await until(
-        "the role-loss notification",
-        rowProbe(() => session.notifications.some((line) => line.includes("no longer holds it")))
-      );
-      expect(iface.controllerSession).toBeUndefined();
-      lost = false;
-      await host.claim(SESSION, ROLE);
-      expect(iface.controllerSession).toBe(SESSION);
-    } finally {
-      restore();
-    }
-  })
-);
-
-test(
-  "an Envoy stop clears only the controller it serves",
-  inRow(async () => {
-    const first = await bootConsumer("controller-stop-own");
-    markController();
-    await first.stop();
-    expect(envoyPluginInterface().controllerSession).toBeUndefined();
-
-    const second = await bootConsumer("controller-stop-other");
-    envoyPluginInterface().controllerSession = OTHER;
-    await second.stop();
-    expect(envoyPluginInterface().controllerSession).toBe(OTHER);
   })
 );
 
@@ -821,7 +497,6 @@ test(
           return undefined;
         },
       });
-      expect(envoyPluginInterface().controllerSession).toBe(OTHER);
       await session.fixture.handlers.get("session_before_branch")?.({}, session.context);
       id = SESSION;
       await session.fixture.handlers.get("session_branch")?.({}, session.context);
@@ -831,7 +506,6 @@ test(
       await session.navigate();
       expect(predecessors).toEqual([OTHER, OTHER, OTHER]);
       expect(handoverRecorded).toBe(true);
-      expect(envoyPluginInterface().controllerSession).toBe(SESSION);
 
       const inboxes = received.flatMap((label, index) => {
         if (!handoverRecorded) return [];

@@ -326,8 +326,7 @@ export class UserTurnOrigins {
       const origin = data?.origin;
       if (
         typeof data?.message_entry_id === "string" &&
-        (origin === "legion-controller" ||
-          origin === "legion-daemon" ||
+        (origin === "legion-daemon" ||
           origin === "interactive" ||
           origin === "dispatch" ||
           origin === "rpc" ||

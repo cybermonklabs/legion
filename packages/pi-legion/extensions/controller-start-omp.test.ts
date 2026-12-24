@@ -476,7 +476,7 @@ test.skipIf(skip)(
 );
 
 test.skipIf(skip)(
-  "the operator sees the hand-over notice after a /new during the start claim",
+  "a /new during the start claim claims the new session and nothing for the old one",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const fixture: unknown = JSON.parse(
@@ -516,11 +516,7 @@ test.skipIf(skip)(
     session.terminal.write("\r");
     const switched = await session.until("the new session's listener request", () => newSession);
     held.resolve();
-    await session.shows(
-      "the hand-over notice on screen after the /new's reset",
-      "New session started",
-      "the session changed while the controller claim ran"
-    );
+    await session.shows("the /new's reset on screen", "New session started");
 
     const reclaimed = await session.until("the re-claim's registration", () => registrations[1]);
     expect(reclaimed.sessionId).toBe(switched);
@@ -651,17 +647,8 @@ test.skipIf(skip)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const ready = newHold();
-    const capabilities: unknown[] = [];
-    const session = await startDaemonController({
-      ready,
-      listener: (url, body) => {
-        if (url.pathname === "/v1/interests/subscribe") capabilities.push(body.capabilities);
-        return undefined;
-      },
-    });
+    const session = await startDaemonController({ ready });
     await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
-    expect(capabilities[0]).toContain("no-secret-request-wake");
-    expect(capabilities[0]).toContain("aside");
     expect(session.turns).toHaveLength(0);
     ready.release();
     await span(3_000, "observe the ready controller without sending any input");
