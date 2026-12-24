@@ -450,7 +450,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
+        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$$",
     ],  # keep
     data = glob([
         "testdata/**",
@@ -1214,7 +1214,7 @@ go_test_part(
     of = "loadtest_test",
     args = [
         "-test.run",
-        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$",
+        "^TestTheDurableProbeReadsTheRowsCommitFromPostgres$$",
     ],
     env = {"LOADTEST_PG_TESTS": "required"},
     services = ["postgres_commit_ts"],
