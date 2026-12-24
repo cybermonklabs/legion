@@ -6,7 +6,10 @@ function taskName(node: IssueTreeNode): string {
   return `${node.issue ?? ""} · ${node.block_id ?? node.id}`;
 }
 
-function planLines(nodes: readonly IssueTreeNode[], needs: ReadonlyMap<string, string[]>): string[] {
+function planLines(
+  nodes: readonly IssueTreeNode[],
+  needs: ReadonlyMap<string, string[]>
+): string[] {
   const names = new Map(
     nodes.filter((node) => node.kind === "block").map((node) => [node.id, taskName(node)])
   );
@@ -45,11 +48,13 @@ export async function planViewRead(
     nodes.push(...page.nodes);
     for (const tuple of page.tuples) {
       if (tuple.kind !== "needs") continue;
-      needs.set(tuple.from.id, [...(needs.get(tuple.from.id) ?? []), tuple.to.id]);
+      const previous = needs.get(tuple.from.id);
+      if (previous === undefined) needs.set(tuple.from.id, [tuple.to.id]);
+      else previous.push(tuple.to.id);
     }
     cursor = page.cursor ?? undefined;
   } while (cursor !== undefined);
-  const tasks = nodes.filter((node) => node.kind === "block").length;
+  const tasks = nodes.filter((node) => node.supertag === "plan_task").length;
   const lines = [
     `Plan of ${issueKey} and the issues under it: ${tasks} task${tasks === 1 ? "" : "s"}, read in ${pages} page${pages === 1 ? "" : "s"}.`,
     "Each task follows the tasks it needs; the tasks of a cycle stand together.",

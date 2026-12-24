@@ -3599,7 +3599,10 @@ describe("executeDispatchTool", () => {
     const requests: string[] = [];
     const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
       const url = new URL(String(input));
-      if (url.pathname !== "/api/v2/issues/DSP-42/tree" || url.searchParams.get("view") !== "plan") {
+      if (
+        url.pathname !== "/api/v2/issues/DSP-42/tree" ||
+        url.searchParams.get("view") !== "plan"
+      ) {
         throw new Error(`unexpected Plan request: ${url.pathname}${url.search}`);
       }
       const cursor = url.searchParams.get("cursor");
@@ -3637,7 +3640,9 @@ describe("executeDispatchTool", () => {
     expect(requests).toEqual(["first", "second-page"]);
     expect(result.text.indexOf("DSP-43")).toBeGreaterThanOrEqual(0);
     expect(result.text).toContain("DSP-42");
-    expect(result.text).toMatch(/DSP-43.*same[\s\S]+Child task first\.[\s\S]+DSP-42.*same[\s\S]+Root task follows\./);
+    expect(result.text).toMatch(
+      /DSP-43.*same[\s\S]+Child task first\.[\s\S]+DSP-42.*same[\s\S]+Root task follows\./
+    );
   });
 
   // If this test fails because it is brittle, delete it.

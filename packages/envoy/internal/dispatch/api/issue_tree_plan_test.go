@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -158,5 +159,36 @@ Probe the Plan.
 		if !found || node.PlanPosition != nil {
 			t.Errorf("Plan must keep %s without scheduling it: %+v", id, node)
 		}
+	}
+
+	served := httptest.NewServer(handler)
+	t.Cleanup(served.Close)
+	cli := runDispatchCLI(t, served.URL, "read", "--issue", root, "--view", "plan")
+	if cli.code != 0 {
+		t.Fatalf("read Plan from the CLI: %s", cli)
+	}
+	var wantTasks, gotTasks []string
+	for _, node := range all {
+		if node.BlockID != "" {
+			wantTasks = append(wantTasks, node.Issue+" · "+node.BlockID)
+		}
+	}
+	for line := range strings.SplitSeq(cli.stdout, "\n") {
+		before, after, ok := strings.Cut(line, " · ")
+		if !ok {
+			continue
+		}
+		_, owner, ok := strings.Cut(before, " ")
+		if !ok || owner == "" {
+			t.Fatalf("CLI has no owning issue on task line %q", line)
+		}
+		id := strings.FieldsFunc(after, func(r rune) bool { return r == ':' || r == ' ' })
+		if len(id) == 0 {
+			t.Fatalf("CLI has no block id on task line %q", line)
+		}
+		gotTasks = append(gotTasks, owner+" · "+id[0])
+	}
+	if !slices.Equal(gotTasks, wantTasks) {
+		t.Errorf("CLI and HTTP task order differ:\nCLI  %v\nHTTP %v\n%s", gotTasks, wantTasks, cli)
 	}
 }
