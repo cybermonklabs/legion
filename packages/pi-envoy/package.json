@@ -30,7 +30,7 @@
     "test": "bun run test:main && bun run test:omp",
     "test:main": "bun test --timeout 50000 --path-ignore-patterns 'extensions/*-omp.test.ts'",
     "test:omp": "bun test --timeout 50000 omp.test.ts",
-    "test:omp-long": "LEGION_LIVE_STOP_FULL_WINDOW=1 bun test --timeout 266000 extensions/live-stop-long-session-omp.test.ts",
+    "test:omp-long": "bun run ./test/live-stop-long-session-full.ts",
     "lint": "bunx biome lint extensions/ src/"
   },
   "devDependencies": {
