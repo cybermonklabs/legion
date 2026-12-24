@@ -517,11 +517,15 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, stre
 }
 
 // giveUpBelowFloor writes the notice that lane's stretch from through through, below floor, is
-// given up unread (bus.KeptLaneGivenUp), counts it and logs it, and reports whether the notice is
-// written. No read may start there, so no copy in the stretch gets its own dead letter or expiry
-// notice. A stretch from the same start this listener already gave up is not written again.
+// given up unread (bus.KeptLaneGivenUp), counts it and logs it, and reports whether the stretch is
+// given up. No read may start there, so no copy in the stretch gets its own dead letter or expiry
+// notice. The notice covers only the part past the highest sequence this listener already gave
+// up on the lane, so a floor that moves on gives up what it newly passes, and nothing twice.
 func giveUpBelowFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, from, through uint64, floor keptFloor) bool {
-	if cfg.keptIndex.gaveUp(lane, from) {
+	if given := cfg.keptIndex.givenUpThrough(lane); given >= from {
+		from = given + 1
+	}
+	if from > through {
 		return true
 	}
 	notice := bus.KeptLaneGivenUp{Role: lane.role, From: from, Through: through, Floor: floor.seq, GivenUpAt: cfg.now().UnixMilli()}
@@ -544,7 +548,7 @@ func giveUpBelowFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, la
 		}
 		return false
 	}
-	cfg.keptIndex.noteGivenUp(lane, from)
+	cfg.keptIndex.noteGivenUp(lane, through)
 	cfg.roleKeptSweepFloorGaveUp.Inc()
 	cfg.logger.LogEvent(slog.LevelWarn, "listener gave up a kept stretch below the read floor unread",
 		slog.String("role", lane.role),

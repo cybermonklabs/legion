@@ -34,8 +34,8 @@ type keptLaneIndex struct {
 	floorStream string
 	floor       keptFloor
 	floorRead   time.Time
-	// givenUp is, per lane, the start of the last stretch this listener gave up below the floor
-	// (giveUpBelowFloor), so a drain that reads the lane from there again writes no second notice.
+	// givenUp is, per lane, the highest sequence this listener gave up below the floor
+	// (giveUpBelowFloor), so a later give-up of the lane covers only what lies past it.
 	givenUp map[keptLane]uint64
 }
 
@@ -204,18 +204,17 @@ func (x *keptLaneIndex) cachedFloor(stream string, now time.Time) (keptFloor, bo
 	return x.floor, true
 }
 
-// gaveUp reports whether this listener already gave up lane's stretch from from.
-func (x *keptLaneIndex) gaveUp(lane keptLane, from uint64) bool {
+// givenUpThrough is the highest sequence of lane this listener gave up, 0 for none.
+func (x *keptLaneIndex) givenUpThrough(lane keptLane) uint64 {
 	if x == nil {
-		return false
+		return 0
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	given, ok := x.givenUp[lane]
-	return ok && given == from
+	return x.givenUp[lane]
 }
 
-func (x *keptLaneIndex) noteGivenUp(lane keptLane, from uint64) {
+func (x *keptLaneIndex) noteGivenUp(lane keptLane, through uint64) {
 	if x == nil {
 		return
 	}
@@ -224,7 +223,7 @@ func (x *keptLaneIndex) noteGivenUp(lane keptLane, from uint64) {
 	if x.givenUp == nil {
 		x.givenUp = make(map[keptLane]uint64)
 	}
-	x.givenUp[lane] = from
+	x.givenUp[lane] = max(x.givenUp[lane], through)
 }
 
 func (x *keptLaneIndex) view(lane keptLane) keptIndexView {

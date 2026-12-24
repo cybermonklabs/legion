@@ -269,13 +269,14 @@ type KeptLaneGivenUp struct {
 }
 
 // PublishKeptLaneGivenUp stores notice on its role's KeptGivenUpSubject, once per lane and
-// stretch start within the stream's duplicate window.
+// stretch, From through Through, within the stream's duplicate window: a stretch that ends further
+// on is another notice, so a floor that moves past more of the lane is noticed again.
 func (c *Client) PublishKeptLaneGivenUp(ctx context.Context, notice KeptLaneGivenUp) error {
 	data, err := json.Marshal(notice)
 	if err != nil {
 		return fmt.Errorf("encode the notice of role %s's kept copies given up from %d: %w", notice.Role, notice.From, err)
 	}
-	msgID := "envoy.kept-given-up." + notice.Role + "." + notice.KeepFor + "." + strconv.FormatUint(notice.From, 10)
+	msgID := "envoy.kept-given-up." + notice.Role + "." + notice.KeepFor + "." + strconv.FormatUint(notice.From, 10) + "-" + strconv.FormatUint(notice.Through, 10)
 	_, err = c.publishStoredRaw(ctx, KeptGivenUpSubject(notice.Role), data, msgIDHeader(msgID))
 	return err
 }
