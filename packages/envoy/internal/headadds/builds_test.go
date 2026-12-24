@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -63,8 +64,9 @@ func baseSource(t *testing.T, root, sha, dir string) string {
 func baseBinary(t *testing.T, source, dir string, p program) string {
 	t.Helper()
 	started := time.Now()
-	binary := filepath.Join(dir, p.name)
+	binary := filepath.Join(dir, p.file())
 	build(t, filepath.Join(source, p.module), p.pkg, binary)
+	buildSiblings(t, filepath.Join(source, p.module), p, binary)
 	t.Logf("%s at the base: built in %s", p.name, time.Since(started).Round(time.Second))
 	return binary
 }
@@ -74,10 +76,18 @@ func baseBinary(t *testing.T, source, dir string, p program) string {
 func headBinary(t *testing.T, root string, p program) string {
 	t.Helper()
 	started := time.Now()
-	binary := filepath.Join(t.TempDir(), p.name)
+	binary := filepath.Join(t.TempDir(), p.file())
 	build(t, filepath.Join(root, p.module), p.pkg, binary)
+	buildSiblings(t, filepath.Join(root, p.module), p, binary)
 	t.Logf("%s at the head: built in %s", p.name, time.Since(started).Round(time.Second))
 	return binary
+}
+
+func buildSiblings(t *testing.T, module string, p program, binary string) {
+	t.Helper()
+	for _, pkg := range p.siblings {
+		build(t, module, pkg, filepath.Join(filepath.Dir(binary), path.Base(pkg)))
+	}
 }
 
 // build runs go build -trimpath of pkg in module into binary.

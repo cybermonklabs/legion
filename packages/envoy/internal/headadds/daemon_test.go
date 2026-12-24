@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -69,7 +70,7 @@ type daemonTools struct {
 func daemonProgram() program {
 	tools := &daemonTools{}
 	return program{
-		name: "daemon", module: "packages/daemon", pkg: "./cmd/legion",
+		name: "daemon", binary: "legion", module: "packages/daemon", pkg: "./cmd/legion", siblings: []string{"./cmd/legiond"},
 		setup: func(t *testing.T, root string) {
 			dir := t.TempDir()
 			tools.dispatch = filepath.Join(dir, "dispatch")
@@ -281,9 +282,11 @@ func startBroker(t *testing.T, home string) *broker {
 // mint stores and answers a live token of session bound to the key whose thumbprint is jkt; a
 // token it never minted introspects as not live, the zero answer.
 func (b *broker) mint(session, jkt string) string {
+	validFor := int64(oauthwire.MaxValidFor / time.Second)
 	answer := ciphertest.Introspection{
 		Active: true, Session: session, Person: brokerPerson, ProjectScope: "named",
 		ClientID: "dispatch-token-exchange", Thumbprint: jkt, ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		ValidFor: &validFor,
 	}
 	if project, daemon := strings.CutPrefix(session, "legion-daemon:"); daemon {
 		answer.Projects, answer.Scope = []string{project}, "legion-status"

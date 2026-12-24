@@ -35,10 +35,12 @@ func TestMain(m *testing.M) {
 // program is one of the programs the test runs, and how a run of it starts, provisions and drives
 // it.
 type program struct {
-	// name is the program's name in its event lines' stamp, and its binary's.
-	name string
+	// name is the program's name in its event lines' stamp, and its binary's unless binary names
+	// the binary.
+	name, binary string
 	// module is the directory of its Go module in the checkout, and pkg its main package there.
 	module, pkg string
+	siblings    []string
 	// sessions are the session ids its traffic registers, which its observations replace by
 	// their kind.
 	sessions []string
@@ -56,6 +58,13 @@ type program struct {
 	drive func(t *testing.T, r *run, binary string) (*process, string)
 	// check holds the three runs to what the check asks of this program alone, beside compare.
 	check func(t *testing.T, first, second, head observation)
+}
+
+func (p program) file() string {
+	if p.binary != "" {
+		return p.binary
+	}
+	return p.name
 }
 
 // programs are the four programs the check runs.
