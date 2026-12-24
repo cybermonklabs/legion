@@ -263,12 +263,15 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 func (t *modelTransport) prepareBody(req *http.Request) (wireBody, error) {
 	var body []byte
 	if req.Body != nil {
-		var err error
-		body, err = io.ReadAll(req.Body)
+		// The SDK states the length: read into one buffer of that size, rather than growing one
+		// as io.ReadAll does, which allocates several times the request on the way.
+		buf := bytes.NewBuffer(make([]byte, 0, max(req.ContentLength, 0)+bytes.MinRead))
+		_, err := buf.ReadFrom(req.Body)
 		_ = req.Body.Close()
 		if err != nil {
 			return wireBody{}, err
 		}
+		body = buf.Bytes()
 	}
 	// Schema and tool-choice changes touch the envelope, not the cached prompt
 	// groups. Apply them before opening readers over the assembled request.
