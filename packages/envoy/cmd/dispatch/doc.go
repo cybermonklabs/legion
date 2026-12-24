@@ -306,8 +306,9 @@
 // the search response. A warning names the record ID and source, not the search text, caller or
 // client.
 //
-// envoy_dispatch_caller_database_seconds_total{caller_kind} counts the requests' db_ms charged by
-// caller kind: person, session, token or address. It has no series for an individual caller.
+// envoy_dispatch_caller_database_seconds_total{caller_kind} counts each request's database time,
+// charged by caller kind: person, session, token or address. It has no series for an individual
+// caller.
 // Caller share of database time, below, says which caller a request's time is charged to and
 // describes the per-minute caller-share log.
 //
@@ -417,7 +418,7 @@
 // connections that all server processes of the deployment may hold together. The processes value
 // is the most of those processes that hold connections at one time: while a release rolls, the new
 // replicas, the surge pods and the old pods still in their grace period, and with the migrate step
-// the migrate process beside them.
+// the migrate processes beside them.
 //
 // The server multiplies the processes by store.ConnectionsPerProcess, the connections of one
 // process at its ceiling: every pool plus store.ListenerConnections, store.HNSWFreezeConnections
@@ -800,14 +801,17 @@
 //
 // # Caller share of database time
 //
-// Each access-log line's db_ms is charged to its caller (accesslog.Shares) as the line is written.
+// Each request's database time is charged to its caller (accesslog.Shares) as its access-log line is
+// written; the line's db_ms is that time cut to the millisecond.
 // The time is counted by caller kind in envoy_dispatch_caller_database_seconds_total (Prometheus
 // metrics, above). Once a minute, each caller that held more than a tenth of it is logged. The
 // caller is the first of these that applies:
 //
-//   - person: a signed-in person, by the login the line names.
+//   - person: a signed-in person, by the login the line names, and the person whose run an agent
+//     call's read serves (accesslog.WithCaller), by that person's login.
 //   - session: a session, by the id the line names, whether the request named it or a
-//     broker-issued token proved it.
+//     broker-issued token proved it; for a delegated broker token, the session that acts for the
+//     token's subject.
 //   - token: a personal token or a service-account token, by the token's own id (agent_tokens.id or
 //     agent_read_tokens.id, or the verified jti, else the bound pod's uid), never its owner or
 //     subject.
@@ -819,7 +823,8 @@
 // no request.
 //
 // A broker-issued token that proves a session is logged as that session on every route the token
-// reaches, a read included: caller_kind=session, caller=<session> and
+// reaches, a read included, and a delegated one as the session that acts for its subject:
+// caller_kind=session, caller=<session> and
 // credential=broker-token:<writer>. A line with caller_kind=broker-token is for a broker-issued
 // token that proved no session. Its caller is the person the token acts for, or service:<service>
 // for a token that names no person.
