@@ -22,20 +22,35 @@ var planIssues = `with recursive held(key,title,status,parent,path,visible,close
 	       h.closed or i.closed_at is not null or i.status='done',(h.rank||i.rank||chr(1)||i.key||chr(1)) collate "C"
 	from held h join issues i on i.parent_key=h.key where not i.key=any(h.path)
 )
-select key,title,status,parent,closed from held where visible order by rank collate "C"`
+select h.key,h.title,h.status,h.parent,h.closed,
+       array(select l.target_key from issue_links l join held target on target.key=l.target_key and target.visible
+             where l.issue_key=h.key and l.kind='blocked_by' order by l.target_key)
+from held h where h.visible order by h.rank collate "C"`
 
-var planBlocks = `with plans as (
-	select distinct on(a.issue_key) a.id,a.issue_key,a.slug,v.number
-	from artifacts a
-	join lateral (select number from artifact_versions where artifact_id=a.id order by number desc limit 1) v on true
-	where a.issue_key=any($1) and a.kind='doc' and (a.role='plan' or a.slug='plan-md') and ` + visibleDocumentWith("a", "$2", "$3") + `
-	order by a.issue_key,(a.role is not distinct from 'plan') desc,a.created_at desc,a.id
+var planDocuments = `select distinct on(a.issue_key) a.id::text,v.number,b.version
+from artifacts a
+join lateral (select number from artifact_versions where artifact_id=a.id order by number desc limit 1) v on true
+left join document_block_versions b on b.artifact_id=a.id
+where a.issue_key=any($1) and a.kind='doc' and (a.role='plan' or a.slug='plan-md') and ` + visibleDocumentWith("a", "$2", "$3") + `
+order by a.issue_key,(a.role is not distinct from 'plan') desc,a.created_at desc,a.id`
+
+var planBlocks = `with recursive plans(artifact_id,version) as (
+	select * from unnest($1::uuid[],$2::integer[])
+), closed_blocks(artifact_id,block_id) as (
+	select d.artifact_id,d.block_id
+	from plans a join document_blocks d on d.artifact_id=a.artifact_id
+	join graph_nodes n on n.kind='block' and n.id=d.node_id and n.state='overtaken'
+	where ` + refs.VisibleKind("block", "d.node_id", "$3") + `
+	union
+	select d.artifact_id,d.block_id
+	from closed_blocks c join document_blocks d on d.artifact_id=c.artifact_id and d.parent_block_id=c.block_id
 )
 select a.issue_key,d.node_id,d.block_id,d.type,coalesce(n.state,'live'),coalesce(n.visibility,'project'),
-       n.made_at,n.made_by,coalesce(n.attributes,'{}'::jsonb),a.id::text,a.slug,d.position,a.number
-from plans a join document_blocks d on d.artifact_id=a.id
+       n.made_at,n.made_by,coalesce(n.attributes,'{}'::jsonb),a.id::text,a.slug,d.position,p.version,c.block_id is not null
+from plans p join artifacts a on a.id=p.artifact_id join document_blocks d on d.artifact_id=a.id
 left join graph_nodes n on n.kind='block' and n.id=d.node_id
-where d.type in ('plan_task','plan_role') and n.state is distinct from 'gone' and ` + refs.VisibleKind("block", "d.node_id", "$2") + `
+left join closed_blocks c on c.artifact_id=d.artifact_id and c.block_id=d.block_id
+where d.type in ('plan_task','plan_role') and n.state is distinct from 'gone' and ` + refs.VisibleKind("block", "d.node_id", "$3") + `
 order by a.issue_key,d.position nulls last,d.node_id`
 
 var planPointers = `select distinct source.id,link.kind,link.to_id
@@ -56,16 +71,42 @@ type planIssue struct {
 	key, title, status, parent string
 	closed                     bool
 	tasks                      []string
+	needs                      []string
 }
 
 type planBlock struct {
 	node     displaymodel.IssueTreeNode
 	pointers []displaymodel.IssueTreeTuple
+	closed   bool
 }
 
 type Plan struct {
 	Nodes    []displaymodel.IssueTreeNode
 	Pointers map[string][]displaymodel.IssueTreeTuple
+}
+
+func (s *StoreSource) planDocuments(ctx context.Context, keys []string) ([]string, []int, error) {
+	rows, err := s.q.Query(ctx, planDocuments, keys, s.actor, s.viewer)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read Plan document versions: %w", err)
+	}
+	defer rows.Close()
+	var documents []string
+	var versions []int
+	for rows.Next() {
+		var id string
+		var newest int
+		var indexed *int
+		if err := rows.Scan(&id, &newest, &indexed); err != nil {
+			return nil, nil, err
+		}
+		if indexed == nil || *indexed != newest {
+			return nil, nil, ErrDocumentOrderOwed
+		}
+		documents = append(documents, id)
+		versions = append(versions, newest)
+	}
+	return documents, versions, rows.Err()
 }
 
 func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
@@ -78,7 +119,7 @@ func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
 	issues := make(map[string]*planIssue)
 	for rows.Next() {
 		i := new(planIssue)
-		if err := rows.Scan(&i.key, &i.title, &i.status, &i.parent, &i.closed); err != nil {
+		if err := rows.Scan(&i.key, &i.title, &i.status, &i.parent, &i.closed, &i.needs); err != nil {
 			return Plan{}, err
 		}
 		keys = append(keys, i.key)
@@ -88,7 +129,14 @@ func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
 		return Plan{}, err
 	}
 	rows.Close()
-	rows, err = s.q.Query(ctx, planBlocks, keys, s.actor, s.viewer)
+	documents, versions, err := s.planDocuments(ctx, keys)
+	if err != nil {
+		return Plan{}, err
+	}
+	if len(documents) == 0 {
+		return projectPlan(keys, issues, nil), nil
+	}
+	rows, err = s.q.Query(ctx, planBlocks, documents, versions, s.actor)
 	if err != nil {
 		return Plan{}, fmt.Errorf("read indexed Plan tasks: %w", err)
 	}
@@ -102,7 +150,7 @@ func (s *StoreSource) Plan(ctx context.Context) (Plan, error) {
 		var actor, attributes []byte
 		var position *int
 		document := new(displaymodel.IssueTreeDocument)
-		if err := rows.Scan(&n.Issue, &n.ID, &n.BlockID, &n.Supertag, &n.State, &n.Visibility, &madeAt, &actor, &attributes, &document.ArtifactID, &document.Slug, &position, &document.Version); err != nil {
+		if err := rows.Scan(&n.Issue, &n.ID, &n.BlockID, &n.Supertag, &n.State, &n.Visibility, &madeAt, &actor, &attributes, &document.ArtifactID, &document.Slug, &position, &document.Version, &b.closed); err != nil {
 			return Plan{}, err
 		}
 		if position == nil {
@@ -192,7 +240,7 @@ func newPlanSchedule(keys []string, issues map[string]*planIssue, blocks map[str
 		starts[key] = add(planVertex{issue: key})
 		for _, id := range i.tasks {
 			b := blocks[id]
-			if b.node.Supertag == "plan_task" && b.node.State != "overtaken" {
+			if b.node.Supertag == "plan_task" && !b.closed {
 				tasks[id] = add(planVertex{issue: key, block: id})
 			}
 		}
@@ -209,6 +257,11 @@ func newPlanSchedule(keys []string, issues map[string]*planIssue, blocks map[str
 		if parent, ok := starts[i.parent]; ok {
 			g.needs[start] = append(g.needs[start], parent)
 			g.needs[ends[i.parent]] = append(g.needs[ends[i.parent]], finish)
+		}
+		for _, key := range i.needs {
+			if need, ok := ends[key]; ok {
+				g.needs[start] = append(g.needs[start], need)
+			}
 		}
 		for _, id := range i.tasks {
 			vertex, ok := tasks[id]

@@ -2,13 +2,16 @@ package api
 
 import (
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 func TestNodeReadDescendantPlanIntegration(t *testing.T) {
@@ -19,6 +22,12 @@ func TestNodeReadDescendantPlanIntegration(t *testing.T) {
 	child := createAtCutIssue(t, handler, "TPLN", "Child plan", map[string]any{"parent": root})
 	grand := createAtCutIssue(t, handler, "TPLN", "Grandchild plan", map[string]any{"parent": child})
 	closed := createAtCutIssue(t, handler, "TPLN", "Closed plan", map[string]any{"parent": root})
+	waiting := createAtCutIssue(t, handler, "TPLN", "Earlier sibling", map[string]any{"parent": root})
+	blocker := createAtCutIssue(t, handler, "TPLN", "Later sibling", map[string]any{"parent": root})
+	createIssueDocument(t, handler, waiting, "plan.md", ":::plan_task{#waiting-task}\nWork after the blocker.\n:::\n")
+	createIssueDocument(t, handler, blocker, "plan.md", ":::plan_task{#blocker-task}\nFinish the blocker first.\n:::\n")
+	seedExec(t, database, "place the waiting issue first in rank order", `update issues set rank=case when key=$1 then '0' else '1' end where key in ($1,$2)`, waiting, blocker)
+	seedExec(t, database, "make the earlier sibling wait for the later one", `insert into issue_links (issue_key,kind,target_key) values ($1,'blocked_by',$2)`, waiting, blocker)
 
 	parentLink := func(issue, id string) string { return "dispatch://" + issue + "/artifact/plan-md#b-" + id }
 	grandPlan := createIssueDocument(t, handler, grand, "plan.md", fmt.Sprintf(`:::plan_task{#same}
@@ -39,6 +48,18 @@ Child's shared task.
 
 :::plan_task{#overtaken}
 This branch of work is overtaken.
+:::
+
+:::plan_task{#overtaken-child}
+A live child of the overtaken task.
+:::
+
+:::plan_task{#overtaken-grandchild}
+A live grandchild of the overtaken task.
+:::
+
+:::plan_task{#open-sibling}
+This sibling can still be scheduled.
 :::
 `)
 	var rootWords strings.Builder
@@ -66,6 +87,10 @@ Probe the Plan.
 		       ($4::uuid, 'same', $3, 'block', $5, 'needs', 1)`,
 		rootPlan.ID, rootRef+"#same", childRef+"#same", childPlan.ID, grandRef+"#same")
 	seedExec(t, database, "mark the superseded task overtaken", `update graph_nodes set state='overtaken' where kind='block' and id=$1`, childRef+"#overtaken")
+	seedExec(t, database, "place live tasks below the overtaken task in the indexed tree", `
+		update document_blocks set parent_block_id=case block_id
+			when 'overtaken-child' then 'overtaken' else 'overtaken-child' end
+		where artifact_id=$1 and block_id in ('overtaken-child','overtaken-grandchild')`, childPlan.ID)
 
 	type projectedNode struct {
 		ID           string   `json:"id"`
@@ -154,11 +179,23 @@ Probe the Plan.
 			t.Errorf("task %s cycle=%v, want %v", id, node.PlanCycle, cycle)
 		}
 	}
-	for _, id := range []string{rootRef + "#prober", childRef + "#overtaken", closedRef + "#done-task"} {
+	for _, id := range []string{rootRef + "#prober", childRef + "#overtaken", childRef + "#overtaken-child", childRef + "#overtaken-grandchild", closedRef + "#done-task"} {
 		node, found := byID[id]
 		if !found || node.PlanPosition != nil {
 			t.Errorf("Plan must keep %s without scheduling it: %+v", id, node)
 		}
+	}
+	for _, blockID := range []string{"overtaken-child", "overtaken-grandchild"} {
+		if node := byID[childRef+"#"+blockID]; node.State != "live" {
+			t.Errorf("fixture task %s has state %q, want live", blockID, node.State)
+		}
+	}
+	if sibling := byID[childRef+"#open-sibling"]; sibling.PlanPosition == nil {
+		t.Error("the live sibling of the overtaken subtree must still be scheduled")
+	}
+	waitingStart, blockerDone := byID[waiting].PlanStart, byID[blocker].PlanDone
+	if waitingStart == nil || blockerDone == nil || *waitingStart <= *blockerDone {
+		t.Errorf("waiting issue must start after its blocker is done: waiting=%+v blocker=%+v", byID[waiting], byID[blocker])
 	}
 
 	served := httptest.NewServer(handler)
@@ -190,5 +227,34 @@ Probe the Plan.
 	}
 	if !slices.Equal(gotTasks, wantTasks) {
 		t.Errorf("CLI and HTTP task order differ:\nCLI  %v\nHTTP %v\n%s", gotTasks, wantTasks, cli)
+	}
+}
+
+func TestTreePlanRefusesUnindexedDocuments(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	createTestProject(t, handler, "TPLI")
+	issue := createAtCutIssue(t, handler, "TPLI", "Plan waiting for its index", nil)
+	const freshTask = ":::plan_task{#fresh-task}\nUse the indexed version.\n:::\n"
+	plan := createIssueDocument(t, handler, issue, "plan.md", freshTask+"\n"+deferralList(itemsOverTheBlockBound, "note"))
+	if indexed := blockIndexVersion(t, database, plan.ID); indexed != nil {
+		t.Fatalf("the fixture indexed version %d before reconciliation", *indexed)
+	}
+	path := "/api/v2/issues/" + issue + "/tree?view=plan"
+	owed := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	if owed.Code != http.StatusConflict || !strings.Contains(owed.Body.String(), `"code":"BLOCK_INDEX_OWED"`) || owed.Header().Get("Retry-After") == "" {
+		t.Errorf("Plan before reconciliation: status=%d, Retry-After=%q, body=%s; want retryable BLOCK_INDEX_OWED",
+			owed.Code, owed.Header().Get("Retry-After"), owed.Body)
+	}
+	if _, err := deps.Docs.(*docs.Service).ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil); err != nil {
+		t.Fatalf("reconcile Plan blocks: %v", err)
+	}
+	requireIndexedAt(t, database, plan.ID, 1)
+	answer, _ := readAsAlice[displaymodel.IssueTreeRead](t, handler, path)
+	if !slices.ContainsFunc(answer.Nodes, func(node displaymodel.IssueTreeNode) bool {
+		return node.BlockID == "fresh-task" && node.PlanPosition != nil && node.Document != nil &&
+			node.Document.ArtifactID == plan.ID && node.Document.Version == 1
+	}) {
+		t.Fatalf("Plan after reconciliation did not schedule the indexed task: %+v", answer.Nodes)
 	}
 }
