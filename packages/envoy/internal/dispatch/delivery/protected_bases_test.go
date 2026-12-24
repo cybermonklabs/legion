@@ -16,6 +16,30 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestProjectScopeDoesNotNarrowRepositoryVisibilityCheck(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo = "acme/shared"
+	seedProjectRepository(t, ctx, pool, "FIRST", "First", repo)
+	seedProjectRepository(t, ctx, pool, "SECOND", "Second", repo)
+	seedProjectRepository(t, ctx, pool, "OTHER", "Other", "acme/other")
+	all := []string{"FIRST", "SECOND", "OTHER"}
+	for _, row := range []struct {
+		project string
+		visible []string
+		want    bool
+	}{
+		{"FIRST", []string{"FIRST"}, false},
+		{"FIRST", all, true},
+		{"OTHER", all, false},
+	} {
+		got, err := ProjectConfiguresRepository(ctx, pool, row.project, repo, row.visible)
+		if err != nil || got != row.want {
+			t.Errorf("project %s, visible %v: got %t (%v), want %t", row.project, row.visible, got, err, row.want)
+		}
+	}
+}
+
 func TestProtectedBasesSeedEveryConfiguredRepositoryThroughItsInstallation(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

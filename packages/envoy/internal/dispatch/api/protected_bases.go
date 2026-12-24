@@ -72,7 +72,7 @@ func (s *server) putProtectedBases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !configured {
-		writeError(w, r, apicode.ProjectScope, "no project within this credential's scope configures this repository")
+		writeError(w, r, apicode.ProjectScope, "this credential cannot set protected bases for this repository")
 		return
 	}
 	repo = strings.ToLower(repo)

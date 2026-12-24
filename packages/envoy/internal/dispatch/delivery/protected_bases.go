@@ -25,8 +25,9 @@ const configuredRepositories = `
 // ProjectConfiguresRepository does not grant configuration authority through a pull request link.
 func ProjectConfiguresRepository(ctx context.Context, q store.Queryer, project, repo string, visibleProjects []string) (bool, error) {
 	var configured bool
-	err := q.QueryRow(ctx, `select exists (select 1 from (`+configuredRepositories+`) c
-		where ($1='' or c.project = $1) and c.repo = lower($2) and c.project = any($3))`, project, repo, visibleProjects).Scan(&configured)
+	err := q.QueryRow(ctx, `select coalesce(
+		bool_or($1='' or c.project=$1) and bool_and(c.project=any($3)), false)
+		from (`+configuredRepositories+`) c where c.repo=lower($2)`, project, repo, visibleProjects).Scan(&configured)
 	return configured, err
 }
 

@@ -107,6 +107,32 @@ func TestProtectedBasesNeedsAVisibleRepositoryAndAFullMember(t *testing.T) {
 	}
 }
 
+func TestProtectedBasesRequiresEveryConfiguringProject(t *testing.T) {
+	t.Parallel()
+	for _, private := range []string{"DEFAULTS", "OVERRIDE"} {
+		t.Run(private, func(t *testing.T) {
+			f := newAccessFixture(t, testServerOptions{})
+			f.project(t, "DEFAULTS")
+			issue := f.project(t, "OVERRIDE")
+			seedExec(t, f.database, "project repository", `update projects set default_repo='Acme/Shared' where key='DEFAULTS'`)
+			seedExec(t, f.database, "issue repository", `update issues set repo='acme/shared' where key=$1`, issue)
+			person := personalTokenOwnedBy(t, f.database, accessFull, model.ScopePerson)
+			put := func(branch string) *httptest.ResponseRecorder {
+				return agentRequest(t, f.handler, http.MethodPut, "/api/v2/repositories/acme/shared/protected-bases",
+					engineevent.EngineProtectedBasesRequest{RequestID: uuid.NewString(), AuthorityEpoch: []byte("null"), BaseRefs: []string{branch}}, person)
+			}
+			requireTaken(t, "both projects visible", put("release"), http.StatusOK)
+			f.makePrivate(t, private)
+			wantAccess(t, "only one project visible", put("staging"), http.StatusForbidden, apicode.ProjectScope)
+			var kept []string
+			if err := f.database.Pool.QueryRow(t.Context(), `select array_agg(base_ref) from repository_protected_bases
+				where repo='acme/shared' and source='explicit'`).Scan(&kept); err != nil || len(kept) != 1 || kept[0] != "release" {
+				t.Fatalf("protected bases after refusal = %v (%v); want only release", kept, err)
+			}
+		})
+	}
+}
+
 func TestProtectedBasesReplaysItsFirstAnswer(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -115,27 +141,31 @@ func TestProtectedBasesReplaysItsFirstAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	person := personalTokenHolding(t, database, model.ScopePerson)
-	put := func(id, branch string, epoch int64) *httptest.ResponseRecorder {
-		request := newDispatchRequest(t, http.MethodPut, "/api/v2/repositories/acme/widgets/protected-bases",
-			engineevent.EngineProtectedBasesRequest{RequestID: id, RunEpoch: epoch, AuthorityEpoch: []byte("null"), BaseRefs: []string{branch}}, "")
-		request.Header.Set("Authorization", "Bearer "+person)
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		return response
+	other := personalTokenOwnedBy(t, database, "bob", model.ScopePerson)
+	put := func(token, id, branch string, epoch int64) *httptest.ResponseRecorder {
+		return agentRequest(t, handler, http.MethodPut, "/api/v2/repositories/acme/widgets/protected-bases",
+			engineevent.EngineProtectedBasesRequest{RequestID: id, RunEpoch: epoch, AuthorityEpoch: []byte("null"), BaseRefs: []string{branch}}, token)
 	}
-	if bad := put(uuid.NewString(), "bad", 1); bad.Code != http.StatusBadRequest {
+	if bad := put(person, uuid.NewString(), "bad", 1); bad.Code != http.StatusBadRequest {
 		t.Errorf("repository protection accepted an issue epoch: %d %s", bad.Code, bad.Body)
 	}
 	firstID := uuid.NewString()
-	first := put(firstID, "main", 0)
+	first := put(person, firstID, "main", 0)
 	requireTaken(t, "store the first protection", first, http.StatusOK)
-	requireTaken(t, "replace protection under another ID", put(uuid.NewString(), "release", 0), http.StatusOK)
-	retry := put(firstID, "main", 0)
+	requireTaken(t, "replace protection under another ID", put(other, uuid.NewString(), "release", 0), http.StatusOK)
+	refused := put(other, firstID, "main", 0)
+	requireTaken(t, "another person cannot replay the first answer", refused, http.StatusForbidden)
+	answer := decodeBody[engineevent.EngineHTTPAnswer](t, refused)
+	if answer.RequestID != firstID || answer.RequestKind != "protected_bases" || answer.Answer != "refused" ||
+		answer.Reason == nil || *answer.Reason != "writer_not_permitted" || string(answer.Result) != "null" {
+		t.Errorf("another requester got %s", refused.Body)
+	}
+	retry := put(person, firstID, "main", 0)
 	requireTaken(t, "replay the first answer", retry, http.StatusOK)
 	if retry.Body.String() != first.Body.String() {
 		t.Errorf("retry answered %s; want exact first answer %s", retry.Body, first.Body)
 	}
-	requireTaken(t, "one ID cannot change the repository twice", put(firstID, "changed", 0), http.StatusConflict)
+	requireTaken(t, "one ID cannot change the repository twice", put(person, firstID, "changed", 0), http.StatusConflict)
 	var count int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from engine_requests
 		where request_id=$1 and kind='protected_bases' and repository='acme/widgets' and answer='committed'`, firstID).Scan(&count); err != nil || count != 1 {
