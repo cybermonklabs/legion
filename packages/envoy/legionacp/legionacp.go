@@ -51,6 +51,8 @@ const (
 	KeyLoad = Namespace + "/load"
 	// KeyTurnEnded holds a TurnEnded in session/prompt's answer.
 	KeyTurnEnded = Namespace + "/turnEnded"
+	// KeyQuarantineReason is on an accepted close whose session is set aside.
+	KeyQuarantineReason = Namespace + "/quarantineReason"
 
 	// KeySeq is on every session/update that shows a committed event: the event's seq (for a
 	// checkpoint's window items, the checkpoint's).
@@ -259,9 +261,10 @@ type SubmitParams struct {
 // committed, 0 for none. A wake input that joined a running turn is listed in that turn's
 // turn_ended; one that commits as the turn ends starts the next turn instead.
 type SubmitResult struct {
-	Seq        int64 `json:"seq"`
-	Dup        bool  `json:"dup"`
-	JoinedTurn int   `json:"joinedTurn"`
+	Seq              int64  `json:"seq"`
+	Dup              bool   `json:"dup"`
+	JoinedTurn       int    `json:"joinedTurn"`
+	QuarantineReason string `json:"quarantineReason,omitempty"`
 }
 
 // SessionParams names a session: MethodState's request.
@@ -372,8 +375,9 @@ type SteeringMeta struct {
 // OutcomeStartedNewTurn when no turn ran, OutcomePromptRequired (Reason ReasonNoRunningTurn) when
 // no turn ran and the client asked to send the prompt itself.
 type SteeringResult struct {
-	Outcome string `json:"outcome"`
-	Reason  string `json:"reason,omitempty"`
+	Outcome          string `json:"outcome"`
+	Reason           string `json:"reason,omitempty"`
+	QuarantineReason string `json:"quarantineReason,omitempty"`
 }
 
 // SteeringSupported is SteeringKey's value in initialize's own _meta.
@@ -412,6 +416,7 @@ const (
 // its seq, and whether its delivery id was already in the log. The session's driver acts on the
 // request when it reads it.
 type Committed struct {
-	Seq int64 `json:"seq"`
-	Dup bool  `json:"dup"`
+	Seq              int64  `json:"seq"`
+	Dup              bool   `json:"dup"`
+	QuarantineReason string `json:"quarantineReason,omitempty"`
 }

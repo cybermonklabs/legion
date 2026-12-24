@@ -58,6 +58,8 @@ type Log interface {
 	// Release ends a lease of epoch, so another driver can take it at once; ErrFenced once it
 	// expired or was taken.
 	Release(ctx context.Context, sid uuid.UUID, epoch int64) error
+	// RetryLater marks this observed stop as non-crashing without removing its lease backoff.
+	RetryLater(ctx context.Context, sid uuid.UUID, epoch int64) error
 	// RecordSessionFault records one repeatable failure on the current history under the
 	// live lease. A stale observation changes nothing. At the limit it sets the session aside.
 	RecordSessionFault(ctx context.Context, sid uuid.UUID, epoch, head, failedAt int64, unreadable bool, reason string) error
@@ -106,6 +108,8 @@ type AppendOpts struct {
 	WakeWhenAllOf []string
 	// RequireRunnable refuses a new input while the session is set aside.
 	RequireRunnable bool
+	// ObservedQuarantine receives the reason, if any, at an admitted append's row lock.
+	ObservedQuarantine *string
 	// ValidateInput may refuse a new KindInput after permission, duplicate and state checks.
 	// It must do no I/O: it runs under the session row lock.
 	ValidateInput func() error

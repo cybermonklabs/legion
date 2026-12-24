@@ -169,8 +169,8 @@ func (l *PG) sweeper(ctx context.Context, out chan<- Notice) func() (time.Durati
 				ids = ids[:0]
 				rows, err := tx.Query(ctx, pg.Read(`select id from sessions
 					where unfinished and (lease_expires_at is null or lease_expires_at <= clock_timestamp()) and id > $1
-						and `+eligibleBuild("$3", "$4")+`
-					order by id limit $2`, after, page, l.revision, sessionFaultLimit))
+						and `+eligibleBuild("$3", "$4", "$5")+`
+					order by id limit $2`, after, page, l.revision, sessionFaultLimit, sessionCrashLimit))
 				if err != nil {
 					return err
 				}
@@ -201,7 +201,7 @@ func (l *PG) sweeper(ctx context.Context, out chan<- Notice) func() (time.Durati
 		err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 			return tx.QueryRow(ctx, pg.Read(`select extract(epoch from min(lease_expires_at) - clock_timestamp())::float8
 				from sessions where unfinished and lease_expires_at > clock_timestamp()
-					and `+eligibleBuild("$1", "$2"), l.revision, sessionFaultLimit)).Scan(&next)
+					and `+eligibleBuild("$1", "$2", "$3"), l.revision, sessionFaultLimit, sessionCrashLimit)).Scan(&next)
 		})
 		if err != nil {
 			return 0, err

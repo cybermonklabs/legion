@@ -65,7 +65,11 @@ func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
 		var unreadable error
 		for attempt := range 4 {
 			err, panicked := e.tryFollow(sid, call, exited, unreadable)
-			if !panicked || attempt == 3 {
+			if panicked && attempt == 3 {
+				_ = e.lose(fmt.Sprintf("follower %s/%s panicked again while recording the result without output", sid, call))
+				return
+			}
+			if !panicked {
 				if err != nil && e.ctx.Err() == nil {
 					e.cfg.Logf("executor: stopped following %s/%s: %v", sid, call, err)
 				}

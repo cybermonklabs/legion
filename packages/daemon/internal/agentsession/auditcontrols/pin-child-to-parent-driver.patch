@@ -1,14 +1,10 @@
 diff --git a/packages/daemon/internal/agentsession/sessionlog/pg.go b/packages/daemon/internal/agentsession/sessionlog/pg.go
 --- a/packages/daemon/internal/agentsession/sessionlog/pg.go
 +++ b/packages/daemon/internal/agentsession/sessionlog/pg.go
-@@ -395,7 +395,10 @@
- 				lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond',
- 				quarantined = false, quarantined_at = null
+@@ -400,3 +400,6 @@
+ 				lease_build = $4, lease_driver_head = `+driverHead+`
  			where id = $1 and (lease_expires_at is null or lease_expires_at <= clock_timestamp())
 +			and (lease_epoch = 0 or parent_id is null or exists (
 +				select 1 from sessions parent where parent.id = sessions.parent_id
 +				and parent.lease_owner = $2 and parent.lease_expires_at > clock_timestamp()))
- 				and `+eligibleBuild("$4", "$5")+`
- 			returning lease_epoch, old.quarantined`, sid, owner, l.lease.Microseconds(), l.revision, sessionFaultLimit)).Scan(&epoch, &wasQuarantined)
- 		if errors.Is(err, pgx.ErrNoRows) {
- 			return missingOr(ctx, tx, sid, ErrHeld)
+ 				and `+eligibleBuild("$4", "$5", "$6")+`

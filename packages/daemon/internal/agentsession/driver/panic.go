@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"fmt"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -18,11 +19,16 @@ func sharedStorePanic(site string) bool {
 		strings.HasPrefix(site, "github.com/sjawhar/legion/daemon/internal/platform/pg.")
 }
 
+type sharedPanic struct{ cause any }
+
+func (p sharedPanic) Error() string { return fmt.Sprint(p.cause) }
+
 // Each goroutine that runs session code must catch its own panic. The model
 // worker hands its result to the session supervisor; only that supervisor may
 // count the failure. Do not persist arbitrary panic values as client text.
 func catchSessionPanic(err *error) {
-	if recover() == nil {
+	value := recover()
+	if value == nil {
 		return
 	}
 	var pcs [16]uintptr
@@ -38,6 +44,12 @@ func catchSessionPanic(err *error) {
 		if !more {
 			break
 		}
+	}
+	if _, fatal := value.(sharedPanic); fatal {
+		panic(value)
+	}
+	if sharedStorePanic(site) {
+		panic(sharedPanic{cause: value})
 	}
 	*err = &sessionPanic{site: site, stack: debug.Stack()}
 }

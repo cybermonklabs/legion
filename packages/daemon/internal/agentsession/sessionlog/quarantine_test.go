@@ -105,7 +105,7 @@ func TestQuarantineCountsOnlyDistinctLeasesOnUnchangedHistoryAndStopsTools(t *te
 			break
 		}
 	}
-	if err := l.ClearQuarantine(ctx, sid, testOwner); err != nil {
+	if err := l.ClearQuarantine(ctx, sid, testOwner, "repair completed"); err != nil {
 		t.Fatal(err)
 	}
 	var actor string
@@ -119,5 +119,50 @@ func TestQuarantineCountsOnlyDistinctLeasesOnUnchangedHistoryAndStopsTools(t *te
 	check(0, false)
 	if got := acquire(); got <= fourth {
 		t.Fatalf("released session got epoch %d, want an epoch newer than %d", got, fourth)
+	}
+}
+
+func TestUncleanDriverLeasesExhaustOnlyTheirBuild(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	for _, clean := range []bool{false, true} {
+		sid, err := l.Create(ctx, testOwner, SessionSpec{Agent: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 5 {
+			epoch, err := l.Acquire(ctx, sid, "driver")
+			if err != nil {
+				t.Fatalf("lease %d: %v", i+1, err)
+			}
+			if clean && i == 4 {
+				err = l.Release(ctx, sid, epoch)
+			} else {
+				err = l.fencedUpdate(ctx, "expire test lease without release", sid, epoch, "lease_expires_at = clock_timestamp()")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err = l.Acquire(ctx, sid, "driver")
+		if clean {
+			if err != nil {
+				t.Fatalf("a clean release did not reset the budget: %v", err)
+			}
+			continue
+		}
+		if !errors.Is(err, ErrHeld) {
+			t.Fatalf("five unclean leases did not set the session aside: %v", err)
+		}
+		entries, err := l.ListQuarantined(ctx)
+		if err != nil || len(entries) != 1 || entries[0].Session != sid || len(entries[0].Builds) != 1 || entries[0].Builds[0] != l.revision {
+			t.Fatalf("unclean lease quarantine is not inspectable: %+v, %v", entries, err)
+		}
+		next := *l
+		next.revision = "fixed"
+		if _, err := next.Acquire(ctx, sid, "updated"); err != nil {
+			t.Fatalf("different build could not try the session: %v", err)
+		}
 	}
 }

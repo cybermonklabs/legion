@@ -128,22 +128,28 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 	case ctx.Err() != nil:
 		err = nil // An orderly shutdown releases the lease without charging a fault.
 	}
-	if errors.Is(err, event.ErrUnsupportedLayout) {
-		d.cfg.Logger.Warn("driver: session needs a driver that reads its event layout", "session", sid, "error", err)
-		return nil // Keep the lease expiration as backoff for this reader.
-	}
 	bound, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseBound)
 	defer cancel()
+	if errors.Is(err, event.ErrUnsupportedLayout) {
+		d.cfg.Logger.Warn("driver: session needs a driver that reads its event layout", "session", sid, "error", err)
+		if err := d.cfg.Log.RetryLater(bound, sid, epoch); err != nil && !errors.Is(err, sessionlog.ErrFenced) {
+			return fmt.Errorf("mark incompatible reader's retry: %w", err)
+		}
+		return nil
+	}
 	if err != nil {
 		var p *sessionPanic
 		isPanic := errors.As(err, &p)
 		if isPanic {
 			d.cfg.Logger.Error("driver: recovered a session panic", "session", sid, "error", p, "stack", string(p.stack))
 		}
-		if !l.isLost() && s.historySeq >= 0 && ((isPanic && !sharedStorePanic(p.site)) || errors.Is(err, sessionlog.ErrHistory)) {
+		if !l.isLost() && s.historySeq >= 0 && (isPanic || errors.Is(err, sessionlog.ErrHistory)) {
 			if fault := d.cfg.Log.RecordSessionFault(bound, sid, epoch, s.historySeq, s.faultSeq, !isPanic, err.Error()); fault != nil {
 				return errors.Join(err, fmt.Errorf("record session fault: %w", fault))
 			}
+		}
+		if retry := d.cfg.Log.RetryLater(bound, sid, epoch); retry != nil && !errors.Is(retry, sessionlog.ErrFenced) {
+			return errors.Join(err, fmt.Errorf("mark session retry: %w", retry))
 		}
 		// Keep the expiration as retry backoff. Quarantine itself clears the lease.
 		return err

@@ -680,8 +680,12 @@ func (c *conn) CloseSession(ctx context.Context, params acp.CloseSessionRequest)
 	if err := metaValue(params.Meta, legionacp.KeyDeliveryID, &deliveryID); err != nil {
 		return acp.CloseSessionResponse{}, err
 	}
-	_, err = c.closeSession(ctx, actor, legionacp.CloseParams{SessionID: string(params.SessionId), Reason: acp.AgentMethodSessionClose, DeliveryID: deliveryID})
-	return acp.CloseSessionResponse{}, err
+	committed, err := c.closeSession(ctx, actor, legionacp.CloseParams{SessionID: string(params.SessionId), Reason: acp.AgentMethodSessionClose, DeliveryID: deliveryID})
+	var resp acp.CloseSessionResponse
+	if err == nil && committed.QuarantineReason != "" {
+		err = resp.Meta.Set(legionacp.KeyQuarantineReason, committed.QuarantineReason)
+	}
+	return resp, err
 }
 
 func (c *conn) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, error) {

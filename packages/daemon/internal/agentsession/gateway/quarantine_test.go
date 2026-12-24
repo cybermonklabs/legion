@@ -82,7 +82,12 @@ func TestQuarantineAnswersPendingPromptAndNewClients(t *testing.T) {
 	if state.QuarantineReason != why {
 		t.Fatalf("new client's state omits the reason: %+v", state)
 	}
-	if err := r.log.ClearQuarantine(r.ctx, sid, event.Person(testOwner)); err != nil {
+	submitted := actorExtension[legionacp.SubmitResult](fresh, legionacp.MethodSubmit,
+		legionacp.SubmitParams{SessionID: sid.String(), DeliveryID: "queued", Prompt: []acp.ContentBlock{acp.TextBlock("queued")}})
+	if submitted.Seq <= poisonSeq || submitted.QuarantineReason != why {
+		t.Fatalf("async input wasn't acknowledged as queued: %+v", submitted)
+	}
+	if err := r.log.ClearQuarantine(r.ctx, sid, event.Person(testOwner), "repair completed"); err != nil {
 		t.Fatal(err)
 	}
 	c.waitUntil("the live release notification", func() bool {

@@ -133,9 +133,14 @@ func (c *conn) submit(ctx context.Context, actor event.Actor, p legionacp.Submit
 		return legionacp.SubmitResult{}, err
 	}
 	c.own(in.DeliveryID)
+	var reason string
+	opts.ObservedQuarantine = &reason
 	seq, dup, err := c.appendPrompt(ctx, sid, actor, in, opts)
 	if err != nil {
 		return legionacp.SubmitResult{}, err
+	}
+	if reason != "" {
+		return legionacp.SubmitResult{Seq: seq, Dup: dup, QuarantineReason: reason}, nil
 	}
 	turn, err := c.turnAt(ctx, sid, seq)
 	if err != nil {
@@ -151,8 +156,7 @@ func (c *conn) closeSession(ctx context.Context, actor event.Actor, p legionacp.
 	if err != nil {
 		return legionacp.Committed{}, err
 	}
-	seq, dup, err := c.appendRequest(ctx, sid, actor, event.KindCloseRequested, event.CloseRequested{DeliveryID: p.DeliveryID, Reason: p.Reason}, sessionlog.AppendOpts{})
-	return legionacp.Committed{Seq: seq, Dup: dup}, err
+	return c.appendCommitted(ctx, sid, actor, event.KindCloseRequested, event.CloseRequested{DeliveryID: p.DeliveryID, Reason: p.Reason})
 }
 
 // setWorkspace commits the session's workspace from now on; the driver reads it before its next
@@ -170,8 +174,7 @@ func (c *conn) setWorkspace(ctx context.Context, actor event.Actor, p legionacp.
 	if p.Workspace != nil {
 		body.Workspace = &event.WorkspaceRef{ExecutorID: p.Workspace.ExecutorID, Dir: p.Workspace.Dir}
 	}
-	seq, dup, err := c.appendRequest(ctx, sid, actor, event.KindWorkspaceSet, body, sessionlog.AppendOpts{})
-	return legionacp.Committed{Seq: seq, Dup: dup}, err
+	return c.appendCommitted(ctx, sid, actor, event.KindWorkspaceSet, body)
 }
 
 // steer is MethodSteering as a submit of a wake input. With idleBehavior promptRequired the log
@@ -201,6 +204,8 @@ func (c *conn) steer(ctx context.Context, actor event.Actor, p legionacp.Steerin
 		return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}, nil
 	case err != nil:
 		return legionacp.SteeringResult{}, err
+	case res.QuarantineReason != "":
+		return legionacp.SteeringResult{Outcome: legionacp.OutcomeStartedNewTurn, QuarantineReason: res.QuarantineReason}, nil
 	case res.JoinedTurn != 0 || opts.IfBusy:
 		return legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil
 	}
@@ -272,8 +277,13 @@ func (c *conn) compact(ctx context.Context, actor event.Actor, p legionacp.Compa
 	default:
 		return legionacp.Committed{}, invalidParams("compaction method %q is none the harness knows", method)
 	}
-	seq, dup, err := c.appendRequest(ctx, sid, actor, event.KindCompactRequested, event.CompactRequested{DeliveryID: p.DeliveryID, Method: event.Method(p.Method)}, sessionlog.AppendOpts{})
-	return legionacp.Committed{Seq: seq, Dup: dup}, err
+	return c.appendCommitted(ctx, sid, actor, event.KindCompactRequested, event.CompactRequested{DeliveryID: p.DeliveryID, Method: event.Method(p.Method)})
+}
+
+func (c *conn) appendCommitted(ctx context.Context, sid uuid.UUID, actor event.Actor, kind event.Kind, body any) (legionacp.Committed, error) {
+	var reason string
+	seq, dup, err := c.appendRequest(ctx, sid, actor, kind, body, sessionlog.AppendOpts{ObservedQuarantine: &reason})
+	return legionacp.Committed{Seq: seq, Dup: dup, QuarantineReason: reason}, err
 }
 
 func (c *conn) history(ctx context.Context, actor event.Actor, p legionacp.HistoryParams) (legionacp.HistoryResult, error) {

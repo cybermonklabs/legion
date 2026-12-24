@@ -22,7 +22,7 @@ import (
 )
 
 func TestTwoDriversSetAsideOnePoisonedSession(t *testing.T) {
-	for _, kind := range []string{"future kind", "future version", "malformed input", "panic loading", "panic modeling"} {
+	for _, kind := range []string{"future kind", "future version", "malformed input", "panic loading"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t, rigOptions{lease: 2 * time.Second})
@@ -58,10 +58,7 @@ func TestTwoDriversSetAsideOnePoisonedSession(t *testing.T) {
 					}
 				}
 			}
-			r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
-				if kind == "panic modeling" && req.lastUser() == "trigger the bad session" {
-					panic("this value is not a client diagnostic")
-				}
+			r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
 				return say("healthy session finished"), nil
 			}
 			switch kind {
@@ -140,7 +137,7 @@ func TestTwoDriversSetAsideOnePoisonedSession(t *testing.T) {
 			// The operator corrects the stored layout, then releases it without replacing its input.
 			if kind == "malformed input" {
 				restore()
-				if err := r.log.ClearQuarantine(testwait.Context(t), bad, testOwner); err != nil {
+				if err := r.log.ClearQuarantine(testwait.Context(t), bad, testOwner, "repaired the input encoding"); err != nil {
 					t.Fatal(err)
 				}
 				r.await(bad, "the released session to finish", turnEnded(1))
@@ -290,5 +287,29 @@ func TestShutdownReleasesLeaseDuringBlockedResume(t *testing.T) {
 	h := r.head(sid)
 	if h.Epoch != 1 || h.LeaseOwner != "" || h.FaultCount != 0 {
 		t.Fatalf("shutdown kept or charged the lease: epoch %d owner %q count %d", h.Epoch, h.LeaseOwner, h.FaultCount)
+	}
+}
+
+func TestModelWorkerPanicEndsAnAttemptWithoutQuarantine(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.lastUser() == "fault" {
+			panic("uncommitted provider response")
+		}
+		return say("recovered"), nil
+	}
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.start("driver", nil)
+	r.send(sid, "first", "fault")
+	first := decode[event.TurnEnded](t, r.await(sid, "the failed model turn to end", turnEnded(1)))
+	if first.Code != event.CodeProviderError {
+		t.Fatalf("model panic ended with %s, want provider_error", first.Code)
+	}
+	r.send(sid, "second", "ordinary request")
+	second := decode[event.TurnEnded](t, r.await(sid, "the next turn to finish", turnEnded(2)))
+	if h := r.head(sid); second.Code != event.CodeDone || h.FaultCount != 0 || h.QuarantineReason != "" {
+		t.Fatalf("model panic damaged later work: code=%s count=%d reason=%q", second.Code, h.FaultCount, h.QuarantineReason)
 	}
 }
