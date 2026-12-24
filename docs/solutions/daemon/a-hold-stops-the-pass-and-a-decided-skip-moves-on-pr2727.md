@@ -7,7 +7,7 @@ tags:
   - waiting-line
   - regression-test
 date: 2026-11-03
-status: superseded in part — the admission pass now passes a held candidate over as it passes one that waits: the held candidate keeps its place, the pass goes on down the line, and the first pass after its last hold releases promotes it, so a free slot goes to the next issue in rank order that can start; the rules on two overlapping holds, on asserting the intermediate state and on proving the seed reaches the list the loop walks stand
+status: superseded in part — the admission pass now passes a held candidate over as it passes one that waits: the held candidate keeps its place, the pass goes on down the line, and from the first pass after its last hold releases it takes the next free slot ahead of the issues behind it, so a free slot goes to the next issue in rank order that can start (`TestAHeldRootKeepsItsPlaceWhileTheRootsBehindItTakeTheFreeSlots`, which the test named below became); the rules on two overlapping holds, on asserting the intermediate state and on proving the seed reaches the list the loop walks stand
 module: packages/daemon
 related_issues:
   - "sjawhar/legion#2727"
