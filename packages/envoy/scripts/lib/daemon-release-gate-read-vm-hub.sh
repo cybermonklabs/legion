@@ -10,7 +10,7 @@ vm_hub() {
     printf 'UNKNOWN: envoy: cannot read the head of %s: %s\n' "$deployment" "$(first_line "$work/err")"
     return 1
   fi
-  if ! [[ $hub_head =~ ^[0-9a-f]{40}$ ]]; then
+  if ! [[ $hub_head =~ ^([0-9a-f]{64}|[0-9a-f]{40})$ ]]; then
     printf 'UNKNOWN: envoy: GitHub answered %s for the head of %s, which is no commit id\n' "$(printable "$hub_head")" "$deployment"
     return 1
   fi
