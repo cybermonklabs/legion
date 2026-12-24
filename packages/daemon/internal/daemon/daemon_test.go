@@ -77,7 +77,12 @@ func testDSN(t *testing.T) string {
 	if clone, ok := testClones.Load(t); ok {
 		return clone.(string)
 	}
-	clone := testpg.Clone(t, "legion_daemon_run")
+	var clone string
+	if fixture := os.Getenv("LEGION_E2E_PARENT_WAITS_TEMPLATE"); fixture != "" {
+		clone = testpg.ClonePrepared(t, "legion_daemon_run", fixture)
+	} else {
+		clone = testpg.Clone(t, "legion_daemon_run")
+	}
 	testClones.Store(t, clone)
 	t.Cleanup(func() { testClones.Delete(t) })
 	return clone
@@ -2061,7 +2066,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 			}
 		})
 	})
-	github := workflowBranchGitHub(t, branchCreated)
+	github := workflowBranchGitHub(t, branchExists)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
@@ -2080,6 +2085,9 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 			}
 		case <-time.After(15 * time.Second):
 			t.Error("daemon did not stop")
+		}
+		if got := github.created(); len(got) != 0 {
+			t.Errorf("GitHub saw ref creation requests %+v, want none while admitting %s", got, key)
 		}
 	})
 
@@ -2107,27 +2115,28 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	for deadline := time.Now().Add(60 * time.Second); ; {
-		if creates := github.created(); len(creates) > 0 {
-			if want := "refs/heads/legion/" + key; creates[0].ref != want {
-				t.Fatalf("the GitHub stand-in's first create is of %s, want %s", creates[0].ref, want)
-			}
-			readsMu.Lock()
-			read := slices.Clone(reads)
-			readsMu.Unlock()
-			if !slices.Equal(read, []string{"9015"}) {
-				t.Fatalf("the reads of %s's events by id = %v, want one, of the delivered event 9015, and none for the issue view", key, read)
-			}
-			admitted := issueInStore(t, cfg.PostgresDSN, key)
-			if admitted == nil || admitted.Title != viewTitle {
-				t.Fatalf("the admitted record of %s = %+v, want the title %q of Dispatch's view of it", key, admitted, viewTitle)
-			}
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the GitHub stand-in saw no create of %s's branch", key)
-		}
-		time.Sleep(50 * time.Millisecond)
+	readsMu.Lock()
+	read := slices.Clone(reads)
+	readsMu.Unlock()
+	if !slices.Equal(read, []string{"9015"}) {
+		t.Fatalf("the reads of %s's events by id = %v, want one, of the delivered event 9015, and none for the issue view", key, read)
+	}
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the daemon's store: %v", err)
+	}
+	defer st.Close()
+	var title string
+	var queuedBranch bool
+	if err := st.Pool().QueryRow(ctx, `select title, exists (select 1 from outbox where issue = $1 and kind = 'issue_branch')
+		from issues where key = $1`, key).Scan(&title, &queuedBranch); err != nil {
+		t.Fatalf("read the admitted record of %s: %v", key, err)
+	}
+	if title != viewTitle {
+		t.Errorf("the admitted record of %s has title %q, want %q from Dispatch's view", key, title, viewTitle)
+	}
+	if queuedBranch {
+		t.Errorf("admission queued a branch write for %s, want none", key)
 	}
 }
 
@@ -2432,9 +2441,6 @@ func TestTheDaemonSuppliesThePaneLegionExecutable(t *testing.T) {
 	}
 }
 
-// dispatch_token_broker reaches the tmux runtime, which then gives each Oh My Pi pane a Dispatch
-// identity of its own at the secrets broker in place of the shared token file; a deployment without
-// it tells the runtime nothing of a broker.
 func TestTheTmuxOptionsCarryTheDispatchTokenBroker(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, DispatchURL: "https://dispatch.example", DispatchTokenBroker: true}
@@ -2447,10 +2453,6 @@ func TestTheTmuxOptionsCarryTheDispatchTokenBroker(t *testing.T) {
 	}
 }
 
-// Under dispatch_token_broker the runtime sets the broker variables on each Oh My Pi pane itself, so
-// `legion config check` refuses a runtime.tmux.pane_env that names one, with the sentence it gives
-// every other name the runtime sets. Without the setting the runtime sets none of them, and the same
-// pane_env passes.
 func TestTheConfigCheckUnderTheDispatchBrokerRefusesABrokerPaneVariable(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

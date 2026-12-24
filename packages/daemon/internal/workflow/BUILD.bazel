@@ -51,12 +51,12 @@ go_library(
 go_test(
     name = "workflow_test",
     size = "medium",  # keep
-    timeout = "eternal",  # keep
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
         anchored(_SOURCE_WALK),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/workflow/workflow_test.tsv",
     data = [
         "handoff_line_extract.txt",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
