@@ -288,6 +288,8 @@ async function startSession(
     readonly subagentDirect?: boolean;
     readonly watchAgentParking?: boolean;
     readonly probeTaskThreads?: boolean;
+    readonly env?: Readonly<Record<string, string>>;
+    readonly extensions?: readonly string[];
   } = {}
 ): Promise<CardSession> {
   const {
@@ -497,6 +499,7 @@ export default function (pi) {
       );
       loaded.push(probe);
     }
+    loaded.push(...(options.extensions ?? []));
     return loaded;
   };
 
@@ -520,6 +523,7 @@ export default function (pi) {
           DISPATCH_URL: base,
           DISPATCH_TOKEN,
           ...(holdStartup ? { ENVOY_PASS_DEADLINE_MS: String(Math.floor(timeLeft())) } : {}),
+          ...options.env,
         },
         args,
         onFrame: (frame) => {

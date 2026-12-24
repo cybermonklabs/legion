@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { createConnection } from "node:net";
 import { join } from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
@@ -7,9 +6,12 @@ import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { z } from "zod";
 import { UNAVAILABLE } from "../src/admission-socket";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "../src/envoy-session";
+import {
+  admissionAnswer as answer,
+  admissionRequest as request,
+} from "../test/admission-socket-client";
 import { bootConsumer, peer, SESSION } from "../test/consumer-delivery-session";
 import { ledgerSeam, settle, useExtensionHarness } from "../test/extension-harness";
 import { inRow, response as jsonResponse, pushNatsStatus } from "../test/listener-stand-in";
@@ -18,34 +20,6 @@ useExtensionHarness();
 const socketScratch = temporaryDirectories("admit", {
   root: socketRoot("admission test", (root) => socketPathRefusal(join(root, "admit-XXXXXX", "s"))),
 });
-
-const response = z.object({
-  turn_running: z.boolean(),
-  background_jobs: z.number().int().nonnegative(),
-  earliest_wakeup: z.number().int().nullable(),
-  mailbox_attached: z.boolean(),
-});
-
-async function answer(path: string, command: string): Promise<string> {
-  const socket = createConnection(path, () => socket.write(`${command}\n`));
-  socket.setEncoding("utf8");
-  try {
-    const { promise, resolve, reject } = Promise.withResolvers<string>();
-    let body = "";
-    socket.on("data", (chunk) => {
-      body += chunk;
-    });
-    socket.once("end", () => resolve(body));
-    socket.once("error", reject);
-    return await settled(`the admission socket's ${command} response`, promise);
-  } finally {
-    socket.destroy();
-  }
-}
-
-async function request(path: string, command: string) {
-  return response.parse(JSON.parse(await answer(path, command)));
-}
 
 test(
   "PID 1 can hold a relayed card without starting a turn and then let it through once",
