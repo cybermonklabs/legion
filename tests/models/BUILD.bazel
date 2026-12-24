@@ -37,6 +37,14 @@ filegroup(
     visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
 )
 
+# keep
+filegroup(
+    name = "airlock_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/internal/cipher/proxyrules:__pkg__"],
+)
+
 _MANIFEST_READS = _CATALOG_READS + [
     "//:go_work",
     "//packages/envoy/internal/mergestate:all_files",
@@ -51,10 +59,7 @@ filegroup(
     name = "model_reads",
     testonly = True,
     srcs = _MANIFEST_READS + ["matrix-leg.sh"],
-    visibility = [
-        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
-        "//packages/envoy/internal/mergestate:__pkg__",
-    ],
+    visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
 )
 
 # keep
@@ -109,7 +114,10 @@ with_tools_test(
             "--",
             "quint",
             "typecheck",
-            "tests/models/%s/%s_checks.qnt" % (model, model.replace("-", "_")),
+            "tests/models/%s/%s_checks.qnt" % (
+                model,
+                model.replace("-", "_"),
+            ),
         ],
         data = ["//:bazel_pins"] + glob([model + "/*.qnt"]),
         deadline = 60,

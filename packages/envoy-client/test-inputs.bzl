@@ -2,6 +2,11 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_test")
 
 def _test_inputs_impl(ctx):
     files = {file.short_path: file for file in ctx.files.candidates + ctx.files.roots}
+    packages = {}
+    for entry, import_name in ctx.attr.packages.items():
+        for file in entry[DefaultInfo].files.to_list():
+            files[file.short_path] = file
+        packages[import_name] = entry.label.package
     reads = {}
     for entry in ctx.attr.reads:
         paths = entry[DefaultInfo].files.to_list()
@@ -17,6 +22,7 @@ def _test_inputs_impl(ctx):
         "generated": [file.path for file in ctx.files.generated],
         "out": out.path,
         "packagePath": ctx.label.package,
+        "packages": packages,
         "reads": reads,
         "roots": [file.short_path for file in ctx.files.roots],
     }))
@@ -35,6 +41,7 @@ _test_inputs = rule(
     attrs = {
         "candidates": attr.label_list(allow_files = True),
         "generated": attr.label_list(),
+        "packages": attr.label_keyed_string_dict(allow_files = True),
         "reads": attr.label_keyed_string_dict(allow_files = True),
         "roots": attr.label_list(allow_files = True),
         "_bun": attr.label(default = "@bun//:bun", cfg = "exec", allow_single_file = True),
@@ -42,12 +49,13 @@ _test_inputs = rule(
     },
 )
 
-def envoy_bun_test(name, srcs, candidates, reads, api = False, **kwargs):
+def envoy_bun_test(name, srcs, candidates, reads, api = False, packages = {}, **kwargs):
     inputs = name + "_inputs"
     _test_inputs(
         name = inputs,
         candidates = candidates + ["package.json"],
         generated = [API_GENERATED] if api else [],
+        packages = packages,
         reads = reads,
         roots = srcs,
         testonly = True,

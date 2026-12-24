@@ -88,7 +88,9 @@ go_test(
     data = [
         "//packages/envoy/internal/cipherclient:testdata/gcloud-credential-case-distinct-headers.json",
     ],  # keep
+    deadline = 60,  # keep
     embed = [":gcp"],
+    shared_inner = True,  # keep
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/policy",
@@ -141,5 +143,6 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    shared = True,
     tags = ["exclusive-if-local"],
 )
