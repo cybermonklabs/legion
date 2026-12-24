@@ -23,7 +23,9 @@ import { commentDeliveryFields, commentThreadPage } from "../../__tests__/commen
 import { holdNotifications } from "../../__tests__/commits";
 import { displayTree } from "../../__tests__/display-trees";
 import {
+  everyTurnMounted,
   type Lists,
+  mountedTurn,
   newQueryClient,
   STOPPED_NOTES,
   stubLists,
@@ -278,9 +280,8 @@ test("a draft stays mounted when a new question pushes its card off a full page"
   const client = newQueryClient();
   const view = render(tab({}, true, client));
   try {
-    const question = await screen.findByText(oldest.question);
-    const turn = question.closest<HTMLElement>("[data-turn]");
-    if (turn === null) throw new Error("expected the question's card");
+    await screen.findByText(oldest.question);
+    const turn = await mountedTurn(`ask:${oldest.id}`);
     await user.click(within(turn).getByRole("button", { name: "Write a reply" }));
     const draft = await within(turn).findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     await user.type(draft, "Keep this draft with the question");
@@ -1058,6 +1059,7 @@ test("an attempt a post's delete ended offers no Retry or mode change, and a sta
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
+    await everyTurnMounted();
     await screen.findByText(wholeText("session:worker… · Ended by the post's delete"));
     expect(
       screen.queryByText(wholeText(`session:worker… · failed · ${DELETED_POST_DELIVERY_ERROR}`))
@@ -3826,11 +3828,7 @@ test("a message that is nothing but a reference shows its card", async () => {
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
 
   try {
-    const turn = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>('[data-turn="message:message-1"]');
-      if (found === null) throw new Error("the turn has not rendered");
-      return found;
-    });
+    const turn = await mountedTurn("message:message-1");
     const cards = await within(turn).findByRole("region", { name: "References" });
     expect(
       within(cards)
@@ -3876,11 +3874,7 @@ test("a Conversation turn links the `#q2` the question map of its message names"
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
 
   try {
-    const turn = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>('[data-turn="message:message-1"]');
-      if (found === null) throw new Error("the turn has not rendered");
-      return found;
-    });
+    const turn = await mountedTurn("message:message-1");
     const link = await waitFor(() => {
       const found = turn.querySelector<HTMLElement>("a[data-dispatch-ref]");
       if (found === null) throw new Error("the `#q2` is still plain text");
@@ -3910,8 +3904,8 @@ test("the Conversation marks an edited message and reads a deleted one as delete
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const turn = await screen.findByText("Body of message-1");
-    const card = turn.closest("[data-turn]") as HTMLElement;
+    await screen.findByText("Body of message-1");
+    const card = await mountedTurn("message:message-1");
     expect(card.textContent).toContain("edited");
     await waitFor(() => expect(card.textContent).toContain("Deleted by alice"));
     expect(card.textContent).not.toContain("Body of message-2");

@@ -166,11 +166,30 @@ export const commentB = conversationComment("comment-b", "Comment B", "2026-09-2
 });
 
 export function listTurn(id: string): HTMLElement {
-  const found = [...document.querySelectorAll<HTMLElement>(`[data-turn="comment:${id}"]`)].find(
-    (element) => element.closest('[role="dialog"]') === null
-  );
+  const found = [
+    ...document.querySelectorAll<HTMLElement>(
+      `[data-turn="comment:${id}"]:not([data-turn-deferred])`
+    ),
+  ].find((element) => element.closest('[role="dialog"]') === null);
   if (found === undefined) throw new Error(`expected ${id}'s turn`);
   return found;
+}
+
+export function mountedTurn(id: string): Promise<HTMLElement> {
+  return waitFor(() => {
+    const found = document.querySelector<HTMLElement>(
+      `[data-turn="${id}"]:not([data-turn-deferred])`
+    );
+    if (found === null) throw new Error(`expected ${id}'s turn to mount`);
+    return found;
+  });
+}
+
+export async function everyTurnMounted(): Promise<void> {
+  await waitFor(() => {
+    expect(document.querySelector("[data-turn]")).not.toBeNull();
+    expect(document.querySelector("[data-turn-deferred]")).toBeNull();
+  });
 }
 
 export interface BodyRead {

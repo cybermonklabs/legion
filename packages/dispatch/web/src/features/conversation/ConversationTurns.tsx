@@ -85,7 +85,7 @@ const ConversationTurn = memo(function ConversationTurn(props: DrawnTurnProps): 
     <HeldUntilNear
       cards={props.cards}
       deferred={props.deferred}
-      first={props.first && offscreen === undefined}
+      first={props.first}
       id={props.item.id}
       offscreen={offscreen}
       soon={props.eager}
