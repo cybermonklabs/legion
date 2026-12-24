@@ -106,7 +106,8 @@ The directory is relative to the repository root; optional `.` and empty path co
 Before the steps run, the Job reads the Go test rules of those packages in the tested checkout.
 It builds the declared standalone fixtures for the `legion`, `dispatch`, and `quality` commands, the stock GitHub CLI programs, and the pinned database programs for `ompsessions`.
 It also builds the change-base migration fixture and the Legion executable declared by the stream tests.
-Apart from the NATS helper variables `LEGION_TEST_NATS_IMAGE_HELPER` and `TESTNATS_SERVER_<release>`, which the runner points at its own NATS image helper and nats-server (below), the Job leaves every other declared Bazel runfile variable unset, so those tests run as they do outside Bazel.
+The runner sets three declared Bazel runfile variables itself: `LEGION_PREPUSH_STRACE` (above), `LEGION_TEST_NATS_IMAGE_HELPER` (below), and `TESTNATS_SERVER_<release>` for the staged nats-server release (below).
+The Job leaves every other declared Bazel runfile variable unset, so those tests run as they do outside Bazel.
 If the Job cannot supply a required fixture variable, it names the variable and its Bazel label and stops the affected step without a Go test result.
 Fixture builds keep the downloader configuration that the tested checkout's root `.bazelrc` sets on a plain `common` or `build` line, not on a `build:<config>` line or in an imported file.
 Otherwise the Job passes its own staged copy of `downloader.cfg` to Bazel `build` and `cquery`, so older commits still use the shared mirrors.
