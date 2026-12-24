@@ -46,8 +46,13 @@ func storeBoardTimelines(t *testing.T, eventStore *telemetrytest.Store, now time
 
 func newBoardNumbersRig(t *testing.T) http.Handler {
 	t.Helper()
-	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	eventStore.Migrate(t)
+	options := telemetrytest.EnvOptions()
+	options.WithoutCI = true
+	eventStore := telemetrytest.Start(t, options)
+	eventStore.MigrateSchema(t)
+	if err := eventStore.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM STOP VIEW events.issue_timeline_rows_refresh"); err != nil {
+		t.Fatalf("stop background refresh of the directly seeded timelines: %v", err)
+	}
 	eventStore.GrantReaders(t)
 	now := time.Now().UTC()
 	storeBoardTimelines(t, eventStore, now)
