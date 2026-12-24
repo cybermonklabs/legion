@@ -229,7 +229,7 @@ func (o guardOutcome) requireRefused(t *testing.T, want ...string) {
 		}
 		return
 	}
-	for _, text := range append(want, "migrations refused, none applied") {
+	for _, text := range slices.Concat(want, []string{"migrations refused, none applied"}) {
 		if !strings.Contains(o.err.Error(), text) {
 			t.Errorf("the refusal does not name %q:\n%v", text, o.err)
 		}
@@ -996,7 +996,7 @@ func (o guardOutcome) requireRefusedAtTheStatement(t *testing.T, applied int, st
 	if !slices.ContainsFunc(want, func(w string) bool { return strings.Contains(w, guardBeforeMerge) }) {
 		read = append(read, "the runner measured the table right before the statement", "above the store's large-table bound", "store.SupersededMigrations")
 	}
-	for _, text := range append(want, read...) {
+	for _, text := range slices.Concat(want, read) {
 		if !strings.Contains(o.err.Error(), text) {
 			t.Errorf("the refusal does not name %q:\n%v", text, o.err)
 		}
