@@ -1,12 +1,12 @@
 diff --git a/tests/models/delivery-promise/delivery_promise.qnt b/tests/models/delivery-promise/delivery_promise.qnt
 --- a/tests/models/delivery-promise/delivery_promise.qnt
 +++ b/tests/models/delivery-promise/delivery_promise.qnt
-@@ -801,7 +801,7 @@
+@@ -807,7 +807,7 @@
          clients' = written._2,
          fanout' = {
            ...fanout, copyFences: copyFences, barredFrom: barredFrom,
--          rebuildAt: rebuildFromCopy(kept), rebuildTo: boundary(p), contextRecordsThrough: stream.length(),
-+          rebuildAt: fanout.cp.seq + 1, rebuildTo: boundary(p), contextRecordsThrough: stream.length(),
+-          rebuildAt: rebuildFromCopy(kept), rebuildTo: stream.length() + 1, contextRecordsThrough: stream.length(),
++          rebuildAt: fanout.cp.seq + 1, rebuildTo: stream.length() + 1, contextRecordsThrough: stream.length(),
          },
        } else all {
          mailbox' = { sid: mailbox.sid + 1, restoredThrough: k, fences: fences, items: kept },
