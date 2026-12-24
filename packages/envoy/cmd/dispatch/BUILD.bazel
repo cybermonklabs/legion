@@ -464,6 +464,18 @@ _DISPATCH_TEST_PARTS = [
             tools = [],
         ),
     ),
+    dict(
+        cases = ["TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep"],
+        rule = dict(
+            name = "dispatch_ci_repair_wiring_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = ["//packages/envoy:go_tree"],
+            deadline = 60,
+            shared = True,
+        ),
+    ),
 ]
 
 go_test(

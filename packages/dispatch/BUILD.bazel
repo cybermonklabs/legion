@@ -1294,6 +1294,7 @@ bun_script_test(
         "e2e/visual-sandbox.sh",
         ":e2e_harness_data",
         ":e2e_visual_runtime",
+        "//packages/contracts:dispatch_openapi_v2_document",
     ] + glob(["e2e/__screenshots__/**"]),
     deadline = 210,
     directory = "packages/dispatch",
