@@ -325,15 +325,20 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 			if _, ok := task["needs"]; !ok {
 				task["needs"] = []any{}
 			}
+			if _, ok := task["sub_owner"]; !ok {
+				task["sub_owner"] = nil
+			}
+			task["text"], task["merges"], task["checkout"] = task["task_id"], false, nil
 			task["steps"], task["pull_requests"] = []any{}, []any{}
 		}
-		return map[string]any{"source": "architect", "plan_revision": 1, "tasks": tasks, "roles": []any{}, "dispositions": []any{}}
+		return map[string]any{"source": "architect", "plan_revision": 1, "document_ref": nil, "tasks": tasks, "roles": []any{}, "dispositions": []any{}}
 	}
 	requireWorkEngineStatus(t, send(source, "source", "plan_select", 0, plan(
 		map[string]any{"task_id": "original"}, map[string]any{"task_id": "unrelated"})), http.StatusOK)
 	qualified := func() map[string]any {
 		return map[string]any{"task_issue_key": source, "task_id": "original", "role": "implementer", "brief": "Run the original task",
-			"inputs": []any{}, "checkout": map[string]any{"repo": "example/project", "ref": "main"}}
+			"model": nil, "agent_key": nil, "work_label": "Original work", "inputs": []any{},
+			"checkout": engineevent.EngineCheckout{Repo: "example/project", Ref: "main"}}
 	}
 	refusedStart := func(reply *httptest.ResponseRecorder, resultKey, value string) {
 		t.Helper()
@@ -406,7 +411,8 @@ func TestAQualifiedRequestCreditsTheOriginalClaimedTask(t *testing.T) {
 	path := "/api/v2/issues/" + parent
 	rig.broker.Says("daemon", liveDaemonTokenOf(caller.jkt, "WORK"))
 	fact := engineevent.EngineSessionFactRequest{RequestID: uuid.NewString(), RunEpoch: 1, ModeEpoch: 1, ExpectedRevision: revision,
-		RequestIDOfSession: requestID, SessionAttempt: attempt, SessionID: new("worker"), Role: "implementer", State: "running", Cause: "first_turn"}
+		RequestIDOfSession: requestID, SessionAttempt: attempt, SessionID: new("worker"), AgentKey: new("worker"),
+		Role: "implementer", State: "running", Cause: "running"}
 	requireWorkEngineStatus(t, rig.serve(caller.presenting(t, http.MethodPost, path+"/session-facts", "daemon", fact)), http.StatusOK)
 	dropNeed := func(revision int) {
 		t.Helper()
