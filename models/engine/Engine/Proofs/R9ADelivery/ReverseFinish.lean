@@ -38,6 +38,10 @@ private theorem noReverseDrainDepartureSuccessor (r : Runner Original) (b : Boun
 
 noncomputable section
 
+-- The literal states reduce the actual composed prefix, including its table writes.
+set_option maxHeartbeats 2000000
+set_option maxRecDepth 1024
+
 private def root : EscalationKey := ⟨0, 0⟩
 private def heldSlot : Admission.Reservation := ⟨3, root, ⟨1, 0⟩, .needsGrant⟩
 private def readerAttempt : Attempt := ⟨root, .architect, .running⟩
@@ -430,7 +434,7 @@ private def received : RuleRunner.SenderState :=
 private def tapeEvent (n : Nat) : RuleRunner.Event :=
   if n < 17 then lateReverseTapeEvent n
   else if n = 17 then .drain (.fence 0 .a1)
-  else if n < 23 then .drain (.complete 0 (ordinaryAddresses[n-18]'(by
+  else if early : n < 23 then .drain (.complete 0 (ordinaryAddresses[n-18]'(by
     change n - 18 < 5
     omega)))
   else match n with
@@ -520,35 +524,35 @@ private theorem clockStep (s : RuleRunner.State) (n : Nat) {limits : Limits}
     (noRelease : s.native.pendingRelease = none) (gap : s.gap = none) (mode : s.modeIssue = none)
     (noWorker : ∀ id key, (world s).daemon.attempts id ≠ some ⟨key, .worker, .running⟩) :
     RuleRunner.Step Original (clockSample s n) .daemon (.fleet .tick) (clockSample s (n+1)) := by
-  let from := clockSample s n
-  let after := {from.fleet with now := from.fleet.now+1}
-  let tick : RuleRunner.State := {from with fleet := after, native := from.native.captureFleet from.fleet .tick after}
-  have step : RuleRunner.Step Original from .daemon (.fleet .tick) tick := by
-    refine .fleet from (.native (.tick from.fleet)) (by intro i h; rw [show from.modeIssue = none from mode] at h; cases h)
+  let sample := clockSample s n
+  let after := {sample.fleet with now := sample.fleet.now+1}
+  let tick : RuleRunner.State := {sample with fleet := after, native := sample.native.captureFleet sample.fleet .tick after}
+  have step : RuleRunner.Step Original sample .daemon (.fleet .tick) tick := by
+    refine .fleet sample (.native (.tick sample.fleet)) (by intro i h; rw [show sample.modeIssue = none from mode] at h; cases h)
       gap trivial (Or.inl rfl) ?_ ?_
-    · simp [RuleRunner.Rules.permitsNativeFleet, configured, RuleRunner.Rules.allowsNormal, quiet, from, clockSample]
-    · rw [RuleRunner.Rules.permitsDrainFleet, show from.native.limits = some limits from configured]
+    · simp [RuleRunner.Rules.permitsNativeFleet, configured, RuleRunner.Rules.allowsNormal, quiet, sample, clockSample]
+    · rw [RuleRunner.Rules.permitsDrainFleet, show sample.native.limits = some limits from configured]
       exact ⟨fun _ row found => ⟨row, found, rfl, rfl⟩, (by rintro _ ⟨kind, id⟩ _ h; cases kind <;> cases h),
         (by rintro _ ⟨kind, id⟩ h; cases kind <;> cases h)⟩
-  have meters : NativeTiming.meters from.fleet from.native.spent after.now = from.native.spent := by
+  have meters : NativeTiming.meters sample.fleet sample.native.spent after.now = sample.native.spent := by
     funext id
     unfold NativeTiming.meters
-    cases present : (world from).daemon.attempts id with
+    cases present : (world sample).daemon.attempts id with
     | none => rfl
     | some attempt =>
       obtain ⟨key, role, phase⟩ := attempt
       cases role <;> cases phase <;> first | exact (noWorker id key present).elim | rfl
-  have drain : from.native.drain.afterFleet from.fleet .tick after = from.native.drain :=
+  have drain : sample.native.drain.afterFleet sample.fleet .tick after = sample.native.drain :=
     NativeDrain.afterFleetUnchanged (by rintro _ ⟨kind, _⟩; cases kind <;> exact ⟨rfl, rfl⟩)
-  have sameNative : tick.native = from.native := by
-    have absent : from.native.pendingRelease = none := noRelease
+  have sameNative : tick.native = sample.native := by
+    have absent : sample.native.pendingRelease = none := noRelease
     simp [tick, RuleRunner.NativeState.captureFleet, RuleRunner.NativeState.afterFleet, drain,
       NativeDuties.State.captureFleet, NativeChoice.observesFleet, absent, meters]
-    generalize from.native = native at absent ⊢
+    generalize sample.native = native at absent ⊢
     cases native
     simp_all
   have same : tick = clockSample s (n+1) := by
-    change ({from with fleet := after, native := tick.native} : RuleRunner.State) = clockSample s (n+1)
+    change ({sample with fleet := after, native := tick.native} : RuleRunner.State) = clockSample s (n+1)
     rw [sameNative]
     rfl
   rwa [same] at step
@@ -727,12 +731,12 @@ private theorem onlyEndedAttempt (merge : OpaqueMerge.State) (n id : Nat) {a : A
 private theorem tailNoReader (merge : OpaqueMerge.State) (n id : Nat) (key : EscalationKey) :
     ¬ (world (tailSample merge n)).currentArchitect key id := by
   intro live
-  cases (onlyEndedAttempt merge n id live.2).2
+  cases congrArg Attempt.phase (onlyEndedAttempt merge n id live.2).2
 
 private theorem tailNoPending (merge : OpaqueMerge.State) (n id : Nat) (ticket : StartClock) :
     ¬ (timed (tailSample merge n)).pending id ticket := by
   intro pending
-  cases (onlyEndedAttempt merge n id pending.2.2).2
+  cases congrArg Attempt.phase (onlyEndedAttempt merge n id pending.2.2).2
 
 private theorem tailNotWakeReady (merge : OpaqueMerge.State) (n issue : Nat) :
     ¬ (timed (tailSample merge n)).wakeReady issue := by
@@ -829,8 +833,16 @@ private theorem noAdmission (merge : OpaqueMerge.State) (n : Nat) {p action t}
     rcases reason with ⟨_, refused⟩ | ⟨row, atIssue, bad⟩
     · cases refused
     · obtain ⟨_, rfl⟩ := onlyRootIssue merge n 0 atIssue
-      simp [finalRow] at bad
-      exact bad rfl
+      rcases bad with different | status
+      · exact different rfl
+      · have active : finalRow.row.status = .in_progress := rfl
+        rw [active] at status
+        simp at status
+
+private theorem tailParentsEmpty (merge : OpaqueMerge.State) (n issue : Nat) :
+    (world (tailSample merge n)).dispatch.parents issue = none := by
+  change put (fun _ => none) 0 none issue = none
+  by_cases same : issue = 0 <;> simp [put, same]
 
 private theorem noEngine (merge : OpaqueMerge.State) (n : Nat) {part action t}
     (need : TimedNeed (.base (.engine action)))
@@ -843,14 +855,14 @@ private theorem noEngine (merge : OpaqueMerge.State) (n : Nat) {part action t}
     case nudgeArchitect =>
       obtain ⟨_, exactAttempt⟩ := onlyEndedAttempt merge n _ (by assumption : (world (tailSample merge n)).daemon.attempts _ =
         some ⟨_, .architect, .running⟩)
-      cases exactAttempt
+      cases congrArg Attempt.phase exactAttempt
     case commitAsk =>
       expose_names
       have matched : (world (tailSample merge n)).agents.personAskIntents id =
           (world (tailSample merge n)).dispatch.personAsks id := rfl
       exact absent fresh (matched.symm.trans authored)
-  case overdueChild => exact absent rfl ‹ParentDutyKey.current _ _›.1
-  case reportRepeatedFailure => exact absent rfl ‹ParentDutyKey.current _ _›.1
+  case overdueChild => exact absent (tailParentsEmpty merge n _) ‹ParentDutyKey.current _ _›.1
+  case reportRepeatedFailure => exact absent (tailParentsEmpty merge n _) ‹ParentDutyKey.current _ _›.1
   case commitDuty => exact absent rfl (by assumption)
   case refuseStaleDuty => exact absent rfl (by assumption)
   case rearmDuty => exact absent rfl (by assumption)
@@ -877,7 +889,7 @@ private theorem noTimed (merge : OpaqueMerge.State) (n : Nat) {part action t}
           obtain ⟨_, _, present, _⟩ := ‹(DispatchDuty.deliver report).effect.ready _›
           exact absent rfl present
         | commit obligation decision =>
-          obtain ⟨_, _, _, _, _, _, _, _, authored, _⟩ := ‹(DispatchDuty.commit obligation decision).effect.ready _›
+          obtain ⟨_, _, _, _, _, _, authored, _⟩ := ‹(DispatchDuty.commit obligation decision).effect.ready _›
           exact absent rfl authored
       all_goals exact absent rfl (by assumption)
     case terminal =>
@@ -920,7 +932,7 @@ private theorem noTimedOffer (merge : OpaqueMerge.State) (n : Nat) {p event labe
       · cases observed <;> simp [TimedNeed, DaemonHandler, DispatchHandler] at need
     case dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
   · have gap {s t : RuleRunner.State} {part e} (move : RuleRunner.Step Original s part (.gap e) t) :
-        ∃ cursor, s.gap = some cursor := by cases move; exact ⟨_, by assumption⟩
+        ∃ cursor, s.gap = some cursor := by cases move <;> exact ⟨_, by assumption⟩
     obtain ⟨_, found⟩ := gap step
     cases found
 
