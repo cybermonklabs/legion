@@ -67,7 +67,7 @@ type heldRegistration struct {
 func heldReconnectRun(t *testing.T, run int) int {
 	_, url := testnats.StartOnMemoryFilesystem(t)
 	rig, hold, _, client := heldReplyListenerOn(t, url)
-	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config)
+	relays, err := startSessionRelays(rig.deps.consumers, rig.harness.config, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}

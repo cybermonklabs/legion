@@ -11,7 +11,7 @@ import { createDecoder, readVarString, readVarUint } from "lib0/decoding";
 import { messageYjsSyncStep1, messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
-import { newFormKey, type PendingEdits, type PendingKey } from "../src/pending-edits";
+import { newFormKey, type PendingEdits, type PendingKey } from "../src/pending-rows";
 import { type PendingSync, type RefusalOutcome, startPendingSync } from "../src/pending-sync";
 import { FRAGMENT_NAME } from "../src/roots";
 import { readField } from "../src/sync-wire";

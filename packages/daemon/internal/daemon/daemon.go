@@ -172,12 +172,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("daemon: opening the store; a connection error that the next attempt can clear is tried again",
 		"attempts", openRetry.Attempts, "attemptLimit", openAttempt.String(), "firstWait", openRetry.Initial.String(),
 		"longestWait", openRetry.Max.String(), "longestTotal", storeOpenLongest(openRetry, openAttempt).String())
+	gate := pg.Gate{Project: cfg.Project, Deposed: deposed(o, log)}
 	var st *store.Store
 	var openFault *fault.Error
 	err = bootprobe.Run(pg.Track(ctx, pg.ClassBoot), "Postgres store", openRetry, log,
 		readinessAttempt(func(attempt context.Context) error {
 			var err error
-			st, err = store.OpenTraced(attempt, cfg.PostgresDSN, o.storeTracer)
+			st, err = store.OpenGated(attempt, cfg.PostgresDSN, gate, o.storeTracer)
 			openFault = fault.Postgres(fault.StoreOpen, err)
 			return err
 		}, openAttempt, func(error) bool { return openFault.Class == fault.Transient }))
@@ -196,7 +197,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		return err
 	}
-	st.Pool().UseProject(cfg.Project)
 	treelock.UseSerial(cfg.FactScope == config.FactScopeSerial)
 	hold, err := takeProjectHold(ctx, st, cfg.Project, o, log)
 	if err != nil {
@@ -224,17 +224,27 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.Close()
 		return fmt.Errorf("pre-migration boot checks: %w", context.DeadlineExceeded)
 	}
-	migrationCtx, cancelMigration := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), migrationTimeout)
-	applied, err := st.Migrate(migrationCtx)
-	cancelMigration()
-	if err != nil {
+	stopOrFail := func(message string, err error) error {
 		st.Close()
 		if ctx.Err() != nil {
-			log.Info("legion daemon stopped during database migrations", "project", cfg.Project)
+			log.Info(message, "project", cfg.Project)
 			return nil
 		}
 		return err
 	}
+	migrationCtx, cancelMigration := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), migrationTimeout)
+	applied, err := st.Migrate(migrationCtx)
+	cancelMigration()
+	if err != nil {
+		return stopOrFail("legion daemon stopped during database migrations", err)
+	}
+	taking, cancelTake := context.WithTimeout(pg.Track(ctx, pg.ClassBoot), projectLockSpan)
+	epoch, err := st.PG().TakeEpoch(taking)
+	cancelTake()
+	if err != nil {
+		return stopOrFail("legion daemon stopped while it took its project's leader epoch", err)
+	}
+	log.Info("legion daemon took the leader epoch of its project", "project", cfg.Project, "epoch", epoch.Epoch, "previous", epoch.Previous)
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
 	if err := st.RetireMergeForwardAtBoot(boot, cfg.Project); err != nil {

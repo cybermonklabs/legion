@@ -1379,7 +1379,7 @@ func TestProjectShowsWhatAReviewRoundWaitsOnFromGitHub(t *testing.T) {
 	concluded.ReviewsRequested, concluded.HeadChecks, concluded.EvidenceReadAt = new(0), record.HeadChecksConcluded, concluded.StateReadAt
 	premigration := draftHead("LEGION-214", 48)
 	premigration.StateReadAt = time.Time{}
-	invalidated := behind("LEGION-216", 50)
+	invalidated := draftHead("LEGION-216", 50)
 	invalidated.MergeState = record.MergeStateUnread
 	invalidated.MergeReadFence, invalidated.StateReadAt = read, time.Time{}
 	store := projectionStore{

@@ -1,0 +1,8 @@
+{
+  "properties": {
+    "instructions": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

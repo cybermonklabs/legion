@@ -205,6 +205,8 @@ func resumeText(issue record.Issue, at Standing) string {
 	return taskOpening(issue, at) + at.lines + at.pull + " Resume the existing phase work." + at.owners
 }
 
+// boot's start of a phase owner the project release stopped (startStoppedClaim), the merger
+// cutover repair and the ready catch-up.
 func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, s TaskScope) (string, error) {
 	return e.resumeTaskFrom(ctx, tx, s, nil)
 }
