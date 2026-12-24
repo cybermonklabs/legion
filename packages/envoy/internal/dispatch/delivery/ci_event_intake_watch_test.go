@@ -256,16 +256,22 @@ func TestTheIntakeExportsItsLagAndOldestPendingAge(t *testing.T) {
 	r.awaitBound()
 	r.publishDelivery(ciTestKind, "delivery-blocked", `{}`)
 	testwait.Until(t, "the first batch to block in its commit", func() (int64, bool) { return commits.Load(), commits.Load() == 1 })
+	const wantLag = 50
 	var last uint64
-	for i := range 50 {
+	for i := range ciFetchMax + wantLag {
 		last = r.publishDelivery(ciTestKind, fmt.Sprintf("delivery-pending-%d", i), `{}`)
 	}
-	testwait.Span(t, 2*time.Second, "the first message to grow 2 s old while the 50 wait")
+	testwait.Span(t, 2*time.Second, "the pending messages to grow 2 s old")
 	close(gates[0])
 	testwait.Until(t, "the second batch to block in its commit", func() (int64, bool) { return commits.Load(), commits.Load() == 2 })
+	// Lag counts messages not delivered yet, not the second batch held in its commit.
+	if info := r.consumer(); info.NumPending != wantLag || info.NumAckPending < ciFetchMax {
+		t.Fatalf("the second batch leaves %d undelivered and %d unacknowledged, want %d undelivered and at least %d unacknowledged",
+			info.NumPending, info.NumAckPending, wantLag, ciFetchMax)
+	}
 	lag, age := r.metricValue("envoy_dispatch_ci_intake_lag_messages"), r.metricValue("envoy_dispatch_ci_intake_oldest_pending_seconds")
-	if seconds, _ := strconv.Atoi(age); lag != "50" || seconds < 2 {
-		t.Errorf("the check after the first batch set lag %q and oldest pending age %q, want 50 and 2 s or more", lag, age)
+	if seconds, _ := strconv.Atoi(age); lag != strconv.Itoa(wantLag) || seconds < 2 {
+		t.Errorf("the watch before the second batch's commit set lag %q and oldest pending age %q, want %d undelivered and 2 s or more", lag, age, wantLag)
 	}
 	close(gates[1])
 	r.awaitApplied(last)
