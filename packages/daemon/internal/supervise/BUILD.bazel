@@ -261,6 +261,7 @@ go_test(
     embed = [":supervise"],
     services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
+    tools = ["jj"],  # keep
     deps = [
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",

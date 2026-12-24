@@ -172,6 +172,7 @@ type Runtime struct {
 	cacheBearers             map[string]string
 	gatewayClassBoot         atomic.Int64
 	marks                    rest.Interface
+	pool                     *warmPool
 }
 
 func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {
@@ -236,7 +237,7 @@ func checkSupervision(opts Options) error {
 }
 
 func configureProber(opts Options) (*Runtime, error) {
-	provisionBound := workspace.FetchBudget + workspace.CloneTimeout + workspace.CheckoutTimeout
+	provisionBound := workspace.ProvisionBound
 	longestStart := opts.BootTimeout
 	if keptVolume(issuePod{}, opts.Sandbox.MicroVM, false) {
 		longestStart = max(longestStart, keptVolumeAttachWait)
@@ -398,6 +399,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		originTips: opts.OriginTips,
 		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
+		pool: newWarmPool(),
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
@@ -450,6 +452,7 @@ func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
 		return err
 	}
 	go r.refreshGitHubCredentialsEvery(ctx, r.clock.NewTimer(r.gitHubRefresh), r.gitHubRefresh)
+	go r.keepWarmPoolEvery(ctx, warmPoolInterval)
 	return nil
 }
 
@@ -461,17 +464,17 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	services := c.informers.kube.CoreV1().Services(r.namespace)
 	r.sandboxFeed.resource, r.podFeed.resource, r.serviceFeed.resource = "Sandbox", "pod", "Service"
 	project := labelProject + "=" + r.project
-	r.sandboxes = r.informer(&r.sandboxFeed, c.informers.dyn, &unstructured.Unstructured{}, project,
+	r.sandboxes = r.informer(&r.sandboxFeed, c.informers.dyn, &unstructured.Unstructured{}, project, poolIssueIndexers(),
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			return sandboxes.List(ctx, o)
 		},
 		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) {
 			return sandboxes.Watch(ctx, o)
 		})
-	r.pods = r.informer(&r.podFeed, c.informers.kube, &corev1.Pod{}, project,
+	r.pods = r.informer(&r.podFeed, c.informers.kube, &corev1.Pod{}, project, nil,
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) { return pods.List(ctx, o) },
 		func(ctx context.Context, o metav1.ListOptions) (watch.Interface, error) { return pods.Watch(ctx, o) })
-	r.services = r.informer(&r.serviceFeed, c.informers.kube, &corev1.Service{}, "",
+	r.services = r.informer(&r.serviceFeed, c.informers.kube, &corev1.Service{}, "", nil,
 		func(ctx context.Context, o metav1.ListOptions) (k8sruntime.Object, error) {
 			return services.List(ctx, o)
 		},
@@ -510,8 +513,8 @@ func (r *Runtime) startInformers(ctx context.Context, c runtimeClients) error {
 	return nil
 }
 
-func (r *Runtime) informer(f *feed, client any, example k8sruntime.Object, selector string, list cache.ListWithContextFunc,
-	watchFn cache.WatchFuncWithContext,
+func (r *Runtime) informer(f *feed, client any, example k8sruntime.Object, selector string, indexers cache.Indexers,
+	list cache.ListWithContextFunc, watchFn cache.WatchFuncWithContext,
 ) cache.SharedIndexInformer {
 	selected := func(o metav1.ListOptions) metav1.ListOptions {
 		o.LabelSelector = selector
@@ -530,7 +533,7 @@ func (r *Runtime) informer(f *feed, client any, example k8sruntime.Object, selec
 		},
 	}
 	return cache.NewSharedIndexInformerWithOptions(cache.ToListWatcherWithWatchListSemantics(lw, client), example,
-		cache.SharedIndexInformerOptions{})
+		cache.SharedIndexInformerOptions{Indexers: indexers})
 }
 
 type feed struct {
@@ -672,7 +675,7 @@ func (r *Runtime) PodAt(addr netip.Addr) (runtime.CallerPod, bool) {
 		for _, ip := range held {
 			if parsed, err := netip.ParseAddr(ip.IP); err == nil && parsed.Unmap() == addr.Unmap() {
 				caller := runtime.CallerPod{UID: string(pod.UID)}
-				if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+				if issue, provisioned := podIssue(pod); provisioned {
 					caller.Issue = issue
 				} else if kind, err := podKindOf(pod.Labels); err == nil {
 					_, caller.Controller = kind.(controllerPod)
@@ -755,7 +758,7 @@ func (r *Runtime) locatorFor(token claim.Token, role claim.Role, uid types.UID, 
 		Claim:       token,
 		Incarnation: runtime.SandboxIncarnation(podUID, generation),
 		Sandbox: &runtime.SandboxLocator{
-			Namespace: r.namespace, Name: SandboxName(token), PodUID: podUID, Container: podContainer(role), Generation: generation,
+			Namespace: r.namespace, Name: r.sandboxOf(token), PodUID: podUID, Container: podContainer(role), Generation: generation,
 		},
 	}
 }
@@ -780,8 +783,8 @@ func (r *Runtime) checkLocator(loc runtime.Locator) error {
 		return fmt.Errorf("sandbox runtime: locator %s is a %s locator", loc.Claim, loc.Runtime)
 	case loc.Sandbox.Namespace != r.namespace:
 		return fmt.Errorf("sandbox runtime: locator %s is in namespace %s, not %s", loc.Claim, loc.Sandbox.Namespace, r.namespace)
-	case loc.Sandbox.Name != SandboxName(loc.Claim):
-		return fmt.Errorf("sandbox runtime: locator %s names sandbox %s, not the claim's %s", loc.Claim, loc.Sandbox.Name, SandboxName(loc.Claim))
+	case loc.Sandbox.Name != r.sandboxOf(loc.Claim):
+		return fmt.Errorf("sandbox runtime: locator %s names sandbox %s, not the claim's %s", loc.Claim, loc.Sandbox.Name, r.sandboxOf(loc.Claim))
 	}
 	return nil
 }
@@ -1125,6 +1128,12 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	for _, obj := range r.sandboxes.GetStore().List() {
 		u := obj.(*unstructured.Unstructured)
 		if u.GetLabels()[labelProbe] != "" || u.GetLabels()[labelCache] != "" || u.GetDeletionTimestamp() != nil {
+			continue
+		}
+		// A warm pod no issue has adopted is the pool's to keep or delete (keepWarmPool), and one
+		// an issue adopted is swept as that issue's Sandbox once its launch has labelled it with the
+		// issue's tree (ensureSandbox), which it carries from then on.
+		if u.GetLabels()[labelPool] != "" && u.GetLabels()[labelTree] == "" {
 			continue
 		}
 		r.warnPodDrift(u)

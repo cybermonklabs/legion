@@ -247,6 +247,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	log.Info("legion daemon took the leader epoch of its project", "project", cfg.Project, "epoch", epoch.Epoch, "previous", epoch.Previous)
 	boot, cancelAfterMigration := context.WithTimeout(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot), remaining)
 	defer cancelAfterMigration()
+	if err := st.RetireMergeForwardAtBoot(boot, cfg.Project); err != nil {
+		st.Close()
+		return err
+	}
 	ended, err := st.EndProjectReleasesAtBoot(boot, plan.project, time.Now().UTC())
 	if err != nil {
 		st.Close()

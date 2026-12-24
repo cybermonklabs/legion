@@ -34,11 +34,7 @@ func conflictNoticeOf(pr *record.PullRequest, generation uint64) *record.Conflic
 }
 
 func conflictNoticeOwed(s TaskScope, pr *record.PullRequest) bool {
-	if pr == nil || pr.State != record.PullRequestOpen || !record.InWorkflow(s.issue) || !classify.ConflictRound(*pr) {
-		return false
-	}
-	_, asked := record.OwedMergeForward(*pr, s.issue, nil, conflictAt(s))
-	return !asked
+	return pr != nil && pr.State == record.PullRequestOpen && record.InWorkflow(s.issue) && classify.ConflictRound(*pr)
 }
 
 func conflictStepLeft(s TaskScope, at phase.Phase, owner claim.Token, runs []record.Run) (bool, error) {
@@ -282,10 +278,11 @@ func ConflictNoticeEnded(ctx context.Context, records record.Store, tx pgx.Tx, k
 		return err
 	}
 	state := conflictNoticeOf(pr, notice.Generation)
-	reached := launchReached(delivered, told, notice.SentLaunch)
-	if state != nil && reached != 0 {
+	if state != nil && delivered {
+		reached := max(told, notice.SentLaunch)
 		own := matchesConflictNotice(pr, notice, token)
 		switch {
+		case reached == 0:
 		case own && reached > state.SentLaunch, !own && !state.Delivered:
 			pr.ConflictNotice = &record.ConflictNoticeState{Head: notice.Head, Generation: notice.Generation,
 				Phase: notice.Phase, Owner: token, Delivered: true, SentLaunch: reached}

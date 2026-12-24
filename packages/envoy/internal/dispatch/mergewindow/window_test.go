@@ -1427,10 +1427,10 @@ func TestUnreadRankPostsNoSuccess(t *testing.T) {
 			x.h.CI.Absent(x.q)
 			x.h.Reconcile()
 			x.h.Pass()
-			x.w.require(t, "the record expired", retitle(x.p, notJudgedChecks(x.q)), create(x.q, "failure", notJudgedChecks(x.q)))
+			x.w.require(t, "the peer record expired but the published hold stays", create(x.q, "failure", notJudgedChecks(x.q)))
 			x.h.Settle(2, x.q)
 			x.h.Pass()
-			x.w.require(t, "a settlement", retitle(x.p, "Held by #2"), create(x.q, "success", freeTitle(2)))
+			x.w.require(t, "the peer settled before the hold had to be rewritten", create(x.q, "success", freeTitle(2)))
 		})
 		t.Run("no record yet", func(t *testing.T) {
 			x := reconciled(t, "s.txt")

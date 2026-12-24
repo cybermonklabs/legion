@@ -474,7 +474,7 @@ func inventoryWebhooks(t *testing.T) {
 			},
 		},
 	}
-	hooks := webhookRoutes(cfg, metrics.New().NewCounter(webhookBodyRefusedMetric, "test"), nil, webhook.WithSlackClock(slackClock))
+	hooks := webhookRoutes(cfg, metrics.New().NewCounter(webhookBodyRefusedMetric, "test"), nil, nil, webhook.WithSlackClock(slackClock))
 	for _, hook := range hooks {
 		row, ok := rows[hook.path]
 		if !ok {
@@ -482,7 +482,7 @@ func inventoryWebhooks(t *testing.T) {
 			continue
 		}
 		t.Run(hook.path, func(t *testing.T) {
-			handler := hook.handler(ghrename.Publishing(client, ghrename.Renames{}, logging.New("inventory")), nil, nil, nil)
+			handler := hook.handler(ghrename.Publishing(client, ghrename.Renames{}, logging.New("inventory")), nil, nil, nil, nil)
 			call := func(key, body string) *httptest.ResponseRecorder {
 				answer := httptest.NewRecorder()
 				handler.ServeHTTP(answer, row.request(key, body))
