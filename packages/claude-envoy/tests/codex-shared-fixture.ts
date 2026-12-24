@@ -1,0 +1,463 @@
+import { afterEach } from "bun:test"
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { join, resolve } from "node:path"
+import { legacyAgentSubject } from "@legion/contracts"
+import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { killGroup } from "@legion/envoy-client/process-group"
+import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import {
+  commandLine,
+  killProcess,
+  type Owned,
+  processesWhere,
+  procStat,
+  runs,
+} from "@legion/test-fixtures/process-end"
+import { readStandinBody } from "@legion/test-fixtures/standin-body"
+import {
+  type TemporaryDirectoryMaker,
+  temporaryDirectories,
+} from "@legion/test-fixtures/temporary-directories"
+import { settled, until } from "@legion/test-fixtures/wait"
+import { z } from "zod"
+import {
+  codexSessionRecordFile,
+  markSharedCodexThreadEnded,
+  recordSharedCodexRegistration,
+  writeCodexSessionRecord,
+  writeSharedCodexRecord,
+} from "../src/codex/codex-session-record"
+import { processStarted } from "../src/session-identity"
+import { afterKill, runStops, type Stop, throwFirst } from "./cleanup-sequence"
+import { FakeNatsServer } from "./fake-nats-server"
+import { type Collected, collected } from "./row-deadline"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
+
+const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
+
+const CLEANUP_GUARD_MS = 60_000
+
+export const A = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
+export const B = "019b7e21-6c2f-7e3b-8d5a-1c2e3f4a5b6c"
+
+export function sharedCodexFixture() {
+  const stops: Stop[] = []
+  afterEach(async () => {
+    useRowGuard(CLEANUP_GUARD_MS)
+    await runStops(stops)
+  }, CLEANUP_GUARD_MS)
+  const makeDirectory = temporaryDirectories("codex-shared")
+  return {
+    makeDirectory,
+    stops,
+    startSharedAppServer: startSharedAppServer.bind(null, { makeDirectory, stops }),
+  }
+}
+
+const ServerEntry = z.object({ pid: z.number() })
+const RegisteredServer = z.object({ pid: z.number(), started: z.string() })
+
+interface Registration {
+  readonly session: string
+  readonly title: string
+  readonly dir: string
+  readonly plugin: string
+  readonly instance: string | undefined
+}
+
+interface Deregistration {
+  readonly session: string
+  readonly instance: string | null
+}
+
+function groupOf(group: number): Owned[] {
+  return processesWhere((pid) => {
+    const stat = procStat(pid)
+    return stat?.group === group && stat.state !== "Z"
+  })
+}
+
+function standbysOf(pid: number, started: string): Owned[] {
+  return processesWhere((each) => {
+    const args = commandLine(each)
+    const at = args.indexOf("--codex-standby")
+    return at >= 0 && args[at + 1] === String(pid) && args[at + 2] === started
+  })
+}
+
+async function startSharedAppServer(
+  {
+    makeDirectory,
+    stops,
+  }: {
+    makeDirectory: TemporaryDirectoryMaker
+    stops: Stop[]
+  },
+  servers: number,
+  options: {
+    readonly standby?: boolean
+    readonly legacy?: boolean
+    readonly beforeDeregister?: (session: string) => Promise<void>
+    readonly preload?: string
+  } = {},
+) {
+  const root = makeDirectory()
+  const state = join(root, "state")
+  mkdirSync(state, { recursive: true })
+  const hub = new FakeNatsServer()
+  const registrations: Registration[] = []
+  const deregistrations: Deregistration[] = []
+  const listener = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    fetch: async (request) => {
+      const url = new URL(request.url)
+      if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
+        const read = await readStandinBody(request)
+        if (read.refusal !== undefined) return read.refusal
+        const body = read.body as {
+          session_id: string
+          topics: string[]
+          title: string
+          dir: string
+          plugin: string
+          client_instance_id?: string
+        }
+        registrations.push({
+          dir: body.dir,
+          instance: body.client_instance_id,
+          plugin: body.plugin,
+          session: body.session_id,
+          title: body.title,
+        })
+        return Response.json({
+          session_id: body.session_id,
+          machine_id: "test",
+          dir: body.dir,
+          topics: body.topics,
+          delivery: consumerDelivery(body.session_id),
+        })
+      }
+      if (request.method === "DELETE" && url.pathname.startsWith("/v1/sessions/")) {
+        const session = decodeURIComponent(url.pathname.slice("/v1/sessions/".length))
+        deregistrations.push({
+          instance: url.searchParams.get("client_instance_id"),
+          session,
+        })
+        await options.beforeDeregister?.(session)
+        return new Response(null, { status: 200 })
+      }
+      return Response.json({ error: "not found" }, { status: 404 })
+    },
+  })
+  const queuedDirectory = join(root, "queued")
+  mkdirSync(queuedDirectory)
+  const codex = join(root, "codex")
+  writeFileSync(
+    codex,
+    [
+      "#!/bin/sh",
+      `call=$(mktemp -d '${queuedDirectory}/XXXXXX') || exit 1`,
+      `for arg in "$@"; do printf '%s\\0' "$arg"; done > "$call/args.part" || exit 1`,
+      `mv "$call/args.part" "$call/args"`,
+      "",
+    ].join("\n"),
+  )
+  chmodSync(codex, 0o755)
+  const env = {
+    PATH: process.env["PATH"] ?? "",
+    HOME: root,
+    ENVOY_NATS_URL: hub.url,
+    ENVOY_URL: listener.url.origin,
+    PLUGIN_DATA: state,
+    XDG_RUNTIME_DIR: root,
+    ENVOY_SESSION_TITLE: "the shared app server's own title",
+    TMUX: "/tmp/tmux-test/default,1,0",
+    TMUX_PANE: "%999",
+    ...NO_TRANSPILER_CACHE,
+  }
+  const readers: Collected[] = []
+  const read = (stream: ReadableStream<Uint8Array>): Collected => {
+    const reader = collected(stream)
+    reader.ended.catch(() => undefined)
+    readers.push(reader)
+    return reader
+  }
+  const stderr = (): string => readers.map((reader) => reader.text()).join("")
+  const app = Bun.spawn(
+    [
+      "sh",
+      "-c",
+      options.standby === true
+        ? 'read -r started; "$2" "$3" --codex-standby "$$" "$started" & read -r _; wait'
+        : // biome-ignore lint/suspicious/noTemplateCurlyInString: `${4:+…}` is the shell's parameter expansion, not a template.
+          'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" ${4:+--preload "$4"} "$3" --host codex <&3 & i=$((i + 1)); done; wait',
+      options.legacy === true ? "codex-exec" : "app-server",
+      String(servers),
+      process.execPath,
+      channelEntry,
+      options.preload ?? "",
+    ],
+    {
+      cwd: state,
+      env,
+      stdin: "pipe",
+      stdout: "ignore",
+      stderr: "pipe",
+      detached: true,
+    },
+  )
+  const appStderr = read(app.stderr)
+  const started = processStarted(app.pid)
+  if (started === undefined) throw new Error("the stand-in app server's start cannot be read")
+  const threads = join(state, "codex-sessions", String(app.pid))
+  const serversDirectory = join(state, "codex-servers", String(app.pid))
+  const toolCalls = new AbortController()
+  let failed = false
+  const stopGracefully = async (): Promise<void> => {
+    app.stdin.end()
+    await settled("the stand-in app server's exit", app.exited)
+    await until(
+      "the standbys of the stand-in app server to end",
+      () => standbysOf(app.pid, started).length === 0,
+    )
+    await settled("the stand-in app server's stderr to end", appStderr.ended)
+    listener.stop(true)
+    await settled("the stand-in NATS hub to stop", hub.stop())
+  }
+  const killEverything = (): Owned[] => {
+    const members = groupOf(app.pid)
+    killGroup(app.pid)
+    const killed = [...members, ...registered(), ...standbysOf(app.pid, started)]
+    for (const each of killed) killProcess(each)
+    return killed
+  }
+  const stopByKill = async (failures: unknown[]): Promise<void> => {
+    try {
+      const killed = killEverything()
+      await app.exited
+      await afterKill(() => {
+        if (killed.some(runs)) return false
+        const found = standbysOf(app.pid, started)
+        for (const standby of found) killProcess(standby)
+        killed.push(...found)
+        return found.length === 0
+      })
+      appStderr.cancel()
+      await appStderr.ended
+    } catch (error) {
+      failures.push(error)
+    } finally {
+      for (const stop of [() => app.stdin.end(), () => hub.stopNow(), () => listener.stop(true)]) {
+        try {
+          stop()
+        } catch (error) {
+          failures.push(error)
+        }
+      }
+    }
+  }
+  stops.push(async () => {
+    toolCalls.abort()
+    const failures: unknown[] = []
+    if (!failed) {
+      try {
+        await stopGracefully()
+        return
+      } catch (error) {
+        failures.push(failedWith(error))
+      }
+    }
+    await stopByKill(failures)
+    throwFirst(failures)
+  })
+
+  const generations = new Map<string, string>()
+  const record = async (
+    thread: string,
+    directory: string,
+    source = "startup",
+    transcriptPath: string | null = null,
+  ): Promise<void> => {
+    const cwd = join(root, directory)
+    mkdirSync(cwd, { recursive: true })
+    const generation = crypto.randomUUID()
+    generations.set(thread, generation)
+    const value = {
+      codex_executable: codex,
+      codex_home: join(root, "codex-home"),
+      codex_started: started,
+      cwd,
+      session_id: thread,
+      source,
+      transcript_path: transcriptPath,
+    }
+    if (options.legacy === true) {
+      await writeCodexSessionRecord(codexSessionRecordFile(state, app.pid), value)
+    } else {
+      await writeSharedCodexRecord(join(threads, `${thread}.json`), { ...value, generation })
+    }
+  }
+  const end = (thread: string): Promise<void> =>
+    markSharedCodexThreadEnded(join(threads, `${thread}.json`), generations.get(thread) ?? "")
+  const load = (thread: string, directory: string): Promise<void> =>
+    record(thread, directory, "resume")
+  const leaveRegistration = (thread: string, instance: string): Promise<void> =>
+    recordSharedCodexRegistration(
+      join(threads, `${thread}.json`),
+      generations.get(thread) ?? "",
+      instance,
+    )
+  const queued = (): string[][] =>
+    readdirSync(queuedDirectory)
+      .sort()
+      .flatMap((call) => {
+        let args: string
+        try {
+          args = readFileSync(join(queuedDirectory, call, "args"), "utf8")
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return []
+          throw error
+        }
+        return [args.split("\0").slice(0, -1)]
+      })
+  const serverEntries = (): unknown[] => {
+    let names: string[] = []
+    try {
+      names = readdirSync(serversDirectory).filter((name) => /^\d+\.json$/.test(name))
+    } catch {
+      return []
+    }
+    return names
+      .sort((a, b) => Number.parseInt(a, 10) - Number.parseInt(b, 10))
+      .flatMap((name) => {
+        try {
+          return [JSON.parse(readFileSync(join(serversDirectory, name), "utf8")) as unknown]
+        } catch {
+          return []
+        }
+      })
+  }
+  const serversInOrder = (): number[] =>
+    serverEntries().flatMap((entry) => {
+      const parsed = ServerEntry.safeParse(entry)
+      return parsed.success ? [parsed.data.pid] : []
+    })
+  const registered = (): Owned[] =>
+    serverEntries().flatMap((entry) => {
+      const parsed = RegisteredServer.safeParse(entry)
+      return parsed.success ? [{ pid: parsed.data.pid, start: parsed.data.started }] : []
+    })
+  const describeState = (): string => {
+    let calls: string
+    try {
+      calls = JSON.stringify(queued())
+    } catch (error) {
+      calls = `(state unreadable: ${error instanceof Error ? error.message : String(error)})`
+    }
+    return `registrations ${JSON.stringify(registrations)}; deregistrations ${JSON.stringify(deregistrations)}; queued ${calls}; stderr:\n${stderr()}`
+  }
+  const failedWith = (error: unknown): Error => {
+    failed = true
+    const message = error instanceof Error ? error.message : String(error)
+    return new Error(`${message}; ${describeState()}`, { cause: error })
+  }
+  const untilFact = async (
+    what: string,
+    probe: () => boolean | Promise<boolean>,
+  ): Promise<void> => {
+    try {
+      await until(what, probe)
+    } catch (error) {
+      throw failedWith(error)
+    }
+  }
+  const settledFact = async <T>(what: string, promise: PromiseLike<T>): Promise<T> => {
+    let outcome: { readonly value: T } | { readonly error: unknown }
+    try {
+      outcome = await settled(
+        what,
+        Promise.resolve(promise).then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error }),
+        ),
+      )
+    } catch (error) {
+      throw failedWith(error)
+    }
+    if ("error" in outcome) throw outcome.error
+    return outcome.value
+  }
+  const send = (thread: string, seq: number, text: string, reply: string): void => {
+    hub.deliverRelay(thread, {
+      subject: legacyAgentSubject(thread),
+      seq,
+      payload: JSON.stringify({
+        event_id: `evt-${reply}`,
+        source: "agent",
+        source_session: "ses_peer",
+        topic: legacyAgentSubject(thread),
+        dedupe_key: `delivery-${reply}`,
+        issued_at: 1_760_000_000_000,
+        payload_summary: text,
+      }),
+      reply,
+    })
+  }
+  const relaySubscribed = (thread: string): boolean =>
+    hub.subscribed.includes(deliverSubject(thread))
+  const live = (thread: string): boolean =>
+    relaySubscribed(thread) && registrations.some((each) => each.session === thread)
+  const spawnStandby = (preload?: string) => {
+    const standby = Bun.spawn(
+      [
+        process.execPath,
+        ...(preload === undefined ? [] : ["--preload", preload]),
+        channelEntry,
+        "--codex-standby",
+        String(app.pid),
+        started,
+      ],
+      {
+        cwd: state,
+        env: { ...env, ...NO_TRANSPILER_CACHE },
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "pipe",
+        detached: true,
+      },
+    )
+    const standbyStderr = read(standby.stderr)
+    stops.push(async () => {
+      killGroup(standby.pid)
+      await standby.exited
+      await standbyStderr.ended
+    })
+    return standby
+  }
+  return {
+    app,
+    deregistrations,
+    end,
+    hub,
+    live,
+    leaveRegistration,
+    load,
+    queued,
+    record,
+    registrations,
+    relaySubscribed,
+    root,
+    send,
+    serversDirectory,
+    serversInOrder,
+    settled: settledFact,
+    spawnStandby,
+    startStandby: () => app.stdin.write(`${started}\n`),
+    stderr,
+    toolSignal: toolCalls.signal,
+    until: untilFact,
+  }
+}

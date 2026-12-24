@@ -41,6 +41,7 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "The replica count of the webhook redelivery bucket and of the private-projects bucket, a whole number from 1 to 5. A redelivery sweep, and the writer of the private-projects bucket, creates its bucket at this count or raises one it finds with fewer copies when it opens the bucket. More than 1 needs a clustered NATS. `redeliver-webhooks` reads it too. Any other value refuses startup."},
 		{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay, webhook redelivery and the writer of the private-projects bucket are off." +
-				" The database and live-socket paths still serve without a NATS connection."},
+				" The database and live-socket paths still serve without a NATS connection." +
+				" GitHub deliveries reach Dispatch only through NATS, so with it set Dispatch finds no new merges or deploy runs."},
 	},
 })

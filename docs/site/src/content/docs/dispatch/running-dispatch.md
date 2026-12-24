@@ -424,12 +424,12 @@ Sign in, then open **Settings**:
   pipeline has no such step, and the route then answers no timing for it), and the PR-checks
   workflow's roll-up job, which only reports the other jobs' result and which the failing-jobs
   list leaves out. Saving checks that the GitHub App can read the repository. Until it is set, the
-  [Delivery](/legion/dispatch/delivery/) page shows the same form. Every save, of any field,
-  starts the delivery import over: what is already stored stays on the page, the freshness line
-  reads "never checked" until the next five-minute pass, that pass lists the last 28 days from
-  GitHub again, and two re-listings walk those 28 days a day per pass, about 28 passes in all:
-  one of each run's branch and event, and one of each deploy run's creation time, which decides
-  the deploy a pull request is credited to.
+  [Delivery](/legion/dispatch/delivery/) page shows the same form.
+  Each workflow can be entered as a file name such as `deploy.yml` or as a path such as `.github/workflows/deploy.yml`.
+  Saving looks up both workflows in the deploy repository, which needs the App's Actions read permission, and stores the paths GitHub returns; a workflow GitHub cannot find refuses the save and keeps the stored settings.
+  Saving keeps the stored rows and resets the freshness line until the next five-minute pass.
+  The pass lists the separate pull-request checks workflow and fills gaps in its last 28 days.
+  Merges and deploy runs come from GitHub deliveries, not from a history import when settings change.
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
 
@@ -591,11 +591,11 @@ A check that needs the bucket or sign-in asserts `files: true` or `signin: true`
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
   the hour (below).
-- `delivery_reconcile`: the read of the pull requests and workflow runs that the
-  [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
-  are compared with, every 5 minutes. Each hour it also reads the open pull requests of a fork's
+- `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
+  and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
-  nowhere, which no event reaches. Each pass also runs the
+  nowhere, which no event reaches. The webhook redelivery sweep recovers missed merge and
+  deploy-run deliveries instead of this pass searching or listing them. Each pass also runs the
   [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
   no event brought.
 - `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads open heads whose checks the listener did not carry, every 5 minutes. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy`.
@@ -666,8 +666,8 @@ The second kind is a part of its read that a loop gives up:
   not installed on the source's repository, a missing Contents permission, and a branch that
   GitHub does not have.
 - The delivery reconcile: the App's permission check of the deploy repository fails; a step that
-  reads GitHub fails (merged pull requests, partial pull requests, pull request heads, the deploy
-  and PR-checks workflow runs, or the attribution inputs of stored pull requests); or the pass
+  reads GitHub fails (partial pull requests, pull request heads, the PR-checks workflow runs, or
+  the attribution inputs of stored pull requests); or the pass
   gives up one row of such a step: a pull request head it cannot read again, a head it attributes
   without its commit messages, a partial pull request it cannot complete, or a stored pull request
   whose attribution inputs it cannot read.
@@ -997,24 +997,32 @@ REST resource, so an installation's REST-only limit is three holds, of `core`, `
 servers that write one live hold name one hold. One continuous hold is one `hold_id`: holds of one
 scope that stop the same calls for the same cause and overlap are merged, and a hold extended after
 an earlier message carried it comes again under the same id with the later end. Every time is RFC
-3339 in UTC. A message the
-stream does not take is not sent again, so its `seq` is missing, which a reader reads as minutes
-not collected. Each pass first reads ClickHouse's durable `clickhouse-notifications`, and buffers
-each minute's message while none of its filters covers `notifications.envoy.github_rate.>`. Once
-the durable reads the lane, the buffered messages are published with their original read times and
-sequence numbers. The in-memory buffer holds at most 1,024 messages and 16 MiB of accounted data;
-if it fills, it drops the oldest messages, logs one WARN and leaves their sequence numbers as gaps.
+3339 in UTC. Each message stays in an in-memory buffer until the stream acknowledges it. Each pass
+first reads ClickHouse's durable `clickhouse-notifications`, and buffers each minute's message
+while none of its filters covers `notifications.envoy.github_rate.>`. Once the durable reads the
+lane, the buffered messages are published in order with their original read times and sequence
+numbers. A message the stream does not take stays buffered with every message after it, and the
+next pass sends it again under the same message id, so the stream keeps one copy even where it
+stored the first send and its acknowledgement was lost. The buffer holds at most 1,024 messages and
+16 MiB of accounted data; if it fills, it drops the oldest messages and leaves their sequence
+numbers as gaps, which a reader reads as minutes not collected. It logs one WARN when it starts
+dropping (`github rate message buffer full; dropped messages leave gaps in their seq`), and one
+WARN with the count once the buffer is empty again or the server stops (`github rate messages
+dropped from a full buffer; each is a gap in its seq`).
 On a normal stop the server keeps publishing until it has stopped serving: the HTTP drain and the
 intakes' stop come first, so the GitHub calls they make are in its last messages. It then waits up
 to five seconds for the durable, and no later than its exit deadline, 25 seconds after the signal,
-and publishes the buffered messages and a final `leaving` message for each live scope. If the
-durable is still not ready at that bound, it logs how many buffered and `leaving` messages it did
-not send and exits without publishing.
+and publishes the buffered messages and a final `leaving` message for each live scope, sending
+again once a second what the stream does not take. If the durable is still not ready at that bound,
+it logs how many buffered and `leaving` messages it did not send and exits without publishing; a
+message the stream still has not taken at that bound is counted in one WARN (`github rate shutdown
+could not deliver all messages`).
 The server logs one WARN when it starts waiting (`github rate messages buffered until their reader
 reads them`) and one INFO when it publishes (`github rate messages published: their reader reads them`).
 It logs one WARN when its
-messages start failing (`github rate messages not published; each is a gap in its seq`), as each
-does while the hub's `ENVOY_NOTIFICATIONS` does not carry `notifications.envoy.github_rate.>`, and
+messages start failing (`github rate messages not published; they stay buffered and are sent
+again`), as each does while the hub's `ENVOY_NOTIFICATIONS` does not carry
+`notifications.envoy.github_rate.>`, and
 one INFO when they are taken again (`github rate messages published again`). Calls counted under a
 scope outside the set, or an App counted under its client ID where `DISPATCH_APP_ID` is unset, are
 in no message: each pass lets them go, and the server names each such scope once at WARN (`github

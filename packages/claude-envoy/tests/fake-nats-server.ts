@@ -184,8 +184,6 @@ export class FakeNatsServer {
     this.listener.stop(true)
   }
 
-  /** Close every client socket from this side, then stop listening, waiting on nothing a client
-   *  does: for a stop after a failure, where a client may never act on the error `stop` sends. */
   stopNow(): void {
     for (const socket of this.clients) socket.terminate()
     this.listener.stop(true)
