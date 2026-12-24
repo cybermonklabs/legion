@@ -21,6 +21,7 @@ type ChangePlace struct {
 	Parent     *string
 	WaitsSince *time.Time
 	Request    *Request
+	Carry      *VersionCarry
 }
 
 func ChangeInPlace(issue record.Issue) ChangePlace {
@@ -31,12 +32,11 @@ func ChangeWaitsForRunsWords(key string) string {
 	return fmt.Sprintf("the next change of %s waits until the open runs of %s end; set %s to todo again then", key, key, key)
 }
 
-func (e *Engine) ChangeWaitsForRuns(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	_, waits, err := e.carryWaits(ctx, tx, issue)
-	return waits, err
+func (e *Engine) ChangeCarry(ctx context.Context, tx pgx.Tx, issue record.Issue) (*VersionCarry, bool, error) {
+	return e.carryWaits(ctx, tx, issue)
 }
 
-func (e *Engine) carryWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (*versionCarry, bool, error) {
+func (e *Engine) carryWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (*VersionCarry, bool, error) {
 	carry, err := e.pendingVersion(ctx, tx, issue)
 	if err != nil || carry == nil {
 		return nil, false, err
@@ -59,15 +59,19 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 			"generation", issue.Generation, "open", issue.NextChange)
 		return nil, nil
 	}
-	carry, waits, err := e.carryWaits(ctx, tx, issue)
-	if err != nil {
-		return nil, err
-	}
-	if waits {
-		if place.Request != nil {
-			return nil, e.KeepRequest(ctx, tx, issue, *place.Request)
+	carry := place.Carry
+	if carry == nil {
+		var waits bool
+		var err error
+		if carry, waits, err = e.carryWaits(ctx, tx, issue); err != nil {
+			return nil, err
 		}
-		return nil, nil
+		if waits {
+			if place.Request != nil {
+				return nil, e.KeepRequest(ctx, tx, issue, *place.Request)
+			}
+			return nil, nil
+		}
 	}
 	now := e.now()
 	next := nextGeneration(issue)

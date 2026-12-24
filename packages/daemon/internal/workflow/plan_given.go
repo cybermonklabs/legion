@@ -70,12 +70,12 @@ func (e *Engine) versionChange(ctx context.Context, tx pgx.Tx, fact intake.PlanG
 	return started != nil, err
 }
 
-type versionCarry struct {
+type VersionCarry struct {
 	from     uint64
 	unmerged []string
 }
 
-func (e *Engine) pendingVersion(ctx context.Context, tx pgx.Tx, issue record.Issue) (*versionCarry, error) {
+func (e *Engine) pendingVersion(ctx context.Context, tx pgx.Tx, issue record.Issue) (*VersionCarry, error) {
 	if issue.OwnState != record.IssueVerifying {
 		return nil, nil
 	}
@@ -86,7 +86,7 @@ func (e *Engine) pendingVersion(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if !holdsWaitingTask(stored) {
 		return nil, nil
 	}
-	carry := &versionCarry{from: issue.Generation}
+	carry := &VersionCarry{from: issue.Generation}
 	for _, task := range stored.Tasks {
 		if !task.State.StepsPassed() {
 			continue
@@ -106,7 +106,7 @@ func holdsWaitingTask(stored *record.StoredPlan) bool {
 	return stored != nil && slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.State == record.TaskWaiting })
 }
 
-func (e *Engine) carryVersion(ctx context.Context, tx pgx.Tx, key string, carry *versionCarry, started *record.Issue) error {
+func (e *Engine) carryVersion(ctx context.Context, tx pgx.Tx, key string, carry *VersionCarry, started *record.Issue) error {
 	if carry == nil || started == nil {
 		return nil
 	}
