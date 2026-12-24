@@ -304,10 +304,12 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 		}
 	}
 
+	deletes := map[string]int{}
 	insertNeedAs := func(issue model.Issue, need, login string) *httptest.ResponseRecorder {
 		t.Helper()
 		return dispatchRequest(t, handler, http.MethodPost, planPath(issue)+"/edits", map[string]any{
-			"summary": "Add a task",
+			"delete_count": deletes[issue.Key],
+			"summary":      "Add a task",
 			"ops": []map[string]any{{"op": "insert", "after": "end",
 				"markdown": ":::plan_task{#after-build needs=\"" + need + "\"}\nUse the build.\n:::\n"}},
 		}, login)
@@ -380,6 +382,7 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 		update artifact_deletions set deleted_at = null, deleted_by = null
 		where artifact_id = (select id from artifacts where ref_key = $1)
 	`, sibling.Key+"/plan-md")
+	deletes[sibling.Key] = 1 // The restore retains the deletion count.
 	childVersion := writeNeed(child, childNeeds)
 	expectRefusal(t, "a need into a separate tree", insertNeed(sibling, taskRef(other, "build")), http.StatusBadRequest, "INVALID_OP", "this issue tree")
 	expectRefusal(t, "a need into a requirement", insertNeed(sibling, taskRef(child, "rule")), http.StatusBadRequest, "INVALID_OP", `"requirement"`)
