@@ -501,7 +501,9 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	case errors.Is(err, errTimelineNotStored) ||
 		((errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)) && needsPullRequestReplay(envelope.Payload)):
-		notStored = in.handBackOrOweDelivery(handling, msg, envelope, err)
+		if in.handBackOrOweDelivery(handling, msg, envelope, err) {
+			end = deliverHandBack
+		}
 		return
 	case errors.Is(err, ErrHeadNotStored):
 		capped(in.notStoredHandBack(msg, err,
