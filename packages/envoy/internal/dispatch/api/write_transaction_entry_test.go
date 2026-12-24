@@ -48,6 +48,7 @@ func TestTheOneWayInCheckSeesWhatItGuards(t *testing.T) {
 	s := newWriteGuardGraph(t)
 	reached := s.writeRouteReach([]*lockFunction{
 		s.named["writeguards.RawHandler"], s.named["writeguards.InterfaceHandler"], s.named["writeguards.compactionWorker.Handle"],
+		s.named["writeguards.handlerCheckWriter.RawPoolIntoAnExceptedFieldFromAHandler"],
 	})
 	got := s.oneWayIn(s.fixtureFunctions(), reached, map[guardSite]string{
 		{"api/testdata/writeguards", "BackgroundWithNoReason"}:    " ",
@@ -56,6 +57,8 @@ func TestTheOneWayInCheckSeesWhatItGuards(t *testing.T) {
 		{"api/testdata/writeguards", "compactionWorker.Start"}:    "The fixture's reason.",
 		{"api/testdata/writeguards", "acquireOrPool"}:             "The fixture's reason.",
 		{"api/testdata/writeguards", "checkWriter.read"}:          "The fixture's reason.",
+		{"api/testdata/writeguards", "handlerCheckWriter.check"}:  "The fixture's reason.",
+		{"api/testdata/writeguards", "blankCheckWriter.check"}:    " ",
 	})
 	assertGuardFinds(t, got,
 		"writeguards.RawHandler: a write handler reaches a raw transaction",
@@ -76,6 +79,8 @@ func TestTheOneWayInCheckSeesWhatItGuards(t *testing.T) {
 		`writeguards.writeThroughAPositionalField: raw write by Exec: "delete from artifacts where id = 'positional'"`,
 		"writeguards.tupleWriter.RawPoolIntoAFieldFromATuple: raw pgx value pool (*pgxpool.Pool) escapes the trace at internal/dispatch/api/testdata/writeguards/guards.go:",
 		"writeguards.checkWriter.RawPoolIntoAField: raw pgx value pool (*pgxpool.Pool) escapes the trace at internal/dispatch/api/testdata/writeguards/guards.go:",
+		"writeguards.handlerCheckWriter.RawPoolIntoAnExceptedFieldFromAHandler: raw pgx value pool (*pgxpool.Pool) escapes the trace at internal/dispatch/api/testdata/writeguards/guards.go:",
+		"writeguards.blankCheckWriter.RawPoolIntoAFieldWithABlankReason: missing reason for raw pgx value pool (*pgxpool.Pool) escapes the trace at internal/dispatch/api/testdata/writeguards/guards.go:",
 		`writeguards.WriteOnAPoolAnExceptedHelperReturns: raw write by Exec: "delete from artifacts where id = 'returned'"`,
 		`writeguards.writeOnAPassedPool: raw write by Exec: "delete from artifacts where id = 'passed'"`,
 		"writeguards.beginOnATupleArgument: raw transaction opened by (*github.com/jackc/pgx/v5/pgxpool.Pool).Begin",
