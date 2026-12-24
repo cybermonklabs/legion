@@ -38,8 +38,6 @@ UNDECLARED = {
     "cipher_test_time_unit": ("packages/envoy/cmd",),
     # Files `go run` executes by their paths, which no package compiles.
     "ignore": ("scripts/e2e/lib", "tools/moves/gosplit"),
-    # The listener's fixture broker clock, which only the publishers' live retry rig under
-    # scripts/e2e builds in, by `go build -tags`; no Bazel target runs that listener.
     "role_publishers_auth_clock": ("packages/envoy/cmd/listener",),
 }
 # Go's ports (go tool dist list), the names Go matches beside them, and the tags Gazelle ignores.

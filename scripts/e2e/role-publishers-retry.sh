@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-# Run in a builds Job with a pgvector PostgreSQL sidecar, never in an issue pod.
-# Dependencies: bash, go, bun, jj, nats-server (or Go module download access),
-# curl, jq, flock, python3 and GNU coreutils. Every service binds a kernel-chosen
-# loopback port: the NATS client, route and monitoring ports, the route fronts
-# (dev-airlock-stands front), the fault proxy, the control service and both
-# listener HTTP sockets. LEGION_TEST_PG_DSN must name a disposable loopback test server
-# with permission to create and drop databases; never use the live sessions database.
-# ROLE_PUBLISH_WORK optionally names the build scratch (binaries, NATS stores, configs), and
-# ROLE_PUBLISH_EVIDENCE the directory of logs and verdicts alone (default $work/evidence), so a
-# Job uploads ROLE_PUBLISH_EVIDENCE and not the build scratch.
-#
-#   role-publishers-retry.sh               the whole rig: rows a to e through each publisher's own client
-#                                          (the daemon's outbox, the stall teller, the phase reminder),
-#                                          and row f
-#   role-publishers-retry.sh --auth-only   row f alone: each publisher built by its production
-#                                          constructor over a real credential (a broker token the
-#                                          control service trades and ends, a fixed bearer, none)
-#                                          against the real listener. The control service lists and
-#                                          begins no other row, the runner drives no other row, and
-#                                          the live clients refuse another row
 set -uo pipefail
 
 auth_only=false
@@ -46,9 +26,6 @@ evidence=${ROLE_PUBLISH_EVIDENCE:-$work/evidence}
 timeout_hook=
 db_host='' control_pid='' listener_pid='' open_listener_pid='' listener_port='' open_port=''
 mkdir -p "$work/bin" "$work/home" "$evidence/logs"
-# The listener's bearer and the broker account token are random values of this
-# run alone, each in a 0600 file, so no token is written into the repository and
-# curl reads the bearer's header from a file rather than its command line.
 random_hex() { head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
 bearer=$(random_hex)
 (
@@ -70,19 +47,14 @@ role_publish_required_tools=(curl jq python3 go bun flock jj)
 for tool in "${role_publish_required_tools[@]}"; do
   command -v "$tool" >/dev/null || fail "$tool is required"
 done
-# require_loopback_dsn in lib/loopback-dsn.sh says why a caller of the loopback guard clears
-# these three, and why the call comes after the tool check above.
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops its test databases" || fail "$db_host"
 pids=()
 cleanup() {
   local pid
   for pid in "${pids[@]}"; do stop_pid "$pid"; done
-  # Scratch and evidence are deliberately retained. Remove only this run's exact
-  # ROLE_PUBLISH_WORK path after collecting ROLE_PUBLISH_EVIDENCE.
 }
 trap cleanup EXIT
-# keep_pid NAME PID puts the service NAME, whose pid is PID, among the pids the cleanup stops.
 keep_pid() {
   pids+=("$2")
 }
@@ -100,8 +72,6 @@ note "building this checkout's listener, route front and e2e control/daemon driv
 (cd "$root/packages/envoy" && go_low build -o "$work/bin/dev-airlock-stands" ./cmd/dev-proxy-stands/) || fail "dev-airlock-stands build"
 (cd "$root/packages/envoy" && go_low build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) || fail "fixturebuckets build"
 (cd "$root/packages/daemon" && go_low test -tags e2e -c -o "$work/bin/publishers.test" ./internal/daemon/) || fail "e2e driver build"
-# Every recorded auth response came from this listener binary. The external Job records the
-# immutable checkout/overlay inputs; this nonsensitive digest identifies the producer actually run.
 sha256sum "$work/bin/listener" "$work/bin/publishers.test" >"$evidence/producer-binaries.sha256" ||
   fail "record the listener and control producer identities"
 nats_bin=${ROLE_PUBLISH_NATS_BIN:-}
@@ -111,9 +81,6 @@ if [ -z "$nats_bin" ]; then
   nats_bin=$work/bin/nats-server
 fi
 
-# js_meta_formed PORT NAME: the member NAME, whose monitoring port is PORT, names a JetStream meta
-# leader of a meta group of three. Only the leader tracks whether its followers are current: the
-# leader reads both other peers current, and a follower reads the leader current.
 js_meta_formed() {
   curl -fsS --max-time 5 "http://127.0.0.1:$1/jsz" | jq -e --arg self "$2" '
     .meta_cluster as $meta
@@ -125,11 +92,6 @@ js_meta_formed() {
         end)' >/dev/null
 }
 
-# boot_nats_cluster binds three TCP fronts first (dev-airlock-stands front on
-# 127.0.0.1:0) so every NATS member can name all three routes at startup while
-# listening for routes on a kernel-chosen port (127.0.0.1:-1). Each front is then
-# pointed at its member's reported route port, and each member's /jsz is kept
-# under the evidence.
 boot_nats_cluster() {
   local i name front_name route_front_pid member_pid routes='' front_port route_port client_port http_port
   local -a route_fronts=() nats_member_pids=()
@@ -196,8 +158,6 @@ EOF
     note "$name (role-publishers-$i): $(jq -c '{meta_leader: .meta_cluster.leader, cluster_size: .meta_cluster.cluster_size, peers: [.meta_cluster.replicas[] | {name, current}]}' "$evidence/$name-jsz.json")"
   done
   note "the JetStream cluster formed: route fronts ${route_fronts[*]}, clients through $nats_url"
-  # No listener creates a bucket it copies (lib/rig.sh, provision_fixture_buckets): the cluster
-  # holds them, at the listener's three copies, before any listener starts on it.
   "$work/bin/fixturebuckets" -url "$nats_url" -replicas 3 >"$evidence/logs/fixturebuckets.log" 2>&1 ||
     fail "fixturebuckets could not provision $nats_url with the buckets a listener copies; see $evidence/logs/fixturebuckets.log"
 }
@@ -210,8 +170,6 @@ keep_pid control "$control_pid"
 until_true 120 "the control service to bind its HTTP and NATS proxy sockets" test -s "$ROLE_PUBLISH_SERVICE_FILE"
 control_url=$(jq -er .controlUrl "$ROLE_PUBLISH_SERVICE_FILE") || fail "read control URL"
 proxy_url=$(jq -er .proxyNatsUrl "$ROLE_PUBLISH_SERVICE_FILE") || fail "read NATS proxy URL"
-# Each setting is a --setting, so it is the listener's environment and nothing else's: the bearer
-# is in no process's arguments, where every user of the machine would read it.
 role_publish_listener_settings=(PATH="$PATH" HOME="$work/home" ENVOY_LISTEN_HOST=127.0.0.1
   NATS_URLS="$proxy_url" ENVOY_MACHINE_ID=role-publishers ENVOY_NATS_REPLICAS=3
   ENVOY_API_TOKEN="$(cat "$work/bearer")" ENVOY_SENDER_MESSAGES_PER_MINUTE=60 ENVOY_SENDER_MESSAGE_BURST=1
@@ -228,21 +186,7 @@ listener_ready() {
 }
 until_true 180 "the listener to serve its publish routes" listener_ready
 
-# The open listener starts only once every NATS member shows each stream the listener's start
-# reads: the stream its connect reconciles (openListenerBus), the spent-proof bucket
-# (brokerTokenAuth.open), the registry's interest and role-claim buckets and the session bucket,
-# which fixturebuckets made (boot_nats_cluster), and the Legion agent registry and the
-# known-session store, whose failed open is logged and retried. A start whose create meets the
-# other start's reads the stream again, and a member that has not yet applied that create answers
-# "stream not found", which ends the start (internal/bus/stream.go, ensureStreamWithConfig), so an
-# open listener started before every member applied those creates can end its start so.
 listener_streams=(ENVOY_NOTIFICATIONS KV_envoy_dpop_proofs KV_envoy_interests KV_envoy_roles KV_envoy_sessions KV_legion_agents KV_envoy_known_sessions)
-# cluster_assets_stand: each member's /jsz?streams=true lists every stream of listener_streams with
-# a leader and three members in all. A member lists only a stream it holds a copy of, once it has
-# applied the stream's create, and names the leader and every copy but its own, so the members are
-# the member itself (role-publishers-N), the leader and those copies. Each member's last read is
-# written to $evidence/listener-streams.txt, which report_cluster_assets prints when the wait runs
-# out.
 cluster_assets_stand() {
   local i body seen stands=0
   : >"$evidence/listener-streams.txt"
@@ -287,8 +231,6 @@ export ROLE_PUBLISH_CONTROL_URL=$control_url
 
 flows=(notice role_message role_message_conflict phase_ended hook_prompt cap_prompt update_ask controller_notice merge_queue_removal)
 failed=0
-# Keep each test command's own status, not tee's. A zero status without the
-# driver's named per-case verdicts is also a failure (a skip is not a proof).
 run_driver() {
   local row=$1 publisher=$2 log=$3 status=0 command_status=0 expected count flow
   shift 3
@@ -319,8 +261,6 @@ daemon_driver() {
   (cd "$root/packages/daemon" && flock "$go_lock" env GOGC=20 GOMAXPROCS=2 GOFLAGS=-p=1 \
     "$work/bin/publishers.test" -test.count=1 -test.timeout=10m -test.v -test.run '^TestRolePublishersLive$')
 }
-# bun_driver PACKAGE [TEST_NAME_PATTERN] runs packages/PACKAGE's live driver of the rows,
-# scripts/role-publishers-live.e2e.ts, or only the tests of it whose names the pattern matches.
 bun_driver() {
   local package=$1 pattern=${2:-}
   local -a only=()
@@ -328,19 +268,12 @@ bun_driver() {
   (cd "$root/packages/$package" && bun test --preload @legion/test-fixtures/row-deadline --timeout 600000 \
     ./scripts/role-publishers-live.e2e.ts ${only[@]+"${only[@]}"})
 }
-# Row f (the auth row) runs before row b: row b runs last, since its first case seals the
-# listener's stream, which no later case can unseal (rpControl.begin in
-# role_publishers_live_test.go), and each of its cases claims a role its holder already holds
-# since row e's /release. Row f's cases need the stream open. Under --auth-only row f is the only
-# row, and no other row is listed, begun or driven.
 rows=(a c d e f b)
 if [ "$auth_only" = true ]; then rows=(f); fi
 for row in "${rows[@]}"; do
   export ROLE_PUBLISH_ROW=$row
   run_driver "$row" daemon "$evidence/daemon-$row.log" daemon_driver
   if [ "$row" = f ]; then
-    # The Oh My Pi stall teller and phase reminder, and the Claude channel server's reminder, each
-    # built by the factory its host runs.
     run_driver "$row" stall-teller "$evidence/teller-$row.log" bun_driver pi-legion '^the real listener decides each role publisher live row$'
     run_driver "$row" omp-reminder "$evidence/omp-reminder-$row.log" bun_driver pi-legion '^the real listener decides the Oh My Pi reminder auth row$'
     run_driver "$row" claude-reminder "$evidence/claude-reminder-$row.log" bun_driver claude-envoy
@@ -350,11 +283,6 @@ for row in "${rows[@]}"; do
   fi
 done
 
-# The live listener keeps the stall teller's and the phase reminder's notice for a role with no
-# live holder and answers 202 kept, not the 404 that says no live session holds the role, so their
-# answer to that 404 is proven by their unit tests, run here by name. unit_tests PACKAGE FILE
-# PATTERN PASSES LOG runs the tests of FILE in packages/PACKAGE whose names PATTERN matches, into
-# LOG, and fails the rig unless bun exits 0 and reports PASSES passing tests and no failing one.
 unit_tests() {
   local status
   (cd "$root/packages/$1" && bun test --preload @legion/test-fixtures/row-deadline --timeout 600000 "$2" \
@@ -362,7 +290,6 @@ unit_tests() {
   status=${PIPESTATUS[0]}
   [ "$status" = 0 ] && grep -q " $4 pass" "$5" && grep -q ' 0 fail' "$5" || failed=1
 }
-# Companion contract tests run in both modes. They do not begin another live row.
 unit_tests pi-legion src/stall-teller.test.ts 'sent again|sent no more|corrects the teller|rate limited 4 times|past four minutes' \
   13 "$evidence/teller-selected.log"
 unit_tests pi-shared src/phase-reminder.test.ts 'is published again by the run|refuses with a final 4xx is not published again' \

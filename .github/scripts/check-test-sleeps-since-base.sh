@@ -165,7 +165,6 @@ mapfile -t odatrace_patterns < <(
   comm -13 <(sed -n 's/^file //p' "$scratch/envoy-natslive" | sort) <(sed -n 's/^file //p' "$scratch/envoy-odatrace" | sort) |
     sed "s|^$root/packages/envoy/|./|; s|/[^/]*$||" | sort -u
 )
-# The hubruletest pass reads each package with a test file only hubruletest,race loads.
 mapfile -t hubruletest_patterns < <(
   comm -13 <(sed -n 's/^file //p' "$scratch/envoy-natslive" "$scratch/envoy-odatrace" | sort -u) <(sed -n 's/^file //p' "$scratch/envoy-hubruletest" | sort) |
     sed "s|^$root/packages/envoy/|./|; s|/[^/]*$||" | sort -u
