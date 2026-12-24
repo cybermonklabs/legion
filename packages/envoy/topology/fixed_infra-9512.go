@@ -138,17 +138,17 @@ func markEndedSessions(live, starts uint64) uint64 {
 // live sessions live when the window opens and starts session starts a minute. D = L + M + W × S
 // is the sessions that can hold an ended record within W: each session live when the window opens,
 // each session marked then, which has no presence and so is not live, and each session that starts
-// within the window. S is ten times the larger of the busiest 216-hour average and the busiest
-// 312-hour average of the measured session start rate, rounded up to a whole start a minute: D
-// counts starts over W, 216 hours, and T over W and the tombstone keep, 312 hours, so one S serves
-// both.
+// within the window. S is ten times the highest average session start rate over any 24-hour
+// window, rounded up to a whole start a minute: W is 9 whole days, and each day holds at most
+// 1,440 × S starts, so W × S, 12,960 × S, bounds the starts D counts.
 func MarkRecordsMaxCount(live, starts uint64) uint64 {
 	return MarkStandingMax + markEndedSessions(live, starts)
 }
 
 // MarkTombstonesMaxCount is T = L + M + (W + the tombstone keep) × S, the most markcopy.<sid>
 // tombstones at once, for live sessions live when the window opens and starts session starts a
-// minute, S as MarkRecordsMaxCount defines it.
+// minute, S as MarkRecordsMaxCount defines it: W and the tombstone keep are 13 whole days, so
+// 18,720 × S bounds the starts T counts.
 func MarkTombstonesMaxCount(live, starts uint64) uint64 {
 	return live + MarkStandingMax + (MarkWindowMinutes+MarkTombstoneKeepMinutes)*starts
 }
