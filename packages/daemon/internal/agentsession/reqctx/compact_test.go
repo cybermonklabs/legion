@@ -434,3 +434,46 @@ func liveHeap() int64 {
 	metrics.Read(sample)
 	return int64(sample[0].Value.Uint64())
 }
+
+// A window's Bytes is the encoded size of the events it holds, kept as events arrive, through a
+// checkpoint that keeps part of the tail and a resume, without decoding anything again.
+func TestAWindowCountsTheBytesItHolds(t *testing.T) {
+	t.Parallel()
+	var w Window
+	var sizes []int
+	var logged []event.Event
+	for i := range 4 {
+		ev, err := event.New(event.KindInput, event.AuthorGateway, event.Input{Items: []event.Item{event.Text(event.RoleUser, strings.Repeat("x", 1000*(i+1)))}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ev.Seq = int64(i + 1)
+		sizes, logged = append(sizes, len(ev.Body)), append(logged, ev)
+		w.Append(ev)
+		if want := sum(sizes); w.Bytes() != want {
+			t.Fatalf("after %d inputs the window counts %d bytes, want %d", i+1, w.Bytes(), want)
+		}
+	}
+	cp := event.Event{Kind: event.KindCheckpoint, Seq: 5, Body: []byte(`{"method":"soft","covers_to_seq":2,"core_state_version":1,"core_state":null}`)}
+	if err := w.Rebase(cp); err != nil {
+		t.Fatal(err)
+	}
+	if want := sum(sizes[2:]); w.Bytes() != want {
+		t.Fatalf("after a checkpoint keeping two inputs the window counts %d bytes, want %d", w.Bytes(), want)
+	}
+	resumed, err := Resume(nil, logged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := sum(sizes); resumed.Bytes() != want {
+		t.Fatalf("a resumed window counts %d bytes, want %d", resumed.Bytes(), want)
+	}
+}
+
+func sum(values []int) int {
+	n := 0
+	for _, v := range values {
+		n += v
+	}
+	return n
+}

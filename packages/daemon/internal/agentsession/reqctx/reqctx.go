@@ -63,7 +63,9 @@ type Window struct {
 	OpenedAt   int64
 	Events     []event.Event
 	// A window built as a literal has events without decoded bodies; match a body by sequence before using it.
-	bodies          []body
+	bodies []body
+	// held is the encoded size of the events bodies holds (Bytes).
+	held            int
 	projections     map[Target]*projection
 	workspaceNotice bool
 }
@@ -120,12 +122,21 @@ func decodeBody(ev event.Event) body {
 func (w *Window) Append(ev event.Event) {
 	for i := len(w.bodies); i < len(w.Events); i++ {
 		w.workspaceNotice = w.workspaceNotice || w.Events[i].Kind == event.KindWorkspaceSet
-		w.bodies = append(w.bodies, decodeBody(w.Events[i]))
+		w.addBody(decodeBody(w.Events[i]))
 	}
+	for _, dropped := range w.bodies[len(w.Events):] {
+		w.held -= dropped.size
+	}
+	w.bodies = w.bodies[:len(w.Events)]
 	b := decodeBody(ev)
-	w.bodies = append(w.bodies[:len(w.Events)], b)
+	w.addBody(b)
 	w.Events = append(w.Events, windowEvent(ev, b))
 	w.workspaceNotice = w.workspaceNotice || ev.Kind == event.KindWorkspaceSet
+}
+
+func (w *Window) addBody(b body) {
+	w.bodies = append(w.bodies, b)
+	w.held += b.size
 }
 
 func windowEvent(ev event.Event, decoded body) event.Event {
@@ -138,13 +149,9 @@ func windowEvent(ev event.Event, decoded body) event.Event {
 // Bytes is the size of the window's events as the log encodes them: what the window holds
 // decoded, and what each request carries of it, grow with it, images at their encoded size.
 func (w Window) Bytes() int {
-	n := 0
-	for i, ev := range w.Events {
-		if i < len(w.bodies) && w.bodies[i].seq == ev.Seq {
-			n += w.bodies[i].size
-		} else {
-			n += len(ev.Body)
-		}
+	n := w.held
+	for _, ev := range w.Events[min(len(w.bodies), len(w.Events)):] {
+		n += len(ev.Body)
 	}
 	return n
 }
@@ -190,7 +197,7 @@ func (w Window) atCheckpoint(cp event.Event) (Window, error) {
 		if ev.Seq > body.CoversToSeq && ev.Kind != event.KindCheckpoint {
 			b := w.body(i)
 			next.Events = append(next.Events, windowEvent(ev, b))
-			next.bodies = append(next.bodies, b)
+			next.addBody(b)
 			next.workspaceNotice = next.workspaceNotice || ev.Kind == event.KindWorkspaceSet
 		}
 	}
@@ -221,9 +228,9 @@ func (w *Window) ForCompaction() Window {
 // first window.
 func Resume(checkpoint *event.Event, tail []event.Event) (Window, error) {
 	if checkpoint == nil {
-		w := Window{Events: make([]event.Event, len(tail)), bodies: make([]body, len(tail))}
+		w := Window{Events: make([]event.Event, len(tail)), bodies: make([]body, 0, len(tail))}
 		for i, ev := range tail {
-			w.bodies[i] = decodeBody(ev)
+			w.addBody(decodeBody(ev))
 			w.Events[i] = windowEvent(ev, w.bodies[i])
 			w.workspaceNotice = w.workspaceNotice || ev.Kind == event.KindWorkspaceSet
 		}

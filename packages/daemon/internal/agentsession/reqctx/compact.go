@@ -49,7 +49,7 @@ func covered(w Window, coversTo int64) Window {
 	for i, ev := range w.Events {
 		if ev.Seq <= coversTo {
 			out.Events = append(out.Events, ev)
-			out.bodies = append(out.bodies, w.body(i))
+			out.addBody(w.body(i))
 		}
 	}
 	return out
@@ -153,7 +153,7 @@ func tokensAfter(w Window, coversTo int64, tokens func(event.Item) int) (int, er
 	for i, ev := range w.Events {
 		if ev.Seq > coversTo {
 			rest.Events = append(rest.Events, ev)
-			rest.bodies = append(rest.bodies, w.body(i))
+			rest.addBody(w.body(i))
 		}
 	}
 	items, err := Items(rest, Target{})
