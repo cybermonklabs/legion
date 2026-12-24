@@ -1,4 +1,25 @@
--- replaces: 20261217230838_core_outage_items.up.sql sha256:310943f761250eb279e5dd7d4c2a02daf9e5f86ea47f811ef06a172f7ad343ad
+-- 20261217230838_core_outage_items.up.sql — the dedicated Legion-outage carrier's durable state.
+--
+-- The Legion daemon opens one outage issue per project through the dedicated route
+-- POST /api/v2/projects/{key}/legion-outages (route_api_v2_projects_{key}_legion-outages+post.go),
+-- not through generic issue creation. Two tables hold its idempotent state so a retry, a crash or a
+-- concurrent add never opens a second issue or double-adds an obligation.
+--
+-- core_outage_items maps a project's outage item to the one issue the route created for it. The
+-- primary key (project, item) is the item the composed core raised; the route inserts the row in
+-- the create's own transaction, after the issue, so dispatch_issue names the created issue. A
+-- partial unique index enforces one OPEN outage issue per project: a project may hold many rows
+-- over time, but at most one with ended = false. closed_at dates the end.
+--
+-- Two new tables: nothing existing is read or rewritten, and the release before this one neither
+-- reads nor writes them, so it rolls beside this one (cmd/dispatch/README.md, "Database
+-- migrations"). The foreign key of core_outage_effects names core_outage_items, made here, so no
+-- existing table is locked. Rolling back past it is an image rollback alone: the tables and the
+-- version row stay, and the release before neither reads nor writes them. By hand,
+-- 20261217230838_core_outage_items.down.sql drops both tables and the version row while both are
+-- empty, and refuses while either holds a row: the outage issues and their comments stay in issues
+-- and comments, so without these rows a release that carries the migration would open a second
+-- outage issue for a project that has one open, and comment an obligation a second time.
 create table core_outage_items (
     project       text        not null,
     item          bigint      not null check (item > 0),
