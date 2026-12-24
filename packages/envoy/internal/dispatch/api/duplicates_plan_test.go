@@ -219,7 +219,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	if len(lexemes) < duplicateMinTerms || picked.TextLexemes <= duplicateMinTerms {
 		t.Fatalf("the create picks %v of %d lexemes, so the gate would not run the scoring statement", lexemes, picked.TextLexemes)
 	}
-	arguments := []any{nearCopyPlanProject, lexemes, weights, []string{}, duplicateNudgeScore, title,
+	arguments := []any{nearCopyPlanProject, lexemes, weights, []string{}, nearCopyDecimal(duplicateNudgeScore), title,
 		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(everyProjectViewer)}
 
 	connection, err := database.Pool.Acquire(ctx)

@@ -17,8 +17,8 @@ import (
 // The comparison excludes only the map's registry directory, never all of tools/. Pure
 // renames name both paths, and unreadable git objects are errors, not regeneration mismatches.
 func TestMapTestGitDiff(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	x := newRepoOf(t, map[string]string{
 		"tools/old/a.txt":   "a\n",
 		"tools/outside.txt": "outside\n",

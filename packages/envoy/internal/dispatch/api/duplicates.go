@@ -36,7 +36,7 @@ const duplicateTitleWordsSQL = `  cross join lateral (
   ) words`
 
 func duplicateCandidatesSQL(candidates string) string {
-	return `select c.key, c.title, c.status, c.shared, c.score, words.tokens, words.marked
+	return `select c.key, c.title, c.status, c.shared, c.score, c.refused, c.named, words.tokens, words.marked
   from (` + candidates + `
  limit ` + strconv.Itoa(duplicateCandidateLimit) + `) c
 ` + duplicateTitleWordsSQL + `
@@ -127,7 +127,7 @@ var (
 var duplicateScoreQuery = `
 with term_weights as (
   select quote_literal(w.lexeme)::tsquery as tq, w.lexeme, w.idf
-    from unnest($2::text[], $3::float8[]) w(lexeme, idf)
+    from unnest($2::text[], $3::numeric[]) w(lexeme, idf)
 ),
 picked as (select coalesce(sum(idf), 0) as weight from term_weights),
 filled as (select ` + duplicateFilledSQL + ` as done),
@@ -172,16 +172,18 @@ hits as (
     join untaken_documents n on n.search @@ w.tq
 ),
 scored as (
-  select h.key, sum(h.idf) / nullif((select weight from picked), 0) as score,
-         count(*)::int as shared, array_agg(h.lexeme) as shared_lex
+  select h.key, sum(h.idf) as weight, count(*)::int as shared, array_agg(h.lexeme) as shared_lex
     from hits h
    group by h.key
 )
-` + duplicateCandidatesSQL(`select s.key, i.title, i.status, s.shared, s.score, s.shared_lex, i.updated_at
-    from scored s join issues i on i.key = s.key
-   where s.score >= $5
+` + duplicateCandidatesSQL(`select s.key, i.title, i.status, s.shared, (s.weight / p.weight)::float8 as score,
+         s.weight >= `+nearCopyDecimal(duplicateRefuseScore)+` * p.weight as refused,
+         s.weight >= `+nearCopyDecimal(duplicateNudgeScore)+` * p.weight as named,
+         s.shared_lex, i.updated_at
+    from scored s cross join picked p join issues i on i.key = s.key
+   where p.weight > 0 and s.weight >= $5::numeric * p.weight
      and not (`+duplicateNamesAnotherIssue("$6")+`)
-   order by s.score desc, i.updated_at desc`) + `
+   order by s.weight desc, i.updated_at desc`) + `
 `
 
 const duplicateScorePlanSetting = `set local plan_cache_mode = force_custom_plan`
@@ -213,7 +215,7 @@ held as (
     join issues i on i.key = n.key
 )
 ` + duplicateCandidatesSQL(`select h.key, h.title, h.status, cardinality(n.title_lex)::int as shared, 1::float8 as score,
-         n.title_lex as shared_lex, h.updated_at
+         true as refused, true as named, n.title_lex as shared_lex, h.updated_at
     from new_text n
     join held h on title_lexemes(h.title) = n.title_lex
     left join artifacts a on a.issue_key = h.key and a.kind = 'doc' and a.is_primary
@@ -249,7 +251,9 @@ func storedMarkdown(text string) string {
 
 type scoredDuplicate struct {
 	model.DuplicateCandidate
-	Score float64
+	Score   float64
+	Refused bool
+	Named   bool
 }
 
 type duplicateGateResult struct {
@@ -264,7 +268,7 @@ func (result duplicateGateResult) answered() bool { return result.NotMade == "" 
 func (result duplicateGateResult) refusals() []model.DuplicateCandidate {
 	refusals := []model.DuplicateCandidate{}
 	for _, candidate := range result.Candidates {
-		if candidate.Score >= duplicateRefuseScore {
+		if candidate.Refused {
 			refusals = append(refusals, candidate.DuplicateCandidate)
 		}
 	}
@@ -276,7 +280,7 @@ func (result duplicateGateResult) nudge() *model.DuplicateCandidate {
 		return nil
 	}
 	closest := result.Candidates[0]
-	if closest.Score < duplicateNudgeScore || closest.Score >= duplicateRefuseScore {
+	if !closest.Named || closest.Refused {
 		return nil
 	}
 	candidate := closest.DuplicateCandidate
@@ -412,7 +416,7 @@ func (s *server) readDuplicateCandidates(
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, duplicateScoreQuery,
-		project, lexemes, weights, ancestors, floor, title, seen, sees)
+		project, lexemes, weights, ancestors, nearCopyDecimal(floor), title, seen, sees)
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +432,7 @@ func scanDuplicateCandidates(rows pgx.Rows) ([]scoredDuplicate, error) {
 		var marked []bool
 		if err := rows.Scan(
 			&candidate.Key, &candidate.Title, &candidate.Status, &candidate.SharedTerms, &candidate.Score,
-			&tokens, &marked,
+			&candidate.Refused, &candidate.Named, &tokens, &marked,
 		); err != nil {
 			return nil, err
 		}
@@ -496,17 +500,21 @@ func titleWords(title string, tokens []string, marked []bool) (words []titleWord
 	return words, at == len(title)
 }
 
-func nearCopyScoreTerms(picked relatedTerms, keyLexemes map[string]bool) ([]string, []float64) {
+func nearCopyScoreTerms(picked relatedTerms, keyLexemes map[string]bool) ([]string, []string) {
 	lexemes := make([]string, 0, len(picked.Terms))
-	weights := make([]float64, 0, len(picked.Terms))
+	weights := make([]string, 0, len(picked.Terms))
 	for _, term := range picked.Terms {
 		if keyLexemes[term.Lexeme] || duplicateIssueKeyLexeme.MatchString(term.Lexeme) {
 			continue
 		}
 		lexemes = append(lexemes, term.Lexeme)
-		weights = append(weights, term.IDF)
+		weights = append(weights, nearCopyDecimal(term.IDF))
 	}
 	return lexemes, weights
+}
+
+func nearCopyDecimal(number float64) string {
+	return strconv.FormatFloat(number, 'f', -1, 64)
 }
 
 func nearCopyBoundHit(err error) bool {

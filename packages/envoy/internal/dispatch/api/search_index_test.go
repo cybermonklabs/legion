@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -166,12 +167,23 @@ func statementLiterals(t *testing.T, connection *pgxpool.Conn, statement string,
 	if len(types) != len(arguments) {
 		t.Fatalf("the statement takes %d parameters and %d arguments were given", len(types), len(arguments))
 	}
+	if len(types) == 0 {
+		return types, nil
+	}
+	var query strings.Builder
+	query.WriteString("select array[")
 	for index, typeName := range types {
-		var literal string
-		if err := connection.QueryRow(ctx, "select quote_nullable(($1::"+typeName+")::text)", arguments[index]).Scan(&literal); err != nil {
-			t.Fatalf("write $%d as a literal of %s: %v", index+1, typeName, err)
+		if index > 0 {
+			query.WriteByte(',')
 		}
-		literals = append(literals, literal+"::"+typeName)
+		fmt.Fprintf(&query, "quote_nullable(($%d::%s)::text)", index+1, typeName)
+	}
+	query.WriteByte(']')
+	if err := connection.QueryRow(ctx, query.String(), arguments...).Scan(&literals); err != nil {
+		t.Fatalf("quote the statement's parameters as %v: %v", types, err)
+	}
+	for index, name := range types {
+		literals[index] += "::" + name
 	}
 	return types, literals
 }
@@ -183,11 +195,11 @@ func statementTypes(t *testing.T, connection *pgxpool.Conn, statement string) []
 	if err != nil {
 		t.Fatalf("describe the statement's parameters: %v", err)
 	}
-	types := make([]string, len(description.ParamOIDs))
-	for index, oid := range description.ParamOIDs {
-		if err := connection.QueryRow(ctx, "select format_type($1, null)", oid).Scan(&types[index]); err != nil {
-			t.Fatalf("name the type of $%d: %v", index+1, err)
-		}
+	var types []string
+	if err := connection.QueryRow(ctx, `
+		select array(select format_type(oid, null)
+		from unnest($1::oid[]) with ordinality as parameters(oid, n) order by n)`, description.ParamOIDs).Scan(&types); err != nil {
+		t.Fatalf("name the statement's parameter types: %v", err)
 	}
 	return types
 }
