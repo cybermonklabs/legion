@@ -21,6 +21,7 @@ go_test(
         "alert_test.go",
         "generate_test.go",
         "table_test.go",
+        "time_alone_test.go",
         "workflow_generate_test.go",
         "workflow_start_workpoint_test.go",
         "workflow_test.go",
