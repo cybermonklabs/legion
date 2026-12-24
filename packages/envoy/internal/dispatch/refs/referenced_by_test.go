@@ -49,8 +49,9 @@ type referencedByReader struct {
 }
 
 // The readers of the cases. alice wrote the comment the main seed reserves for its author and reads
-// the private project PRIV; bob may not see that comment and does not read PRIV; and two sessions
-// the broker proved, one whose list names PRIV and one whose list does not.
+// the private project PRIV; bob may not see that comment and does not read PRIV; two sessions
+// the broker proved, one whose list names PRIV and one whose list does not; and alice and bob
+// each through a viewer that reads every project and conversation (Viewer.All).
 var (
 	referencedByAlice = referencedByReader{"alice, who reads PRIV", privateAuthor,
 		model.Viewer{Person: "alice", Open: true, Sees: []string{"ACME", "PRIV"}, AnyPrivate: true}}
@@ -62,7 +63,13 @@ var (
 	referencedByUnlistedSession = referencedByReader{"a proven session whose list does not name PRIV",
 		model.Actor{Kind: "session", ID: "session-referenced-by-public", Proven: true},
 		model.Viewer{Session: "session-referenced-by-public", Open: true, Sees: []string{"ACME"}, AnyPrivate: true}}
-	referencedByReaders = []referencedByReader{referencedByAlice, referencedByBob, referencedByListingSession, referencedByUnlistedSession}
+	referencedByAllAlice = referencedByReader{"alice, whose viewer reads every row", privateAuthor,
+		model.Viewer{Person: "alice", Open: true, All: true, AnyPrivate: true}}
+	referencedByAllBob = referencedByReader{"bob, whose viewer reads every row", privateReader,
+		model.Viewer{Person: "bob", Open: true, All: true, AnyPrivate: true}}
+	referencedByReaders = []referencedByReader{
+		referencedByAlice, referencedByBob, referencedByListingSession, referencedByUnlistedSession, referencedByAllAlice, referencedByAllBob,
+	}
 )
 
 // referencedByDrawnEdgeKinds and referencedByDrawnNodeKinds are the kinds drawsEdge draws
@@ -93,9 +100,11 @@ func referencedByQueryFor(issue string, surface ReferencedBySurface, reader refe
 // over one seed (newReferencedByFixture): links with one created_at from different sources and
 // from one ask's two parts, two sources whose links interleave in time, a document whose links
 // stand on both sides of the first page's end, the issue's own comment, ask and message, a
-// document attached to the issue that also cites it from a block, and a comment reserved for
-// alice. A read that draws fewer edge kinds lists only the edges of those kinds. Each page holds
-// the issue's node as the seed wrote it.
+// document attached to the issue that also cites it from a block, a comment reserved for alice,
+// blocks of a document and of a comment reserved for her, and readable rows whose parent or issue
+// is reserved for her, which every other reader's pages hold with no parent and no such issue. A
+// read that draws fewer edge kinds lists only the edges of those kinds. Each page holds the
+// issue's node as the seed wrote it.
 func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, false)
@@ -105,7 +114,7 @@ func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 			for _, size := range []int{20, 3} {
 				t.Run(fmt.Sprintf("%s/%s/%d", surface, reader.name, size), func(t *testing.T) {
 					query := referencedByQueryFor(fixture.issue, surface, reader)
-					want := referencedByOracle(t, fixture.database.Pool, reader.who, query)
+					want := referencedByOracleWithout(t, fixture.database.Pool, reader.who, query, fixture.withheld(reader.who, reader.viewer))
 					requirePagesJoinTo(t, ctx, fixture.database.Pool, reader.who, query, size, want)
 				})
 			}
@@ -114,7 +123,7 @@ func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 	t.Run("fewer edge kinds", func(t *testing.T) {
 		query := referencedByQueryFor(fixture.issue, ReferencedByHeader, referencedByBob)
 		query.EdgeKinds = slices.DeleteFunc(slices.Clone(query.EdgeKinds), func(kind string) bool { return kind == "child_of" || kind == "attached_to" })
-		want := referencedByOracle(t, fixture.database.Pool, referencedByBob.who, query)
+		want := referencedByOracleWithout(t, fixture.database.Pool, referencedByBob.who, query, fixture.withheld(referencedByBob.who, referencedByBob.viewer))
 		for _, edge := range want.edges {
 			if edge.Kind == "child_of" || edge.Kind == "attached_to" {
 				t.Fatalf("the oracle lists a %s edge the read does not draw", edge.Kind)
@@ -161,6 +170,47 @@ func TestReferencedByPagesJoinToEachSurfacesRowsOfTheWholeRead(t *testing.T) {
 			t.Errorf("an issue that does not exist answers the page %+v; want no node and no row", missing)
 		}
 	})
+	for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
+		for _, reader := range referencedByReaders {
+			t.Run("the names a reader may not read/"+string(surface)+"/"+reader.name, func(t *testing.T) {
+				author := reader.who == privateAuthor
+				query := referencedByQueryFor(fixture.issue, surface, reader)
+				joined, _ := joinPages(t, ctx, fixture.database.Pool, reader.who, query, 20)
+				for _, reply := range fixture.replies {
+					at := slices.IndexFunc(joined, func(edge Edge) bool { return edge.Node.Kind == reply.kind && edge.Node.ID == reply.id })
+					if at < 0 {
+						t.Errorf("the pages hold no row of %s: %s", reply.what, edgeNames(joined))
+						continue
+					}
+					node := joined[at].Node
+					named := node.Parent != nil && node.Parent.Kind == reply.parent.Kind && node.Parent.ID == reply.parent.ID
+					switch {
+					case author && !named:
+						t.Errorf("the pages answer %s with the parent %+v; want %s %s", reply.what, node.Parent, reply.parent.Kind, reply.parent.ID)
+					case !author && (node.Parent != nil || node.ParentVersion != nil):
+						t.Errorf("the pages answer %s with the parent %+v (a version %t); want none", reply.what, node.Parent, node.ParentVersion != nil)
+					}
+					if reply.issue != "" && (node.IssueKey != nil) != author {
+						t.Errorf("the pages answer %s with an issue key %t; want one %t", reply.what, node.IssueKey != nil, author)
+					}
+				}
+				for _, edge := range joined {
+					node := edge.Node
+					if !author && (fixture.reserved.holds(node) || node.Parent != nil && slices.Contains(fixture.reserved.names, node.Parent.ID) ||
+						node.IssueKey != nil && slices.Contains(fixture.reserved.names, *node.IssueKey)) {
+						t.Errorf("the pages answer %s %s, which is or names a node reserved for alice", node.Kind, node.ID)
+					}
+				}
+				count, err := ReferencedByCount(ctx, fixture.database.Pool, reader.who, query)
+				if err != nil {
+					t.Fatalf("count the list: %v", err)
+				}
+				if count != len(joined) {
+					t.Errorf("the count is %d; the pages hold %d rows", count, len(joined))
+				}
+			})
+		}
+	}
 }
 
 // Three links of one created_at, each from a source of its own, are paged one at a time in the
@@ -214,7 +264,8 @@ func TestReferencedByPageBreaksTiesInTodaysOrder(t *testing.T) {
 // statement, which reads no node. Each surface, each reader and a read of every kind the page
 // draws, of fewer edge kinds, of no depends_on, of fewer node kinds and of no node kind an ask, a
 // comment, a message or a block of one resolves to are counted over the main seed
-// (newReferencedByFixture), one edge of each arm of graph_edges that can point at an issue
+// (newReferencedByFixture), less the rows of the blocks reserved for alice for every other reader,
+// one edge of each arm of graph_edges that can point at an issue
 // (newReferencedByArmsFixture), the links whose rows a count decided from a row's ids rather
 // than from its resolved node could count otherwise than the pages (newReferencedByCountFixture):
 // a source of each kind the registry resolves that names no node, sources a loader finds and still
@@ -232,14 +283,15 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 		issue    string
 		readers  []referencedByReader
 		moved    *movedDocumentSeed
+		withheld func(model.Actor, model.Viewer) referencedByWithheld
 	}
 	seeds := []countSeed{
-		{"main", fixture.database, fixture.issue, referencedByReaders, nil},
-		{"every arm", armsFixture.database, armsFixture.issue, referencedByReaders, nil},
-		{"rows a node read decides", countFixture.database, countFixture.issue, referencedByReaders, nil},
+		{"main", fixture.database, fixture.issue, referencedByReaders, nil, fixture.withheld},
+		{"every arm", armsFixture.database, armsFixture.issue, referencedByReaders, nil, nil},
+		{"rows a node read decides", countFixture.database, countFixture.issue, referencedByReaders, nil, nil},
 	}
 	for _, moved := range newMovedDocumentSeeds(t) {
-		seeds = append(seeds, countSeed{moved.name, moved.database, "MOV-1", movedDocumentReaders(), &moved})
+		seeds = append(seeds, countSeed{moved.name, moved.database, "MOV-1", movedDocumentReaders(), &moved, nil})
 	}
 	drawn := []struct {
 		name  string
@@ -276,7 +328,11 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 							t.Fatalf("count the list: %v", err)
 						}
 						joined, _ := joinPages(t, ctx, seed.database.Pool, reader.who, query, 20)
-						want := referencedByOracle(t, seed.database.Pool, reader.who, query)
+						var withheld referencedByWithheld
+						if seed.withheld != nil {
+							withheld = seed.withheld(reader.who, reader.viewer)
+						}
+						want := referencedByOracleWithout(t, seed.database.Pool, reader.who, query, withheld)
 						if seed.moved != nil {
 							want = movedDocumentOracle(t, *seed.moved, reader, query)
 						}
@@ -479,7 +535,8 @@ func TestReferencedBySourceKeysAreTheDrawnGroups(t *testing.T) {
 // the order of the whole read's edges of every kind, among the edges whose excerpt is cut from a
 // document's block and calls a footnote (`[^`), a document's own mention carrying the excerpt the
 // route stores on it (StoredExcerptsOf). The seed holds 21 such documents, past the bound of 16,
-// their links interleaved in time with other sources', one of them a document's own mention.
+// their links interleaved in time with other sources', one of them a document's own mention, and
+// a newer one reserved for alice, which takes the first place for her and none for another reader.
 func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, false)
@@ -488,9 +545,14 @@ func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T)
 		for _, max := range []int{16, 3, 40} {
 			t.Run(fmt.Sprintf("%s/%d", reader.name, max), func(t *testing.T) {
 				query := referencedByQueryFor(fixture.issue, ReferencedByDetails, reader)
-				want := oracleFootnoteDocuments(t, fixture.database.Pool, reader.who, fixture.issue, max)
-				if max == 40 && len(want) != referencedByFootnoteDocuments+1 {
-					t.Fatalf("the whole read gives footnotes to %d documents; the seed wrote %d", len(want), referencedByFootnoteDocuments+1)
+				want := oracleFootnoteDocuments(t, fixture.database.Pool, reader.who, fixture.issue, max, fixture.withheld(reader.who, reader.viewer))
+				author := reader.who == privateAuthor
+				documents := referencedByFootnoteDocuments + 1
+				if author {
+					documents++
+				}
+				if max == 40 && len(want) != documents {
+					t.Fatalf("the whole read gives footnotes to %d documents; the seed wrote %d", len(want), documents)
 				}
 				got, err := ReferencedByFootnoteDocuments(ctx, fixture.database.Pool, reader.who, query, max)
 				if err != nil {
@@ -499,25 +561,39 @@ func TestReferencedByFootnoteDocumentsAreTheWholeReadsFirstSixteen(t *testing.T)
 				if !slices.Equal(got, want) {
 					t.Errorf("the page read's footnote documents are %v; the whole read's first %d are %v", got, max, want)
 				}
+				if slices.Contains(got, fixture.reservedDocument) != author {
+					t.Errorf("the page read gives footnotes to the document reserved for alice %t; want %t", !author, author)
+				}
 			})
 		}
 	}
 }
 
-// On the main seed with two links from the private project PRIV beside it - a child issue of PRIV
-// and a block of a comment on an issue of PRIV, each the only link of its source - the reader who
-// reads PRIV gets the whole read's list, both rows among it, and the reader who does not gets the
-// same list without those two rows and a count two lower, on each surface, for a person and for a
-// proven session. The child issue of PRIV is itself no issue to the reader who does not read PRIV:
-// its page holds no node and no row, as an issue that does not exist, and reads none of its
-// candidates; the reader who reads PRIV gets its node and reads them.
+// On the main seed with links from the private project PRIV beside it - a child issue of PRIV, a
+// document of PRIV, an ask, a comment and a message of PRIV in their own text, and a block of each,
+// each the only link of its source - the reader who reads PRIV gets the whole read's list, those
+// rows among it, and the reader who does not gets the same list without them and a count as many
+// lower, on each surface, for a person and for a proven session; a comment of ACME-2 anchored to
+// the document of PRIV is a row for both, and names that document only to the reader who reads
+// PRIV. A reader whose viewer reads every row gets PRIV's rows and names, and is still held to what
+// the seed reserves for alice. The child issue of PRIV is itself no issue to the reader who does
+// not read PRIV: its page holds no node and no row, as an issue that does not exist, and reads none
+// of its candidates; the reader who reads PRIV gets its node and reads them.
 func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByFixture(t, true)
 	ctx := context.Background()
-	private := []referencedByArmRow{{"child_of", "issue", fixture.privateIssue}, {"mentions", "block", fixture.privateBlock}}
-	isPrivate := func(edge Edge) bool {
-		return slices.Contains(private, referencedByArmRow{edge.Kind, edge.Node.Kind, edge.Node.ID})
+	private := fixture.privateRows
+	privateReplyOf := func(joined []Edge) (model.GraphNode, bool) {
+		at := slices.IndexFunc(joined, func(edge Edge) bool { return edge.Node.Kind == "comment" && edge.Node.ID == fixture.privateReply })
+		if at < 0 {
+			return model.GraphNode{}, false
+		}
+		return joined[at].Node, true
+	}
+	namesPrivateDocument := func(node model.GraphNode) bool {
+		return node.Parent != nil && node.Parent.Kind == "artifact" && node.Parent.ID == fixture.privateDocument &&
+			node.ParentVersion != nil && *node.ParentVersion == 1
 	}
 	for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
 		for _, pair := range [][2]referencedByReader{{referencedByAlice, referencedByBob}, {referencedByListingSession, referencedByUnlistedSession}} {
@@ -533,12 +609,34 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 					t.Fatalf("the pages %s joins hold\n  %s\nthe whole read's list is\n  %s", reads.name, edgeNames(readsJoined), edgeNames(want.edges))
 				}
 				for _, row := range private {
-					if !slices.ContainsFunc(readsJoined, func(edge Edge) bool { return referencedByArmRow{edge.Kind, edge.Node.Kind, edge.Node.ID} == row }) {
+					if !slices.ContainsFunc(readsJoined, func(edge Edge) bool { return rowOf(edge) == row }) {
 						t.Errorf("the pages %s joins hold no %s from %s %s: %s", reads.name, row.kind, row.nodeKind, row.nodeID, edgeNames(readsJoined))
 					}
+					if slices.ContainsFunc(notReadsJoined, func(edge Edge) bool { return rowOf(edge) == row }) {
+						t.Errorf("the pages %s joins hold the %s from %s %s of PRIV", notReads.name, row.kind, row.nodeKind, row.nodeID)
+					}
 				}
-				if withheld := slices.DeleteFunc(slices.Clone(readsJoined), isPrivate); !reflect.DeepEqual(notReadsJoined, withheld) {
-					t.Errorf("the pages %s joins hold\n  %s\nwant the list less PRIV's two rows\n  %s", notReads.name, edgeNames(notReadsJoined), edgeNames(withheld))
+				notReadsWant := referencedByOracleWithout(t, fixture.database.Pool, privateAuthor, notReadsQuery, fixture.withheld(privateAuthor, notReads.viewer))
+				if !reflect.DeepEqual(notReadsWant.unaddressed(notReadsJoined), notReadsWant.unaddressed(notReadsWant.edges)) {
+					t.Errorf("the pages %s joins hold\n  %s\nwant the list less PRIV's rows, naming no document of PRIV\n  %s",
+						notReads.name, edgeNames(notReadsJoined), edgeNames(notReadsWant.edges))
+				}
+				for _, read := range []struct {
+					reader referencedByReader
+					joined []Edge
+					named  bool
+				}{{reads, readsJoined, true}, {notReads, notReadsJoined, false}} {
+					node, found := privateReplyOf(read.joined)
+					switch {
+					case !found:
+						t.Errorf("the pages %s joins hold no comment anchored to a document of PRIV: %s", read.reader.name, edgeNames(read.joined))
+					case read.named && !namesPrivateDocument(node):
+						t.Errorf("the pages %s joins answer the comment anchored to a document of PRIV with the parent %+v; want that document at version 1",
+							read.reader.name, node.Parent)
+					case !read.named && (node.Parent != nil || node.ParentVersion != nil):
+						t.Errorf("the pages %s joins answer the comment anchored to a document of PRIV with the parent %+v (a version %t); want none",
+							read.reader.name, node.Parent, node.ParentVersion != nil)
+					}
 				}
 				readsCount, err := ReferencedByCount(ctx, fixture.database.Pool, privateAuthor, readsQuery)
 				if err != nil {
@@ -551,6 +649,35 @@ func TestReferencedByPagesAndCountLeaveOutAProjectTheReaderMayNotRead(t *testing
 				if readsCount != len(readsJoined) || notReadsCount != readsCount-len(private) {
 					t.Errorf("the counts are %d for %s and %d for %s; want %d and %d", readsCount, reads.name, notReadsCount, notReads.name,
 						len(readsJoined), len(readsJoined)-len(private))
+				}
+			})
+		}
+	}
+	for _, surface := range []ReferencedBySurface{ReferencedByHeader, ReferencedByDetails} {
+		for _, reader := range []referencedByReader{referencedByAllAlice, referencedByAllBob} {
+			t.Run("a viewer that reads every row/"+string(surface)+"/"+reader.name, func(t *testing.T) {
+				query := referencedByQueryFor(fixture.issue, surface, reader)
+				joined, _ := joinPages(t, ctx, fixture.database.Pool, reader.who, query, 20)
+				for _, row := range private {
+					if !slices.ContainsFunc(joined, func(edge Edge) bool { return rowOf(edge) == row }) {
+						t.Errorf("the pages joined hold no %s from %s %s: %s", row.kind, row.nodeKind, row.nodeID, edgeNames(joined))
+					}
+				}
+				if node, found := privateReplyOf(joined); !found || !namesPrivateDocument(node) {
+					t.Errorf("the pages joined answer the comment anchored to a document of PRIV with the parent %+v (a row %t); want that document at version 1",
+						node.Parent, found)
+				}
+				want := referencedByOracleWithout(t, fixture.database.Pool, reader.who, query, fixture.withheld(reader.who, reader.viewer))
+				if !reflect.DeepEqual(want.unaddressed(joined), want.unaddressed(want.edges)) {
+					t.Errorf("the pages joined hold\n  %s\nwant the whole read's list less what the seed reserves for alice from another reader\n  %s",
+						edgeNames(joined), edgeNames(want.edges))
+				}
+				count, err := ReferencedByCount(ctx, fixture.database.Pool, reader.who, query)
+				if err != nil {
+					t.Fatalf("count the list: %v", err)
+				}
+				if count != len(want.edges) {
+					t.Errorf("the count is %d; the whole read's list less what the reader may not read holds %d", count, len(want.edges))
 				}
 			})
 		}
@@ -774,19 +901,25 @@ func requireLinksReadByTarget(t *testing.T, plan json.RawMessage, unnoded float6
 func requirePagesJoinTo(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery, size int, want referencedByList) {
 	t.Helper()
 	joined, pages := joinPages(t, ctx, q, who, query, size)
-	if !reflect.DeepEqual(joined, want.edges) {
+	if !reflect.DeepEqual(want.unaddressed(joined), want.unaddressed(want.edges)) {
 		t.Fatalf("the pages joined hold\n  %s\nthe whole read's list is\n  %s", edgeNames(joined), edgeNames(want.edges))
+	}
+	keys := map[string]bool{}
+	for at, source := range want.sources {
+		if !want.named[rowOf(want.edges[at])] {
+			keys[source.Key] = true
+		}
 	}
 	for index, page := range pages {
 		start := index * size
 		var sources []ReferencedBySource
 		for at := start; at < start+len(page.Edges); at++ {
 			source := want.sources[at]
-			if !slices.Contains(sources, source) {
+			if !want.named[rowOf(want.edges[at])] && !slices.Contains(sources, source) {
 				sources = append(sources, source)
 			}
 		}
-		if !slices.Equal(page.Sources, sources) {
+		if named := slices.DeleteFunc(slices.Clone(page.Sources), func(source ReferencedBySource) bool { return !keys[source.Key] }); !slices.Equal(named, sources) {
 			t.Errorf("page %d names the sources %v; its rows are of %v", index, page.Sources, sources)
 		}
 		if index < len(pages)-1 && len(page.Edges) != size {
@@ -830,6 +963,21 @@ func joinPages(t *testing.T, ctx context.Context, q store.Queryer, who model.Act
 type referencedByList struct {
 	edges   []Edge
 	sources []ReferencedBySource
+	named   map[referencedByArmRow]bool
+}
+
+func rowOf(edge Edge) referencedByArmRow {
+	return referencedByArmRow{edge.Kind, edge.Node.Kind, edge.Node.ID}
+}
+
+func (l referencedByList) unaddressed(edges []Edge) []Edge {
+	edges = slices.Clone(edges)
+	for index, edge := range edges {
+		if l.named[rowOf(edge)] {
+			edges[index].Node.Ref, edges[index].Node.BlockID = "", ""
+		}
+	}
+	return edges
 }
 
 // referencedByOracle is query's surface of who's whole read, as the web draws it: refs.Edges'
@@ -838,11 +986,35 @@ type referencedByList struct {
 // in the whole read's order, the groups flattened.
 func referencedByOracle(t *testing.T, q store.Queryer, who model.Actor, query ReferencedByQuery) referencedByList {
 	t.Helper()
+	return referencedByOracleWithout(t, q, who, query, referencedByWithheld{})
+}
+
+type referencedByWithheld struct {
+	rows, documents, names []string
+}
+
+func (w referencedByWithheld) holds(node model.GraphNode) bool {
+	return slices.Contains(w.rows, node.ID) || node.Document != "" && slices.Contains(w.documents, node.Document)
+}
+
+func (w referencedByWithheld) unnamed(node model.GraphNode) model.GraphNode {
+	if node.Parent != nil && slices.Contains(w.names, node.Parent.ID) {
+		node.Parent, node.ParentVersion = nil, nil
+	}
+	if node.IssueKey != nil && slices.Contains(w.names, *node.IssueKey) {
+		node.IssueKey = nil
+	}
+	return node
+}
+
+func referencedByOracleWithout(t *testing.T, q store.Queryer, who model.Actor, query ReferencedByQuery, withheld referencedByWithheld) referencedByList {
+	t.Helper()
 	whole, err := Edges(context.Background(), q, who, Query{Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue})
 	if err != nil {
 		t.Fatalf("read the whole list of %s: %v", query.Issue, err)
 	}
 	var listed []Edge
+	named := map[referencedByArmRow]bool{}
 	for _, edge := range whole {
 		if !slices.Contains(query.EdgeKinds, edge.Kind) || !slices.Contains(query.NodeKinds, edge.Node.Kind) {
 			continue
@@ -855,6 +1027,13 @@ func referencedByOracle(t *testing.T, q store.Queryer, who model.Actor, query Re
 			if (item == "ask" || item == "comment" || item == "message") && edge.Node.IssueKey != nil && *edge.Node.IssueKey == query.Issue {
 				continue
 			}
+		}
+		if withheld.holds(edge.Node) {
+			continue
+		}
+		if node := withheld.unnamed(edge.Node); node.Parent != edge.Node.Parent || node.IssueKey != edge.Node.IssueKey {
+			named[rowOf(edge)] = true
+			edge.Node = node
 		}
 		listed = append(listed, edge)
 	}
@@ -870,7 +1049,7 @@ func referencedByOracle(t *testing.T, q store.Queryer, who model.Actor, query Re
 		groups[key] = append(groups[key], edge)
 		nodes[key][edge.Node.Kind+":"+edge.Node.ID] = true
 	}
-	list := referencedByList{edges: []Edge{}}
+	list := referencedByList{edges: []Edge{}, named: named}
 	for _, key := range order {
 		for _, edge := range groups[key] {
 			list.edges = append(list.edges, edge)
@@ -912,7 +1091,7 @@ func oracleBlockItem(node model.GraphNode) *model.NodeParent {
 // the excerpt the route stores on it (SetDocumentMentionExcerpts), the documents of the edges
 // whose excerpt is cut from a document's block and calls a footnote, each once, the first max of
 // them (api's readGraphFootnotes and calledFootnotes).
-func oracleFootnoteDocuments(t *testing.T, q store.Queryer, who model.Actor, issue string, max int) []string {
+func oracleFootnoteDocuments(t *testing.T, q store.Queryer, who model.Actor, issue string, max int, withheld referencedByWithheld) []string {
 	t.Helper()
 	ctx := context.Background()
 	query := Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: issue}
@@ -926,7 +1105,7 @@ func oracleFootnoteDocuments(t *testing.T, q store.Queryer, who model.Actor, iss
 	documents := []string{}
 	for _, edge := range whole {
 		excerpt := edge.Excerpt
-		if excerpt == nil || !strings.Contains(excerpt.Text, "[^") {
+		if excerpt == nil || !strings.Contains(excerpt.Text, "[^") || withheld.holds(edge.Node) {
 			continue
 		}
 		var document string
