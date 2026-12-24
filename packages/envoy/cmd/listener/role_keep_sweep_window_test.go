@@ -900,7 +900,11 @@ func walkLostWithItsConnection(t *testing.T, role string) (listenerDeliveryHarne
 	sweepAgain(t, harness.config, sweep)
 	first := keepUnended(t, harness.client, role)
 	second := keepUnended(t, harness.client, role)
-	read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, fmt.Sprintf(`{"seq":%d,"next_by_subj":"%s>"`, first+1, bus.KeptTopicPrefix))
+	filter, err := json.Marshal(bus.KeptTopicPrefix + ">")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, fmt.Sprintf(`{"seq":%d,"next_by_subj":%s`, first+1, filter))
 	t.Cleanup(read.Release)
 	t.Logf("role %s's copies at %d and %d are stored after the first pass; the next pass's walk reads the first, and its read past it waits at the proxy", role, first, second)
 	ctx := testwait.Context(t)
