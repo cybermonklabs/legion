@@ -186,7 +186,24 @@ type (
 		Subject   string `json:"subject"`
 		Topic     bool   `json:"topic"`
 	}
+	versionRow struct {
+		Epoch     int        `json:"epoch"`
+		SessionID string     `json:"session_id"`
+		Since     time.Time  `json:"since"`
+		Until     *time.Time `json:"until"`
+		Topics    []string   `json:"topics"`
+		Subjects  []string   `json:"subjects"`
+	}
+	heavyRow struct {
+		Bytes     int      `json:"bytes"`
+		Epoch     *int     `json:"epoch"`
+		Messages  int      `json:"messages"`
+		SessionID string   `json:"session_id"`
+		Topics    []string `json:"topics"`
+	}
 )
+
+var preparedFiles = []string{"lines.jsonl", "pods.jsonl", "epochs.jsonl", "subjects.jsonl", "matches.jsonl", "versions.jsonl", "heavy.jsonl"}
 
 // prepare writes, from the copies:
 //
@@ -204,7 +221,13 @@ type (
 //     minute of the day with no S bounds nothing;
 //   - subjects.jsonl: each subject the day's stream copy holds, with its family;
 //   - matches.jsonl: for each such subject, each epoch whose filter matches it, matched by
-//     nats-server's own subject list (gsl), and the classes of the filters that do.
+//     nats-server's own subject list (gsl), and the classes of the filters that do;
+//   - versions.jsonl: for each subscribed epoch, its topics from each unsubscribe line of its
+//     session before the day's end on, removed as the listener removes them (store.Remove) from
+//     the union, until the next such line, where that reaches into the day and leaves out a topic,
+//     with the day's subjects their filter matches;
+//   - heavy.jsonl: the day's most recipient-heavy topic set, the first session in order that holds
+//     it, that session's epoch if it is one, and the messages and bytes its filters match.
 //
 // It writes each row as it makes it, and matches each distinct filter once for every epoch that
 // carries it.
@@ -213,7 +236,7 @@ func prepare(run prepareRun, stderr io.Writer) error {
 		return err
 	}
 	files := map[string]*rowFile{}
-	for _, name := range []string{"lines.jsonl", "pods.jsonl", "epochs.jsonl", "subjects.jsonl", "matches.jsonl"} {
+	for _, name := range preparedFiles {
 		file, err := createRows(filepath.Join(run.out, name))
 		if err != nil {
 			return err
@@ -346,7 +369,7 @@ func prepare(run prepareRun, stderr io.Writer) error {
 			if filter.class&(byTopic|byLane) != 0 {
 				set := sets[key]
 				if set == nil {
-					set = &topicSet{topics: topics}
+					set = &topicSet{topics: topics, session: id}
 					sets[key] = set
 				}
 				set.filters = append(set.filters, fid)
@@ -354,11 +377,15 @@ func prepare(run prepareRun, stderr io.Writer) error {
 		}
 	}
 	heavy := heaviest(filters, sets, subjects)
+	var heavyTopics []string
+	if heavy != nil {
+		heavyTopics = heavy.topics
+	}
 	for _, e := range epochs {
-		e.Heavy = heavy != nil && slices.Equal(e.Topics, heavy)
+		e.Heavy = heavy != nil && slices.Equal(e.Topics, heavyTopics)
 	}
 	for _, id := range refusalOnly {
-		e := newEpoch(len(epochs), id, slices.Clone(heavy), true)
+		e := newEpoch(len(epochs), id, slices.Clone(heavyTopics), true)
 		e.Heavy = heavy != nil
 		epochs = append(epochs, e)
 		for _, filter := range classedFilters(run, id, e.Topics, e.LaneTopics) {
@@ -367,15 +394,39 @@ func prepare(run prepareRun, stderr io.Writer) error {
 			}
 		}
 	}
+	epochOf := map[string]int{}
 	for _, e := range epochs {
+		epochOf[e.SessionID] = e.ID
 		if err := files["epochs.jsonl"].write(e); err != nil {
 			return err
+		}
+	}
+	if heavy != nil {
+		row := heavyRow{Bytes: heavy.load.bytes, Messages: heavy.load.messages, SessionID: heavy.session, Topics: heavy.topics}
+		if id, ok := epochOf[heavy.session]; ok {
+			row.Epoch = &id
+		}
+		if err := files["heavy.jsonl"].write(row); err != nil {
+			return err
+		}
+	}
+	versions, err := unsubscribedVersions(run, epochs, epochOf)
+	if err != nil {
+		return err
+	}
+	versionCarriers := map[int32][]int{}
+	for i, v := range versions {
+		for _, filter := range classedFilters(run, v.SessionID, v.Topics, laneTopics(v.SessionID, v.Topics)) {
+			if fid, ok := filters.add(filter.subject); ok {
+				versionCarriers[fid] = append(versionCarriers[fid], i)
+			}
 		}
 	}
 
 	matched := 0
 	stamps := make([]int, len(epochs))
 	classes := make([]filterClass, len(epochs))
+	versionStamps := make([]int, len(versions))
 	var touched []int
 	for i, subject := range slices.Sorted(maps.Keys(subjects)) {
 		if err := files["subjects.jsonl"].write(subjectRow{Family: eventline.SubjectFamily(subject), Subject: subject}); err != nil {
@@ -389,6 +440,12 @@ func prepare(run prepareRun, stderr io.Writer) error {
 					touched = append(touched, c.epoch)
 				}
 				classes[c.epoch] |= c.class
+			}
+			for _, v := range versionCarriers[fid] {
+				if versionStamps[v] != i+1 {
+					versionStamps[v] = i + 1
+					versions[v].Subjects = append(versions[v].Subjects, subject)
+				}
 			}
 		})
 		slices.Sort(touched)
@@ -404,7 +461,12 @@ func prepare(run prepareRun, stderr io.Writer) error {
 		}
 		matched += len(touched)
 	}
-	for _, name := range []string{"lines.jsonl", "pods.jsonl", "epochs.jsonl", "subjects.jsonl", "matches.jsonl"} {
+	for _, v := range versions {
+		if err := files["versions.jsonl"].write(v); err != nil {
+			return err
+		}
+	}
+	for _, name := range preparedFiles {
 		if err := files[name].commit(); err != nil {
 			return err
 		}
@@ -416,6 +478,51 @@ func prepare(run prepareRun, stderr io.Writer) error {
 	fmt.Fprintf(stderr, "fanout-pastday prepare: %d session lines, %d sessions (%d unreaped), %d epochs (%d refusal only), %d subjects, %d matches; %s\n",
 		read, len(sessions), unreaped, len(epochs), len(refusalOnly), len(subjects), matched, bound)
 	return nil
+}
+
+func unsubscribedVersions(run prepareRun, epochs []*epoch, epochOf map[string]int) ([]*versionRow, error) {
+	type unsubscribeLine struct {
+		at     time.Time
+		topics []string
+	}
+	lines := map[string][]unsubscribeLine{}
+	err := eachRow(filepath.Join(run.logs, "unsubscribe-*.jsonl"), func(data []byte) error {
+		var row struct {
+			Timestamp time.Time `json:"timestamp"`
+			SessionID string    `json:"session_id"`
+			Topics    []string  `json:"topics"`
+		}
+		if err := json.Unmarshal(data, &row); err != nil {
+			return err
+		}
+		if id, ok := epochOf[row.SessionID]; ok && !epochs[id].RefusalOnly && row.Timestamp.Before(run.to) {
+			lines[row.SessionID] = append(lines[row.SessionID], unsubscribeLine{at: row.Timestamp, topics: row.Topics})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	var versions []*versionRow
+	for _, e := range epochs {
+		session := lines[e.SessionID]
+		slices.SortStableFunc(session, func(a, b unsubscribeLine) int { return a.at.Compare(b.at) })
+		topics := e.Topics
+		var open *versionRow
+		for _, line := range session {
+			left := store.Remove(store.Interest{Topics: topics}, line.topics).Topics
+			if len(left) == len(topics) {
+				continue
+			}
+			topics = left
+			if open != nil {
+				open.Until = &line.at
+			}
+			open = &versionRow{Epoch: e.ID, SessionID: e.SessionID, Since: line.at, Topics: append([]string{}, left...), Subjects: []string{}}
+			versions = append(versions, open)
+		}
+	}
+	return slices.DeleteFunc(versions, func(v *versionRow) bool { return v.Until != nil && !v.Until.After(run.from) }), nil
 }
 
 func leastBound(run prepareRun, firstMarks map[string]time.Time) (least time.Time, bounded bool, err error) {
@@ -592,17 +699,24 @@ func (f *filterSet) carry(id int32, e *epoch, filter classedFilter) {
 
 type topicSet struct {
 	topics  []string
+	session string
 	filters []int32
 }
 
+type heavySet struct {
+	topics  []string
+	session string
+	load    subjectLoad
+}
+
 // heaviest is the topic set of the unreaped sessions whose filters, leaving out the session's own
-// agent subject, match the most of the day's messages, then the most bytes; nil where none matches
-// one. Topic sets whose filters are the same match the same subjects, so each such group is
-// matched once.
-func heaviest(filters *filterSet, sets map[string]*topicSet, subjects map[string]subjectLoad) []string {
+// agent subject, match the most of the day's messages, then the most bytes, with the first session
+// in order that holds it and its load; nil where none matches one. Topic sets whose filters are the
+// same match the same subjects, so each such group is matched once.
+func heaviest(filters *filterSet, sets map[string]*topicSet, subjects map[string]subjectLoad) *heavySet {
 	type group struct {
 		key     string
-		topics  []string
+		set     *topicSet
 		load    subjectLoad
 		matched bool
 	}
@@ -615,11 +729,11 @@ func heaviest(filters *filterSet, sets map[string]*topicSet, subjects map[string
 		signature := fmt.Sprint(set.filters)
 		if g := bySignature[signature]; g != nil {
 			if key < g.key {
-				g.key, g.topics = key, set.topics
+				g.key, g.set = key, set
 			}
 			continue
 		}
-		bySignature[signature] = &group{key: key, topics: set.topics}
+		bySignature[signature] = &group{key: key, set: set}
 		for _, id := range set.filters {
 			carriers[id] = append(carriers[id], len(groups))
 		}
@@ -654,7 +768,7 @@ func heaviest(filters *filterSet, sets map[string]*topicSet, subjects map[string
 	if best == nil {
 		return nil
 	}
-	return best.topics
+	return &heavySet{topics: best.set.topics, session: best.set.session, load: best.load}
 }
 
 type rowFile struct {

@@ -357,6 +357,36 @@ func knownAnswers(results map[string][]map[string]any) []string {
 	expect(absent, map[string]any{"part": "oldest_pod"}, "pod", pod3)
 	expect(absent, map[string]any{"part": "oldest_pod"}, "note", "every pod started inside the 30 days the log keeps")
 
+	// Kept unsubscribed topics: ses_g unsubscribes team.alpha at 8:30, so the team.alpha message at
+	// minute 9 is the one copy the union of its topics adds; ses_f's unsubscribe of team.delta
+	// before the day names no subject of it.
+	expect(fanout, map[string]any{"part": "unsubscribed", "family": "team"}, "messages", 1)
+	expect(fanout, map[string]any{"part": "unsubscribed", "family": "team"}, "copies", 1)
+	expect(fanout, map[string]any{"part": "unsubscribed", "family": "team"}, "bytes", 100)
+	if n := len(find2(results[fanout], "unsubscribed")); n != 1 {
+		wrong = append(wrong, fmt.Sprintf("%s: %d unsubscribed rows, want 1", fanout, n))
+	}
+	// Refusal-only candidates: ses_r alone, at each minute, takes the heaviest topic set, ses_g's
+	// union, whose filters match the five team.alpha and team.beta messages of the day (330 bytes);
+	// ses_g's is epoch 5.
+	expect(fanout, map[string]any{"part": "refusal_only", "family": "team"}, "copies", 5)
+	expect(fanout, map[string]any{"part": "refusal_only", "family": "team"}, "bytes", 330)
+	if n := len(find2(results[fanout], "refusal_only")); n != 1 {
+		wrong = append(wrong, fmt.Sprintf("%s: %d refusal_only rows, want 1", fanout, n))
+	}
+	expect(fanout, map[string]any{"part": "heavy"}, "family", "ses_g notifications.team.alpha,notifications.team.beta")
+	expect(fanout, map[string]any{"part": "heavy"}, "recipients", 5)
+	expect(fanout, map[string]any{"part": "heavy"}, "messages", 5)
+	expect(fanout, map[string]any{"part": "heavy"}, "bytes", 330)
+	expect(absent, map[string]any{"part": "refusal_only"}, "candidates", 1)
+	expect(absent, map[string]any{"part": "refusal_only"}, "candidates_72h", 1)
+	// A's excess: A is largest first at minute 0, where the pods' largest point is pod 2's 6; the
+	// largest in the 72 hours before is pod 0's 3.
+	expect(absent, map[string]any{"part": "a"}, "minute", "2026-12-23 00:00:00+00")
+	expect(absent, map[string]any{"part": "a_excess"}, "minute", "2026-12-23 00:00:00+00")
+	expect(absent, map[string]any{"part": "a_excess"}, "live", 6.0)
+	expect(absent, map[string]any{"part": "a_excess"}, "ratio", 3.0)
+
 	expect(registrations, map[string]any{"part": "registrations"}, "full_lines", 10)
 	expect(registrations, map[string]any{"part": "registrations"}, "per_second", 10.0/259200)
 	return wrong
@@ -402,6 +432,14 @@ func TestThePastDayQueriesAnswerTheHandKnownNumbers(t *testing.T) {
 			edit: [2]string{"k.ts > m.minute - proven", "k.ts > m.minute - INTERVAL 300 SECOND"}},
 		{name: "role claims of candidates counted", filterOf: listenerFilter, file: "pastday_absent.sql",
 			edit: [2]string{"    ANTI JOIN candidate_minutes cm ON cm.minute = m.minute AND cm.session_id = c.session_id\n", ""}},
+		{name: "an unsubscribe applied before its line's time", filterOf: listenerFilter, file: "pastday_fanout.sql",
+			edit: [2]string{"v.since <= m.time AND ", ""}},
+		{name: "every candidate's copies counted as a refusal-only one's", filterOf: listenerFilter, file: "pastday_fanout.sql",
+			edit: [2]string{" AND e.refusal_only", ""}},
+		{name: "every candidate counted as refusal-only", filterOf: listenerFilter, file: "pastday_absent.sql",
+			edit: [2]string{" AND e.refusal_only", ""}},
+		{name: "the pods' points summed at a minute", filterOf: listenerFilter, file: "pastday_absent.sql",
+			edit: [2]string{"max(value) FILTER (WHERE gauge = 'envoy_active_sessions') AS sessions_most", "sum(value) FILTER (WHERE gauge = 'envoy_active_sessions') AS sessions_most"}},
 	} {
 		t.Run("control: "+control.name, func(t *testing.T) {
 			var edits map[string][2]string
@@ -633,5 +671,48 @@ func TestTheAbsentQueryHoldsEachSpanToTheSOfEachMinute(t *testing.T) {
 			}
 			t.Logf("the control fails the known answers at:\n%s", strings.Join(wrong, "\n"))
 		})
+	}
+}
+
+// Prepare writes each epoch's topics after each unsubscribe line of its session before the day's
+// end, as the listener removes them (store.Remove), with the day's subjects their filter matches,
+// and the day's most recipient-heavy topic set with the session and epoch that hold it. In the
+// synthetic copy ses_f (epoch 4) unsubscribes its one topic an hour before the day, and ses_g
+// (epoch 5) team.alpha at 8:30; ses_e's unsubscribe of every topic is no epoch's. The heaviest set
+// is ses_g's union.
+func TestPrepareWritesTheTopicsLeftAfterEachUnsubscribeAndTheHeaviestSet(t *testing.T) {
+	files := writeCopy(t)
+	prepared := t.TempDir()
+	if err := prepare(prepareRun{stream: files.stream, logs: files.logs, gauge: files.gauge, out: prepared, from: dayStart, to: dayEnd, filterOf: listenerFilter}, io.Discard); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	var versions []string
+	if err := eachLine(filepath.Join(prepared, "versions.jsonl"), func(data []byte) error {
+		var v struct {
+			Epoch     int        `json:"epoch"`
+			SessionID string     `json:"session_id"`
+			Since     time.Time  `json:"since"`
+			Until     *time.Time `json:"until"`
+			Topics    []string   `json:"topics"`
+			Subjects  []string   `json:"subjects"`
+		}
+		if err := json.Unmarshal(data, &v); err != nil {
+			return err
+		}
+		versions = append(versions, fmt.Sprintf("%d %s %s %v [%s] [%s]", v.Epoch, v.SessionID, v.Since.Sub(dayStart), v.Until,
+			strings.Join(v.Topics, ","), strings.Join(v.Subjects, ",")))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"4 ses_f -1h0m0s <nil> [] []", "5 ses_g 8m30s <nil> [notifications.team.beta] [notifications.team.beta]"}; !slices.Equal(versions, want) {
+		t.Errorf("versions.jsonl holds %q, want %q", versions, want)
+	}
+	data, err := os.ReadFile(filepath.Join(prepared, "heavy.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.TrimSpace(string(data)), `{"bytes":330,"epoch":5,"messages":5,"session_id":"ses_g","topics":["notifications.team.alpha","notifications.team.beta"]}`; got != want {
+		t.Errorf("heavy.jsonl holds %s, want %s", got, want)
 	}
 }

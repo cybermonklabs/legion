@@ -111,6 +111,8 @@ func (run queryRun) variables(empty string, stderr io.Writer) (map[string]string
 		{"epochs", filepath.Join(run.prepared, "epochs.jsonl")},
 		{"subjects", filepath.Join(run.prepared, "subjects.jsonl")},
 		{"matches", filepath.Join(run.prepared, "matches.jsonl")},
+		{"versions", filepath.Join(run.prepared, "versions.jsonl")},
+		{"heavy", filepath.Join(run.prepared, "heavy.jsonl")},
 	}
 	live := run.liveWindow
 	if live == 0 {

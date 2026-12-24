@@ -3,7 +3,7 @@
 -- Parameters: window_start and window_end, the day; proven_window, the seconds a subscribe or
 -- refusal line proves a session live (the listener's live window, from its start lines, less
 -- 4.75 s: the registration's budget and the record's write and read between the record's stamp
--- and the line); lines and pods, what `fanout-pastday prepare` wrote; lifetime, the log
+-- and the line); lines, pods and epochs, what `fanout-pastday prepare` wrote; lifetime, the log
 -- read's start lines of the listener pods; relay_gone, its read of the relay's stops of sessions
 -- with no record over the day; role_claims, its read of the role-claim lines that name a session
 -- over the day; entries, each listener pod's lines a minute, by Cloud Logging's count; gauge, the
@@ -32,7 +32,11 @@
 -- line in the proven window before m proves live; relay_gone, the relay's stops of sessions with
 -- no record in the day, clean stops the candidates count; pod, each listener pod that served on
 -- the day and its first start line in the log read; oldest_pod, the oldest of those and whether
--- every pod's start lies inside the read.
+-- every pod's start lies inside the read; a_excess, at A's minute (the first unmasked one with the
+-- largest count), the largest of the pods' envoy_active_sessions points then and the largest at a
+-- minute of the 72 hours before it, never summed across pods, since each counts the shared
+-- registry; refusal_only, the candidates of the day with a refusal line and no subscribe line in
+-- the log read, the most at a minute and over the day.
 --
 -- Cannot see:
 -- a session whose newest subscribe or refusal line is older than the log read;
@@ -42,7 +46,8 @@
 -- a minute where every listener pod's lines were lost, which masks nothing;
 -- a role claim or renewal answered 200, which writes no line: only a refused, taken-over or
 -- unhanded claim does, so role_claims is a lower bound, and a claim in the proven window before
--- the day's start is not read.
+-- the day's start is not read;
+-- a refusal-only session's subscribe line older than the log read, which would give it topics.
 
 SET TimeZone = 'UTC';
 
@@ -275,6 +280,22 @@ relay_gone AS (
     FROM read_json(getvariable('relay_gone'), format = 'newline_delimited', columns = {timestamp: 'TIMESTAMPTZ', session_id: 'VARCHAR', pod: 'VARCHAR'}) AS r,
         window_bounds
     WHERE r.timestamp >= window_start AND r.timestamp < window_end
+),
+
+epochs AS (
+    SELECT session_id, refusal_only
+    FROM read_json(getvariable('epochs'), format = 'newline_delimited', columns = {session_id: 'VARCHAR', refusal_only: 'BOOLEAN'})
+),
+
+refusal_minutes AS (
+    SELECT c.minute, c.session_id
+    FROM candidate_minutes c
+    JOIN epochs e ON e.session_id = c.session_id AND e.refusal_only
+),
+
+-- A's minute: the first unmasked minute with the largest count.
+a_minute AS (
+    SELECT p.minute FROM per_minute p WHERE NOT p.masked ORDER BY p.candidates_72h - p.recent DESC, p.minute LIMIT 1
 )
 
 SELECT 'inputs' AS part, NULL::TIMESTAMPTZ AS minute, input AS pod, rows AS candidates_72h, NULL::BIGINT AS recent,
@@ -295,11 +316,21 @@ UNION ALL
 SELECT 'masked', minute, pod, NULL, NULL, NULL, NULL, NULL, NULL, true, NULL, NULL
 FROM masked
 UNION ALL
-SELECT 'a', arg_max(minute, candidates_72h - recent), NULL, NULL, NULL, NULL, max(candidates_72h - recent), NULL,
+SELECT 'a', (SELECT minute FROM a_minute), NULL, NULL, NULL, NULL, max(candidates_72h - recent), NULL,
     max(candidates_72h - sessions_least), false, (SELECT proven_seconds FROM windows),
     count(*)::VARCHAR || ' unmasked minutes; diagnostic is the largest count less the smallest envoy_active_sessions point; ratio is the proven window in seconds'
 FROM per_minute
 WHERE NOT masked
+UNION ALL
+SELECT 'a_excess', a.minute, NULL, NULL, NULL, NULL, NULL,
+    (SELECT sessions_most FROM gauge_minutes g WHERE g.minute = a.minute), NULL, NULL,
+    (SELECT max(sessions_most) FROM gauge_minutes g WHERE g.minute >= a.minute - INTERVAL 72 HOUR AND g.minute < a.minute),
+    'live is the largest of the pods'' envoy_active_sessions points at A''s minute, ratio the largest at a minute of the 72 hours before it; each pod counts the shared registry, so the points are not summed'
+FROM a_minute a
+UNION ALL
+SELECT 'refusal_only', NULL, NULL, (SELECT count(DISTINCT session_id) FROM refusal_minutes), NULL,
+    (SELECT coalesce(max(sessions), 0) FROM (SELECT count(*) AS sessions FROM refusal_minutes GROUP BY minute)), NULL, NULL, NULL, NULL, NULL,
+    'candidates through a refusal line alone, with no subscribe line in the log read: candidates the most at a minute of the day, candidates_72h over the day'
 UNION ALL
 SELECT 'live', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, max(ratio),
     'candidates over the largest envoy_active_sessions point: p99 ' || coalesce(quantile_disc(ratio, 0.99)::VARCHAR, 'none')

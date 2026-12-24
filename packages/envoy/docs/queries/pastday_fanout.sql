@@ -1,10 +1,10 @@
 -- κ_f and β_f of one past day, from the stream copy and the listener's lines
 -- (cmd/fanout-pastday).
 --
--- Parameters: window_start and window_end, the day; stream, the stream copy; lines, pods, subjects
--- and matches, what `fanout-pastday prepare` wrote; lifetime, the log read's start lines of the
--- listener pods; gauge and entries, the Cloud Monitoring reads, which show the minutes each pod
--- ran.
+-- Parameters: window_start and window_end, the day; stream, the stream copy; lines, pods, subjects,
+-- matches, epochs, versions and heavy, what `fanout-pastday prepare` wrote; lifetime, the log
+-- read's start lines of the listener pods; gauge and entries, the Cloud Monitoring reads, which
+-- show the minutes each pod ran.
 -- S(t) is the earliest start, by its start line, of the listener pods that ran in the window
 -- before t and wrote a subscribe or refusal line at or before t (pods.jsonl), read at t's minute.
 -- A pod ran in a minute with a gauge point or an entry count. The window is the gone horizon plus
@@ -26,7 +26,12 @@
 -- bytes, β_f, each family's data bytes times session recipients, and that a second; lanes, the
 -- copies and bytes only a kept controller notice lane gives; role_forwards and other_forwards, the
 -- copies and bytes of the messages the envelope classes as a forward of a role message or as
--- another forward, which the totals hold.
+-- another forward, which the totals hold; unsubscribed, the copies and bytes the union of a
+-- session's topics gives from an unsubscribe line of the session on that its topics with each
+-- unsubscribe line before then removed (versions.jsonl) do not; refusal_only, the copies and bytes
+-- of the candidates with a refusal line and no subscribe line in the log read, which take the
+-- heaviest topic set; heavy, that set, the first session that holds it and that session's epoch
+-- (recipients, empty where it is no candidate), and the messages and bytes its filters match.
 --
 -- Cannot see:
 -- a session whose newest subscribe or refusal line is older than the log read, or older than the
@@ -36,7 +41,9 @@
 -- a session whose reaper line was lost, which stays a candidate;
 -- whether a candidate's consumer existed, or delivered;
 -- a message the stream deleted before the copy;
--- the listener build that ran on the day: the filter is this checkout's.
+-- the listener build that ran on the day: the filter is this checkout's;
+-- a subscribe line after an unsubscribe line that names a topic again, so unsubscribed is the most
+-- the union can add, and an unsubscribe of a session with no subscribe line.
 
 SET TimeZone = 'UTC';
 
@@ -167,7 +174,7 @@ kept AS (
     ASOF LEFT JOIN kepts k ON k.session_id = f.session_id AND k.ts > f.mark_ts
 ),
 
-recipients AS (
+recipients AS MATERIALIZED (
     SELECT DISTINCT e.seq, e.session_id, e.lane_only
     FROM kept e
     LEFT JOIN bound b USING (minute)
@@ -185,6 +192,55 @@ per_message AS (
     GROUP BY m.seq, m.family, m.data_bytes, m.role_forward
 ),
 
+versions AS MATERIALIZED (
+    SELECT row_number() OVER () AS version, session_id, since, coalesce(until, TIMESTAMPTZ 'infinity') AS until, subjects
+    FROM read_json(
+        getvariable('versions'),
+        format = 'newline_delimited',
+        columns = {epoch: 'BIGINT', session_id: 'VARCHAR', since: 'TIMESTAMPTZ', until: 'TIMESTAMPTZ', topics: 'VARCHAR[]', subjects: 'VARCHAR[]'}
+    )
+),
+
+version_subjects AS (
+    SELECT version, unnest(subjects) AS subject FROM versions
+),
+
+-- The copies a recipient takes while an unsubscribe line of its session has removed every topic
+-- whose filter matches the message's subject; the subjects are joined as rows, since a list
+-- carried through the join is copied into each row it makes.
+unsubscribed AS (
+    SELECT c.seq, c.family, c.data_bytes
+    FROM (
+        SELECT m.seq, m.family, m.data_bytes, m.subject, v.version
+        FROM recipients r
+        JOIN messages m USING (seq)
+        JOIN (SELECT version, session_id, since, until FROM versions) v
+            ON v.session_id = r.session_id AND v.since <= m.time AND m.time < v.until
+    ) c
+    ANTI JOIN version_subjects s ON s.version = c.version AND s.subject = c.subject
+),
+
+epochs AS (
+    SELECT session_id, refusal_only
+    FROM read_json(getvariable('epochs'), format = 'newline_delimited', columns = {session_id: 'VARCHAR', refusal_only: 'BOOLEAN'})
+),
+
+refusal_recipients AS (
+    SELECT m.seq, m.family, m.data_bytes
+    FROM recipients r
+    JOIN epochs e ON e.session_id = r.session_id AND e.refusal_only
+    JOIN messages m USING (seq)
+),
+
+heavy AS (
+    SELECT session_id, epoch, topics, messages, bytes
+    FROM read_json(
+        getvariable('heavy'),
+        format = 'newline_delimited',
+        columns = {bytes: 'BIGINT', epoch: 'BIGINT', messages: 'BIGINT', session_id: 'VARCHAR', topics: 'VARCHAR[]'}
+    )
+),
+
 seconds AS (
     SELECT epoch(window_end - window_start) AS seconds FROM window_bounds
 )
@@ -197,6 +253,7 @@ FROM (
     UNION ALL SELECT 'starts', count(*) FROM starts
     UNION ALL SELECT 'running', count(*) FROM running
     UNION ALL SELECT 'matches', count(*) FROM matches
+    UNION ALL SELECT 'versions', count(*) FROM versions
 )
 UNION ALL
 SELECT 'histogram', family, recipients, count(*), NULL, NULL, NULL
@@ -222,4 +279,15 @@ SELECT CASE role_forward WHEN 'role' THEN 'role_forwards' ELSE 'other_forwards' 
 FROM per_message, seconds
 WHERE role_forward IN ('role', 'other')
 GROUP BY role_forward, family
+UNION ALL
+SELECT 'unsubscribed', family, NULL, count(DISTINCT seq), count(*), sum(data_bytes)::BIGINT, sum(data_bytes) / any_value(seconds)
+FROM unsubscribed, seconds
+GROUP BY family
+UNION ALL
+SELECT 'refusal_only', family, NULL, count(DISTINCT seq), count(*), sum(data_bytes)::BIGINT, sum(data_bytes) / any_value(seconds)
+FROM refusal_recipients, seconds
+GROUP BY family
+UNION ALL
+SELECT 'heavy', session_id || ' ' || array_to_string(topics, ','), epoch, messages, NULL, bytes, NULL
+FROM heavy
 ORDER BY part, family, recipients;
