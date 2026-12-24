@@ -172,6 +172,12 @@ go_srcs(
 )
 
 # keep
+exports_files(
+    ["engine_dispatch.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
 go_control_test(
     name = "control_approved_version_news_no_changed_sections",
     driver = "//scripts:e2e/approved-version-news.sh",
