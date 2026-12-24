@@ -297,7 +297,10 @@ func (p *keptReadPacer) wait(ctx context.Context) error {
 		return ctx.Err()
 	}
 	p.mu.Lock()
-	at := max(p.next, time.Now())
+	at := time.Now()
+	if p.next.After(at) {
+		at = p.next
+	}
 	p.next = at.Add(p.spacing)
 	p.mu.Unlock()
 	wait := time.NewTimer(time.Until(at))
