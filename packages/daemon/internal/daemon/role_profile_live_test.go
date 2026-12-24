@@ -804,7 +804,7 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 		listen: heldListen, workflowTokens: roleProfileTokens{&workflowTokenRecorder{}}, githubAPI: r.github, holdOutbox: l.hold,
 	}
 	if r.tmux {
-		environ := l.daemonEnviron()
+		environ := sharedScratchBroker().withDaemonIdentity(l.daemonEnviron())
 		lookup := environLookup(environ)
 		getenv := func(name string) string { value, _ := lookup(name); return value }
 		o.runtime, o.paneLegion, o.environ, o.getenv = l.tmuxRuntime(environ, lookup, getenv, log), r.legion, environ, getenv
