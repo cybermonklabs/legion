@@ -415,8 +415,8 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 	upgradeOwedStartGivesItsEntry(t, st, issues["UPGRADE-810"], held[tokens["UPGRADE-810"]], owedRows["UPGRADE-810"], false)
 
 	upgradeCompletionAccepted(t, st, engine, issues["UPGRADE-803"], held[tokens["UPGRADE-803"]])
-	upgradeRecoveryReadsAnswer(t, pool, tokens["UPGRADE-802"], "UPGRADE-802")
-	upgradeRollForwardSweepsTheLostTask(t, st, w, root)
+	removed := upgradeRecoveryReadsAnswer(t, pool, tokens["UPGRADE-802"], "UPGRADE-802")
+	upgradeRollForwardSweepsTheLostTask(t, st, w, root, removed)
 }
 
 func claimsByToken(t *testing.T, st *store.Store) map[claim.Token]supervise.Claim {

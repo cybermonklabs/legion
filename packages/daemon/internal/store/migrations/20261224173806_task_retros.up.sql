@@ -1,9 +1,9 @@
--- Finish task-scoped retros before rolling back: the earlier daemon can read only the
--- issue-level retro. Keep the task records for the roll-forward, but remove their
--- spent outbox rows and the task key the earlier decoder does not know.
+-- The records stay for roll-forward. Older outbox readers do not know the task key.
+-- See docs/rollbacks/20261224173806_task_retros.md.
 --
 -- begin;
 -- drop view if exists retro_lifecycles;
+-- alter table task_retros drop constraint if exists task_retros_issue_generation_fkey;
 -- drop trigger if exists task_retros_tree_fence on task_retros;
 -- drop trigger if exists task_retros_truncate_fence on task_retros;
 -- delete from outbox o using task_retros t
@@ -29,10 +29,12 @@ create table if not exists task_retros (
   outcome text not null default '' check (outcome in ('', 'passed', 'stopped')),
   ended_by text not null default '' check (ended_by in ('', 'report', 'bound', 'todo', 'return', 'next_change', 'restart', 'merge_moved')),
   primary key (issue, generation, task),
-  foreign key (issue, generation) references run_retros (issue, generation) on delete cascade,
   check ((ended_at is null) = (outcome = '')),
   check ((ended_at is null) = (ended_by = ''))
 );
+
+alter table task_retros add constraint task_retros_issue_generation_fkey
+  foreign key (issue, generation) references run_retros (issue, generation) on delete cascade not valid;
 
 create index if not exists task_retros_open_tree on task_retros (tree, bound_at, issue, generation, task)
   where ended_at is null;
@@ -43,9 +45,9 @@ create trigger task_retros_truncate_fence before truncate on task_retros
   for each statement execute function legion_tree_fence();
 
 create view retro_lifecycles as
-select r.issue, r.generation, t.tree, r.started_at, t.retro_started_at, t.opened_at, t.bound_at, t.agent, t.entry,
+select t.issue, t.generation, t.tree, r.started_at, t.retro_started_at, t.opened_at, t.bound_at, t.agent, t.entry,
   t.ended_at, t.outcome, t.ended_by, t.task, false as legacy
-from task_retros t join run_retros r using (issue, generation)
+from task_retros t left join run_retros r using (issue, generation)
 union all
 select r.issue, r.generation, r.tree, r.started_at, r.retro_started_at, r.opened_at, r.bound_at, r.agent, r.entry,
   r.ended_at, r.outcome, r.ended_by, coalesce(step.task, sink.task, ''), true

@@ -113,7 +113,7 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 		intoMerging(key, "retro-"+key)
 		sentBack(key)
 	}
-	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
+	for _, version := range []int{migrations.TaskRetros, noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
 		newer, err := migrations.WayBack(version)
 		if err != nil {
 			t.Fatal(err)
@@ -142,8 +142,8 @@ func TestTheSignOffBackfillMarksOnlyWhatTheRecordsProve(t *testing.T) {
 	if _, err := r.pool.Exec(ctx, wayBack); err != nil {
 		t.Fatalf("the way back: %v", err)
 	}
-	if applied, err := r.st.Migrate(ctx); err != nil || applied != 6 {
-		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade, the legacy reviewer runs, the generation bounds, the sign-off moment and the round counts' drop", applied, err)
+	if applied, err := r.st.Migrate(ctx); err != nil || applied != 7 {
+		t.Fatalf("the roll forward applied %d migrations, %v; want the backfill's, the step-run upgrade, the legacy reviewer runs, the generation bounds, the sign-off moment, the round counts' drop and the task retros", applied, err)
 	}
 	reasons := map[string]string{}
 	for _, key := range unproved {

@@ -36,15 +36,16 @@ func headerWayBack(t *testing.T, version int) string {
 	return block
 }
 
-func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) {
+func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Token, issue string) int {
 	t.Helper()
 	ctx := context.Background()
 	allMigrations, err := migrations.All()
 	if err != nil {
 		t.Fatalf("list the embedded migrations: %v", err)
 	}
-	for _, version := range []int{noRoundCountMigration, coreRunnerMigration, handoffReportMigration} {
-		if _, err := pool.Exec(ctx, headerWayBack(t, version), pgx.QueryExecModeSimpleProtocol); err != nil {
+	removed := []int64{migrations.TaskRetros, noRoundCountMigration, coreRunnerMigration, handoffReportMigration}
+	for _, version := range removed {
+		if _, err := pool.Exec(ctx, headerWayBack(t, int(version)), pgx.QueryExecModeSimpleProtocol); err != nil {
 			t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v", version, err)
 		}
 	}
@@ -53,6 +54,7 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 		for _, migration := range allMigrations {
 			if strings.HasSuffix(migration.Name, suffix) {
 				found = headerWayBack(t, migration.Version)
+				removed = append(removed, int64(migration.Version))
 				break
 			}
 		}
@@ -71,6 +73,7 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 		t.Fatalf("run the way back of migration %d as the one transaction an operator runs: %v\nthe block is:\n%s",
 			phaseEntryMigration, err, recovery)
 	}
+	removed = append(removed, reviewedHeadMigration, phaseEntryMigration)
 
 	const claimSelect = `select c.token, c.project, c.tree, c.issue, c.role, c.generation, c.tree_epoch, c.session,
 	c.session_file, c.locator, c.state, c.failure, c.failure_cause, c.failed_at, c.pending_cause,
@@ -179,23 +182,18 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 				gone.table, gone.column)
 		}
 	}
-	var armed, recorded int
-	if err := pool.QueryRow(ctx, "select count(*) from schema_version where version = $1::bigint", phaseEntryMigration).Scan(&armed); err != nil {
-		t.Fatalf("read whether the phase entry migration is still recorded: %v", err)
+	var recorded, stillArmed int
+	if err := pool.QueryRow(ctx, `select count(*), count(*) filter (where version = any($1::bigint[])) from schema_version`,
+		removed).Scan(&recorded, &stillArmed); err != nil {
+		t.Fatalf("read the schema versions after recovery: %v", err)
 	}
-	if armed != 0 {
-		t.Fatalf("schema_version holds %d rows of the phase entry migration after the recovery, want none: its row is what store.apply reads to decide the migration is taken, and the roll-forward has to run it again", armed)
+	if want := len(allMigrations) - len(removed); recorded != want || stillArmed != 0 {
+		t.Fatalf("schema_version has %d rows and still records %d migrations that ran their way back; want %d rows and none still recorded", recorded, stillArmed, want)
 	}
-	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
-		t.Fatalf("count the versions recorded after the recovery: %v", err)
-	}
-	if recorded != len(allMigrations)-9 {
-		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the nine ways back each delete one version",
-			recorded, len(allMigrations)-9)
-	}
+	return len(removed)
 }
 
-func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workflowRuntime, root record.Issue) {
+func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workflowRuntime, root record.Issue, removed int) {
 	t.Helper()
 	ctx := context.Background()
 	pool := st.Pool()
@@ -242,9 +240,8 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if err != nil {
 		t.Fatalf("roll forward onto the record the older daemon left: %v", err)
 	}
-	if applied != 9 {
-		t.Fatalf("the roll-forward applied %d migrations, want the nine rolled-back migrations run a second time: each way back deletes its version row",
-			applied)
+	if applied != removed {
+		t.Fatalf("the roll-forward applied %d migrations, want the %d that ran their way back", applied, removed)
 	}
 	var entry int64
 	var entryTask string

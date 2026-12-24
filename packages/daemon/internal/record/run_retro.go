@@ -102,8 +102,8 @@ const runRetroColumns = `issue, generation, tree, started_at, retro_started_at, 
 	ended_at, outcome, ended_by, retro_beside_merge, task_attestations`
 
 const taskRetroRead = `select l.issue, l.generation, l.tree, l.started_at, l.retro_started_at, l.opened_at, l.bound_at, l.agent, l.entry,
-	l.ended_at, l.outcome, l.ended_by, r.retro_beside_merge, r.task_attestations, l.task, l.legacy
-	from retro_lifecycles l join run_retros r using (issue, generation)`
+	l.ended_at, l.outcome, l.ended_by, coalesce(r.retro_beside_merge, not l.legacy), coalesce(r.task_attestations, false), l.task, l.legacy
+	from retro_lifecycles l left join run_retros r using (issue, generation)`
 
 const runRetroWithLifecycle = `select r.issue, r.generation, r.tree, r.started_at, coalesce(l.retro_started_at, r.retro_started_at),
 	l.opened_at, l.bound_at, coalesce(l.agent, ''), coalesce(l.entry, 0), l.ended_at, coalesce(l.outcome, ''),
@@ -226,8 +226,8 @@ func (s *Postgres) EndTaskRetro(ctx context.Context, tx pgx.Tx, key TaskRetroKey
 		where issue = $1 and generation = $2 and task = $3 and ended_at is null returning *
 	)
 	select e.issue, e.generation, e.tree, r.started_at, e.retro_started_at, e.opened_at, e.bound_at, e.agent, e.entry,
-		e.ended_at, e.outcome, e.ended_by, r.retro_beside_merge, r.task_attestations, e.task, false
-	from ended e join run_retros r using (issue, generation)`,
+		e.ended_at, e.outcome, e.ended_by, coalesce(r.retro_beside_merge, true), coalesce(r.task_attestations, false), e.task, false
+	from ended e left join run_retros r using (issue, generation)`,
 		key.Issue, int64(key.Generation), key.Task, endedAt, string(outcome), string(cause)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RunRetro{}, false, nil
@@ -348,12 +348,15 @@ func scanRunRetro(row scanner) (RunRetro, error) {
 	var r RunRetro
 	var generation int64
 	var agent, outcome, endedBy string
-	if err := row.Scan(&r.Issue, &generation, &r.Tree, &r.StartedAt, &r.RetroStartedAt, &r.OpenedAt, &r.BoundAt,
+	var started *time.Time
+	if err := row.Scan(&r.Issue, &generation, &r.Tree, &started, &r.RetroStartedAt, &r.OpenedAt, &r.BoundAt,
 		&agent, &r.Entry, &r.EndedAt, &outcome, &endedBy, &r.RetroBesideMerge, &r.TaskAttestations, &r.Task, &r.Legacy); err != nil {
 		return RunRetro{}, err
 	}
 	r.Generation, r.Agent, r.Outcome, r.EndedBy = uint64(generation), claim.Token(agent), RetroOutcome(outcome), RetroEndCause(endedBy)
-	r.StartedAt = r.StartedAt.UTC()
+	if started != nil {
+		r.StartedAt = started.UTC()
+	}
 	inUTC(r.RetroStartedAt)
 	inUTC(r.OpenedAt)
 	inUTC(r.BoundAt)
