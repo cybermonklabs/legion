@@ -1221,7 +1221,7 @@ A close that names no carrier is refused too unless the root's work merged or it
 opened a pull request, and one that names a carrier is refused while an open issue of the root's
 own project is `blocked_by` the root, until each such issue is moved onto the carrier, or, for the
 carrier itself, that blocker is removed.
-A dependent in another project is not checked, since the daemon mirrors only its own project;
+A dependent in another project is not checked, since the daemon keeps no current copy of another project's issues;
 that project's daemon sees the close at its next re-read.
 A close that names a carrier also posts its reason on the carrier, with the root's link.
 Where its architect judges the root's open defects moot, it withdraws each with its reason first.

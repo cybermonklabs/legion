@@ -13,7 +13,7 @@ package api
 // is blocked_by the root, whose done would start it before the carrier is done; the words name each
 // such issue and the blocker moves that put it onto the carrier, or, where the carrier itself is
 // blocked_by the root, the removal of that blocker. A dependent in another project is not checked,
-// since the daemon mirrors only its own project; that project's daemon sees the close at its next
+// since the daemon keeps no current copy of another project's issues; that project's daemon sees the close at its next
 // re-read. Both are judged from the record before any read. For a root past its first phase, held,
 // or on a next change, the route reads each branch of its plan on GitHub before it writes anything,
 // as it read a held root's before: the commits the branch holds that the default branch lacks,
