@@ -427,7 +427,7 @@ func seedMigratedReviewerJoin(t *testing.T, bound bool) (*tasksRig, string, int)
 		if err := r.records.PutPlan(ctx, tx, version, plan, steps); err != nil {
 			return err
 		}
-		exec(`update plan_tasks set branch = $2, passed_head = $3 where issue = $1 and task = 'a'`, r.key, inputBranch, input)
+		exec(`update plan_tasks set branch = $2, passed_head = $3, joined_head = $3 where issue = $1 and task = 'a'`, r.key, inputBranch, input)
 		exec(`update plan_tasks set branch = $2 where issue = $1 and task = 'join'`, r.key, joinBranch)
 		exec(`insert into plan_branches (issue, generation, branch, one_task) values ($1, 1, $2, false), ($1, 1, $3, false)`,
 			r.key, inputBranch, joinBranch)
