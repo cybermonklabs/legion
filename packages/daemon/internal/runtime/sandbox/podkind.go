@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -118,13 +119,13 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	}
 	reading, cancel := call(ctx)
 	defer cancel()
-	agents, err := r.store.PlanAgents(reading, r.project, l.spec.Issue)
+	agents, err := r.slotAgents(reading, l.spec.Issue)
 	var slots []claim.Agent
 	if err == nil {
 		slots, err = r.agentSlots(reading, l.spec.Issue, l.roles, agents)
 	}
 	if err != nil {
-		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan; its pod gets the slots of its roles and of its own claim, and its update round adds any other agent's slot once the plan reads again",
+		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan or claims; its pod gets the slots of its roles and of its own claim, and its update round adds any other agent's slot once they read again",
 			"claim", l.spec.Claim, "err", err)
 	}
 	l.roles = slices.Clone(l.roles)
@@ -138,6 +139,29 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 			l.roles = append(l.roles, launcherOf(own))
 		}
 	}
+}
+
+func (r *Runtime) slotAgents(ctx context.Context, issue string) (map[claim.Agent]claim.Role, error) {
+	planned, err := r.store.PlanAgents(ctx, r.project, issue)
+	if err != nil {
+		return nil, err
+	}
+	claims, err := r.store.IssueClaims(ctx, r.project, issue)
+	if err != nil {
+		return nil, err
+	}
+	agents := maps.Clone(planned)
+	if agents == nil {
+		agents = map[claim.Agent]claim.Role{}
+	}
+	for _, c := range claims {
+		slot, ok := c.Token.Slot()
+		if _, named := agents[slot]; !ok || named || c.Role == "" || c.State == supervise.StateRetired {
+			continue
+		}
+		agents[slot] = c.Role
+	}
+	return agents, nil
 }
 
 func (r *Runtime) agentSlots(ctx context.Context, issue string, roles []claim.Role, agents map[claim.Agent]claim.Role) ([]claim.Agent, error) {
