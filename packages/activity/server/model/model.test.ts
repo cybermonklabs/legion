@@ -384,6 +384,31 @@ const walDirectory = temporaryDirectories("activity-wal", {
   root: memoryRoot({ need: 1024 * 1024 }),
 });
 
+test("a read model that an earlier build migrated through core.015 gets the claims stamp and reads", async () => {
+  const path = join(await walDirectory(), "core015.sqlite");
+  // The schema an earlier build left: the claims table, and no stamp column.
+  const earlier = openModel(path);
+  earlier.db.run("ALTER TABLE generation DROP COLUMN membership_claims_generation_id");
+  earlier.db.run("DELETE FROM schema_migrations WHERE id = 'core.016'");
+  earlier.close();
+  const model = openModel(path);
+  try {
+    const columns = model.db
+      .query<{ name: string }, []>("SELECT name FROM pragma_table_info('generation')")
+      .all()
+      .map(({ name }) => name);
+    expect(columns).toContain("membership_claims_generation_id");
+    expect(model.hasCertifiedGeneration()).toBe(false);
+    expect(() =>
+      model.db
+        .query(`SELECT * FROM (${belongingPeriods("SELECT * FROM memberships", "issue")})`)
+        .all()
+    ).not.toThrow();
+  } finally {
+    model.close();
+  }
+});
+
 test("claim periods count only for the generation whose writer wrote them, and a rolled-back writer's generation forces a full refresh", async () => {
   const path = join(await walDirectory(), "claims.sqlite");
   const model = openModel(path);

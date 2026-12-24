@@ -179,13 +179,17 @@ const uncountedWork: Migration = {
 // A rolled-back writer publishes without refreshing `session_spans`; the stamp tells a reader and
 // the next incremental refresh whether those rows describe the current generation.
 const sessionSpans: Migration = { id: "core.014", sql: sessionSpansMigrationSql };
-// The store's claim periods of root claim rows (agent-infra#19395). A writer from before this
-// table publishes without refreshing it, so the stamp tells a reader and the next incremental
-// refresh whether its rows describe the current generation.
+// The store's claim periods of root claim rows (agent-infra#19395).
 const membershipClaims: Migration = {
   id: "core.015",
-  sql: `CREATE TABLE membership_claims (${membershipClaimColumns}) STRICT;
-    ALTER TABLE generation ADD COLUMN membership_claims_generation_id TEXT;`,
+  sql: `CREATE TABLE membership_claims (${membershipClaimColumns}) STRICT;`,
+};
+// A writer from before the claims table publishes without refreshing it, so the stamp tells a
+// reader and the next incremental refresh whether its rows describe the current generation. A
+// migration already applied never changes, so the stamp is a migration of its own.
+const membershipClaimsStamp: Migration = {
+  id: "core.016",
+  sql: "ALTER TABLE generation ADD COLUMN membership_claims_generation_id TEXT;",
 };
 
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
@@ -203,6 +207,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     uncountedWork,
     sessionSpans,
     membershipClaims,
+    membershipClaimsStamp,
     ...migrations,
   ];
   const ids = new Set<string>();
