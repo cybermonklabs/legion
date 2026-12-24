@@ -80,8 +80,11 @@ func TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound(t *testing.T) {
 			if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
 				t.Fatalf("the counts transaction answered %v after %s behind the held lock, want SQLSTATE 57014 at its own bound of %s", err, waited, tc.bound)
 			}
-			if waited < tc.bound || waited >= tc.roleDefault {
-				t.Fatalf("the counts transaction's wait ended after %s, want at its own bound of %s, before the role's default of %s", waited, tc.bound, tc.roleDefault)
+			// countsTransaction bounds the statement by what is left of the deadline after it began,
+			// in whole milliseconds (store.StatementTimeout), so Postgres can end the wait up to 1 ms
+			// before started plus the bound.
+			if waited < tc.bound-time.Millisecond || waited >= tc.roleDefault {
+				t.Fatalf("the counts transaction's wait ended after %s, want at its own bound of %s (less the 1 ms store.StatementTimeout truncates), before the role's default of %s", waited, tc.bound, tc.roleDefault)
 			}
 		})
 	}
