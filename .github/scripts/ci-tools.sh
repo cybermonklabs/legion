@@ -109,6 +109,11 @@
 #   ci_tools_field <row> <field>          one field of that row of the manifest, and the
 #                                         manifest's own `registry` under that name. A field
 #                                         the manifest leaves null reads as an empty string.
+#   ci_tools_row <row>                    reads that row of the manifest once in a shell, and
+#                                         prints nothing: that shell and each command
+#                                         substitution it starts after the read take every field
+#                                         of the row from it. It refuses what ci_tools_field
+#                                         refuses.
 #   ci_tools_digest <row>                 that row's pinned digest.
 #   ci_tools_check_quint_pairing <manifest>
 #                                         each Quint pairing mismatch as row, field and message,
@@ -231,6 +236,12 @@ ci_tools__error() {
 ci_tools__no_such_member=3
 ci_tools__damaged_archive=4
 
+# curl's CURLE_WRITE_ERROR: the exit it answers with where it could not write the file it was
+# given, which is the one cause of a fetch this file can prove. A runner with no room left is
+# the live shape of it, since runners fill up, and a fetch that meets it reads no second source,
+# since no other address serves a file this runner will not let it write.
+# ci_tools__curl_report below writes the one sentence for it and hands this number back, and
+# ci_tools_fetch and ci_tools__second_source read it to refuse.
 ci_tools__write_error=23
 
 # ci_tools__manifest: the manifest this call reads.
@@ -306,6 +317,16 @@ PY
 declare -gA ci_tools__row_cache=()
 ci_tools__row_fields=''
 
+# ci_tools_row <row>: every field of that row as `<field><TAB><value>` lines in
+# ci_tools__row_fields, with the manifest's own `registry` among them, since a ghcr row's second
+# source is a blob in that package.
+# A successful read is kept for the rest of this process: the file is small, but a full PyYAML
+# parse costs about 95 ms and one job makes a hundred of these calls.
+# Only a successful read is kept, so a refusal is produced and printed every time it is asked
+# for, and the manifest's own path is part of the key, so a caller that moves the
+# CI_TOOLS_MANIFEST seam reads the file it named.
+# It answers in a variable and not on stdout because a command substitution is a process of its
+# own: the row a reader read inside one is a row the shell that asked for it never learns.
 ci_tools_row() {
   if [ "$#" -ne 1 ]; then
     ci_tools__error "ci_tools_row takes a row, and this call gave $#"
@@ -562,6 +583,9 @@ ci_tools__hold() {
   return 0
 }
 
+# ci_tools__verify_as <row> <file> <source> <digest>: that comparison and the line that names
+# <source>. ci_tools_verify below answers a row's own `digest` with it, and ci_tools__place
+# writes the line of every fetch with it, so one spelling of that line serves every exit.
 ci_tools__verify_as() {
   local row=$1 file=$2 source=$3 want=$4
   ci_tools__hold "$row" "$file" "$source" "$want" '' || return 1
@@ -587,6 +611,33 @@ ci_tools__tempfile() {
   mktemp "$directory/ci-tools-${row//[^A-Za-z0-9._-]/-}.XXXXXX"
 }
 
+# ci_tools_curl <file> <max_time> <url> [curl argument…]: fetch without a credential.
+# Credentialed requests use ci_tools__curl_held and do not follow redirects.
+# `--fail` is what keeps a 504's body out of <file>, `--retry 7 --retry-all-errors` rides out a
+# flap of the service, and `--max-time` bounds one attempt, so a hung attempt becomes the exit
+# code that sends the caller to the second source. Exit 23 is the one exit that sends it
+# nowhere: ci_tools__curl_report below reads it as this run's own write error, and the caller
+# refuses where it stands.
+#
+# `--retry-max-time 60` bounds the ladder as a whole, and it is the bound on when a new attempt
+# may start: an attempt already running when the minute is over still finishes under
+# `--max-time`, and curl starts no attempt after it.
+# What it buys is the hang. Without it a host that accepts and sends nothing costs the whole
+# ladder — eight attempts of `--max-time` 60 s plus a back-off of 1, 2, 4, 8, 16, 32 and 64 s —
+# which is about ten minutes for one row, while many CI jobs of this repository carry
+# `timeout-minutes: 10`.
+# Against a source that answers 504 at once it buys almost nothing: the back-off alone reaches
+# the minute, so the ladder is one attempt shorter.
+# At the manifest's `max_time` of 60, a source that refuses at once, as a 504 does, makes 7
+# attempts with the bound, whose back-off is 1+2+4+8+16+32, so that ladder costs 63 s; without
+# the bound it makes 8, that back-off plus 64 s, or 127 s. A step whose primary meets the fault
+# and whose second source is a dead port drives two ladders, so 126 s is two ladders and not one.
+# Bun's primary, oven-sh/setup-bun, fetches as a Node action and not through this function, so
+# its install drives at most the one ladder of its second source.
+# The hang is the other shape. It costs 124 s with the bound, where the ladder without the
+# bound costs about ten minutes. So a row's primary costs about one minute before the second
+# source is read against a source that refuses at once, and about two minutes against a host
+# that hangs. Both are inside every CI job's budget.
 ci_tools_curl() {
   local file=$1 max_time=$2 url=$3
   shift 3
@@ -703,6 +754,10 @@ ci_tools__seamed_url() {
   printf '%s%s\n' "${base%/}" "$path"
 }
 
+# ci_tools__place <row> <file> <dest> <source>: the one end of a successful fetch. It verifies
+# the row's own `digest`, the digest every fetch of a row's bytes places them under, before the
+# bytes reach <dest>, so a mismatch leaves nothing there, and it removes <file> on every path
+# that does not move it.
 ci_tools__place() {
   local row=$1 file=$2 dest=$3 source=$4 digest
   if ! ci_tools__read digest "$row" digest; then
