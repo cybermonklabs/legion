@@ -108,14 +108,7 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 		unlistedFile:    writeFile(t, tokensDir, unlistedAccount, unlistedToken),
 		seedFile:        writeFile(t, t.TempDir(), "topology.seed", seed),
 		postCutSeedFile: writeFile(t, t.TempDir(), "post-cut.seed", postCutSeed)}
-	for _, store := range topology.Declared() {
-		switch {
-		case store.Copied:
-			h.makeCopied(t, store)
-		case store.Reserved:
-			h.makeReserved(t, store)
-		}
-	}
+	h.makeHeld(t)
 	if prepare {
 		_, err = reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.Options{})
 		require.NoError(t, err)
@@ -128,21 +121,54 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 	return h
 }
 
-// makeCopied makes the copied bucket of store with its row's configuration, as the operator's
-// buckets create does before a stack's first apply, since apply makes none.
-func (h *commandHub) makeCopied(t *testing.T, store topology.Store) {
+// makeHeld makes, at once, each copied bucket and each reserved stream of the table, as makeCopied
+// and makeReserved make one: each is a store of its own.
+func (h *commandHub) makeHeld(t *testing.T) {
 	t.Helper()
-	_, _, err := reconcile.CreateOnly(testwait.Context(t), h.adminConn, store)
-	require.NoError(t, err)
+	stores := topology.Declared()
+	made := make(chan error, len(stores))
+	making := 0
+	for _, store := range stores {
+		var create func(context.Context, *nats.Conn, topology.Store) error
+		switch {
+		case store.Copied:
+			create = createCopied
+		case store.Reserved:
+			create = createReserved
+		default:
+			continue
+		}
+		making++
+		go func() { made <- create(testwait.Context(t), h.adminConn, store) }()
+	}
+	for range making {
+		require.NoError(t, <-made)
+	}
 }
 
-// makeReserved makes the reserved stream of store as its first creation does once the deny read
-// passes it, before the stack's cut, at a fixture max_msg_size where its owners owe one: under
-// off, which these tests apply under, the topology Job makes no reserved stream.
+func (h *commandHub) makeCopied(t *testing.T, store topology.Store) {
+	t.Helper()
+	require.NoError(t, createCopied(testwait.Context(t), h.adminConn, store))
+}
+
+// createCopied makes the copied bucket of store with its row's configuration, as the operator's
+// buckets create does before a stack's first apply, since apply makes none.
+func createCopied(ctx context.Context, conn *nats.Conn, store topology.Store) error {
+	_, _, err := reconcile.CreateOnly(ctx, conn, store)
+	return err
+}
+
 func (h *commandHub) makeReserved(t *testing.T, store topology.Store) {
 	t.Helper()
-	_, err := reconcile.Apply(testwait.Context(t), h.adminConn, []topology.Store{atFixtureMsgSize(store)}, reconcile.Options{Hold: true, BeforeCut: true})
-	require.NoError(t, err)
+	require.NoError(t, createReserved(testwait.Context(t), h.adminConn, store))
+}
+
+// createReserved makes the reserved stream of store as its first creation does once the deny read
+// passes it, before the stack's cut, at a fixture max_msg_size where its owners owe one: under
+// off, which these tests apply under, the topology Job makes no reserved stream.
+func createReserved(ctx context.Context, conn *nats.Conn, store topology.Store) error {
+	_, err := reconcile.Apply(ctx, conn, []topology.Store{atFixtureMsgSize(store)}, reconcile.Options{Hold: true, BeforeCut: true})
+	return err
 }
 
 const fixtureMsgSize = 1 << 20
@@ -206,9 +232,7 @@ func owing(owners []string, what string) string {
 	return strings.Join(each, " and ")
 }
 
-//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
-func TestTopologyApplyLeavesTheControlStreamUnmadeAndExitsZero(t *testing.T) {
-	h := startHub(t, calloutBinary(t), false)
+func applyLeavesTheControlStreamUnmadeAndExitsZero(t *testing.T, h *commandHub) {
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
 	require.Contains(t, lines(stdout.String()),
@@ -631,9 +655,7 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
-func TestTopologyTakesTheSessionAgeFromTheEnvironment(t *testing.T) {
-	h := startHub(t, calloutBinary(t), false)
+func takesTheSessionAgeFromTheEnvironment(t *testing.T, h *commandHub) {
 	t.Setenv("ENVOY_SESSION_MAX_AGE", "4h")
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())

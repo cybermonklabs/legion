@@ -93,10 +93,7 @@ func familyLines(format string, families []string) []string {
 // key naming the applied block, and the no-block value with no key, let it make the stream and its
 // declared consumer, exiting 0 with its record passed. The breaks it catches are a gate skipped or
 // misread, a refusal that exits 0, a wait that exits 1, and a wait recorded as passed.
-//
-//nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
-func TestTopologyApplyMakesAReservedStreamOnlyPastTheDenyRead(t *testing.T) {
-	h := startHub(t, calloutBinary(t), true)
+func applyMakesAReservedStreamOnlyPastTheDenyRead(t *testing.T, h *commandHub) {
 	h.delete(t, topology.Stream)
 	denyInput(t, "reserved")
 	apply := func(t *testing.T, fixture command.Fixture) (int, string, string, readRecord) {
@@ -200,10 +197,7 @@ func TestTopologyApplyMakesAReservedStreamOnlyPastTheDenyRead(t *testing.T) {
 // passes whatever the input. A pod input under which apply exits without acting adds nothing. The
 // breaks it catches are a refusal that exits 0, a wait that exits 1, a read of what the run adds
 // that misses an update's capture, and a deny-check that reads the rows other than its apply.
-//
-//nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
-func TestTopologyDenyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T) {
-	h := startHub(t, calloutBinary(t), true)
+func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 	h.delete(t, topology.Stream)
 	denyInput(t, "reserved")
 	watch := h.watchWrites(t)

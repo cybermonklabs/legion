@@ -20,6 +20,7 @@ import (
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -86,10 +87,7 @@ func readRecordOf(t *testing.T, record *command.FakeRecord) readRecord {
 // reserved stream made past a refused deny read or changed under the hold, a missing declared
 // consumer left unmade, an owed max_msg_size left out of the record, and a non-zero exit for the
 // hold's skip.
-//
-//nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
-func TestTopologyApplyHoldsTheReservedRows(t *testing.T) {
-	h := startHub(t, calloutBinary(t), false)
+func applyHoldsTheReservedRows(t *testing.T, h *commandHub) {
 	h.delete(t, topology.Stream)
 	t.Setenv("ENVOY_TOPOLOGY_REPORT", "envoy/envoy-topology-report")
 	unsetenv(t, "ENVOY_TOPOLOGY_HOLD")
@@ -166,10 +164,7 @@ func TestTopologyApplyHoldsTheReservedRows(t *testing.T) {
 // A limit above its row is refused and keeps the hub's value while the store's other fields
 // apply; the run exits 0 under the hold and 1 under off. The break it catches is an exit that does
 // not follow the hold.
-//
-//nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
-func TestTopologyApplyExitsByTheHoldAfterARefusal(t *testing.T) {
-	h := startHub(t, calloutBinary(t), true)
+func applyExitsByTheHoldAfterARefusal(t *testing.T, h *commandHub) {
 	for _, row := range []struct {
 		hold string
 		code int
@@ -193,10 +188,7 @@ func TestTopologyApplyExitsByTheHoldAfterARefusal(t *testing.T) {
 // applies every other row and exits 1 under every hold value. Once the buckets are made, it
 // exits 0. Any other value of the variable exits 2. The break it catches is an apply that makes a
 // copied bucket again, empty.
-//
-//nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
-func TestTopologyApplyNamesTheRepairOfAMissingCopiedBucket(t *testing.T) {
-	h := startHub(t, calloutBinary(t), true)
+func applyNamesTheRepairOfAMissingCopiedBucket(t *testing.T, h *commandHub) {
 	interests, roles := "KV_"+topology.InterestBucket, "KV_"+topology.RoleClaimBucket
 	for _, name := range []string{interests, roles, topology.MeasureStream} {
 		h.delete(t, name)
@@ -273,10 +265,7 @@ func recordInput(t *testing.T, hold string) {
 // no failure for it, and passes. A run whose id another run's replaced writes no result, and so
 // does an end write that meets another write: under another run's id it exits by its other rules,
 // under its own it exits 1. A run with the variable unset reads and writes no record.
-//
-//nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
-func TestTopologyApplyWritesItsRecord(t *testing.T) {
-	h := startHub(t, calloutBinary(t), true)
+func applyWritesItsRecord(t *testing.T, h *commandHub) {
 	digest := listingDigest(t)
 	other := strings.Repeat("e", 32)
 	apply := func(t *testing.T, record *command.FakeRecord) (int, string) {
@@ -416,10 +405,7 @@ func TestTopologyApplyWritesItsRecord(t *testing.T) {
 // shows the grant its pod input expects, and otherwise exits 1 without acting: it writes no
 // record and sends no write. The break it catches is a run that acts under a grant it did not
 // expect.
-//
-//nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
-func TestTopologyApplyGoesOnOnlyUnderTheGrantItsPodInputExpects(t *testing.T) {
-	h := startHub(t, calloutBinary(t), true)
+func applyGoesOnOnlyUnderTheGrantItsPodInputExpects(t *testing.T, h *commandHub) {
 	preCut := h.args("apply")
 	postCut := []string{"apply", "--servers", h.url, "--seed-file", h.postCutSeedFile}
 	for _, row := range []struct {
@@ -500,6 +486,85 @@ func TestTopologyApplyExitsWithoutActingWhenItsProbeShowsNoGrant(t *testing.T) {
 				require.Equal(t, []string{command.ProbeSubject}, subjects)
 			}
 		})
+	}
+}
+
+// The rows run in order on one three-member hub. The first takes the hub as startHub leaves it
+// unprepared, with only the copied buckets and the reserved streams made; each later one takes it
+// as startHub's prepare leaves it (prepare). The session age's row runs last: its apply restamps
+// every store, which prepare would undo only by making every store again.
+//
+//nolint:paralleltest // it sets the environment, and each three-member cluster runs alone in the shared issue pod.
+func TestTopologyApplyAndDenyCheckOnOneHub(t *testing.T) {
+	h := startHub(t, calloutBinary(t), false)
+	t.Run("apply holds the reserved rows", func(t *testing.T) { applyHoldsTheReservedRows(t, h) })
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T, h *commandHub)
+	}{
+		{"apply makes a reserved stream only past the deny read", applyMakesAReservedStreamOnlyPastTheDenyRead},
+		{"deny-check judges each family the run would capture", denyCheckJudgesEachFamilyTheRunWouldCapture},
+		{"apply exits by the hold after a refusal", applyExitsByTheHoldAfterARefusal},
+		{"apply names the repair of a missing copied bucket", applyNamesTheRepairOfAMissingCopiedBucket},
+		{"apply writes its record", applyWritesItsRecord},
+		{"apply goes on only under the grant its pod input expects", applyGoesOnOnlyUnderTheGrantItsPodInputExpects},
+		{"apply leaves the control stream unmade and exits zero", applyLeavesTheControlStreamUnmadeAndExitsZero},
+		{"apply takes the session age from the environment", takesTheSessionAgeFromTheEnvironment},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h.prepare(t)
+			row.run(t, h)
+		})
+	}
+}
+
+// prepare makes the hub as startHub's prepare leaves it, whatever the row before left: it deletes
+// each stream the table does not declare and each declared one that differs from its row, at the
+// fixture max_msg_size, in anything its owners do not owe, makes each copied bucket and reserved
+// stream the hub then lacks as startHub does, applies the table and waits for every copy.
+func (h *commandHub) prepare(t *testing.T) {
+	t.Helper()
+	declared := map[string]bool{}
+	var rows []topology.Store
+	for _, store := range topology.Declared() {
+		declared[store.Name()] = true
+		rows = append(rows, atFixtureMsgSize(store))
+	}
+	differences, err := reconcile.Check(testwait.Context(t), h.adminConn, rows)
+	require.NoError(t, err)
+	stale := map[string]bool{}
+	for _, difference := range differences {
+		if difference.Owed == "" {
+			stale[difference.Stream] = true
+		}
+	}
+	var names []string
+	for name := range h.admin.StreamNames(nats.Context(testwait.Context(t))) {
+		names = append(names, name)
+	}
+	for _, name := range names {
+		if !declared[name] || stale[name] {
+			h.delete(t, name)
+		}
+	}
+	for _, store := range topology.Declared() {
+		if _, there := h.streamOf(t, store.Name()); there {
+			continue
+		}
+		switch {
+		case store.Copied:
+			h.makeCopied(t, store)
+		case store.Reserved:
+			h.makeReserved(t, store)
+		}
+	}
+	_, err = reconcile.Apply(testwait.Context(t), h.adminConn, topology.Declared(), reconcile.Options{})
+	require.NoError(t, err)
+	h.settle(t)
+	differences, err = reconcile.Check(testwait.Context(t), h.adminConn, rows)
+	require.NoError(t, err)
+	for _, difference := range differences {
+		require.NotEmpty(t, difference.Owed, "after its preparation the hub holds %v, which its owners do not owe", difference)
 	}
 }
 
