@@ -21,6 +21,7 @@ type askCountCapture struct {
 	mu     sync.Mutex
 	armed  bool
 	follow bool
+	bound  int
 	sql    string
 	args   []any
 }
@@ -41,11 +42,16 @@ func (c *askCountCapture) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data p
 	if !c.armed || c.sql != "" {
 		return
 	}
-	if c.follow {
+	switch {
+	case c.follow && data.SQL == store.SaveStatementTimeout:
+		c.bound = 1
+	case c.follow && c.bound > 0:
+		c.bound--
+	case c.follow:
 		c.sql, c.args = data.SQL, data.Args
-		return
+	default:
+		c.follow = data.SQL == localSettingSQL && len(data.Args) > 0 && data.Args[0] == "plan_cache_mode"
 	}
-	c.follow = data.SQL == localSettingSQL && len(data.Args) > 0 && data.Args[0] == "plan_cache_mode"
 }
 
 func (c *askCountCapture) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}

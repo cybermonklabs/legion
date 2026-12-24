@@ -81,14 +81,6 @@ func beforeLaunchers(pod *corev1.Pod) bool {
 	})
 }
 
-func settingUp(pod *corev1.Pod) bool {
-	if pod.DeletionTimestamp != nil || !beforeLaunchers(pod) {
-		return false
-	}
-	failed, _ := failedInit(pod)
-	return failed == ""
-}
-
 const startingGrace = time.Minute
 
 const keptVolumeAttachWait = 7 * time.Minute

@@ -85,9 +85,6 @@ func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, erro
 		if err != nil {
 			return err
 		}
-		if result.Held != "" {
-			return fmt.Errorf("%w: %s", ErrPointHeld, result.Held)
-		}
 		delivered = !result.Repeat
 		return nil
 	})
@@ -137,22 +134,12 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 		return Result[F]{}, fmt.Errorf("read whether the key is spent: %w", err)
 	}
 
-	kept, err := r.kept(ctx, tx, subject)
-	if err != nil {
-		return Result[F]{}, err
-	}
 	at = now
 	event, source := r.core.At(e, at)
 	ctx = r.core.OpenFact(ctx)
-	was, err := r.core.Load(ctx, tx, subject, e, Kept[F]{Now: h.now, Minted: h.minted, Effects: kept})
-	if holding := (*HeldSubject)(nil); errors.As(err, &holding) {
-		if err := r.core.SettleFact(ctx, tx); err != nil {
-			return Result[F]{}, fmt.Errorf("settle the apply of a held subject: %w", err)
-		}
-		return Result[F]{At: at, Held: holding.Words}, nil
-	}
+	was, err := r.load(ctx, tx, subject, e, h)
 	if err != nil {
-		return Result[F]{}, fmt.Errorf("load the state: %w", err)
+		return Result[F]{}, err
 	}
 	next, effects, err := r.core.ComposedStep(ctx, tx, subject, was, event)
 	if err != nil {
@@ -244,6 +231,30 @@ func (r *Runner[S, E, F]) end(ctx context.Context, tx pgx.Tx, subject string, id
 		return fmt.Errorf("end kept effect %d: %w", id, err)
 	}
 	return nil
+}
+
+func (r *Runner[S, E, F]) StateIn(ctx context.Context, tx pgx.Tx, subject string, e E) (S, error) {
+	var h held
+	err := tx.QueryRow(ctx, `select now, minted from core_subjects where core = $1 and subject = $2`, r.core.Name(), subject).
+		Scan(&h.now, &h.minted)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		var zero S
+		return zero, fmt.Errorf("read the subject: %w", err)
+	}
+	return r.load(ctx, tx, subject, e, h)
+}
+
+func (r *Runner[S, E, F]) load(ctx context.Context, tx pgx.Tx, subject string, e E, h held) (S, error) {
+	kept, err := r.kept(ctx, tx, subject)
+	if err != nil {
+		var zero S
+		return zero, err
+	}
+	s, err := r.core.Load(ctx, tx, subject, e, Kept[F]{Now: h.now, Minted: h.minted, Effects: kept})
+	if err != nil {
+		return s, fmt.Errorf("load the state: %w", err)
+	}
+	return s, nil
 }
 
 func (r *Runner[S, E, F]) kept(ctx context.Context, tx pgx.Tx, subject string) ([]F, error) {

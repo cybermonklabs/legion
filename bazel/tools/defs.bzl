@@ -56,6 +56,22 @@ TOOLS = {
         },
         data = ["//:bun_install_inputs"],
     ),
+    "bun_checkout_lazy": struct(
+        path = ["@tar//:tar"],
+        files = {
+            "LEGION_LAZY_BUN_CHECKOUT_INSTALL": "@bun_checkout//:install",
+            "LEGION_LAZY_BUN_CHECKOUT_TOOL": "//bazel/tools:bun-checkout.sh",
+        },
+        data = ["//:bun_install_inputs"],
+    ),
+    "carry_typescript": struct(
+        files = {"LEGION_MOVES_TYPESCRIPT_KEY": "@carry_typescript//:install/key"},
+        data = ["@carry_typescript//:install"],
+    ),
+    "carry_typescript_downloads": struct(
+        files = {"LEGION_MOVES_BUN_DOWNLOADS_ROOT": "@carry_typescript//:downloads/root"},
+        data = ["@carry_typescript//:downloads"],
+    ),
     "cc": struct(
         files = {
             "CC": "//bazel/tools:zig-cc.sh",
@@ -93,6 +109,10 @@ TOOLS = {
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy_graph//:proxy"},
         data = ["//:go_work"],
+    ),
+    "go_stdlib": struct(
+        path = ["//bazel/tools:go"],
+        files = {"LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache"},
     ),
     # External builds of historical checkouts resolve the modules those checkouts name.
     "go_sdk": struct(path = ["//bazel/tools:go"]),

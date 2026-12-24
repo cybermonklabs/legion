@@ -1,0 +1,5 @@
+kind: Fixed
+body: The merge-window worker refuses new Git work when available cache space reaches the smaller of 20% of the volume and 4 GiB. Cache maintenance can still recover space.
+time: 2026-12-24T02:24:08.935834756Z
+custom:
+    Issue: pr13151

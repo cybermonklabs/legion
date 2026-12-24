@@ -230,11 +230,10 @@ func TestAReviewKeepsOnlyTheLinesMarkedForIt(t *testing.T) {
 			legion, legionErr := composer.WorkingWithLegion(claim.RoleReviewer, false)
 			subOwner, subOwnerErr := composer.ComposeSubOwner(claim.RoleReviewer)
 			texts := map[string]string{
-				"the reviewer's text":            read(t, reviewer.RolePromptPaths, err),
-				"the merger's text":              read(t, merger.RolePromptPaths, mergerErr),
-				"the reviewer's Legion section":  read(t, legion.RolePromptPaths, legionErr),
-				"a reviewer sub-owner's text":    read(t, subOwner.RolePromptPaths, subOwnerErr),
-				"the reviewer's configured step": read(t, composer.ComposeStepWithPrompt(claim.RoleReviewer, composer.Part("pod.md")).RolePromptPaths[2:3], nil),
+				"the reviewer's text":           read(t, reviewer.RolePromptPaths, err),
+				"the merger's text":             read(t, merger.RolePromptPaths, mergerErr),
+				"the reviewer's Legion section": read(t, legion.RolePromptPaths, legionErr),
+				"a reviewer sub-owner's text":   read(t, subOwner.RolePromptPaths, subOwnerErr),
 			}
 			for name, text := range texts {
 				part := "reviewer.md"

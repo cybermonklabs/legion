@@ -21,9 +21,8 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st.releaseVerifying()
 	st.settleAttestations()
 	st.endOverRuns(nil)
-	st.releaseHeldRetro()
-	st.joinCarried()
 	st.returnLacking()
+	st.resumeLegacyStarts()
 	return st.s, st.effects
 }
 
@@ -92,6 +91,40 @@ func (st *stepping) returnLacking() {
 	}
 }
 
+func (st *stepping) settleSignOffs() {
+	if st.s.Lingers || signOffHeld(st.s) {
+		return
+	}
+	for ti := range st.s.Tasks {
+		t := st.s.Tasks[ti]
+		if !SignedOff(st.s, t) {
+			continue
+		}
+		step, _ := stepAt(t, t.At)
+		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
+		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
+		_, worked := endingOf(st.s, t, Accepting, row, entry)
+		owed := len(st.effects)
+		st.moveOn(ti, acceptedReport(st.s, t), Notice{}, worked)
+		st.acceptedMove(step.Phase, t, owed)
+	}
+}
+
+func signOffHeld(s State) bool {
+	_, _, holds := acceptanceHoldOf(s)
+	return holds
+}
+
+func SignedOff(s State, t Task) bool {
+	step, ok := stepAt(t, t.At)
+	return ok && t.State == TaskRunning && t.Wait == "" && step.Phase == Accepting &&
+		rowAt(s.Rows, t.ID, t.At, step.Role).Completed != 0
+}
+
+func acceptedReport(s State, t Task) Handoff {
+	return reportAt(s, t, t.At-1)
+}
+
 func settleStart(s State, at core.Time, starting StartPlace) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.endOverRuns(&starting)
@@ -145,7 +178,7 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 }
 
 func stepStanding(t Task) (int64, bool) {
-	if t.State != TaskRunning && t.State != TaskHeld || t.Wait != "" {
+	if t.State != TaskRunning || t.Wait != "" {
 		return 0, false
 	}
 	if _, ok := stepAt(t, t.At); !ok {
@@ -160,31 +193,7 @@ func (st *stepping) endedInStep(r OpenRun, settled int) bool {
 	})
 }
 
-func (st *stepping) releaseHeldRetro() {
-	if st.s.OutOfWorkflow || st.s.Lingers || st.s.TreeWaits {
-		return
-	}
-	for ti := range st.s.Tasks {
-		t := st.s.Tasks[ti]
-		if _, ok := stepAt(t, t.At); !ok || t.State != TaskHeldForChildren {
-			continue
-		}
-		if _, at := heldBefore(t); !at {
-			continue
-		}
-		if hold, holds := retroHoldOf(st.s, t); holds {
-			st.holdRetro(ti, t, hold, Notice{})
-			continue
-		}
-		t.State, t.RetroHeldMovedBack = TaskRunning, false
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.s.MovedAt = st.at
-		st.enter(t, false, lastReport(st.s, t), "", Notice{})
-	}
-}
-
-func lastReport(s State, t Task) Handoff {
-	place := stepCount(t)
+func reportAt(s State, t Task, place int64) Handoff {
 	step, ok := stepAt(t, place)
 	if !ok {
 		return Handoff{}
@@ -198,19 +207,43 @@ func lastReport(s State, t Task) Handoff {
 		Summary: row.Summary, Body: row.Report, Record: row.Record}
 }
 
-func (st *stepping) joinCarried() {
+func (st *stepping) resumeLegacyStarts() {
 	if st.s.Lingers {
 		return
 	}
-	for ti := range st.s.Tasks {
-		t := st.s.Tasks[ti]
-		step, ok := stepAt(t, t.At)
-		if !ok || t.State != TaskRunning || t.Wait != WaitJoin || !t.JoinUnqueued || t.AgentHeldByChildren {
-			continue
+	for ti, t := range st.s.Tasks {
+		if _, ok := stepAt(t, t.At); ok && t.State == TaskRunning && t.Wait == WaitJoin && !t.AgentHeldByChildren {
+			st.startCarriedTask(ti, t)
 		}
-		t.JoinUnqueued = false
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-		st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: t.At, Phase: step.Phase,
-			Carried: true}})
 	}
+}
+
+func (st *stepping) startCarriedTask(ti int, t Task) {
+	inputs, ready := joinInputs(st.s.Tasks, t)
+	if !st.s.Attests {
+		ready = true
+		for _, id := range t.Needs {
+			if need, ok := taskOf(st.s.Tasks, id); !ok || need.State != TaskDone && need.State != TaskVerifying {
+				ready = false
+				break
+			}
+		}
+	}
+	if !ready && !implements(t) {
+		return
+	}
+	if !ready {
+		t.Wait = ""
+		t.At = 0
+		st.s.Tasks = putTask(st.s.Tasks, ti, t)
+		return
+	}
+	st.s.Tasks = putTask(st.s.Tasks, ti, withInputSnapshot(t, inputs))
+	st.emit(Effect{Kind: EffectStartCarriedTask, CarriedTask: t.ID})
+}
+
+func withInputSnapshot(t Task, inputs []Input) Task {
+	t.Wait, t.JoinedHead, t.JoinedInputs = "", "", inputs
+	t.ReadCompared, t.ReadComparedKnown = nil, false
+	return t
 }
