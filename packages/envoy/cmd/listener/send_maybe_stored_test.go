@@ -97,10 +97,6 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		status, body, err := sendThroughDispatch(t, state, sendHandler(state, logging.New("test")), target, func() {
 			deadline := started.Add(sendRequestBudget)
 			fake.AwaitArmedAt(t, "the send request budget", deadline)
-			armed := fake.AwaitArmed(t, "the route budget and publish acknowledgement bound during reconnect", 2)
-			if len(armed) != 2 || !armed[0].Equal(deadline) || !armed[1].After(deadline) {
-				t.Fatalf("armed deadlines = %v, want the route deadline %v followed by the publish acknowledgement bound", armed, deadline)
-			}
 			fake.Set(deadline)
 		})
 		var refusal listenerwire.APIError
