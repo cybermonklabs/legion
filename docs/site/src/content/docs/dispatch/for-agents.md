@@ -170,9 +170,16 @@ Dispatch credits reports to the original task.
 Dispatch checks the source task's own prerequisites and approvals before it starts work.
 If another issue holds the claim or the source is not ready, the start refusal names the holder or the unmet condition.
 
+To take in an unclaimed issue, set its parent with `dispatch issue-update --issue CHILD --parent PARENT`.
+Changing the parent leaves the issue unclaimed.
+Its own architect claims it when it starts.
+
 For a handover of live work, its current architect records `handover_acknowledge` with the receiving `parent_issue`.
 The receiving architect then changes the issue's parent with `dispatch issue-update`.
-Dispatch changes custody without changing the issue's work record or pull request bindings.
+Dispatch transfers the claim and keeps the issue's work record and pull request bindings.
+
+Taking in work or accepting a handover keeps the issue's existing resolved repository and priority.
+It also keeps the issue's existing `advances` relations.
 
 `dispatch work close --issue KEY --result verified` closes only on current checks and delivery.
 If Dispatch refuses a verified close, it lists each unmet condition. A managing parent's architect

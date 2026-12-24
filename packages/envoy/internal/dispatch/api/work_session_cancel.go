@@ -33,8 +33,6 @@ func (s *server) cancelWorkSession(ctx context.Context, tx pgx.Tx, issue engineI
 			values ($1,$2,$3,$4)`, action.RequestID, *session, issue.Mode, decision.RecordRevision); err != nil {
 			return err
 		}
-		// The request ID also identifies its reason message. The daemon waits for
-		// that receipt without receiving the message text.
 		input := createMessageInput{Body: action.Reason, Target: new("session:" + *session), Delivery: new("steer")}
 		delivery, err := validateCreateMessage(&input)
 		if err != nil {
