@@ -152,6 +152,7 @@ import { followNatsCredential, keepNatsCredential } from "@legion/envoy-client/n
 import {
   type RegistrationSend,
   RegistrationSessionChangedError,
+  type RegistrationVisit,
   registrationLane,
 } from "@legion/envoy-client/registration-lane";
 import {
@@ -2916,10 +2917,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   }
   const pendingSubscriptions = new Set<PendingSubscription>();
   interface CarriedSend {
+    readonly visit: RegistrationVisit;
     readonly topics: readonly string[];
     readonly fates: CarriedFates;
-    readonly children: readonly (readonly [SubagentTopicTarget, string, number])[];
-    readonly directs: readonly (readonly [string, DirectSubagent])[];
+    readonly children: readonly {
+      readonly target: SubagentTopicTarget;
+      readonly topic: string;
+      readonly since: number;
+    }[];
+    readonly directs: readonly { readonly interest: string; readonly route: DirectSubagent }[];
   }
   interface UnwrittenFollows {
     readonly unfollowed: Set<string>;
@@ -2940,12 +2946,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const record: SessionRecord = {
       sessionID: id,
       fates: createSubjectFates(),
-      roleTopics: createRoleTopicFollows({ roleTopics, follow }),
+      roleTopics: createRoleTopicFollows({
+        roleTopics,
+        follow,
+        excluded: (subject) => record.fates.isExcluded(subject),
+      }),
       notices: new Set(),
       follow,
       drop: (subject) => {
         record.fates.drop(subject);
       },
+      suspend: (subject) => record.fates.suspend(subject),
       unwritten: undefined,
     };
     records.set(id, record);
@@ -3113,7 +3124,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       close: (topic) => {
         let dropped = false;
         for (const subject of expandSubscriptionTopics([topic])) {
-          if (record.fates.exclude(subject, "unsubscribed")) dropped = true;
+          if (record.fates.unsubscribe(subject)) dropped = true;
         }
         return dropped;
       },
@@ -3135,10 +3146,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 shortRegistryKeys: shortRegistryKeysFor(id),
               })
               .then(
-                () =>
-                  sessionOpen(id) && registrations.visit() === visit
-                    ? ledger?.released(removed)
-                    : undefined,
+                () => (registrationState.inVisit(visit) ? ledger?.released(removed) : undefined),
                 (error: unknown) =>
                   logger.warn(
                     isBusUnanswered(error)
@@ -4812,6 +4820,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const registrationState = createRegistrationState({
     client: () => requireEnvoy().client,
     sessionOpen,
+    hostSession: hostSessionID,
     visit: () => registrations.visit(),
     stopping: () => shuttingDown,
     deadlineMs: passDeadlineMs,
@@ -4841,8 +4850,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     subscribeTopic: async (topic) =>
       current.fates.adopt(expandSubscriptionTopics([topic]), Date.now()).length > 0,
     closeSubjects: (held, subjects) => {
-      const record = recordOf(held);
-      for (const subject of subjects) record.fates.drop(subject);
       if (subjects.length === 0 || held === "") return;
       void inTopicTurns(
         expandSubscriptionTopics(subjects),
@@ -4952,8 +4959,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const registeringFor = sessionID;
     const record = current;
     const visit = registrations.visit();
-    const sentIn = (): boolean => sessionOpen(registeringFor) && registrations.visit() === visit;
     let carried: CarriedSend = {
+      visit,
       topics: [],
       fates: record.fates.carry([]),
       children: [],
@@ -4975,17 +4982,17 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       record.roleTopics.refuse(decided.excluded);
       const interests = new Set(topics.map((topic) => legacyTwin(topic) ?? topic));
-      for (const [interest, route] of carried.directs) {
+      for (const { interest, route } of carried.directs) {
         if (interests.has(interest) && directSubagents.get(interest) === route) {
           directSubagents.delete(interest);
         }
       }
-      for (const [target, topic, since] of carried.children) {
+      for (const { target, topic, since } of carried.children) {
         if (topics.includes(topic) && target.topics.get(topic) === since)
           target.topics.delete(topic);
       }
       if (decided.held.length === 0) return;
-      if (!sentIn()) {
+      if (!registrationState.inVisit(carried.visit)) {
         owedWrite(record);
         return;
       }
@@ -5032,15 +5039,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       send: (topics, delivery) => {
         const expanded = hasRelayedSubagentTopics ? topics : expandSubscriptionTopics(topics);
         carried = {
+          visit,
           topics,
           fates: record.fates.carry(expanded),
           children:
             record === current
               ? [...subagentTargets].flatMap((target) =>
-                  [...target.topics].map(([topic, since]) => [target, topic, since] as const)
+                  [...target.topics].map(([topic, since]) => ({ target, topic, since }))
                 )
               : [],
-          directs: [...directSubagents],
+          directs: [...directSubagents].map(([interest, route]) => ({ interest, route })),
         };
         const wire = expanded.filter(
           (subject) => !record.fates.isExcluded(subject) || childTopicHeld(subject)
@@ -5085,7 +5093,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           }
         }
         if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
-        if (record.fates.accepted(carried.fates)) writeDecided(record, sentIn());
+        if (record.fates.accepted(carried.fates)) {
+          writeDecided(record, registrationState.inVisit(carried.visit));
+        }
       },
       drop: dropRefused,
       log: (line) => logger.warn(`envoy: ${line}`),
@@ -5320,11 +5330,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       return "follow";
     };
-    const decisions = new Map(
-      [...new Set([...registered, ...remembered])].map((topic) => [topic, decide(topic)] as const)
-    );
     const retired = registered.filter(
-      (topic) => decisions.get(topic) === "retired" && !childTopicHeld(topic)
+      (topic) => decide(topic) === "retired" && !childTopicHeld(topic)
     );
     if (retired.length > 0) {
       const id = sessionID;
@@ -5395,9 +5402,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         sharedInterestTurns
       );
     }
-    for (const [topic, decided] of decisions) {
+    for (const topic of new Set([...registered, ...remembered])) {
       if (
-        decided !== "follow" ||
+        decide(topic) !== "follow" ||
         released.includes(topic) ||
         (childTopicHeld(topic) && !parentTopicHeld(topic, own) && !parentTopicHeld(topic)) ||
         expandSubscriptionTopics([topic]).every((subject) => record.fates.isExcluded(subject))
@@ -5414,16 +5421,24 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       activeSessionContext?.sessionManager.getBranch?.() ?? [],
       registry.known ? (registry.row ?? false) : false
     );
+    let roleUnread = wanted === ROLE_READ_FAILED || (wanted === undefined && !registry.known);
     if (typeof wanted === "string") {
       const holder = await handle.readRoleHolder(wanted);
       handle.check();
+      roleUnread = !holder.known;
       if (holder.known && (holder.holder === undefined || holder.holder === sessionID)) {
-        const dropped = record.roleTopics.open(wanted, sessionID);
+        const dropped = record.roleTopics.reopen(wanted, sessionID);
         if (dropped.length > 0) await dropRoleSubjects(handle, sessionID, dropped);
       }
     }
     handle.check();
-    record.fates.forgetUndecided();
+    for (const subject of record.fates.undecided()) {
+      const unread =
+        roleTopics.names(subject) && !own.has(subject)
+          ? roleUnread
+          : !registry.known && !own.has(subject);
+      if (!unread || decide(subject) === "lane") record.fates.ruleOut(subject);
+    }
     roleRowCheck = sessionID;
   };
   let roleRowCheck = "";
@@ -5961,24 +5976,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     await registrationState.roleMoves.settled();
     refuseClaimWhileStopping(whileHolding);
-    if (!registrationState.holdsRoleTopic(ROLE_TOPIC_PREFIX + whileHolding)) {
-      throw new RoleNotHeldError(targetSessionID, whileHolding);
-    }
-    const record = recordOf(targetSessionID);
-    const marked = registrationState.markRoleBoundSubjects(
-      targetSessionID,
-      expandSubscriptionTopics([topic]),
-      whileHolding
-    );
-    const endsBefore = registrationState.roleEndCount();
-    const followedHere = followNew(record, topic);
+    const marks = registrationState.holdsRoleTopic(ROLE_TOPIC_PREFIX + whileHolding)
+      ? registrationState.markRoleBoundSubjects(expandSubscriptionTopics([topic]), whileHolding)
+      : undefined;
+    if (marks === undefined) throw new RoleNotHeldError(targetSessionID, whileHolding);
+    const followedHere = followNew(recordOf(marks.sessionID), topic);
     try {
       await registerSession();
     } catch (error) {
-      if (registrationState.roleEndCount() === endsBefore) {
-        for (const subject of followedHere) record.fates.drop(subject);
-        registrationState.unmarkRoleBoundSubjects(targetSessionID, marked);
-      }
+      registrationState.unmarkRoleBoundSubjects(marks, followedHere);
       refuseClaimWhileStopping(whileHolding);
       throw error;
     }
@@ -6964,7 +6970,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                 send: (sent) => sendRegistration(registrationState.refreshRegistration, sent),
               });
               if (registrations.visit() !== visit) throw new RegistrationSessionChangedError(true);
-              if (pending !== undefined) record.fates.settle(pending);
+              record.fates.settle(pending);
               warnings = warningsForNamedTopics(answer, named);
             } catch (error) {
               registrationError = messageFor(error);
@@ -7013,9 +7019,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               const kept = candidates.filter(keeps);
               const released = kept.filter((subject) => record.roleTopics.releaseOwn(subject));
               const unkept = candidates.filter((subject) => !keeps(subject));
-              const removed = unkept.filter((subject) =>
-                record.fates.exclude(subject, "unsubscribed")
-              );
+              const removed = unkept.filter((subject) => record.fates.unsubscribe(subject));
               const publicRemoved = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX));
               const registryRemoved = publicRemoved.filter((topic) => !childTopicHeld(topic));
               const observed = shortRegistryKeysFor(target);
@@ -7050,7 +7054,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                     for (const topic of registryOnly?.keys() ?? []) observed.delete(topic);
                   }
                   if (registryOnly !== undefined) removed.push(...registryOnly.keys());
-                  if (sessionOpen(target) && registrations.visit() === visit) {
+                  if (registrationState.inVisit(visit)) {
                     await ledger?.released(registryRemoved, exactShortKeys);
                     registers = registryRemoved.length > 0;
                   }

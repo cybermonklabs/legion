@@ -3,8 +3,8 @@ export type ExclusionReason = "unsubscribed" | "refused" | "child-only";
 
 /**
  * The fate of one subject a session's record knows: undecided with the delivery clock its session
- * file or last relay kept, followed with the clock the session itself has followed it since, or
- * excluded with the reason.
+ * file, its last relay or a role opening that left the record kept, followed with the clock the
+ * session itself has followed it since, or excluded with the reason.
  */
 export type SubjectFate =
   | { readonly kind: "undecided"; readonly clock: number }
@@ -35,24 +35,24 @@ export interface SubjectFates {
   readonly follow: (subjects: readonly string[], at: number) => string[];
   /** Recovery's decision to follow a subject it has not decided; an excluded subject stays out. */
   readonly adopt: (subjects: readonly string[], at: number) => string[];
+  /** Recovery's decision that an undecided subject is not the session's: forgets it, and leaves any other fate. */
+  readonly ruleOut: (subject: string) => void;
   /** Forgets a followed or undecided subject; answers whether the session followed it. */
   readonly drop: (subject: string) => boolean;
-  /** Excludes a subject; answers whether the session followed it or had not decided it. */
-  readonly exclude: (subject: string, reason: ExclusionReason) => boolean;
+  /** A role opening that followed a subject left this record: a followed subject keeps its clock, undecided. */
+  readonly suspend: (subject: string) => void;
+  /** The session's own unsubscribe; answers whether the session followed the subject or had not decided it. */
+  readonly unsubscribe: (subject: string) => boolean;
   /** A task subagent took a subject this record does not know, so the session itself keeps out of it. */
   readonly childOnly: (subject: string) => void;
   /** The session file's clocks, which fill subjects the record does not know until its first relay closes. */
   readonly keepFileClocks: (clocks: Readonly<Record<string, number>>) => void;
   /** A closing relay's clocks: an undecided subject keeps the relay's, a followed one its own. */
   readonly keepRelayClocks: (clocks: Readonly<Record<string, number>>) => void;
-  /** Forgets every subject recovery left undecided once it has decided the session's follows and role. */
-  readonly forgetUndecided: () => void;
   readonly clear: () => void;
 
-  readonly pend: (
-    subjects: Iterable<string>,
-    claimed: Iterable<string>
-  ) => PendingFollow | undefined;
+  /** A subscribe tool's follow, pending until an answer decides it; one of no subjects is never pending. */
+  readonly pend: (subjects: Iterable<string>, claimed: Iterable<string>) => PendingFollow;
   /** Ends a pending follow its own tool's answer decided. */
   readonly settle: (pending: PendingFollow) => void;
   readonly carry: (topics: readonly string[]) => CarriedFates;
@@ -80,12 +80,11 @@ interface Pending {
   readonly claimed: Set<string>;
 }
 
-let changes = 0;
-
 export function createSubjectFates(): SubjectFates {
   const fates = new Map<string, SubjectFate>();
   const generations = new Map<string, number>();
-  const pending = new Set<Pending>();
+  const pending = new Map<PendingFollow, Pending>();
+  let changes = 0;
   let relayed = false;
 
   const set = (subject: string, fate: SubjectFate | undefined): void => {
@@ -95,22 +94,22 @@ export function createSubjectFates(): SubjectFates {
     generations.set(subject, changes);
   };
   const leave = (subject: string): void => {
-    for (const entry of pending) {
+    for (const [handle, entry] of pending) {
       entry.subjects.delete(subject);
       entry.claimed.delete(subject);
-      if (entry.subjects.size === 0 && entry.claimed.size === 0) pending.delete(entry);
+      if (entry.subjects.size === 0 && entry.claimed.size === 0) pending.delete(handle);
     }
   };
   const decide = (entries: Iterable<readonly [PendingFollow, readonly string[]]>): boolean => {
     let ended = false;
-    for (const [carried, subjects] of entries) {
-      const entry = carried as Pending;
-      if (!pending.has(entry)) continue;
+    for (const [handle, subjects] of entries) {
+      const entry = pending.get(handle);
+      if (entry === undefined) continue;
       for (const subject of subjects) {
         if (entry.subjects.delete(subject)) ended = true;
         if (entry.claimed.delete(subject)) ended = true;
       }
-      if (entry.subjects.size === 0 && entry.claimed.size === 0) pending.delete(entry);
+      if (entry.subjects.size === 0 && entry.claimed.size === 0) pending.delete(handle);
     }
     return ended;
   };
@@ -130,6 +129,9 @@ export function createSubjectFates(): SubjectFates {
   return {
     follow: (subjects, at) => followAll(subjects, at, false),
     adopt: (subjects, at) => followAll(subjects, at, true),
+    ruleOut: (subject) => {
+      if (fates.get(subject)?.kind === "undecided") set(subject, undefined);
+    },
     drop: (subject) => {
       leave(subject);
       const fate = fates.get(subject);
@@ -137,10 +139,14 @@ export function createSubjectFates(): SubjectFates {
       set(subject, undefined);
       return fate.kind === "followed";
     },
-    exclude: (subject, reason) => {
+    suspend: (subject) => {
+      const fate = fates.get(subject);
+      if (fate?.kind === "followed") set(subject, { kind: "undecided", clock: fate.clock });
+    },
+    unsubscribe: (subject) => {
       leave(subject);
       const fate = fates.get(subject);
-      set(subject, { kind: "excluded", reason });
+      set(subject, { kind: "excluded", reason: "unsubscribed" });
       return fate !== undefined && fate.kind !== "excluded";
     },
     childOnly: (subject) => {
@@ -164,9 +170,6 @@ export function createSubjectFates(): SubjectFates {
         }
       }
     },
-    forgetUndecided: () => {
-      for (const subject of subjectsOf("undecided")) set(subject, undefined);
-    },
     clear: () => {
       for (const subject of [...fates.keys()]) set(subject, undefined);
       pending.clear();
@@ -174,20 +177,19 @@ export function createSubjectFates(): SubjectFates {
 
     pend: (subjects, claimed) => {
       const entry: Pending = { subjects: new Set(subjects), claimed: new Set(claimed) };
-      if (entry.subjects.size === 0 && entry.claimed.size === 0) return undefined;
-      pending.add(entry);
+      if (entry.subjects.size > 0 || entry.claimed.size > 0) pending.set(entry, entry);
       return entry;
     },
-    settle: (entry) => {
-      pending.delete(entry as Pending);
+    settle: (handle) => {
+      pending.delete(handle);
     },
     carry: (topics) => {
       const carried = new Map<PendingFollow, string[]>();
-      for (const entry of pending) {
+      for (const [handle, entry] of pending) {
         const subjects = topics.filter(
           (topic) => entry.subjects.has(topic) || entry.claimed.has(topic)
         );
-        if (subjects.length > 0) carried.set(entry, subjects);
+        if (subjects.length > 0) carried.set(handle, subjects);
       }
       return {
         generations: new Map(topics.map((topic) => [topic, generations.get(topic) ?? 0])),
@@ -233,7 +235,9 @@ export function createSubjectFates(): SubjectFates {
       return fate?.kind === "followed" ? fate.clock : undefined;
     },
     isPending: (subject) =>
-      [...pending].some((entry) => entry.subjects.has(subject) || entry.claimed.has(subject)),
-    pendingFollows: () => [...pending],
+      [...pending.values()].some(
+        (entry) => entry.subjects.has(subject) || entry.claimed.has(subject)
+      ),
+    pendingFollows: () => [...pending.keys()],
   };
 }

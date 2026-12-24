@@ -18,7 +18,7 @@ import {
   type UnregisterTopics,
 } from "./listener-reads";
 import { listenerRoleKey } from "./listener-role-name";
-import type { RoleTopicFollows } from "./role-topics";
+import type { RoleOpening, RoleTopicFollows } from "./role-topics";
 import type { SessionInbound } from "./session-inbound";
 import { createQueue, type RunningTask, refuseStep, type TaskQueue } from "./task-queue";
 
@@ -54,11 +54,21 @@ export interface RoleRecord {
   readonly notices: Set<string>;
   readonly follow: (topic: string) => readonly string[];
   readonly drop: (subject: string) => void;
+  /** A role opening that followed the subject left this record, so the subject keeps its clock, undecided. */
+  readonly suspend: (subject: string) => void;
+}
+
+/** A plugin notice subscription's marks, made in the record of the session that held the role: it owns them while that hold lasts. */
+export interface NoticeMarks {
+  readonly sessionID: string;
+  readonly subjects: readonly string[];
+  readonly ends: number;
 }
 
 export interface RegistrationStateDeps {
   readonly client: () => EnvoyClient;
   readonly sessionOpen: (id: string) => boolean;
+  readonly hostSession: () => string;
   readonly visit: () => RegistrationVisit;
   readonly stopping: () => boolean;
   readonly deadlineMs: () => number;
@@ -157,11 +167,10 @@ export interface RegistrationState {
   ) => void;
   readonly leaveRoleTopics: (sessionID: string) => void;
   readonly markRoleBoundSubjects: (
-    sessionID: string,
     subjects: readonly string[],
     role: string
-  ) => readonly string[];
-  readonly unmarkRoleBoundSubjects: (sessionID: string, subjects: readonly string[]) => void;
+  ) => NoticeMarks | undefined;
+  readonly unmarkRoleBoundSubjects: (marks: NoticeMarks, followed: readonly string[]) => void;
   readonly recordClaimAfterDeadline: (topic: string, sessionID: string) => void;
   readonly adoptClaimAfterSessionMoved: (
     topic: string,
@@ -169,6 +178,8 @@ export interface RegistrationState {
     mark: HoldMark
   ) => Promise<boolean>;
   readonly holdMark: () => HoldMark;
+  /** Whether the host is still on the visit given, and the plugin bound to it. */
+  readonly inVisit: (visit: RegistrationVisit) => boolean;
 
   readonly heldRole: () => string | undefined;
   readonly holdsRoleTopic: (topic: string) => boolean;
@@ -215,25 +226,37 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   const holdNotices = (): number =>
     holdRecord === undefined ? 0 : deps.roleRecord(holdRecord).notices.size;
 
-  const moveRoleRecord = (from: string, to: string): void => {
+  const inVisit = (visit: RegistrationVisit): boolean =>
+    deps.sessionOpen(visit.session) && deps.visit() === visit;
+
+  const moveRoleRecord = (from: string, to: string): RoleOpening | undefined => {
     const left = deps.roleRecord(from);
     const into = deps.roleRecord(to);
-    for (const subject of left.roleTopics.close()) left.drop(subject);
+    const { roleOnly, opening } = left.roleTopics.handOver();
+    for (const subject of roleOnly) left.suspend(subject);
     for (const subject of left.notices) {
-      left.drop(subject);
+      left.suspend(subject);
       into.notices.add(subject);
       into.follow(subject);
     }
     left.notices.clear();
+    return opening;
   };
 
-  const openHeldRole = (sessionID: string): void => {
-    if (holdRecord !== undefined && holdRecord !== sessionID) moveRoleRecord(holdRecord, sessionID);
+  const openHeldRole = (sessionID: string, reopening: boolean): void => {
+    const carried =
+      holdRecord !== undefined && holdRecord !== sessionID
+        ? moveRoleRecord(holdRecord, sessionID)
+        : undefined;
     if (holdRecord !== sessionID) holdGeneration += 1;
     holdRecord = sessionID;
     const role = heldRole();
     if (role === undefined) return;
-    const dropped = deps.roleRecord(sessionID).roleTopics.open(role, sessionID);
+    const record = deps.roleRecord(sessionID);
+    const dropped = reopening
+      ? record.roleTopics.reopen(role, sessionID, carried)
+      : record.roleTopics.open(role, sessionID, carried);
+    for (const subject of dropped) record.drop(subject);
     if (dropped.length > 0) deps.closeSubjects(sessionID, dropped);
   };
 
@@ -253,13 +276,14 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     claimedRoleTopic = topic;
     claimedRoleSessionID = sessionID;
     holdGeneration += 1;
-    openHeldRole(sessionID);
+    openHeldRole(sessionID, false);
   };
 
   const closeRoleRecord = (sessionID: string): void => {
     const record = deps.roleRecord(sessionID);
     const closed = [...new Set([...record.notices, ...record.roleTopics.close()])];
     record.notices.clear();
+    for (const subject of closed) record.drop(subject);
     if (closed.length > 0) deps.closeSubjects(sessionID, closed);
   };
 
@@ -318,7 +342,8 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     mark: HoldMark
   ): Promise<boolean> => {
     const visit = deps.visit();
-    const returned = visit !== mark.visit && visit.session === sessionID;
+    const returned =
+      visit !== mark.visit && (visit.session === sessionID || deps.hostSession() === sessionID);
     if (!returned && holdGeneration === mark.generation) {
       await moveHold(topic, sessionID, mark);
       return true;
@@ -480,7 +505,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         );
         const notRecorded = !live()
           ? "the move was abandoned at its deadline before the refusal was recorded"
-          : deps.sessionOpen(id) && deps.visit() === mark.visit
+          : inVisit(mark.visit)
             ? undefined
             : "the session moved on before the refusal was recorded";
         if (notRecorded === undefined && !waitingOnReap) refusedRoles.set(id, role);
@@ -684,7 +709,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       refusedRoles.delete(sessionID);
     },
     continueHeldRole: (host, recordedRole, lineage) => {
-      if (holdContinues(host, recordedRole, lineage) === true) openHeldRole(host);
+      if (holdContinues(host, recordedRole, lineage) === true) openHeldRole(host, true);
     },
     endUnwantedRole: (host, recordedRole, lineage) => {
       const topic = claimedRoleTopic;
@@ -692,7 +717,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       const continues = holdContinues(host, recordedRole, lineage);
       if (continues === undefined || topic === undefined || holdID === undefined) return;
       if (continues) {
-        openHeldRole(host);
+        openHeldRole(host, true);
         return;
       }
       endRole();
@@ -700,13 +725,15 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     },
     leaveRoleTopics: (sessionID) => {
       if (holdRecord === sessionID) return;
-      const opened = deps.roleRecord(sessionID).roleTopics;
-      if (opened.role() === undefined) return;
-      const closed = opened.close();
+      const record = deps.roleRecord(sessionID);
+      if (record.roleTopics.role() === undefined) return;
+      const closed = record.roleTopics.close();
+      for (const subject of closed) record.suspend(subject);
       if (closed.length > 0) deps.closeSubjects(sessionID, closed);
     },
-    markRoleBoundSubjects: (sessionID, subjects, role) => {
-      const notices = deps.roleRecord(sessionID).notices;
+    markRoleBoundSubjects: (subjects, role) => {
+      if (holdRecord === undefined) return undefined;
+      const notices = deps.roleRecord(holdRecord).notices;
       const marked: string[] = [];
       for (const subject of subjects) {
         if (notices.has(subject)) continue;
@@ -714,15 +741,19 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         marked.push(subject);
       }
       roleNoticesFor = role;
-      return marked;
+      return { sessionID: holdRecord, subjects: marked, ends: roleEnds };
     },
-    unmarkRoleBoundSubjects: (sessionID, subjects) => {
-      const notices = deps.roleRecord(sessionID).notices;
-      for (const subject of subjects) notices.delete(subject);
+    unmarkRoleBoundSubjects: (marks, followed) => {
+      if (roleEnds !== marks.ends || holdRecord === undefined) return;
+      const record = deps.roleRecord(holdRecord);
+      for (const subject of marks.subjects) {
+        if (record.notices.delete(subject) && followed.includes(subject)) record.drop(subject);
+      }
     },
     recordClaimAfterDeadline: holds.recordEndedHold,
     adoptClaimAfterSessionMoved,
     holdMark,
+    inVisit,
 
     heldRole,
     holdsRoleTopic: (topic) =>

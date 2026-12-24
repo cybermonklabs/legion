@@ -126,13 +126,16 @@ describe("createRoleTopicFollows", () => {
 
   const follows = (...already: string[]) => {
     const followed = new Set(already);
+    const excluded = new Set<string>();
     const open = createRoleTopicFollows({
       roleTopics,
       follow: (topic) => {
+        excluded.delete(topic);
         if (followed.has(topic)) return [];
         followed.add(topic);
         return [topic];
       },
+      excluded: (subject) => excluded.has(subject),
     });
     return {
       ...open,
@@ -144,6 +147,10 @@ describe("createRoleTopicFollows", () => {
       refuse: (subjects: readonly string[]) => {
         for (const subject of subjects) followed.delete(subject);
         open.refuse(subjects);
+      },
+      exclude: (subject: string) => {
+        followed.delete(subject);
+        excluded.add(subject);
       },
     };
   };
@@ -179,6 +186,7 @@ describe("createRoleTopicFollows", () => {
     const open = createRoleTopicFollows({
       roleTopics: readRoleTopics(JSON.stringify({ "ops-owner": [`${BASE}.>`] })),
       follow: (topic) => (topic === `${BASE}.>` ? [`${BASE}.>`] : []),
+      excluded: () => false,
     });
     open.open("ops-owner", "ses_a");
     expect(open.subjects()).toEqual([BASE, `${BASE}.>`]);
@@ -230,5 +238,39 @@ describe("createRoleTopicFollows", () => {
     open.close();
     open.open("ops-owner", "ses_a");
     expect(open.subjects()).toEqual([ALERTS, BUILDS]);
+  });
+
+  test("an automatic reopening keeps out a topic the record excludes, and a claim's opening follows it", () => {
+    const open = follows();
+    open.exclude(ALERTS);
+    expect(open.reopen("ops-owner", "ses_a")).toEqual([]);
+    expect(open.subjects()).toEqual([BUILDS]);
+    open.reopen("ops-owner", "ses_a");
+    expect(open.subjects()).toEqual([BUILDS]);
+
+    const claimed = follows();
+    claimed.exclude(ALERTS);
+    claimed.open("ops-owner", "ses_a");
+    expect(claimed.subjects()).toEqual([ALERTS, BUILDS]);
+  });
+
+  test("a hand-over carries the opening's refusals into the next session's opening of the same role", () => {
+    const left = follows();
+    left.open("ops-owner", "ses_a");
+    left.refuse([ALERTS]);
+    const { roleOnly, opening } = left.handOver();
+    expect(roleOnly).toEqual([BUILDS]);
+    expect(left.role()).toBeUndefined();
+
+    const into = follows();
+    into.reopen("ops-owner", "ses_b", opening);
+    expect(into.subjects()).toEqual([BUILDS]);
+    const other = follows();
+    other.reopen("reviewer", "ses_b", opening);
+    other.reopen("ops-owner", "ses_b", opening);
+    expect(other.subjects()).toEqual([BUILDS]);
+    const fresh = follows();
+    fresh.reopen("ops-owner", "ses_b");
+    expect(fresh.subjects()).toEqual([ALERTS, BUILDS]);
   });
 });

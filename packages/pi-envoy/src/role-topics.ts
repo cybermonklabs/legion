@@ -105,9 +105,23 @@ export function readRoleTopics(value: string | undefined): RoleTopics {
   };
 }
 
+/** What a hold carries from one session's role opening into the next: its role and the subjects kept out of it. */
+export interface RoleOpening {
+  readonly role: string;
+  readonly refused: readonly string[];
+}
+
 export interface RoleTopicFollows {
-  readonly open: (role: string, sessionID: string) => readonly string[];
+  /** A claim's opening: follows the role's topics through the session's own follow. */
+  readonly open: (role: string, sessionID: string, carried?: RoleOpening) => readonly string[];
+  /** An automatic reopening: a topic one of whose subjects the record excludes stays out of the opening. */
+  readonly reopen: (role: string, sessionID: string, carried?: RoleOpening) => readonly string[];
   readonly close: () => readonly string[];
+  /** Closes the opening for the session a moving hold goes to: the subjects only the role followed here, and what it carries. */
+  readonly handOver: () => {
+    readonly roleOnly: readonly string[];
+    readonly opening: RoleOpening | undefined;
+  };
   readonly refuse: (subjects: readonly string[]) => void;
   readonly claimOwn: (topic: string) => readonly string[];
   readonly releaseOwn: (subject: string) => boolean;
@@ -122,6 +136,7 @@ export interface RoleTopicFollows {
 export interface RoleTopicFollowsDeps {
   readonly roleTopics: RoleTopics;
   readonly follow: (topic: string) => readonly string[];
+  readonly excluded: (subject: string) => boolean;
 }
 
 export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFollows {
@@ -139,23 +154,41 @@ export function createRoleTopicFollows(deps: RoleTopicFollowsDeps): RoleTopicFol
     owed = false;
     return closed;
   };
-  return {
-    open: (role, sessionID) => {
-      const dropped = openedFor !== undefined && openedFor.role !== role ? close() : [];
-      openedFor = { role, sessionID };
-      for (const topic of deps.roleTopics.topicsFor(role)) {
-        const subjects = expandSubscriptionTopics([topic]);
-        if (subjects.some((subject) => refused.has(subject))) continue;
-        const added = new Set(deps.follow(topic));
-        for (const subject of subjects) {
-          if (added.has(subject) || dropped.includes(subject)) onlyRole.add(subject);
-          if (added.has(subject)) owed = true;
-          wanted.add(subject);
-        }
+  const openFor = (
+    role: string,
+    sessionID: string,
+    carried: RoleOpening | undefined,
+    keptOut: (subject: string) => boolean
+  ): readonly string[] => {
+    const dropped = openedFor !== undefined && openedFor.role !== role ? close() : [];
+    if (carried?.role === role) for (const subject of carried.refused) refused.add(subject);
+    openedFor = { role, sessionID };
+    for (const topic of deps.roleTopics.topicsFor(role)) {
+      const subjects = expandSubscriptionTopics([topic]);
+      if (subjects.some((subject) => refused.has(subject))) continue;
+      const out = subjects.filter(keptOut);
+      if (out.length > 0) {
+        for (const subject of out) refused.add(subject);
+        continue;
       }
-      return dropped.filter((subject) => !wanted.has(subject));
-    },
+      const added = new Set(deps.follow(topic));
+      for (const subject of subjects) {
+        if (added.has(subject) || dropped.includes(subject)) onlyRole.add(subject);
+        if (added.has(subject)) owed = true;
+        wanted.add(subject);
+      }
+    }
+    return dropped.filter((subject) => !wanted.has(subject));
+  };
+  return {
+    open: (role, sessionID, carried) => openFor(role, sessionID, carried, () => false),
+    reopen: (role, sessionID, carried) => openFor(role, sessionID, carried, deps.excluded),
     close,
+    handOver: () => {
+      const opening =
+        openedFor === undefined ? undefined : { role: openedFor.role, refused: [...refused] };
+      return { roleOnly: close(), opening };
+    },
     refuse: (subjects) => {
       for (const subject of subjects) {
         if (!wanted.delete(subject)) continue;

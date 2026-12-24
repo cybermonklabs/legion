@@ -216,10 +216,15 @@ function createHarness(roleTopics: Readonly<Record<string, RoleTopicFollows>> = 
     const record: RoleRecord = {
       roleTopics:
         roleTopics[sessionID] ??
-        createRoleTopicFollows({ roleTopics: readRoleTopics(undefined), follow: () => [] }),
+        createRoleTopicFollows({
+          roleTopics: readRoleTopics(undefined),
+          follow: () => [],
+          excluded: () => false,
+        }),
       notices: new Set(),
       follow: () => [],
       drop: () => undefined,
+      suspend: () => undefined,
     };
     records.set(sessionID, record);
     return record;
@@ -227,6 +232,7 @@ function createHarness(roleTopics: Readonly<Record<string, RoleTopicFollows>> = 
   const state = createRegistrationState({
     client: () => client,
     sessionOpen: (id) => id === control.open,
+    hostSession: () => control.open,
     visit: () => visit,
     stopping: () => false,
     deadlineMs: () => control.deadlineMs,
@@ -399,7 +405,7 @@ describe("the serial queues", () => {
     const harness = createHarness();
     const { state, control, notices } = harness;
     await harness.hold("alpha", "ses_a");
-    state.markRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE], "alpha");
+    state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
     state.endUnwantedRole("ses_a", null, ["ses_a"]);
     notices.length = 0;
 
@@ -1103,7 +1109,7 @@ describe("endUnwantedRole", () => {
     const harness = createHarness();
     const { state, closedSubjects } = harness;
     await harness.hold("alpha", "ses_a");
-    state.markRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE], "alpha");
+    state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
     state.endUnwantedRole("ses_b", null, ["ses_b"]);
     expect(closedSubjects).toEqual([CONTROLLER_NOTICE]);
     expect(state.isRoleBound("ses_a", CONTROLLER_NOTICE)).toBe(false);
@@ -1123,6 +1129,7 @@ describe("the deployment's role topics", () => {
         followed.add(topic);
         return [topic];
       },
+      excluded: () => false,
     });
     return { harness: createHarness({ ses_a: topics }), topics };
   };
@@ -1182,6 +1189,7 @@ describe("the deployment's role topics", () => {
         followed.add(topic);
         return [topic];
       },
+      excluded: () => false,
     });
     const harness = createHarness({ ses_a: topics });
     topics.open("alpha", "ses_a");
@@ -1218,15 +1226,18 @@ describe("the deployment's role topics", () => {
 });
 
 describe("markRoleBoundSubjects and unmarkRoleBoundSubjects", () => {
-  test("mark the subjects a plugin takes while the role is held, and unmark the ones that never opened", () => {
-    const { state } = createHarness();
-    expect(state.markRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE], "alpha")).toEqual([
-      CONTROLLER_NOTICE,
-    ]);
+  test("mark the subjects a plugin takes in the record of the session that holds the role, and unmark the ones that never opened", async () => {
+    const harness = createHarness();
+    const { state } = harness;
+    expect(state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha")).toBeUndefined();
+    await harness.hold("alpha", "ses_a");
+    const marks = state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
+    if (marks === undefined) throw new Error("a held role took no marks");
+    expect([marks.sessionID, marks.subjects]).toEqual(["ses_a", [CONTROLLER_NOTICE]]);
     expect(state.isRoleBound("ses_a", CONTROLLER_NOTICE)).toBe(true);
     expect(state.pluginRoleSubjects("ses_a")).toEqual([CONTROLLER_NOTICE]);
-    expect(state.markRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE], "alpha")).toEqual([]);
-    state.unmarkRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE]);
+    expect(state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha")?.subjects).toEqual([]);
+    state.unmarkRoleBoundSubjects(marks, []);
     expect(state.isRoleBound("ses_a", CONTROLLER_NOTICE)).toBe(false);
     expect(state.pluginRoleSubjects("ses_a")).toEqual([]);
   });
@@ -1235,7 +1246,7 @@ describe("markRoleBoundSubjects and unmarkRoleBoundSubjects", () => {
     const harness = createHarness();
     const { state, control, notices } = harness;
     await harness.hold("alpha", "ses_a");
-    state.markRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE], "alpha");
+    state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
     state.endUnwantedRole("ses_b", null, ["ses_b"]);
     control.open = "ses_a";
     await state.roleMoves.run(async (handle) => {
@@ -1253,7 +1264,7 @@ describe("markRoleBoundSubjects and unmarkRoleBoundSubjects", () => {
     const harness = createHarness();
     const { state, control, notices } = harness;
     await harness.hold("alpha", "ses_a");
-    state.markRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE], "_.alpha");
+    state.markRoleBoundSubjects([CONTROLLER_NOTICE], "_.alpha");
     state.endUnwantedRole("ses_b", null, ["ses_b"]);
     control.open = "ses_a";
     await state.roleMoves.run(async (handle) => {
@@ -1267,7 +1278,7 @@ describe("markRoleBoundSubjects and unmarkRoleBoundSubjects", () => {
     const harness = createHarness();
     const { state, notices } = harness;
     await harness.hold("alpha", "ses_a");
-    state.markRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE], "alpha");
+    state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
     await state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
       handle.noteNoticesClosed("alpha");
@@ -1331,7 +1342,7 @@ describe("adoptClaimAfterSessionMoved", () => {
     const harness = createHarness();
     const { state, handBacks, closedSubjects } = harness;
     await harness.hold("alpha", "ses_a");
-    state.markRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE], "alpha");
+    state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
     await state.adoptClaimAfterSessionMoved(ALPHA, "ses_b", state.holdMark());
     expect(state.holdSessionID()).toBe("ses_b");
     expect(state.roleEndCount()).toBe(0);
@@ -1349,7 +1360,7 @@ describe("adoptClaimAfterSessionMoved", () => {
       const harness = createHarness();
       const { state, closedSubjects } = harness;
       await harness.hold("alpha", "ses_a");
-      state.markRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE], "alpha");
+      state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
       const mark = state.holdMark();
       for (const host of moves) state.endUnwantedRole(host, "alpha", [host]);
       const holder = moves.at(-1) ?? "ses_a";
@@ -1373,7 +1384,7 @@ describe("adoptClaimAfterSessionMoved", () => {
     const harness = createHarness();
     const { state, closedSubjects } = harness;
     await harness.hold("alpha", "ses_a");
-    state.markRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE], "alpha");
+    state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
     const mark = state.holdMark();
     state.endUnwantedRole("ses_b", "alpha", ["ses_b"]);
     await state.adoptClaimAfterSessionMoved(ALPHA, "ses_c", mark);
@@ -2179,7 +2190,7 @@ describe("handBackHeldRole", () => {
     const harness = createHarness();
     const { state, handBacks, closedSubjects } = harness;
     await harness.hold("alpha", "ses_a");
-    state.markRoleBoundSubjects("ses_a", [CONTROLLER_NOTICE], "alpha");
+    state.markRoleBoundSubjects([CONTROLLER_NOTICE], "alpha");
     const ended = await state.roleMoves.run(async (handle) => {
       handle.actFor("ses_a");
       return handle.handBackHeldRole(false);

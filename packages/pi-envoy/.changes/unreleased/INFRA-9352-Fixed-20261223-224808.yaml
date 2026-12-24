@@ -9,19 +9,24 @@ body: |-
   closed: a frame stored on one of its topics while the host was away is delivered, even when its
   record write was lost, its session file holds nothing, its row read fails, or its first recovery
   was still reading its row or its role's holder when the host left or when a registration went
-  out; a topic it unsubscribed stays unsubscribed, including a wildcard unsubscribed while its
-  return was still reading its row, a wildcard's base unsubscribed while the wildcard stays, which
-  is neither registered nor shown, a topic a replayed subscription removal closed, and a topic its
-  first recovery had not yet decided, which also leaves the listener's row and the session file;
+  out. A topic only its session file's follow times name, and a topic of its role, keep their
+  follow times while the read of its row or of its role's holder that would decide them fails,
+  and the topics and notices of a role it held or opened keep their follow times when the hold
+  moves to a fork and back or the host leaves and comes back. A topic it unsubscribed stays
+  unsubscribed, including a wildcard unsubscribed while its return was still reading its row, a
+  wildcard's base unsubscribed while the wildcard stays, which is neither registered nor shown, a
+  topic a replayed subscription removal closed, and a topic its first recovery had not yet decided,
+  which also leaves the listener's row and the session file;
   and a topic only its task subagent followed, even one the listener's row still holds or the
   subagent was still leaving, is not followed by the session itself, nor is a frame stored before
   the parent itself followed a topic its subagent followed first handed to it. A subscribe tool's
-  topic stays with its session until an acceptance, a refusal that names it or any read of the
-  session's row that holds it decides it: a 503 or a lost answer decides nothing, whenever it
-  comes, since the listener may have stored the topic before it answered, so a return carries the
-  topic with its follow time until it is decided. An answer decides only what its own registration
-  carried, as it was sent: a refusal of a topic the session has since unsubscribed and followed
-  again leaves the new follow, and an acceptance settles no later subscribe of it. An answer that
+  topic stays with its session until an acceptance, a refusal that names it or a read of the
+  session's row by one of its passes that holds it decides it: a 503 or a lost answer decides
+  nothing, whenever it comes, since the listener may have stored the topic before it answered, so
+  a return carries the topic with its follow time until it is decided. An answer decides only what
+  its own registration carried, as it was sent: a refusal of a topic the session has since
+  unsubscribed and followed again leaves the new follow, and an acceptance settles no later
+  subscribe of it. An answer that
   comes after the host left the session, even with no session event yet, drops only the topics it
   names, keeps them out of the session's next recovery and tells nothing, and a topic it settled is
   written to the session file once the host is back on that session. A held role's topics and
@@ -29,9 +34,14 @@ body: |-
   registration even when the host moved with no session event, and a role move answered after the
   host left a session, or left it and came back, no longer closes or takes back the hold the
   session has now; the role it claimed is handed back, even a first claim made while the session
-  held no role. A pass the host left writes nothing after its listener reads, the relay still
-  opens before those reads, and a recorded topic that cannot be followed is passed over rather than
-  failing the pass's inbound opening.
+  held no role and answered before the session is bound again. A role's topic the listener refused
+  is not registered again, nor refused again, while the hold continues into a fork and back or
+  when an opening of a role the session does not hold reopens on its return; only a new claim of
+  the role registers it again. A plugin's notice asked for while a claim of the held role waits is
+  registered by the session that holds the role, and a notice whose registration fails is taken out
+  of that session, so the session can move to another role. A pass the host left writes nothing
+  after its listener reads, the relay still opens before those reads, and a recorded topic that
+  cannot be followed is passed over rather than failing the pass's inbound opening.
 time: 2026-12-23T22:48:08Z
 custom:
     Issue: INFRA-9352

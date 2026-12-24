@@ -21,7 +21,7 @@ describe("follow", () => {
   test("ends an exclusion, from the time given", () => {
     const fates = createSubjectFates();
     fates.follow([T], 1);
-    fates.exclude(T, "unsubscribed");
+    fates.unsubscribe(T);
     expect(fates.follow([T], 10)).toEqual([T]);
     expect(fates.followedSince(T)).toBe(10);
   });
@@ -48,9 +48,23 @@ describe("adopt", () => {
     ["only a task subagent took", "child-only"],
   ] as const)("never follows a subject %s", (_case, reason) => {
     const fates = createSubjectFates();
-    fates.exclude(T, reason);
+    if (reason === "unsubscribed") fates.unsubscribe(T);
+    if (reason === "refused") fates.refused(fates.carry([T]), [T]);
+    if (reason === "child-only") fates.childOnly(T);
     expect(fates.adopt([T], 10)).toEqual([]);
     expect(fates.isExcluded(T)).toBe(true);
+  });
+});
+
+describe("ruleOut", () => {
+  test("forgets an undecided subject, and leaves a followed or excluded one", () => {
+    const fates = createSubjectFates();
+    fates.keepFileClocks({ [T]: 2, [U]: 3 });
+    fates.adopt([U], 10);
+    fates.unsubscribe("notifications.team.v");
+    for (const subject of [T, U, "notifications.team.v"]) fates.ruleOut(subject);
+    expect(fates.liveClocks()).toEqual({ [U]: 3 });
+    expect(fates.isExcluded("notifications.team.v")).toBe(true);
   });
 });
 
@@ -65,21 +79,48 @@ describe("drop", () => {
 
   test("keeps an exclusion", () => {
     const fates = createSubjectFates();
-    fates.exclude(T, "unsubscribed");
+    fates.unsubscribe(T);
     expect(fates.drop(T)).toBe(false);
     expect(fates.isExcluded(T)).toBe(true);
   });
 });
 
-describe("exclude", () => {
+describe("suspend", () => {
+  test("keeps a followed subject's clock with the subject undecided, and leaves any other fate", () => {
+    const fates = createSubjectFates();
+    fates.follow([T], 1);
+    fates.keepFileClocks({ [U]: 2 });
+    fates.unsubscribe("notifications.team.v");
+    for (const subject of [T, U, "notifications.team.v"]) fates.suspend(subject);
+    expect([fates.followed(), fates.undecided(), fates.liveClocks()]).toEqual([
+      [],
+      [T, U],
+      { [T]: 1, [U]: 2 },
+    ]);
+    expect(fates.isExcluded("notifications.team.v")).toBe(true);
+    fates.follow([T], 10);
+    expect(fates.followedSince(T)).toBe(1);
+  });
+
+  test("leaves a refusal of a send that carried the subject before it with nothing to decide", () => {
+    const fates = createSubjectFates();
+    fates.follow([T], 1);
+    const carried = fates.carry([T]);
+    fates.suspend(T);
+    expect(fates.refused(carried, [T])).toEqual({ excluded: [], held: [] });
+    expect(fates.undecided()).toEqual([T]);
+  });
+});
+
+describe("unsubscribe", () => {
   test("answers that the session held a followed or an undecided subject, and not one it did not know", () => {
     const fates = createSubjectFates();
     fates.follow([T], 1);
     fates.keepFileClocks({ [U]: 2 });
     expect([
-      fates.exclude(T, "unsubscribed"),
-      fates.exclude(U, "unsubscribed"),
-      fates.exclude("notifications.team.v", "unsubscribed"),
+      fates.unsubscribe(T),
+      fates.unsubscribe(U),
+      fates.unsubscribe("notifications.team.v"),
     ]).toEqual([true, true, false]);
     expect(fates.liveClocks()).toEqual({});
   });
@@ -88,7 +129,7 @@ describe("exclude", () => {
     const fates = createSubjectFates();
     fates.follow([T], 1);
     fates.pend([T], []);
-    fates.exclude(T, "unsubscribed");
+    fates.unsubscribe(T);
     expect(fates.isPending(T)).toBe(false);
   });
 });
@@ -116,7 +157,7 @@ describe("keepFileClocks", () => {
   test("makes a subject the record does not know undecided, takes an earlier clock for a followed one, and leaves an exclusion", () => {
     const fates = createSubjectFates();
     fates.follow([T], 10);
-    fates.exclude(U, "unsubscribed");
+    fates.unsubscribe(U);
     fates.keepFileClocks({ [T]: 3, [U]: 4, "notifications.team.v": 5 });
     expect(fates.liveClocks()).toEqual({ [T]: 3, "notifications.team.v": 5 });
     expect(fates.undecided()).toEqual(["notifications.team.v"]);
@@ -140,27 +181,17 @@ describe("keepRelayClocks", () => {
   });
 });
 
-describe("forgetUndecided", () => {
-  test("forgets only the subjects nothing decided", () => {
-    const fates = createSubjectFates();
-    fates.keepFileClocks({ [T]: 2, [U]: 3 });
-    fates.adopt([T], 10);
-    fates.forgetUndecided();
-    expect(fates.liveClocks()).toEqual({ [T]: 2 });
-  });
-});
-
 describe("pending follows", () => {
   test("an acceptance decides only the pending follows its send carried", () => {
     const fates = createSubjectFates();
     fates.follow([T], 1);
     fates.pend([T], []);
     const carried = fates.carry([T]);
-    fates.exclude(T, "unsubscribed");
+    fates.unsubscribe(T);
     fates.follow([T], 2);
     const again = fates.pend([T], []);
     expect(fates.accepted(carried)).toBe(false);
-    expect(fates.pendingFollows().map((entry) => entry === again)).toEqual([true]);
+    expect(fates.pendingFollows()).toEqual([again]);
     expect(fates.accepted(fates.carry([T]))).toBe(true);
     expect(fates.isPending(T)).toBe(false);
   });
@@ -174,15 +205,22 @@ describe("pending follows", () => {
     expect(fates.stored(before, [T])).toBe(true);
     expect([fates.isPending(T), fates.isPending(U)]).toEqual([false, true]);
     expect(fates.stored(before, [U])).toBe(true);
-    expect(fates.pendingFollows()).toEqual(later === undefined ? [] : [later]);
+    expect(fates.pendingFollows()).toEqual([later]);
   });
 
   test("a tool's own answer ends its pending follow", () => {
     const fates = createSubjectFates();
     fates.follow([T], 1);
-    const pending = fates.pend([T], []);
-    if (pending !== undefined) fates.settle(pending);
+    fates.settle(fates.pend([T], []));
     expect(fates.isPending(T)).toBe(false);
+  });
+
+  test("a follow of no subjects is never pending", () => {
+    const fates = createSubjectFates();
+    const none = fates.pend([], []);
+    expect(fates.pendingFollows()).toEqual([]);
+    fates.settle(none);
+    expect(fates.pendingFollows()).toEqual([]);
   });
 });
 
@@ -199,7 +237,7 @@ describe("refused", () => {
     const fates = createSubjectFates();
     fates.follow([T], 1);
     const carried = fates.carry([T]);
-    fates.exclude(T, "unsubscribed");
+    fates.unsubscribe(T);
     fates.follow([T], 2);
     expect(fates.refused(carried, [T])).toEqual({ excluded: [], held: [] });
     expect(fates.followedSince(T)).toBe(2);
@@ -210,7 +248,7 @@ test("clear forgets every subject and pending follow", () => {
   const fates = createSubjectFates();
   fates.follow([T], 1);
   fates.pend([T], []);
-  fates.exclude(U, "refused");
+  fates.refused(fates.carry([U]), [U]);
   fates.clear();
   expect([fates.liveClocks(), fates.isExcluded(U), fates.pendingFollows()]).toEqual([
     {},
