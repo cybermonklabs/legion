@@ -136,16 +136,24 @@ func TestServerChange(t *testing.T) {
 }
 
 func runServerChange(t *testing.T, run serverChangeRun) {
+	began := time.Now()
+	setup := func(what string) {
+		t.Logf("setup: %s at %s", what, time.Since(began).Round(time.Millisecond))
+	}
 	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	setup("cluster started")
 	binary := cmdtest.Build(t, "envoy-listener")
 	urls := cluster.URLs()
 	env := []string{"ENVOY_NATS_REPLICAS=" + strconv.Itoa(serverChangeReplicas)}
 	holderURLs := strings.Join(urls, ",")
 	listenertest.Provision(t, holderURLs, env)
+	setup("provisioned")
 	holder := startListenerProcessAsIs(t, binary, holderURLs, "holder-host", env...)
 	sender := startListenerProcessAsIs(t, binary, strings.Join([]string{urls[2], urls[0], urls[1]}, ","), "sender-host", env...)
 	holder.waitHealthy(t)
+	setup("holder healthy")
 	sender.waitHealthy(t)
+	setup("sender healthy")
 	via := sender
 	if run.sendThroughHolder {
 		via = holder
@@ -187,6 +195,7 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 		}
 	})
 	s.awaitReplicated(t)
+	setup("replicated")
 	if (&bus.Client{}).UsesCoreTransport(serverChangeCaptured) || (&bus.Client{}).UsesCoreTransport(serverChangeTeam) {
 		t.Fatalf("the stream must store the team topic %s and the captured topic %s: a session reads only what its own consumer holds",
 			serverChangeTeam, serverChangeCaptured)
@@ -197,7 +206,14 @@ func runServerChange(t *testing.T, run serverChangeRun) {
 	}
 
 	s.startStandIn(t)
+	setup("stand-in registered")
+	seen := time.Now()
 	s.awaitStandInSeenBySenders(t)
+	setup("stand-in seen by the senders' listener")
+	if time.Since(seen) > 3*time.Second {
+		t.Logf("slow sight of the stand-in; the senders' listener, last lines:\n%s", lastLines(via.Output.String(), 400))
+		t.Logf("slow sight of the stand-in; the holder's listener, last lines:\n%s", lastLines(holder.Output.String(), 200))
+	}
 
 	stopSending := make(chan struct{})
 	var senders sync.WaitGroup
@@ -547,6 +563,7 @@ func (s *serverChangeSoak) quietSending(t *testing.T, span time.Duration) {
 
 func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
 	t.Helper()
+	begun := time.Now()
 	kind := "kill"
 	if lameDuck {
 		kind = "lame duck"
@@ -604,11 +621,26 @@ func (s *serverChangeSoak) disrupt(t *testing.T, lameDuck bool) {
 	case <-time.After(serverChangeRecovery):
 		t.Fatalf("the %s of %s did not finish within %s", kind, target, serverChangeRecovery)
 	}
+	recovering := time.Now()
+	steps := []string{fmt.Sprintf("drop %s and move finished %s after the move began", dropped.Sub(begun).Round(time.Millisecond), recovering.Sub(begun).Round(time.Millisecond))}
+	mark := func(what string) {
+		steps = append(steps, fmt.Sprintf("%s %s", what, time.Since(recovering).Round(time.Millisecond)))
+	}
 	server.Start(t)
+	mark("started")
 	s.cluster.AwaitReady(t)
+	mark("ready")
 	s.awaitReplicated(t)
+	mark("replicated")
 	s.holder.waitHealthy(t)
+	mark("holder healthy")
 	s.sender.waitHealthy(t)
+	mark("sender healthy")
+	t.Logf("recovery after the %s of %s: %s", kind, target, strings.Join(steps, ", "))
+	if time.Since(recovering) > 4*time.Second {
+		t.Logf("slow recovery; the holder's listener, last lines:\n%s", lastLines(s.holder.Output.String(), 300))
+		t.Logf("slow recovery; the sender's listener, last lines:\n%s", lastLines(s.sender.Output.String(), 300))
+	}
 	s.mu.Lock()
 	outage := s.outages[len(s.outages)-1]
 	s.disruptions = append(s.disruptions, soakDisruption{kind: kind, target: target, outage: outage})
