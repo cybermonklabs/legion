@@ -812,6 +812,8 @@ each request and each socket upgrade spends resolving its credential and in the 
 scope gates, summed over every place it does so without counting handler work between them, with
 buckets `0.0025`, `0.005`, `0.01`, `0.025`, `0.05`, `0.1`, `0.25`, `0.5` and `1` second.
 
+`envoy_dispatch_broker_token_cache_capacity`, the introspection answers the broker-token check keeps at most, must stay at least twice `envoy_dispatch_broker_token_live_peak`, the most distinct broker tokens whose answers were live at once since the process started.
+
 `envoy_dispatch_http_request_duration_seconds` is a histogram of the server's time for each
 request it writes a request line for, labelled `method`, `route` and `code`: from the route taking
 the request to the end of its answer's last write, or, for an answer that streams (a websocket's
