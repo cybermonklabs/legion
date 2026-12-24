@@ -22,36 +22,43 @@ export function mirroredRepositories(env: NodeJS.ProcessEnv) {
   return {
     repositories: [...new Set([...named, ...cases.map((entry) => entry.input.repository)])],
     windows: cases.map(({ input }) => ({
-      from: Date.parse(input.comparison.from),
+      from: Date.parse(input.baseline.from),
       to: Date.parse(input.cutoff),
+    })),
+    changes: cases.map(({ input }) => ({
+      repository: input.repository,
+      revision: input.revision,
     })),
   };
 }
 
+// The token reaches git through the environment, not the command line, as one more config entry
+// after any the host already sets.
+export function gitEnvironment(env: NodeJS.ProcessEnv, token: string): NodeJS.ProcessEnv {
+  if (!token) return env;
+  const count = Number.parseInt(env.GIT_CONFIG_COUNT ?? "0", 10) || 0;
+  return {
+    ...env,
+    GIT_CONFIG_COUNT: String(count + 1),
+    [`GIT_CONFIG_KEY_${count}`]: "http.https://github.com/.extraheader",
+    [`GIT_CONFIG_VALUE_${count}`]: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`,
+  };
+}
+
 export function refresh(store: StoreReader): readonly RefreshStep[] {
-  const database = process.env.ACTIVITY_DB_PATH;
+  const env = process.env;
+  const database = env.ACTIVITY_DB_PATH;
   if (!database) throw new Error("ACTIVITY_DB_PATH names the Activity data directory.");
-  const tokenFile = process.env.ACTIVITY_GIT_TOKEN_FILE;
+  const tokenFile = env.ACTIVITY_GIT_TOKEN_FILE;
   return [
     mirrorStep({
       store,
       root: join(dirname(resolve(database)), "change-effect-mirrors"),
-      ...mirroredRepositories(process.env),
-      git: async (args, signal) => {
-        // The token is read at each call so that a rotated token takes effect without a restart,
-        // and it reaches git through the environment, not the command line.
+      ...mirroredRepositories(env),
+      git: async (args, signal, input) => {
+        // The token is read at each call so that a rotated token takes effect without a restart.
         const token = tokenFile ? (await Bun.file(tokenFile).text()).trim() : "";
-        const header = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
-        return systemGit(
-          token
-            ? {
-                ...process.env,
-                GIT_CONFIG_COUNT: "1",
-                GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-                GIT_CONFIG_VALUE_0: header,
-              }
-            : process.env
-        )(args, signal);
+        return systemGit(gitEnvironment(env, token))(args, signal, input);
       },
     }),
   ];

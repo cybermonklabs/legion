@@ -16,6 +16,11 @@ export type HeadAncestry = {
   contained: number | null;
   /** Length of that history when `contained` was computed. */
   checked: number;
+  /** The commit at position `checked` of that history, which ties the answer to it: after a
+   * rewrite of the default branch the stored position no longer names the same commits. */
+  tip: string | null;
+  /** The checked changes off that history that the head contains. */
+  targets: string[];
 };
 
 export type MirrorSnapshot = {
@@ -25,9 +30,13 @@ export type MirrorSnapshot = {
   bytes: number;
   fetchedAt: number;
   heads: HeadAncestry[];
+  /** Changes off the default branch's first-parent history that the mirror holds, checked
+   * against every head it holds. */
+  targets: string[];
 };
 
 const sha = /^[0-9a-f]{40}$/;
+const word = 32;
 
 export function systemGit(env: Record<string, string | undefined>): Git {
   return async (args, signal, input) => {
@@ -96,12 +105,14 @@ export async function refreshMirror(
     repository,
     remote,
     heads,
+    targets = [],
     deadlineMs = mirrorDeadlineMs,
   }: {
     root: string;
     repository: string;
     remote: string;
     heads: readonly string[];
+    targets?: readonly string[];
     deadlineMs?: number;
   },
   signal: AbortSignal
@@ -109,7 +120,7 @@ export async function refreshMirror(
   const deadline = AbortSignal.timeout(deadlineMs);
   const bounded = AbortSignal.any([signal, deadline]);
   try {
-    return await refreshWithin(git, { root, repository, remote, heads }, bounded);
+    return await refreshWithin(git, { root, repository, remote, heads, targets }, bounded);
   } catch (cause) {
     signal.throwIfAborted();
     if (deadline.aborted) {
@@ -128,7 +139,14 @@ async function refreshWithin(
     repository,
     remote,
     heads,
-  }: { root: string; repository: string; remote: string; heads: readonly string[] },
+    targets,
+  }: {
+    root: string;
+    repository: string;
+    remote: string;
+    heads: readonly string[];
+    targets: readonly string[];
+  },
   signal: AbortSignal
 ): Promise<MirrorSnapshot> {
   const directory = mirrorPath(root, repository);
@@ -162,29 +180,41 @@ async function refreshWithin(
     .filter((line) => line !== "");
   // A head that no ref names any more, such as an old branch tip, may still be in the mirror's
   // objects; the walk starts from those heads too. rev-list fails on a commit it cannot find,
-  // so the heads the mirror lacks are left out first.
+  // so the heads and changes the mirror lacks are left out first.
   const wanted = [...new Set(heads)].filter((head) => sha.test(head));
-  const present = (
-    await must(
-      git,
-      [...at, "cat-file", "--batch-check=%(objectname) %(objecttype)"],
-      signal,
-      wanted.map((head) => `${head}\n`).join("")
+  const asked = [...new Set([...wanted, ...targets])].filter((commit) => sha.test(commit));
+  const held = new Set(
+    (
+      await must(
+        git,
+        [...at, "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        signal,
+        asked.map((commit) => `${commit}\n`).join("")
+      )
     )
-  )
-    .split("\n")
-    .filter((line) => line.endsWith(" commit"))
-    .map((line) => line.slice(0, 40));
+      .split("\n")
+      .filter((line) => line.endsWith(" commit"))
+      .map((line) => line.slice(0, 40))
+  );
   // The default branch's first-parent commits that a commit contains form a prefix of that
   // history, so one number holds the answer for every change on it: the deepest such commit.
-  // A walk of every reachable commit with parents first gives that number for each of them.
+  // A change off that history, such as a merge into a release branch, gets its own bit, and a
+  // commit holds the bits of everything it contains. A walk of every reachable commit with
+  // parents first gives both for each commit.
   const depth = new Map(chain.map((commit, index) => [commit, index + 1]));
+  const offChain = [...new Set(targets)].filter((target) => held.has(target) && !depth.has(target));
+  const bitOf = new Map(offChain.map((target, index) => [target, index]));
+  const words = Math.ceil(offChain.length / word);
   const deepest = new Map<string, number>();
+  const bits = new Map<string, Uint32Array>();
   const graph = await must(
     git,
     [...at, "rev-list", "--all", "--stdin", "--topo-order", "--reverse", "--parents"],
     signal,
-    present.map((head) => `${head}\n`).join("")
+    wanted
+      .filter((head) => held.has(head))
+      .map((head) => `${head}\n`)
+      .join("")
   );
   for (const line of graph.split("\n")) {
     if (line === "") continue;
@@ -194,11 +224,49 @@ async function refreshWithin(
       for (const parent of parents) value = Math.max(value, deepest.get(parent) ?? 0);
     }
     deepest.set(commit, value);
+    if (words === 0) continue;
+    // A set is never changed once stored, so a commit that adds nothing to a single parent's
+    // set shares it; that keeps the long runs of commits after a merge cheap.
+    const index = bitOf.get(commit);
+    const inherited = parents
+      .map((parent) => bits.get(parent))
+      .filter((set): set is Uint32Array => set !== undefined);
+    if (index === undefined && inherited.length <= 1) {
+      if (inherited[0]) bits.set(commit, inherited[0]);
+      continue;
+    }
+    const own = new Uint32Array(words);
+    for (const set of inherited) {
+      for (let at = 0; at < words; at++) own[at] = (own[at] ?? 0) | (set[at] ?? 0);
+    }
+    if (index !== undefined) {
+      const at = Math.floor(index / word);
+      own[at] = (own[at] ?? 0) | (1 << (index % word));
+    }
+    bits.set(commit, own);
   }
-  const results: HeadAncestry[] = wanted.map((head) => ({
-    head,
-    contained: deepest.get(head) ?? null,
-    checked: chain.length,
-  }));
-  return { repository, branch, chain, bytes: await size(directory), fetchedAt, heads: results };
+  const tip = chain.at(-1) ?? null;
+  const results: HeadAncestry[] = wanted.map((head) => {
+    const owned = bits.get(head);
+    return {
+      head,
+      contained: deepest.get(head) ?? null,
+      checked: chain.length,
+      tip,
+      targets: owned
+        ? offChain.filter(
+            (_, index) => ((owned[Math.floor(index / word)] ?? 0) >>> (index % word)) & 1
+          )
+        : [],
+    };
+  });
+  return {
+    repository,
+    branch,
+    chain,
+    bytes: await size(directory),
+    fetchedAt,
+    heads: results,
+    targets: offChain,
+  };
 }

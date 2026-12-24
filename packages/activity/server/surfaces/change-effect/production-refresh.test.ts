@@ -1,0 +1,303 @@
+import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { openModel } from "../../model";
+import type { StoreReader } from "../../sources/store";
+import type { Sources } from "../../sources/types";
+import type { EffectInput } from "./contract";
+import { migrations, refresh } from "./index";
+import { mirrorPath } from "./mirror";
+import { type ChangePoint, classifyAttempt, readEvidence } from "./source";
+import { type MirrorView, mirrorReader } from "./storage";
+import { origin } from "./test-origin";
+
+// These rows run the surface's own refresh, as the server registers it: the settings come from
+// the environment, git is the production wrapper around the git binary, and the remote is the
+// GitHub address, which the test's git configuration points at a small local repository.
+const temp = temporaryDirectories("activity-change-effect-refresh", {
+  root: memoryRoot({ need: 16 * 1024 * 1024 }),
+});
+// Each row builds a repository and runs the refresh two or three times; see mirror.test.ts.
+const gitRowGuardMs = 40_000;
+const signal = new AbortController().signal;
+const empty: Sources = {
+  async *issues() {},
+  async *memberships() {},
+  async *activity() {},
+  async *intervals() {},
+  async *markers() {},
+  async coverage() {
+    return [];
+  },
+  async transcript() {
+    return [];
+  },
+};
+
+type Answers = Record<string, unknown[]>;
+
+function store(answers: Answers): StoreReader {
+  return async function* (sql, _params, decode) {
+    const name = sql.match(/^\/\* change-effect: ([\w-]+) \*\//)?.[1] ?? "";
+    const rows = answers[name];
+    if (rows === undefined) throw new Error(`Unexpected store query: ${name}`);
+    for (const row of rows) yield decode(row);
+  };
+}
+
+const refreshAnswers = (heads: string[], targets: string[] = []): Answers => ({
+  heads: [{ repository: "example/project", heads }],
+  targets: [{ repository: "example/project", revisions: targets }],
+});
+
+async function productionRefresh(
+  repo: { root: string; remote: string },
+  database: string,
+  answers: Answers
+) {
+  const gitconfig = join(repo.root, "redirect.gitconfig");
+  // insteadOf sends the GitHub address to the local repository; with it missing, HTTPS is
+  // refused instead of reaching the network.
+  writeFileSync(
+    gitconfig,
+    `[url "${repo.remote}"]\n\tinsteadOf = https://github.com/example/project.git\n` +
+      `[protocol "https"]\n\tallow = never\n[protocol "http"]\n\tallow = never\n`
+  );
+  const settings: Record<string, string | undefined> = {
+    ...versionControlEnvironment(join(repo.root, "refresh-home")),
+    GIT_CONFIG_GLOBAL: gitconfig,
+    GIT_CONFIG_COUNT: undefined,
+    ACTIVITY_DB_PATH: database,
+    ACTIVITY_CHANGE_EFFECT_REPOSITORIES: "example/project",
+    ACTIVITY_CHANGE_EFFECT_CASES: undefined,
+    ACTIVITY_GIT_TOKEN_FILE: undefined,
+  };
+  const saved = Object.fromEntries(Object.keys(settings).map((name) => [name, process.env[name]]));
+  const apply = (values: Record<string, string | undefined>) => {
+    for (const [name, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  };
+  apply(settings);
+  try {
+    const model = openModel(database, migrations);
+    const steps = refresh(store(answers));
+    await model.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal, steps);
+    return model;
+  } finally {
+    apply(saved);
+  }
+}
+
+const place = (
+  head: string,
+  change: ChangePoint,
+  view: MirrorView | null,
+  created: number | null = null
+) => classifyAttempt({ head, created, pulls: [] }, "push", change, view, new Map());
+
+test(
+  "the production refresh places a head that the mirror holds but no ref names",
+  async () => {
+    useRowGuard(gitRowGuardMs);
+    const repo = await origin(await temp());
+    const data = await temp();
+    (await productionRefresh(repo, join(data, "first.sqlite"), refreshAnswers([]))).close();
+    // The pull request is force-pushed: the mirror keeps the old head's commit, and after the
+    // next fetch no ref reaches it.
+    await repo.run("switch", "-q", "-c", "repush", repo.merged);
+    await repo.run("update-ref", "refs/pull/7/head", await repo.commit("pull request head, again"));
+    await repo.run("switch", "-q", "main");
+    const model = await productionRefresh(
+      repo,
+      join(data, "second.sqlite"),
+      refreshAnswers([repo.pull])
+    );
+    const refs = await repo.git(
+      [
+        "-C",
+        mirrorPath(join(data, "change-effect-mirrors"), "example/project"),
+        "for-each-ref",
+        "--contains",
+        repo.pull,
+      ],
+      signal
+    );
+    expect(refs.stdout).toBe("");
+    const view = mirrorReader(model.db)("example/project", repo.second, [repo.pull]);
+    expect(view?.heads.get(repo.pull)?.contained).toBe(2);
+    model.close();
+  },
+  gitRowGuardMs
+);
+
+test(
+  "a position stored before a rewrite of the default branch does not place a head after it",
+  async () => {
+    useRowGuard(gitRowGuardMs);
+    const repo = await origin(await temp());
+    const database = join(await temp(), "activity.sqlite");
+    (await productionRefresh(repo, database, refreshAnswers([repo.merged]))).close();
+    // main is rewritten to a history that shares no commit with the old one.
+    await repo.run("switch", "-q", "--orphan", "rewritten");
+    await repo.commit("new first");
+    const newSecond = await repo.commit("new second");
+    await repo.commit("new third");
+    const newTip = await repo.commit("new fourth");
+    await repo.run("branch", "-q", "-f", "main", newTip);
+    await repo.run("switch", "-q", "main");
+    await repo.run("branch", "-q", "-D", "rewritten");
+    const change: ChangePoint = { revision: newSecond, branch: "main", at: 0, number: null };
+
+    let model = await productionRefresh(repo, database, refreshAnswers([newTip]));
+    let view = mirrorReader(model.db)("example/project", newSecond, [repo.merged, newTip]);
+    expect(place(repo.merged, change, view)).toBe("unknown");
+    expect(place(newTip, change, view)).toBe("contains");
+    model.close();
+
+    // Asked again, the old head is placed against the new history.
+    model = await productionRefresh(repo, database, refreshAnswers([repo.merged]));
+    view = mirrorReader(model.db)("example/project", newSecond, [repo.merged]);
+    expect(place(repo.merged, change, view)).toBe("lacks");
+    model.close();
+  },
+  gitRowGuardMs
+);
+
+test(
+  "a change merged into a release branch is placed by its own ancestry, not the default branch",
+  async () => {
+    useRowGuard(gitRowGuardMs);
+    const repo = await origin(await temp());
+    await repo.run("switch", "-q", "-c", "release", repo.first);
+    await repo.commit("release work");
+    await repo.run("switch", "-q", "-c", "fix");
+    await repo.commit("fix");
+    await repo.run("switch", "-q", "release");
+    await repo.run("merge", "-q", "--no-ff", "-m", "merge fix into release", "fix");
+    const merge = await repo.run("rev-parse", "HEAD");
+    const later = await repo.commit("later release work");
+    await repo.run("switch", "-q", "main");
+    await repo.run("branch", "-q", "-D", "fix");
+    const change: ChangePoint = { revision: merge, branch: "release", at: 0, number: null };
+    const heads = [merge, later, repo.merged];
+    const database = join(await temp(), "activity.sqlite");
+
+    const model = await productionRefresh(repo, database, refreshAnswers(heads, [merge]));
+    const view = mirrorReader(model.db)("example/project", merge, heads);
+    expect(place(merge, change, view)).toBe("contains");
+    expect(place(later, change, view)).toBe("contains");
+    expect(place(repo.merged, change, view)).toBe("lacks");
+    model.close();
+
+    // Control: without the store naming the merge as a change, only the revision itself places.
+    const unchecked = await productionRefresh(
+      repo,
+      join(await temp(), "activity.sqlite"),
+      refreshAnswers(heads)
+    );
+    const blind = mirrorReader(unchecked.db)("example/project", merge, heads);
+    expect(place(merge, change, blind)).toBe("contains");
+    expect(place(later, change, blind)).toBe("unknown");
+    unchecked.close();
+  },
+  gitRowGuardMs
+);
+
+test(
+  "a baseline run whose revision already holds the change is not counted as a run from before it",
+  async () => {
+    useRowGuard(gitRowGuardMs);
+    const repo = await origin(await temp());
+    const changeMs = Date.parse("2026-01-02T00:00:00Z");
+    const hour = 3_600_000;
+    const at = (offset: number) => String(changeMs + offset);
+    // Before the merge: a merge-queue run of the change revision itself, a run of a branch that
+    // already merged it, and a run from before it.
+    const baselineRuns = [
+      [repo.merged, "500000", 0, at(-2 * hour), []],
+      [repo.synced, "600000", 0, at(-2 * hour), []],
+      [repo.second, "800000", 0, at(-2 * hour), []],
+    ];
+    const comparisonRuns = [[repo.merged, "400000", 0, at(hour), []]];
+    const answers: Answers = {
+      ...refreshAnswers([...baselineRuns, ...comparisonRuns].map(([head]) => String(head))),
+      changes: [],
+      "push-destination": [
+        { id: "42", revision: repo.merged, at_ms: at(5_000), through_ms: at(6_000) },
+      ],
+      "workflow-duration": [
+        {
+          cohort: "baseline",
+          total: "3",
+          attempts: baselineRuns,
+          workflow_ids: ["9"],
+          first_ms: at(-2 * hour),
+          last_ms: at(-2 * hour),
+          through_ms: at(6_000),
+          unplaced: "0",
+        },
+        {
+          cohort: "comparison",
+          total: "1",
+          attempts: comparisonRuns,
+          workflow_ids: ["9"],
+          first_ms: at(hour),
+          last_ms: at(hour),
+          through_ms: at(2 * hour),
+          unplaced: "0",
+        },
+      ],
+      capture: [
+        {
+          baseline_before: at(-25 * hour),
+          baseline_first: at(-23 * hour),
+          baseline_last: at(-hour),
+          baseline_gap: String(2 * hour),
+          baseline_after: at(1_000),
+          comparison_before: at(30_000),
+          comparison_first: at(hour),
+          comparison_last: at(23 * hour),
+          comparison_gap: String(2 * hour),
+          comparison_after: at(24 * hour + 60_000),
+        },
+      ],
+    };
+    const model = await productionRefresh(repo, join(await temp(), "activity.sqlite"), answers);
+    const input: EffectInput = {
+      repository: "example/project",
+      changeKind: "merge",
+      changeAt: "2026-01-02T00:00:00Z",
+      revision: repo.merged,
+      destination: "refs/heads/main",
+      metric: "workflow-duration",
+      workflow: ".github/workflows/check.yaml",
+      workflowEvent: "push",
+      workflowBranch: "main",
+      baseline: { from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z" },
+      comparison: { from: "2026-01-02T00:01:00Z", to: "2026-01-03T00:00:00Z" },
+      cutoff: "2026-01-03T00:10:00Z",
+      criteria: {
+        medianPercent: 75,
+        medianMinutes: null,
+        minSamples: 20,
+        maxMissingPercent: 10,
+        sourceKind: "reader",
+        source: null,
+      },
+    };
+    const evidence = await readEvidence(store(answers), input, signal, {
+      mirror: mirrorReader(model.db),
+      dispatchOrigin: null,
+    });
+    model.close();
+    expect(evidence.baseline).toEqual({ total: 1, failed: 0, samples: [800000] });
+    expect(evidence.comparison).toEqual({ total: 1, failed: 0, samples: [400000] });
+  },
+  gitRowGuardMs
+);

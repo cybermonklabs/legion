@@ -205,8 +205,9 @@ HAVING unplaced > 0`;
 
 // The store's GitHub capture began on a known day, its loads can lag, and a capture outage
 // leaves a hole that looks like a quiet period. A window counts as captured only when the
-// selected workflow's receipts reach both of its edges and no gap between them, edges
-// included, is longer than the stated limit, all by the cutoff.
+// measured population's receipts (repository, workflow, trigger and head branch) reach both of
+// its edges and no gap between them, edges included, is longer than the stated limit, all by
+// the cutoff. Runs of another trigger or branch say nothing about gaps in this one.
 const captureSql = `/* change-effect: capture */
 WITH {baselineFrom:Int64} AS bf, {baselineTo:Int64} AS bt,
     {comparisonFrom:Int64} AS cf, {comparisonTo:Int64} AS ct
@@ -224,14 +225,20 @@ FROM (
     SELECT arraySort(groupArray(toUnixTimestamp64Milli(received_at))) AS r
     FROM events.ci_runs_public
     WHERE repository = {repository:String} AND path = {workflow:String}
+        AND event = {workflowEvent:String}
+        AND ({workflowBranch:String} = '' OR head_branch = {workflowBranch:String})
         AND received_at >= fromUnixTimestamp64Milli({baselineFrom:Int64} - {maxGapMs:Int64}, 'UTC')
         AND received_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
         AND written_at <= fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC')
 )`;
 
+// The store does not record the base a run was created against, only each delivery's base. A
+// pull request whose deliveries name more than one base by the cutoff may have had another base
+// when a run was created, so every base is read.
 const pullBasesSql = `/* change-effect: pull-bases */
 WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff
-SELECT number, argMax(JSONExtractString(payload, 'base_ref'), (received_at, written_at, fact_key)) AS base
+SELECT number, groupUniqArrayIf(JSONExtractString(payload, 'base_ref'),
+    JSONExtractString(payload, 'base_ref') != '') AS bases
 FROM events.github_deliveries_public
 WHERE repository = {repository:String} AND kind = 'pr' AND number IN {numbers:Array(UInt64)}
     AND received_at <= cutoff AND written_at <= cutoff
@@ -298,7 +305,7 @@ const workflowRow = z.object({
   through_ms: stamp,
   unplaced: nonnegative,
 });
-const pullBaseRow = z.object({ number: nonnegative, base: z.string() });
+const pullBaseRow = z.object({ number: nonnegative, bases: z.array(z.string()) });
 const captureRow = z.object({
   baseline_before: nonnegative,
   baseline_first: nonnegative,
@@ -427,27 +434,34 @@ export type ChangePoint = { revision: string; branch: string; at: number; number
 // the run is created; this margin allows for GitHub making that merge after the base moved.
 export const mergeRefMarginMs = 5 * 60_000;
 
+/** What the head alone says, whenever the run was created. */
+export function placeHead(head: string, change: ChangePoint, view: MirrorView | null): Containment {
+  if (head === change.revision) return "contains";
+  const row = view?.heads.get(head);
+  if (!view || !row) return "unknown";
+  if (view.changeDepth !== null) {
+    // A position stored against a default branch that was rewritten since names other commits.
+    if (!row.current || row.contained === null) return "unknown";
+    if (view.changeDepth <= row.contained) return "contains";
+    return view.changeDepth <= row.checked ? "lacks" : "unknown";
+  }
+  if (row.holdsChange) return "contains";
+  return view.changeChecked && row.present ? "lacks" : "unknown";
+}
+
 export function classifyAttempt(
   attempt: Pick<Attempt, "head" | "created" | "pulls">,
   event: string | undefined,
   change: ChangePoint,
   view: MirrorView | null,
-  bases: ReadonlyMap<number, string>
+  bases: ReadonlyMap<number, readonly string[]>
 ): Containment {
-  const row = view?.heads.get(attempt.head);
-  const depth = view?.changeDepth ?? null;
-  const fromHead: Containment =
-    depth === null || !row || row.contained === null
-      ? "unknown"
-      : depth <= row.contained
-        ? "contains"
-        : depth <= row.checked
-          ? "lacks"
-          : "unknown";
+  const fromHead = placeHead(attempt.head, change, view);
   // Before the merge no branch held the change, so a run created then tested it only if its
-  // head held it. A run created after the merge tested its head merged with a base: when that
-  // base is not the change's branch, or the store does not name it, the head alone cannot place
-  // the run.
+  // head held it. A run created after the merge tested its head merged with its base when the
+  // run was created. The store keeps each delivery's base but not the run's, so the rule holds
+  // only for a pull request whose every delivery names the change's branch; one that named
+  // another base at any time, or none, cannot be placed by its base.
   if (
     fromHead === "contains" ||
     event !== "pull_request" ||
@@ -456,7 +470,11 @@ export function classifyAttempt(
   ) {
     return fromHead;
   }
-  if (!attempt.pulls.some((number) => bases.get(number) === change.branch)) return "unknown";
+  const onBranch = attempt.pulls.some((number) => {
+    const named = bases.get(number) ?? [];
+    return named.length === 1 && named[0] === change.branch;
+  });
+  if (!onBranch) return "unknown";
   return attempt.created >= change.at + mergeRefMarginMs ? "contains" : "unknown";
 }
 
@@ -466,14 +484,16 @@ function mirrorCoverage(repository: string, view: MirrorView | null) {
       source: "Git mirror",
       state: "unknown" as const,
       through: null,
-      detail: `The server holds no mirror of ${repository}${view?.error ? `: ${view.error}` : ""}. Only pull request runs created after the merge can count as containing the change.`,
+      detail: `The server holds no mirror of ${repository}${view?.error ? `: ${view.error}` : ""}. Only pull request runs created after the merge, and runs of the change revision itself, can count as containing the change.`,
     };
   }
   const size = `${Math.round((view.bytes ?? 0) / 1_048_576)} MiB`;
   const onChain =
-    view.changeDepth === null
-      ? ` The change revision is not on ${view.branch}'s first-parent history in the mirror, so a run counts as containing it only as a pull request run created after the merge.`
-      : ` The change is commit ${view.changeDepth} of ${view.length} on ${view.branch}'s first-parent history.`;
+    view.changeDepth !== null
+      ? ` The change is commit ${view.changeDepth} of ${view.length} on ${view.branch}'s first-parent history.`
+      : view.changeChecked
+        ? ` The change is off ${view.branch}'s first-parent history; the latest refresh checked it against every head the mirror holds.`
+        : ` The latest refresh did not check the change revision, so a run counts as containing it only as the revision itself or as a pull request run created after the merge.`;
   return {
     source: "Git mirror",
     state: view.error ? ("unknown" as const) : ("observed" as const),
@@ -534,15 +554,16 @@ async function readCohorts(
     rows(store, captureSql, { ...params, maxGapMs }, captureRow, signal),
   ]);
   const compared = records.find((row) => row.cohort === "comparison")?.attempts ?? [];
+  const before = records.find((row) => row.cohort === "baseline")?.attempts ?? [];
   const numbers = [...new Set(compared.flatMap((attempt) => attempt.pulls))];
   const bases = new Map(
     (numbers.length
       ? await rows(store, pullBasesSql, { ...params, numbers }, pullBaseRow, signal)
       : []
-    ).map((row) => [row.number, row.base])
+    ).map((row) => [row.number, row.bases])
   );
   const view = mirror(input.repository, change.revision, [
-    ...new Set(compared.map((attempt) => attempt.head)),
+    ...new Set([...before, ...compared].map((attempt) => attempt.head)),
   ]);
   coverage.push(mirrorCoverage(input.repository, view));
   const workflowIds = new Set(records.flatMap((row) => row.workflow_ids));
@@ -569,12 +590,25 @@ async function readCohorts(
       const span = `The first captured attempt started at ${record.first_ms ?? "an unknown time"} and the last at ${record.last_ms ?? "an unknown time"}. The longest gap between this workflow's captured runs, edges included, is ${hours(gap)}.`;
       let kept = record.attempts;
       let note = "";
-      if (cohort === "baseline" && change.number !== null) {
+      if (cohort === "baseline") {
+        // A run that already held the change, such as the change's own pull request or a
+        // merge-queue run of its revision, tested it, so it is not a run from before it.
         const own = change.number;
-        kept = kept.filter((attempt) => !attempt.pulls.includes(own));
-        const dropped = record.attempts.length - kept.length;
-        if (dropped > 0) {
-          note = ` ${dropped} attempts on pull request #${own} itself are left out, because they ran the change before it merged.`;
+        const ownRuns = new Set(
+          kept.filter((attempt) => own !== null && attempt.pulls.includes(own))
+        );
+        const held = new Set(
+          kept.filter(
+            (attempt) =>
+              !ownRuns.has(attempt) && placeHead(attempt.head, change, view) === "contains"
+          )
+        );
+        kept = kept.filter((attempt) => !ownRuns.has(attempt) && !held.has(attempt));
+        if (ownRuns.size > 0) {
+          note += ` ${ownRuns.size} attempts on pull request #${own} itself are left out, because they ran the change before it merged.`;
+        }
+        if (held.size > 0) {
+          note += ` ${held.size} attempts whose revision already contains the change are left out, because they tested it.`;
         }
       }
       if (cohort === "comparison") {
@@ -615,6 +649,33 @@ async function readCohorts(
 // comments, artifacts and diffs below them are not. A query or fragment is allowed.
 const dispatchKey = /^\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)(?:\/spec)?\/?$/;
 const githubThread = /^\/([\w-]+)\/([\w.-]+)\/(?:pull|issues)\/([1-9]\d*)\/?$/;
+// A link in a pull request body names a thread when it is a page of that thread, files and
+// comments included.
+const githubThreadPage = /^\/([\w-]+)\/([\w.-]+)\/(?:pull|issues)\/([1-9]\d*)(?:\/|$)/;
+const linkInText = /https?:\/\/[^\s<>()[\]{}"'`|]+/g;
+
+function namesThread(text: string, repository: string, number: number) {
+  // "#19" names the thread; "x#19", "/#19", "&#19" and "#190" do not.
+  if (new RegExp(`(?<![\\w/&#])#${number}(?![\\w])`).test(text)) return true;
+  return (text.match(linkInText) ?? []).some((found) => {
+    // A sentence can end right after a link.
+    const link = found.replace(/[.,;:!?]+$/, "");
+    if (!URL.canParse(link)) return false;
+    const url = new URL(link);
+    const page = url.hostname === "github.com" ? githubThreadPage.exec(url.pathname) : null;
+    return (
+      page !== null &&
+      `${page[1]}/${page[2]}`.toLowerCase() === repository &&
+      Number(page[3]) === number
+    );
+  });
+}
+
+// A key names the issue only as a whole token: DEMO-7 is not named by DEMO-7X, DEMO-70 or
+// XDEMO-7.
+function namesKey(text: string, key: string) {
+  return new RegExp(`(?<![A-Za-z0-9])${key}(?![A-Za-z0-9])`).test(text);
+}
 
 // A criteria link earns "the change's record" only when it is one of the selected pull
 // requests, a GitHub thread that one of them names, or a Dispatch issue or spec whose key one of
@@ -636,11 +697,9 @@ export function verifyCriteriaRecord(
     if (pulls.some((pull) => pull.number === number)) {
       return { verified: true, detail: `The link is pull request #${number}, a selected change.` };
     }
-    const reference = new RegExp(
-      `(?:^|[^\\w/&])#${number}\\b|github\\.com/${input.repository.replaceAll(".", "\\.")}/(?:pull|issues)/${number}\\b`,
-      "i"
+    const naming = pulls.find(({ title, body }) =>
+      namesThread(`${title}\n${body}`, input.repository, number)
     );
-    const naming = pulls.find(({ title, body }) => reference.test(`${title}\n${body}`));
     if (naming) {
       return { verified: true, detail: `Pull request #${naming.number} names #${number}.` };
     }
@@ -651,11 +710,10 @@ export function verifyCriteriaRecord(
     url.origin === new URL(dispatchOrigin).origin
       ? dispatchKey.exec(url.pathname)?.[1]
       : undefined;
-  const mention = key ? new RegExp(`(?:^|[^\\w-])${key}(?!\\d)`) : null;
-  const naming = mention
+  const naming = key
     ? pulls.find(
         ({ title, body, branch }) =>
-          mention.test(`${title}\n${body}`) || mention.test(branch.toUpperCase())
+          namesKey(`${title}\n${body}`, key) || namesKey(branch.toUpperCase(), key)
       )
     : undefined;
   if (key && naming) {

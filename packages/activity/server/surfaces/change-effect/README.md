@@ -38,14 +38,16 @@ Each rule that fails makes the result not verifiable, with its own reason.
 - **At most 50% of attempts failed in each window.** Above that, the successful runs are not a representative sample.
   A larger failure share in the comparison than in the baseline also blocks a verdict: the change may have turned slow runs into failures, and the remaining successful runs would then look faster.
   A smaller failure share after the change does not, because fewer failures is part of delivering the work.
-- **No gap over 6 hours in the selected workflow's receipts.** The check reads only the selected repository and workflow path: the last receipt before the window, every receipt inside it and the first receipt after it, all by the cutoff.
+- **No gap over 6 hours in the measured population's receipts.** The check reads exactly the measured population (repository, workflow path, trigger and head branch): the last receipt before the window, every receipt inside it and the first receipt after it, all by the cutoff.
+  Runs of another trigger or branch say nothing about gaps in this one, so they are not read.
   A longer gap, or no receipt on one side, means the store may have missed runs, so the window's population is unknown.
   Set the cutoff late enough that the workflow has run after the comparison ends.
 - **At most 25% of comparison attempts not known to contain the change.** The comparison measures only attempts that tested the change revision: the pull request's recorded merge revision when the store holds it, else the entered revision.
-  An attempt tested it when its own revision contains it, or when it is a pull request run created at least five minutes after the change merged into that pull request's base branch, because GitHub runs a pull request workflow on a merge of the head with the base, made when the run is created.
+  An attempt tested it when its own revision is the change revision or contains it, or when it is a pull request run created at least five minutes after the change merged into that pull request's base branch, because GitHub runs a pull request workflow on a merge of the head with the base, made when the run is created.
+  The store keeps each pull request delivery's base, not the base a run was created against, so the base rule applies only to a pull request whose every delivery by the cutoff names the change's branch; one retargeted at any time, or with no recorded base, cannot be placed by its base.
   A re-run keeps its run's creation time, so a re-run of a run created before the merge is placed by its head alone, whenever it starts.
-  These attempts cannot be placed and count against the 25%: one created within those five minutes, a pull request run created after the merge whose base is another branch or is not in the store (it tested a merge with that base, which may hold the change), and one whose revision the mirror does not hold.
-  The baseline leaves out attempts on the change's own pull request, because they ran the change before it merged.
+  These attempts cannot be placed and count against the 25%: one created within those five minutes, a pull request run created after the merge that its base cannot place, and one whose revision the mirror does not hold.
+  The baseline leaves out attempts on the change's own pull request, and attempts whose revision already contains the change, such as a merge-queue run of the change revision: they tested it, so they are not runs from before it.
 
 ## Git mirror
 
@@ -55,19 +57,21 @@ It fetches every branch and every pull request head (`refs/pull/*/head`), so a h
 Git runs with `GIT_NO_LAZY_FETCH=1`, so a commit the mirror lacks is never fetched on demand, and with `GIT_HTTP_LOW_SPEED_LIMIT=1000` and `GIT_HTTP_LOW_SPEED_TIME=60`, so a transfer slower than 1 kB/s for a minute stops.
 The whole refresh of one repository, first clone included, must finish within 15 minutes; a mirror that fails or runs out of time records the error and keeps its last tables, and the rest of the refresh publishes as usual.
 So does a failed read of the run heads from the store.
-The refresh then stores the default branch's first-parent history and, for each head of a run received in the last eight days or in a configured case's comparison window, how much of that history the head contains.
+The refresh then stores the default branch's first-parent history and, for each head of a run received in the last sixteen days or in a configured case's windows, how much of that history the head contains.
 The first-parent commits a head contains always form a prefix of that history, so one number per head answers the question for every change on it.
-One walk of every reachable commit and of every head the mirror still holds, parents first (`git rev-list --all --stdin --topo-order --reverse --parents`), gives that number for all heads at once.
-A head contains the change when the change's place on that history is within that number.
+Each answer is stored with the commit at the end of the history it was found against; after a rewrite of the default branch that commit is no longer at that position, and the answer is not used until a refresh finds it again.
+A change off that history, such as a merge into a release branch, is checked directly: the refresh takes every merged pull request's revision in those days from the store, and each configured case's revision, and records for each one off the history which heads contain it.
+One walk of every reachable commit and of every head the mirror still holds, parents first (`git rev-list --all --stdin --topo-order --reverse --parents`), gives both answers for all heads at once.
 The page reads these tables; it never runs git.
 A head the mirror does not hold after the fetch is stored as unknown, but an answer found at an earlier refresh is kept: whether one commit contains another never changes.
-A change that is not on the default branch's first-parent history can be placed only through the pull request rule.
+A change off the default branch that no refresh checked can be placed only as the revision itself or through the pull request rule.
 The result's source coverage shows the mirror's size, its last fetch and any fetch error.
 
 ## Criteria source
 
 The reader says whether the criteria come from the change's record and gives its link.
-The result labels them "From the change record" only when the server confirms the link: it is one of the selected pull requests' pages, a GitHub issue or pull request page that one of them names as `#<number>` or by its URL, or a Dispatch issue page or its spec at `ACTIVITY_DISPATCH_URL` whose key one of them names in its title, body or branch.
+The result labels them "From the change record" only when the server confirms the link: it is one of the selected pull requests' pages, a GitHub issue or pull request page that one of them names as `#<number>` or by a link on `github.com` itself, or a Dispatch issue page or its spec at `ACTIVITY_DISPATCH_URL` whose key one of them names in its title, body or branch.
+A key counts only as a whole token: `DEMO-7` is not named by `DEMO-7X`, `DEMO-70` or `XDEMO-7`.
 A comment, artifact or diff below those pages is not the record.
 Otherwise the result reads "Set by the reader, citing <link>".
 The store keeps the first 2,048 characters of a pull request body, so a key past them is missed and the criteria then count as the reader's.

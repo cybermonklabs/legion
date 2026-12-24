@@ -64,7 +64,9 @@ const push = {
 };
 const signal = new AbortController().signal;
 
-// The fake mirror puts the change at commit 10 of 12 on main; a head contains it from 10 up.
+// The fake mirror puts the change at commit 10 of 12 on main. A comparison head contains it;
+// `earlier`, the baseline heads' revision, holds only the 9 commits before it.
+const earlier = "e0".repeat(20);
 function view(
   contained: Record<string, number | null | "absent"> = {},
   heads: readonly string[] = []
@@ -76,6 +78,7 @@ function view(
     fetchedAt: changeMs + 4000,
     error: null,
     changeDepth: 10,
+    changeChecked: false,
     heads: new Map(
       heads
         .filter((head) => contained[head] !== "absent")
@@ -83,7 +86,14 @@ function view(
           const value = contained[head];
           return [
             head,
-            { contained: value === undefined || value === "absent" ? 10 : value, checked: 12 },
+            {
+              contained:
+                value === undefined || value === "absent" ? (head === earlier ? 9 : 10) : value,
+              checked: 12,
+              current: true,
+              present: true,
+              holdsChange: false,
+            },
           ];
         })
     ),
@@ -139,7 +149,7 @@ function cohortRow(
   failed: number,
   options: { ids?: string[]; head?: string; attempts?: AttemptRow[] } = {}
 ) {
-  const head = options.head ?? otherRevision;
+  const head = options.head ?? (cohort === "baseline" ? earlier : otherRevision);
   const created = String(cohort === "comparison" ? changeMs + hour : changeMs - hour);
   const attempts =
     options.attempts ??
@@ -317,18 +327,21 @@ test("the comparison measures only attempts whose revision the mirror shows cont
   expect(evidence.baseline).toEqual({ total: 3, failed: 1, samples: [1234] });
 });
 
-test("the baseline leaves out the change's own pull request", async () => {
+test("the baseline leaves out the change's own pull request and runs that already held the change", async () => {
   const created = String(changeMs - hour);
   const evidence = await readEvidence(
     fixture({
       changes,
       "push-destination": [push],
       "workflow-duration": [
-        cohortRow("baseline", 3, [1000, 2000, 3000], 0, {
+        cohortRow("baseline", 5, [1000, 2000, 3000, 4000, 5000], 0, {
           attempts: [
-            [otherRevision, "1000", 0, created, ["24"]],
-            [otherRevision, "2000", 0, created, ["23"]],
-            [otherRevision, "3000", 0, created, []],
+            [earlier, "1000", 0, created, ["24"]],
+            [earlier, "2000", 0, created, ["23"]],
+            [earlier, "3000", 0, created, []],
+            // A merge-queue run of the change's own revision, and one built on it.
+            [revision, "4000", 0, created, []],
+            [otherRevision, "5000", 0, created, []],
           ],
         }),
         cohortRow("comparison", 1, [900], 0),
@@ -342,15 +355,17 @@ test("the baseline leaves out the change's own pull request", async () => {
   );
   expect(evidence.baseline).toEqual({ total: 2, failed: 0, samples: [2000, 3000] });
   expect(evidence.coverage[1]?.detail).toContain(
-    "1 attempts on pull request #24 itself are left out, because they ran the change before it merged."
+    "1 attempts on pull request #24 itself are left out, because they ran the change before it merged. 2 attempts whose revision already contains the change are left out, because they tested it."
   );
 });
 
 test("a pull request run tests its base, so its creation time can place it", () => {
   const change: ChangePoint = { revision, branch: "main", at: changeMs, number: 24 };
   const bases = new Map([
-    [30, "main"],
-    [31, "release"],
+    [30, ["main"]],
+    [31, ["release"]],
+    [32, ["release", "main"]],
+    [33, ["main", "release"]],
   ]);
   const mirror = view({ [otherRevision]: 9, ["c".repeat(40)]: "absent" }, [
     otherRevision,
@@ -369,14 +384,21 @@ test("a pull request run tests its base, so its creation time can place it", () 
   // its head, whenever the re-run starts.
   expect(place(otherRevision, changeMs - 3_600_000, [30])).toBe("lacks");
   expect(place(otherRevision, changeMs - 1, [30])).toBe("lacks");
-  // A run created after the merge that tested a merge with another base, or with a base the
-  // store does not name, may hold the change through that base: its head alone cannot place it.
+  // A run created after the merge that tested a merge with another base, with a base the store
+  // does not name, or with a pull request retargeted at any time, cannot be placed by its base.
   expect(place(otherRevision, later, [31])).toBe("unknown");
+  expect(place(otherRevision, later, [32])).toBe("unknown");
+  expect(place(otherRevision, later, [33])).toBe("unknown");
   expect(place(otherRevision, later, [])).toBe("unknown");
   expect(place(otherRevision, changeMs - 1, [31])).toBe("lacks");
   expect(place(otherRevision, null, [30])).toBe("lacks");
   expect(place(otherRevision, later, [30], "push")).toBe("lacks");
   expect(place("c".repeat(40), later, [30], "push")).toBe("unknown");
+  // A run of the change revision itself tested it, with or without a mirror, before or after.
+  expect(place(revision, changeMs - 1, [], "push")).toBe("contains");
+  expect(
+    classifyAttempt({ head: revision, created: null, pulls: [] }, "push", change, null, bases)
+  ).toBe("contains");
   expect(
     classifyAttempt(
       { head: otherRevision, created: later, pulls: [30] },
@@ -603,6 +625,48 @@ test("only the change's own record earns the change-record label", () => {
     verified: false,
     detail: "The reader set these criteria.",
   });
+});
+
+test("a key names an issue only as a whole token, and a link names a thread only on github.com", () => {
+  const cite = (source: string) => ({
+    ...input,
+    criteria: { ...input.criteria, sourceKind: "change-record" as const, source },
+  });
+  const verified = (
+    source: string,
+    pull: { title?: string; body?: string; branch?: string }
+  ): boolean =>
+    verifyCriteriaRecord(
+      cite(source),
+      [{ number: 24, title: "", body: "", branch: "", ...pull }],
+      "https://dispatch.example"
+    ).verified;
+  const issue = "https://dispatch.example/issues/DEMO-7";
+  for (const text of ["See DEMO-7X.", "See DEMO-70.", "See XDEMO-7.", "demo-7x"]) {
+    expect(verified(issue, { body: text })).toBe(false);
+  }
+  expect(verified(issue, { branch: "demo-7x/faster" })).toBe(false);
+  for (const text of ["See DEMO-7.", "(DEMO-7)", "DEMO-7: faster checks", "fix-DEMO-7-faster"]) {
+    expect(verified(issue, { body: text })).toBe(true);
+  }
+  expect(verified(issue, { branch: "sami/demo-7-faster" })).toBe(true);
+  const thread = "https://github.com/example/project/issues/19";
+  for (const text of [
+    "https://fakegithub.com/example/project/issues/19",
+    "https://github.com.evil.example/example/project/issues/19",
+    "https://github.com/example/project/issues/190",
+    "https://github.com/example/other/issues/19",
+    "x#19 and #190",
+  ]) {
+    expect(verified(thread, { body: `Follows ${text}` })).toBe(false);
+  }
+  for (const text of [
+    "https://github.com/example/project/issues/19.",
+    "https://github.com/Example/Project/pull/19/files",
+    "#19",
+  ]) {
+    expect(verified(thread, { body: `Follows ${text}` })).toBe(true);
+  }
 });
 
 test("a merge lookup returns the merge receipt and the push workflows on its revision", async () => {

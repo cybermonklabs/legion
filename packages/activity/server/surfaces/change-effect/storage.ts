@@ -18,27 +18,56 @@ export const migrations: readonly Migration[] = [
       ) STRICT;
       CREATE TABLE IF NOT EXISTS change_effect_heads (
         repository TEXT NOT NULL, head TEXT NOT NULL, contained INTEGER, checked INTEGER NOT NULL,
+        tip TEXT, seen INTEGER,
         PRIMARY KEY (repository, head)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS change_effect_targets (
+        repository TEXT NOT NULL, change TEXT NOT NULL, checked_at INTEGER NOT NULL,
+        PRIMARY KEY (repository, change)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS change_effect_target_heads (
+        repository TEXT NOT NULL, change TEXT NOT NULL, head TEXT NOT NULL,
+        PRIMARY KEY (repository, change, head)
       ) STRICT;
     `,
   },
 ];
 
-/** Heads of runs received in this span before now get their ancestry each refresh; it covers the
- * page's seven-day default windows. It ends at the current time, not at the read model's cut,
- * because a comparison reads the store's runs whatever window the timeline retains. */
-export const headSpanMs = 8 * 24 * 3_600_000;
+/** Heads of runs received in this span before now get their ancestry each refresh; it covers a
+ * seven-day baseline before a change and a seven-day comparison after it. It ends at the current
+ * time, not at the read model's cut, because a comparison reads the store's runs whatever window
+ * the timeline retains. */
+export const headSpanMs = 16 * 24 * 3_600_000;
+
+/** A checked change off the default branch that no refresh has checked for this long is dropped
+ * with the heads found to contain it. */
+const targetKeepMs = 32 * 24 * 3_600_000;
+
+const spanFilter = `received_at >= fromUnixTimestamp64Milli(arrayMin({starts:Array(Int64)}), 'UTC')
+    AND received_at <= fromUnixTimestamp64Milli({to:Int64}, 'UTC')
+    AND arrayExists((s, e) -> received_at >= fromUnixTimestamp64Milli(s, 'UTC')
+        AND received_at < fromUnixTimestamp64Milli(e, 'UTC'), {starts:Array(Int64)}, {ends:Array(Int64)})`;
 
 const headsSql = `/* change-effect: heads */
 SELECT repository, groupUniqArray(head_sha) AS heads
 FROM events.ci_runs_public
 WHERE repository IN {repositories:Array(String)} AND head_sha != ''
-    AND received_at >= fromUnixTimestamp64Milli(arrayMin({starts:Array(Int64)}), 'UTC')
-    AND received_at <= fromUnixTimestamp64Milli({to:Int64}, 'UTC')
-    AND arrayExists((s, e) -> received_at >= fromUnixTimestamp64Milli(s, 'UTC')
-        AND received_at < fromUnixTimestamp64Milli(e, 'UTC'), {starts:Array(Int64)}, {ends:Array(Int64)})
+    AND ${spanFilter}
 GROUP BY repository`;
 const headsRow = z.object({ repository: z.string(), heads: z.array(z.string()) });
+
+// Each merged pull request's revision is a change a comparison may ask about. One on the default
+// branch's first-parent history is answered by position; one off it, such as a merge into a
+// release branch, is checked against every head.
+const targetsSql = `/* change-effect: targets */
+SELECT repository, groupUniqArray(JSONExtractString(payload, 'merge_commit_sha')) AS revisions
+FROM events.github_deliveries_public
+WHERE repository IN {repositories:Array(String)} AND kind = 'pr' AND action = 'closed'
+    AND JSONExtractString(payload, 'merged') = 'true'
+    AND JSONExtractString(payload, 'merge_commit_sha') != ''
+    AND ${spanFilter}
+GROUP BY repository`;
+const targetsRow = z.object({ repository: z.string(), revisions: z.array(z.string()) });
 
 export type Window = { from: number; to: number };
 export type Mirrored =
@@ -51,6 +80,7 @@ export function mirrorStep({
   root,
   repositories,
   windows,
+  changes = [],
   remote = (repository) => `https://github.com/${repository}.git`,
   now = Date.now,
   deadlineMs,
@@ -60,6 +90,8 @@ export function mirrorStep({
   root: string;
   repositories: readonly string[];
   windows: readonly Window[];
+  /** Configured changes, checked whether or not the store holds their merge. */
+  changes?: readonly { repository: string; revision: string }[];
   remote?: (repository: string) => string;
   now?: () => number;
   deadlineMs?: number;
@@ -69,15 +101,15 @@ export function mirrorStep({
     async prepare(_cut, signal) {
       if (repositories.length === 0) return () => undefined;
       const end = now();
+      const spans = [{ from: end - headSpanMs, to: end }, ...windows];
       const results: Mirrored[] = [];
       let heads: Map<string, string[]> | null = null;
+      let targets: Map<string, string[]> | null = null;
       try {
-        heads = await readHeads(
-          store,
-          repositories,
-          [{ from: end - headSpanMs, to: end }, ...windows],
-          signal
-        );
+        [heads, targets] = await Promise.all([
+          readHeads(store, repositories, spans, signal),
+          readTargets(store, repositories, spans, signal),
+        ]);
       } catch (cause) {
         signal.throwIfAborted();
         const error = `The store did not return the run heads: ${message(cause)}`;
@@ -92,6 +124,12 @@ export function mirrorStep({
               repository,
               remote: remote(repository),
               heads: heads?.get(repository) ?? [],
+              targets: [
+                ...(targets?.get(repository) ?? []),
+                ...changes
+                  .filter((change) => change.repository === repository)
+                  .map((change) => change.revision),
+              ],
               ...(deadlineMs !== undefined && { deadlineMs }),
             },
             signal
@@ -110,27 +148,49 @@ export function mirrorStep({
   };
 }
 
-export async function readHeads(
+async function readByRepository<T extends { repository: string }>(
   store: StoreReader,
+  sql: string,
+  schema: z.ZodType<T>,
   repositories: readonly string[],
   spans: readonly Window[],
   signal: AbortSignal
 ) {
-  const heads = new Map<string, string[]>();
+  const found: T[] = [];
   for await (const row of store(
-    headsSql,
+    sql,
     {
       repositories,
       to: Math.max(...spans.map((span) => span.to)),
       starts: spans.map((span) => span.from),
       ends: spans.map((span) => span.to),
     },
-    (raw) => headsRow.parse(raw),
+    (raw) => schema.parse(raw),
     signal
   )) {
-    heads.set(row.repository, row.heads);
+    found.push(row);
   }
-  return heads;
+  return found;
+}
+
+export async function readHeads(
+  store: StoreReader,
+  repositories: readonly string[],
+  spans: readonly Window[],
+  signal: AbortSignal
+) {
+  const found = await readByRepository(store, headsSql, headsRow, repositories, spans, signal);
+  return new Map(found.map((row) => [row.repository, row.heads]));
+}
+
+export async function readTargets(
+  store: StoreReader,
+  repositories: readonly string[],
+  spans: readonly Window[],
+  signal: AbortSignal
+) {
+  const found = await readByRepository(store, targetsSql, targetsRow, repositories, spans, signal);
+  return new Map(found.map((row) => [row.repository, row.revisions]));
 }
 
 export function writeMirror(db: Database, result: Mirrored) {
@@ -141,7 +201,7 @@ export function writeMirror(db: Database, result: Mirrored) {
     ).run(result.repository, Date.now(), result.error.slice(0, 2000));
     return;
   }
-  const { repository, branch, chain, bytes, fetchedAt, heads } = result.snapshot;
+  const { repository, branch, chain, bytes, fetchedAt, heads, targets } = result.snapshot;
   db.query(
     `INSERT INTO change_effect_mirrors (repository, branch, length, bytes, fetched_at, failed_at, error)
      VALUES (?, ?, ?, ?, ?, NULL, NULL)
@@ -151,17 +211,52 @@ export function writeMirror(db: Database, result: Mirrored) {
   db.query("DELETE FROM change_effect_chain WHERE repository = ?").run(repository);
   const link = db.query("INSERT INTO change_effect_chain VALUES (?, ?, ?)");
   for (const [index, commit] of chain.entries()) link.run(repository, commit, index + 1);
-  // Whether one commit contains another never changes, so an answer found once is kept with the
-  // history length it was found at when a later refresh cannot reach the head any more.
+  // Whether one commit contains another never changes, so an answer found once is kept, with the
+  // history it was found against, when a later refresh cannot reach the head any more. `seen`
+  // names the last refresh that held the head.
   const head = db.query(
-    `INSERT INTO change_effect_heads VALUES (?, ?, ?, ?)
+    `INSERT INTO change_effect_heads (repository, head, contained, checked, tip, seen)
+     VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT (repository, head) DO UPDATE SET
-       contained = coalesce(excluded.contained, change_effect_heads.contained),
        checked = CASE WHEN excluded.contained IS NULL AND change_effect_heads.contained IS NOT NULL
-         THEN change_effect_heads.checked ELSE excluded.checked END`
+         THEN change_effect_heads.checked ELSE excluded.checked END,
+       tip = CASE WHEN excluded.contained IS NULL AND change_effect_heads.contained IS NOT NULL
+         THEN change_effect_heads.tip ELSE excluded.tip END,
+       contained = coalesce(excluded.contained, change_effect_heads.contained),
+       seen = coalesce(excluded.seen, change_effect_heads.seen)`
   );
-  for (const row of heads) head.run(repository, row.head, row.contained, row.checked);
+  const holds = db.query("INSERT OR IGNORE INTO change_effect_target_heads VALUES (?, ?, ?)");
+  for (const row of heads) {
+    const held = row.contained === null ? null : fetchedAt;
+    head.run(repository, row.head, row.contained, row.checked, row.tip, held);
+    for (const target of row.targets) holds.run(repository, target, row.head);
+  }
+  const checkedTarget = db.query(
+    `INSERT INTO change_effect_targets VALUES (?, ?, ?)
+     ON CONFLICT (repository, change) DO UPDATE SET checked_at = excluded.checked_at`
+  );
+  for (const target of targets) checkedTarget.run(repository, target, fetchedAt);
+  const stale = fetchedAt - targetKeepMs;
+  db.query(
+    `DELETE FROM change_effect_target_heads WHERE repository = ?1 AND change IN
+       (SELECT change FROM change_effect_targets WHERE repository = ?1 AND checked_at < ?2)`
+  ).run(repository, stale);
+  db.query("DELETE FROM change_effect_targets WHERE repository = ? AND checked_at < ?").run(
+    repository,
+    stale
+  );
 }
+
+export type HeadView = {
+  contained: number | null;
+  checked: number;
+  /** The stored position refers to the default branch's history as it is now. */
+  current: boolean;
+  /** The latest refresh held the head. */
+  present: boolean;
+  /** The head contains the change, found by a check of that change off the default branch. */
+  holdsChange: boolean;
+};
 
 export type MirrorView = {
   branch: string | null;
@@ -170,7 +265,9 @@ export type MirrorView = {
   fetchedAt: number | null;
   error: string | null;
   changeDepth: number | null;
-  heads: Map<string, { contained: number | null; checked: number }>;
+  /** The latest refresh checked the change, off the default branch, against every head. */
+  changeChecked: boolean;
+  heads: Map<string, HeadView>;
 };
 
 export type MirrorReader = (
@@ -203,12 +300,32 @@ export function mirrorReader(db: Database): MirrorReader {
         "SELECT depth FROM change_effect_chain WHERE repository = ? AND commit_sha = ?"
       )
       .get(repository, change);
-    const rows = db
-      .query<{ head: string; contained: number | null; checked: number }, [string, string]>(
-        `SELECT head, contained, checked FROM change_effect_heads
-         WHERE repository = ? AND head IN (SELECT value FROM json_each(?))`
+    const target = db
+      .query<{ checked_at: number }, [string, string]>(
+        "SELECT checked_at FROM change_effect_targets WHERE repository = ? AND change = ?"
       )
-      .all(repository, JSON.stringify([...new Set(heads)]));
+      .get(repository, change);
+    const rows = db
+      .query<
+        {
+          head: string;
+          contained: number | null;
+          checked: number;
+          seen: number | null;
+          current: number;
+          holds: number;
+        },
+        [string, string, string]
+      >(
+        `SELECT h.head, h.contained, h.checked, h.seen,
+           EXISTS (SELECT 1 FROM change_effect_chain c WHERE c.repository = h.repository
+             AND c.commit_sha = h.tip AND c.depth = h.checked) AS current,
+           EXISTS (SELECT 1 FROM change_effect_target_heads t WHERE t.repository = h.repository
+             AND t.change = ?2 AND t.head = h.head) AS holds
+         FROM change_effect_heads h
+         WHERE h.repository = ?1 AND h.head IN (SELECT value FROM json_each(?3))`
+      )
+      .all(repository, change, JSON.stringify([...new Set(heads)]));
     return {
       branch: found.branch,
       length: found.length,
@@ -216,7 +333,19 @@ export function mirrorReader(db: Database): MirrorReader {
       fetchedAt: found.fetched_at,
       error: found.error,
       changeDepth: depth?.depth ?? null,
-      heads: new Map(rows.map(({ head, contained, checked }) => [head, { contained, checked }])),
+      changeChecked: target !== null && target.checked_at === found.fetched_at,
+      heads: new Map(
+        rows.map((row) => [
+          row.head,
+          {
+            contained: row.contained,
+            checked: row.checked,
+            current: row.current === 1,
+            present: row.seen !== null && row.seen === found.fetched_at,
+            holdsChange: row.holds === 1,
+          },
+        ])
+      ),
     };
   };
 }

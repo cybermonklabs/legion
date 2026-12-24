@@ -139,6 +139,10 @@ function Distributions({
 }: Pick<EffectResponse, "input" | "baseline" | "comparison" | "containment">) {
   const missing = ({ total, measured, failed }: typeof baseline) =>
     total === null ? null : total - measured - (failed ?? 0);
+  // A window that was not read, or whose population is unknown and that measured nothing, has no
+  // count to show: zero would read as a count.
+  const measured = ({ total, measured }: typeof baseline) =>
+    total === null && measured === 0 ? null : measured;
   const rows = [
     ...durations.map(([key, label]) => {
       const before = baseline[key];
@@ -150,7 +154,7 @@ function Distributions({
       ] as const;
     }),
     ["Total", baseline.total, comparison.total] as const,
-    ["Measured", baseline.measured, comparison.measured] as const,
+    ["Measured", measured(baseline), measured(comparison)] as const,
     ...(baseline.failed === null && comparison.failed === null
       ? []
       : [["Failed", baseline.failed, comparison.failed] as const]),
@@ -177,8 +181,9 @@ function Distributions({
             missing. In the comparison, an attempt counts when the server's mirror of the repository
             shows that its revision contains the change, or when it is a pull request run created at
             least five minutes after the change merged into its base branch, since GitHub tests that
-            pull request merged with the base. The baseline leaves out the change's own pull
-            request.
+            pull request merged with the base; a pull request that ever had another base does not
+            count that way. The baseline leaves out the change's own pull request and any attempt
+            whose revision already contains the change.
           </p>
         </>
       )}

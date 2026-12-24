@@ -8,7 +8,7 @@ import {
 import type { Param, StoreReader } from "../../sources/store";
 import type { EffectInput } from "./contract";
 import { type EvidenceContext, readEvidence, readMerge } from "./source";
-import { readHeads } from "./storage";
+import { readHeads, readTargets } from "./storage";
 
 function literal(value: Param): string {
   if (typeof value === "number") return String(value);
@@ -18,8 +18,12 @@ function literal(value: Param): string {
 }
 
 const revision = "a".repeat(40);
+// A revision from before the change: the fake mirror says it holds 9 of the 10 commits.
+const earlier = "9".repeat(40);
 const workflow = ".github/workflows/check.yaml";
 const sparse = ".github/workflows/sparse.yaml";
+const branches = ".github/workflows/branches.yaml";
+const retarget = ".github/workflows/retarget.yaml";
 const input: EffectInput = {
   repository: "example/project",
   changeKind: "merge",
@@ -89,9 +93,12 @@ function run(
 }
 
 const nativeRows = [
-  run(1, "2026-01-01 23:55:00", "2026-01-01 23:55:02", "2026-01-01 23:55:03"),
+  run(1, "2026-01-01 23:55:00", "2026-01-01 23:55:02", "2026-01-01 23:55:03", {
+    revision: earlier,
+  }),
   run(1, "2026-01-01 23:55:00", "2026-01-01 23:55:02", "2026-01-01 23:55:04", {
     delivery: "redelivery",
+    revision: earlier,
   }),
   run(2, "2026-01-02 00:00:05", "2026-01-02 00:01:05", "2026-01-02 00:01:06", { revision }),
   run(3, "2026-01-02 00:01:00", "2026-01-02 00:01:01", "2026-01-02 00:01:02"),
@@ -108,10 +115,12 @@ const nativeRows = [
   }),
   run(14, "2026-01-01 22:00:00", "2026-01-01 22:00:04", "2026-01-01 22:00:05", {
     event: "pull_request",
+    revision: earlier,
     pulls: [24],
   }),
   run(15, "2026-01-01 22:10:00", "2026-01-01 22:10:06", "2026-01-01 22:10:07", {
     event: "pull_request",
+    revision: earlier,
     pulls: [25],
   }),
   // Around the five-minute edge after the 00:00 merge, and a re-run whose run GitHub created
@@ -149,6 +158,8 @@ const nativeRows = [
   run(13, "2025-12-31 23:30:00", "2025-12-31 23:30:01", "2025-12-31 23:30:02", {
     repository: "example/other",
   }),
+  // Receipts of runs that started before both windows: they show the store was capturing this
+  // population without adding an attempt to either window.
   ...[
     "2025-12-31 23:00:00",
     "2026-01-01 04:00:00",
@@ -159,7 +170,25 @@ const nativeRows = [
     "2026-01-02 10:00:00",
     "2026-01-02 15:00:00",
     "2026-01-02 20:00:00",
-  ].map((at, index) => run(100 + index, at, at, at, { branch: "capture" })),
+  ].map((at, index) => run(100 + index, "2025-12-30 12:00:00", at, at, { revision: earlier })),
+  ...[
+    "2025-12-31 23:00:00",
+    "2026-01-01 04:00:00",
+    "2026-01-01 09:00:00",
+    "2026-01-01 14:00:00",
+    "2026-01-01 19:00:00",
+    "2026-01-02 05:00:00",
+    "2026-01-02 10:00:00",
+    "2026-01-02 15:00:00",
+    "2026-01-02 20:00:00",
+    "2026-01-03 00:05:00",
+  ].map((at, index) =>
+    run(120 + index, "2025-12-30 12:00:00", at, at, {
+      event: "pull_request",
+      branch: "demo-99/work",
+      revision: earlier,
+    })
+  ),
   ...[
     "2025-12-31 23:00:00",
     "2026-01-01 01:00:00",
@@ -168,6 +197,40 @@ const nativeRows = [
   ].map((at, index) => run(200 + index, at, at, at, { path: sparse })),
   ...["2026-01-01 05:00:00", "2026-01-01 10:00:00", "2026-01-01 15:00:00"].map((at, index) =>
     run(300 + index, at, at, at, { path: sparse, repository: "example/other" })
+  ),
+  // The measured branch has an 8-hour gap that another branch's runs of the same workflow fill.
+  ...[
+    "2025-12-31 23:00:00",
+    "2026-01-01 02:00:00",
+    "2026-01-01 10:00:00",
+    "2026-01-01 14:00:00",
+    "2026-01-01 19:00:00",
+    "2026-01-02 00:30:00",
+  ].map((at, index) => run(400 + index, at, at, at, { path: branches, revision: earlier })),
+  ...["2026-01-01 05:00:00", "2026-01-01 07:30:00"].map((at, index) =>
+    run(410 + index, at, at, at, { path: branches, branch: "release", revision: earlier })
+  ),
+  // Pull request runs around a 00:00 merge into main: #40 was retargeted from release to main
+  // before it, #41 always targeted main.
+  ...(
+    [
+      [500, "2026-01-01 17:00:00", 41, earlier],
+      [501, "2026-01-01 19:00:00", 41, earlier],
+      [502, "2026-01-01 23:00:00", 41, earlier],
+      [503, "2026-01-02 00:00:30", 41, earlier],
+      [504, "2026-01-02 00:20:00", 40, "d".repeat(40)],
+      [505, "2026-01-02 03:00:00", 40, "d".repeat(40)],
+      [506, "2026-01-02 05:00:00", 41, "d".repeat(40)],
+      [507, "2026-01-02 06:30:00", 41, "d".repeat(40)],
+    ] as const
+  ).map(([id, at, number, head]) =>
+    run(id, at, at, at, {
+      path: retarget,
+      event: "pull_request",
+      branch: `demo-${number}/work`,
+      revision: head,
+      pulls: [number],
+    })
   ),
 ];
 
@@ -185,7 +248,13 @@ function deployment(id: number, environment: string, state: string, second: stri
   );
 }
 
-function pull(number: number, action: string, observed: string, merge?: { base: string }) {
+function pull(
+  number: number,
+  action: string,
+  observed: string,
+  merge?: { base: string },
+  base = "main"
+) {
   const record = {
     title: `Change ${number}`,
     body: "Closes #19.",
@@ -200,7 +269,7 @@ function pull(number: number, action: string, observed: string, merge?: { base: 
           merge_commit_sha: revision,
           base_ref: merge.base,
         }
-      : { ...record, merged: "false", base_ref: "main" }
+      : { ...record, merged: "false", base_ref: base }
   );
   return (
     `('example/project','example/project','pr','',${literal(payload)},${literal(action)},` +
@@ -216,7 +285,10 @@ const fixtureTables: Record<string, string> = {
     ${pull(24, "opened", "2026-01-01 12:00:00")},
     ${pull(24, "closed", "2026-01-02 00:00:01", { base: "main" })},
     ${pull(25, "opened", "2026-01-01 12:00:00")},
-    ${pull(26, "closed", "2026-01-03 00:20:00", { base: "main" })})`,
+    ${pull(26, "closed", "2026-01-03 00:20:00", { base: "main" })},
+    ${pull(40, "opened", "2026-01-01 12:00:00", undefined, "release")},
+    ${pull(40, "edited", "2026-01-01 18:00:00")},
+    ${pull(41, "opened", "2026-01-01 12:00:00")})`,
   ci_markers_public: `values('repository String, event String, delivery_id String, received_at DateTime64(3), written_at DateTime64(3)',
     ('example/other','workflow_run','marker','2026-01-02 00:00:00','2026-01-02 00:00:00'))`,
   project_deploys_public: `values('repo String, program String, commit_sha String, deploy_id UInt64, deployed_at DateTime64(6), source String, url String, recorded_at DateTime64(6), written_at DateTime64(3)',
@@ -293,7 +365,7 @@ afterAll(async () => {
 });
 
 const withoutChange = "d".repeat(40);
-// The fake mirror puts the change at commit 10 of 12 on main; "d…" holds only 9 of them.
+// The fake mirror puts the change at commit 10 of 12 on main; "d…" and `earlier` hold only 9.
 const context: EvidenceContext = {
   dispatchOrigin: "https://dispatch.example",
   mirror: (_repository, _change, heads) => ({
@@ -303,8 +375,18 @@ const context: EvidenceContext = {
     fetchedAt: Date.parse("2026-01-02T00:30:00Z"),
     error: null,
     changeDepth: 10,
+    changeChecked: false,
     heads: new Map(
-      heads.map((head) => [head, { contained: head === withoutChange ? 9 : 10, checked: 12 }])
+      heads.map((head) => [
+        head,
+        {
+          contained: head === withoutChange || head === earlier ? 9 : 10,
+          checked: 12,
+          current: true,
+          present: true,
+          holdsChange: false,
+        },
+      ])
     ),
   }),
 };
@@ -492,7 +574,7 @@ sqlTest(
     );
     expect([...heads.keys()]).toEqual(["example/project"]);
     expect(heads.get("example/project")?.toSorted()).toEqual(
-      ["b".repeat(40), "d".repeat(40), revision].toSorted()
+      ["b".repeat(40), "d".repeat(40), revision, earlier].toSorted()
     );
     const span = (from: string, to: string) => [{ from: Date.parse(from), to: Date.parse(to) }];
     const signal = new AbortController().signal;
@@ -512,3 +594,63 @@ sqlTest(
     expect(other.get("example/other")).toEqual(["b".repeat(40)]);
   }
 );
+
+sqlTest(
+  "a gap in the measured branch stays a gap when another branch's runs of the workflow fill it",
+  async () => {
+    const measured = await readEvidence(
+      store,
+      { ...input, workflow: branches, destinationWorkflow: workflow },
+      new AbortController().signal,
+      context
+    );
+    expect(measured.baseline).toEqual({ total: null, failed: null, samples: [] });
+    expect(measured.coverage[1]?.detail).toContain(
+      "The longest gap between this workflow's captured runs, edges included, is 8 hours."
+    );
+    // Control: measuring every branch takes the other branch's runs into the population, and
+    // then they rightly close the gap.
+    const everyBranch = await readEvidence(
+      store,
+      { ...input, workflow: branches, workflowBranch: undefined, destinationWorkflow: workflow },
+      new AbortController().signal,
+      context
+    );
+    expect(everyBranch.baseline.total).toBe(6);
+  }
+);
+
+sqlTest(
+  "a pull request retargeted before the merge cannot be placed by the base it has at the cutoff",
+  async () => {
+    const evidence = await readEvidence(
+      store,
+      {
+        ...input,
+        number: 24,
+        workflow: retarget,
+        workflowEvent: "pull_request",
+        workflowBranch: undefined,
+        destinationWorkflow: workflow,
+        baseline: { from: "2026-01-01T18:00:00Z", to: "2026-01-02T00:00:00Z" },
+        comparison: { from: "2026-01-02T00:01:00Z", to: "2026-01-02T06:00:00Z" },
+        cutoff: "2026-01-02T08:00:00Z",
+      },
+      new AbortController().signal,
+      context
+    );
+    // #40's two runs named release, then main: unknown. #41 always named main: counted.
+    expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 2 });
+    expect(evidence.baseline.total).toBe(2);
+  }
+);
+
+sqlTest("the refresh reads every merged pull request's revision as a change to check", async () => {
+  const targets = await readTargets(
+    store,
+    ["example/project", "example/other"],
+    [{ from: Date.parse("2026-01-01T00:00:00Z"), to: Date.parse("2026-01-03T00:00:00Z") }],
+    new AbortController().signal
+  );
+  expect([...targets.entries()]).toEqual([["example/project", [revision]]]);
+});

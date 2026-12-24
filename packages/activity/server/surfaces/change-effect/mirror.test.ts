@@ -3,7 +3,6 @@ import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { settled } from "@legion/test-fixtures/wait";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
@@ -14,6 +13,7 @@ import { type Git, type MirrorSnapshot, mirrorPath, refreshMirror, systemGit } f
 import { changeEffectRoutes } from "./route";
 import { readEvidence } from "./source";
 import { migrations, mirrorReader, mirrorStep, writeMirror } from "./storage";
+import { origin as makeOrigin } from "./test-origin";
 
 // Each row clones and fetches a small repository and publishes a SQLite file.
 const temp = temporaryDirectories("activity-change-effect-mirror", {
@@ -37,66 +37,7 @@ const empty: Sources = {
   },
 };
 
-async function origin() {
-  const root = await temp();
-  const env = { ...process.env, ...versionControlEnvironment(join(root, "home")) };
-  const work = join(root, "origin");
-  const git = systemGit(env);
-  const run = async (...args: string[]) => {
-    const result = await git(["-C", work, ...args], signal);
-    if (result.code !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
-    return result.stdout.trim();
-  };
-  const commit = async (message: string) => {
-    await run("commit", "--allow-empty", "-q", "-m", message);
-    return run("rev-parse", "HEAD");
-  };
-  const init = await git(["init", "-q", "-b", "main", work], signal);
-  if (init.code !== 0) throw new Error(init.stderr);
-  await run("config", "user.name", "Legion Test");
-  await run("config", "user.email", "legion-test@example.invalid");
-  // A file:// remote goes through upload-pack, which serves the treeless filter only when allowed.
-  // Allowing any object to be asked for lets a lazy fetch succeed, so a test can see one happen.
-  await run("config", "uploadpack.allowFilter", "true");
-  await run("config", "uploadpack.allowAnySHA1InWant", "true");
-  const first = await commit("first");
-  await run("switch", "-q", "-c", "feature");
-  const feature = await commit("feature");
-  await run("switch", "-q", "main");
-  const second = await commit("second");
-  await run("merge", "-q", "--no-ff", "-m", "merge feature", "feature");
-  const merged = await run("rev-parse", "HEAD");
-  await run("switch", "-q", "-c", "pull", second);
-  const pull = await commit("pull request head");
-  await run("update-ref", "refs/pull/7/head", pull);
-  await run("switch", "-q", "-c", "lost", first);
-  const lost = await commit("never pushed anywhere the mirror reads");
-  // A head that holds main only through its second parent.
-  await run("switch", "-q", "-c", "sync", first);
-  await commit("sync work");
-  await run("merge", "-q", "--no-ff", "-m", "merge main", "main");
-  const synced = await run("rev-parse", "HEAD");
-  await run("update-ref", "refs/pull/8/head", synced);
-  await run("switch", "-q", "main");
-  await run("branch", "-q", "-D", "pull", "lost", "feature", "sync");
-  const remote = `file://${work}`;
-  return {
-    root,
-    env,
-    work,
-    remote,
-    git,
-    run,
-    commit,
-    first,
-    second,
-    feature,
-    merged,
-    pull,
-    lost,
-    synced,
-  };
-}
+const origin = async () => makeOrigin(await temp());
 
 test(
   "a treeless mirror counts how much of the default branch's first-parent history each head holds",
@@ -151,8 +92,8 @@ test(
     expect(again.chain.at(-1)).toBe(third);
     expect(again.heads.toSorted((a, b) => a.head.localeCompare(b.head))).toEqual(
       [
-        { head: repo.pull, contained: 2, checked: 4 },
-        { head: third, contained: 4, checked: 4 },
+        { head: repo.pull, contained: 2, checked: 4, tip: third, targets: [] },
+        { head: third, contained: 4, checked: 4, tip: third, targets: [] },
       ].toSorted((a, b) => a.head.localeCompare(b.head))
     );
   },
@@ -186,9 +127,9 @@ test(
     githubCalls.length = 0;
 
     const gitCalls: string[][] = [];
-    const git: Git = (args, querySignal) => {
+    const git: Git = (args, querySignal, input) => {
       gitCalls.push([...args]);
-      return repo.git(args, querySignal);
+      return repo.git(args, querySignal, input);
     };
     const changeMs = Date.parse("2026-01-02T00:00:00Z");
     const hour = 3_600_000;
@@ -206,6 +147,7 @@ test(
           heads: comparisonRuns.map(([head]) => head),
         },
       ],
+      targets: [{ repository: "example/project", revisions: [] }],
       changes: [],
       "push-destination": [
         { id: "42", revision: repo.merged, at_ms: at(5_000), through_ms: at(6_000) },
@@ -246,7 +188,7 @@ test(
           comparison_after: at(24 * hour + 60_000),
         },
       ],
-      "pull-bases": [{ number: "7", base: "main" }],
+      "pull-bases": [{ number: "7", bases: ["main"] }],
     };
     const queries: string[] = [];
     const store: StoreReader = async function* (sql, _params, decode) {
@@ -329,8 +271,16 @@ test(
   gitRowGuardMs
 );
 
-function headsStore(heads: () => string[], seen: Record<string, unknown>[] = []): StoreReader {
+function headsStore(
+  heads: () => string[],
+  seen: Record<string, unknown>[] = [],
+  targets: () => string[] = () => []
+): StoreReader {
   return async function* (sql, params, decode) {
+    if (sql.includes("change-effect: targets")) {
+      yield decode({ repository: "example/project", revisions: targets() });
+      return;
+    }
     if (!sql.includes("change-effect: heads")) throw new Error(`Unexpected store query: ${sql}`);
     seen.push({ ...params });
     yield decode({ repository: "example/project", heads: heads() });
@@ -358,7 +308,7 @@ test(
     const read = () =>
       mirrorReader(model.db)("example/project", repo.merged, [topic])?.heads.get(topic);
     await model.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal, [step]);
-    expect(read()).toEqual({ contained: 3, checked: 3 });
+    expect(read()).toMatchObject({ contained: 3, checked: 3, current: true, present: true });
 
     await repo.run("branch", "-q", "-D", "topic");
     await repo.commit("fourth");
@@ -368,7 +318,7 @@ test(
       signal
     );
     expect(refs.stdout).not.toContain("refs/heads/topic");
-    expect(read()).toEqual({ contained: 3, checked: 4 });
+    expect(read()).toMatchObject({ contained: 3, checked: 4, current: true, present: true });
     model.close();
   },
   gitRowGuardMs
@@ -377,25 +327,38 @@ test(
 test("a stored answer is never overwritten by unknown", () => {
   const model = openModel(":memory:", migrations);
   const head = "a".repeat(40);
-  const snapshot = (contained: number | null, checked: number): MirrorSnapshot => ({
-    repository: "example/project",
-    branch: "main",
-    chain: Array.from({ length: checked }, (_, index) => index.toString(16).padStart(40, "0")),
-    bytes: 1,
-    fetchedAt: 1,
-    heads: [{ head, contained, checked }],
-  });
+  const snapshot = (
+    contained: number | null,
+    checked: number,
+    fetchedAt: number
+  ): MirrorSnapshot => {
+    const chain = Array.from({ length: checked }, (_, index) =>
+      index.toString(16).padStart(40, "0")
+    );
+    return {
+      repository: "example/project",
+      branch: "main",
+      chain,
+      bytes: 1,
+      fetchedAt,
+      heads: [{ head, contained, checked, tip: chain.at(-1) ?? null, targets: [] }],
+      targets: [],
+    };
+  };
   model.db.transaction(() =>
-    writeMirror(model.db, { repository: "example/project", snapshot: snapshot(3, 3) })
+    writeMirror(model.db, { repository: "example/project", snapshot: snapshot(3, 3, 1) })
   )();
   model.db.transaction(() =>
-    writeMirror(model.db, { repository: "example/project", snapshot: snapshot(null, 5) })
+    writeMirror(model.db, { repository: "example/project", snapshot: snapshot(null, 5, 2) })
   )();
   expect(
     mirrorReader(model.db)("example/project", "0".repeat(40), [head])?.heads.get(head)
   ).toEqual({
     contained: 3,
     checked: 3,
+    current: true,
+    present: false,
+    holdsChange: false,
   });
   model.close();
 });
@@ -462,7 +425,7 @@ test("a failed run heads query is recorded on each mirror and the generation sti
   model.close();
 });
 
-test("the refresh asks for the heads of the last eight days and of each configured window", async () => {
+test("the refresh asks for the heads of the last sixteen days and of each configured window", async () => {
   const seen: Record<string, unknown>[] = [];
   const now = Date.parse("2026-01-10T00:00:00Z");
   const window = {
@@ -483,7 +446,7 @@ test("the refresh asks for the heads of the last eight days and of each configur
   expect(seen).toHaveLength(1);
   expect(seen[0]).toMatchObject({
     repositories: ["example/project"],
-    starts: [now - 8 * 24 * 3_600_000, window.from],
+    starts: [now - 16 * 24 * 3_600_000, window.from],
     ends: [now, window.to],
   });
 });
