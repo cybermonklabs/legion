@@ -845,6 +845,9 @@ func rewriteAndPrune(t *testing.T, dir, from string) prunedWorkingCopy {
 
 func (p prunedWorkingCopy) requireOnItsRewrittenCommit(t *testing.T) {
 	t.Helper()
+	if git := strings.TrimSpace(runSetup(t, p.dir, "git", "rev-parse", "HEAD")); git != p.head {
+		t.Errorf("git HEAD immediately after restoring the worktree = %s, want %s, where jj left it and its view records it", git, p.head)
+	}
 	runSetup(t, p.dir, fixturegit.PinnedJJ(t), "status")
 	if at := commitOf(t, p.dir, "@"); at != p.rewritten {
 		t.Errorf("the working copy's @ is %s after one more jj command, want the rebased commit of its change %s", at, p.rewritten)
@@ -855,8 +858,8 @@ func (p prunedWorkingCopy) requireOnItsRewrittenCommit(t *testing.T) {
 	if diff := strings.TrimSpace(runSetup(t, p.dir, "jj", "diff", "-r", "@", "--summary", "--ignore-working-copy")); diff != "A change.txt" {
 		t.Errorf("the working copy's @ changes %q, want its change alone, A change.txt", diff)
 	}
-	if git := strings.TrimSpace(runSetup(t, p.dir, "git", "rev-parse", "HEAD")); git != p.head {
-		t.Errorf("git HEAD in the restored working copy = %s, want %s, where jj left it and its view records it", git, p.head)
+	if git := strings.TrimSpace(runSetup(t, p.dir, "git", "rev-parse", "HEAD")); git != p.base {
+		t.Errorf("git HEAD after jj status updates the colocated worktree = %s, want the rewritten working copy's parent %s", git, p.base)
 	}
 }
 

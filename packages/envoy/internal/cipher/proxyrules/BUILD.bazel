@@ -16,6 +16,8 @@ go_library(
     deps = ["//packages/envoy/internal/fold"],
 )
 
+_AIRLOCK_CORPUS = glob(["testdata/fuzz/FuzzAirlock/**"])
+
 go_test(
     name = "proxyrules_test",
     size = "small",
@@ -32,7 +34,7 @@ go_test(
             "TestModelAgreesOnHostShapes",
         ]),
     ],  # keep
-    data = glob(["testdata/**"]),
+    data = _AIRLOCK_CORPUS,  # keep
     embed = [":proxyrules"],
     deps = [
         "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
@@ -64,7 +66,7 @@ with_tools_test(
     data = [
         ":formal_model_go_srcs",
         "//:MODULE.bazel",
-        "//tests/models:model_reads",
+        "//tests/models:model_leg_catalog_reads",
         "//tools/models/cmd/models",
     ],
     tags = [
@@ -85,9 +87,6 @@ with_tools_test(
 # keep
 filegroup(
     name = "manifest_paths",
-    srcs = ["airlock.go"] + glob([
-        "lean/**",
-        "testdata/fuzz/FuzzAirlock/**",
-    ]),
+    srcs = ["airlock.go"] + glob(["lean/**"]) + _AIRLOCK_CORPUS,
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
