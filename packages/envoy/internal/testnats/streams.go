@@ -471,10 +471,8 @@ func AwaitSettledStream(t testing.TB, js natsgo.JetStreamContext, stream string)
 
 func AwaitStreamCopies(t testing.TB, js natsgo.JetStreamContext, stream string, n int) *natsgo.StreamInfo {
 	t.Helper()
-	return awaitInfoWithin(t, fmt.Sprintf("stream %s to hold %d settled copies", stream, n),
-		func(ctx context.Context) (*natsgo.StreamInfo, error) {
-			return js.StreamInfo(stream, natsgo.Context(ctx))
-		},
+	return awaitInfo(t, fmt.Sprintf("stream %s to hold %d settled copies", stream, n),
+		func() (*natsgo.StreamInfo, error) { return js.StreamInfo(stream, natsgo.MaxWait(readWait)) },
 		func(info *natsgo.StreamInfo) bool { return info.Config.Replicas == n && settled(info.Cluster, n) },
 		describeStream)
 }
