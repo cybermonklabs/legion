@@ -211,13 +211,9 @@ private theorem observedLoss (n : Nat) (ref : RequestRef) :
   samples n <;> simp [req, eq_comm]
 
 private theorem workNeverReceived (n id : Nat) : ActualSenderReceipt run n (.work id) = none := by
-  have event : ∀ got, run.event n ≠ .request (.receive got) := by
-    intro got
-    samples n
-  cases label : run.event n <;> try rfl
-  case request action =>
-    cases action <;> try rfl
-    case receive got => exact (event got label).elim
+  unfold ActualSenderReceipt
+  generalize (run.state (n + 1)).request = cursor
+  cases cursor <;> samples n
 
 theorem originalRunMeetsCorrectedTransport :
     Boots run ∧ CausalInputs run input ∧ Temporal run ∧
@@ -291,7 +287,7 @@ private noncomputable def liveTail : Runner Original where
     | succ n =>
       have edge := Engine.V7.Proofs.R12b.settledClockStep (rules := Original)
         liveCut (liveCut.fleet.now + n) rfl rfl rfl rfl noLiveWorker
-      simpa only [Nat.succ_sub_one, Nat.add_assoc] using
+      simpa only [Nat.succ_sub_one, Nat.add_assoc, ite_self] using
         (CloseMail.normalLocalStep (mail := liveExpired) edge
           (by change Original.allowsNormal liveCut.native; trivial))
 
