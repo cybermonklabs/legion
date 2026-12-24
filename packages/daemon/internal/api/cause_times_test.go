@@ -187,3 +187,44 @@ func TestALastStartFailureCarriesItsTimeUntilReady(t *testing.T) {
 		wantNoKeys(t, what+" after the ready", view, "lastStartFailure", "lastStartFailureAt")
 	}
 }
+
+// A launch whose GitHub token GitHub refused is held, not failed (runtime.CredentialRefused,
+// supervise's credentialHeld): past the launch budget's three tries the claim is still launching,
+// charged no launch failure, and both claim views serve GitHub's refusal as its
+// `lastStartFailure`, with its time, and carry no `failure`.
+func TestAHeldLaunchServesGitHubsRefusalAsItsLastStartFailure(t *testing.T) {
+	h, _ := newSteppedHarness(t)
+	token, err := claim.NewToken(testProject, "LEGION-209", claim.RoleImplementer)
+	if err != nil {
+		t.Fatalf("token: %v", err)
+	}
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, "LEGION-209", treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the lifecycle of LEGION-209: %v", err)
+	}
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+		Token: token, Project: testProject, Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateQueued,
+	}, "role prompt")
+	if err != nil {
+		t.Fatalf("create %s: %v", token, err)
+	}
+	const refusal = "the implement App's github_apps.implement.token_command released no installation on acme"
+	refused := fake.SpawnResult{Err: &runtime.CredentialRefused{Err: errors.New(refusal)}}
+	h.runtime.ScriptSpawn(refused, refused, refused, refused)
+	_ = m.Handle(h.ctx, supervise.RequestSpawn{Claim: token})
+
+	held := h.stored(token)
+	if held.State != supervise.StateLaunching || held.Budgets.LaunchFailures != 0 || held.LastStartFailure != refusal {
+		t.Fatalf("%s is %s with %d launch failures and start failure %q, want it launching, charged nothing, GitHub's refusal kept",
+			token, held.State, held.Budgets.LaunchFailures, held.LastStartFailure)
+	}
+	for what, view := range map[string]map[string]any{
+		"the state's claim view":    servedClaimView(t, held),
+		"the operator's claim view": listedClaimKeys(t, h, token),
+	} {
+		if view["state"] != string(ClaimStarting) || view["lastStartFailure"] != refusal {
+			t.Errorf("%s carries state %v and lastStartFailure %v, want starting (written launching) with %q", what, view["state"], view["lastStartFailure"], refusal)
+		}
+		wantTimeKey(t, what, view, "lastStartFailureAt", causeRecordedAt)
+		wantNoKeys(t, what, view, "failure")
+	}
+}

@@ -14,10 +14,18 @@ import (
 )
 
 func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	stands := true
+	stands := d.OwnerStep == nil
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := w.records.Issue(ctx, tx, c.Issue)
 		if err != nil || issue == nil {
+			return err
+		}
+		if d.OwnerStep != nil {
+			if record.OutOfWorkflow(issue.Status) || (d.Generation != 0 && d.Generation != issue.ArchitectGeneration()) {
+				stands = false
+				return nil
+			}
+			stands, err = ownerStepRunsIn(ctx, tx, w.records, *issue, record.NoticeStep(*d.OwnerStep))
 			return err
 		}
 		generation := d.Generation

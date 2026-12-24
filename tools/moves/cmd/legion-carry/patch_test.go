@@ -34,35 +34,29 @@ type patchFixture struct {
 	m                                manifest.Manifest
 }
 
-func patchBinary(t *testing.T) string {
-	t.Helper()
-	bin := testrepo.LegionCarry(t, ".")
-	dropPodEnvironment(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
-	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
-	testrepo.Isolate(t)
-	return bin
+func withoutPodEnv(env []string) []string {
+	return slices.DeleteFunc(env, func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		return strings.HasPrefix(name, "LEGION_") || strings.HasPrefix(name, "GH_") || strings.HasPrefix(name, "GITHUB_") || strings.HasPrefix(name, "OMP_SESSION_") || name == "SSH_AUTH_SOCK" || name == "SSH_ASKPASS"
+	})
 }
 
-func dropPodEnvironment(t *testing.T) {
+func patchCommand(t *testing.T, dir, program string, args ...string) *exec.Cmd {
 	t.Helper()
-	for _, kv := range os.Environ() {
-		name, value, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(name, "GIT_") || strings.HasPrefix(name, "JJ_") || strings.HasPrefix(name, "LEGION_") || strings.HasPrefix(name, "GH_") || strings.HasPrefix(name, "GITHUB_") || strings.HasPrefix(name, "OMP_SESSION_") || name == "SSH_AUTH_SOCK" || name == "SSH_ASKPASS" {
-			t.Setenv(name, value)
-			if err := os.Unsetenv(name); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
+	cmd := exec.Command(program, args...)
+	cmd.Dir = dir
+	home := t.TempDir()
+	cmd.Env = append(testrepo.Env(withoutPodEnv(cmd.Environ())),
+		"HOME="+home,
+		"XDG_CONFIG_HOME="+filepath.Join(home, "config"),
+		"XDG_STATE_HOME="+filepath.Join(home, "state"),
+	)
+	return cmd
 }
 
 func patchCLI(t *testing.T, dir, bin string, want int, args ...string) string {
 	t.Helper()
-	cmd := exec.Command(bin, args...)
-	cmd.Dir = dir
+	cmd := patchCommand(t, dir, bin, args...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
@@ -195,7 +189,8 @@ func requirePatchConflictAt(t *testing.T, dir, path, patchChoice string, interve
 }
 
 func TestPatchCleanApply(t *testing.T) {
-	bin := patchBinary(t)
+	t.Parallel()
+	bin := testrepo.LegionCarry(t, ".")
 	f := newPatchFixture(t, bin, "")
 	f.branch(t, false)
 	patchCLI(t, f.dir, bin, 0, "-C", f.dir, "move")
@@ -206,6 +201,7 @@ func TestPatchCleanApply(t *testing.T) {
 		}
 	}
 	t.Run("immutable registry bytes", func(t *testing.T) {
+		t.Parallel()
 		f := newPatchFixture(t, bin, "")
 		f.branch(t, false)
 		testrepo.Commit(t, f.dir, map[string]string{patchRegistry + "diffs/change.diff": "not a diff\n"}, nil, "branch replacement registry")
@@ -218,6 +214,7 @@ func TestPatchCleanApply(t *testing.T) {
 		}
 	})
 	t.Run("ordered patches and zero object IDs", func(t *testing.T) {
+		t.Parallel()
 		f := newPatchFixture(t, bin, "")
 		testrepo.Write(t, f.dir, map[string]string{"clean.txt": "clean second\n", "added.txt": "new file\n"})
 		testrepo.Git(t, f.dir, "add", "-N", "added.txt")
@@ -237,7 +234,8 @@ func TestPatchCleanApply(t *testing.T) {
 }
 
 func TestPatchRefusesShortIndex(t *testing.T) {
-	bin := patchBinary(t)
+	t.Parallel()
+	bin := testrepo.LegionCarry(t, ".")
 	f := newPatchFixture(t, bin, "")
 	index := regexp.MustCompile(`(?m)^index ([0-9a-f]{40})\.\.([0-9a-f]{40})(.*)$`)
 	headers := index.FindAllString(f.diff, -1)
@@ -312,9 +310,11 @@ func TestPatchRefusesShortIndex(t *testing.T) {
 }
 
 func TestPatchConflictGit(t *testing.T) {
-	bin := patchBinary(t)
+	t.Parallel()
+	bin := testrepo.LegionCarry(t, ".")
 	for _, c := range patchCases() {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			c.check(t, c.carryGit(t, bin))
 		})
 	}
@@ -326,6 +326,7 @@ func TestPatchConflictGit(t *testing.T) {
 		{"later patch in same map renames conflict below default similarity", "--find-renames=1%", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			f := newPatchFixture(t, bin, "")
 			const destination = "renamed.go"
 			testrepo.Git(t, f.dir, "mv", patchFile, destination)
@@ -391,6 +392,7 @@ func TestPatchConflictGit(t *testing.T) {
 		})
 	}
 	t.Run("later patch in same map reverses conflicting line", func(t *testing.T) {
+		t.Parallel()
 		f := newPatchFixture(t, bin, patchFile)
 		testrepo.Write(t, f.dir, map[string]string{
 			patchFile: strings.Replace(testrepo.Read(t, f.dir, patchFile), "const Choice = \"patch-line\"", "const Choice = \"base-line\"", 1),
@@ -408,6 +410,7 @@ func TestPatchConflictGit(t *testing.T) {
 		}
 	})
 	t.Run("target agrees with head probe", func(t *testing.T) {
+		t.Parallel()
 		f := newPatchFixture(t, bin, "")
 		source := strings.Replace(testrepo.Read(t, f.dir, patchFile), "patch-line", "branch-line", 1)
 		source = strings.Replace(source, "main-slot: base", "main-slot: final-target", 1)
@@ -424,6 +427,7 @@ func TestPatchConflictGit(t *testing.T) {
 		}
 	})
 	t.Run("base deletion mismatch stays an error", func(t *testing.T) {
+		t.Parallel()
 		f := newPatchFixture(t, bin, "delete.txt")
 		f.deletionPatch(t)
 		f.branch(t, false)
@@ -437,6 +441,7 @@ func TestPatchConflictGit(t *testing.T) {
 		}
 	})
 	t.Run("settled real path keeps companion", func(t *testing.T) {
+		t.Parallel()
 		checkPatchSettleCompanion(t, bin, false)
 	})
 }
@@ -469,14 +474,17 @@ func (f *patchFixture) patch(t *testing.T, name string, paths ...string) {
 }
 
 func TestPatchConflictJJ(t *testing.T) {
+	t.Parallel()
 	testrepo.RequireJJ(t)
-	bin := patchBinary(t)
+	bin := testrepo.LegionCarry(t, ".")
 	for _, c := range patchCases() {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			c.check(t, c.carryJJ(t, bin))
 		})
 	}
 	t.Run("settled real path keeps companion", func(t *testing.T) {
+		t.Parallel()
 		checkPatchSettleCompanion(t, bin, true)
 	})
 }
@@ -1162,8 +1170,7 @@ func (r patchRun) runNext(t *testing.T, keep func(command string) bool) int {
 		if !keep(quoted[1]) {
 			continue
 		}
-		cmd := exec.Command("sh", "-c", quoted[1])
-		cmd.Dir = r.dir
+		cmd := patchCommand(t, r.dir, "sh", "-c", quoted[1])
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("the Next line's %s: %v\n%s", quoted[1], err, out)
 		}
@@ -1339,7 +1346,8 @@ func replaced(t *testing.T, s string, pairs ...string) string {
 }
 
 func TestPatchOlderBranchBase(t *testing.T) {
-	bin := patchBinary(t)
+	t.Parallel()
+	bin := testrepo.LegionCarry(t, ".")
 	f := newPatchFixture(t, bin, patchFile)
 	f.branch(t, true)
 	f = f.fresh(t)
@@ -1348,9 +1356,11 @@ func TestPatchOlderBranchBase(t *testing.T) {
 }
 
 func TestPatchConflictLaterMap(t *testing.T) {
-	bin := patchBinary(t)
+	t.Parallel()
+	bin := testrepo.LegionCarry(t, ".")
 	for _, name := range []string{"a later rename", "b later removal", "c base-only change", "d head-only change", "e unrelated later map", "f one merge brings both"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			intervening := patchFile
 			if name[0] == 'b' {
 				intervening = "intervening.txt"
@@ -1426,8 +1436,7 @@ func TestPatchConflictLaterMap(t *testing.T) {
 				if start < 0 || end <= start {
 					t.Fatalf("missing hand-merge command: %s", next)
 				}
-				cmd := exec.Command("sh", "-c", next[start+2:end])
-				cmd.Dir = f.dir
+				cmd := patchCommand(t, f.dir, "sh", "-c", next[start+2:end])
 				mergeOut, mergeErr := cmd.CombinedOutput()
 				if mergeErr == nil || testrepo.Git(t, f.dir, "ls-files", "-u") == "" {
 					t.Fatalf("hand merge should stage conflicts: %v\n%s", mergeErr, mergeOut)
@@ -1450,9 +1459,9 @@ func TestPatchConflictLaterMap(t *testing.T) {
 			if len(parts) != 2 || !strings.Contains(parts[0], f.first[:12]) || !strings.Contains(parts[0], "--base '"+f.base+"'") || !strings.Contains(parts[1], target) {
 				t.Fatalf("incorrect two-step recovery:\n%s", next)
 			}
-			t.Setenv("PATH", filepath.Dir(bin)+string(os.PathListSeparator)+os.Getenv("PATH"))
-			first := exec.Command("sh", "-c", parts[0])
-			first.Dir = f.dir
+			commandPath := "PATH=" + filepath.Dir(bin) + string(os.PathListSeparator) + os.Getenv("PATH")
+			first := patchCommand(t, f.dir, "sh", "-c", parts[0])
+			first.Env = append(first.Env, commandPath)
 			firstOut, firstErr := first.CombinedOutput()
 			var exit *exec.ExitError
 			if !errors.As(firstErr, &exit) || exit.ExitCode() != 2 {
@@ -1466,8 +1475,8 @@ func TestPatchConflictLaterMap(t *testing.T) {
 			testrepo.Write(t, f.dir, map[string]string{patchFile: resolved})
 			testrepo.Git(t, f.dir, "add", "--", patchFile)
 			testrepo.Git(t, f.dir, "commit", "-q", "--no-edit")
-			second := exec.Command("sh", "-c", parts[1])
-			second.Dir = f.dir
+			second := patchCommand(t, f.dir, "sh", "-c", parts[1])
+			second.Env = append(second.Env, commandPath)
 			if secondOut, secondErr := second.CombinedOutput(); secondErr != nil {
 				t.Fatalf("second recovery must exit 0: %v\n%s", secondErr, secondOut)
 			}

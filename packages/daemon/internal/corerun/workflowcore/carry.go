@@ -110,6 +110,13 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.flow.TellCloseHolds(ctx, tx, issue)
 	}},
+	workflow.EffectRecordDefect: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		return c.flow.RecordDefect(ctx, tx, issue, claim.Role(f.Defect.Role), f.Defect.Head, f.Defect.Why)
+	}},
 }
 
 func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {

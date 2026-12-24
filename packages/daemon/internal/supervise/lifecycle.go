@@ -49,6 +49,7 @@ const (
 	StartRetroWake StartSpecial = "retro_wake"
 	StartCheckLook StartSpecial = "check_look"
 	StartCheckWake StartSpecial = "check_wake"
+	StartOwnerStep StartSpecial = "owner_step"
 )
 
 type StartFence struct {
@@ -59,6 +60,7 @@ type StartFence struct {
 	RetroRun     RetroRun     `json:"retroRun,omitempty"`
 	CheckLook    CheckLook    `json:"checkLook,omitzero"`
 	LookID       string       `json:"lookId,omitempty"`
+	OwnerStep    OwnerStepRun `json:"ownerStep,omitzero"`
 }
 
 func (start StartWork) kept() StartWork {
@@ -73,8 +75,13 @@ func (start StartWork) ownsWork() bool {
 var ErrStartLeft = errors.New("this start's step no longer stands: its run ended, its task is held, or its phase or generation changed")
 
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
-	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask,
-		Role: start.Fence.Role, Entry: start.Fence.Entry, ReportedJoin: start.Fence.ReportedJoin})
+	d := Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask,
+		Role: start.Fence.Role, Entry: start.Fence.Entry, ReportedJoin: start.Fence.ReportedJoin}
+	if start.Fence.Special == StartOwnerStep {
+		step := start.Fence.OwnerStep
+		d.OwnerStep = &step
+	}
+	holds, err := m.stepStands(ctx, d)
 	if err != nil {
 		return err
 	}
@@ -106,6 +113,12 @@ func (m *Machine) specialStartHolds(ctx context.Context, start StartWork) (bool,
 		if fence.CheckLook.Look != 0 || fence.CheckLook.OpenedAt.IsZero() || fence.Role == "" {
 			return false, nil
 		}
+	case StartOwnerStep:
+		step := fence.OwnerStep
+		if fence.Role != claim.RoleArchitect || start.Phase == "" || step.Task == "" || step.Kind == "" || step.Starts <= 0 {
+			return false, nil
+		}
+		return m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, Role: fence.Role, OwnerStep: &step})
 	default:
 		return false, nil
 	}

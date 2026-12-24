@@ -153,6 +153,7 @@ func TestTheWayBackOfPhaseWorkRevisionRemovesUnjudgeableEvidence(t *testing.T) {
 	applyVersion(t, st, backgroundSinceVersion)
 	applyVersion(t, st, claimsReleaseStoppedVersion)
 	applyVersion(t, st, terminalCapabilityHashVersion)
+	applyVersion(t, st, deliveryPluginContractFloorVersion)
 	applyVersion(t, st, relaunchOwedVersion)
 	applyVersion(t, st, launchFromVersion)
 	applyVersion(t, st, startFenceVersion)

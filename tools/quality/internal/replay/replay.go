@@ -1,6 +1,3 @@
-// Package replay runs the two stops, the census stop (//.github/scripts:quality_class_census) and
-// the ShellCheck error gate (//.github/scripts:shellcheck_tree), over the pull requests that
-// merged into a branch in a window of time, so a stop's cost is measured before it is turned on.
 package replay
 
 import (
@@ -24,9 +21,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/textout"
 )
 
-// ShellCheck runs the gate's ShellCheck, --norc --severity=error, over files (paths relative to
-// dir), one process per file, and returns their findings. `quality replay` runs tools.ShellCheck,
-// whose container runs one process for each file.
 type ShellCheck func(ctx context.Context, dir string, files []string) ([]diag.Finding, error)
 
 const (
@@ -35,7 +29,6 @@ const (
 	shellCheckAloneBytes = 409600
 )
 
-// Options is one replay.
 type Options struct {
 	Repo         string
 	Ref          string
@@ -47,7 +40,6 @@ type Options struct {
 	Out          io.Writer
 }
 
-// Refusal is one pull request a stop refuses.
 type Refusal struct {
 	PullRequest int
 	Commit      string
@@ -57,7 +49,6 @@ type Refusal struct {
 	Present     int
 }
 
-// Result is what a replay read and refused.
 type Result struct {
 	Start             string
 	Commits           int
@@ -80,7 +71,6 @@ type change struct {
 
 var prNumber = regexp.MustCompile(`\(#(\d+)\)\s*$`)
 
-// Run replays the stops of opts.Stops and prints what it read and refused to opts.Out.
 func Run(ctx context.Context, opts Options) (Result, error) {
 	var res Result
 	commits, err := windowCommits(ctx, opts)
@@ -166,10 +156,6 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	return res, nil
 }
 
-// StartCensus is the census as it would have been at a window's start: a line whose pattern holds
-// a "/" and none of "*", "?" and "[" names one path, and stays only if exists says that path was
-// there; every other line stays, a literal pattern with no "/" too, since Git matches it at any
-// depth.
 func StartCensus(head []byte, exists func(path string) bool) []byte {
 	var out bytes.Buffer
 	for _, line := range strings.SplitAfter(string(head), "\n") {
