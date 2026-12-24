@@ -75,3 +75,48 @@ func TestAPullRequestThatLeavesTheQueuePublishesItsFinalizationOncePerExit(t *te
 		t.Fatalf("a second exit of the same head published %d left_queue events and %d obligations in all, want 2 and 2", published, owed)
 	}
 }
+
+func TestADequeueEnvelopeThroughIntakePublishesLeftQueueOnlyWhenItIsNoMerge(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	for index, row := range []struct {
+		reason    string
+		published int
+	}{{"CI_FAILURE", 1}, {"MERGE", 0}} {
+		number := 91 + index
+		issue := seedGadgetsIssue(t, ctx, pool, number)
+		if _, err := pool.Exec(ctx, `insert into issue_engine_state (issue_key, mode) values ($1, 'a2')`, issue); err != nil {
+			t.Fatal(err)
+		}
+		pull := firstSourcePull{title: issue + " the work", branch: "legion/" + issue, commits: []string{"Do the work"}}
+		fake := newFakeGitHub(t)
+		serveFirstSourcePull(t, fake, number, &pull)
+		intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+		settings := DeliverySettings{DeployRepo: "acme/widgets", PopulationAuthors: []string{"octocat"}}
+		if _, err := intake.handlePullRequestEnvelope(ctx, &settings, firstSourceEnvelope(t, number, "opened", pull)); err != nil {
+			t.Fatalf("handle the opened envelope of #%d: %v", number, err)
+		}
+		if opened := readHead(t, ctx, pool, gadgetsRepo, number); creditedTo(opened.IssueKey) != issue {
+			t.Fatalf("the opened envelope credited #%d to %q, want %s", number, creditedTo(opened.IssueKey), issue)
+		}
+		pull.updated = "2026-11-28T13:05:00Z"
+		dequeued := envelopePayload(t, map[string]any{
+			"action": "dequeued", "reason": row.reason, "repository": map[string]any{"full_name": gadgetsRepo},
+			"pull_request": firstSourcePullJSON(number, pull),
+		})
+		if dequeued["action"] != "dequeued" || dequeued["reason"] != row.reason {
+			t.Fatalf("the envelope reads action %q and reason %q, want dequeued and %s", dequeued["action"], dequeued["reason"], row.reason)
+		}
+		if _, err := intake.handlePullRequestEnvelope(ctx, &settings, dequeued); err != nil {
+			t.Fatalf("handle the dequeued envelope of #%d: %v", number, err)
+		}
+		var published int
+		if err := pool.QueryRow(ctx, `select count(*) from events where issue_key = $1 and type = $2 and payload->>'outcome' = $3`,
+			issue, engineevent.EventPullRequestFinalized, finalizedLeftQueue).Scan(&published); err != nil {
+			t.Fatal(err)
+		}
+		if published != row.published {
+			t.Errorf("a dequeue of #%d with reason %s published %d left_queue finalizations, want %d", number, row.reason, published, row.published)
+		}
+	}
+}
