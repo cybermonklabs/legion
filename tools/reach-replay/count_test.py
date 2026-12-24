@@ -105,6 +105,18 @@ class Summary(unittest.TestCase):
     def test_positive_control_missing_a_result(self):
         self.bep("positive", ["//a:one", "//a:two", *EXTERNAL])
         self.assert_unknown("positive control short by 1 of 3 (0 served from cache, 1 with no result)")
+        out = run_count("summary", self.out, "main")
+        self.assertIn("\n//b:three\n", out)
+
+    def test_positive_control_missing_external_result(self):
+        self.bep("positive", ["//a:one", "//a:two", "//b:three"])
+        self.assert_unknown("positive control: 1 selected labels have no result")
+        self.assertIn("-- positive control: no result (1)\n//c:outside\n",
+                      run_count("summary", self.out, "main"))
+
+    def test_positive_control_rejects_unselected_result(self):
+        self.bep("positive", [*POPULATION, "//other:unexpected"])
+        self.assert_unknown("positive control: 1 result labels outside population")
 
     def test_empty_external_list(self):
         self.write("external.txt", "")
@@ -130,7 +142,7 @@ class Summary(unittest.TestCase):
     def test_edit_lost_a_result(self):
         self.bep("e01", ["//a:one", *EXTERNAL], cached=["//a:two"])
         self.bep("r01", ["//a:one", *EXTERNAL], cached=["//a:two"])
-        self.assert_unknown("edit: 1 tests built at the base have no result", base_unknown=False)
+        self.assert_unknown("edit: 1 selected labels have no result", base_unknown=False)
 
     def test_edit_run_did_not_end(self):
         self.bep("e01", ["//a:one", *EXTERNAL], cached=["//a:two", "//b:three"], exit_name=None)

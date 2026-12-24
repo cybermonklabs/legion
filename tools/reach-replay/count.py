@@ -118,6 +118,21 @@ def read_edits(path):
     return [tuple(line.split("\t", 2)) for line in read_lines(path)]
 
 
+def check_coverage(name, run, population, external, reasons, details):
+    if run.problem:
+        reasons.append(f"{name}: {run.problem}")
+    results = set(run.results)
+    for what, labels in (
+        ("selected labels have no result", population - results),
+        ("result labels outside population", results - population),
+        ("external labels served from cache", (external & results) - run.ran()),
+    ):
+        if labels:
+            reasons.append(f"{name}: {len(labels)} {what}")
+            title = "no result" if what == "selected labels have no result" else what
+            details.append((f"{name}: {title}", sorted(labels)))
+
+
 def summary(out, label):
     out = Path(out)
     status = read_status(out / f"{label}-status.txt")
@@ -140,12 +155,14 @@ def summary(out, label):
             reasons.append(f"external query: {status.get('external_exit', 'not run')}")
         elif not external:
             reasons.append("external list is empty")
+        if external - population:
+            reasons.append("external list contains labels outside population")
+            details.append(("external outside population", sorted(external - population)))
         base = Run(out / f"{label}-base.bep.json")
         again = Run(out / f"{label}-base-again.bep.json")
         positive = Run(out / f"{label}-positive.bep.json")
         for name, run in (("base build", base), ("unchanged rerun", again), ("positive control", positive)):
-            if run.problem:
-                reasons.append(f"{name}: {run.problem}")
+            check_coverage(name, run, population, external, reasons, details)
         if not again.problem:
             built = set(again.results)
         if not base.problem and not again.problem:
@@ -165,7 +182,6 @@ def summary(out, label):
                 reasons.append(f"positive control short by {len(short)} of {len(cacheable)} "
                                f"({len(served)} served from cache, {len(absent)} with no result)")
                 details.append(("positive control: served from cache", served))
-                details.append(("positive control: no result", absent))
 
     verdict = "OK" if not reasons else "UNKNOWN: " + "; ".join(reasons)
     print(f"BASE {label} {sha} population={len(population)} external={len(external)} "
@@ -181,20 +197,14 @@ def summary(out, label):
             edit = Run(out / f"{label}-e{number}.bep.json")
             revert = Run(out / f"{label}-r{number}.bep.json")
             for name, run in (("edit", edit), ("revert", revert)):
-                if run.problem:
-                    edit_reasons.append(f"{name}: {run.problem}")
-                    continue
-                lost = sorted(built - set(run.results))
-                if lost:
-                    # A test the edit kept from building is in neither run's count, so the revert
-                    # control cannot see it.
-                    edit_reasons.append(f"{name}: {len(lost)} tests built at the base have no result")
-                    details.append((f"{path}: {name}: no result", lost))
+                phase_details = []
+                check_coverage(name, run, population, external, edit_reasons, phase_details)
+                details.extend((f"{path}: {title}", labels) for title, labels in phase_details)
             if not edit.problem and not revert.problem:
-                edited = edit.ran() - external
-                reverted = revert.ran() - external
+                edited = edit.ran() & cacheable
+                reverted = revert.ran() & cacheable
                 numbers = {"cacheable": len(edited), "public": len(public(edited)),
-                           "external": len(edit.ran() & external), "revert": len(reverted)}
+                           "external": len(edit.ran() & external & population), "revert": len(reverted)}
                 if edited != reverted:
                     edit_reasons.append(f"revert differs ({len(edited - reverted)} in the edit's run "
                                         f"only, {len(reverted - edited)} in the revert's only)")

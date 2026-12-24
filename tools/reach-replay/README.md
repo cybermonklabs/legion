@@ -73,10 +73,12 @@ verdict is `UNKNOWN: <reasons>`, never 0, and the counts still print beside it.
 The base is UNKNOWN, and with it every edit of the base, when:
 
 - the checkout fails, the population query fails, or the population is empty;
-- the external query fails, or the external list is empty while the population has tests;
+- the external query fails, or the external list is empty or contains labels outside the population;
 - the `base`, `base-again` or `positive` run cannot be counted (see below);
 - `base-again` reruns a cacheable test that had a result in `base`: a key that changes with no change
   would add that test to every edit's count and to its revert's alike;
+- any base phase lacks a selected label, reports a result outside the population, or serves an
+  external label from cache; the summary lists the labels;
 - the positive control falls short: its run must rerun every cacheable test of the population
   (population less external). The reason splits the shortfall into tests served from the cache and
   tests with no result, such as tests that do not build.
@@ -85,8 +87,8 @@ An edit is UNKNOWN, besides its base's reasons, when:
 
 - it was not made (reason as above);
 - its run or its revert's run cannot be counted;
-- a test with a result in `base-again` has none in its run or its revert's run: a test the edit kept
-  from building is in neither count, so the revert control cannot see it;
+- its run or its revert lacks a selected label, reports a result outside the population, or serves
+  an external label from cache;
 - the revert control fails: the revert's run must rerun exactly the cacheable tests the edit's run
   did, since Bazel's local action cache keeps one key per test, the last one run.
 
@@ -105,6 +107,7 @@ Under `$SCRATCH/out`, for each base label:
 | `<label>-external.query`, `.txt`, `.err` | the same for the external tests |
 | `<label>-<phase>.bep.json`, `.log`, `.count.txt` | each run's BEP, Bazel's output and its count, for the phases `base`, `base-again`, `eNN`, `rNN` and `positive` |
 | `<label>-edits.tsv` | `NN`, path, and `applied` or why the edit was not made |
+| `<label>-phases.tsv` | phase, Bazel exit code and elapsed Bazel wall seconds (includes building; no test bodies) |
 | `<label>-summary.txt` | `count.py summary`'s output |
 
 A count file starts `given <n> results <n> no-result <n>`, `run <n>: cacheable <n> (public <n>),
