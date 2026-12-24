@@ -638,27 +638,21 @@ Pass `--public` only when Legion works repositories under more than one owner: t
 account can install them.
 An install of the Envoy App sends that account's repository events to your listener and adds an
 installation that Dispatch searches.
-An install of a role App counts as every other installation of it does, because the daemon
-keeps no list of owners, but it gives a role a directory only where a repository of the role's
-claim is of the account.
-An account that installs the implement App gets a directory with that App's write token in the
-gh bundle of each role that acts as that App and whose claim names a repository of the account,
-from the next bundle the daemon builds: the implementer, the merger and each role of an issue's
-plan of type `implementation`.
-An install of the review App gives each other such role that App's token the same way, and the
-controller its read-only one where a live issue of the project is on a repository of the account.
-Once a live issue of the project is on a repository of the account, the account's name joins the
-owners that each later launch of that App's roles is told in the `Legion addressing` line of its
-prompt.
+Each role App installation can give a role's bundle a credential for that account. The issue
+does not have to name a repository of the account. The implementer, the merger and each plan
+role of type `implementation` use the implement App. Other roles use the review App. The
+controller uses a read-only credential.
 Under the tmux runtime a running pane holds the new directory within a minute, at the daemon's
 next refresh.
 Under `runtime: kubernetes` the bundle is each role's Secret, and each role of a pod projects the
 directories of its own bundle as they were at the pod's creation.
-So each live issue pod keeps running without that directory: an owner the pod lacks opens no
-update round, and the issue's next pod, made after the pod's idle release, projects the new
-directory.
-The controller's pod runs the review App alone and no round covers it: after the review App's
-install on an account a live issue's repository is of, it is replaced at its next launch.
+An issue launch names the owners for which its slot can use credentials in the pod it starts
+in. A new installation of the slot's App does not open an update round. The next pod mounts
+the new owner's files. If the slot changes Apps and lacks an owner of its new App, an update
+round replaces the pod. A pod made under narrowed credentials also opens a round if its slot
+lacks an owner of its current App.
+The controller has no update round. The daemon replaces its pod at the next launch when the
+review App gains an owner that the pod lacks.
 An uninstall opens no round and replaces no pod: the next bundle holds no directory for the
 account, a pane loses its directory at the next refresh, and a running pod keeps one that the
 daemon refreshes no more.
