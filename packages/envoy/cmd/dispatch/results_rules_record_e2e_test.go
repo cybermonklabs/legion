@@ -453,6 +453,11 @@ func (s *rulesServerEvent) ciSettled(t *testing.T, issue string, number int, hea
 			info.NumPending == 0 && info.NumAckPending == 0
 	})
 	s.listener.awaitCIApplied(t)
+	s.awaitMarksTaken(t, issue)
+}
+
+func (s *rulesServerEvent) awaitMarksTaken(t *testing.T, issue string) {
+	t.Helper()
 	testwait.Until(t, "the check states settler to take every mark of "+issue, func() (string, bool) {
 		var marks int
 		err := s.database.Pool.QueryRow(t.Context(), `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&marks)

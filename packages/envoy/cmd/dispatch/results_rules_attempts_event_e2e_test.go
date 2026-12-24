@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -557,11 +556,7 @@ func TestResultsRulesRecordEachWorkflowRunAttemptInEventMode(t *testing.T) {
 		issue := server.attemptsIssue(t, "A head of a dispatched run alone", attemptsCICheckEvent("c-build", attemptsBuildEvent))
 		server.openPullRequest(t, issue, rulesRepoEvent, dispatched, dispatchedHead)
 		server.postRunsAndSuites(t, dispatchedHead, dispatched, []map[string]any{dispatchedRun})
-		testwait.Until(t, "the check states settler to take every mark of "+issue, func() (string, bool) {
-			var marks int
-			err := server.database.Pool.QueryRow(t.Context(), `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&marks)
-			return fmt.Sprintf("check_states_owed holds %d marks of %s (%v)", marks, issue, err), err == nil && marks == 0
-		})
+		server.awaitMarksTaken(t, issue)
 		if stored, found := server.storedState(t, issue, rulesRepoEvent, dispatchedHead, "c-build"); !found || !stored.equal(attemptsUnreadEvent) {
 			t.Errorf("once the settler took every mark of %s, the stored state of c-build at %s is %+v (found %t), want %+v: its run completed and its suite's event is not known",
 				issue, dispatchedHead, stored, found, attemptsUnreadEvent)
