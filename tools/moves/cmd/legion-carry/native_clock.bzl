@@ -47,6 +47,26 @@ def _git(rctx, git, *args):
 def _blob(rctx, git, path):
     return _git(rctx, git, "cat-file", "blob", "%s:%s" % (_COMMIT, path))
 
+def _buildozer_archive(rctx, lock):
+    """The buildozer binary that `bazel mod tidy` downloads for this machine, from the pins of the buildozer module the lock selects."""
+    modules = sorted([
+        (tuple([int(part) for part in url.split("/")[-2].split(".")]), url)
+        for url in lock["registryFileHashes"]
+        if url.startswith("https://bcr.bazel.build/modules/buildozer/") and url.endswith("/MODULE.bazel")
+    ])
+    if not modules:
+        fail("%s: the lock names no buildozer module" % _WHAT)
+    url = modules[-1][1]
+    rctx.download(url = url, sha256 = lock["registryFileHashes"][url], output = "buildozer.MODULE.bazel")
+    pins = rctx.read("buildozer.MODULE.bazel").partition("buildozer_binary.buildozer(")[2]
+    rctx.delete("buildozer.MODULE.bazel")
+    arch = {"aarch64": "arm64", "amd64": "amd64", "arm64": "arm64", "x86_64": "amd64"}[rctx.os.arch]
+    sha256 = pins.partition('"linux-%s": "' % arch)[2].partition('"')[0]
+    version = pins.partition('version = "')[2].partition('"')[0]
+    if not sha256 or not version:
+        fail("%s: %s pins no linux-%s buildozer binary" % (_WHAT, url, arch))
+    return ("https://github.com/bazelbuild/buildtools/releases/download/v%s/buildozer-linux-%s" % (version, arch), sha256)
+
 def _native_clock_inputs_impl(rctx):
     git = rctx.which("git")
     if not git:
@@ -57,13 +77,15 @@ def _native_clock_inputs_impl(rctx):
     if tree != _TREE:
         fail("%s: commit %s has tree %s, not %s" % (_WHAT, _COMMIT, tree, _TREE))
 
+    lock = json.decode(_blob(rctx, git, "MODULE.bazel.lock"))
     cache = repository_cache(
         rctx,
         _WHAT,
-        lock = json.decode(_blob(rctx, git, "MODULE.bazel.lock")),
+        lock = lock,
         go_work = _blob(rctx, git, "go.work"),
         bazelversion = _blob(rctx, git, ".bazelversion"),
         ci_tools = _blob(rctx, git, ".github/ci-tools.yaml"),
+        archives = [_buildozer_archive(rctx, lock)],
     )
     rctx.file("go-sdk.txt", cache.go_sdk + "\n", executable = False)
     list_repository_cache(rctx, _WHAT)
