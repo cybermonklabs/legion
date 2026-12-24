@@ -90,6 +90,7 @@ go_test(
         "lost_test.go",
         "merge_contract_test.go",
         "merge_projection_test.go",
+        "merged_failure_reload_test.go",
         "minted_test.go",
         "moves_test.go",
         "owed_test.go",

@@ -201,12 +201,18 @@ func completionFindings(ctx context.Context, tx pgx.Tx, issue string, row workfl
 		from core_events e
 		cross join lateral jsonb_array_elements(nullif(e.effects, 'null'::jsonb)) ended(effect)
 		cross join lateral jsonb_array_elements(nullif(e.effects, 'null'::jsonb)) finding(effect)
-		where e.core = $1 and e.subject = $2 and e.at = $8::bigint
+		where e.core = $1 and e.subject = $2 and e.at >= $8::bigint
 		and ended.effect->'Workflow' @> jsonb_build_object('Kind', 'end_step', 'Step', jsonb_build_object(
 			'Task', $3::text, 'Place', $4::bigint, 'Role', $5::text, 'Claim', $6::text,
 			'Record', $7::text, 'Result', 'failed', 'ReturnedTo', 0))
 		and finding.effect #>> '{Workflow,Kind}' = 'record_defect'
-		and finding.effect #>> '{Workflow,Defect,Role}' = $5::text`,
+		and finding.effect #>> '{Workflow,Defect,Role}' = $5::text
+		and not exists (select 1 from core_events later
+			cross join lateral jsonb_array_elements(nullif(later.effects, 'null'::jsonb)) again(effect)
+			where later.core = $1 and later.subject = $2 and later.at >= e.at
+			and again.effect->'Workflow' @> jsonb_build_object('Kind', 'end_step', 'Step', jsonb_build_object(
+				'Task', $3::text, 'Place', $4::bigint, 'Role', $5::text, 'Claim', $6::text, 'Record', $7::text))
+			and (again.effect #>> '{Workflow,ID}')::bigint > (ended.effect #>> '{Workflow,ID}')::bigint)`,
 		Name, issue, row.Task, row.Place, row.Role, row.Claim, row.Record, int64(row.Completed))
 	if err != nil {
 		return nil, err
