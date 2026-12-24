@@ -20,7 +20,7 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
 	const bucket = "envoy_replicated_conflict_test"
-	opened, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
+	kv, err := EnsureKeyValue(t.Context(), conn, deadlineHandles(t, conn, js), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3, History: 5})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
@@ -29,11 +29,14 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 	if err != nil {
 		t.Fatalf("open JetStream with a short wait: %v", err)
 	}
-	legacy, err := shortJS.KeyValue(bucket)
-	if err != nil {
-		t.Fatalf("open the bucket with a short wait: %v", err)
-	}
-	kv := NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
+	shortLegacy := testwait.Until(t, "an open of the bucket with a short wait to be answered", func() (nats.KeyValue, bool) {
+		handle, err := shortJS.KeyValue(bucket)
+		if err != nil && !unanswered(err) {
+			t.Fatalf("open the bucket with a short wait: %v", err)
+		}
+		return handle, err == nil
+	})
+	short := NewKeyValue(shortLegacy, kv.WatchHandle(), kv.Streams())
 	for _, row := range []struct {
 		name      string
 		key       string
@@ -41,7 +44,7 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 		keyExists bool
 	}{
 		{"a create of the key", "create", func(key string, _ uint64) error {
-			_, err := kv.Create(key, []byte("x"))
+			_, err := short.Create(key, []byte("x"))
 			return err
 		}, true},
 		{"an update at the key's revision", "update", func(key string, revision uint64) error {
@@ -56,7 +59,7 @@ func TestAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.
 		}, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			revision := testnats.PutFixture(t, row.key, opened.WatchHandle(), row.key, []byte("v"))
+			revision := testnats.PutFixture(t, row.key, kv.WatchHandle(), row.key, []byte("v"))
 			release := cluster.HoldReplicatingWrite(t, "KV_"+bucket, "$KV."+bucket+"."+row.key)
 			err := row.write(row.key, revision)
 			release()
@@ -82,18 +85,18 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
-	info, err := js.StreamInfo("KV_" + bucket)
+	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the bucket: %v", err)
+	}
+	info, err := bucketJS.StreamInfo("KV_" + bucket)
 	if err != nil {
 		t.Fatalf("read the bucket's stream: %v", err)
 	}
 	undirected := info.Config
 	undirected.AllowDirect = false
-	testnats.UpdateStream(t, js, undirected)
+	testnats.UpdateStream(t, bucketJS, undirected)
 	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
-	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream for the bucket: %v", err)
-	}
 	legacy, err := bucketJS.KeyValue(bucket)
 	if err != nil {
 		t.Fatalf("open the bucket with no direct gets: %v", err)
@@ -122,7 +125,7 @@ func TestACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *t
 	if entry, err := kv.Get("marked"); !errors.Is(err, nats.ErrKeyNotFound) {
 		t.Fatalf("read the key after the race = %v, %v; want nats.ErrKeyNotFound, the key still deleted", entry, err)
 	}
-	last, err := js.GetLastMsg("KV_"+bucket, "$KV."+bucket+".marked")
+	last, err := bucketJS.GetLastMsg("KV_"+bucket, "$KV."+bucket+".marked")
 	if err != nil {
 		t.Fatalf("read the key's last record: %v", err)
 	}
