@@ -99,6 +99,13 @@
 #                 relfilenode, resolved in the measured database while it has it, and kept by
 #                 those numbers where it is not (another database's, or one dropped).
 #                 No grouping identifies the emitting process.
+#                 Then the claims phase, which no check judges: after the quiet gate again, 60
+#                 writes on an open unclaimed issue of the largest project as person-0, a claim
+#                 (POST /api/v1/issues/{key}/claim) and then its release (DELETE), one every 6 s,
+#                 production's busiest minute (claims_rate_source); it writes claims.json and
+#                 claims.md: the updates and heap-only updates of issues over the phase, read as the
+#                 kinds are, and the request lines' elapsed_ms of the claims and of the releases at
+#                 p50, p95 and p99.
 #                 A write not answered 2xx fails the run, naming its kind. From the snapshots, the step's
 #                 dispatch.log and the kinds phase it writes heap-only.json, one object: the run,
 #                 the side, the commits, the PostgreSQL version, the
@@ -3178,7 +3185,89 @@ kinds_summary() {
         issues_hot_updates_per_append: (.append.issues_hot_updates / .append.writes)}'
 }
 
+claims_writes=60
+claims_every_s=6
+claims_rate_source="production's busiest minute in the 24 hours from 2026-11-30T04:00Z, 04:56Z, carried 10 claim writes; that day carried 745 (711 POST and 34 DELETE /api/v1/issues/{key}/claim, read with gcloud logging read from the dispatch-requests view)"
 
+claims_pick() {
+  claims_key=$(stack_psql dispatch -c "select key from issues where project_key = '$kinds_project' and status <> 'done'
+      and claimed_by is null and not ('legion' = any(labels))
+      and key not in ('$kinds_append_key', '$kinds_status_key', '$kinds_rank_key', '$kinds_rank_anchor')
+      order by number limit 1") || fail "could not read an open unclaimed issue of $kinds_project for the claims phase"
+  [[ $claims_key =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || fail "$kinds_project holds no open unclaimed issue for the claims phase"
+}
+
+claim_write() {
+  local dir=$1 i=$2 method=POST what=claim status seconds
+  if ((i % 2)); then
+    method=DELETE what=release
+  fi
+  read -r status seconds < <(curl -sS --max-time 60 -X "$method" -H 'Accept: application/json' -H 'Content-Type: application/json' \
+    -H "X-Dispatch-User: $kinds_person" -A "issue-list-run/claims-$what" --data-binary '{}' -o "$dir/body" \
+    -w '%{http_code} %{time_total}\n' "http://127.0.0.1:$dispatch_port/api/v1/issues/$claims_key/claim" </dev/null 2>>"$dir/curl.err" || true)
+  printf '%s\t%s\t%s\t%s\n' "$what" "$i" "${status:-000}" "${seconds:-0}" >>"$dir/writes.tsv"
+  [[ ${status:-000} =~ ^2[0-9][0-9]$ ]] ||
+    printf '%s write %s: %s %s\n' "$what" "$((i + 1))" "${status:-000}" "$(head -c 300 "$dir/body" 2>/dev/null | tr '\n' ' ')" >>"$dir/refused.txt"
+}
+
+heap_only_claims() {
+  local dir=$out/claims i started
+  mkdir -p -- "$dir"
+  : >"$dir/settle.jsonl"
+  : >"$dir/readings.jsonl"
+  : >"$dir/writes.tsv"
+  : >"$dir/after.jsonl"
+  claims_pick
+  note "claims: $claims_writes writes on $claims_key as $kinds_person, a claim and then its release, one every $claims_every_s s"
+  kinds_wait_quiet "$dir"
+  kind_reading "$dir/readings.jsonl" claims before
+  started=$(date +%s.%N)
+  for ((i = 0; i < claims_writes; i++)); do
+    sleep "$(awk -v s="$started" -v i="$i" -v e="$claims_every_s" -v now="$(date +%s.%N)" 'BEGIN { d = s + i * e - now; print (d > 0 ? d : 0) }')"
+    claim_write "$dir" "$i"
+  done
+  kind_after "$dir" claims
+}
+
+claims_report() {
+  local dir=$out/claims
+  grep -o 'user_agent=issue-list-run/claims-[a-z]* status=[0-9]* elapsed_ms=[0-9]*' "$out/kinds-dispatch.log" |
+    awk '{ split($1, u, "claims-"); split($3, e, "="); print u[2] "\t" e[2] }' >"$dir/server.tsv" ||
+    fail "the kinds phase's dispatch.log holds no request line of the claims phase (kinds-dispatch.log)"
+  jq -n --slurpfile readings "$dir/readings.jsonl" --rawfile writes "$dir/writes.tsv" --rawfile server "$dir/server.tsv" \
+    --arg run "$run" --arg side "$side" --arg dispatch "$dispatch_commit" --arg issue "$claims_key" --arg person "$kinds_person" \
+    --argjson every "$claims_every_s" --arg source "$claims_rate_source" '
+    def rank($p): if length == 0 then null else sort | .[(($p * length) | ceil) - 1] end;
+    def times: {requests: length, p50_ms: rank(0.5), p95_ms: rank(0.95), p99_ms: rank(0.99), max_ms: max};
+    (reduce $readings[] as $r ({}; .[$r.when] = $r)) as $at
+    | [$writes | split("\n")[] | select(. != "") | split("\t") | {what: .[0], status: .[2]}] as $sent
+    | [$server | split("\n")[] | select(. != "") | split("\t") | {what: .[0], ms: (.[1] | tonumber)}] as $lines
+    | ($at.after.n_tup_upd - $at.before.n_tup_upd) as $updates
+    | ($at.after.n_tup_hot_upd - $at.before.n_tup_hot_upd) as $hot
+    | {run: $run, side: $side, dispatch_commit: $dispatch, issue: $issue, person: $person,
+       rate: {every_s: $every, per_minute: (60 / $every), source: $source},
+       writes: ($sent | length), answers: ($sent | group_by(.status) | map({key: .[0].status, value: length}) | from_entries),
+       span_s: ($at.after.epoch - $at.before.epoch),
+       issues_updates: $updates, issues_hot_updates: $hot,
+       heap_only_share: (if $updates > 0 then $hot / $updates else null end),
+       events_inserts: ($at.after.events_n_tup_ins - $at.before.events_n_tup_ins),
+       server: {claim: ([$lines[] | select(.what == "claim") | .ms] | times),
+         release: ([$lines[] | select(.what == "release") | .ms] | times),
+         both: ([$lines[].ms] | times)}}' >"$out/claims.json" ||
+    fail "could not compute claims.json from the claims phase's readings (claims/)"
+  jq -r '"# The claims phase, run \(.run), the \(.side)\n",
+    "Dispatch \(.dispatch_commit). \(.writes) writes on \(.issue) as \(.person), a claim (POST /api/v1/issues/{key}/claim) and then its release (DELETE), one every \(.rate.every_s) s (\(.rate.per_minute) a minute: \(.rate.source)), on the database the kinds phase left, after its quiet gate.\n",
+    "| Writes | Answers | Updates of issues | Heap-only updates | Heap-only share | Events inserted |",
+    "| --- | --- | --- | --- | --- | --- |",
+    "| \(.writes) | \(.answers | tojson) | \(.issues_updates) | \(.issues_hot_updates) | \(if .heap_only_share == null then "-" else (.heap_only_share * 10000 | round / 100 | tostring) + "%" end) | \(.events_inserts) |\n",
+    "Server time, the request line'"'"'s elapsed_ms:\n",
+    "| Route | Requests | p50 ms | p95 ms | p99 ms | max ms |",
+    "| --- | --- | --- | --- | --- | --- |",
+    (.server | to_entries[] | "| \(.key) | \(.value.requests) | \(.value.p50_ms) | \(.value.p95_ms) | \(.value.p99_ms) | \(.value.max_ms) |")' "$out/claims.json" >"$out/claims.md"
+  tar -C "$out" -czf "$out/claims.tgz" claims
+  upload "$out/claims.json" "$out/claims.md" "$out/claims.tgz"
+  [ ! -s "$dir/refused.txt" ] || fail "the claims phase: writes not answered 2xx; the first, $(head -n 1 "$dir/refused.txt") (claims.tgz)"
+}
 
 
 
@@ -3240,7 +3329,9 @@ heap_only_kinds() {
              rank: {request: "PATCH /api/v1/issues/\($rank)", issue: $rank, after_and_before: $anchor}}}' >"$dir/meta.json"
   note "kinds: $kind_writes writes of each kind as $kinds_person: append on $kinds_append_key, create in $kinds_project, status of $kinds_status_key (${kinds_statuses[*]}), rank of $kinds_rank_key after and before $kinds_rank_anchor; $(if $kinds_walinspect; then echo "pg_walinspect reads each kind's records by resource manager and by relation"; else echo "no pg_walinspect, so autovacuum is off on ${autovacuum_off[*]}"; fi)"
   kinds_measure "$dir"
+  heap_only_claims
   logged kinds-stop "$lt/stack.sh" stop dispatch || fail "stack.sh stop dispatch after the kinds phase failed (kinds-stop.log)"
+  claims_report
   kinds_wal_stats "$dir"
   if $kinds_walinspect; then
     stack_psql dispatch -c "select pg_drop_replication_slot('$kinds_slot')" >/dev/null || fail "could not drop the replication slot $kinds_slot"
