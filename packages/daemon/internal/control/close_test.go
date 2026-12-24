@@ -21,12 +21,15 @@ func TestCloseWaitsForTheServingGoroutineBeforeReleasingTheSocket(t *testing.T) 
 		t.Fatal(err)
 	}
 	gate := make(chan struct{})
+	var opened sync.Once
+	open := func() { opened.Do(func() { close(gate) }) }
+	t.Cleanup(func() { _ = listener.Close(); open() })
 	done := make(chan struct{})
 	s := &Server{server: &http.Server{}, listener: listener, done: done}
 	go func() { <-gate; _ = s.server.Serve(listener); close(done) }()
 	closed := make(chan error, 1)
 	go func() { closed <- s.Close() }()
-	testwait.Eventually(t, "Close to remove the socket", func() bool {
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "Close to remove the socket", func() bool {
 		_, err := os.Lstat(path)
 		return os.IsNotExist(err)
 	})
@@ -35,7 +38,7 @@ func TestCloseWaitsForTheServingGoroutineBeforeReleasingTheSocket(t *testing.T) 
 		t.Fatalf("Close returned before Serve finished: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
-	close(gate)
+	open()
 	if err := <-closed; err != nil {
 		t.Fatal(err)
 	}

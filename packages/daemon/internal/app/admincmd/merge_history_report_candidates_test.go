@@ -538,6 +538,7 @@ func TestMergeHistoryCensusWaitsForTheSlot(t *testing.T) {
 	if err != nil || !taken {
 		t.Fatalf("hold the merge read slot from a second pool: taken=%v err=%v", taken, err)
 	}
+	t.Cleanup(func() { slot.Release(context.Background()) })
 
 	type result struct {
 		code   int
@@ -557,8 +558,10 @@ func TestMergeHistoryCensusWaitsForTheSlot(t *testing.T) {
 			t.Fatalf("the census exited %d while the slot was held, want it to wait for the slot:\n%s", r.code, r.stdout)
 		default:
 		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
 		var at time.Time
-		err := st.Pool().QueryRow(context.Background(), `select a.query_start from pg_stat_activity a
+		err := st.Pool().QueryRow(ctx, `select a.query_start from pg_stat_activity a
 			where a.datname = current_database() and a.pid <> pg_backend_pid()
 				and a.query like '%pg_try_advisory_lock(hashtext(''legion.merge_read''))%'
 				and not exists (select from pg_locks l where l.pid = a.pid and l.locktype = 'advisory' and l.granted)

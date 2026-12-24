@@ -631,7 +631,7 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 		}
 	}
 	seen := len(f.service.Requests())
-	t.Logf("%d of %d waits sent within 10s; service got %d pushes", within, len(commits), seen)
+	t.Logf("%d of %d waits sent within 10s of their commit on the fake clock (event pacing; real processing time is not counted); service got %d pushes", within, len(commits), seen)
 	if within != 100 || len(commits) != 100 || seen != 100 {
 		t.Fail()
 	}
