@@ -14,83 +14,52 @@ import (
 )
 
 const (
-	// Workers is the default and maximum number of concurrent tasks (Config.Workers).
-	Workers = 8
-	// QueueBound is the default and maximum number of tasks waiting or running
-	// (Config.QueueBound). A Submit past it waits for a place holding nothing.
-	QueueBound = 1024
-	// MaxReroutes is how many times Submit runs a task again on the keys its Route moved it to.
-	MaxReroutes = 2
-	// FactsConnections is the connections of class facts the engine holds at most: one per worker
-	// and the message pump's read.
+	Workers          = 8
+	QueueBound       = 1024
+	MaxReroutes      = 2
 	FactsConnections = Workers + 1
 )
 
 type Config struct {
-	// Pool is the database the pump reads its due messages from and delivers them on.
-	Pool *pg.Pool
-	// Project is the project whose messages the engine sends and pumps; "" sends and pumps none.
-	Project string
-	// Owners is the owner table Submit checks each fact against. Nil permits only tasks without facts.
-	Owners *Owners
-	// Messages are the handlers of the message kinds the pump delivers, at most MaxMessageHandlers.
-	Messages []MessageHandler
-	// Workers is how many tasks run at once; 0 is Workers, which is also the maximum.
-	Workers int
-	// QueueBound is how many tasks wait or run at once; 0 is QueueBound, which is also the maximum.
+	Pool       *pg.Pool
+	Project    string
+	Owners     *Owners
+	Messages   []MessageHandler
+	Workers    int
 	QueueBound int
-	// Log is where the engine writes; nil is slog.Default().
-	Log *slog.Logger
-	// Now is the engine's clock; nil is time.Now.
-	Now func() time.Time
+	Log        *slog.Logger
+	Now        func() time.Time
 }
 
-// Engine runs tasks on their keys: one task per key at a time, in the order they were submitted on
-// that key, at most Workers at once and at most QueueBound waiting or running.
 type Engine struct {
-	pool    *pg.Pool
-	project string
-	owners  *Owners
-	workers int
-	log     *slog.Logger
-	now     func() time.Time
-	// handlers is each message kind's handler, and kinds their kinds, as the pump's read takes them.
-	handlers map[MessageKind]MessageHandler
-	kinds    []string
-	// wake tells the pump a sent message committed; dropWakes is a test's crash before the wake.
+	pool      *pg.Pool
+	project   string
+	owners    *Owners
+	workers   int
+	log       *slog.Logger
+	now       func() time.Time
+	handlers  map[MessageKind]MessageHandler
+	kinds     []string
 	wake      chan struct{}
 	dropWakes atomic.Bool
-	// places holds one token per task that waits or runs; Submit waits on it holding nothing.
-	places chan struct{}
+	places    chan struct{}
 
-	mu sync.Mutex
-	// queues is each key's waiting and running tasks in submission order. A task runs only at the
-	// head of each of its queues and stays there until it is released. An empty queue is deleted,
-	// so the map holds at most maxTaskKeys × QueueBound keys.
-	queues map[Key][]*run
-	// pending is the tasks that wait for a start, in submission order.
+	mu      sync.Mutex
+	queues  map[Key][]*run
 	pending []*run
-	// holders is how many running tasks hold each key: 1, unless the scheduler is wrong
-	// (Series.KeysOnTwoWorkers).
 	holders map[Key]int
-	// flight is how many tasks of each counted root are between the end of their handlers and the
-	// end of their commit; each holds a worker, so it holds at most Workers roots.
-	flight map[Root]int
-	series Series
+	flight  map[Root]int
+	series  Series
 }
 
 type run struct {
-	keys     []Key
-	root     Root
-	queuedAt time.Time
-	// start is closed when the task starts.
-	start chan struct{}
-	// started, inFlight and released are read and written under Engine.mu.
+	keys                        []Key
+	root                        Root
+	queuedAt                    time.Time
+	start                       chan struct{}
 	started, inFlight, released bool
 }
 
-// ErrTwoHandlers is New's refusal of two message handlers of one kind; it names the kind and both
-// owners.
 var ErrTwoHandlers = errors.New("engine: a message kind has two handlers")
 
 func New(cfg Config) (*Engine, error) {
@@ -140,13 +109,6 @@ func New(cfg Config) (*Engine, error) {
 	return e, nil
 }
 
-// Submit runs t once it heads the queue of each of its keys and a worker is free, and returns
-// when t's Open has returned. It refuses an invalid task (ErrInvalidTask), an unowned fact
-// (ErrUnownedFact), or a nested task that waits outside its enclosing transaction (ErrSelfWait).
-// A Submit inside an open write transaction joins only an enclosing engine task and can use only
-// the keys that task already holds. A Submit whose context ends while it waits leaves no place,
-// key position or connection behind. A task whose Route moved runs again on its new keys, at most
-// MaxReroutes times.
 func (e *Engine) Submit(ctx context.Context, t Task) (Done, error) {
 	for reroutes := 0; ; reroutes++ {
 		done, err := e.submit(ctx, t)
@@ -216,9 +178,6 @@ func (e *Engine) enqueue(keys []Key, root Root) *run {
 	return r
 }
 
-// promoteLocked starts, in submission order, each waiting task that heads every one of its queues
-// while a worker is free. The first waiting task can be blocked only by running tasks, which
-// each end, so the scheduler cannot deadlock.
 func (e *Engine) promoteLocked() {
 	kept := e.pending[:0]
 	for _, r := range e.pending {
@@ -241,8 +200,6 @@ func (e *Engine) headsLocked(r *run) bool {
 	return true
 }
 
-// startLocked gives r a worker and its keys. A key another running task holds is counted
-// (Series.KeysOnTwoWorkers): the scheduler never starts such a task.
 func (e *Engine) startLocked(r *run) {
 	r.started = true
 	e.series.BusyWorkers++
@@ -258,8 +215,6 @@ func (e *Engine) startLocked(r *run) {
 	close(r.start)
 }
 
-// release ends r's hold, once: it leaves flight, frees r's keys, its worker and its place, and
-// starts what can start now.
 func (e *Engine) release(r *run) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -297,8 +252,6 @@ func (e *Engine) isReleased(r *run) bool {
 	return r.released
 }
 
-// enterFlight counts r among the tree commits in flight: its handlers have ended and its commit
-// has not.
 func (e *Engine) enterFlight(r *run) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

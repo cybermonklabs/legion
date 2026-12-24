@@ -150,14 +150,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	refusals, err := in.Store.BranchRefusals(ctx, in.Tx, in.Project)
-	if err != nil {
-		return api.State{}, err
-	}
-	refusedBranches := make(map[string]record.BranchRefusal, len(refusals))
-	for _, refusal := range refusals {
-		refusedBranches[refusal.Issue] = refusal
-	}
 
 	judged, err := blockers.JudgeAdmissionUnder(ctx, in.Tx, in.Store, in.Project, in.Steps, in.SlotRule, slots, in.Cap, in.Now)
 	if err != nil {
@@ -255,10 +247,6 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			return api.State{}, err
 		}
 		view.CloseWait = closeWait
-		if refusal, refused := refusedBranches[issue.Key]; refused {
-			view.BranchRefused = &api.BranchRefusedView{Row: refusal.Row, Write: refusal.Write, Kind: refusal.Kind, Reason: refusal.Reason,
-				At: refusal.RefusedAt}
-		}
 
 		rows := phases[issue.Key]
 		issueRuns := runsByIssue[issue.Key]

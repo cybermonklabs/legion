@@ -178,11 +178,6 @@ func TestADeclaredWriteErrorDoesNotHideADeposedEpoch(t *testing.T) {
 	}
 }
 
-// The take waits for each open write of the older epoch, and a write that asks for the gate's
-// shared lock after the take asked waits behind it and then reads the take's epoch: it is deposed
-// and commits nothing. That second write is an old opener's, whose options name no level, on a
-// database whose default isolation is repeatable read, so it reads the take's epoch only because
-// its opening batch takes the lock before it reads the epoch, at read committed.
 func TestTheEpochTakeWaitsForEachOpenWriteOfTheOlderEpoch(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -334,15 +329,6 @@ func TestAWriteBeforeTheEpochTakeIsRefusedBeforeItIsSent(t *testing.T) {
 	}
 }
 
-// Only three forms write to the daemon's database with no leader gate: the migration form
-// (Session.Migrate, which applyMigration calls), the epoch take (Pool.TakeEpoch) and the claim index
-// build's create or drop index concurrently (a dialled connection's Exec, which store's concurrently
-// calls). Every other write refuses before the take and holds the gate after it: a typed write, a
-// pooled session's write, a raw write, and a dialled connection's write transaction, which it refuses
-// whatever the epoch, since no opening batch gates it.
-//
-// Control: add a fourth ungated writer, such as a dialled connection's Exec of an update in
-// store.ProjectLock: the test fails, naming its file, line and function.
 func TestOnlyTheMigrationFormTheTakeAndTheClaimIndexBuildWriteWithoutTheGate(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(context.Background())
@@ -601,19 +587,6 @@ func TestAWriteTransactionRefusesAnIsolationAboveReadCommitted(t *testing.T) {
 	}
 }
 
-// No transaction this layer begins on the daemon's database carries SQL text in its options. pgx
-// writes TxOptions.BeginQuery in place of the BEGIN it builds, writes IsoLevel, AccessMode and
-// DeferrableMode into that BEGIN as given, and sends CommitQuery in place of COMMIT. So a
-// "read-only" transaction whose BeginQuery is "begin", whose DeferrableMode is "read write" (pgx
-// builds "begin read only read write", and the last mode wins) or whose IsoLevel ends in "read
-// write", opens read-write, and a CommitQuery runs any statement after the COMMIT, outside the
-// transaction. Each of those writes commits with no leader gate, before the take and after a
-// deposal. The layer refuses all of them (ErrOptionsText) before anything is sent, on the pool and
-// on a dialled connection. A read still chooses its level, through one of pgx's IsoLevel constants,
-// as the isolation rule allows.
-//
-// Control: drop the check from admitBegin, or from Conn.BeginTx, and the matching rows below fail
-// with their probe rows committed.
 func TestNoTransactionOnTheDaemonsDatabaseTakesSQLTextFromItsOptions(t *testing.T) {
 	t.Parallel()
 	ctx := poolguard.WithTransactionTracking(context.Background())

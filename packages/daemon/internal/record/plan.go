@@ -215,10 +215,6 @@ func (t PlanTask) BranchOf(issueKey string) string {
 	return t.Branch
 }
 
-func (t PlanTask) JoinBranchOf(issueKey string) string {
-	return t.BranchOf(issueKey) + claim.JoinBranchSuffix
-}
-
 func IssueBranches(issueKey string, plan *StoredPlan) []string {
 	branches := []string{claim.IssueBranch(issueKey)}
 	if plan == nil {
@@ -392,18 +388,6 @@ func (p *StoredPlan) VerifyingTask() (string, bool) {
 	return "", false
 }
 
-// CanCarryPlan says whether p, the plan of an earlier generation of an issue, may be copied to the
-// issue's new generation (Store.CarryPlan), whose run merges one task's work. No plan has nothing
-// to copy, and a plan of fewer than two tasks always may be copied. A copy that starts each task
-// again, waiting at no act (keepsProgress false: the first step's copy of an earlier plan), may copy
-// a plan of two or more tasks only where at most one of its tasks no task needs (sinksOf), since no
-// task of the copy stands at its merge. A copy that keeps each task where it stood (keepsProgress:
-// a re-admitted orphan's carry of its run) may copy such a plan where one of its tasks takes the
-// merge as the rows stand (MergingTaskOf). Each task of any other plan of two or more tasks, which
-// intake refuses (plan.Supported) and only rows an earlier release wrote hold, would run to its
-// last step, and the issue would derive done with no merge: the first step chooses no such plan and
-// runs the project's default steps in its place (workflow's selectFirstPlan), and the orphan is
-// re-admitted without its run (admit's readmit).
 func CanCarryPlan(p *StoredPlan, keepsProgress bool) bool {
 	if p == nil || len(p.Tasks) < 2 {
 		return true
@@ -413,55 +397,6 @@ func CanCarryPlan(p *StoredPlan, keepsProgress bool) bool {
 	}
 	_, merges := MergingTaskOf(p.Tasks)
 	return merges
-}
-
-func (p StoredPlan) BaseOf(issue Issue, id string) (string, error) {
-	return p.baseOf(issue, id, false)
-}
-
-func (p StoredPlan) JoinBaseOf(issue Issue, id string) (string, error) {
-	return p.baseOf(issue, id, true)
-}
-
-func (p StoredPlan) baseOf(issue Issue, id string, joined bool) (string, error) {
-	task, ok := p.TaskOf(id)
-	if !ok {
-		return "", fmt.Errorf("the base of task %s of %s: its plan holds no such task", id, issue.Key)
-	}
-	var first PlanTask
-	needs := 0
-	for _, name := range task.Needs {
-		need, ok := p.TaskOf(name)
-		if !ok {
-			return "", fmt.Errorf("the base of task %s of %s: it needs %s, which its plan holds no task of", id, issue.Key, name)
-		}
-		if joined && need.CarriedUnmerged() {
-			continue
-		}
-		if needs == 0 {
-			first = need
-		}
-		needs++
-	}
-	merging, _ := p.MergingTask()
-	switch {
-	case needs == 0 || id == merging || !p.Implements(id):
-		return issue.DefaultBranch, nil
-	case needs == 1:
-		return first.BranchOf(issue.Key), nil
-	default:
-		return task.JoinBranchOf(issue.Key), nil
-	}
-}
-
-func (p *StoredPlan) JoinedNeedCount(task PlanTask) int {
-	count := 0
-	for _, id := range task.Needs {
-		if need, ok := p.TaskOf(id); !ok || !need.CarriedUnmerged() {
-			count++
-		}
-	}
-	return count
 }
 
 func (p StoredPlan) Implements(id string) bool {

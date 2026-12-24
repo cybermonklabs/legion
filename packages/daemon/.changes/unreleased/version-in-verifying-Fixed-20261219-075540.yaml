@@ -17,8 +17,8 @@ body: >-
   starts nothing. A task of the ended change whose work did not merge is marked
   (`plan_tasks.ended_unmerged`): no join and no attester reads it as an input, and no attestation of
   it is a head that a task must hold, so a task that needs it joins only what merged, the base where
-  nothing did, and its pull request takes the base of that join, until the task returns to its own
-  work, which ends the mark. Stopping a task is unchanged. A todo on a root held for a stop does not
+  nothing did, until the task returns to its own work, which ends the mark. Stopping a task is
+  unchanged. A todo on a root held for a stop does not
   restart the task while another task of the issue verifies. It writes the root's status back with
   the reason. A next change that carries a task waiting on a passed need keeps the ended run's
   attestation rules until its own run starts (`issue_plans.carried_task_attestations`), so the need

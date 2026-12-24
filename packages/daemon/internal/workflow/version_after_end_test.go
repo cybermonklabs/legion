@@ -72,30 +72,20 @@ func planOf(t *testing.T, rig *waitRig, key string, generation uint64) *record.S
 	return stored
 }
 
-func joinsAndStartsOf(t *testing.T, rig *waitRig, task string) ([]record.TaskBranch, int) {
+func joinsAndStartsOf(t *testing.T, rig *waitRig, task string) ([]int, int) {
 	t.Helper()
 	return joinsAndStartsOn(t, rig, waitRoot, task)
 }
 
-func joinsAndStartsOn(t *testing.T, rig *waitRig, key, task string) ([]record.TaskBranch, int) {
+func joinsAndStartsOn(t *testing.T, rig *waitRig, key, task string) ([]int, int) {
 	t.Helper()
-	var joins []record.TaskBranch
-	for _, row := range issueOutboxOf(t, rig.pool, key, string(record.OutboxKindTaskBranch)) {
-		payload, err := record.DecodeOutboxPayload(record.OutboxRow{ID: row.id, Kind: record.OutboxKindTaskBranch, Issue: key, Payload: row.payload})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if join := payload.(record.TaskBranch); join.Task == task {
-			joins = append(joins, join)
-		}
-	}
 	starts := 0
 	for _, start := range superviseRowsOf(t, rig.pool, key, "start") {
 		if start.PlanTask == task {
 			starts++
 		}
 	}
-	return joins, starts
+	return joinRowAttempts(t, rig.pool, key, task), starts
 }
 
 // A version after a next change ended with no pull request starts one next change of the issue, and
@@ -106,9 +96,9 @@ func joinsAndStartsOn(t *testing.T, rig *waitRig, key, task string) ([]record.Ta
 // status todo; the plan goes on there with its run state, a done and marked carried unmerged, x waiting
 // at no act; nothing of x starts at the generation that ended. The ended change's run attests, as
 // production's runs do, and the next change carries its rules (record.Store.CarryRunRules), so the
-// change's gate opens on a run that attests: x starts at its first step and waits for its join, queued
-// at the change's generation, and that join is ready with no input, a's empty head being no join
-// input: x joins the base. The same version given again at the change's generation writes nothing.
+// change's gate opens on a run that attests: x starts at its first step, and its join is ready with
+// no input, a's empty head being no join input: x joins the base. The same version given again at
+// the change's generation writes nothing.
 //
 // The fault it catches is a version that starts x at the ended generation: the issue moved to
 // implementing, and x's join reads a at an empty head, so under task attestation it is never ready.
@@ -152,8 +142,8 @@ func TestAVersionAfterANextChangeEndedStartsOneNextChange(t *testing.T) {
 	t.Logf("after the change's gate: attests %t; x %s at %+v waiting %q, attempt %d; JoinInputs(x) = %v ready %t; joins of x %+v",
 		gated.TaskAttestations, x.State, x.Place, x.StepWait, x.JoinAttempt, inputs, ready, joins)
 	if !gated.TaskAttestations || x.State != record.TaskRunning || x.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) ||
-		x.StepWait != record.StepWaitJoin || len(joins) != 1 || joins[0].Generation != next {
-		t.Fatalf("the change's gate did not start x at its first step waiting for its join at generation %d: attests %t, x %s at %+v waiting %q, joins %+v",
+		x.StepWait == record.StepWaitJoin || len(joins) != 0 {
+		t.Fatalf("the change's gate did not start x at its first step at generation %d: attests %t, x %s at %+v waiting %q, branch preparation rows %v",
 			next, gated.TaskAttestations, x.State, x.Place, x.StepWait, joins)
 	}
 	if !ready || len(inputs) != 0 {
@@ -381,32 +371,6 @@ func TestALaterVersionAtWorkStartsAsToday(t *testing.T) {
 		got.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
 		t.Fatalf("version 3 at implementing = %+v, generation %d, x %s at %+v; want it taken and x started at its first step", result.Refusal,
 			after.Generation, got.State, got.Place)
-	}
-}
-
-func TestACarriedUnmergedNeedIsNoBaseOfTheTaskThatNeedsIt(t *testing.T) {
-	t.Parallel()
-	const opens = "Open the pull request of this task against"
-	for _, carried := range []bool{true, false} {
-		stored := textPlan(
-			textTask{id: "p", roles: []string{"implementer"}},
-			textTask{id: "a", roles: []string{"implementer"}},
-			textTask{id: "b", roles: []string{"implementer"}},
-			textTask{id: "d", needs: []string{"a", "b"}, roles: []string{"implementer"}},
-			textTask{id: "e", needs: []string{"a"}, roles: []string{"implementer"}},
-			textTask{id: "z", needs: []string{"d", "e", "p"}, roles: []string{"implementer"}})
-		if carried {
-			stored.Tasks[1].State, stored.Tasks[1].EndedUnmerged = record.TaskDone, true
-		}
-		d, e := stepText(t, stored, "d", 1), stepText(t, stored, "e", 1)
-		if !carried {
-			holds(t, "control: implementer of d", d, opens+" legion/LEGION-208.d.join:")
-			holds(t, "control: implementer of e", e, opens+" legion/LEGION-208.a:")
-			continue
-		}
-		holds(t, "implementer of d", d, opens+" legion/LEGION-208.b:")
-		lacks(t, "implementer of d", d, "legion/LEGION-208.d.join")
-		lacks(t, "implementer of e", e, opens)
 	}
 }
 
