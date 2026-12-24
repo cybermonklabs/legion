@@ -316,6 +316,11 @@ func TestParseDependsOnKinds(t *testing.T) {
 			},
 		},
 		{
+			name:  "a tag that holds a bracket is read on a mapping written on one line",
+			files: map[string][]byte{"x.md": note("depends_on: {a: !x[ build}"), "a.md": note("title: A")},
+			edges: map[string][]Dependency{"x": {{ID: "a", Kind: Build}}, "a": nil},
+		},
+		{
 			name: "a flow mapping over two lines below a title holding U+2028 is refused",
 			files: map[string][]byte{
 				"x.md": note("title: \"A\u2028B\"\ndepends_on: {a: build,\n  g: runtime}"),
@@ -368,6 +373,14 @@ func TestParseRefusesAFlowMappingOverMoreThanOneLine(t *testing.T) {
 		{"the mapping breaks after an edge", "depends_on: {a: build,\n  g: runtime}"},
 		{"the mapping starts on the next line", "depends_on:\n  {a: build, g: runtime}"},
 		{"each edge on a line of its own", "depends_on: {\n  a: build,\n  g: runtime\n}"},
+		{"the mapping closes on the next line", "depends_on: {a: build, g: runtime\n  }"},
+		{"an empty mapping over two lines", "depends_on: {\n  }"},
+		{"a comment after a blank holds the closer before the break", "depends_on: {a: build, # }\n  g: runtime}"},
+		{"a comment after the comma holds the closer before the break", "depends_on: {a: build,# }\n  g: runtime}"},
+		{"a comment after the opener holds the closer before the break", "depends_on: {# }\n  a: build}"},
+		{"a tag of an edge holds a closer before the break", "depends_on: {a: !x] build,\n  g: runtime}"},
+		{"a tag of the mapping holds a closer before the break", "depends_on: !x] {a: build,\n  g: runtime}"},
+		{"a front matter that is one flow mapping breaks the depends_on mapping", "{\n  title: X,\n  depends_on: {a: build,\n    g: runtime}\n}"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -383,5 +396,32 @@ func TestParseRefusesAFlowMappingOverMoreThanOneLine(t *testing.T) {
 				t.Errorf("problems %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// A front matter that is one flow mapping over several lines holds a depends_on written on one line:
+// the depends_on mapping closes on its line, whatever follows it there or on the lines after it.
+func TestParseReadsAFrontMatterWrittenAsOneFlowMapping(t *testing.T) {
+	t.Parallel()
+	note := func(matter string) []byte { return []byte("---\n" + matter + "\n---\nA note.\n") }
+	model, err := Parse(map[string][]byte{
+		"x.md": note("{\n  title: X,\n  depends_on: {a: build, g: runtime}, # both edges\n  paths: [internal/x]\n}"),
+		"y.md": note("{\n  title: Y,\n  depends_on: {a: runtime}}"),
+		"z.md": note("{title: \"Zé [z]\", depends_on: {g: build},\n  paths: [internal/z]}"),
+		"a.md": note("title: A"),
+		"g.md": note("title: G"),
+	})
+	if err != nil {
+		t.Fatalf("Parse: %v, want a valid set", err)
+	}
+	want := []Component{
+		{ID: "a", Title: "A", Prose: "A note.\n"},
+		{ID: "g", Title: "G", Prose: "A note.\n"},
+		{ID: "x", Title: "X", Prose: "A note.\n", DependsOn: []Dependency{{ID: "a", Kind: Build}, {ID: "g", Kind: Runtime}}, Paths: []string{"internal/x"}},
+		{ID: "y", Title: "Y", Prose: "A note.\n", DependsOn: []Dependency{{ID: "a", Kind: Runtime}}},
+		{ID: "z", Title: "Zé [z]", Prose: "A note.\n", DependsOn: []Dependency{{ID: "g", Kind: Build}}, Paths: []string{"internal/z"}},
+	}
+	if !reflect.DeepEqual(model.Components, want) {
+		t.Fatalf("components = %#v\nwant %#v", model.Components, want)
 	}
 }

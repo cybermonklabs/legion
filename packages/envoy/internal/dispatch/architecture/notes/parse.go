@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
@@ -293,45 +294,77 @@ func splitFrontMatter(content []byte) (frontMatter, string, error) {
 	if err := decoder.Decode(&matter); err != nil && !errors.Is(err, io.EOF) {
 		return frontMatter{}, "", fmt.Errorf("front matter: %w", err)
 	}
-	if key := flowDependsOn(block); key != nil && flowDependsOn(block[:lineEnd(block, key.Line)]) == nil {
+	if key, value := flowDependsOn(block); key != nil && !dependsOnOnItsLine(block, key, value) {
 		matter.DependsOn = dependsOn{problems: []string{dependsOnForm}}
 	}
 	return matter, body, nil
 }
 
-func flowDependsOn(block string) *yaml.Node {
+func flowDependsOn(block string) (key, value *yaml.Node) {
 	var document yaml.Node
 	if yaml.Unmarshal([]byte(block), &document) != nil || len(document.Content) == 0 {
-		return nil
+		return nil, nil
 	}
 	root := document.Content[0]
 	if root.Kind != yaml.MappingNode {
-		return nil
+		return nil, nil
 	}
 	for pair := 0; pair+1 < len(root.Content); pair += 2 {
-		key, value := root.Content[pair], root.Content[pair+1]
+		key, value = root.Content[pair], root.Content[pair+1]
 		if key.Kind != yaml.ScalarNode || key.Value != "depends_on" {
 			continue
 		}
 		if value.Kind != yaml.MappingNode || value.Style&yaml.FlowStyle == 0 {
-			return nil
+			return nil, nil
 		}
-		return key
+		return key, value
 	}
-	return nil
+	return nil, nil
 }
 
-func lineEnd(block string, line int) int {
+func dependsOnOnItsLine(block string, key, value *yaml.Node) bool {
+	if value.Line != key.Line {
+		return false
+	}
+	line := blockLine(block, key.Line)
+	at := 0
+	for column := 1; column < value.Column && at < len(line); column++ {
+		_, size := utf8.DecodeRuneInString(line[at:])
+		at += size
+	}
+	depth := 0
+	for ; at < len(line); at++ {
+		switch line[at] {
+		case '{', '[':
+			depth++
+		case '}', ']':
+			if depth--; depth == 0 {
+				return true
+			}
+		case '#':
+			return false
+		case '!':
+			for at+1 < len(line) && line[at+1] != ' ' && line[at+1] != '\t' {
+				at++
+			}
+		}
+	}
+	return false
+}
+
+func blockLine(block string, line int) string {
+	start := 0
 	for at, char := range block {
 		switch {
 		case char == '\r' && strings.HasPrefix(block[at+1:], "\n"):
 		case char == '\r', char == '\n', char == '\u0085', char == '\u2028', char == '\u2029':
 			if line--; line == 0 {
-				return at
+				return block[start:at]
 			}
+			start = at + utf8.RuneLen(char)
 		}
 	}
-	return len(block)
+	return block[start:]
 }
 
 func validRepoPath(path string) bool {
