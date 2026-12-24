@@ -38,6 +38,7 @@ func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 		t.Fatalf("after the upgrade the claims are %q, want %q", got, want)
 	}
 	applyVersion(t, st, claimsReleaseStoppedVersion)
+	applyVersion(t, st, deliveryPluginContractFloorVersion)
 	for token, want := range map[string]bool{
 		"legion-legion-legion-2-implementer": true,
 		"legion-legion-legion-2-planner":     false,
@@ -61,6 +62,9 @@ func TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask(t *testing.T) {
 		}
 	}
 
+	if err := runWayBack(t, st, wayBackOf(t, deliveryPluginContractFloorVersion, deliveryPluginContractFloorRelease)); err != nil {
+		t.Fatalf("run the way back of %d: %v", deliveryPluginContractFloorVersion, err)
+	}
 	if err := runWayBack(t, st, wayBackOf(t, claimsReleaseStoppedVersion, "the project release's stop mark")); err != nil {
 		t.Fatalf("run the way back of %d: %v", claimsReleaseStoppedVersion, err)
 	}

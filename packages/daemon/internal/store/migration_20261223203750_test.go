@@ -22,6 +22,7 @@ func TestTheUpgradeMarksAClaimAProjectReleaseStoppedAndTheWayBackSuspendsItAgain
 			('stopped-over', 'LEGION-4', 'architect', 'suspended', 'project_release', 'ses_stopped_over')) seed(token, issue, role, state, source, session)`)
 
 	migrateThrough(t, st, claimsReleaseStoppedVersion)
+	applyVersion(t, st, deliveryPluginContractFloorVersion)
 
 	const claims = `select token || ':' || state || ':' || session || ':' || release_stopped::text from claims order by token`
 	if got, want := rowsAsText(t, st, claims), []string{
@@ -52,7 +53,7 @@ func TestTheUpgradeMarksAClaimAProjectReleaseStoppedAndTheWayBackSuspendsItAgain
 		}
 	}
 
-	runTheWaysBack(t, openWayBackConn(t, st), idleReleaseRemovedVersion-1, claimsReleaseStoppedVersion, "LEGION")
+	runTheWaysBack(t, openWayBackConn(t, st), idleReleaseRemovedVersion-1, deliveryPluginContractFloorVersion, "LEGION")
 
 	const back = `select token || ':' || state || ':' || session || ':' || suspended_by from claims
 		where token in ('daemon', 'ready', 'stopped', 'stopped-over') order by token`
