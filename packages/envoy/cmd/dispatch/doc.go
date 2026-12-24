@@ -653,11 +653,13 @@
 //     approval check ask holds to its commit (lockWindowFacts). In mergebotstore: a repository's
 //     staging starts (lockStagingStarts) and a staging half's pull requests
 //     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation.
-//   - In store: the search items lock of the worker and the fill (lockSearchItems); the lock that
-//     the priority_members and issue_resolved boot fills' batches take (lockPriorityMembers); the
-//     snippet cache's publication (lockSnippetCachePublication); a pending GitHub link's row,
-//     which a completion holds to its commit (lockPendingLink); and a GitHub GraphQL lane's slot,
-//     a session-level lock on the lane's own connection (Pool.TakeGraphQLSlot).
+//   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
+//     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
+//     lock that the priority_members and issue_resolved boot fills' batches take
+//     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); a
+//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
+//     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
+//     (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a

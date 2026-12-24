@@ -72,6 +72,17 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		t.Fatalf("record the pending GitHub link whose row the lock waits on: %v", err)
 	}
 	pendingLink := func(ctx context.Context, tx pgx.Tx) error { return lockPendingLink(ctx, tx, claim) }
+	if _, err := s.Pool.Exec(ctx, `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		values ('message', 'lock-wait', now(), 'message', 'lock-wait', 'small', ''::tsvector)`); err != nil {
+		t.Fatalf("record the search item whose row the BM25 fill's lock waits on: %v", err)
+	}
+	searchItemRow := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select 1 from search_items where (kind, id) = ('message', 'lock-wait') for update`)
+		return err
+	}
+	bm25FillRows := func(ctx context.Context, tx pgx.Tx) error {
+		return lockBM25CountsFillRows(ctx, tx, []string{"message"}, []string{"lock-wait"})
+	}
 	for _, row := range []struct {
 		name       string
 		hold, wait func(context.Context, pgx.Tx) error
@@ -90,6 +101,7 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		{name: "a person's machine-login approvals (LockMachineLoginApprovals)", hold: approvals, wait: approvals},
 		{name: "a write phase's lock (WriteBatch.QueueLockWait)", hold: writePhase, wait: writePhase},
 		{name: "the search items (lockSearchItems)", hold: lockSearchItems, wait: lockSearchItems},
+		{name: "the BM25 fill batch's rows (lockBM25CountsFillRows)", hold: searchItemRow, wait: bm25FillRows},
 		{name: "the priority_members lock (lockPriorityMembers)", hold: lockPriorityMembers, wait: lockPriorityMembers},
 		{name: "the snippet cache's publication (lockSnippetCachePublication)", hold: lockSnippetCachePublication, wait: lockSnippetCachePublication},
 		{name: "a pending GitHub link's row (lockPendingLink)", hold: pendingLink, wait: pendingLink},

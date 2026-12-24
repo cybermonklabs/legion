@@ -985,7 +985,7 @@ func (s *server) finishIssueListing(
 			s.writeHandlerError(w, r, err)
 			return nil, false
 		}
-	} else if issueSummariesRouted(issues) {
+	} else if issueSummariesNeedRoster(issues) {
 		judged := routeStatus != "" && routeStatus != model.RouteUnknown
 		var roster routeRoster
 		if listed != nil {
@@ -1007,8 +1007,13 @@ func (s *server) finishIssueListing(
 				"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues")
 			return nil, false
 		}
+		now := s.clock().Now()
 		for index := range issues {
 			issues[index].IssueRouteReach = roster.reach(issues[index].Route)
+			if claim := issues[index].Claim; claim != nil && claim.Actor.Kind == "session" {
+				liveness := roster.claimLiveness(claim, now)
+				issues[index].ClaimLiveness = &liveness
+			}
 		}
 	}
 	if routeStatus != "" {
@@ -1103,9 +1108,9 @@ func cloneActor(src *model.Actor) *model.Actor {
 	return &buf.actor
 }
 
-func issueSummariesRouted(issues []displaymodel.IssueSummary) bool {
+func issueSummariesNeedRoster(issues []displaymodel.IssueSummary) bool {
 	for index := range issues {
-		if issues[index].Route != nil {
+		if issues[index].Route != nil || issues[index].Claim != nil && issues[index].Claim.Actor.Kind == "session" {
 			return true
 		}
 	}
@@ -1337,6 +1342,23 @@ func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 		w.out = appendActorJSON(w.out, &issue.Claim.Actor)
 		w.out = append(w.out, `,"at":`...)
 		w.time(issue.Claim.At)
+		w.out = append(w.out, '}')
+	}
+	if claim := issue.ClaimLiveness; claim != nil {
+		w.out = append(w.out, `,"claim_liveness":{"holder_state":`...)
+		w.out = appendJSONStringPtr(w.out, claim.HolderState)
+		w.out = append(w.out, `,"last_seen":`...)
+		if claim.LastSeen != nil {
+			w.time(*claim.LastSeen)
+		} else {
+			w.out = append(w.out, "null"...)
+		}
+		w.out = append(w.out, `,"takeable_at":`...)
+		if claim.TakeableAt != nil {
+			w.time(*claim.TakeableAt)
+		} else {
+			w.out = append(w.out, "null"...)
+		}
 		w.out = append(w.out, '}')
 	}
 	w.out = append(w.out, `,"components":{"mode":`...)

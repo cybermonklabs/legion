@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -108,14 +109,14 @@ func documentNameExtension(name string) (stem, extension string) {
 // vector (`::tsvector`), which is how it crosses Go to the upsert without a codec of its own, and
 // an author's jsonb does the same.
 type searchItemSource struct {
-	kind string
 	// selected is the select list and the from clause, with no where.
-	selected string
 	// filter is the predicate every row of the kind meets, "" where the joins alone decide.
-	filter string
 	// key is the source's primary key, which the fill's keyset walks and the worker reads by,
 	// and keyType the type its values compare as: text for an issue's key, uuid for the others,
 	// so that the keyset is the order the primary key's index holds.
+	kind         string
+	selected     string
+	filter       string
 	key, keyType string
 	// nameParts makes the name from the two parts the statement answers; nil is the empty name
 	// of a comment, an ask and a message.
@@ -562,9 +563,9 @@ const moveSearchItemsFillQuery = `
 // searchItemsFillBatchResult is what one batch of the fill answers (fillSearchItemsBatch).
 type searchItemsFillBatchResult struct {
 	// written is the rows the batch inserted or changed.
-	written int64
 	// finished is the pass recorded done, and newKind the cursor moved to the start of the next
 	// kind, whose items no batch of the pass has read.
+	written           int64
 	finished, newKind bool
 	// held is how long the batch held the shared lock on the store's clock (clk), from the moment
 	// it had it to its commit: the time a worker batch that came meanwhile waited behind it.
@@ -636,6 +637,253 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return searchItemsFillBatchResult{}, fmt.Errorf("commit a search items fill batch: %w", err)
+	}
+	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
+}
+
+// ErrBM25CountsFillGone is the BM25 counts fill's sentinel: the fill's progress row gone, or a
+// table or function a statement uses missing, on the three statements that pass through
+// progressRowGone, and the fill then stops for good (api's progressRowGone). They are the read of
+// done (BM25CountsFillDone), the reopen (ReopenStaleBM25CountsFill), which calls
+// search_items_bm25_fingerprint and search_items_bm25_config and reads search_items_bm25_terms,
+// and the read of the batch's cursor in search_items_bm25_terms_fill (fillBM25CountsBatch), all from
+// migration 20261218160046. The batch's scan and write also call search_items_bm25_min_bytes and
+// search_items_bm25_terms_of, and the fingerprint again, and their errors do not pass through it: a
+// missing search_items_bm25_min_bytes or search_items_bm25_terms_of, or a function dropped after
+// the reopen, fails the batch, which the fill logs and tries again after its retry, five minutes
+// (api's searchItemsFillRetry). A fingerprint already missing at the reopen fails the reopen, which
+// stops the fill.
+var ErrBM25CountsFillGone = errors.New("the BM25 counts fill cannot read its progress row, or a table or function it uses is missing")
+
+const (
+	bm25CountsFillBeganLine    = "dispatch: BM25 count fill began"
+	bm25CountsFillWritingLine  = "dispatch: BM25 count fill writing"
+	bm25CountsFillFinishedLine = "dispatch: BM25 count fill finished"
+	bm25CountsFillReopenedLine = "dispatch: BM25 count fill reopened: stored counts carry another fingerprint"
+)
+
+// BM25CountsFillDone reads whether the fill completed.
+func (s *Store) BM25CountsFillDone(ctx context.Context) (bool, error) {
+	var done bool
+	if err := s.Pool.QueryRow(ctx, `select done from search_items_bm25_terms_fill`).Scan(&done); err != nil {
+		return false, fmt.Errorf("read BM25 count fill progress: %w", progressRowGone(ErrBM25CountsFillGone, err))
+	}
+	return done, nil
+}
+
+const reopenStaleBM25CountsFillQuery = `
+	with current_stamp as (select search_items_bm25_fingerprint(search_items_bm25_config()) as stamp)
+	update search_items_bm25_terms_fill f
+	   set kind = '', id = '', done = false, completed_at = null
+	  from current_stamp
+	 where f.done
+	   and ((select min(c.stamp) from search_items_bm25_terms c) <> current_stamp.stamp
+	     or (select max(c.stamp) from search_items_bm25_terms c) <> current_stamp.stamp)`
+
+// ReopenStaleBM25CountsFill reopens a finished fill when the stored counts were computed under
+// another fingerprint: a server major version, a pg_textsearch version, a collation version or a
+// text-search configuration that changed since they were written. The boot calls it before it
+// reads whether the fill is done (api.RunBM25CountsFill), so a fingerprint change repairs itself
+// on the next boot rather than waiting for an operator to reset the record. The ordinary fill
+// then rewrites each long row whose stamp differs (fillBM25CountsBatch); force stays as it was. A
+// fill still running is left as it is: rows before its cursor that a fingerprint change made stale
+// keep the old stamp until the first boot after the fill finishes, and the read scores them from
+// their text until then, which costs time and changes no answer.
+// It answers whether it reopened the fill.
+func (s *Store) ReopenStaleBM25CountsFill(ctx context.Context) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, reopenStaleBM25CountsFillQuery)
+	if err != nil {
+		return false, fmt.Errorf("reopen the BM25 count fill for counts of another fingerprint: %w", progressRowGone(ErrBM25CountsFillGone, err))
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	slog.Info(bm25CountsFillReopenedLine)
+	return true, nil
+}
+
+// FillBM25CountsWhen writes the counts of every long search item that has none or whose stamp
+// differs from the current fingerprint (every long one when the record says force), and deletes
+// those of every item at or below the threshold, in keyset batches that share the worker's lock
+// and commit the cursor with their writes. It calls pause before each batch, which waits while the
+// serving process is busy; an error from pause ends the pass. A pass already finished costs one
+// read of the record and writes no line.
+func (s *Store) FillBM25CountsWhen(ctx context.Context, pause func(context.Context) error) (int64, error) {
+	done, err := s.BM25CountsFillDone(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if done {
+		return 0, nil
+	}
+	started, said := time.Now(), time.Now()
+	size := 1
+	var written, batches int64
+	slog.Info(bm25CountsFillBeganLine)
+	for {
+		if pause != nil {
+			if err := pause(ctx); err != nil {
+				return written, err
+			}
+		}
+		batchStarted := time.Now()
+		batch, err := s.fillBM25CountsBatch(ctx, size)
+		if err != nil {
+			return written, err
+		}
+		written += batch.written
+		batches++
+		if batch.finished {
+			slog.Info(bm25CountsFillFinishedLine, "rows", written, "batches", batches, "duration", time.Since(started))
+			return written, nil
+		}
+		size = nextBM25CountsFillBatch(size, batch)
+		if now := time.Now(); now.Sub(said) >= searchItemsFillProgressEvery {
+			said = now
+			slog.Info(bm25CountsFillWritingLine, "rows", written, "batches", batches, "batch", size, "elapsed", now.Sub(started))
+		}
+		if err := clock.Real().Sleep(ctx, time.Since(batchStarted)); err != nil {
+			return written, err
+		}
+	}
+}
+
+func nextBM25CountsFillBatch(size int, batch searchItemsFillBatchResult) int {
+	if batch.newKind || batch.written == 0 {
+		return 1
+	}
+	return nextSearchItemsFillBatch(min(size, int(batch.written)), SearchItemsFillBatch, batch.held, false)
+}
+
+const bm25CountsFillScanQuery = `
+	select s.kind, s.id,
+	       case when octet_length(s.text) > search_items_bm25_min_bytes()
+	            then $3 or c.kind is null
+	              or c.stamp is distinct from (select search_items_bm25_fingerprint(search_items_bm25_config()))
+	            else c.kind is not null end
+	  from search_items s
+	  left join search_items_bm25_terms c on (c.kind, c.id) = (s.kind, s.id)
+	 where (s.kind, s.id) > ($1, $2)
+	 order by s.kind, s.id
+	 limit $4`
+
+const bm25CountsFillLockQuery = `
+	select 1
+	  from search_items s
+	  join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
+	   for share of s`
+
+func lockBM25CountsFillRows(ctx context.Context, tx pgx.Tx, kinds, ids []string) error {
+	if err := ExecLockWait(ctx, tx, bm25CountsFillLockQuery, kinds, ids); err != nil {
+		return fmt.Errorf("hold the BM25 fill batch's rows: %w", err)
+	}
+	return nil
+}
+
+const bm25CountsFillWriteQuery = `
+	insert into search_items_bm25_terms (kind, id, lexemes, counts, length, stamp)
+	select s.kind, s.id, t.lexemes, t.counts, t.length, (select search_items_bm25_fingerprint(search_items_bm25_config()))
+	  from search_items s
+	  join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
+	 cross join lateral search_items_bm25_terms_of(s.text) t
+	 where octet_length(s.text) > search_items_bm25_min_bytes()
+	on conflict (kind, id) do update
+	   set lexemes = excluded.lexemes, counts = excluded.counts, length = excluded.length, stamp = excluded.stamp`
+
+const bm25CountsFillClearQuery = `
+	delete from search_items_bm25_terms c
+	 using search_items s
+	  join unnest($1::text[], $2::text[]) k(kind, id) on (s.kind, s.id) = (k.kind, k.id)
+	 where (c.kind, c.id) = (s.kind, s.id)
+	   and octet_length(s.text) <= search_items_bm25_min_bytes()`
+
+const moveBM25CountsFillQuery = `
+	update search_items_bm25_terms_fill
+	   set kind = $1, id = $2, done = $3,
+	       force = case when $3 then false else force end,
+	       completed_at = case when $3 then now() end`
+
+func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (searchItemsFillBatchResult, error) {
+	ctx = poolguard.WithTransactionTracking(ctx)
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("begin BM25 count fill: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := lockSearchItems(ctx, tx); err != nil {
+		return searchItemsFillBatchResult{}, err
+	}
+	locked := s.clk().Now()
+	var kind, id string
+	var done, force bool
+	if err := tx.QueryRow(ctx, `select kind, id, done, force from search_items_bm25_terms_fill for update`).Scan(&kind, &id, &done, &force); err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("read BM25 fill cursor: %w", progressRowGone(ErrBM25CountsFillGone, err))
+	}
+	if done {
+		return searchItemsFillBatchResult{finished: true, held: s.clk().Now().Sub(locked)}, nil
+	}
+	rows, err := tx.Query(ctx, bm25CountsFillScanQuery, kind, id, force, SearchItemsFillBatch)
+	if err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("read BM25 fill batch: %w", err)
+	}
+	var kinds, ids []string
+	lastKind, lastID := kind, id
+	seen, maxWrites := 0, max(1, limit)
+	stopped, newKind := false, false
+	for rows.Next() {
+		var k, i string
+		var needsWork bool
+		if err := rows.Scan(&k, &i, &needsWork); err != nil {
+			rows.Close()
+			return searchItemsFillBatchResult{}, fmt.Errorf("scan BM25 fill batch: %w", err)
+		}
+		if seen == 0 {
+			if kind != "" && k != kind {
+				newKind, maxWrites = true, 1
+			}
+		} else if k != lastKind {
+			newKind, stopped = true, true
+			break
+		}
+		if needsWork && len(ids) >= maxWrites {
+			stopped = true
+			break
+		}
+		if needsWork {
+			kinds, ids = append(kinds, k), append(ids, i)
+		}
+		lastKind, lastID = k, i
+		seen++
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("finish reading BM25 fill batch: %w", err)
+	}
+	var written int64
+	if len(ids) > 0 {
+		if err := lockBM25CountsFillRows(ctx, tx, kinds, ids); err != nil {
+			return searchItemsFillBatchResult{}, err
+		}
+		tag, err := tx.Exec(ctx, bm25CountsFillWriteQuery, kinds, ids)
+		if err != nil {
+			return searchItemsFillBatchResult{}, fmt.Errorf("write BM25 counts: %w", err)
+		}
+		written = tag.RowsAffected()
+		if tag, err = tx.Exec(ctx, bm25CountsFillClearQuery, kinds, ids); err != nil {
+			return searchItemsFillBatchResult{}, fmt.Errorf("clear BM25 counts of short texts: %w", err)
+		}
+		written += tag.RowsAffected()
+	}
+	if seen > 0 {
+		kind, id = lastKind, lastID
+	}
+	finished := !stopped && seen < SearchItemsFillBatch
+	if _, err := tx.Exec(ctx, moveBM25CountsFillQuery, kind, id, finished); err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("advance BM25 fill cursor: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return searchItemsFillBatchResult{}, fmt.Errorf("commit BM25 fill: %w", err)
 	}
 	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
 }

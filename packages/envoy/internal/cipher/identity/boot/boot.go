@@ -241,6 +241,29 @@ func (s Settings) Services() []string {
 	return slices.Compact(services)
 }
 
+// SingleIssuerPodAccounts lists the pod accounts whose exchange entries take one issuer.
+func (s Settings) SingleIssuerPodAccounts() (map[string]bool, error) {
+	for _, e := range entries {
+		if e.parsePodPrincipal == nil {
+			continue
+		}
+		listings, err := s.configOf(e.kind).ExchangeListings()
+		if err != nil {
+			return nil, err
+		}
+		accounts := make(map[string]bool, len(listings))
+		for _, listing := range listings {
+			account, err := e.parsePodPrincipal("pod exchange entry", listing.Principal, listing.Principal)
+			if err != nil {
+				return nil, err
+			}
+			accounts[account] = len(listing.Issuers) == 1
+		}
+		return accounts, nil
+	}
+	return nil, nil
+}
+
 func (s Settings) Reservations() ([]exchange.Reservation, error) {
 	var listings []exchange.Listing
 	for _, e := range entriesByListing() {
