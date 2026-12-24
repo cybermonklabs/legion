@@ -117,9 +117,9 @@ func TestSearchRerankKeepsNamedKeysAndOwnersAhead(t *testing.T) {
 	page.Results = []displaymodel.SearchResult{
 		{Kind: "issue", ID: "KEY-1", Href: "/issues/KEY-1"},
 		{Kind: "issue", ID: "OWN-1", Href: "/issues/OWN-1", Rank: 0.045},
-		{Kind: "document", ID: "doc-1", Snippet: "first document"},
+		{Kind: "document", ID: "doc-1", Owner: model.SearchOwner{Kind: "issue", Key: "OWN-1"}, Snippet: "first document"},
 		{Kind: "comment", ID: "comment-1"},
-		{Kind: "document", ID: "doc-2", Snippet: "second document", Rank: 0.23},
+		{Kind: "document", ID: "doc-2", Owner: model.SearchOwner{Kind: "issue", Key: "OWN-1"}, Snippet: "second document", Rank: 0.23},
 		{Kind: "message", ID: "tail"},
 	}
 	page.inputs = []rerank.Input{
@@ -129,8 +129,14 @@ func TestSearchRerankKeepsNamedKeysAndOwnersAhead(t *testing.T) {
 		{Kind: "comment"},
 		{Kind: "document", OwnerKey: "OWN-1"},
 	}
-	if !applySearchRerank(&page, []int{4, 3, 2}, []string{"KEY-1"}) {
-		t.Fatal("provider may omit positions")
+	ranker := SearchReranking{
+		Timeout: time.Second,
+		Client: rerankForTest(func(context.Context, string, []rerank.Input) ([]int, error) {
+			return []int{4, 3, 2}, nil
+		}),
+	}
+	if err := ranker.finishPage(t.Context(), searchParameters{limit: 6, ownKeys: []string{"KEY-1"}}, &page); err != nil || page.RerankFallback != "" {
+		t.Fatalf("provider may omit positions; got error %v, fallback %q", err, page.RerankFallback)
 	}
 	got := make([]string, len(page.Results))
 	for i, row := range page.Results {
@@ -147,16 +153,22 @@ func TestSearchRerankKeepsNamedKeysAndOwnersAhead(t *testing.T) {
 
 func TestSearchRerankBorrowsOnlyFromDocumentsOnTheDisplayedPage(t *testing.T) {
 	t.Parallel()
-	ranker := SearchReranking{
-		Timeout: time.Second,
-		Client: rerankForTest(func(context.Context, string, []rerank.Input) ([]int, error) {
-			return []int{1, 0}, nil
-		}),
-	}
 	for _, tc := range []struct {
+		order []int
 		limit int
 		want  string
-	}{{1, "issue title"}, {2, "document passage"}} {
+	}{
+		{[]int{1, 0}, 1, "issue title"},
+		{[]int{1, 0}, 2, "document passage"},
+		{[]int{0, 1}, 1, "issue title"},
+		{[]int{0, 1}, 2, "document passage"},
+	} {
+		ranker := SearchReranking{
+			Timeout: time.Second,
+			Client: rerankForTest(func(context.Context, string, []rerank.Input) ([]int, error) {
+				return tc.order, nil
+			}),
+		}
 		page := searchPage{SearchResponse: displaymodel.SearchResponse{
 			Limit: tc.limit,
 			Results: []displaymodel.SearchResult{
@@ -166,7 +178,7 @@ func TestSearchRerankBorrowsOnlyFromDocumentsOnTheDisplayedPage(t *testing.T) {
 		}, inputs: []rerank.Input{
 			{Kind: "issue", OwnerKey: "OWN-1"},
 			{Kind: "document", OwnerKey: "OWN-1"},
-		}}
+		}, passageIDs: []string{"doc", ""}}
 		if err := ranker.finishPage(t.Context(), searchParameters{limit: tc.limit}, &page); err != nil {
 			t.Fatal(err)
 		}

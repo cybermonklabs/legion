@@ -446,8 +446,10 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
 		pageStart = "select h.*, row_number() over (order by " + searchPresentOrder("h") + ") as position from (\n  "
 		pageEnd = fmt.Sprintf("limit greatest(%d, $3::bigint + $6::bigint)) h", searchRerankDepth)
 		snippetColumns = "r.position, indexed.rerank_text, "
-		payload, payloadInner = ", p.rerank_text", ", x.rerank_text"
-		passagePage = " and p.position > $6 and p.position <= $6 + $3"
+		payload, payloadInner = ", p.rerank_text, p.passage_id", ", x.rerank_text"
+		// Each candidate keeps its own snippet until Go knows which documents the
+		// final page contains. Preserve the original passage ID for identity and fallback.
+		passagePage = " and false"
 		lookup = fmt.Sprintf(`    left join lateral (
       select regexp_replace(left(si.text, %d), '\s+', ' ', 'g') as rerank_text
         from search_items si
@@ -2367,7 +2369,7 @@ func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees, rerank bo
 	response := searchPage{SearchResponse: displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: limit, Offset: offset}}
 	for rows.Next() {
 		var result displaymodel.SearchResult
-		var kind, ownerKind, id, headline, source, indexed *string
+		var kind, ownerKind, id, headline, source, indexed, passageID *string
 		var start, stop string
 		var pairFree bool
 		var windowStart int
@@ -2410,16 +2412,20 @@ func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees, rerank bo
 			&textParts,
 			&response.TotalCapped,
 			&indexed,
+			&passageID,
 		}
 		n := len(fields)
 		if !rerank {
-			n--
+			n -= 2
 		}
 		if err := rows.Scan(fields[:n]...); err != nil {
 			return searchPage{}, err
 		}
 		if kind == nil {
 			continue
+		}
+		if rerank {
+			response.passageIDs = append(response.passageIDs, deref(passageID))
 		}
 		if rerank && len(response.Results) < searchRerankDepth {
 			response.addRerankInput(*kind, deref(ownerKey), deref(ownerTitle), cmp.Or(deref(name), deref(ownerName)), deref(indexed))

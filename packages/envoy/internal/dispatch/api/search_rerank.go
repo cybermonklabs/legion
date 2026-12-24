@@ -23,7 +23,9 @@ type SearchReranking struct {
 // Only the search statement that won the hedge can send its inputs to the provider.
 type searchPage struct {
 	displaymodel.SearchResponse
-	inputs []rerank.Input
+	inputs     []rerank.Input
+	passageIDs []string
+	reordered  bool
 }
 
 func (p *searchPage) addRerankInput(kind, key, title, document, indexed string) {
@@ -57,11 +59,12 @@ func (r SearchReranking) finishPage(ctx context.Context, params searchParameters
 	if outcome != "reranked" {
 		page.RerankFallback = outcome
 	}
-	step.end(outcome)
-	page.TookMS += time.Since(started).Milliseconds()
 	start := min(params.offset, len(page.Results))
 	end := min(params.offset+params.limit, len(page.Results))
 	page.Results = page.Results[start:end]
+	page.showRerankPassages(start)
+	step.end(outcome)
+	page.TookMS += time.Since(started).Milliseconds()
 	return nil
 }
 
@@ -88,6 +91,7 @@ func applySearchRerank(page *searchPage, positions []int, keys []string) bool {
 	for i, pos := range order[:n] {
 		if i != pos {
 			placeSearchRerank(page, order[:n], keys)
+			page.reordered = true
 			return true
 		}
 	}
@@ -96,16 +100,10 @@ func applySearchRerank(page *searchPage, positions []int, keys []string) bool {
 
 func placeSearchRerank(page *searchPage, order []int, keys []string) {
 	var issues = make(map[string]int)
-	var documents = make(map[string]int)
 	for i, pos := range order {
 		input := page.inputs[pos]
-		switch input.Kind {
-		case "issue":
+		if input.Kind == "issue" {
 			issues[input.OwnerKey] = i
-		case "document":
-			if _, seen := documents[input.OwnerKey]; !seen && input.OwnerKey != "" {
-				documents[input.OwnerKey] = i
-			}
 		}
 	}
 	var placed [searchRerankDepth]bool
@@ -125,32 +123,49 @@ func placeSearchRerank(page *searchPage, order []int, keys []string) {
 	}
 	for i, pos := range order {
 		input := page.inputs[pos]
-		if j, isBest := documents[input.OwnerKey]; input.Kind == "document" && isBest && i == j {
-			if issue, found := issues[input.OwnerKey]; found && !placed[issue] {
+		if input.Kind == "document" {
+			if issue, found := issues[input.OwnerKey]; found {
 				appendResult(issue)
-				doc := page.Results[pos]
-				sorted[n-1].Rank = doc.Rank
-				copyRerankPassage(&sorted[n-1], doc)
 			}
 		}
 		appendResult(i)
 	}
 	copy(page.Results, sorted[:n])
+}
 
-	// Keep the matched passage with an issue whose best document is on this page, even when
-	// the issue already led by key or by the provider's order.
-	end := min(page.Offset+page.Limit, len(page.Results))
-	start := min(page.Offset, end)
-	visible := page.Results[start:end]
-	for i := range visible {
-		if visible[i].Kind != "issue" {
+// Borrow only from a document on the final page. The original statement's passage ID
+// preserves its exact page on fallback or identity; a new order uses its own first document.
+func (page *searchPage) showRerankPassages(offset int) {
+	var documents map[string]int
+	for i, row := range page.Results {
+		if row.Kind != "document" || row.Owner.Kind != "issue" {
 			continue
 		}
-		for _, doc := range visible {
-			if doc.Kind == "document" && doc.Owner.Key == visible[i].ID {
-				copyRerankPassage(&visible[i], doc)
-				break
+		key := row.ID
+		if page.reordered {
+			key = row.Owner.Key
+		}
+		if _, exists := documents[key]; !exists {
+			if documents == nil {
+				documents = make(map[string]int)
 			}
+			documents[key] = i
+		}
+	}
+	if len(documents) == 0 {
+		return
+	}
+	for i := range page.Results {
+		issue := &page.Results[i]
+		if issue.Kind != "issue" {
+			continue
+		}
+		key := issue.ID
+		if !page.reordered {
+			key = page.passageIDs[offset+i]
+		}
+		if doc, found := documents[key]; found {
+			copyRerankPassage(issue, page.Results[doc])
 		}
 	}
 }
