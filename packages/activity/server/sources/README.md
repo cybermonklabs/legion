@@ -28,6 +28,7 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   Each batch groups at most 64 session keys and 1,000,000 estimated tuples. A session larger than that budget is read alone.
   The reader returns each session's intervals together, because the store can interleave rows from the sessions in one batch.
   If the store refuses a batch for memory before returning any rows, the reader splits the session keys and tries each half.
+  The writer's reader repeats a read the store's door refused (502, 503 or 504) or whose connection closed, if no row came back, after 5, 15, 30 and 60 seconds.
   A refusal on one session, a partial response, or another error fails the refresh and keeps the last good generation.
   Transcript spans use the newest retained metadata from a committed batch, not membership lifetimes.
   The writer joins each session's transcript span, activity points and counted intervals into the observed span that places the session in time.

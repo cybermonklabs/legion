@@ -155,3 +155,103 @@ test("reads outside an HTTP request use 30 seconds unless the caller sets a tigh
     await store.stop(true);
   }
 });
+
+test("a reader with retry repeats a read the store's door refused before any row, and only then", async () => {
+  const answers: (number | "rows" | "clickhouse" | "partial")[] = [];
+  let requests = 0;
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      requests++;
+      const answer = answers.shift() ?? "rows";
+      if (answer === "rows") return new Response('{"value":1}\n{"value":2}\n');
+      if (answer === "clickhouse")
+        return new Response("Code: 241", {
+          status: 500,
+          headers: { "X-ClickHouse-Exception-Code": "241" },
+        });
+      // One row, then a body the reader cannot parse: a failure after a returned row.
+      if (answer === "partial") return new Response('{"value":1}\n{"value":');
+      return new Response("", { status: answer });
+    },
+  });
+  const retried: number[] = [];
+  const read = createReader(
+    { TRANSCRIPT_STORE_URL: store.url.href },
+    { retry: { delaysMs: [1, 1, 1], onRetry: (_cause, attempt) => retried.push(attempt) } }
+  );
+  const query = () =>
+    Array.fromAsync(read("SELECT 1 AS value", {}, decode, new AbortController().signal));
+  try {
+    answers.push(503, 502, 504);
+    expect(await query()).toEqual([{ value: 1 }, { value: 2 }]);
+    expect([requests, retried]).toEqual([4, [1, 2, 3]]);
+    // The last try's refusal reaches the caller.
+    answers.push(503, 503, 503, 503);
+    await expect(query()).rejects.toThrow("HTTP 503");
+    // A refusal that a retry cannot fix, and a failure after a returned row, are not repeated.
+    for (const answer of [500, 404, "clickhouse", "partial"] as const) {
+      requests = 0;
+      answers.push(answer);
+      await expect(query()).rejects.toThrow();
+      expect(requests).toBe(1);
+    }
+    // Without the option a reader makes one try.
+    requests = 0;
+    answers.push(503);
+    await expect(
+      Array.fromAsync(
+        createReader({ TRANSCRIPT_STORE_URL: store.url.href })(
+          "SELECT 1 AS value",
+          {},
+          decode,
+          new AbortController().signal
+        )
+      )
+    ).rejects.toThrow("HTTP 503");
+    expect(requests).toBe(1);
+  } finally {
+    await store.stop(true);
+  }
+});
+
+test("a reader with retry repeats a read whose connection the store closed, and stops waiting on abort", async () => {
+  let connections = 0;
+  const door = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open(socket) {
+        connections++;
+        if (connections === 1) {
+          socket.end();
+          return;
+        }
+        socket.end(
+          'HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{"value":1}\n'
+        );
+      },
+      data() {},
+    },
+  });
+  try {
+    const url = `http://127.0.0.1:${door.port}/`;
+    const read = createReader({ TRANSCRIPT_STORE_URL: url }, { retry: { delaysMs: [1] } });
+    expect(
+      await Array.fromAsync(read("SELECT 1 AS value", {}, decode, new AbortController().signal))
+    ).toEqual([{ value: 1 }]);
+    expect(connections).toBe(2);
+    // An abort during the wait ends the read at once, not after the delay.
+    connections = 0;
+    const waiting = createReader({ TRANSCRIPT_STORE_URL: url }, { retry: { delaysMs: [60_000] } });
+    const controller = new AbortController();
+    const started = performance.now();
+    const result = Array.fromAsync(waiting("SELECT 1 AS value", {}, decode, controller.signal));
+    setTimeout(() => controller.abort(new Error("stopped")), 50);
+    await expect(result).rejects.toThrow("stopped");
+    expect(performance.now() - started).toBeLessThan(5_000);
+  } finally {
+    door.stop(true);
+  }
+});

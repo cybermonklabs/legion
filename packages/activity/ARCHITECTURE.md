@@ -27,6 +27,7 @@ One writer publishes a generation only after its core and surface updates succee
 The writer runs in a child process because a synchronous SQLite publish can block the HTTP event loop.
 Each read worker holds a read-only connection and reads the last committed generation while the writer publishes.
 A failed refresh leaves the last complete generation available and records the refresh error separately.
+The writer repeats a store read that the store's door refused with 502, 503 or 504, or whose connection closed, before it returned a row: five tries over about two minutes, at the same pinned cut.
 The service reports the selected window, generation, and source coverage together.
 The age of a generation is not the import age of its sources.
 The Timeline indexes hold packed activity timestamps.

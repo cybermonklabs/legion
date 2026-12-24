@@ -7,7 +7,7 @@ import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
 import { serveReads, startReadPool } from "./read-pool";
 import { createSources } from "./sources";
-import { createReader } from "./sources/store";
+import { createReader, refreshRetryDelaysMs } from "./sources/store";
 import { spawnSurfaceChild } from "./surface-child";
 import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
@@ -142,7 +142,15 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
 
 async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[]) {
   const settings = config.parse(env);
-  const store = createReader(env);
+  const store = createReader(env, {
+    retry: {
+      delaysMs: refreshRetryDelaysMs,
+      onRetry: (cause, attempt, attempts, delayMs) =>
+        console.warn(
+          `Activity store read failed (${(cause as Error).message}); try ${attempt + 1} of ${attempts} in ${delayMs / 1000} s at the same cut`
+        ),
+    },
+  });
   const sources = createSources(env, store);
   const registry = registerSurfaces(surfaces, store);
   const model = registry.openWriter(resolve(settings.ACTIVITY_DB_PATH));
