@@ -25,17 +25,17 @@ A file posted earlier in the thread ("the screenshot above") is in no delivery y
 
 1. Find the file's `url_private`.
    Take it from the delivery's `files`.
-   When the file is not there, read the thread under the broker's client (`skill://agent-secrets`), with the delivery's `thread_ts`, or its `ts` when it has none, and take the `files[].id` and `files[].url_private` of each message:
+   When the file is not there, read the thread under the broker's client (`skill://agent-secrets`), with the delivery's `thread_ts`, or its `ts` when it has none, and take the `files[].id` and `files[].url_private` of each message, with the `ts` and `user` of the message that carries it:
 
    ```sh
    agent-secrets LEGION_SLACK_BOT_TOKEN --reason "<issue>: read Slack thread <thread_ts> in channel <channel_id>" -- sh -c '
      printf "Authorization: Bearer %s" "$LEGION_SLACK_BOT_TOKEN" | curl -sS -G -H @- https://slack.com/api/conversations.replies \
        --data-urlencode "channel=$1" --data-urlencode "ts=$2" --data-urlencode "limit=200"' sh '<channel_id>' '<thread_ts>' |
-     jq -c '{ok, error, next_cursor: .response_metadata.next_cursor, files: [.messages[]? | .files[]? | {id, name, mimetype, url_private}]}'
+     jq -c '{ok, error, next_cursor: .response_metadata.next_cursor, files: [.messages[]? | . as $m | .files[]? | {ts: $m.ts, user: $m.user, id, name, mimetype, url_private}]}'
    ```
 
    `ok: false` is Slack's refusal, and its `error` names why.
-   A `jq` parse error means the answer is not Slack's: run the command without its `jq` line, and read the answer as step 4 says.
+   A `jq` parse error means the answer is not Slack's: run the command without its `jq` line, and read the answer it prints as step 4 says.
    A `next_cursor` that is not empty means more messages: run the command again with `--data-urlencode "cursor=<next_cursor>"` added.
    A file listed with its `id` alone has no `url_private`: read its record from `https://slack.com/api/files.info?file=<id>` the same way, and take `file.url_private`.
 2. Check that the `url_private` starts with `https://files.slack.com/`.
@@ -52,7 +52,7 @@ A file posted earlier in the thread ("the screenshot above") is in no delivery y
 4. Read the line the command prints:
    - `200` with the file's `mimetype` is the file: read `/tmp/<id>`, which shows an image as a picture.
    - `302` or `text/html` is Slack's refusal: the app lacks the `files:read` scope or cannot see the conversation.
-   - `403` with a body in `/tmp/<id>` that starts `airlock:` is the airlock's refusal, `CHANNEL_NOT_ALLOWED`: the broker gives a private project's session the token for posts alone.
+   - `403` with a body that starts `airlock:` (in `/tmp/<id>` for a fetch, printed for a thread read) is the airlock's refusal, `CHANNEL_NOT_ALLOWED`: the deployment limits your session's grant of the token to posts, as it does for a private project's session once the token carries the tag `project-channels=slack`.
 
    A retry gets the same answer: report it with the command's output.
 

@@ -274,10 +274,11 @@ bot scopes and reinstalls the app to the workspace.
 `files:read` is what a file read needs: Slack serves a file posted in a channel, at its
 `url_private` on `files.slack.com`, only to a bot token that holds the scope, and answers any other
 request with a redirect to its sign-in page. With it, every session that the broker grants the token
-to, except a private project's session, can download every file in every channel, private channel
-and direct message the app is in, and list them with `files.list` and `files.info`. An app made
-before the manifest listed the scope does not hold it: an operator adds it to the app's bot scopes
-and reinstalls the app to the workspace.
+to can download every file in every channel, private channel and direct message the app is in, and
+list them with `files.list` and `files.info`. A session whose credential names a private project is
+left out only once the token carries the tag `project-channels=slack` (below); without the tag it
+gains the same access. An app made before the manifest listed the scope does not hold it: an
+operator adds it to the app's bot scopes and reinstalls the app to the workspace.
 
 A mention of the app is published under the Slack team's and channel's ids, and a mention inside a
 thread a second time under the thread's root, its timestamp's dot written `_`:
@@ -321,8 +322,9 @@ environment of one `curl`, which sends a `GET` of the file's `url_private` with 
 `Authorization: Bearer` header, and the session never holds the token. The `envoy` skill's
 `references/sources.md` holds the command. Where the broker grants the token behind its airlock,
 the airlock puts the token only into calls to the hosts that the secret's proxy entry names, so
-that entry names `files.slack.com` beside `slack.com`. A session whose credential names a private
-project cannot read a file with the token, as it cannot read a thread.
+that entry names `files.slack.com` beside `slack.com`. Once the token carries the tag
+`project-channels=slack`, a session whose credential names a private project cannot read a file
+with it, as it cannot read a thread.
 
 ## How Dispatch's events arrive
 
