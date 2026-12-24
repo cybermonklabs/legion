@@ -310,7 +310,7 @@
 #                                 and its built-from's model line names it. standin-report is the
 #                                 same route for a path check: the stand-in plays the calls of the
 #                                 run's standin-script.json, which run_forward writes (forward_script)
-# `judge` and `judge-omp` use capped Bubblewrap if selected or if Docker is not on PATH.
+# `judge` and `judge-omp` use capped Bubblewrap if selected or if no Docker daemon answers.
 # `judge-image` needs Docker.
 # Optional:
 #   SKILL_SCENARIOS_WORK      work directory, outside any checkout, and with no `.omp` in it or in
@@ -331,7 +331,7 @@
 #                             at once with a refusal that names the call, with no further call and
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
 #   SKILL_SCENARIOS_JUDGE_BWRAP  absolute path to the Bubblewrap executable; use it even when
-#                             Docker is on PATH
+#                             a Docker daemon answers
 #   SKILL_SCENARIOS_JUDGE_GRACE  seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
 #                             before the hard kill of its process group (default 30)
 #   SKILL_SCENARIOS_JUDGE_IMAGE  the tag Docker holds the judge image's bytes under, in place of its
@@ -2109,6 +2109,11 @@ judge_keys() {
   [ -z "${key_file:-}" ] || printf '%s\n' "$key_file"
 }
 
+# A docker client on PATH is not a daemon: the team session image ships the client to sessions that run none.
+docker_daemon() {
+  docker version --format '{{.Server.Version}}' >/dev/null 2>&1
+}
+
 cmd_judge_image() {
   [ $# = 0 ] || fail "usage: rig.sh judge-image"
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
@@ -2238,7 +2243,7 @@ cmd_judge_omp() {
   case "$(omp_ancestor "$dir" || true)" in "") ;; *) fail "judge-omp: $dir is under $(omp_ancestor "$dir"), whose plugins Oh My Pi would load" ;; esac
   case ${LEGION_E2E_MODEL_ROUTE:-gateway} in gateway | key-file | provider) ;; *) fail "judge-omp: LEGION_E2E_MODEL_ROUTE is '$LEGION_E2E_MODEL_ROUTE': it is gateway, key-file or provider" ;; esac
   [[ $omp_timeout =~ ^[1-9][0-9]*$ ]] || fail "judge-omp: SKILL_SCENARIOS_TIMEOUT is '$omp_timeout', not a whole number of seconds"
-  if [ -z "$bwrap" ] && command -v docker >/dev/null; then
+  if [ -z "$bwrap" ] && docker_daemon; then
     docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
     [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
       fail "judge-omp: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
@@ -2249,7 +2254,7 @@ cmd_judge_omp() {
       [[ "$bwrap" = /* && -f "$bwrap" && -x "$bwrap" ]] ||
         fail "judge-omp: SKILL_SCENARIOS_JUDGE_BWRAP '$bwrap' is not an absolute path to an executable file"
     else
-      bwrap=$(command -v bwrap) || fail "judge-omp: docker and bwrap are not on PATH. $judge_isolation"
+      bwrap=$(command -v bwrap) || fail "judge-omp: no Docker daemon answers and bwrap is not on PATH. $judge_isolation"
     fi
     run_judge=judge_run_bwrap
     on_exit stop_judge

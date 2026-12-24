@@ -22,7 +22,7 @@ Each item below names a function, then what it does.
 
 - `start_postgres`, `start_nats`, `stop_rig_services`
 
-  the rig's Postgres and NATS, docker containers where `docker` is on `PATH`, and otherwise a private cluster of the host's `legion-testpg`, for the user named after `deployment_tag`, and the nats-server `packages/envoy/go.mod` pins, built for the run;
+  the rig's Postgres and NATS, docker containers where a Docker daemon answers (`docker_daemon`), and otherwise a private cluster of the host's `legion-testpg`, for the user named after `deployment_tag`, and the nats-server `packages/envoy/go.mod` pins, built for the run;
   [`lib/workflow.sh`](./workflow.md#libworkflowsh)'s `db_value` reads the daemon's database on whichever started
 
 - `resolve_omp`

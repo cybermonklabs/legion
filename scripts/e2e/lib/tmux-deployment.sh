@@ -18,7 +18,7 @@ drop_role_environment() {
 }
 
 start_postgres() {
-  if command -v docker >/dev/null; then
+  if docker_daemon; then
     start_docker_postgres
     rig_postgres="container $pg_container"
     return 0
@@ -39,7 +39,7 @@ start_postgres() {
 start_nats() {
   local nats_version
   claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
-  if command -v docker >/dev/null; then
+  if docker_daemon; then
     # shellcheck source-path=SCRIPTDIR source=nats-image.sh
     . "$root/scripts/e2e/lib/nats-image.sh"
     docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null
@@ -63,7 +63,7 @@ start_nats() {
 }
 
 stop_rig_services() {
-  if command -v docker >/dev/null; then
+  if docker_daemon; then
     docker rm -f -v "$pg_container" "$nats_container" >/dev/null 2>&1 || true
     return 0
   fi

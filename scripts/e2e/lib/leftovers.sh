@@ -26,7 +26,7 @@ refuse_leftovers() {
   local -A owner_of=()
   boot=$(awk '$1 == "btime" { print $2 }' /proc/stat)
   ticks=$(getconf CLK_TCK)
-  if command -v docker >/dev/null; then
+  if docker_daemon; then
     while read -r name; do
       owner=${name##*-}
       case $owner in '' | *[!0-9]*) continue ;; esac

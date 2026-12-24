@@ -5,6 +5,10 @@ The callers keep their own daemon routes, App routes and Envoy settings.
 
 - `rig_service_wait`, 300: the seconds a container started here is given to serve, since a loaded docker daemon takes minutes to start one.
 
+- `docker_daemon` succeeds when `docker version` reads a server version, that is when a Docker daemon answers.
+  A docker client on `PATH` alone does not count: the team session image ships the client to sessions that run no daemon.
+  The rigs that choose between containers and host services ask it, never `command -v docker`.
+
 - `session_environment_names` prints the exported names of an Oh My Pi session's own environment that a rig's processes must not inherit: `PI_*`, `OMP_*`, `OMPCODE`, `ENVOY_*`, `DISPATCH_*`, `LEGION_*` but the run's own inputs (`LEGION_E2E_*`, `LEGION_OMP_PATH`), `GH_CONFIG_DIR`, `GH_TOKEN`, `GH_HOST` and `GIT_CONFIG_*`.
   `single-node-acceptance.sh` keeps them in the driver for its proof human's `gh` and starts the daemon without them.
 

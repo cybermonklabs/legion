@@ -1201,7 +1201,7 @@ exec "\${argv[@]}"
   });
 
   test.each([
-    [false, "memory\n", "docker and bwrap are not on PATH"],
+    [false, "memory\n", "no Docker daemon answers and bwrap is not on PATH"],
     [true, undefined, "systemd-run is not on PATH"],
     [true, "pids\n", "does not have memory enabled in cgroup.subtree_control"],
   ] as const)(

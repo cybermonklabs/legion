@@ -668,10 +668,10 @@ refuse_leftovers legion-e2ecc
 for tool in go jq curl python3 tmux bun mise gh jj; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 
 
-if ! command -v docker >/dev/null; then
+if ! docker_daemon; then
   command -v legion-testpg >/dev/null ||
-    fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and the nats-server packages/envoy pins, built for the run"
-  command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
+    fail "no Docker daemon answers and legion-testpg is not on PATH: the rig's Postgres and NATS are docker containers, or, with no Docker daemon, a cluster of legion-testpg's and the nats-server packages/envoy pins, built for the run"
+  command -v psql >/dev/null || fail "psql is required with no Docker daemon: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
 fi
 command -v claude >/dev/null || command -v npm >/dev/null ||
   fail "neither claude nor npm is on PATH: with no claude the run installs the Claude Code $claude_code_pin pins with npm ci"

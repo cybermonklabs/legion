@@ -593,10 +593,10 @@ proof_prerequisites() {
   note "the release under test: $release at $release_commit${release_tags:+ (tags ${release_tags% })}; the harness: $root at $(git -C "$root" rev-parse HEAD)"
   refuse_leftovers "$deployment_tag"
   for tool in go jq curl python3 tmux bun mise gh jj git; do command -v "$tool" >/dev/null || fail "$tool is required"; done
-  if ! command -v docker >/dev/null; then
+  if ! docker_daemon; then
     command -v legion-testpg >/dev/null ||
-      fail "neither docker nor legion-testpg is on PATH: the rig's Postgres and NATS are docker containers, or, with no docker, a cluster of legion-testpg's and the nats-server packages/envoy pins, built for the run"
-    command -v psql >/dev/null || fail "psql is required with no docker: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
+      fail "no Docker daemon answers and legion-testpg is not on PATH: the rig's Postgres and NATS are docker containers, or, with no Docker daemon, a cluster of legion-testpg's and the nats-server packages/envoy pins, built for the run"
+    command -v psql >/dev/null || fail "psql is required with no Docker daemon: it creates the dispatch database on legion-testpg's cluster and reads the daemon's database there"
   fi
   command -v agent-secrets >/dev/null || fail "agent-secrets, the secrets broker's client every role's token_command runs, is required"
   [ "$model_route" != gateway ] || command -v hawk-token >/dev/null || fail "hawk-token is required under LEGION_E2E_MODEL_ROUTE=gateway"

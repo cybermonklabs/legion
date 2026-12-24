@@ -224,7 +224,7 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
         ),
       ],
     });
-    expect(docker.calls()).toEqual(["image inspect", "run --rm"]);
+    expect(docker.calls()).toEqual(["version --format", "image inspect", "run --rm"]);
     expect(readFileSync(path.join(dir, "out.txt"), "utf8")).toBe("exit=137\n");
     expect(existsSync(`${dir}.key`)).toBe(false);
   });
@@ -273,12 +273,14 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     expect(judged(result)).toEqual(judgedCleanly);
     const calls = docker.calls();
     expect(calls.map((words) => words.slice(0, 2).join(" "))).toEqual([
+      "version --format",
       "image inspect",
       "run --rm",
     ]);
-    expect(calls[0]).toEqual(["image", "inspect", tag]);
-    expect(calls[1]).toContain(tag);
-    const args = calls[1] ?? [];
+    expect(calls[0]).toEqual(["version", "--format", "{{.Server.Version}}"]);
+    expect(calls[1]).toEqual(["image", "inspect", tag]);
+    expect(calls[2]).toContain(tag);
+    const args = calls[2] ?? [];
     expect(args).toContain("--read-only");
     expect(args.flatMap((word, at) => (word === "-v" ? [args[at + 1]] : []))).toEqual([
       `${path.dirname(omp)}:/opt/omp:ro`,
@@ -301,6 +303,23 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     );
     expect(judged(result)).toEqual(judgedCleanly);
     expect(docker.calls()).toEqual([["image", "inspect", judgeImage]]);
+  });
+
+  test("a docker client whose daemon does not answer leaves the judge off Docker", () => {
+    const bin = freshDir("judge-daemonless-docker");
+    const calls = path.join(bin, "calls.txt");
+    writeFileSync(
+      path.join(bin, "docker"),
+      `#!/bin/sh\nprintf '%s\\n' "$*" >>${JSON.stringify(calls)}\necho 'Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?' >&2\nexit 1\n`,
+      { mode: 0o755 }
+    );
+    judge("bare", judgeDir(), "answer.json", {
+      ...SHORT,
+      PATH: `${bin}:${capBin}:${callerPath}`,
+    });
+    expect(readFileSync(calls, "utf8").split("\n").filter(Boolean)).toEqual([
+      "version --format {{.Server.Version}}",
+    ]);
   });
 
   test("an invalid Bubblewrap path does not fall back to Docker", () => {

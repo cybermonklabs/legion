@@ -355,7 +355,7 @@ project_issues() {
 }
 scratch_psql() {
   local -a args=(-X -w -Atq -v ON_ERROR_STOP=1 -v "issue=$issue_adopted")
-  if command -v docker >/dev/null; then
+  if docker_daemon; then
     docker exec -i "$pg_container" psql "${args[@]}" -U legion -d "$1"
   else
     psql "${args[@]}" "$pg_url/$1?sslmode=disable"
@@ -715,8 +715,8 @@ controls_mode() {
       fail "$checked_host"
     dsn=$LEGION_TEST_PG_DSN
   else
-    command -v docker >/dev/null || command -v legion-testpg >/dev/null ||
-      fail "the controls need an isolated LEGION_TEST_PG_DSN, Docker or legion-testpg"
+    docker_daemon || command -v legion-testpg >/dev/null ||
+      fail "the controls need an isolated LEGION_TEST_PG_DSN, a Docker daemon or legion-testpg"
     (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/postgres-password")
     start_postgres
     dsn="$pg_url/postgres?sslmode=disable"
