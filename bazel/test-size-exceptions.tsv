@@ -1043,7 +1043,6 @@
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test	medium	moderate	300
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	medium	moderate	300
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_web_fixture_test	medium	moderate	300
-//packages/envoy/internal/dispatch/prclose:prclose_test	medium	moderate	-
 //packages/envoy/internal/dispatch/prioritystore:prioritystore_test	medium	moderate	-
 //packages/envoy/internal/dispatch/privateprojects:privateprojects_test	medium	moderate	-
 //packages/envoy/internal/dispatch/processes:processes_test	medium	moderate	-
