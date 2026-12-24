@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -31,17 +32,20 @@ const backlinkCutLine = "dispatch: backlink count cut by its statement bound"
 
 var backlinkCutStart = time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 
-func slowBacklinkBuild(name, issue string) *backlinkBuild {
+func slowBacklinkBuild(name string, issues ...string) *backlinkBuild {
 	build := backlinkTestBuild(name)
-	build.statement = fmt.Sprintf(`select c.to_id, c.n from (%s) c (to_id, n) cross join lateral pg_catalog.pg_sleep(case when c.to_id = '%s' then %g else 0 end) s`,
-		build.statement, issue, backlinkSlowCount.Seconds())
+	build.statement = fmt.Sprintf(`select c.to_id, c.n from (%s) c (to_id, n) cross join lateral pg_catalog.pg_sleep(case when c.to_id in ('%s') then %g else 0 end) s`,
+		build.statement, strings.Join(issues, "', '"), backlinkSlowCount.Seconds())
 	return build
 }
 
 type backlinkCutPool struct {
 	BacklinkPool
-	statement, issue string
-	cuts, gateCuts   atomic.Int32
+	statement      string
+	issues         []string
+	cuts, gateCuts atomic.Int32
+	counting       func(issue string)
+	executing      func(sql string)
 }
 
 func (p *backlinkCutPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
@@ -58,15 +62,24 @@ type backlinkCutTx struct {
 }
 
 func (tx *backlinkCutTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if sql == tx.pool.statement && len(args) > 0 && args[0] == any(tx.pool.issue) && tx.pool.cuts.Add(-1) >= 0 {
-		if _, err := tx.Tx.Exec(ctx, store.StatementTimeoutSetting(backlinkCutBound)); err != nil {
-			return nil, err
+	if sql == tx.pool.statement && len(args) > 0 {
+		issue, _ := args[0].(string)
+		if tx.pool.counting != nil {
+			tx.pool.counting(issue)
+		}
+		if slices.Contains(tx.pool.issues, issue) && tx.pool.cuts.Add(-1) >= 0 {
+			if _, err := tx.Tx.Exec(ctx, store.StatementTimeoutSetting(backlinkCutBound)); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return tx.Tx.Query(ctx, sql, args...)
 }
 
 func (tx *backlinkCutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if tx.pool.executing != nil {
+		tx.pool.executing(sql)
+	}
 	if sql == backlinkFillGateSQL && tx.pool.gateCuts.Add(-1) >= 0 {
 		if _, err := tx.Tx.Exec(ctx, store.StatementTimeoutSetting(backlinkCutBound)); err != nil {
 			return pgconn.CommandTag{}, err
@@ -114,10 +127,10 @@ func holdBacklinkClaim(t *testing.T, database *store.Store, issue string) (relea
 	}
 }
 
-func newBacklinkCutProcess(t *testing.T, database *store.Store, issue string) (*backlinkProcess, *backlinkCutPool) {
+func newBacklinkCutProcess(t *testing.T, database *store.Store, issues ...string) (*backlinkProcess, *backlinkCutPool) {
 	t.Helper()
-	build := slowBacklinkBuild("definition", issue)
-	pool := &backlinkCutPool{BacklinkPool: database.Pool, statement: build.statement, issue: issue}
+	build := slowBacklinkBuild("definition", issues...)
+	pool := &backlinkCutPool{BacklinkPool: database.Pool, statement: build.statement, issues: issues}
 	logs := &logtest.Buffer{}
 	process := &backlinkProcess{identity: newBacklinkIdentity(pool, "backlink-cut", slog.New(slog.NewJSONHandler(logs, nil)), build), logs: logs}
 	process.refresh(t)
@@ -263,7 +276,7 @@ func TestACountTheBoundCutsLeavesItsIssueOwedAndThePassGoesOn(t *testing.T) {
 //   - once that minute has gone, a pass whose other issues, ACME-3 and ACME-4, fill its batch
 //     counts them and leaves ACME-2, though its retry is due;
 //   - the pass after, whose one other issue, ACME-5, does not fill the batch, counts it and then
-//     ACME-2;
+//     ACME-2, and answers no more owed, though ACME-5 and ACME-2 together fill a batch;
 //   - a new mark of ACME-2, whose count the bound cuts again, answers its retry due in a minute
 //     again, not two: a count starts the wait anew;
 //   - once another worker has counted ACME-2, a pass that lists no issue forgets it, so a new mark
@@ -303,8 +316,8 @@ func TestAnIssueTheBoundCutWaitsForEveryOtherOwedIssue(t *testing.T) {
 	}
 	requireCutLeft := func(what string, got BacklinkPass) {
 		t.Helper()
-		if got.Cut != 1 || got.Due != time.Minute {
-			t.Errorf("%s: the pass answered %d cut issues left, the first due in %s, want ACME-2 alone, due in 1m0s", what, got.Cut, got.Due)
+		if want := fake.Now().Add(time.Minute); got.Cut != 1 || !got.Due.Equal(want) {
+			t.Errorf("%s: the pass answered %d cut issues left, the first due at %s, want ACME-2 alone, due at %s, a minute after its cut", what, got.Cut, got.Due, want)
 		}
 	}
 
@@ -317,7 +330,9 @@ func TestAnIssueTheBoundCutWaitsForEveryOtherOwedIssue(t *testing.T) {
 	if got := pass("the pass whose other issues fill its batch", []string{"ACME-3", "ACME-4"}); !got.More {
 		t.Errorf("the pass whose other issues fill its batch answered no more owed, want more")
 	}
-	pass("the pass whose other issue does not fill its batch", []string{"ACME-5", "ACME-2"})
+	if got := pass("the pass whose other issue does not fill its batch", []string{"ACME-5", "ACME-2"}); got.More {
+		t.Errorf("the pass whose other issue, ACME-5, does not fill its batch answered more owed, want none: ACME-2, a cut issue, does not count toward the batch")
+	}
 
 	markBacklinkIssue(t, database, "ACME-2")
 	pool.cuts.Store(1)
@@ -332,6 +347,85 @@ func TestAnIssueTheBoundCutWaitsForEveryOtherOwedIssue(t *testing.T) {
 		t.Errorf("the worker owes %d raw marks and %d issue marks, want none", untaken, issueMarks)
 	}
 	requireBacklinkCountsAreQ(t, database, definition, backlinkReaders)
+}
+
+// TestAPassRetriesOneDueCutIssueAndReadsTheListAgain holds the mark loop to one retry of a cut
+// issue per pass, over the correctness seed filled and settled, under a definition whose count
+// statement of ACME-2 and ACME-3 runs backlinkSlowCount, with the bound of the first count of
+// each lowered to backlinkCutBound, and marks of ACME-2 and ACME-3 written in that order:
+//
+//   - pass: on a worker on a fake clock, a pass cuts both counts; once both retries are due, a pass
+//     counts ACME-2 alone, during whose count (backlinkCountBegun) a mark of ACME-4 is written,
+//     and the pass after reads that mark and counts ACME-4 before ACME-3;
+//   - loop: RunBacklinkMarks's loop on a fake clock cuts both counts and, once their retries are
+//     due, counts both with no other signal, the second in a pass of its own that it starts at
+//     once.
+func TestAPassRetriesOneDueCutIssueAndReadsTheListAgain(t *testing.T) {
+	t.Parallel()
+	t.Run("pass", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		database := storetest.Open(t)
+		newBacklinkSeed(t, database)
+		process, pool := newBacklinkCutProcess(t, database, "ACME-2", "ACME-3")
+		worker := process.fill(t, database)
+		fake := clocktest.New(backlinkCutStart)
+		worker.clock = fake
+		var committed []string
+		retrying, marked := false, false
+		worker.at = func(_ context.Context, point backlinkPoint, _ pgx.Tx, issue string) error {
+			switch {
+			case point == backlinkCountBegun && retrying && !marked:
+				marked = true
+				markBacklinkIssue(t, database, "ACME-4")
+			case point == backlinkCountAfterCommit:
+				committed = append(committed, issue)
+			}
+			return nil
+		}
+		pass := func(what string, want []string) {
+			t.Helper()
+			committed = nil
+			if _, err := worker.Pass(ctx); err != nil {
+				t.Fatalf("%s: the pass answered %v", what, err)
+			}
+			if !slices.Equal(committed, want) {
+				t.Errorf("%s: the pass committed the counts of %q, want %q", what, committed, want)
+			}
+		}
+
+		markBacklinkIssue(t, database, "ACME-2")
+		markBacklinkIssue(t, database, "ACME-3")
+		pool.cuts.Store(2)
+		pass("the pass whose counts of ACME-2 and ACME-3 the bound cut", nil)
+		fake.Advance(time.Minute)
+		retrying = true
+		pass("the pass once both retries are due", []string{"ACME-2"})
+		if !marked {
+			t.Fatal("the pass once both retries are due began no count")
+		}
+		pass("the pass after the retry of ACME-2", []string{"ACME-4", "ACME-3"})
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	})
+	t.Run("loop", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		newBacklinkSeed(t, database)
+		process, pool := newBacklinkCutProcess(t, database, "ACME-2", "ACME-3")
+		definition := process.fill(t, database).Definition
+		markBacklinkIssue(t, database, "ACME-2")
+		markBacklinkIssue(t, database, "ACME-3")
+		pool.cuts.Store(2)
+		fake := clocktest.New(backlinkCutStart)
+		startBacklinkLoop(t, func(ctx context.Context) { runBacklinkMarksOn(ctx, fake, process.identity, nil, nil, nil) })
+		fake.AwaitArmedAt(t, "the loop to wait for the retries of ACME-2 and ACME-3", backlinkCutStart.Add(time.Minute))
+		fake.Set(backlinkCutStart.Add(time.Minute))
+		testwait.Until(t, "the loop to count ACME-2 and ACME-3 once their retries are due", func() ([]string, bool) {
+			owing := backlinkIssuesOwing(t, database.Pool, definition)
+			return owing, len(owing) == 0
+		})
+		requireBacklinkCountsAreQ(t, database, definition, backlinkReaders)
+	})
 }
 
 // TestTheMarkLoopTriesACutIssueAgainOnlyAtItsRetry holds the mark loop's retries of an issue whose
@@ -422,6 +516,83 @@ func TestTheMarkLoopTriesACutIssueAgainOnlyAtItsRetry(t *testing.T) {
 	}
 }
 
+// TestTheLoopsArmACutRetryAtItsDueTimeAndStopItOnReturn holds the retry timer of the mark loop and
+// of the fill, each on a fake clock, over the correctness seed under a definition whose count
+// statement of ACME-2 runs backlinkSlowCount, with the bound of every count of ACME-2 lowered to
+// backlinkCutBound, and the clock moved 20 s while the first count after ACME-2's cut runs:
+//
+//   - marks: over the seed filled and settled, with ripe marks of ACME-2 and then ACME-4, the pass
+//     that cuts ACME-2 and then counts ACME-4 arms ACME-2's retry a minute after the cut, not a
+//     minute after the pass;
+//   - fill: the round that cuts ACME-2 and then counts the issues ranked after it leaves the retry
+//     a minute after the cut, not a minute after the round, and the round after it arms it there.
+//
+// Each loop, once its context ends, leaves no timer armed.
+func TestTheLoopsArmACutRetryAtItsDueTimeAndStopItOnReturn(t *testing.T) {
+	t.Parallel()
+	moveAfterTheCut := func(pool *backlinkCutPool, fake *clocktest.Fake) {
+		cut := false
+		pool.counting = func(issue string) {
+			switch {
+			case issue == "ACME-2":
+				cut = true
+			case cut:
+				cut = false
+				fake.Advance(20 * time.Second)
+			}
+		}
+	}
+	run := func(t *testing.T, fake *clocktest.Fake, loop func(ctx context.Context)) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			loop(ctx)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+		fake.AwaitArmedAt(t, "the loop to wait for ACME-2's retry a minute after its cut", backlinkCutStart.Add(time.Minute))
+		cancel()
+		testwait.Receive(t, "the loop to return once its context ends", done)
+		if armed := fake.Armed(); len(armed) != 0 {
+			t.Errorf("the loop returned with timers due at %v armed, want none", armed)
+		}
+	}
+	t.Run("marks", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		newBacklinkSeed(t, database)
+		process, pool := newBacklinkCutProcess(t, database, "ACME-2")
+		process.fill(t, database)
+		markBacklinkIssue(t, database, "ACME-2")
+		awaitMarkAge(t, database, markBacklinkIssue(t, database, "ACME-4"), backlinkMarkDelay)
+		pool.cuts.Store(1 << 20)
+		fake := clocktest.New(backlinkCutStart)
+		moveAfterTheCut(pool, fake)
+		run(t, fake, func(ctx context.Context) { runBacklinkMarksOn(ctx, fake, process.identity, nil, nil, nil) })
+	})
+	t.Run("fill", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		newBacklinkSeed(t, database)
+		process, pool := newBacklinkCutProcess(t, database, "ACME-2")
+		ranked, err := process.identity.worker(process.current(t)).fillRank(context.Background())
+		if err != nil {
+			t.Fatalf("rank the issues the fill counts: %v", err)
+		}
+		if ranked[len(ranked)-1].key == "ACME-2" {
+			t.Fatalf("the fill ranks ACME-2 last of %v, want an issue counted after it", ranked)
+		}
+		pool.cuts.Store(1 << 20)
+		fake := clocktest.New(backlinkCutStart)
+		moveAfterTheCut(pool, fake)
+		run(t, fake, func(ctx context.Context) { runBacklinkFillOn(ctx, fake, process.identity, 1) })
+	})
+}
+
 // TestTheFillMovesPastACountTheBoundCuts holds the fill to a count that its statement bound ends
 // with SQLSTATE 57014, over the correctness seed under a definition whose count statement of
 // ACME-2 runs backlinkSlowCount, with the bound of that one statement lowered to backlinkCutBound
@@ -443,7 +614,19 @@ func TestTheMarkLoopTriesACutIssueAgainOnlyAtItsRetry(t *testing.T) {
 //     holds it, a round whose wait of ACME-7 at the gate a bound of backlinkCutBound cuts answers
 //     no error, logs the cut once, counts every other issue and does not end the fill; with the
 //     gate let go, the next round, at once, leaves ACME-7, whose retry is not due; once the clock
-//     has moved a minute, the next round counts ACME-7 and ends the fill.
+//     has moved a minute, the next round counts ACME-7 and ends the fill;
+//   - one-at-a-time: with ACME-2's and ACME-3's counts cut in the first round, a round once both
+//     retries are due counts one of them and does not end the fill, and ACME-9, made while that
+//     one is counted, is counted in the next round before the other;
+//   - forget: once another worker has stored ACME-2, whose count a round cut, the next round
+//     forgets it and ends the fill;
+//   - wake: RunBacklinkFill, with ACME-2's count cut and the claim of the issue the fill ranks last
+//     held, waits for ACME-2's retry; once the claim is let go, a count's commit (CountCommitted)
+//     runs a round that counts that issue, the clock not moved;
+//   - end: with every issue stored but the fill not ended, since its last round's end found ACME-9,
+//     made after its rank, RunBacklinkFill's round counts nothing and finds ACME-10, made the same
+//     way, so it does not end the fill; it waits for a count's commit (CountCommitted), and at one
+//     counts ACME-10 and ends the fill.
 //
 // Each ends with every stored count Q.
 func TestTheFillMovesPastACountTheBoundCuts(t *testing.T) {
@@ -477,16 +660,16 @@ func TestTheFillMovesPastACountTheBoundCuts(t *testing.T) {
 		if filled := order.read(); round.ended || round.counted != issues-2 || slices.Contains(filled, "ACME-2") || slices.Contains(filled, last) {
 			t.Errorf("the round counted %d issues (%q) and ended %t, want the %d other than ACME-2 and %s and no end", round.counted, filled, round.ended, issues-2, last)
 		}
-		if round.cut != 1 || round.due != time.Minute {
-			t.Errorf("the round answered %d cut issues left, the first due in %s, want ACME-2 alone, due in 1m0s", round.cut, round.due)
+		if due := backlinkCutStart.Add(time.Minute); round.cut != 1 || !round.due.Equal(due) {
+			t.Errorf("the round answered %d cut issues left, the first due at %s, want ACME-2 alone, due at %s", round.cut, round.due, due)
 		}
 		if parts := storedBacklinkParts(t, database.Pool, "ACME-2", worker.Definition); len(parts) != 0 {
 			t.Errorf("the round stored ACME-2's parts %v, want none", parts)
 		}
 		requireOneCutLine(t, process.logs, worker.Definition, "ACME-2", "after the round")
-		if round = fillRound(t, worker); round.ended || round.counted != 0 || round.cut != 1 || round.due != time.Minute {
-			t.Errorf("the round before ACME-2's retry is due counted %d issues, ended %t and answered %d cut issues left, the first due in %s, want none counted, no end, and ACME-2 left, due in 1m0s",
-				round.counted, round.ended, round.cut, round.due)
+		if round = fillRound(t, worker); round.ended || round.counted != 0 || round.cut != 1 || !round.due.Equal(backlinkCutStart.Add(time.Minute)) {
+			t.Errorf("the round before ACME-2's retry is due counted %d issues, ended %t and answered %d cut issues left, the first due at %s, want none counted, no end, and ACME-2 left, due at %s",
+				round.counted, round.ended, round.cut, round.due, backlinkCutStart.Add(time.Minute))
 		}
 		requireOneCutLine(t, process.logs, worker.Definition, "ACME-2", "after the round before ACME-2's retry is due")
 		release()
@@ -565,6 +748,139 @@ func TestTheFillMovesPastACountTheBoundCuts(t *testing.T) {
 			t.Errorf("the next round counted %d issues (%q) and ended %t, want ACME-7 and the end", round.counted, filled, round.ended)
 		}
 		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	})
+	t.Run("one-at-a-time", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		newBacklinkSeed(t, database)
+		issues := backlinkIssueCount(t, database.Pool)
+		process, pool := newBacklinkCutProcess(t, database, "ACME-2", "ACME-3")
+		worker := process.identity.worker(process.current(t))
+		fake := clocktest.New(backlinkCutStart)
+		worker.clock = fake
+		retrying, made := false, false
+		order := &filledInOrder{}
+		recordFilled(worker, order, func(_ context.Context, point backlinkPoint, _ pgx.Tx, issue string) error {
+			if point == backlinkFillAfterSlot && retrying && !made && (issue == "ACME-2" || issue == "ACME-3") {
+				made = true
+				commitBacklinkWrite(t, database, func(tx pgx.Tx) { createFillIssue(t, tx, "ACME-9") })
+			}
+			return nil
+		})
+		pool.cuts.Store(2)
+		if round := fillRound(t, worker); round.counted != issues-2 || round.ended {
+			t.Fatalf("the round whose counts of ACME-2 and ACME-3 the bound cut counted %d issues and ended %t, want the %d others and no end", round.counted, round.ended, issues-2)
+		}
+		fake.Advance(time.Minute)
+		retrying = true
+		before := len(order.read())
+		round := fillRound(t, worker)
+		retried := order.read()[before:]
+		if round.ended || len(retried) != 1 || !made {
+			t.Fatalf("the round once both retries are due counted %q and ended %t, want one of ACME-2 and ACME-3, made ACME-9 while it counted it, and no end", retried, round.ended)
+		}
+		other := map[string]string{"ACME-2": "ACME-3", "ACME-3": "ACME-2"}[retried[0]]
+		before = len(order.read())
+		round = fillRound(t, worker)
+		if filled := order.read()[before:]; !round.ended || !slices.Equal(filled, []string{"ACME-9", other}) {
+			t.Errorf("the round after the retry of %s counted %q and ended %t, want %q and the end", retried[0], filled, round.ended, []string{"ACME-9", other})
+		}
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	})
+	t.Run("forget", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		newBacklinkSeed(t, database)
+		process, pool := newBacklinkCutProcess(t, database, "ACME-2")
+		worker := process.identity.worker(process.current(t))
+		worker.clock = clocktest.New(backlinkCutStart)
+		pool.cuts.Store(1)
+		if round := fillRound(t, worker); round.cut != 1 || round.ended {
+			t.Fatalf("the round whose count of ACME-2 the bound cut answered %d cut issues left and ended %t, want ACME-2 and no end", round.cut, round.ended)
+		}
+		other := &BacklinkWorker{Pool: database.Pool, Definition: worker.Definition, Process: "backlink-test-other", Logger: slog.New(slog.DiscardHandler), build: worker.build}
+		markBacklinkIssue(t, database, "ACME-2")
+		settleBacklinks(t, database, other)
+		if round := fillRound(t, worker); !round.ended || round.cut != 0 {
+			t.Errorf("the round after another worker stored ACME-2 answered %d cut issues left and ended %t, want none and the end", round.cut, round.ended)
+		}
+		if _, held := worker.cut["ACME-2"]; held {
+			t.Errorf("after a round whose rank no longer holds ACME-2 the fill keeps its wait for ACME-2, want it forgotten")
+		}
+		requireBacklinkCountsAreQ(t, database, worker.Definition, backlinkReaders)
+	})
+	t.Run("wake", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		database := storetest.Open(t)
+		newBacklinkSeed(t, database)
+		process, pool := newBacklinkCutProcess(t, database, "ACME-2")
+		definition := process.current(t)
+		ranked, err := process.identity.worker(definition).fillRank(ctx)
+		if err != nil {
+			t.Fatalf("rank the issues the fill counts: %v", err)
+		}
+		last := ranked[len(ranked)-1].key
+		if last == "ACME-2" {
+			t.Fatalf("the fill ranks ACME-2 last of %v, want another issue last", ranked)
+		}
+		release := holdBacklinkClaim(t, database, last)
+		pool.cuts.Store(1)
+		fake := clocktest.New(backlinkCutStart)
+		startBacklinkLoop(t, func(ctx context.Context) { runBacklinkFillOn(ctx, fake, process.identity, 1) })
+		fake.AwaitArmedAt(t, "the fill to wait for ACME-2's retry", backlinkCutStart.Add(time.Minute))
+		release()
+		process.identity.CountCommitted()
+		testwait.Until(t, fmt.Sprintf("the fill to count %s once its claim is let go and a count commits", last), func() (int, bool) {
+			parts := len(storedBacklinkParts(t, database.Pool, last, definition.ID))
+			return parts, parts > 0
+		})
+		fake.Set(backlinkCutStart.Add(time.Minute))
+		testwait.Until(t, "the fill to end once ACME-2's retry is due and its count no longer cut", func() (time.Time, bool) {
+			_, ended := fillTimes(t, database, definition.ID)
+			return ended, !ended.IsZero()
+		})
+		requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
+	})
+	t.Run("end", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		database := storetest.Open(t)
+		newBacklinkSeed(t, database)
+		process, pool := newBacklinkCutProcess(t, database)
+		definition := process.current(t)
+		made := "ACME-9"
+		pool.executing = func(sql string) {
+			if made != "" && strings.Contains(sql, "set fill_ended_at") {
+				key := made
+				made = ""
+				commitBacklinkWrite(t, database, func(tx pgx.Tx) { createFillIssue(t, tx, key) })
+			}
+		}
+		if round, err := process.identity.worker(definition).fill(ctx, 1); err != nil || round.ended {
+			t.Fatalf("the round that made ACME-9 before its end answered %v and ended %t, want no end", err, round.ended)
+		}
+		settleBacklinks(t, database, &BacklinkWorker{Pool: database.Pool, Definition: definition.ID, Process: "backlink-test-marks", Logger: slog.New(slog.DiscardHandler), build: definition.build})
+		if parts := storedBacklinkParts(t, database.Pool, "ACME-9", definition.ID); len(parts) == 0 {
+			t.Fatalf("the mark loop stored no count of ACME-9, want every issue stored before the fill's loop starts")
+		}
+		made = "ACME-10"
+		fake := clocktest.New(backlinkCutStart)
+		loop := startBacklinkLoop(t, func(ctx context.Context) { runBacklinkFillOn(ctx, fake, process.identity, 1) })
+		testwait.Until(t, "the fill's round to make ACME-10 before its end", func() (int, bool) {
+			n := 0
+			if err := database.Pool.QueryRow(ctx, `select count(*) from issues where key = 'ACME-10'`).Scan(&n); err != nil {
+				t.Fatalf("read whether ACME-10 is made: %v", err)
+			}
+			return n, n == 1
+		})
+		untilBacklinkLoopWaits(t, loop, "the fill, whose round counted nothing and did not end, to wait")
+		process.identity.CountCommitted()
+		testwait.Until(t, "the fill to count ACME-10 and end once a count commits", func() (time.Time, bool) {
+			_, ended := fillTimes(t, database, definition.ID)
+			return ended, !ended.IsZero()
+		})
+		requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
 	})
 }
 

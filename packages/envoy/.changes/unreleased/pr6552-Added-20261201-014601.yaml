@@ -46,10 +46,11 @@ body: |-
   and the wait of the fill's one-at-a-time count for the counts beside it, runs under the 170 s
   statement timeout the issue read's own count has, not the server role's 30 s default; a count
   that timeout ends is logged with its issue and how long it ran and keeps its marks, the pass,
-  round or sweep goes on, the worker and the fill try that issue again after the others, a minute
-  after the cut at the soonest, the wait doubling with each cut in a row up to an hour, and the
-  sweep leaves it as it leaves an issue another worker holds and counts it in the line of its end,
-  so one slow issue holds back no other. Each process logs and records once a minute the age of
+  round or sweep goes on, and the issue stays in the queue line. Each process's worker and fill
+  keep their own waits: each tries that issue again after the others, one at a time, a minute
+  after the cut at the soonest, the wait doubling with each cut in a row up to an hour, so W of
+  them cost at most W tries an hour once their waits reach an hour; the sweep leaves it as it
+  leaves an issue another worker holds and counts it in the line of its end. Each process logs and records once a minute the age of
   its oldest unacknowledged mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens
   one connection more for the sweep's lease and one for the socket's relay, 138 in all. On
   `envoy-infra:gcp:Dispatch`'s default database tier, 500 connections less PostgreSQL's 3 reserved slots leave 497, which admit

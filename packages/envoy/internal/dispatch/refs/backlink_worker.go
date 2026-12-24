@@ -144,10 +144,10 @@ func (w *BacklinkWorker) now() time.Time {
 	return w.clock.Now()
 }
 
-// cutAt records that the count's statement bound ended issue's count at now, and answers how long
-// until its retry is due: backlinkCutRetryFirst after its first cut, and twice as long after each
-// cut since the worker last counted or forgot it, up to backlinkCutRetryMax.
-func (w *BacklinkWorker) cutAt(issue string, now time.Time) time.Duration {
+// cutAt records that the count's statement bound ended issue's count at now, and answers when its
+// retry is due: backlinkCutRetryFirst after its first cut, and twice as long after each cut since
+// the worker last counted or forgot it, up to backlinkCutRetryMax.
+func (w *BacklinkWorker) cutAt(issue string, now time.Time) time.Time {
 	if w.cut == nil {
 		w.cut = map[string]*backlinkCut{}
 	}
@@ -156,9 +156,8 @@ func (w *BacklinkWorker) cutAt(issue string, now time.Time) time.Duration {
 		cut = &backlinkCut{retry: duty.Backoff{First: backlinkCutRetryFirst, Max: backlinkCutRetryMax}}
 		w.cut[issue] = cut
 	}
-	wait := cut.retry.Next()
-	cut.due = now.Add(wait)
-	return wait
+	cut.due = now.Add(cut.retry.Next())
+	return cut.due
 }
 
 type backlinkPoint string
@@ -201,31 +200,35 @@ func (w *BacklinkWorker) logger() *slog.Logger {
 // worker's claim or refused by a commit after its snapshot.
 type BacklinkPass struct {
 	Taken, Counted, Skipped int
-	// More says the pass listed a whole batch of owed issues and counted some, so more may be
-	// owed than it listed.
+	// More says the pass's other issues, those it listed besides the cut issues it holds (Cut),
+	// filled a batch and it counted some, so more may be owed than it listed.
 	More bool
 	// Young is how many of the issues it listed it left because their oldest pending mark was
 	// younger than the worker's mark delay, and Ripe how long until the first of those issues may
 	// be counted: until the oldest of their marks is that old.
 	Young int
 	Ripe  time.Duration
-	// Cut is how many of the issues it listed it left because the count's statement bound ended
-	// their count, in this pass or an earlier one, and their retry is not yet due, and Due how
-	// long until the first of those retries is due.
+	// Cut is how many issues it left because the count's statement bound ended their count and
+	// their retry is not yet due, and Due when the first of those retries is due: each issue it
+	// cut, and, in a pass whose other issues do not fill the batch, each it listed that an earlier
+	// pass cut. A pass whose other issues fill the batch looks at no issue an earlier pass cut.
 	Cut int
-	Due time.Duration
+	Due time.Time
+	// CutDue says the pass left an issue whose retry is due: a pass tries at most one, so that it
+	// reads the owed issues again before the next.
+	CutDue bool
 }
 
-func (p *BacklinkPass) leaveCut(wait time.Duration) {
-	if p.Cut == 0 || wait < p.Due {
-		p.Due = wait
+func (p *BacklinkPass) leaveCut(due time.Time) {
+	if p.Cut == 0 || due.Before(p.Due) {
+		p.Due = due
 	}
 	p.Cut++
 }
 
 // RunBacklinkMarks runs the mark loop of identity's definition until ctx ends: under the
 // definition the process holds, it passes at once, again at once after a pass that may have left
-// more, and again at each of these:
+// more or that left an issue whose retry is due (BacklinkPass.CutDue), and again at each of these:
 //
 //   - a signal of wake (a pglisten.Hub Wake on BacklinkMarksChannel, which the hub also signals
 //     after each LISTEN);
@@ -271,6 +274,12 @@ func RunBacklinkMarks(ctx context.Context, identity *BacklinkIdentity, wake, mem
 func runBacklinkMarksOn(ctx context.Context, c clock.Clock, identity *BacklinkIdentity, wake, membership <-chan struct{}, probe <-chan time.Time) {
 	retry := duty.Backoff{First: backlinkRetryFirst, Max: backlinkRetryMax}
 	var worker *BacklinkWorker
+	var cutRetry clock.Timer
+	defer func() {
+		if cutRetry != nil {
+			cutRetry.Stop()
+		}
+	}()
 	for {
 		identity.marksRegistered.clear()
 		identity.released.clear()
@@ -278,7 +287,6 @@ func runBacklinkMarksOn(ctx context.Context, c clock.Clock, identity *BacklinkId
 		var released, unheld <-chan struct{}
 		var ripe, again, due <-chan time.Time
 		var probing <-chan time.Time
-		var cutRetry clock.Timer
 		if definition, ok := identity.Current(); ok {
 			if worker == nil || worker.Definition != definition.ID {
 				worker = identity.worker(definition)
@@ -297,7 +305,7 @@ func runBacklinkMarksOn(ctx context.Context, c clock.Clock, identity *BacklinkId
 				worker.logger().Error("dispatch: backlink count pass", "definition", worker.Definition, "error", err)
 				identity.catalogMovedBy(err)
 				again, probing = time.After(retry.Next()), nil
-			case pass.More:
+			case pass.More || pass.CutDue:
 				retry.Reset()
 				continue
 			default:
@@ -309,7 +317,7 @@ func runBacklinkMarksOn(ctx context.Context, c clock.Clock, identity *BacklinkId
 					ripe = time.After(pass.Ripe)
 				}
 				if pass.Cut > 0 {
-					cutRetry = c.NewTimer(pass.Due)
+					cutRetry = c.NewTimerAt(pass.Due)
 					due = cutRetry.C()
 				}
 			}
@@ -341,6 +349,7 @@ func runBacklinkMarksOn(ctx context.Context, c clock.Clock, identity *BacklinkId
 		}
 		if cutRetry != nil {
 			cutRetry.Stop()
+			cutRetry = nil
 		}
 	}
 }
@@ -360,9 +369,11 @@ func (w *BacklinkWorker) overdue(ctx context.Context) (bool, error) {
 // issue mark is younger than the worker's mark delay (markDelay). An issue whose count the count's
 // statement bound ended (SQLSTATE 57014) keeps its marks, and the pass goes on to the next issue.
 // The worker counts that issue again no sooner than its retry is due (cutAt), and only in a pass
-// whose other issues do not fill the batch, after them; its list of owed issues reads one more
-// for each such issue, so none takes the place of another issue. A count of the issue starts its
-// retries anew, and so does a list that holds every issue owed and not that one, which forgets it.
+// whose other issues do not fill the batch, after them, one such issue a pass, so that it reads
+// the owed issues again between two of them; its list of owed issues reads one more for each
+// such issue, so none takes the place of another issue. Those waits are the worker's own. A count
+// of the issue starts its retries anew, and so does a list that holds every issue owed and not
+// that one, which forgets it.
 func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 	var pass BacklinkPass
 	for {
@@ -408,18 +419,18 @@ func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 		return pass, fmt.Errorf("list the issues backlink count definition %s owes a count: %w", w.Definition, err)
 	}
 	var others, cut []owedIssue
+	listedCut := make(map[string]bool, len(w.cut))
 	for _, issue := range issues {
 		switch {
 		case w.cut[issue.key] != nil:
+			listedCut[issue.key] = true
 			cut = append(cut, issue)
 		case len(others) < batch:
 			others = append(others, issue)
 		}
 	}
 	if len(issues) < listed {
-		maps.DeleteFunc(w.cut, func(key string, _ *backlinkCut) bool {
-			return !slices.ContainsFunc(cut, func(issue owedIssue) bool { return issue.key == key })
-		})
+		maps.DeleteFunc(w.cut, func(key string, _ *backlinkCut) bool { return !listedCut[key] })
 	}
 	count := func(issue owedIssue) error {
 		if ripe := issue.oldest.Add(w.markDelay).Sub(issue.now); ripe > 0 {
@@ -453,13 +464,18 @@ func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 		return pass, nil
 	}
 	now := w.now()
+	tried := false
 	for _, issue := range cut {
-		if wait := w.cut[issue.key].due.Sub(now); wait > 0 {
-			pass.leaveCut(wait)
-			continue
-		}
-		if err := count(issue); err != nil {
-			return pass, err
+		switch due := w.cut[issue.key].due; {
+		case due.After(now):
+			pass.leaveCut(due)
+		case tried:
+			pass.CutDue = true
+		default:
+			tried = true
+			if err := count(issue); err != nil {
+				return pass, err
+			}
 		}
 	}
 	return pass, nil
