@@ -58,10 +58,7 @@ func knownGrantWait(conn *nats.Conn, err error) time.Duration {
 
 // openBucket makes one attempt to open the bucket on conn within ctx (openKnownBucket) and records
 // whether it found the bucket missing (bucketMissing), which a write then reads: the start's
-// attempt and the background repair's alike. It builds the attempt's JetStream context, whose
-// requests wait the store's openWait (knownJetStream), and hands it to a test's
-// withKnownSessionOpenings before the attempt sends anything through it. A test's
-// WithKnownSessionBucketWrap wraps the handle it opens.
+// attempt and the background repair's alike.
 func (s *KnownSessions) openBucket(ctx context.Context, conn *nats.Conn) (bus.KeyValue, error) {
 	var kv bus.KeyValue
 	opening, err := knownJetStream(conn, s.openWait)

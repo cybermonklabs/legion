@@ -224,8 +224,7 @@ type knownSessionsOpts struct {
 	serveWait  time.Duration
 	watch      []kvwatch.Option
 	touches    KnownSessionTouches
-	// openings is handed each attempt's JetStream context (withKnownSessionOpenings), nil unless a
-	// test sets it.
+	// openings is handed each attempt's JetStream context, nil unless a test sets it.
 	openings   func(nats.JetStreamContext)
 	counters   KnownSessionCounters
 	bucketWrap func(bus.KeyValue) bus.KeyValue
@@ -415,10 +414,9 @@ type KnownSessions struct {
 	chunkBarrierWait time.Duration
 	bucketMissing    atomic.Bool
 	touches          KnownSessionTouches
-	// openings is handed each attempt's JetStream context (withKnownSessionOpenings), counters
-	// count the sweep's bucket writes (WithKnownSessionCounters), and bucketWrap wraps the handle
-	// each attempt opens (WithKnownSessionBucketWrap); none is set unless the listener or a test
-	// passed it.
+	// openings is handed each attempt's JetStream context, counters count the sweep's bucket
+	// writes (WithKnownSessionCounters), and bucketWrap wraps the handle each attempt opens
+	// (WithKnownSessionBucketWrap); none is set unless the listener or a test passed it.
 	openings   func(nats.JetStreamContext)
 	counters   KnownSessionCounters
 	bucketWrap func(bus.KeyValue) bus.KeyValue

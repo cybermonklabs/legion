@@ -193,7 +193,7 @@ type sessionRegistryOpts struct {
 	log               *slog.Logger
 	now               func() time.Time
 	// clock arms the expiry timer (armExpiryLocked): the wall clock (clock.Real) unless a test
-	// sets another (withSessionTimerClock, export_test.go).
+	// sets another.
 	clock      envoyclock.Clock
 	bucketWrap func(bus.KeyValue) bus.KeyValue
 }
@@ -272,9 +272,9 @@ func WithSessionLogger(log *slog.Logger) SessionRegistryOption {
 // WithSessionClock sets the registry's clock, time.Now by default: the time a heartbeat records,
 // and the time a row's expiry and a last-seen record's retention are measured against. Tests move
 // it past a session's TTL without waiting it out. The expiry timer runs on the registry's timer
-// clock, the wall clock unless a test sets another (withSessionTimerClock): it waits there the span
-// from this clock's reading to the earliest deadline when it was armed (armExpiryLocked), and a
-// move of this clock does not re-arm it.
+// clock, the wall clock unless a test sets another: it waits there the span from this clock's
+// reading to the earliest deadline when it was armed (armExpiryLocked), and a move of this clock
+// does not re-arm it.
 func WithSessionClock(now func() time.Time) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.now = now }
 }
@@ -363,9 +363,8 @@ func (s lastSeenSession) expired(now time.Time) bool {
 // once it completes (sessionCache), so a list served during the read is the copy it had.
 type SessionRegistry struct {
 	now func() time.Time
-	// clock arms the expiry timer (armExpiryLocked). A test sets it at the open
-	// (withSessionTimerClock) or, on a registry built from a struct literal, directly; nil is the
-	// wall clock (envoyclock.Real).
+	// clock arms the expiry timer (armExpiryLocked). A test sets it at the open or, on a registry
+	// built from a struct literal, directly; nil is the wall clock (envoyclock.Real).
 	clock             envoyclock.Clock
 	liveWindow        time.Duration
 	goneHorizon       time.Duration

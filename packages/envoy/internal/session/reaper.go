@@ -32,8 +32,9 @@ const (
 )
 
 const (
-	reaperAgeWarning    = "session reaper could not settle the session bucket's maximum age"
-	reaperDeleteWarning = "session reaper kept a record it could not delete"
+	reaperAgeWarning     = "session reaper could not settle the session bucket's maximum age"
+	reaperDeleteWarning  = "session reaper kept a record it could not delete"
+	reaperDeletedWarning = "session reaper deleted the record of a session that reached the gone horizon with no clean stop"
 )
 
 type SessionReaper struct {
@@ -81,13 +82,11 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 	return r.reapSessions(ctx, reaper, envoyclock.Real())
 }
 
-// reaperClock is the module clock used for both stored-read budget arithmetic and cancellation.
 type reaperClock interface {
 	Now() time.Time
 	WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc)
 }
 
-// reapSessions is ReapSessions with the pass's read budget measured and enforced on clk.
 func (r *SessionRegistry) reapSessions(ctx context.Context, reaper SessionReaper, clk reaperClock) int {
 	ageCtx, cancelAge := context.WithTimeout(ctx, bus.RequestTimeout)
 	err := r.applyMaxAge(ageCtx)
@@ -101,10 +100,6 @@ func (r *SessionRegistry) reapSessions(ctx context.Context, reaper SessionReaper
 		return 0
 	}
 	stream := reaper.streamState(ctx)
-	// One budget for the whole pass, not one per record: a pass that reaped sixty records with a
-	// budget each could spend sixty times it on the one bus every delivery this listener makes
-	// crosses, and the next tick would already be due. The deadline and every read's cancellation
-	// use the same clock, independently of the registry's record-age clock.
 	budget := readBudget{clock: clk, deadline: clk.Now().Add(reapStoredReadBudget)}
 	reaped := 0
 	for _, candidate := range candidates {
@@ -126,7 +121,7 @@ func (r *SessionRegistry) reapSessions(ctx context.Context, reaper SessionReaper
 		stored, bounded := reaper.storedAfterLastSeen(ctx, candidate.sessionID, candidate.lastSeen, stream, budget)
 		reaper.Reaped.Inc()
 		reaper.StoredAfterLastSeen.Add(int64(stored))
-		r.logger().Warn("session reaper deleted the record of a session that reached the gone horizon with no clean stop",
+		r.logger().Warn(reaperDeletedWarning,
 			slog.String("session_id", candidate.sessionID),
 			slog.Int64("last_seen", candidate.lastSeen),
 			slog.String("age", now.Sub(time.UnixMilli(candidate.lastSeen)).String()),
@@ -275,14 +270,11 @@ func (reaper SessionReaper) storedOnAfter(ctx context.Context, subject string, l
 	return count, false
 }
 
-// readBudget is the pass-wide absolute deadline for stored-message counts (reapStoredReadBudget)
-// and the module clock that both measures what remains and cancels each read at that deadline.
 type readBudget struct {
 	clock    reaperClock
 	deadline time.Time
 }
 
-// left is how long the budget has left on its clock; below zero once it has run out.
 func (b readBudget) left() time.Duration { return b.deadline.Sub(b.clock.Now()) }
 
 // storedWalk is one reaped session's walk of the notification stream: what it looks for, and what
@@ -310,10 +302,7 @@ const (
 )
 
 // next reads the first message at or after seq on the walk's subject, and spends one of the
-// walk's reads against the read cap (reapStoredMessageCap). Each read is also cancelled at the
-// pass-wide read budget's deadline (readBudget, reapStoredReadBudget), on that budget's clock: the
-// pass carries no caller's deadline, and a stored-message read given none waits out its own 10 s
-// (bus.Client's storedMessageWait), twice the time budget of every count a pass makes.
+// walk's reads against the read cap (reapStoredMessageCap).
 //
 // A message past the last sequence the pass read for the stream is one stored since that read,
 // which this count does not reach for: it is the end of the walk, as no message at all is.
