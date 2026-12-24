@@ -8,12 +8,13 @@ name: Release envoy-infra
 # Nothing is committed: a Go module carries no version file, so the tag alone records the version,
 # which the plugin's schema and `envoy-infra --version` carry.
 # The corrected AWS provider plugin aws:NatsService needs (packages/envoy/infra/aws-provider) has
-# a release of its own, tagged envoy-infra-aws-v<the version its pins.json names>: aws-provider
-# decides from that tag's release, aws-provider-build builds and checks the plugin, and
-# aws-provider-publish releases it, from the main commit release.yaml's production release gate
-# admitted (release_sha, which ref matches to the run's source). No job of the component's needs
-# one of them, so neither release can stop the other; publish names the provider in a component
-# release whose accepted provider version moved.
+# a release of its own, tagged envoy-infra-aws-v<the version its pins.json names>, which
+# release-aws-provider.yaml builds and publishes in a concurrency group of its own. Here
+# aws-provider decides from that tag's release, at the main commit release.yaml's production
+# release gate admitted, and aws-provider-dispatch starts release-aws-provider.yaml when there is a
+# release to build or finish. No job of the component's needs one of them, so neither release can
+# stop the other; publish names the provider in a component release whose accepted provider
+# version moved.
 #
 # It also publishes the nats-hub image (//bazel/images/nats-hub), the NATS image the clustered hub
 # is to run: the stock nats:2.15.4-alpine with its nats-server replaced by the nats-server fork's
@@ -367,8 +368,9 @@ jobs:
             printf '%s\n' "$section" | "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## AWS provider' -
           fi
 
-  # What the AWS provider's release does with the version pins.json names: build, finish the release
-  # of a tag on this commit, or nothing; any other state fails here, before a build.
+  # Whether release-aws-provider.yaml has work for the version pins.json names: build, finish, or
+  # nothing. A tag on another commit is no failure here (aws-provider-wanted): the provider's own
+  # run may be publishing it, and the run aws-provider-dispatch starts decides again.
   aws-provider:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -387,7 +389,8 @@ jobs:
           persist-credentials: false
       - id: identity
         run: packages/envoy/infra/aws-provider/build.sh identity >> "$GITHUB_OUTPUT"
-      # The files a complete release holds, named as aws-provider-publish names them.
+      # The files a complete release holds, named as release-aws-provider.yaml's aws-provider-publish
+      # names them.
       - id: decide
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -399,106 +402,29 @@ jobs:
           for target in $targets; do
             files+=("pulumi-resource-aws-v$VERSION-${target/\//-}.tar.gz")
           done
-          .github/scripts/release-push.sh aws-provider-decision "envoy-infra-aws-v$VERSION" "$IDENTITY" \
+          .github/scripts/release-push.sh aws-provider-wanted "envoy-infra-aws-v$VERSION" "$IDENTITY" \
             "pulumi-resource-aws-v$VERSION-build.json" "${files[@]}" >> "$GITHUB_OUTPUT"
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # Builds and checks the plugin where aws-provider found a release to build or finish.
-  aws-provider-build:
-    needs: aws-provider
-    if: needs.aws-provider.outputs.action == 'build' || needs.aws-provider.outputs.action == 'finish'
-    permissions:
-      contents: read
-    uses: ./.github/workflows/aws-provider.yaml
-
-  # Checks what aws-provider-build hands over, tags the commit with the provider's tag, and releases
-  # the files, or uploads only those a published release lacks, attesting each file it uploads.
-  aws-provider-publish:
-    needs: [ref, aws-provider, aws-provider-build]
-    # aws-provider-build carries an `if:`, so this condition runs on `always()` and tests each
-    # result it relies on; ref fails off main or where the release pin is not the run's source.
+  # Starts release-aws-provider.yaml on main where aws-provider found a release to build or finish.
+  # That workflow decides again at its own commit, main's head when it starts, and builds there.
+  aws-provider-dispatch:
+    needs: [ref, aws-provider]
     if: >-
-      always() && needs.ref.result == 'success' &&
-      needs.aws-provider.result == 'success' && needs.aws-provider-build.result == 'success'
+      always() && needs.ref.result == 'success' && needs.aws-provider.result == 'success' &&
+      (needs.aws-provider.outputs.action == 'build' || needs.aws-provider.outputs.action == 'finish')
     runs-on: ubuntu-24.04
-    # Five archives of the plugin and its source, together about a gigabyte to download, attest and upload.
-    timeout-minutes: 20
-    environment:
-      name: release
-      deployment: false
+    timeout-minutes: 5
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
+      actions: write
     cache-mode: none
-    env:
-      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.RELEASE_SHA }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: aws-provider-assets
-          path: assets
-      # handed refuses a version not of the provider's form and an artifact that is not exactly these
-      # files; release-gaps names what the release of the tag lacks, and writes SHA256SUMS.
-      - name: Check the AWS provider's files and name what the release lacks
-        id: assets
+      - name: Start the AWS provider's release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IDENTITY: ${{ needs.aws-provider.outputs.identity }}
-        run: |
-          version=$(jq -er .version packages/envoy/infra/aws-provider/pins.json)
-          files=("pulumi-resource-aws-v$version-source.tar.gz")
-          targets=$(jq -er '.["envoy-infra"][]' .github/envoy-infra-targets.json)
-          for target in $targets; do
-            files+=("pulumi-resource-aws-v$version-${target/\//-}.tar.gz")
-          done
-          files+=("pulumi-resource-aws-v$version-build.json")
-          tag=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed envoy-infra-aws-v "$version" assets "${files[@]}")
-          recorded=$(jq -er .identity "assets/pulumi-resource-aws-v$version-build.json")
-          [ "$recorded" = "$IDENTITY" ] ||
-            { echo "::error::the build record holds the source identity $recorded, not $IDENTITY, the one aws-provider decided on"; exit 1; }
-          gaps=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-gaps "$tag" assets "${files[@]}")
-          printf 'version=%s\ntag=%s\n%s\n' "$version" "$tag" "$gaps" >> "$GITHUB_OUTPUT"
-      - name: Tag release
-        env:
-          VERSION: ${{ steps.assets.outputs.version }}
-          TAG: ${{ steps.assets.outputs.tag }}
-          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" tag "$VERSION" "$TAG"
-          "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
-      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        if: steps.assets.outputs.subjects != ''
-        with:
-          subject-path: ${{ steps.assets.outputs.subjects }}
-      # add-asset uploads without --clobber and refuses a name the published release holds.
-      - name: Create the GitHub release, or upload what the published one lacks
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.assets.outputs.tag }}
-          VERSION: ${{ steps.assets.outputs.version }}
-          IDENTITY: ${{ needs.aws-provider.outputs.identity }}
-          PUBLISHED: ${{ steps.assets.outputs.published }}
-          FILES: ${{ steps.assets.outputs.files }}
-        run: |
-          assets=()
-          while IFS= read -r file; do
-            [ -z "$file" ] || assets+=("$file")
-          done <<< "$FILES"
-          if [ "$PUBLISHED" = true ]; then
-            for asset in "${assets[@]}"; do
-              "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" add-asset "$TAG" "$asset"
-            done
-          else
-            notes="The corrected Pulumi AWS provider plugin pulumi-resource-aws $VERSION, built from packages/envoy/infra/aws-provider at this tag's commit, source identity $IDENTITY. pulumi-resource-aws-v$VERSION-source.tar.gz is its corresponding source, and packages/envoy/infra/README.md says how to verify and select it."
-            "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release --notes "$notes" "$TAG" "pulumi-resource-aws $VERSION" "${assets[@]}"
-          fi
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh workflow run release-aws-provider.yaml --ref main
 
   # Builds the nats-hub image for linux/amd64 and linux/arm64 at the release commit and runs its
   # test, and hands nats_hub_publish the image index as an OCI archive and its digest. It runs Bazel
