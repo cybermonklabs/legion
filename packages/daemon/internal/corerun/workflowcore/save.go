@@ -158,7 +158,7 @@ func recordRowOf(phases []record.PhaseRow, issue string, l line, at int64, role 
 	switch {
 	case own >= 0:
 		return phases[own]
-	case noStep >= 0:
+	case noStep >= 0 && !(l.planned && at == 0):
 		return phases[noStep]
 	}
 	return record.PhaseRow{Issue: issue, Role: role, StepTask: task, StepPlace: place}

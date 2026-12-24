@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -103,7 +104,7 @@ func TestALaunchTheProjectReleaseRefusesAfterRoundPodEndsLeavesItsPodForTheSettl
 	held := &atomic.Bool{}
 	g := newRig(t, nil, withOptions(func(o *Options) {
 		o.ProjectReleaseHolds = held.Load
-		o.RoundPodEnds = func(_ context.Context, token claim.Token, podUID string) (bool, error) {
+		o.RoundPodEnds = func(_ context.Context, token claim.Token, podUID string, _ ghrepo.Repository) (bool, error) {
 			asked = append(asked, roundAsk{token: token, pod: podUID})
 			held.Store(true)
 			return true, nil

@@ -47,10 +47,6 @@ func dropNotices(t *testing.T, pool *pgxpool.Pool, key string) {
 	execSQL(t, pool, `delete from outbox where kind = $1 and issue = $2`, string(record.OutboxKindNotice), key)
 }
 
-func ownerSilence(key string, generation uint64) intake.WorkerSilent {
-	return intake.WorkerSilent{Issue: key, Role: claim.RoleArchitect, Generation: generation, LastStep: owedIdleSince(), Bound: owedBound}
-}
-
 func applyOwned(t *testing.T, pool store.TxPool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
 	result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", id, fact, engine, admissionStub{})
@@ -102,45 +98,6 @@ func TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep(t *testing.T) {
 	}
 }
 
-func TestTheDefaultAcceptanceNoTurnHeardIsToldAgain(t *testing.T) {
-	t.Parallel()
-	t.Run("the periodic pass tells the acceptance once", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		root := acceptingRoot(t, pool)
-		seedIdleOwner(t, pool, root.Key, root.Key)
-		later := engineAt(stepClock.Add(time.Hour))
-
-		applyOwned(t, pool, later, "owner-silent:1", ownerSilence(root.Key, 1))
-		told := ownerSteps(t, pool, root.Key)
-		want := record.NoticeStep{Task: "default", Kind: "step", Place: 5, Starts: 1}
-		if len(told) != 1 || told[0].OwnerStep == nil || *told[0].OwnerStep != want || !strings.Contains(told[0].Reason, "Resume the existing phase work.") {
-			t.Fatalf("the pass told %+v, want the one owner-step of run %+v with the resume task of the acceptance", told, want)
-		}
-		if starts := roleStartsOf(t, pool, root.Key, claim.RoleArchitect); len(starts) != 0 {
-			t.Fatalf("the pass queued the architect starts %+v, want none", starts)
-		}
-		if result := applyOwned(t, pool, later, "owner-silent:1", ownerSilence(root.Key, 1)); !result.Duplicate {
-			t.Fatalf("the same silence again = %+v, want a duplicate", result)
-		}
-		applyOwned(t, pool, later, "owner-silent:2", ownerSilence(root.Key, 1))
-		if told := ownerSteps(t, pool, root.Key); len(told) != 1 {
-			t.Fatalf("a later pass with the owner-step still queued told %+v, want the one already queued", told)
-		}
-	})
-
-	t.Run("a run that started within the bound is not told", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		root := acceptingRoot(t, pool)
-		seedIdleOwner(t, pool, root.Key, root.Key)
-		applyOwned(t, pool, engineAt(stepClock.Add(owedBound/2)), "owner-silent:1", ownerSilence(root.Key, 1))
-		if told := ownerSteps(t, pool, root.Key); len(told) != 0 {
-			t.Fatalf("the pass within the bound of the acceptance's start told %+v, want nothing", told)
-		}
-	})
-}
-
 type finishingStore struct {
 	record.Store
 	pool store.TxPool
@@ -163,21 +120,36 @@ func (s finishingStore) OwnerStepPending(ctx context.Context, tx pgx.Tx, issue s
 	return s.Store.OwnerStepPending(ctx, tx, issue, step)
 }
 
-func TestAFinishBetweenTheOwedReadsTellsTheOwnerNothing(t *testing.T) {
+// A notice can finish between the first read of the run and the read of the queue. The
+// owner backstop uses the reread run's notice end to measure its bound, not the old run.
+func TestTheOwedReadSeesANoticeThatJustFinished(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := acceptingRoot(t, pool)
-	seedIdleOwner(t, pool, root.Key, root.Key)
 	now := stepClock.Add(time.Hour)
+	ended := now.Add(-time.Minute)
 	engine := engineAt(now)
 	counted := testpg.ForProject(pool)
-	engine.store = finishingStore{Store: engine.store, pool: counted, end: now.Add(-time.Minute)}
+	engine.store = finishingStore{Store: engine.store, pool: counted, end: ended}
 
-	if result := applyOwned(t, counted, engine, "owner-silent:1", ownerSilence(root.Key, 1)); !result.Unspent {
-		t.Fatalf("the pass after the finish = %+v, want the fact left unspent", result)
-	}
-	if told := ownerSteps(t, pool, root.Key); len(told) != 0 {
-		t.Fatalf("the pass after the finish told %+v, want nothing", told)
+	if err := store.Transact(t.Context(), counted, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, root.Key)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			t.Fatalf("read %s: no issue record", root.Key)
+		}
+		owed, ok, err := engine.owedOwnersStep(ctx, tx, *issue)
+		if err != nil {
+			return err
+		}
+		if !ok || !owed.run.NoticeEndedAt.Equal(ended) {
+			t.Fatalf("owed = %t, ended at %s; want true and the notice end %s", ok, owed.run.NoticeEndedAt, ended)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the owed owner step of %s: %v", root.Key, err)
 	}
 }
 

@@ -65,6 +65,10 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 //   - a CI settlement wakes each step's released claim (wakeOnSettlement): the settlement of #43, a
 //     pull request on a branch no task holds (seedUnheldPullRequest), since a settlement of a's or
 //     b's own pull request reaches that task's step alone;
+//   - the tick and stalled-tree measure use unpromptedPhaseWorker to classify each step's worker;
+//
+// (TestTheStepsOfAnIssueOfOneTaskThatTakeWorkNameThePhasesRoleAndAtStepTheStepsRole). The test
+// checks which step each reader selects, not the task text composed for the selected step.
 func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-209"
@@ -225,7 +229,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 		}
 	})
 
-	t.Run("the silence repair", func(t *testing.T) {
+	t.Run("the silence classification", func(t *testing.T) {
 		for _, role := range roles {
 			s := aSilentImplementer()
 			s.issue.Running, s.role = stored.Running, role

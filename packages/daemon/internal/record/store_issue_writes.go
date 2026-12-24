@@ -234,6 +234,11 @@ func (s *Postgres) NameIssueRepository(ctx context.Context, tx pgx.Tx, key, repo
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("name the repository of %s: it has no record on %s without GitHub's spelling", key, repo)
 	}
+	tag, err = tx.Exec(ctx, `update pull_requests set `+unreadMergeState+` where issue = $2 and state = $3`, time.Now().UTC(), key, PullRequestOpen)
+	if err != nil {
+		return fmt.Errorf("mark %s's open pull requests unread after naming the repository: %w", key, err)
+	}
+	noteRowsWritten(ctx, tag)
 	return nil
 }
 
