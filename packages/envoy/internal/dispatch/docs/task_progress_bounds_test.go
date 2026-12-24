@@ -149,6 +149,25 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		records := rig.requireEndedInTime(t, "a publish parked past the idle bound")
 		rig.requireEndedByTheServer(t, records, taskProgressIdleTimeout, pgerrcode.IdleInTransactionSessionTimeout)
 	})
+	t.Run("the begin query of each publish sets the four bounds the product names", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		got, err := readBeginQueryBounds(t.Context(), database, taskProgressLimits)
+		if err != nil {
+			t.Fatalf("read the bounds the begin query sets: %v", err)
+		}
+		want := taskProgressBounds{
+			transaction: taskProgressTransactionTimeout,
+			statement:   taskProgressStatementTimeout,
+			lock:        taskProgressLockTimeout,
+			idle:        taskProgressIdleTimeout,
+		}
+		if got != want || got.transaction >= taskTransactionBound {
+			t.Errorf("the begin query %q sets transaction %s, statement %s, lock %s and idle %s; want transaction %s under %s, statement %s, lock %s and idle %s",
+				taskProgressLimits.beginQuery(), got.transaction, got.statement, got.lock, got.idle,
+				want.transaction, taskTransactionBound, want.statement, want.lock, want.idle)
+		}
+	})
 	t.Run("the statement bound fails every attempt, which halves its page and writes nothing", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
@@ -249,9 +268,6 @@ func (r *lifetimeRig) requireEndedByTheServer(t *testing.T, records []*taskProgr
 	if parked == nil {
 		t.Fatal("the row parked no publish")
 	}
-	if parked.setupErr != nil {
-		t.Fatalf("read bounds inside the parked publish: %v", parked.setupErr)
-	}
 	if !parked.boundsUnread && (parked.transaction != taskProgressTransactionTimeout || parked.transaction >= taskTransactionBound || parked.idle != idle) {
 		t.Errorf("parked publish bounds = transaction %s, idle %s; want transaction %s under %s and idle %s", parked.transaction, parked.idle, taskProgressTransactionTimeout, taskTransactionBound, idle)
 	}
@@ -272,6 +288,38 @@ func awaitSessionEnded(t *testing.T, database *store.Store, pid uint32, what str
 			`select count(*) from pg_stat_activity where pid = $1`, int64(pid)).Scan(&sessions.Read)
 		return sessions, sessions.Err == nil && sessions.Read == 0
 	})
+}
+
+func readBeginQueryBounds(ctx context.Context, database *store.Store, bounds taskProgressBounds) (taskProgressBounds, error) {
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		return taskProgressBounds{}, err
+	}
+	defer conn.Release()
+	results, err := conn.Conn().PgConn().Exec(ctx, bounds.beginQuery()+`;
+		select (select setting from pg_settings where name = 'transaction_timeout'),
+		       (select setting from pg_settings where name = 'statement_timeout'),
+		       (select setting from pg_settings where name = 'lock_timeout'),
+		       (select setting from pg_settings where name = 'idle_in_transaction_session_timeout');
+		rollback`).ReadAll()
+	if err != nil {
+		return taskProgressBounds{}, err
+	}
+	for _, result := range results {
+		if len(result.Rows) != 1 || len(result.Rows[0]) != 4 {
+			continue
+		}
+		var settings [4]time.Duration
+		for i, value := range result.Rows[0] {
+			millis, err := strconv.ParseInt(string(value), 10, 64)
+			if err != nil {
+				return taskProgressBounds{}, fmt.Errorf("read setting %d of the four: %w", i+1, err)
+			}
+			settings[i] = time.Duration(millis) * time.Millisecond
+		}
+		return taskProgressBounds{transaction: settings[0], statement: settings[1], lock: settings[2], idle: settings[3]}, nil
+	}
+	return taskProgressBounds{}, fmt.Errorf("none of the %d results holds the four settings", len(results))
 }
 
 const workerApplication = "task progress worker"
@@ -324,7 +372,7 @@ type parkedTaskProgressPublish struct {
 	index             int
 	transaction, idle time.Duration
 	boundsUnread      bool
-	setupErr, ended   error
+	ended             error
 }
 
 func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func(context.Context, pgx.Tx) {
@@ -340,12 +388,8 @@ func (r *lifetimeRig) parkUntilSessionEnds(t *testing.T, publish *parkOnce) func
 			       (select setting::bigint from pg_settings where name = 'transaction_timeout'),
 			       (select setting::bigint from pg_settings where name = 'idle_in_transaction_session_timeout')`).
 			Scan(&parked.started, &transaction, &idle)
-		var server *pgconn.PgError
-		switch {
-		case errors.As(err, &server):
+		if err != nil {
 			parked.ended, parked.boundsUnread = err, true
-		case err != nil:
-			parked.setupErr = err
 		}
 		parked.transaction = time.Duration(transaction) * time.Millisecond
 		parked.idle = time.Duration(idle) * time.Millisecond
