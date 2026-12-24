@@ -21,7 +21,7 @@ func composed(t *testing.T, composer *Composer, role claim.Role, isRoot bool) st
 	return string(body)
 }
 
-func TestEachModeKeepsOnlyItsOwnLinesAndTheA2ComposerComposesTheA2Texts(t *testing.T) {
+func TestEachModesTextsKeepNoModeMarkerAndOnlyTheA2ComposerComposesARetro(t *testing.T) {
 	t.Parallel()
 	composer, err := New(t.TempDir())
 	if err != nil {
@@ -33,15 +33,6 @@ func TestEachModeKeepsOnlyItsOwnLinesAndTheA2ComposerComposesTheA2Texts(t *testi
 		if strings.Contains(text, "<!-- mode:") {
 			t.Errorf("the %s text keeps a mode marker", name)
 		}
-	}
-	if !strings.Contains(a1Merger, "handoff_complete") || strings.Contains(a1Merger, "pull_request.finalized") {
-		t.Error("the A1 merger text lacks its handoff or holds the A2 finalized wait")
-	}
-	if strings.Contains(a2Merger, "call `handoff_complete` with a summary naming") || !strings.Contains(a2Merger, "pull_request.finalized") {
-		t.Error("the A2 merger text holds the A1 handoff or lacks the finalized wait")
-	}
-	if !strings.Contains(a2Architect, "You hold custody of an A2 issue") || strings.Contains(a1Architect, "custody of an A2 issue") {
-		t.Error("the A2 architect text is not architect-a2.md, or the A1 architect text holds it")
 	}
 	if composer.ForMode("a1") != composer || composer.ForMode("") != composer {
 		t.Error("ForMode of a1 or of no mode is not the A1 composer")

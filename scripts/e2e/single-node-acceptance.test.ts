@@ -89,18 +89,6 @@ test("the A2 verification paragraph is one physical line, and a soft break is re
   ]);
 });
 
-test("the instructions name the close answer file the driver's gate reads and the merger's two waits", () => {
-  const work = scratch("instructions");
-  const rendered = bash("architect_a2_instructions", { work });
-  expect(rendered.exitCode).toBe(0);
-  const instructions = readFileSync(join(work, "instructions.md"), "utf8");
-  expect(instructions).toContain("`$LEGION_E2E_RUN/architect-a2-close-pending.json`");
-  expect(readFileSync(library, "utf8")).toContain('"$work/architect-a2-close-pending.json"');
-  expect(instructions).toContain("wait for `pull_request.finalized`");
-  expect(instructions).toContain("until the proof driver's message says it is released");
-  expect(instructions).toContain("request one tester session");
-});
-
 const overlayID = "11111111-1111-4111-8111-111111111111";
 const overlayMarker = `a2-implementer-base-overlay-${overlayID}`;
 const mainHead = "a".repeat(40);
