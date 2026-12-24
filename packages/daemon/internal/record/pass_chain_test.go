@@ -58,7 +58,6 @@ func allocated(do func()) uint64 {
 }
 
 func TestAPassBuildsItsParentChainOnce(t *testing.T) {
-	t.Parallel()
 	const (
 		started      = "LEGION-960"
 		held         = "LEGION-961"
