@@ -666,36 +666,40 @@ Run at most two build steps concurrently, through that runner's standard Bazel r
 Without `bazel`, buildozer, buildifier or the fixture source, the native tests skip with the missing prerequisite and this setup path.
 A verification run must supply all of them and have no FAIL or SKIP.
 
-### Native clock build
+### Native clock proof
 
-`TestNativeClockBuild` is the clock control of `bazel_format`'s replay proof, on the whole tree of the same commit, with that tree's own Bazel.
-It applies the composed root-module map, then the move of `packages/envoy/internal/clock` with `testwait` and `logtest`, each with the built `legion-carry`, and requires native Gazelle's diff of the whole tree to be clean before the first map and after each.
-It requires each moved package to keep its target names and take the root's internal visibility, and untouched `packages/envoy/internal/dispatch/model` to keep its own.
-It derives two target sets from the transformed tree with that Bazel's own query: the moved packages with `model`, and every importer, the packages of the moved packages' one-deep reverse dependencies and of the changed Go files, less the moved packages.
-It builds every `go_library`, `go_test` and `go_binary` rule of them, and requires the build's own events to report each one completed.
-Last, a fresh Gazelle run must give each moved package the names it kept.
+The native clock proof is the clock control of `bazel_format`'s replay proof, on the whole tree of the same commit.
+It has three parts: one build action that carries the tree and checks it in the tree's own module graph, small tests that read what that action wrote, and a build test that compiles the carried code in main's graph.
 
-The four tests `//tools/moves/cmd/legion-carry:native_clock_<shard>_test` run it, one for each shard of the importers: `cipher`, `dispatch` and `infra`, the importers under `packages/envoy/internal/cipher`, `packages/envoy/internal/dispatch/api` and `packages/envoy/infra`; and `other`, every other importer.
-Together they build every target the scenario derives, and each logs the size of both derived sets beside the counts the frozen clock proof recorded on the same tree, 10 and 300, which are no gate.
-`cipher` applies both maps itself and makes every check above, and builds the moved packages and `model` beside its importers.
-The other three build their importers on the carried fixture, `:native_clock_carried`: a build action that runs `TestNativeClockBuild` once to apply the two maps with the same inputs, and keeps the trees of the clock move's map commit and its output, with fixed commit metadata, so the same trees give the same bytes.
-`cipher` requires the carried fixture to hold the same trees as its own carry, and names the first path where they differ.
-
-The tests are sealed: their nested Bazel reads no network, and each declares in its data every input that Bazel reads.
-`native_clock.bzl`, beside them, makes those inputs from pins: the commit, held to its tree; a repository cache of each registry file, module archive, patch and overlay that the commit's `MODULE.bazel.lock` names by digest, with the Go SDKs of its facts, the coverage tools archive that Bazel 8.9.0 itself names, and the Bun binary that the commit's `.github/ci-tools.yaml` pins; and the commit's sums files and its Gazelle's `go.sum`, whose module versions a `go_module_proxy` in sums mode downloads.
+The action, `//tools/moves/cmd/legion-carry:native_clock_carried` (`NativeClockCarry`), runs `TestNativeClockCarry` with the tree's own Bazel.
+It applies the compatibility patch `native_clock_compatibility.diff`, then the composed root-module map, then the move of `packages/envoy/internal/clock` with `testwait` and `logtest`, each with the built `legion-carry`.
+It records Gazelle's diff of the whole tree (`bazel run //:gazelle -- -mode=diff`) before the first map and after each, buildozer's print of the moved packages, the packages they left and untouched `packages/envoy/internal/dispatch/model`, a fresh Gazelle run's names for the moved packages, and what `bazel mod tidy` changes in the module files.
+It derives the Go targets the move reaches with that Bazel's own query: every `go_library`, `go_test` and `go_binary` rule of the moved packages with `model`, and of every importer, the packages of the moved packages' one-deep reverse dependencies and of the changed Go files, less the moved packages.
+It writes the trees of the clock move's map commit and of its output, with fixed commit metadata, so the same trees give the same bytes.
+Its nested Bazel reads no network: `native_clock.bzl` makes its inputs from pins, the commit, held to its tree; a repository cache of each registry file, module archive, patch and overlay that the commit's `MODULE.bazel.lock` names by digest, with the Go SDKs of its facts, the coverage tools archive that Bazel 8.9.0 itself names, and the Bun binary that the commit's `.github/ci-tools.yaml` pins; and the commit's sums files and its Gazelle's `go.sum`, whose module versions a `go_module_proxy` in sums mode downloads.
 Bazel 8.9.0, the commit's `.bazelversion`, comes from its release for each machine, held to its SHA-256.
-The test gives its nested Bazel these through a `~/.bazelrc` of its own (`tools/moves/internal/sealedbazel`, which the registry test's `bazel_format` maps also use), which also turns its downloads off and keeps the commit's `bun install` from npm's registry, since no target of the scenario reads an npm package.
+The action gives its nested Bazel these through a `~/.bazelrc` of its own (`tools/moves/internal/sealedbazel`, which the registry test's `bazel_format` maps also use), which also turns its downloads off.
 The carry's `go` commands run the commit's own Go SDK with the same module tree.
-`cipher` first runs itself once for each input with that input left out, and requires each run to fail naming it.
 At its end, the repository cache must hold the files it was given and no other.
-Bazel's cache answers each test and the carried fixture while none of their inputs changes, and a change to `legion-carry`, buildozer, buildifier or `native_clock.bzl` runs them again.
-Each test is `large` and reserves the CPUs and memory that `BUILD.bazel` states beside it, and the carried fixture's action those that `native_clock.bzl` states, from their runs measured on a CI runner.
+Bazel's cache answers the action while none of its inputs changes; a change to `legion-carry`, buildozer, buildifier, the compatibility patch or `native_clock.bzl` runs it again.
 
-Run one on a machine whose kernel gives linux-sandbox its namespaces, outside an issue pod:
+The small test `:native_clock_test` reads what the action wrote.
+It requires each Gazelle diff to be empty and `bazel mod tidy` to change neither `MODULE.bazel` nor a module file it includes (the lock it also rewrites is not compared).
+It requires each moved package to keep its target names, its libraries to take the root's internal visibility and a fresh Gazelle run to give it the same names, and `model` to keep its rules.
+It requires the derived targets to be the ones `native_clock_targets.bzl` lists, and the action's two trees to be the pinned carried commits', naming the first path of the output that differs.
+
+The carried commits are pushed once to a tag of this repository, `fixtures/native-clock-carried-<n>`: the map commit on the fixture's head, and the output on it.
+`@native_clock_carried` is the output commit, fetched as GitHub's archive of it, held to its SHA-256 and its tree.
+Its packages belong to main's graph, so main's toolchain, its Go dependency versions and its Gazelle repository configuration build them, not the carried tree's own; the carried `MODULE.bazel` is checked by the action's `bazel mod tidy` alone.
+The build test `:native_clock_build_test` compiles every target `native_clock_targets.bzl` lists as ordinary actions, each cached by its own inputs.
+When main's dependencies move on and the fixture's code stops compiling against them, extend `native_clock_compatibility.diff` so that it compiles again, and pin again.
+When the carry's output changes, pin again:
 
 ```bash
-bazel test --config=ci //tools/moves/cmd/legion-carry:native_clock_other_test
+tools/moves/cmd/legion-carry/native-clock-pin.sh fixtures/native-clock-carried-<next n>
 ```
+
+It builds the action, pushes the two commits under the tag, and writes their pins into `native_clock.bzl` and the derived targets into `native_clock_targets.bzl`.
 
 ## Make a move
 
@@ -732,7 +736,7 @@ For each added map with `patches`, it also packs the `patches_base` commit and i
 For each added `module_merge` map, it keeps the root `go.work.sum` and the `go.sum` of each folded module at the entry's base and, where the map has `patches`, at `patches_base`, and the head's root `go.sum`.
 Bazel downloads every module version these files name into a module tree (`bazel/go/module_proxy.bzl`, mode `sums`), and the map's `go mod tidy` reads only that tree, with `GOPROXY=off` and `GOSUMDB=off`, so a fold whose tidy needs a version none of them names fails the test.
 A map that sets `bazel_format` runs the head's `//:gazelle` with a nested Bazel of the head's own module graph, which reads no network.
-`@registry_head_bazel` (`tools/moves/registry/inputs.bzl`) makes that Bazel's inputs from the checkout's pins, as the native clock build's are made (`tools/moves/internal/sealedbazel/repository_cache.bzl`): a repository cache of each file `MODULE.bazel.lock` names by digest, with the Go SDKs of its facts, the coverage tools archive, the Bun binary that `.github/ci-tools.yaml` pins and the archives the graph's module extensions download by a digest the lock does not hold, among them the zig SDK that hermetic_cc_toolchain's own pins name for the machine; and the Bazel of `.bazelversion` for the machine, held to the digest of its `.github/ci-tools.yaml` row.
+`@registry_head_bazel` (`tools/moves/registry/inputs.bzl`) makes that Bazel's inputs from the checkout's pins, as the native clock proof's are made (`tools/moves/internal/sealedbazel/repository_cache.bzl`): a repository cache of each file `MODULE.bazel.lock` names by digest, with the Go SDKs of its facts, the coverage tools archive, the Bun binary that `.github/ci-tools.yaml` pins and the archives the graph's module extensions download by a digest the lock does not hold, among them the zig SDK that hermetic_cc_toolchain's own pins name for the machine; and the Bazel of `.bazelversion` for the machine, held to the digest of its `.github/ci-tools.yaml` row.
 `//tools/moves/registry:head_modules` downloads the module versions that `go.work.sum`, the `go.sum` of each module `go.work` uses and the lock's Gazelle module's `go.sum` name.
 The test gives that Bazel a `~/.bazelrc` of its own that names them, with downloads off, and puts it, with this repository's buildozer and buildifier, on `PATH` (`tools/moves/internal/sealedbazel`); it leaves out each other directory of `PATH` that holds one of the three, so a program the target does not declare is a `no-bazel-tool` refusal.
 That rc also stands rules_go's default analyzer in for the head's `go_sdk.nogo`, which builds from the head's own packages that the tree lacks, since Gazelle runs no analyzer.

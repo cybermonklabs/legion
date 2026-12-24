@@ -483,6 +483,10 @@ native_clock_inputs = use_repo_rule("//tools/moves/cmd/legion-carry:native_clock
 
 native_clock_inputs(name = "native_clock_inputs")
 
+native_clock_carried_tree = use_repo_rule("//tools/moves/cmd/legion-carry:native_clock.bzl", "native_clock_carried_tree")
+
+native_clock_carried_tree(name = "native_clock_carried")
+
 alpine_tools = use_repo_rule("//bazel/tools:alpine_tools.bzl", "alpine_tools")
 
 alpine_tools(

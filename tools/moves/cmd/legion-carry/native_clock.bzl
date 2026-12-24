@@ -1,11 +1,12 @@
-"""The pinned inputs of the sealed native clock test, //tools/moves/cmd/legion-carry:native_clock_*_test.
+"""The pinned inputs of the native clock proof (tools/moves/README.md, "Native clock proof").
 
-The scenario carries the whole tree of cybermonklabs/legion#6877's head and builds it with that
-tree's own Bazel, which reads no network in the test's sandbox. This repository holds what that
-Bazel would otherwise fetch, each file held to a digest the fixture pins:
+native_clock_inputs holds what the action //tools/moves/cmd/legion-carry:native_clock_carried
+needs to carry the whole tree of cybermonklabs/legion#6877's head and to check it with that tree's
+own Bazel, which reads no network in the action's sandbox, each file held to a digest the fixture
+pins:
 
 - fixture.tar: a bare git repository with the fixture commit alone, fetched at depth 1 and held to
-  its tree, which the test fetches from as from any remote;
+  its tree, which the action fetches from as from any remote;
 - repository-cache/ and its listing, repository-cache.txt: the fixture's repository cache
   (//tools/moves/internal/sealedbazel:repository_cache.bzl); go-sdk.txt names the SDK of the
   fixture's go.work among its files;
@@ -13,6 +14,8 @@ Bazel would otherwise fetch, each file held to a digest the fixture pins:
   root-module map folds, and the go.sum of the Gazelle module its lock selects, whose module
   versions go_module_proxy's sums mode downloads for the nested Bazel's go_repository rules and the
   carry's go mod tidy.
+
+native_clock_carried_tree holds the pinned output of that carry, whose packages main's graph builds.
 """
 
 load("//tools/moves/internal/sealedbazel:repository_cache.bzl", "list_repository_cache", "repository_cache")
@@ -104,13 +107,15 @@ def _native_clock_carry_resources(_os, _inputs):
 
 def _native_clock_carried_impl(ctx):
     out = ctx.actions.declare_file(ctx.label.name + ".tar")
-    env = {"NATIVE_CLOCK_CARRIED_OUT": out.path}
+    results = ctx.actions.declare_file(ctx.label.name + ".results.json")
+    env = {"NATIVE_CLOCK_CARRIED_OUT": out.path, "NATIVE_CLOCK_RESULTS_OUT": results.path}
     inputs = [ctx.attr.repository_cache.files]
     for variable, target in [
         ("LEGION_CARRY_BINARY", ctx.attr.legion_carry),
         ("LEGION_TEST_BUILDIFIER", ctx.attr.buildifier),
         ("LEGION_TEST_BUILDOZER", ctx.attr.buildozer),
         ("NATIVE_CLOCK_BAZEL", ctx.attr.bazel),
+        ("NATIVE_CLOCK_COMPATIBILITY", ctx.attr.compatibility),
         ("NATIVE_CLOCK_FIXTURE", ctx.attr.fixture),
         ("NATIVE_CLOCK_GO_MODULES", ctx.attr.modules),
         ("NATIVE_CLOCK_GO_SDK", ctx.attr.go_sdk),
@@ -123,17 +128,20 @@ def _native_clock_carried_impl(ctx):
         inputs.append(target.files)
 
     ctx.actions.run_shell(
-        command = 'root=$PWD; export TEST_SRCDIR=$root PATH=$root/$1:/usr/bin:/bin NATIVE_CLOCK_CARRIED_OUT=$root/$NATIVE_CLOCK_CARRIED_OUT; exec "$root/$2" -test.paniconexit0 -test.run "^TestNativeClockBuild$" -test.v',
+        command = 'root=$PWD; export TEST_SRCDIR=$root PATH=$root/$1:/usr/bin:/bin NATIVE_CLOCK_CARRIED_OUT=$root/$NATIVE_CLOCK_CARRIED_OUT NATIVE_CLOCK_RESULTS_OUT=$root/$NATIVE_CLOCK_RESULTS_OUT; exec "$root/$2" -test.paniconexit0 -test.run "^TestNativeClockCarry$" -test.v',
         arguments = [ctx.executable.git.dirname, ctx.executable.test.path],
         inputs = depset(transitive = inputs),
         tools = [ctx.attr.git[DefaultInfo].files_to_run, ctx.attr.test[DefaultInfo].files_to_run],
-        outputs = [out],
+        outputs = [out, results],
         env = env,
         mnemonic = "NativeClockCarry",
-        progress_message = "Applying the native clock scenario's maps to its fixture for %{label}",
+        progress_message = "Carrying the native clock scenario's fixture and checking it in its own module graph for %{label}",
         resource_set = _native_clock_carry_resources,
     )
-    return [DefaultInfo(files = depset([out]))]
+    return [
+        DefaultInfo(files = depset([out, results])),
+        OutputGroupInfo(carried = depset([out]), results = depset([results])),
+    ]
 
 native_clock_carried = rule(
     implementation = _native_clock_carried_impl,
@@ -141,6 +149,7 @@ native_clock_carried = rule(
         "bazel": attr.label(mandatory = True, allow_single_file = True, cfg = "exec", doc = "The Bazel of the fixture's .bazelversion."),
         "buildifier": attr.label(mandatory = True, executable = True, cfg = "exec"),
         "buildozer": attr.label(mandatory = True, executable = True, cfg = "exec"),
+        "compatibility": attr.label(mandatory = True, allow_single_file = True, doc = "The patch the action applies to the fixture before the carry, so that main's toolchain and dependencies still build its code."),
         "fixture": attr.label(mandatory = True, allow_single_file = True, doc = "@native_clock_inputs//:fixture.tar."),
         "git": attr.label(mandatory = True, executable = True, cfg = "exec"),
         "go_sdk": attr.label(mandatory = True, allow_single_file = True, doc = "@native_clock_inputs//:go-sdk.txt."),
@@ -148,7 +157,45 @@ native_clock_carried = rule(
         "modules": attr.label(mandatory = True, doc = "The fixture's Go module tree (go_module_proxy, mode sums)."),
         "repository_cache": attr.label(mandatory = True, doc = "@native_clock_inputs//:repository_cache."),
         "repository_cache_listing": attr.label(mandatory = True, allow_single_file = True, doc = "@native_clock_inputs//:repository-cache.txt."),
-        "test": attr.label(mandatory = True, executable = True, cfg = "exec", doc = "The Go test binary that holds TestNativeClockBuild."),
+        "test": attr.label(mandatory = True, executable = True, cfg = "exec", doc = "The Go test binary that holds TestNativeClockCarry."),
     },
-    doc = "The carried fixture (nativeClockWriteCarried): TestNativeClockBuild run as one build action, which applies the scenario's maps to the fixture with the same sealed inputs as the native clock tests and writes the trees it makes.",
+    doc = "NativeClockCarry: TestNativeClockCarry run as one build action. In the fixture's own module graph, it applies the scenario's maps with the built legion-carry, writes the trees it makes (.tar) and the results of the checks it runs there (.results.json), which the small tests of nativeclock_test.go read.",
+)
+
+_CARRIED_COMMIT = "0000000000000000000000000000000000000000"
+_CARRIED_TREE = "0000000000000000000000000000000000000000"
+_CARRIED_BASE_TREE = "0000000000000000000000000000000000000000"
+_CARRIED_SHA256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+def _git_env():
+    return {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
+
+def _native_clock_carried_tree_impl(rctx):
+    what = "native clock carried tree"
+    rctx.download_and_extract(
+        url = "https://github.com/cybermonklabs/legion/archive/%s.tar.gz" % _CARRIED_COMMIT,
+        sha256 = _CARRIED_SHA256,
+        stripPrefix = "legion-" + _CARRIED_COMMIT,
+    )
+    git = rctx.which("git")
+    if not git:
+        fail("%s: no git on PATH to check the tree of %s" % (what, _CARRIED_COMMIT))
+    check = [git, "--git-dir=.native-clock-pin.git", "--work-tree=.", "-c", "core.autocrlf=false"]
+    listing = ""
+    for args in [["init", "-q"], ["add", "-A", "-f", "--", ".", ":(exclude).native-clock-pin.git"], ["write-tree"], ["ls-files", "-s"]]:
+        result = rctx.execute(check + args, environment = _git_env(), timeout = 1800)
+        if result.return_code != 0:
+            fail("%s: git %s: %s" % (what, " ".join(args), result.stderr))
+        if args[0] == "write-tree" and result.stdout.strip() != _CARRIED_TREE:
+            fail("%s: the archive of %s holds tree %s, not %s" % (what, _CARRIED_COMMIT, result.stdout.strip(), _CARRIED_TREE))
+        listing = result.stdout
+    rctx.delete(".native-clock-pin.git")
+    rctx.file(".native-clock-pin/files.txt", listing, executable = False)
+    rctx.file(".native-clock-pin/pin.txt", "commit %s\nbase_tree %s\nhead_tree %s\n" % (_CARRIED_COMMIT, _CARRIED_BASE_TREE, _CARRIED_TREE), executable = False)
+    rctx.file(".native-clock-pin/BUILD.bazel", 'exports_files(["files.txt", "pin.txt"], visibility = ["//visibility:public"])\n', executable = False)
+    return rctx.repo_metadata(reproducible = True)
+
+native_clock_carried_tree = repository_rule(
+    implementation = _native_clock_carried_tree_impl,
+    doc = "The pinned carried tree: the clock move's output commit of tag fixtures/native-clock-carried-<n> (tools/moves/cmd/legion-carry/native-clock-pin.sh), fetched as GitHub's archive of that commit, held to its SHA-256 and its tree. Its packages are main's graph's: main's toolchain and dependencies build them. .native-clock-pin/ holds the pins and each file's mode and blob.",
 )

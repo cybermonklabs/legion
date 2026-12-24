@@ -1,6 +1,9 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/go:module_proxy.bzl", "go_module_proxy")  # keep
 load(":native_clock.bzl", "native_clock_carried")
+load(":native_clock_targets.bzl", "NATIVE_CLOCK_TARGETS")
 
 go_library(
     name = "legion-carry_lib",
@@ -123,6 +126,7 @@ native_clock_carried(
     bazel = ":native_clock_bazel",
     buildifier = "@com_github_bazelbuild_buildtools//buildifier",
     buildozer = "@com_github_bazelbuild_buildtools//buildozer",
+    compatibility = "native_clock_compatibility.diff",
     fixture = "@native_clock_inputs//:fixture.tar",
     git = "//bazel/tools:git",
     go_sdk = "@native_clock_inputs//:go-sdk.txt",
@@ -133,51 +137,57 @@ native_clock_carried(
     test = ":legion-carry_test_inner",
 )
 
-[
-    go_test_part(
-        name = "native_clock_%s_test" % shard,
-        size = "large",
-        of = "legion-carry_test",
-        args = [
-            "-test.run",
-            anchored(["TestNativeClockBuild"]),
-            "-test.v",
-        ],
-        data = [
-            ":legion-carry",
-            ":native_clock_bazel",
-            ":native_clock_carried",
-            ":native_clock_modules",
-            "@com_github_bazelbuild_buildtools//buildifier",
-            "@com_github_bazelbuild_buildtools//buildozer",
-            "@native_clock_inputs//:fixture.tar",
-            "@native_clock_inputs//:go-sdk.txt",
-            "@native_clock_inputs//:repository-cache.txt",
-            "@native_clock_inputs//:repository_cache",
-        ],
-        deadline = 900,
-        env = {
-            "LEGION_CARRY_BINARY": "$(rlocationpath :legion-carry)",
-            "LEGION_TEST_BUILDIFIER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildifier)",
-            "LEGION_TEST_BUILDOZER": "$(rlocationpath @com_github_bazelbuild_buildtools//buildozer)",
-            "NATIVE_CLOCK_BAZEL": "$(rlocationpath :native_clock_bazel)",
-            "NATIVE_CLOCK_CARRIED": "$(rlocationpath :native_clock_carried)",
-            "NATIVE_CLOCK_FIXTURE": "$(rlocationpath @native_clock_inputs//:fixture.tar)",
-            "NATIVE_CLOCK_GO_MODULES": "$(rlocationpath :native_clock_modules)",
-            "NATIVE_CLOCK_GO_SDK": "$(rlocationpath @native_clock_inputs//:go-sdk.txt)",
-            "NATIVE_CLOCK_REPOSITORY_CACHE": "$(rlocationpath @native_clock_inputs//:repository-cache.txt)",
-            "NATIVE_CLOCK_SHARD": shard,
-        },
-        tags = [
-            "cpu:4",
-            "resources:memory:%d" % memory,
-        ],
-        tools = ["git"],
-    )
-    for shard, memory in [
-        ("cipher", 6762),
-        ("dispatch", 11759),
-        ("infra", 13681),
-        ("other", 5922),
-    ]
-]
+filegroup(
+    name = "native_clock_carried_tar",
+    testonly = True,
+    srcs = [":native_clock_carried"],
+    output_group = "carried",
+)
+
+filegroup(
+    name = "native_clock_results",
+    testonly = True,
+    srcs = [":native_clock_carried"],
+    output_group = "results",
+)
+
+write_file(
+    name = "native_clock_targets",
+    out = "native_clock_targets.txt",
+    content = NATIVE_CLOCK_TARGETS,
+)
+
+go_test_part(
+    name = "native_clock_test",
+    size = "small",
+    of = "legion-carry_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestNativeClockCarriedIsPinned",
+            "TestNativeClockResults",
+        ]),
+    ],
+    data = [
+        ":native_clock_carried_tar",
+        ":native_clock_results",
+        ":native_clock_targets",
+        "@native_clock_carried//.native-clock-pin:files.txt",
+        "@native_clock_carried//.native-clock-pin:pin.txt",
+    ],
+    deadline = 60,
+    env = {
+        "NATIVE_CLOCK_CARRIED": "$(rlocationpath :native_clock_carried_tar)",
+        "NATIVE_CLOCK_PIN": "$(rlocationpath @native_clock_carried//.native-clock-pin:pin.txt)",
+        "NATIVE_CLOCK_PIN_FILES": "$(rlocationpath @native_clock_carried//.native-clock-pin:files.txt)",
+        "NATIVE_CLOCK_RESULTS": "$(rlocationpath :native_clock_results)",
+        "NATIVE_CLOCK_TARGETS": "$(rlocationpath :native_clock_targets)",
+    },
+    tools = ["git"],
+)
+
+build_test(
+    name = "native_clock_build_test",
+    size = "small",
+    targets = NATIVE_CLOCK_TARGETS,
+)
