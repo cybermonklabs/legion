@@ -79,8 +79,13 @@ func TestE7CommittedRelativeRankMatchesSnapshot(t *testing.T) {
 		t.Fatalf("rank {%+v} -> {%+v}; want %v", previous.Rank, after.Rank, want)
 	}
 	var count int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from events where engine_project=$1 and type='rank.committed' and event_seq>$2`, project, previous.Watermark).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("rank change and same-order edit published %d facts, want 1: %v", count, err)
+	var projectScope bool
+	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*), coalesce(bool_and(
+			engine_payload->'issue_key' = 'null'::jsonb and engine_payload->'revision' = 'null'::jsonb
+			and payload->'issue_key' = 'null'::jsonb and payload->'revision' = 'null'::jsonb), false)
+		from events where engine_project=$1 and type='rank.committed' and event_seq>$2`,
+		project, previous.Watermark).Scan(&count, &projectScope); err != nil || count != 1 || !projectScope {
+		t.Fatalf("want one project rank event with null issue key and revision in both envelopes; got count %d, project scope %t: %v", count, projectScope, err)
 	}
 }
 
