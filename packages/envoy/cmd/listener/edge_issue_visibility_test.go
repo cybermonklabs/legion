@@ -120,7 +120,7 @@ func TestEdgeProjectsStatusSummaryFromOutbox(t *testing.T) {
 	}
 	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "comment.created")
 	if !strings.Contains(item.PayloadSummary, hidden) {
-		t.Fatalf("outbox did not include the issue in the old summary: %q", item.PayloadSummary)
+		t.Fatalf("%s's frame names no %s in its summary: %q", dispatchFramesFile, hidden, item.PayloadSummary)
 	}
 	allowed := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA", "PRIV"}, subject, raw)
 	if allowed.action != framePass || !bytes.Equal(allowed.data(raw), raw) {
