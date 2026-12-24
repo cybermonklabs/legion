@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,13 +15,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 )
 
-type fileStateLifecycle interface {
+// sessionLifecycle is what the executor reads to drop what it keeps of a session beyond its calls:
+// a file session's revision state when it ends, and the sessions told the group-only notice
+// (Executor.told) when they end or are set aside.
+type sessionLifecycle interface {
 	Follow(ctx context.Context, subscriber string) (<-chan sessionlog.Notice, error)
 	EndedFileSessions(context.Context, []uuid.UUID) ([]uuid.UUID, error)
+	EndedOrSetAside(context.Context, []uuid.UUID) ([]uuid.UUID, error)
 }
 
-func (e *Executor) startFileStateCleanup() {
-	log, ok := e.cfg.Log.(fileStateLifecycle)
+// followSessionEnds drops per-session state as sessions end or are set aside: on each commit notice
+// that says so, and by a sweep at start, after a redial (which may have missed notices) and each
+// minute.
+func (e *Executor) followSessionEnds() {
+	log, ok := e.cfg.Log.(sessionLifecycle)
 	if !ok {
 		return
 	}
@@ -40,6 +49,9 @@ func (e *Executor) startFileStateCleanup() {
 			if err := e.sweepFileState(log); err != nil && e.ctx.Err() == nil {
 				e.cfg.Logf("executor: scan closed session file state: %v", err)
 			}
+			if err := e.sweepTold(log); err != nil && e.ctx.Err() == nil {
+				e.cfg.Logf("executor: scan ended and set-aside sessions: %v", err)
+			}
 		}
 		refresh()
 		for {
@@ -49,16 +61,37 @@ func (e *Executor) startFileStateCleanup() {
 			case <-tick.C:
 				refresh()
 			case notice, ok := <-notices:
-				if !ok {
+				switch {
+				case !ok:
 					notices = nil
-				} else if notice.Session == uuid.Nil {
+				case notice.Session == uuid.Nil:
 					refresh() // A listener reconnect may have missed a session end.
-				} else if notice.Ended {
+				case notice.Ended:
 					e.removeFileState(notice.Session)
+					e.forgetSessions(notice.Session)
+				case notice.StateChanged:
+					// Set aside or released: a released session's model is told again.
+					e.forgetSessions(notice.Session)
 				}
 			}
 		}
 	}()
+}
+
+// sweepTold forgets the told sessions that ended or were set aside while no notice said so.
+func (e *Executor) sweepTold(log sessionLifecycle) error {
+	e.mu.Lock()
+	told := slices.Collect(maps.Keys(e.told))
+	e.mu.Unlock()
+	if len(told) == 0 {
+		return nil
+	}
+	gone, err := log.EndedOrSetAside(e.ctx, told)
+	if err != nil {
+		return err
+	}
+	e.forgetSessions(gone...)
+	return nil
 }
 
 func (e *Executor) removeFileState(session uuid.UUID) {
@@ -70,7 +103,7 @@ func (e *Executor) removeFileState(session uuid.UUID) {
 	}
 }
 
-func (e *Executor) sweepFileState(log fileStateLifecycle) error {
+func (e *Executor) sweepFileState(log sessionLifecycle) error {
 	dir, err := os.Open(e.cfg.Dir)
 	if err != nil {
 		return err

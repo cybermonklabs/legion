@@ -2,9 +2,12 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +22,8 @@ type fileStateCloseFeed struct {
 	Log
 	notices chan sessionlog.Notice
 	ended   uuid.UUID
+	// gone is what EndedOrSetAside names: sessions that ended or were set aside unannounced.
+	gone []uuid.UUID
 }
 
 func (f fileStateCloseFeed) Follow(context.Context, string) (<-chan sessionlog.Notice, error) {
@@ -32,6 +37,16 @@ func (f fileStateCloseFeed) EndedFileSessions(_ context.Context, candidates []uu
 		}
 	}
 	return nil, nil
+}
+
+func (f fileStateCloseFeed) EndedOrSetAside(_ context.Context, candidates []uuid.UUID) ([]uuid.UUID, error) {
+	var gone []uuid.UUID
+	for _, id := range candidates {
+		if slices.Contains(f.gone, id) {
+			gone = append(gone, id)
+		}
+	}
+	return gone, nil
 }
 
 func TestFileStateCleanupCatchesPastAndLiveSessionEnds(t *testing.T) {
@@ -50,7 +65,7 @@ func TestFileStateCleanupCatchesPastAndLiveSessionEnds(t *testing.T) {
 	feed := fileStateCloseFeed{notices: make(chan sessionlog.Notice, 1), ended: past}
 	e := &Executor{cfg: Config{Dir: state, Log: feed, Logf: t.Logf}, ctx: ctx}
 	t.Cleanup(func() { cancel(); e.wg.Wait() })
-	e.startFileStateCleanup()
+	e.followSessionEnds()
 	testwait.Eventually(t, "closed session state removed on startup", func() bool {
 		_, err := os.Stat(path(past))
 		return os.IsNotExist(err)
@@ -66,6 +81,86 @@ func TestFileStateCleanupCatchesPastAndLiveSessionEnds(t *testing.T) {
 	for _, id := range []uuid.UUID{past, live} {
 		if data, err := os.ReadFile(recordPath(state, id, "call")); err != nil || string(data) != "keep" {
 			t.Fatalf("file state cleanup removed a call record: %q %v", data, err)
+		}
+	}
+}
+
+// The sessions a group-only executor told its notice are forgotten as each ends, is set aside or
+// is found gone by the sweep after a missed notice; a session still live stays told.
+func TestToldSessionsAreForgottenWhenTheyEndOrAreSetAside(t *testing.T) {
+	ended, aside, missed, live := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	ctx, cancel := context.WithCancel(t.Context())
+	feed := fileStateCloseFeed{notices: make(chan sessionlog.Notice, 2), gone: []uuid.UUID{missed}}
+	e := &Executor{cfg: Config{Dir: t.TempDir(), Log: feed, Logf: t.Logf}, ctx: ctx,
+		namespaceNotice: "group only", told: map[uuid.UUID]struct{}{}}
+	t.Cleanup(func() { cancel(); e.wg.Wait() })
+	for _, id := range []uuid.UUID{ended, aside, missed, live} {
+		if !e.claimNamespaceNotice(id) || e.claimNamespaceNotice(id) {
+			t.Fatalf("session %s was not told exactly once", id)
+		}
+	}
+	told := func(id uuid.UUID) bool {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		_, ok := e.told[id]
+		return ok
+	}
+	e.followSessionEnds()
+	testwait.Eventually(t, "the startup sweep to forget a session whose end no notice announced", func() bool { return !told(missed) })
+	feed.notices <- sessionlog.Notice{Session: ended, Ended: true}
+	feed.notices <- sessionlog.Notice{Session: aside, StateChanged: true}
+	testwait.Eventually(t, "the ended and set-aside sessions to be forgotten", func() bool { return !told(ended) && !told(aside) })
+	if !told(live) {
+		t.Fatal("a live session's told state was dropped")
+	}
+}
+
+// When the private namespace probe fails, each session's model is told once, on its first tool
+// result, with the notice labelled as the harness's: two sessions each get it, and a second call
+// in a session gets only its output.
+func TestAGroupOnlyExecutorTellsEachSessionOnce(t *testing.T) {
+	r := newRig(t)
+	_ = r.e.Close()
+	wrapper := filepath.Join(t.TempDir(), ToolwrapName)
+	script := "#!/bin/sh\nif [ \"$1\" = " + toolwrap.ModeProbeNamespace + " ]; then echo 'forced probe failure' >&2; exit 2; fi\nexec " + toolwrapBin + " \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.toolwrap, r.namespaces = wrapper, true
+	r.e = r.open()
+	if r.e.namespaced || !strings.HasPrefix(r.e.namespaceNotice, "Only process-group cleanup is available on this executor: ") {
+		t.Fatalf("the failed probe left namespaced %v, notice %q", r.e.namespaced, r.e.namespaceNotice)
+	}
+	notice := event.Content{Type: "text", Text: event.HarnessNotice(r.e.namespaceNotice)}
+	other := r.log.session(t, r.work)
+	content := func(sid uuid.UUID, call string) []event.Content {
+		t.Helper()
+		r.log.plan(t, sid, call)
+		args, err := json.Marshal(shellArgs{Command: "echo " + call})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := Run{Session: sid, Call: call, Epoch: r.epoch, Name: "sh", Dir: r.work, Args: args, Env: map[string]string{"PATH": "/usr/bin:/bin"}}
+		if err := r.e.Run(testwait.Context(t), run); err != nil {
+			t.Fatal(err)
+		}
+		return testwait.Until(t, "the result of "+call, func() (event.ToolResult, bool) {
+			res, _, ok := r.log.result(t, sid, call)
+			return res, ok
+		}).Result.Content
+	}
+	output := func(call string) event.Content { return event.Content{Type: "text", Text: call + "\n"} }
+	for _, tc := range []struct {
+		sid  uuid.UUID
+		call string
+		want []event.Content
+	}{
+		{r.sid, "first", []event.Content{output("first"), notice}},
+		{r.sid, "second", []event.Content{output("second")}},
+		{other, "other", []event.Content{output("other"), notice}},
+	} {
+		if got := content(tc.sid, tc.call); !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("%s's result is %+v, want %+v", tc.call, got, tc.want)
 		}
 	}
 }

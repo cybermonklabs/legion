@@ -509,10 +509,14 @@ func (o *output) finish(rec *toolwrap.Record) error {
 		result.Result.Content = append(result.Result.Content, event.Content{Type: "text",
 			Text: "Tool output is incomplete: the executor stopped reading the output pipe before the end."})
 	}
-	if o.e.namespaceNotice != "" {
-		o.e.noticeOnce.Do(func() {
-			result.Result.Content = append(result.Result.Content, event.Content{Type: "text", Text: o.e.namespaceNotice})
-		})
+	appended := false
+	if o.e.claimNamespaceNotice(o.sid) {
+		result.Result.Content = append(result.Result.Content, event.Content{Type: "text", Text: event.HarnessNotice(o.e.namespaceNotice)})
+		defer func() {
+			if !appended {
+				o.e.forgetSessions(o.sid) // the model has not seen it; a later result carries it
+			}
+		}()
 	}
 	if len(rec.Background) != 0 {
 		var list strings.Builder
@@ -539,9 +543,11 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	}
 	ev.Epoch = rec.Epoch
 	var receipt int64
+	fileResult := false
 	if log, ok := o.e.cfg.Log.(interface {
 		AppendFileResult(context.Context, uuid.UUID, event.Event) (int64, error)
 	}); rec.File && status == event.StatusOK && ok {
+		fileResult = true
 		// The receipt names the file result alone, so the held output goes first.
 		if err := o.send(o.held); err != nil {
 			return err
@@ -556,6 +562,8 @@ func (o *output) finish(rec *toolwrap.Record) error {
 	} else if err := o.send(o.held, ev); err != nil {
 		return err
 	}
+	// A file result with no receipt was not appended: the log holds another result of this call.
+	appended = !fileResult || receipt > 0
 	s := o.e.lockFollowerSession(o.sid)
 	if s == nil {
 		return o.e.ctx.Err()

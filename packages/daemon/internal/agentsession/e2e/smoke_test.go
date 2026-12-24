@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -128,7 +130,7 @@ const smokePrompt = "Run the bash command `echo legion-smoke-$((6*7))`, then tel
 
 func TestASmokeTurnAgainstTheModelGateway(t *testing.T) {
 	r := newRig(t, together)
-	callID := smokeTurn(t, r, 30*time.Second)
+	callID, logged := smokeTurn(t, r, 30*time.Second)
 	requests := r.model.requests(t)
 	if len(requests) != 2 {
 		t.Fatalf("the gateway got %d requests; want two", len(requests))
@@ -140,12 +142,57 @@ func TestASmokeTurnAgainstTheModelGateway(t *testing.T) {
 		t.Fatalf("the first gateway request already has tool results: %+v", results)
 	}
 	results := requests[1].toolResults()
-	if len(results) != 1 || results[0].call != callID || results[0].isError || strings.TrimSpace(results[0].text) != "legion-smoke-42" {
-		t.Fatalf("the second gateway request sent %+v; want the successful output legion-smoke-42 of bash call %s", results, callID)
+	if len(results) != 1 || results[0].call != callID || results[0].isError {
+		t.Fatalf("the second gateway request sent %+v; want one successful result of bash call %s", results, callID)
+	}
+	// The output, and the executor's notice when it can clean up only process groups: each
+	// session's first tool result carries it, labelled as the harness's. The log keeps each item;
+	// the provider loop sends the model a tool result's texts joined by newlines (agentloop's
+	// toolOutput).
+	want := []event.Content{{Type: "text", Text: "legion-smoke-42\n"}}
+	if notice := r.groupOnlyNotice("run"); notice != "" {
+		want = append(want, event.Content{Type: "text", Text: event.HarnessNotice(notice)})
+	}
+	if !reflect.DeepEqual(logged.Result.Content, want) {
+		t.Fatalf("the logged bash result's content is %+v; want %+v", logged.Result.Content, want)
+	}
+	texts := make([]string, 0, len(want))
+	for _, item := range want {
+		texts = append(texts, item.Text)
+	}
+	if sent := []resultItem{{Type: "text", Text: strings.Join(texts, "\n")}}; !slices.Equal(results[0].items, sent) {
+		t.Fatalf("the model got the bash result as %+v; want %+v", results[0].items, sent)
 	}
 }
 
-func smokeTurn(t *testing.T, r *rig, limit time.Duration) string {
+// groupOnlyNotice is the notice role's executor logged when its private namespace probe failed
+// (executor.New), empty when it logged none.
+func (r *rig) groupOnlyNotice(role string) string {
+	r.t.Helper()
+	r.mu.Lock()
+	p := r.procs[role]
+	r.mu.Unlock()
+	if p == nil {
+		r.t.Fatalf("no %s process", role)
+	}
+	data, err := os.ReadFile(p.log)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	const start, end = "Only process-group cleanup is available on this executor: ", " Tools that leave the group can survive a stop."
+	_, after, ok := strings.Cut(string(data), start)
+	if !ok {
+		return ""
+	}
+	reason, _, ok := strings.Cut(after, end)
+	if !ok || strings.Contains(reason, "\n") {
+		r.t.Fatalf("%s logged an unfinished group-only notice: %q", role, start+after)
+	}
+	return start + reason + end
+}
+
+// smokeTurn runs the smoke prompt to its end, and answers its bash call and that call's result.
+func smokeTurn(t *testing.T, r *rig, limit time.Duration) (string, event.ToolResult) {
 	t.Helper()
 	r.startAll()
 	c := r.dial()
@@ -159,19 +206,20 @@ func smokeTurn(t *testing.T, r *rig, limit time.Duration) string {
 		t.Logf("model_reply seq %d: model %s, api %s, finish %s, usage %+v", ev.Seq, reply.Model, reply.API, reply.Finish, reply.Usage)
 	}
 	var bashCall string
+	var bashResult event.ToolResult
 	for _, ev := range ofKind(evs, event.KindToolPlanned) {
 		plan := decode[event.ToolPlanned](t, ev)
 		_, res, ok := resultOf(t, evs, plan.CallID)
 		t.Logf("%s %s: %s %q", plan.Name, plan.Args, res.Status, resultText(res))
 		if ok && plan.Name == "bash" && strings.Contains(resultText(res), "legion-smoke-42") {
-			bashCall = plan.CallID
+			bashCall, bashResult = plan.CallID, res
 		}
 	}
 	t.Logf("the turn ended %+v; the model said: %q", end, replies)
 	if end.Code != string(event.CodeDone) || bashCall == "" || !strings.Contains(strings.Join(replies, "\n"), "legion-smoke-42") {
 		t.Fatalf("the smoke turn ended %s, ran bash with the expected output: %v; want done, the command run, and its output reported", end.Code, bashCall != "")
 	}
-	return bashCall
+	return bashCall, bashResult
 }
 
 // text is the text of items' message parts.

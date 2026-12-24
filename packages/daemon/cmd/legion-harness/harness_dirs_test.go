@@ -334,9 +334,14 @@ func TestHarnessExecutorRegistration(t *testing.T) {
 					t.Fatalf("wrong recovered result: %+v, %v (author %s)", result, err, ev.Author)
 				}
 				const groupOnly = "Only process-group cleanup is available on this executor:"
-				if strings.Contains(restarted.stderr(), groupOnly) {
-					if len(content) != 2 || content[1].Type != "text" || !strings.HasPrefix(content[1].Text, groupOnly) {
-						t.Fatalf("group-only executor did not attach its startup warning to the recovered result: %+v", content)
+				const groupOnlyEnd = " Tools that leave the group can survive a stop."
+				if _, logged, ok := strings.Cut(restarted.stderr(), groupOnly); ok {
+					// The session's first result from this executor carries the notice it logged,
+					// labelled as the harness's; the log may quote the line, so cut at the notice's end.
+					reason, _, _ := strings.Cut(logged, groupOnlyEnd)
+					notice := groupOnly + reason + groupOnlyEnd
+					if len(content) != 2 || content[1].Type != "text" || content[1].Text != event.HarnessNotice(notice) {
+						t.Fatalf("group-only executor did not attach its startup warning %q to the recovered result: %+v", notice, content)
 					}
 				} else if len(content) != 1 {
 					t.Fatalf("recovered result has unexpected additional content: %+v", content)

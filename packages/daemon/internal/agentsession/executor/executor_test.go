@@ -3,6 +3,7 @@ package executor
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -50,6 +51,10 @@ type rig struct {
 	logs chan string
 	// followGiveUp is the FollowGiveUp of the executors the rig opens; 0 is the default.
 	followGiveUp time.Duration
+	// toolwrap, when set, is the supervisor binary the rig's executors run instead of toolwrapBin;
+	// namespaces sets their EnableToolNamespaces.
+	toolwrap   string
+	namespaces bool
 }
 
 func TestOutputFilesLiveInTheOutputDir(t *testing.T) {
@@ -401,9 +406,10 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 		}
 	}
 	e, err := New(Config{
-		ID: "executor-test", Dir: r.dir, OutputDir: outputDir, Toolwrap: toolwrapBin,
+		ID: "executor-test", Dir: r.dir, OutputDir: outputDir, Toolwrap: cmp.Or(r.toolwrap, toolwrapBin),
 		User: r.user, Resolve: shell, Log: r.log, Start: procgroup.NoReaper,
 		Grace: 500 * time.Millisecond, Poll: poll, Logf: logf, FollowGiveUp: r.followGiveUp,
+		EnableToolNamespaces: r.namespaces,
 	})
 	if err != nil {
 		r.t.Fatal(err)

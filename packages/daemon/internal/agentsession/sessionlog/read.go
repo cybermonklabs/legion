@@ -41,6 +41,28 @@ func (l *PG) EndedFileSessions(ctx context.Context, sessions []uuid.UUID) ([]uui
 	return ended, err
 }
 
+// EndedOrSetAside names those of sessions that have ended or are set aside. An executor that keeps
+// state for each session it serves drops what these name after a missed notice.
+func (l *PG) EndedOrSetAside(ctx context.Context, sessions []uuid.UUID) ([]uuid.UUID, error) {
+	var gone []uuid.UUID
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		rows, err := tx.Query(ctx, pg.Read(`select id from sessions where id = any($1::uuid[]) and (state = 'ended' or quarantined)`, sessions))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			gone = append(gone, id)
+		}
+		return rows.Err()
+	})
+	return gone, err
+}
+
 func (l *PG) Permit(ctx context.Context, sid uuid.UUID, actor event.Actor, action access.Action) error {
 	return l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
 		var ownerText string

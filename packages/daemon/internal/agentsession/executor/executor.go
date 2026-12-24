@@ -198,8 +198,10 @@ type Executor struct {
 	wg              sync.WaitGroup
 	incarnation     string // set before publishing the executor; required by Postgres for every start
 	namespaced      bool
-	namespaceNotice string
-	noticeOnce      sync.Once
+	namespaceNotice string // set when only process-group cleanup is available; told each session once
+	// told holds, under mu, the sessions whose model namespaceNotice reached, until each ends or is
+	// set aside (followSessionEnds).
+	told map[uuid.UUID]struct{}
 
 	directoryFallback sync.Once
 
@@ -289,7 +291,7 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 	e := &Executor{
 		cfg: *cfg, locks: locks, ctx: ctx, cancel: cancel, lost: make(chan struct{}),
 		identityPath: filepath.Join(cfg.Dir, ".identity"), identity: uuid.NewString() + "\n",
-		sessions: map[uuid.UUID]*session{}, watching: map[callKey]bool{},
+		sessions: map[uuid.UUID]*session{}, watching: map[callKey]bool{}, told: map[uuid.UUID]struct{}{},
 	}
 	if cfg.EnableToolNamespaces {
 		var err error
@@ -311,8 +313,33 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 		_ = e.Close()
 		return nil, err
 	}
-	e.startFileStateCleanup()
+	e.followSessionEnds()
 	return e, nil
+}
+
+// claimNamespaceNotice reports whether sid's tool result now being built carries namespaceNotice:
+// on a group-only executor, the first result of each session it serves. A result that is not
+// appended gives its claim back (forgetSessions), so a later one carries the notice.
+func (e *Executor) claimNamespaceNotice(sid uuid.UUID) bool {
+	if e.namespaceNotice == "" {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, told := e.told[sid]; told {
+		return false
+	}
+	e.told[sid] = struct{}{}
+	return true
+}
+
+// forgetSessions drops what the executor keeps of each session beyond its calls.
+func (e *Executor) forgetSessions(sids ...uuid.UUID) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, sid := range sids {
+		delete(e.told, sid)
+	}
 }
 
 func (e *Executor) openRecords() error {

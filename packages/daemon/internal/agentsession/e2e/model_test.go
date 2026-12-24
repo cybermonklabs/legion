@@ -121,7 +121,7 @@ func (m *mockModel) forRule(t *testing.T, rule string) []modelRequest {
 }
 
 // toolResults is each tool_result block of the request's messages: the call it answers, whether it
-// is an error, and its text.
+// is an error, its content items and their text.
 func (r modelRequest) toolResults() []toolResultBlock {
 	var req struct {
 		Messages []struct {
@@ -144,7 +144,12 @@ func (r modelRequest) toolResults() []toolResultBlock {
 			if b.Type != "tool_result" {
 				continue
 			}
-			out = append(out, toolResultBlock{call: b.ToolUseID, isError: b.IsError, text: blockText(b.Content)})
+			items := blockItems(b.Content)
+			texts := make([]string, 0, len(items))
+			for _, item := range items {
+				texts = append(texts, item.Text)
+			}
+			out = append(out, toolResultBlock{call: b.ToolUseID, isError: b.IsError, items: items, text: strings.Join(texts, "\n")})
 		}
 	}
 	return out
@@ -153,25 +158,26 @@ func (r modelRequest) toolResults() []toolResultBlock {
 type toolResultBlock struct {
 	call    string
 	isError bool
-	text    string
+	// items is the block's content, every item of any type; text joins their texts.
+	items []resultItem
+	text  string
 }
 
-// blockText is a tool_result's content as text: a string, or its text blocks joined.
-func blockText(raw json.RawMessage) string {
+// resultItem is one item of a tool_result's content: its type and its text, if any.
+type resultItem struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// blockItems is a tool_result's content as items: a string is one text item.
+func blockItems(raw json.RawMessage) []resultItem {
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		return s
+		return []resultItem{{Type: "text", Text: s}}
 	}
-	var blocks []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	_ = json.Unmarshal(raw, &blocks)
-	var parts []string
-	for _, b := range blocks {
-		parts = append(parts, b.Text)
-	}
-	return strings.Join(parts, "\n")
+	var items []resultItem
+	_ = json.Unmarshal(raw, &items)
+	return items
 }
 
 func pgxConnect(ctx context.Context, dsn string) (*pgx.Conn, error) {
