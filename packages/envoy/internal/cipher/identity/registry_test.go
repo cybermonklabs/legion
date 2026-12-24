@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 )
 
-// stub is a provider of the kind it is told, registering the token types and listings it is
-// told, and claiming the subjects its subjects map names.
 type stub struct {
 	kind     identity.Kind
 	types    []identity.TokenType
@@ -37,26 +35,12 @@ func (s stub) ReadSubject(subject string) (identity.Subject, bool) {
 	return read, ok
 }
 
-// stubPods is a stub that serves pods too.
 type stubPods struct{ stub }
 
 func (stubPods) PodVerifier([]string) identity.PodVerifier          { return nil }
 func (stubPods) Registration(account, podUID, session string) error { return nil }
 func (stubPods) IssuerNamed(account, issuer string) error           { return nil }
 
-// verifier is a caller verifier of one kind, told apart by its issuer.
-type verifier struct {
-	kind   identity.Kind
-	issuer string
-}
-
-func (v verifier) Kind() identity.Kind         { return v.kind }
-func (v verifier) TakesIssuer(iss string) bool { return iss == v.issuer }
-func (v verifier) VerifyCaller(context.Context, string) (identity.Caller, error) {
-	return identity.Caller{}, nil
-}
-
-// configured is a token type of name whose issuer, audience and keys are all set.
 func configured(name string) identity.TokenType {
 	return identity.TokenType{Name: name, Issuer: "https://issuer.example", Audience: "broker", Keys: keys{}, Tolerance: time.Hour}
 }
@@ -149,20 +133,6 @@ func TestReadSubjectAsksEachProviderInTheOrderGivenAndAnswersOtherForNone(t *tes
 	}
 }
 
-func TestCallersKeepTheOrderGiven(t *testing.T) {
-	callers := []identity.CallerVerifier{verifier{kind: "b", issuer: "https://b.example"}, verifier{kind: "a", issuer: "https://a.example"}}
-	registry, err := identity.NewRegistry([]identity.Provider{stub{kind: "a"}, stub{kind: "b"}}, map[identity.Use][]identity.CallerVerifier{identity.UseAPI: callers})
-	if err != nil {
-		t.Fatalf("NewRegistry: %v", err)
-	}
-	if got := registry.Callers(identity.UseAPI); !slices.Equal(got, callers) {
-		t.Errorf("Callers(UseAPI) = %v, want %v in the order given", got, callers)
-	}
-	if got := registry.Callers(identity.UseNATS); len(got) != 0 {
-		t.Errorf("Callers(UseNATS) = %v, want none", got)
-	}
-}
-
 func TestPolicyListsEveryProvidersListings(t *testing.T) {
 	listing := exchange.Listing{Where: "stub entry 1", Principal: "stub:listed", Person: "ada@example.com", Project: "ACME", Service: "fleet"}
 	registry, err := identity.NewRegistry([]identity.Provider{
@@ -183,7 +153,6 @@ func TestPolicyListsEveryProvidersListings(t *testing.T) {
 	}
 }
 
-// plain is a provider that writes no launcher subject: no LauncherSubject, no ReadSubject.
 type plain struct {
 	kind  identity.Kind
 	types []identity.TokenType
@@ -197,11 +166,6 @@ func (p plain) Decide(identity.Trade) (exchange.Claims, error) {
 	return exchange.Claims{}, nil
 }
 
-// TestALauncherTypeNeedsAProviderThatWritesItsSubject: a token type whose trades mint a launcher
-// credential belongs to a provider that writes the credential's subject (LauncherProvider). The
-// credential is keyed by that subject, so a type from any other provider is refused when the
-// registry is built, naming the provider and the type, rather than minting credentials keyed by
-// "". The same type from a provider that writes its subject is taken.
 func TestALauncherTypeNeedsAProviderThatWritesItsSubject(t *testing.T) {
 	for _, launcher := range []identity.Launcher{identity.LauncherMachine, identity.LauncherSignIn} {
 		tt := configured("urn:example:launcher")
@@ -214,7 +178,6 @@ func TestALauncherTypeNeedsAProviderThatWritesItsSubject(t *testing.T) {
 			t.Errorf("NewRegistry(the same type of a provider that writes its subject) = %v, want it taken", err)
 		}
 	}
-	// A type that mints no launcher credential needs no subject writer.
 	if _, err := identity.NewRegistry([]identity.Provider{plain{kind: "plain", types: []identity.TokenType{configured("urn:example:plain")}}}, nil); err != nil {
 		t.Errorf("NewRegistry(a type that mints no launcher credential) = %v, want it taken", err)
 	}

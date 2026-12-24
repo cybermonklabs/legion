@@ -12,9 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// sentStatements records every statement a pool's connections send (pgx.QueryTracer), each
-// statement of a batch included (pgx.BatchTracer): a write sends its BEGIN and its id read in its
-// opening batch.
 type sentStatements struct {
 	mu  sync.Mutex
 	sql []string
@@ -48,8 +45,6 @@ func (s *sentStatements) statements() []string {
 	return slices.Clone(s.sql)
 }
 
-// opened counts what the statements sent say of the transactions they ran in: the BEGINs, those of
-// them READ ONLY, the reads of the transaction's id, and the transaction-level advisory locks.
 func (s *sentStatements) opened() (begins, readOnly, ids, locks int) {
 	for _, sql := range s.statements() {
 		lower := strings.ToLower(strings.TrimSpace(sql))
@@ -69,12 +64,6 @@ func (s *sentStatements) opened() (begins, readOnly, ids, locks int) {
 	return begins, readOnly, ids, locks
 }
 
-// A read the store opens a transaction of its own for, which writes nothing and takes no row lock,
-// opens it read-only (TransactWith, pgx.ReadOnly): PostgreSQL then refuses a write the read would
-// make, and the commit costs no read of the transaction's id, which only a transaction that may
-// write needs. A read that serializes with writes takes the project barrier inside that read-only
-// transaction (locks). Each method runs the store on a pool whose connections record what they
-// send.
 func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 	t.Parallel()
 	seed := migratedStore(t)
@@ -99,7 +88,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.IssueReleaseCheck(ctx, "legion", "LEGION-208", 1)
 			return err
 		}},
-		// The reads that run through ReadOnly, the one form of a standalone read.
 		{name: "SchemaVersion", run: func(ctx context.Context, s *Store) error {
 			_, err := s.SchemaVersion(ctx)
 			return err
@@ -156,8 +144,6 @@ func TestEachStandaloneReadOfTheStoreOpensReadOnlyAndReadsNoID(t *testing.T) {
 			_, err := s.DuePodBackstops(ctx, "legion", time.Now())
 			return err
 		}},
-		// IssueSuspension, PodReleaseConfirmationNow and IssueRelease take the project barrier
-		// inside their read-only transactions.
 		{name: "PodKeepOf", run: func(ctx context.Context, s *Store) error {
 			_, err := s.PodKeepOf(ctx, "legion", "LEGION-1")
 			return err

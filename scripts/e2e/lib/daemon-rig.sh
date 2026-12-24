@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Shared no-agent plugin-gate setup for real daemon process proofs.
-# daemon_rig_plugin ROOT HOME_DIR OMP_PATH TOKEN_PATH PROJECT CONTRACT
-# ROOT supplies the manifests; CONTRACT comes from the selected daemon or its checkout.
 daemon_rig_plugin() {
   local root=$1 home_dir=$2 omp=$3 token=$4 project=$5 contract=$6 plugins
   mkdir -p "$home_dir"

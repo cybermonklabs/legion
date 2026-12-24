@@ -5,20 +5,53 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// tookEpochLine is the line a daemon logs once its boot took its project's leader epoch.
+type sentStatements struct {
+	mu  sync.Mutex
+	sql []string
+}
+
+func (s *sentStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sql = append(s.sql, data.SQL)
+	return ctx
+}
+
+func (*sentStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (s *sentStatements) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, query := range data.Batch.QueuedQueries {
+		s.sql = append(s.sql, query.SQL)
+	}
+	return ctx
+}
+
+func (*sentStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*sentStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (s *sentStatements) statements() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.sql)
+}
+
 const tookEpochLine = "legion daemon took the leader epoch of its project"
 
-// deposedLine is the line a daemon logs when a write of its store found a newer epoch.
 const deposedLine = "legion daemon was deposed: another boot of its project took a newer leader epoch"
 
-// awaitServed waits for b's daemon to serve, failing the test on any other answer.
 func awaitServed(t *testing.T, b *separateBoot) {
 	t.Helper()
 	if err := testwait.Receive(t, "the daemon's serve", b.answers); err != errServed {
@@ -26,8 +59,6 @@ func awaitServed(t *testing.T, b *separateBoot) {
 	}
 }
 
-// firstHolding and lastHolding are the index of the first and the last statement of sent that
-// holds part, -1 for none.
 func firstHolding(sent []string, part string) int {
 	return slices.IndexFunc(sent, func(sql string) bool { return strings.Contains(sql, part) })
 }
@@ -78,7 +109,6 @@ func TestADeposedDaemonExitsAndWritesNothingMore(t *testing.T) {
 	if _, err := observer.Exec(context.Background(), `update leader set epoch = epoch + 1 where project = $1`, cfg.Project); err != nil {
 		t.Fatal(err)
 	}
-	// The stop stamps the boot: a write, which the gate finds deposed.
 	_ = b.stop(t)
 	if code := testwait.Receive(t, "the deposed daemon's exit", exits); code != 1 {
 		t.Fatalf("the deposed daemon exited with status %d, want 1", code)

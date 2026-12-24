@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Prove the leader gate with two real daemon processes and the merge-base build.
-# --base-commit REV names the earlier build. Without it, fetch main and use the merge base.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -12,8 +10,6 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 if [ -z "$base" ]; then
-  # A shallow checkout (actions/checkout's) fetches its own history too, so the merge base is there;
-  # a complete one, whose head may not be pushed, fetches main alone.
   fetch=(--quiet --no-tags --filter=blob:none origin '+refs/heads/main:refs/remotes/origin/main')
   if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then
     fetch=(--unshallow "${fetch[@]}" "$(git -C "$root" rev-parse HEAD)")
@@ -67,8 +63,6 @@ trap cleanup EXIT
 # shellcheck source-path=SCRIPTDIR source=lib/daemon-rig.sh
 . "$root/scripts/e2e/lib/daemon-rig.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
-# A first tmux that is a script or a mise shim fails under the daemon's own HOME, so the run's PATH
-# starts with the real binary, as stage1-skeleton.sh's does (lib/rig.sh, real_bin_path).
 first_tmux=$(command -v tmux || true)
 mise_bin=$(command -v mise || true)
 if [ -n "$first_tmux" ] && {
@@ -93,7 +87,6 @@ if [ -z "${LEGION_E2E_PG_DSN:-}" ]; then
   done
   port=$(docker port "$container" 5432/tcp)
   port=${port##*:}
-  # The throwaway container's login, kept separate from the URL as in stage1-skeleton.sh.
   pg_user=legion
   pg_password=legion
   pg_login="$pg_user:$pg_password"
@@ -106,10 +99,8 @@ psql_env LEGION_E2E_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$datab
 database_created=1
 run_database_url_env PROOF_DSN LEGION_E2E_PG_DSN "$database" 'this proof creates a database' || fail "$PROOF_DSN"
 export PROOF_DSN
-# A Dispatch project key: a capital letter, then up to nine capitals or digits.
 project="E$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n' | tr a-f A-F)"
 
-# The merge-base's tracked tree is kept separate from this checkout and never modifies it.
 git -C "$root" archive "$base" | tar -x -C "$work/base"
 go -C "$root/packages/daemon" build -o "$work/head-legion" ./cmd/legion
 go -C "$work/base/packages/daemon" build -o "$work/base-legion" ./cmd/legion
@@ -137,9 +128,6 @@ worker_wakes_per_minute: 0
 EOF
 done
 
-# PROOF_DSN is a keyword connection string (run_database_url_env), which psql_env refuses, so a
-# query goes through the server's URL and switches to the run's database (\connect keeps the
-# server, the user and the password).
 sql() { psql_env LEGION_E2E_PG_DSN -X -qAt -v ON_ERROR_STOP=1 -c "\\connect \"$database\"" -c "$1"; }
 wait_health() {
   local pid=$1 port=$2 label=$3
@@ -173,7 +161,6 @@ row=$(sql "select epoch from leader where project = '$project'")
 boot=$(sql "select boot from leader where project = '$project'")
 [ -n "$boot" ] || fail 'A has no recorded boot'
 kill -STOP "$a_pid"
-# application_name contains both this project's key and A's exact process id.
 hold=$(sql "select pid from pg_stat_activity where application_name like 'legion $project boot % pid $a_pid host %'")
 [[ "$hold" =~ ^[0-9]+$ ]] || fail "expected exactly one hold backend for A, found: $hold"
 [ "$(sql "select pg_terminate_backend($hold, 10000)")" = t ] || fail 'could not end A hold backend'
@@ -194,7 +181,6 @@ jq -Rse --argjson before "$e" --argjson after "$b_epoch" '[split("\n")[] | fromj
 
 start_kept a a_keeper LEGION_LISTEN_FD -- env -u OMP_PROFILE -u PI_PROFILE HOME="$work/head-home" XDG_STATE_HOME="$work/a-xdg" PATH="$(legion_path "$work/a-state")" LEGION_OMP_PATH="$work/head-omp" "$work/head-legion" start --config "$work/a.yaml"
 wait_health "$a_pid" "$a_port" 'A restart'
-# start_process appends to the log, so read the last epoch and require both boots.
 restart=$(jq -Rsc '[split("\n")[] | fromjson? | select(.msg == "legion daemon took the leader epoch of its project") | .epoch] | if length == 2 then .[1] else error("expected two A epochs") end' "$work/logs/a.log")
 [ "$restart" -eq "$((e+2))" ] || fail "A restart epoch $restart, expected $((e+2))"
 kill -TERM "$a_pid"
@@ -203,7 +189,6 @@ a_pid=''
 
 start_kept old old_keeper LEGION_LISTEN_FD -- env -u OMP_PROFILE -u PI_PROFILE HOME="$work/base-home" XDG_STATE_HOME="$work/base-xdg" PATH="$(legion_path "$work/base-state")" LEGION_OMP_PATH="$work/base-omp" "$work/base-legion" start --config "$work/old.yaml"
 wait_health "$old_pid" "$old_port" 'merge-base daemon'
-# The state route takes the operator token (legion state, as stage1-skeleton.sh reads it).
 "$work/base-legion" state --json --port "$old_port" --operator-token-file "$work/base-token" >"$work/base-state.json" ||
   fail 'merge-base daemon state did not answer'
 kill -TERM "$old_pid"

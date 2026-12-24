@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "engine_test",
+    size = "small",
     srcs = [
         "alone_route_test.go",
         "backoff_batch_test.go",

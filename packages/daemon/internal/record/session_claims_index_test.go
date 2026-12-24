@@ -11,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// planIndexes is every index any statement meter measured reads, in either plan form, and fails t
-// for a sequential scan of claims or of claim_sessions in any of them.
 func planIndexes(t *testing.T, meter *pgplan.Meter) []string {
 	t.Helper()
 	var indexes []string
@@ -36,15 +34,8 @@ func planIndexes(t *testing.T, meter *pgplan.Meter) []string {
 	return indexes
 }
 
-// SessionClaimsTree is read for each status change a session writes on a recorded issue
-// (sessionStatusWrite) and on the ask events of a recorded root (the ask mirror's
-// dispatchAskOpened, closer and replyToAsk), all under the one fact lock. Its statement finds the
-// claims recording one session by the index on md5(claims.session) (claims_session), and the tree
-// among them: over a claims table of 10,000 rows, 100 trees of 100 claims each, each plan form of
-// the statement the method sends, with the arguments it sends (pgplan), reads that index and scans
-// no table whole. Without an index on the session the plan read the claims of the tree, or the
-// whole table, which one deployment's daemon made 27,862 times in fifteen minutes at 6.4 ms each.
 func TestSessionClaimsTreeReadsTheClaimsOfATreeByTheirIndex(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
@@ -71,17 +62,8 @@ func TestSessionClaimsTreeReadsTheClaimsOfATreeByTheirIndex(t *testing.T) {
 	}
 }
 
-// SessionOfTree and SessionClaim are read for each claim release the outbox runs (its
-// releaseClaim), and SessionOfTree on every admission pass for each root waiting on a person whose
-// Dispatch claim a session holds (workflow.Unresumable), under the one fact lock, as
-// SessionClaimsTree is. claim_sessions holds every name each claim of the project recorded, so
-// neither read may scan either table whole: SessionOfTree finds a claim recording the session now
-// by claims_session, and a name one claim of the tree left behind by claims_tree and
-// claim_sessions' primary key, in one statement; SessionClaim finds the name by that key and its
-// claim by claims' own. Over 10,000 claims in 100 trees, each holding its current session, a
-// session it left behind and its file's name, each plan form of every statement each read sends,
-// with the arguments it sends, reads those indexes and scans no table whole.
 func TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
@@ -118,7 +100,6 @@ func TestSessionOfTreeReadsTheClaimsAndTheirSessionsByTheirIndexes(t *testing.T)
 			t.Errorf("the plans of SessionOfTree's statement read %v, want %s among them", indexes, want)
 		}
 	}
-	// The left arm reaches the tree's claim by claims_tree or by the token claim_sessions names.
 	if !slices.Contains(indexes, "claims_tree") && !slices.Contains(indexes, "claims_pkey") {
 		t.Errorf("the plans of SessionOfTree's statement read %v, want the left arm's claim by claims_tree or claims_pkey", indexes)
 	}

@@ -48,7 +48,6 @@ func TestAReadOnlyTransactionTakesNoIdAndNoGateLock(t *testing.T) {
 			t.Errorf("a read-only transaction sent %q", text)
 		}
 	}
-	// Control: a write on the same pool sends each of them.
 	before = len(sent.with(""))
 	if err := pool.Write(ctx, insertProbeRow(1)); err != nil {
 		t.Fatal(err)
@@ -64,8 +63,6 @@ func TestAReadOnlyTransactionTakesNoIdAndNoGateLock(t *testing.T) {
 	}
 }
 
-// wroteNothing is a write transaction that sends a Read and no write: each call site of it is one
-// calling stack.
 func wroteNothing(ctx context.Context, pool *Pool) error {
 	return pool.Write(ctx, func(ctx context.Context, tx Tx) error {
 		_, err := tx.Exec(ctx, Read("select 1"))
@@ -89,11 +86,9 @@ func TestAWriteTransactionThatSendsNoWriteStatementIsCountedAndLoggedOnce(t *tes
 
 	for run := range 2 {
 		trips.take()
-		if err := wroteNothing(ctx, pool); err != nil { // one calling stack, twice
+		if err := wroteNothing(ctx, pool); err != nil {
 			t.Fatal(err)
 		}
-		// The detection reads nothing of the server: the second run, its statement prepared,
-		// spends the opening batch, its body's one statement and COMMIT, as any write does.
 		if got := trips.take(); run == 1 && (len(got) != 3 || !strings.HasPrefix(got[0], "batch: ") ||
 			got[1] != "select 1" || !strings.EqualFold(got[2], "commit")) {
 			t.Fatalf("a counted run made the round trips %q, want the opening batch, select 1 and COMMIT", got)
@@ -102,13 +97,12 @@ func TestAWriteTransactionThatSendsNoWriteStatementIsCountedAndLoggedOnce(t *tes
 	if n, lines := count(), strings.Count(log.String(), message); n != 2 || lines != 1 {
 		t.Fatalf("after two runs from one stack: count %d, lines %d; want 2 and 1", n, lines)
 	}
-	if err := wroteNothing(ctx, pool); err != nil { // a second calling stack
+	if err := wroteNothing(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
 	if n, lines := count(), strings.Count(log.String(), message); n != 3 || lines != 2 {
 		t.Fatalf("after a run from a second stack: count %d, lines %d; want 3 and 2", n, lines)
 	}
-	// Direct, declared and joined writes all count as writes. A read cannot add to either counter.
 	if err := pool.Write(ctx, insertProbeRow(1)); err != nil {
 		t.Fatal(err)
 	}

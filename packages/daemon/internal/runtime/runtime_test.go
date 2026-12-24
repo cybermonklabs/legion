@@ -9,10 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The table of every role's identity reads back as it was written: one JSON object, keys sorted,
-// each value the role's name and email. The reader passes over a field of an identity it does not
-// know, since a role's image may run a `legion` of another release than the daemon's, and refuses
-// every other value it cannot use with a reason that names none of the value's names or emails.
 func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 	identities := map[claim.Role]runtime.GitIdentity{
 		claim.RoleReviewer:    {Name: "rev", Email: "rev@x"},
@@ -30,11 +26,9 @@ func TestRoleIdentitiesReadBackAndPassOverAnUnknownField(t *testing.T) {
 	if read, why := runtime.ReadRoleIdentities(later); why != "" || !maps.Equal(read, want) {
 		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want %v: a field it does not know is passed over", later, read, why, want)
 	}
-	// A role the deployment defines is a role of the table, since a launch writes it beside Legion's
-	// six (the daemon's specs.roleIdentities): the read takes every name of the role grammar.
-	deployed := `{"checker":{"name":"a","email":"b"}}`
-	if read, why := runtime.ReadRoleIdentities(deployed); why != "" || read["checker"] != (runtime.GitIdentity{Name: "a", Email: "b"}) {
-		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want the checker's identity", deployed, read, why)
+	outside := `{"checker":{"name":"a","email":"b"}}`
+	if read, why := runtime.ReadRoleIdentities(outside); why != "" || read["checker"] != (runtime.GitIdentity{Name: "a", Email: "b"}) {
+		t.Fatalf("ReadRoleIdentities(%s) = %v, %q; want the checker's identity", outside, read, why)
 	}
 
 	const notTable = "not a JSON object of each role's name and email"

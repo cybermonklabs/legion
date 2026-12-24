@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// sentTracer records the text of each statement a connection of the pool sends: a query (Exec,
-// Query, QueryRow, BEGIN and COMMIT among them), each query of a batch when the batch is sent, and
-// a COPY as "copy <table>".
 type sentTracer struct {
 	mu   sync.Mutex
 	sent []string
@@ -26,7 +23,6 @@ func (s *sentTracer) add(sql string) {
 	s.sent = append(s.sent, sql)
 }
 
-// with is each text sent so far that holds part.
 func (s *sentTracer) with(part string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -64,8 +60,6 @@ func (s *sentTracer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data p
 
 func (s *sentTracer) TraceCopyFromEnd(context.Context, *pgx.Conn, pgx.TraceCopyFromEndData) {}
 
-// tracedPool is a pool on a database of its own whose every connection reports to the tracer it
-// returns, with a table statement_probe (id int).
 func tracedPool(t *testing.T, prefix string) (*Pool, *sentTracer) {
 	t.Helper()
 	ctx := context.Background()
@@ -81,7 +75,6 @@ func tracedPool(t *testing.T, prefix string) (*Pool, *sentTracer) {
 	return pool, sent
 }
 
-// probeRows is the number of rows of statement_probe.
 func probeRows(t *testing.T, pool *Pool) int {
 	t.Helper()
 	var n int
@@ -91,8 +84,6 @@ func probeRows(t *testing.T, pool *Pool) int {
 	return n
 }
 
-// writeCase is one way a transaction sends a statement of class Write or Copy, each text marked
-// with marker, so the tracer tells one run from another.
 type writeCase struct {
 	name, class string
 	run         func(ctx context.Context, tx Tx) error
@@ -144,7 +135,6 @@ func writeCases(marker string) []writeCase {
 
 func TestAReadOnlyTransactionRefusesAWriteStatementBeforeItIsSent(t *testing.T) {
 	t.Parallel()
-	// The transactions count in facts, as every transaction that takes the project barrier does.
 	ctx := Track(context.Background(), ClassFacts)
 	pool, sent := tracedPool(t, "legion_pg_statement")
 
@@ -159,7 +149,6 @@ func TestAReadOnlyTransactionRefusesAWriteStatementBeforeItIsSent(t *testing.T) 
 				t.Errorf("%s: %s = %v, want ErrStatementClass naming %q", how, c.name, err, c.class)
 			}
 		}
-		// The transaction is still open and sends the classes it admits.
 		for _, s := range []Statement{Read("select 1 /* admitted */"), Observe("select count(*) from pg_locks /* admitted */"), Lock(KeyMigrate)} {
 			if _, err := tx.Exec(ctx, s); err != nil {
 				t.Errorf("%s: Exec of a %s = %v, want it sent", how, s.Kind(), err)
@@ -177,7 +166,6 @@ func TestAReadOnlyTransactionRefusesAWriteStatementBeforeItIsSent(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Pool.Read: %v", err)
 	}
-	// An old opener's read-only transaction, given the typed API, refuses the same way.
 	err = TransactRaw(ctx, begins{pool}, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, raw pgx.Tx) error {
 		refusedIn(t, "FromRaw over a read-only transaction", FromRaw(raw, ClassBoot), ctx)
 		return nil
@@ -198,8 +186,6 @@ func TestAReadOnlyTransactionRefusesAWriteStatementBeforeItIsSent(t *testing.T) 
 		t.Fatalf("statement_probe holds %d rows after the refusals, want 0", n)
 	}
 
-	// Control: a write transaction sends each of the same statements, and the tracer sees each
-	// path, so the refusals above are what kept them from the server.
 	err = pool.Write(ctx, func(ctx context.Context, tx Tx) error {
 		if tx.ReadOnly() {
 			t.Fatal("Pool.Write's transaction is read-only")
@@ -227,7 +213,6 @@ func TestAReadOnlyTransactionRefusesAWriteStatementBeforeItIsSent(t *testing.T) 
 
 func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 	t.Parallel()
-	// The transaction counts in facts, as every transaction that takes the project barrier does.
 	ctx := Track(context.Background(), ClassFacts)
 	pool, sent := tracedPool(t, "legion_pg_lock_statement")
 
@@ -273,7 +258,6 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 		if n := held(ctx, tx); n != 0 {
 			t.Fatalf("advisory locks held after the refusals = %d, want 0", n)
 		}
-		// Control: a key of the registry sends the registry's own text and takes the lock.
 		if _, err := tx.Exec(ctx, Lock(KeyMigrate)); err != nil {
 			t.Fatalf("Lock(KeyMigrate): %v", err)
 		}
@@ -314,14 +298,8 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 	}
 }
 
-// Only treelock takes a tree key or the project barrier, through the tree_locks migration's
-// functions (treelock.Take), in a transaction the runner opened. A Lock statement of either key is
-// refused before anything is sent, from any typed transaction: one that sent it would hold the
-// barrier with no fact gate and no runner to run it again exclusive.
 func TestALockStatementRefusesTheTreeKeyAndTheBarrier(t *testing.T) {
 	t.Parallel()
-	// The transaction counts in facts, as every transaction that takes the project barrier does,
-	// so the key is the only reason it could be refused.
 	ctx := Track(context.Background(), ClassFacts)
 	pool, sent := tracedPool(t, "legion_pg_lock_barrier")
 	held := func(ctx context.Context, tx Tx) int {
@@ -350,8 +328,6 @@ func TestALockStatementRefusesTheTreeKeyAndTheBarrier(t *testing.T) {
 		if n := held(ctx, tx); n != 0 {
 			t.Fatalf("advisory locks held after the refusals = %d, want 0", n)
 		}
-		// Control: a transaction key of the registry is sent in the same transaction and takes its
-		// lock, so the refusals above are what kept the two keys from the server.
 		if _, err := tx.Exec(ctx, Lock(KeyIntakeGiveUpNotice, "LEGION")); err != nil {
 			t.Fatalf("Lock(KeyIntakeGiveUpNotice): %v", err)
 		}

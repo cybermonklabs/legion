@@ -14,8 +14,6 @@ type Querier interface {
 }
 
 const (
-	// takeTree and takeBarrier record the values the tree_locks migration's functions lock; Go
-	// never sends them (takeSQL).
 	takeTree              = `select pg_advisory_xact_lock(1208003, hashtext('tree/' || $1::text))`
 	takeBarrier           = `select pg_advisory_xact_lock(1208004, hashtext($1::text))`
 	takeGiveUp            = `select pg_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`
@@ -27,6 +25,7 @@ const (
 	takeLeader            = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
 	takeEngine            = `select pg_advisory_xact_lock(` + engineNamespace + `, hashtext($1::text))`
 	takeEngineKeys        = `select pg_advisory_xact_lock(` + engineNamespace + `, h) from (select distinct hashtext(k) h from unnest($1::text[]) k) s order by h`
+	takeEvidenceTable     = `select pg_advisory_xact_lock(hashtext('public.legion_session_evidence'))`
 	takeEachLifecycle     = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || issue)) from outbox where id = $1 and kind = any($2::text[])`
 	takeEachCatchUp       = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || issue)) from outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`
 	tryMergeRead          = `select pg_try_advisory_lock(hashtext('legion.merge_read'))`
@@ -37,8 +36,6 @@ const (
 	unlockClaimIndexBuild = `select pg_advisory_unlock(4849322681856246872)`
 )
 
-// takeLeaderShared is the leader key in shared mode, which each write's opening batch takes on a
-// gated pool (beginOn), and the take (TakeEpoch) waits for, holding it exclusively (takeLeader).
 const takeLeaderShared = `select pg_advisory_xact_lock_shared(1208002, hashtext($1::text))`
 
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
@@ -53,9 +50,6 @@ func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	return err
 }
 
-// takeSQL is the statement that takes key in a transaction: one constant for each transaction key
-// of the registry. TakeLock and a typed transaction's Lock statement both take their text from it,
-// so the two send the same statement for a key.
 func takeSQL(key Key) (string, error) {
 	switch key {
 	case KeyTree, KeyBarrier:
@@ -76,6 +70,8 @@ func takeSQL(key Key) (string, error) {
 		return takeLeader, nil
 	case KeyEngine:
 		return takeEngine, nil
+	case KeyEvidenceTable:
+		return takeEvidenceTable, nil
 	default:
 		return "", fmt.Errorf("pg: key %q is not a transaction lock", key.Name())
 	}

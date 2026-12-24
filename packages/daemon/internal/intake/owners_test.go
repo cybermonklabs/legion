@@ -141,8 +141,7 @@ func missingFrom(a, b []string) []string {
 	return missing
 }
 
-// The owner table builds: every fact type has one owner of the three and a policy, PlanGiven alone
-// is judged on every delivery, and fifteen types retry when unspent.
+// The owner table covers every fact type and keeps the workflow's repeat rules.
 func TestTheFactOwnersTableIsValid(t *testing.T) {
 	t.Parallel()
 	owners, err := FactOwners()
@@ -163,8 +162,21 @@ func TestTheFactOwnersTableIsValid(t *testing.T) {
 	if judged := policies[engine.Judge]; !slices.Equal(judged, []string{"PlanGiven"}) {
 		t.Errorf("judged types %v, want [PlanGiven]", judged)
 	}
-	if retried := policies[engine.RetryUnspent]; len(retried) != 15 {
-		t.Errorf("%d types retry when unspent (%v), want 15", len(retried), retried)
+	retried := policies[engine.RetryUnspent]
+	slices.Sort(retried)
+	wantRetry := []string{
+		"BackwardMove", "CheckReport", "CloseRoot", "GateRegistered", "HandoffComplete", "ListenerWake",
+		"PendingBasisRead", "PodBackstopDue", "RetroReport", "RetryOrEscalate", "SignOff", "TaskJoined", "TaskStopped",
+	}
+	if !slices.Equal(retried, wantRetry) {
+		t.Errorf("types that retry when unspent = %v, want %v", retried, wantRetry)
+	}
+	plugin, err := owners.Check(engine.KindOf(OlderPluginTask{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plugin.Owner != OwnerWorkflow || plugin.Repeat != engine.Final {
+		t.Errorf("older plugin task has owner %q and repeat policy %v, want workflow and Final", plugin.Owner, plugin.Repeat)
 	}
 }
 

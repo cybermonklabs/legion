@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 )
 
-// nativeBuildFailure is the captured failing test's events rewritten, synthetically, to the shape
-// Bazel 8.9.0 writes for a target whose build failed (bep's TestCompletedCarriesTheFailureDetailAndStderr
-// holds the two events it wrote for one): the test's results and summary are gone, its
-// TargetCompleted fails with a failure detail of category spawn and the code given and announces
-// the failed action as its root cause, whose ActionExecuted, posted just before it, names its
-// stderr at stderrURI, and the build ends with exit 1, BUILD_FAILURE. A NON_ZERO_EXIT detail
-// carries the spawn's exit 1, as Bazel's does for an action that exited 1.
 func nativeBuildFailure(t *testing.T, code, stderrURI string) []byte {
 	t.Helper()
 	exit := 0
@@ -30,9 +23,6 @@ func nativeBuildFailure(t *testing.T, code, stderrURI string) []byte {
 	return nativeBuildFailureExit(t, code, exit, stderrURI)
 }
 
-// nativeBuildFailureExit is nativeBuildFailure whose failure detail carries the spawn exit given,
-// none where it is 0: 137 is the shape Bazel 8.9.0 wrote for a spawn a SIGKILL ended (bep's
-// capturedKilledTarget).
 func nativeBuildFailureExit(t *testing.T, code string, exit int, stderrURI string) []byte {
 	t.Helper()
 	const label = "//:fail_test"
@@ -73,12 +63,6 @@ func nativeBuildFailureExit(t *testing.T, code string, exit int, stderrURI strin
 	return out.Bytes()
 }
 
-// Bazel ends a run in which every target it asked for ran to a result with exit 0, 1 (a build
-// failure) or 3 (a test failure). Any other exit, such as 34 (remote), 36 (local environment), 39
-// (remote cache eviction), 37 (internal error) or 8 (interrupted), says the run did not, so the
-// verdict is incomplete even where a target failed, and stays a failure. It names that exit as
-// infrastructure_exit, which failed-targets carries into the file, so the merge bot reads the
-// run's cause as unknown and no member leaves on it; an exit of 0, 1 or 3 names none.
 func TestVerdictIsIncompleteForAnExitOtherThanZeroOneOrThree(t *testing.T) {
 	t.Parallel()
 	const label = "//:fail_test"
@@ -98,7 +82,6 @@ func TestVerdictIsIncompleteForAnExitOtherThanZeroOneOrThree(t *testing.T) {
 		{name: "a failed test that exits 3 is complete", data: failedTest, labels: labels, want: fail},
 		{name: "a failed build that exits 1 is complete", data: failedBuild, labels: labels, want: fail},
 	}
-	// infrastructureExit is the infrastructure_exit each case's verdict names, by its name.
 	infrastructureExit := map[string]int32{}
 	for _, e := range []struct {
 		code int32
@@ -120,11 +103,6 @@ func TestVerdictIsIncompleteForAnExitOtherThanZeroOneOrThree(t *testing.T) {
 	}
 }
 
-// The verdict names each target whose own build failed with its failure class, the category and
-// code of Bazel's failure detail, and its log line: the first line that holds text of the failing
-// action's stderr, cut to failureLogLimit bytes, read where the build events name it or, with
-// --action-logs, from that directory by the file's base name. A failure whose stderr cannot be read
-// has no log line, and a failed test has no failure.
 func TestVerdictNamesABuildFailuresClassAndLogLine(t *testing.T) {
 	t.Parallel()
 	dir, kept := t.TempDir(), t.TempDir()

@@ -11,12 +11,8 @@ import (
 // not this layer's. It is returned before anything is sent.
 var ErrFirstUnsent = errors.New("platform/pg: declared first statements can be sent only by a write that begins on this layer")
 
-// firstKey is the context key of a transaction's declared first statements (WithFirst), and in
-// the body's context of what they gave (Opened).
 type firstKey struct{}
 
-// firstState is what firstKey holds: the statements a caller declared, or, in a body's context,
-// the command tag of each.
 type firstState struct {
 	statements []Statement
 	opened     []CommandTag
@@ -42,7 +38,6 @@ func Opened(ctx context.Context) []CommandTag {
 	return nil
 }
 
-// firstOf is the statements ctx declares (WithFirst), nil where it declares none.
 func firstOf(ctx context.Context) []Statement {
 	if state := firstStateOf(ctx); state != nil {
 		return state.statements
@@ -55,9 +50,6 @@ func firstStateOf(ctx context.Context) *firstState {
 	return state
 }
 
-// withOpened is a body's context: ctx without a declaration, and with what the begin's declared
-// statements gave. A ctx that holds neither a declaration nor another transaction's tags, under a
-// begin that sent nothing, gives ctx itself.
 func withOpened(ctx context.Context, opened []CommandTag) context.Context {
 	if opened == nil {
 		if state := firstStateOf(ctx); state == nil || (state.statements == nil && state.opened == nil) {
@@ -67,9 +59,6 @@ func withOpened(ctx context.Context, opened []CommandTag) context.Context {
 	return context.WithValue(ctx, firstKey{}, &firstState{opened: opened})
 }
 
-// withoutFirst is ctx holding neither a declaration nor a body's tags: the context of work that is
-// no part of ctx's transaction (ForConcurrentWorker), such as an outcome read, which a declaration
-// would have refused (ErrFirstUnsent), and a worker's own transaction, whose Opened is its own.
 func withoutFirst(ctx context.Context) context.Context {
 	return context.WithValue(ctx, firstKey{}, (*firstState)(nil))
 }

@@ -9,20 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// coreRunnerVersion is the version of 20261217084903_core_runner, the oldest migration of the
-// release that runs the composed workflow core: the ways back above coreRunnerVersion-1 roll a
-// database back to the release before it.
 const coreRunnerVersion = 20261217084903
 
-// The release before the composed workflow core decodes each outbox row strictly, and it knows no
-// core_outage kind, no core_point kind, no core-obligation-owner notice, no
-// core-obligation-controller or core-obligation-alert controller notice, and no owedEffect,
-// obligation or obligationGeneration key of a queued start. The ways back above
-// coreRunnerVersion-1, run newest first for the project LEGION on a store that holds every
-// migration, delete each core_outage and core_point row and each of the three notices, take the
-// three keys off each queued start and keep every other row and key, the alert's message on its
-// issue among them. They leave the schema of the release before plus migrations with no way back.
-// The control is each way back without its delete or its strip, under which that row or key stays.
 func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -58,8 +46,6 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	}
 }
 
-// applyNoWayBackAbove applies to store each embedded migration above version whose header says it
-// carries no way back (migrations.ErrNoWayBack), the ones a rollback past version leaves in place.
 func applyNoWayBackAbove(t *testing.T, store *Store, version int) {
 	t.Helper()
 	all, err := migrations.All()

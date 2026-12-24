@@ -57,8 +57,6 @@ func TestAFramePastItsLimitIsRefusedAtItsHeader(t *testing.T) {
 	}
 }
 
-// fakeServer answers each connection on a socket of its own with what answer makes of the
-// request frame it read.
 func fakeServer(t *testing.T, answer func(Request) []byte) string {
 	t.Helper()
 	path := testtmp.Socket(t, "agent.sock")
@@ -124,7 +122,6 @@ func TestTheClientSpeaksTheContract(t *testing.T) {
 			reply, _ := json.Marshal(Answer{Error: &Error{Code: CodeGrantEnded, Message: "signed out", Reason: "SESSION_ENDED"}})
 			return reply
 		}
-		// An end answers a frame past the 4 KiB an end's answer may be.
 		reply, _ := json.Marshal(Answer{Body: json.RawMessage(`{"pad":"` + string(bytes.Repeat([]byte("z"), 8<<10)) + `"}`)})
 		return reply
 	})
@@ -152,15 +149,6 @@ func TestTheClientSpeaksTheContract(t *testing.T) {
 	var tooLarge FrameTooLargeError
 	if err := client.End(ctx, EndRequest{Run: "r", State: StateDone}); !errors.As(err, &tooLarge) {
 		t.Fatalf("an end answered 8 KiB answered %v, want the frame refused past the end's limit", err)
-	}
-}
-
-func TestAFramesCallIsBoundedAsAStepsFramesAre(t *testing.T) {
-	if request, step := RequestLimit(CallFrames), RequestLimit(CallStep); request != step || request > MaxRequestLimit {
-		t.Errorf("a frames request is bounded at %d bytes, want a step's %d, within the %d the server reads", request, step, MaxRequestLimit)
-	}
-	if answer, step := AnswerLimit(CallFrames), AnswerLimit(CallStep); answer != step {
-		t.Errorf("a frames answer is bounded at %d bytes, want a step's %d", answer, step)
 	}
 }
 

@@ -5,16 +5,6 @@ import (
 	"testing"
 )
 
-// A staging push whose answer was lost leaves its push row with no sent_at, and the next step sends
-// that push again: to the ref the row names, which is the staging's and the push's own, and at the
-// staging's commit, its last member's. The worker's empty lease makes a push sent again to that ref
-// create it or find it at the commit, so it moves no ref; a push sent anywhere else would make a
-// second ref and start a second CI run, and one that asks for another commit ends the staging as
-// changed before its CI starts. Here the builder gives each member a commit of its own, takes the
-// first push and answers an error, and the run listing shows no run, so the run the first push
-// started moves the staging no further than its push. Negative controls: a push sent to a ref other
-// than the one its row names, or asking for the first member's commit, fails the test at its first
-// send.
 func TestAStagingPushWhoseAnswerWasLostIsSentAgainToItsOwnRefAtTheStagingsCommit(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
