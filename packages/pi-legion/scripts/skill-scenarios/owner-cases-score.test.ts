@@ -711,7 +711,10 @@ describe("the arm's texts in the checkout", () => {
       answer: "On Claude, as the implementer's.",
       calls: [
         { name: "read", arguments: { path: `${checkoutOf(name)}/skills/using-dispatch/SKILL.md` } },
-        { name: "read", arguments: { path: "packages/daemon/internal/prompts/roles/architect.md" } },
+        {
+          name: "read",
+          arguments: { path: "packages/daemon/internal/prompts/roles/architect.md" },
+        },
       ],
     });
     const result = spawnWithin(
