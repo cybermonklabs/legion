@@ -1473,6 +1473,7 @@ GROUPS = [
         "TestTheWorkspaceLayoutIsMadeNowhereAPaneUsersSymlinkLeadsTo",
         "TestThisTestBinaryLinksNoTestcontainers",
         "TestWaitingRolesKeepsTheLackReadWhenThePodChangesMidSweep",
+        "TestWorkflowShutdownDuringHeldControllerTodoSettlement",
         "TestWorkflowStopReleasesOnlyItsOwnedRateTransport",
     ],
     [

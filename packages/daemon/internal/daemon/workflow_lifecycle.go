@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -202,6 +203,9 @@ func (h droppingHandlers) SettleFact(ctx context.Context, tx pgx.Tx) error {
 // reads no events or has lost a held or worker-died fact looks healthy and does nothing.
 func (w *workflowRuntime) run(ctx context.Context) error {
 	if err := w.outbox.settleHeldControllerTodos(pg.Worker(ctx, pg.ClassSupervise)); err != nil {
+		if ctx.Err() == context.Canceled && errors.Is(err, context.Canceled) {
+			return nil
+		}
 		return fmt.Errorf("settle old held controller todo rows: %w", err)
 	}
 	group, running := errgroup.WithContext(ctx)
