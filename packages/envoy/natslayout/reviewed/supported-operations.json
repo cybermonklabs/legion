@@ -532,6 +532,30 @@
     "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.s-s1.1.1.1.1.0",
     "crosses": true
   },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "request",
+    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "ack",
+    "subject": "$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.1.1.1.1.0",
+    "crosses": true
+  },
 
   {
     "kind": "intake-receiver",
