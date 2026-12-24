@@ -38,8 +38,8 @@ func (s *Service) noteStoredUpdates(room string, head int64) {
 // SchedulesCompaction reports whether the service's compaction queue has not been shut, so it can
 // schedule a compaction of a document a load or a commit notes. It is false for a service built
 // with Deps.NoCompactionQueue, whose queue New shuts as it starts it, and for one whose Shutdown
-// has begun. A pause by Quiesce leaves it true: the queue resumes when Quiesce returns. It reads
-// the queue's state under the queue's lock.
+// has begun. Quiesce exists only in the testhooks build, and a pause by Quiesce leaves it true:
+// the queue resumes when Quiesce returns. It reads the queue's state under the queue's lock.
 // kept for one release: decisions-step
 func (s *Service) SchedulesCompaction() bool {
 	q := s.compactions
@@ -183,9 +183,8 @@ type compactionQueue struct {
 	rooms   map[string]*compactionEntry
 	due     compactionHeap
 	current *compactionEntry
-	idle    chan struct{}
 	shut    bool
-	paused  bool
+	pause   pauseState
 }
 
 type compactionEntry struct {
@@ -213,7 +212,7 @@ func startCompactionQueue(c clock.Clock, step func(ctx context.Context, room str
 
 func (q *compactionQueue) note(room string) {
 	q.mu.Lock()
-	if q.shut || q.paused {
+	if q.shut || q.pause.held() {
 		q.mu.Unlock()
 		return
 	}
@@ -289,7 +288,7 @@ func (q *compactionQueue) take() (*compactionEntry, time.Duration, bool) {
 	if q.shut {
 		return nil, 0, false
 	}
-	if q.paused || len(q.due) == 0 {
+	if q.pause.held() || len(q.due) == 0 {
 		return nil, 0, true
 	}
 	entry := q.due[0]
@@ -297,18 +296,19 @@ func (q *compactionQueue) take() (*compactionEntry, time.Duration, bool) {
 		return nil, wait, true
 	}
 	heap.Pop(&q.due)
-	q.current, q.idle = entry, make(chan struct{})
+	q.current = entry
+	q.pause.stepStarted()
 	return entry, 0, true
 }
 
 func (q *compactionQueue) settle(entry *compactionEntry, next compactionNext) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	close(q.idle)
-	q.current, q.idle = nil, nil
+	q.pause.stepEnded()
+	q.current = nil
 	renoted := entry.renoted
 	entry.renoted = false
-	if q.shut || q.paused || (next.kind == compactionDone && !renoted) {
+	if q.shut || q.pause.held() || (next.kind == compactionDone && !renoted) {
 		if q.rooms[entry.room] == entry {
 			delete(q.rooms, entry.room)
 		}
@@ -359,28 +359,6 @@ func (q *compactionQueue) awaitStopped(ctx context.Context) {
 	case <-ctx.Done():
 		q.cancel()
 		<-q.done
-	}
-}
-
-func (q *compactionQueue) pause(ctx context.Context) (resume func()) {
-	q.mu.Lock()
-	q.paused = true
-	idle := q.idle
-	q.mu.Unlock()
-	if idle != nil {
-		select {
-		case <-idle:
-		case <-ctx.Done():
-		}
-	}
-	q.mu.Lock()
-	q.dropQueuedLocked()
-	q.mu.Unlock()
-	return func() {
-		q.mu.Lock()
-		q.paused = false
-		q.mu.Unlock()
-		q.signal()
 	}
 }
 

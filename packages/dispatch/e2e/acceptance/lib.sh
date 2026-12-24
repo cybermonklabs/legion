@@ -46,7 +46,7 @@ require_commands() {
 
 require_server_bin() {
   # shellcheck disable=SC2031 # the TMPDIR `cli` exports is its own; this one is the caller's
-  server_bin="${DISPATCH_E2E_SERVER_BIN:-${TMPDIR:-/tmp}/bin/envoy-dispatch}"
+  server_bin="${DISPATCH_E2E_SERVER_BIN:-${TMPDIR:-/tmp}/bin/dispatchd-test}"
   [[ "$server_bin" == /* ]] || server_bin="$PWD/$server_bin"
   readonly server_bin
   [[ -x "$server_bin" ]] || {

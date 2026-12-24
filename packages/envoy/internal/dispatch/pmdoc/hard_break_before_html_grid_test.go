@@ -483,7 +483,7 @@ func TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine(t *tes
 		t.Fatalf("read %s: %v", hardBreakGridPath, err)
 	}
 	if !bytes.Equal(committed, encoded) {
-		t.Errorf("%s differs from the rows this build computes: run `go test ./internal/dispatch/pmdoc/ -run '^%s$' -update`", hardBreakGridPath, t.Name())
+		t.Errorf("%s differs from the rows this build computes: run `go test -tags testhooks ./internal/dispatch/pmdoc/ -run '^%s$' -update`", hardBreakGridPath, t.Name())
 	}
 }
 

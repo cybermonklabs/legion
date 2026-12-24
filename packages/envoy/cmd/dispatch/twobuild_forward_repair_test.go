@@ -109,6 +109,25 @@ func forwardRepairBrokerBinary(t *testing.T) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-broker", Target: "../cipherd"})
 }
 
+var forwardRepairTestRows = []string{
+	"DISPATCH_TEST_HOOKS", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET",
+}
+
+func forwardRepairRefusedRows(t *testing.T, binary string) []string {
+	t.Helper()
+	command := exec.Command(binary, "settings")
+	command.Dir = t.TempDir()
+	command.Env = []string{"HOME=" + command.Dir}
+	listed, err := command.Output()
+	if err != nil {
+		t.Fatalf("list the settings of %s: %v", binary, err)
+	}
+	if strings.Contains(string(listed), `"DISPATCH_TEST_HOOKS"`) {
+		return nil
+	}
+	return forwardRepairTestRows
+}
+
 type forwardRepairCallout struct {
 	server *testnats.Server
 	hub    string

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 // SchemaRecheckCounts is what this process's schema-admission re-check (RunSchemaAdmission) did

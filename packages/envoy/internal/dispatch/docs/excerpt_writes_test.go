@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -11,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -548,15 +549,6 @@ func owedVersionOfDocument(t *testing.T, database *store.Store, document string)
 		t.Fatalf("read the owed row of %s: %v", document, err)
 	}
 	return version
-}
-
-func signingKeyFingerprints(t *testing.T) []string {
-	t.Helper()
-	keys, err := auth.ParseSigningKeys(processestest.MainProcessSigningKey)
-	if err != nil {
-		t.Fatalf("parse signing key %q: %v", processestest.MainProcessSigningKey, err)
-	}
-	return keys.Fingerprints()
 }
 
 func registerProcessOwingExcerptsByRow(t *testing.T, database *store.Store) {

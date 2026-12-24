@@ -120,7 +120,7 @@ func newE2ERig(t *testing.T) *e2eRig {
 	if rig.dispatchBin == "" {
 		rig.dispatchBin = cmdtest.Build(t, "envoy-dispatch", serverTag)
 	}
-	t.Logf("envoy-dispatch: %s; sign-in issuer: %s", rig.dispatchBin, rig.issuer)
+	t.Logf("the Dispatch server: %s; sign-in issuer: %s", rig.dispatchBin, rig.issuer)
 	return rig
 }
 

@@ -22,13 +22,13 @@ func apiV1EndRouter(t *testing.T, database *store.Store, end time.Time, now *tim
 	t.Helper()
 	people := newMemoryPeople()
 	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
-		SigningKey:       testSigningKey,
-		People:           people,
-		Identity:         identity.HeaderIdentity{People: people},
-		Store:            database,
-		Lifetime:         t.Context(),
-		TestHooksEnabled: true,
-		APIV1End:         end,
+		SigningKey: testSigningKey,
+		People:     people,
+		Identity:   identity.HeaderIdentity{People: people},
+		Store:      database,
+		Lifetime:   t.Context(),
+		TestHooks:  everyRouteHooks(),
+		APIV1End:   end,
 	}))
 	if err != nil {
 		t.Fatalf("build context: %v", err)
@@ -55,7 +55,13 @@ type apiV1Request struct {
 var apiV1Requests = []apiV1Request{
 	{"a route", http.MethodGet, "/api/v1/schema/blocks", http.StatusOK, `</api/v2/block-schema>; rel="successor-version"`},
 	{"an unknown path", http.MethodGet, "/api/v1/no-such-route", http.StatusNotFound, `</api/v2>; rel="successor-version"`},
-	{"a test hook", http.MethodPost, "/api/v1/live/_test/disconnect", http.StatusUnauthorized, `</api/v2/_test/live/disconnect>; rel="successor-version"`},
+}
+
+type apiV1EndLoggedRequest struct{ method, path, route string }
+
+var apiV1EndLoggedRequests = []apiV1EndLoggedRequest{
+	{http.MethodGet, "/api/v1/schema/blocks", "/api/v1/schema/blocks"},
+	{http.MethodGet, "/api/v1/no-such-route", unmatchedRoute},
 }
 
 func serveAt(handler http.Handler, method, path string) *httptest.ResponseRecorder {
@@ -266,12 +272,7 @@ func requireNoAPIV1Headers(t *testing.T, path string, headers http.Header) {
 func TestTheEndOfAPIV1WritesAnAccessLogLine(t *testing.T) {
 	now := testAPIV1End.Add(24 * time.Hour)
 	handler := apiV1EndRouter(t, nil, testAPIV1End, &now)
-	for _, request := range []struct{ method, path, route string }{
-		{http.MethodGet, "/api/v1/schema/blocks", "/api/v1/schema/blocks"},
-		{http.MethodPost, "/api/v1/live/_test/disconnect", "/api/v1/live/_test/disconnect"},
-		{http.MethodGet, "/api/v1/live/_test/disconnect", unmatchedRoute},
-		{http.MethodGet, "/api/v1/no-such-route", unmatchedRoute},
-	} {
+	for _, request := range apiV1EndLoggedRequests {
 		logged := captureAccessLog(t)
 		sent := httptest.NewRequest(request.method, "http://dispatch.test"+request.path, nil)
 		sent.Header.Set("User-Agent", "legacy-client/1.0")

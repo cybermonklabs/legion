@@ -13,7 +13,7 @@ body: |-
   three at 24 are provisional: each moves to the writer raise that lands with the Legion daemon
   release that reads it, since an older daemon ignores the attribute (`workspace`: it would put the
   task in a working copy it chooses itself).
-  A test process started with `DISPATCH_TEST_CREATE_STAGED=1` beside `DISPATCH_TEST_HOOKS=1`
+  A `dispatchd-test` process started with `DISPATCH_TEST_CREATE_STAGED=1`
   creates them.
   Every refusal of an element a build reads but cannot create yet now ends by naming the block
   schema version that creates it (`... or write it again once Dispatch serves block schema version

@@ -8,7 +8,7 @@ cd packages/envoy
 go test -tags testhooks -timeout 20m ./internal/dispatch/api
 ```
 
-`-tags testhooks` builds the test hooks and the tests that use one (`packages/envoy/cmd/dispatch/README.md`, "Tests"); without it the package checks the production build and skips those tests.
+`-tags testhooks` builds the test hooks and the tests that use one (`packages/envoy/cmd/dispatch/README.md`, "Tests"); without it the package checks the production build, where such a test is left out, skips, or runs against a production twin that does nothing.
 
 A Legion issue pod does not run that whole package: the shared issue prompt (`packages/daemon/internal/prompts/roles/pod.md`) says what the pod runs and where the rest goes.
 
@@ -82,7 +82,7 @@ and a command that runs the whole package passes `-timeout 20m`:
 
 ```sh
 cd packages/envoy
-go test -timeout 20m ./internal/dispatch/legion/
+go test -tags testhooks -timeout 20m ./internal/dispatch/legion/
 ```
 
 A Legion issue pod does not run that whole package either: the shared issue prompt says what the pod runs and where the rest goes.

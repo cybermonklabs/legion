@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
@@ -75,4 +76,9 @@ func measureIssueAskRepair(t *testing.T, f repairFixture, tracer *xidwindowtest.
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the measured repair = %+v, %v", repair, err)
 	}
 	return report
+}
+
+func newRepairFixtureOn(t *testing.T, settle time.Duration, tracer pgx.QueryTracer) repairFixture {
+	t.Helper()
+	return newRepairFixtureWith(t, settle, tracer, "")
 }

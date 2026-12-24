@@ -403,10 +403,6 @@ func typedParagraph(t *testing.T, text string) []byte {
 	return update
 }
 
-func historyCarries(history []historyRow, text string) bool {
-	return slices.ContainsFunc(history, func(row historyRow) bool { return bytes.Contains(row.update, []byte(text)) })
-}
-
 func requireTheRevokesCloseFrame(t *testing.T, writes []socketWrite, revokedAt, closedAt time.Time) {
 	t.Helper()
 	if !revokesCloseBeganBeforeTheEnd(writes, revokedAt, closedAt) {

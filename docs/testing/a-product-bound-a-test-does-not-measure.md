@@ -35,10 +35,10 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   A send held past the window can be held past the claim lease too.
   A test whose premise is that only the held send delivers its attempt also gives the process `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` at the span left to its give-up, or the longest duration under `-timeout 0`, as that test does (`sweepPastGiveUp`): the maintenance loop, whose pass ends with the delivery sweep, then makes no pass before the test gives up.
 
-- A test that asks whether a held send outlives its request reads the line a test-hooked Dispatch writes when a request's context ends while its route's handler runs (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`).
+- A test that asks whether a held send outlives its request reads the line `dispatchd-test` writes when a request's context ends while its route's handler runs (`reportsContextEnd` in `packages/envoy/internal/dispatch/api`).
   The line names, by its idempotency key, each listener send the handler has in flight and each one whose context ended before it returned: `live`, `ended` for one whose context was cancelled, or the error of a context that ended another way, such as a deadline of its own.
   The hook serves the handler on a child of the context routeLayers gives it, a child that carries an `envoy.SendRecorder`; the listener client lists in it every send made on a context made from that child (`envoy.WithSendRecorder`), and the hook cancels the child before it reads the list.
-  Only a Dispatch under `DISPATCH_TEST_HOOKS=1` has the hook and gives its client the option.
+  Only `dispatchd-test`, the build with `-tags testhooks`, has the hook and gives its client the option.
   The line tells a send that outlives its request only from one whose context the standard library derived from the context routeLayers gives the handler.
   A send linked to the request in another way, through a `context.AfterFunc` or a detached context that something cancels later, can still read `live`; a send made on a context of its process's own, as the mention sender's is (`comment_mention_sender.go`), is on no line.
 

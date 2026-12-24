@@ -2477,7 +2477,9 @@ class PropertySets(unittest.TestCase):
 class OnTheClient(unittest.TestCase):
     """A test Bazel runs on the machine that runs Bazel, never on an executor, refuses the selection
     on every route, named with what keeps it there: the local, no-remote, no-remote-exec or
-    exclusive tag, or local = True. A test that runs alone carries exclusive-if-local."""
+    exclusive tag, or local = True. A test that runs alone carries exclusive-if-local. A
+    requires-docker or requires-userns test carries no-remote-exec (bazel/sh/defs.bzl's test_tags)
+    and runs where the CI job runs."""
 
     def assertRefused(self, graph, route, texts, **kwargs):
         self.assertEqual(graph.select(route, **kwargs).returncode, 1, graph.stderr)
@@ -2523,6 +2525,30 @@ class OnTheClient(unittest.TestCase):
         self.assertEqual(graph.select("group", event="merge_group").returncode, 0, graph.stderr)
         for label in controls:
             self.assertIn(label, graph.labels("test-arm64"))
+
+    def test_no_remote_exec_on_a_docker_or_userns_test_is_selected(self):
+        # bazel/sh/defs.bzl's test_tags adds no-remote-exec to each requires-docker and
+        # requires-userns test and to no other: the job's leg starts the test Docker or allows user
+        # namespaces, so the test runs where the job runs. The same tag on another test, and another
+        # client tag on such a test, still refuse, and the refusal names neither allowed test.
+        allowed = {"//c:docker_test": {"kind": "sh_test", "tags": ["no-remote-exec", "requires-docker", "requires-network"]},
+                   "//c:userns_test": {"kind": "sh_test", "tags": ["no-remote-exec", "requires-userns"]}}
+        refused = {"//c:client_test": {"kind": "sh_test", "tags": ["external", "no-remote-exec", "requires-network"]},
+                   "//c:local_userns_test": {"kind": "sh_test", "tags": ["local", "no-remote-exec", "requires-userns"]}}
+        routes = (("pull_request", lambda labels: {"impacted": sorted(labels)}), ("group", lambda _: {"event": "merge_group"}),
+                  ("full", lambda _: {"event": "schedule", "ref": "refs/heads/main"}))
+        for route, kwargs in routes:
+            with self.subTest(route=route):
+                graph = Graph({**GRAPH, **allowed})
+                self.assertEqual(graph.select(route, **kwargs(allowed)).returncode, 0, graph.stderr)
+                for label in allowed:
+                    self.assertIn(label, graph.labels("test-arm64"))
+                graph = Graph({**GRAPH, **allowed, **refused})
+                self.assertRefused(graph, route, ["//c:client_test sets the no-remote-exec tag",
+                                                  "//c:local_userns_test sets the local tag, with which"],
+                                   **kwargs({**allowed, **refused}))
+                self.assertNotIn("//c:docker_test sets", graph.stderr)
+                self.assertNotIn("//c:userns_test sets", graph.stderr)
 
 
 # A pull request's legs run the reached tests whose timeout is short or moderate (the timeout

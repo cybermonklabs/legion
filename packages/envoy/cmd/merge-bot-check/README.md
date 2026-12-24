@@ -576,9 +576,9 @@ but give `--record`, `--from-file` and `--job-minutes-file` as absolute paths.
 ## Local tests
 
 ```sh
-go test -count=1 ./cmd/merge-bot-check/
-go test -race -count=1 ./cmd/merge-bot-check/
-go vet ./cmd/merge-bot-check/
+go test -tags testhooks -count=1 ./cmd/merge-bot-check/
+go test -tags testhooks -race -count=1 ./cmd/merge-bot-check/
+go vet -tags testhooks ./cmd/merge-bot-check/
 ```
 
 The job-minutes tests run `job-minutes.sh`, so the tests need `jq` and GNU `date` on `PATH`.

@@ -57,3 +57,4 @@ Bazel keeps an `exclusive` test off any executor (`no-remote-exec`), and sends a
 
 Bazel runs a test tagged `local`, `no-remote`, `no-remote-exec` or `exclusive`, or one whose rule sets `local = True`, on the machine that runs Bazel, and `--noremote_local_fallback` does not stop it.
 So on every route the test selection refuses such a test and names it, and a pull request that adds one fails before a runner's staging would run it on the runner's own host.
+The one exception is `no-remote-exec` on a `requires-docker` or `requires-userns` test: `bazel/sh/defs.bzl`'s `test_tags` adds it to each such test and to no other, so the test runs where the CI job runs, on a leg that starts the test Docker or allows user namespaces, and the `docker=1` and `userns=1` pools take none of them.

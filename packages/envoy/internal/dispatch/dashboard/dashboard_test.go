@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,7 +25,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	os.Exit(storetest.MainEager(m))
 }
 

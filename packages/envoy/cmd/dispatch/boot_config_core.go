@@ -30,6 +30,10 @@ import (
 )
 
 func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
+	refuseTestSettings(env, problems)
+	if problems.stop() {
+		return bootConfig{}
+	}
 	boot := bootConfig{
 		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
 		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
@@ -43,7 +47,6 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		SignInGroup:           strings.TrimSpace(env.get("DISPATCH_SIGNIN_GROUP")),
 		SignInDomain:          strings.TrimSpace(env.get("DISPATCH_SIGNIN_DOMAIN")),
 		NATSDisabled:          env.get("DISPATCH_NATS_DISABLED") == "1",
-		TestHooksEnabled:      env.get("DISPATCH_TEST_HOOKS") == "1",
 		WebDist:               env.get("DISPATCH_WEB_DIST"),
 		FileStoreBucket:       strings.TrimSpace(env.get("DISPATCH_FILE_STORE_BUCKET")),
 		LargeFileStorage:      strings.TrimSpace(env.get(largeFileStorageVariable)),

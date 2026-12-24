@@ -28,9 +28,11 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// TestLegionObservationsProcess boots this tree's real Dispatch, stamped as the image build stamps
-// one with the commit of the files it is built from (observationsBuild), and requires it to report
-// that commit on /healthz; it is not an in-process handler. It uses startDispatchProcessWith and a
+// TestLegionObservationsProcess boots this tree's real Dispatch, dispatchd-test (serverTag: the
+// production build refuses the end-to-end tests' settings that startDispatchProcessWith gives every
+// process), stamped as the image build stamps one with the commit of the files it is built from
+// (observationsBuild), and requires it to report that commit on /healthz; it is not an in-process
+// handler. It uses startDispatchProcessWith and a
 // run-owned storetest.Open database; the process is stopped and reaped before that database is
 // dropped. A missing DISPATCH_TEST_DATABASE_URL fails the scenario rather than skipping it. The
 // database needs the ordinary Dispatch migration prerequisites, not pg_stat_statements or a
@@ -46,11 +48,14 @@ import (
 //	DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?}" \
 //	DISPATCH_OBSERVATIONS_EVIDENCE_DIR="${TMPDIR:?}/observation-history-evidence" \
 //	DISPATCH_OBSERVATIONS_BASE_BINARY="${OBSERVATIONS_BASE_BINARY:?}" \
-//	GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch
+//	GOMAXPROCS=2 go test -tags testhooks -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch
 //	go run ./cmd/dispatch openapi --check
 //
 // DISPATCH_OBSERVATIONS_BASE_BINARY is an optional absolute path to a separately built baseline
-// Dispatch that does not serve the observation route. The scenario starts it only after stopping
+// Dispatch that does not serve the observation route. startDispatchProcessWith gives it the
+// end-to-end tests' settings too, so build it with -tags testhooks; a baseline from before the tag
+// holds no testhooks file and takes them under the DISPATCH_TEST_HOOKS=1 that the harness sets.
+// The scenario starts it only after stopping
 // the new server and requires both aliases to fail the observation-page contract: the baseline
 // answers 404 NOT_FOUND at /api/v1 and 404 NO_ROUTE at /api/v2. Without it the log says the
 // control was not requested. DISPATCH_OBSERVATIONS_EVIDENCE_DIR must be an absolute directory
@@ -87,7 +92,7 @@ func TestLegionObservationsProcess(t *testing.T) {
 		t.Fatalf("%s is required; this process scenario must not skip its database proof", storetest.DatabaseURLEnv)
 	}
 	proof := newObservationHistoryProof(t)
-	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" DISPATCH_OBSERVATIONS_BASE_BINARY=\"${OBSERVATIONS_BASE_BINARY:?}\" GOMAXPROCS=2 go test -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch")
+	t.Log("Reproduce HTTP and SQL-plan evidence: DISPATCH_TEST_DATABASE_URL=\"${LEGION_TEST_PG_DSN:?}\" DISPATCH_OBSERVATIONS_EVIDENCE_DIR=\"${TMPDIR:?}/observation-history-evidence\" DISPATCH_OBSERVATIONS_BASE_BINARY=\"${OBSERVATIONS_BASE_BINARY:?}\" GOMAXPROCS=2 go test -tags testhooks -p=1 -count=1 -v -run '^TestLegionObservationsProcess$' ./cmd/dispatch")
 	t.Log("Generate contracts first: go run ./cmd/dispatch openapi; check them with: go run ./cmd/dispatch openapi --check")
 	database := storetest.Open(t)
 	binary, commit := observationsBuild(t)

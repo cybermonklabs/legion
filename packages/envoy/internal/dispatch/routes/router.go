@@ -46,7 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -124,7 +123,6 @@ type AppContextOptions struct {
 	Answerer                     api.Answerer
 	AnswerModel                  string
 	RewriteDefine                *api.RewriteDefine
-	TestModels                   map[string]reviewer.Model
 	Events                       *events.Broker
 	ResolveWriteDestinations     api.WriteDestinationResolver
 	App                          *auth.AppConfig
@@ -147,7 +145,7 @@ type AppContextOptions struct {
 	SearchItemsWorkerRuns        bool
 	Files                        files.Store
 	LargeFileStorage             string
-	TestHooksEnabled             bool
+	TestHooks                    api.TestHooks
 	RouteRosterTTL               time.Duration
 	CredentialCheck              time.Duration
 	ListenerTakeoverWindow       time.Duration
@@ -238,7 +236,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Answerer:                 opts.Answerer,
 		AnswerModel:              opts.AnswerModel,
 		RewriteDefine:            opts.RewriteDefine,
-		TestModels:               opts.TestModels,
 		Events:                   opts.Events,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
 		MergeWindowRepos:         opts.MergeWindowRepos,
@@ -262,7 +259,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
 		LargeFileStorage:         opts.LargeFileStorage,
-		TestHooksEnabled:         opts.TestHooksEnabled,
+		TestHooks:                opts.TestHooks,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		CredentialCheck:          opts.CredentialCheck,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,

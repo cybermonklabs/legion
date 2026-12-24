@@ -2,7 +2,11 @@
 
 package bus
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/nats-io/nats.go"
+)
 
 var firstConnectGate atomic.Pointer[<-chan struct{}]
 
@@ -53,3 +57,20 @@ func (c *Client) streamReadStepForTest(step streamReadStep) {
 }
 
 var streamReadStepHook atomic.Pointer[func(*Client, streamReadStep)]
+
+type clientTestHooks struct {
+	lifeEndGate  func()
+	afterInstall func(*nats.Conn)
+}
+
+func (c *Client) afterInstallForTest(nc *nats.Conn) {
+	if c.testHooks.afterInstall != nil {
+		c.testHooks.afterInstall(nc)
+	}
+}
+
+func (c *Client) lifeEndGateForTest() {
+	if c != nil && c.testHooks.lifeEndGate != nil {
+		c.testHooks.lifeEndGate()
+	}
+}

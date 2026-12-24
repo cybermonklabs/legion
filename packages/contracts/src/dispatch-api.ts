@@ -19,4 +19,13 @@ export * from "./dispatch-api-requests";
 export * from "./dispatch-api-search";
 export * from "./dispatch-api-sessions";
 export * from "./dispatch-api-targeted";
+export type {
+  HoldPersistenceInput,
+  LiveWritePauseState,
+  NewIssueSettingsInput,
+  ResidentRooms,
+  RoomCounters,
+  SlowWriteInput,
+  TestHookOK,
+} from "./dispatch-api-test-hooks";
 export * from "./dispatch-api-user";

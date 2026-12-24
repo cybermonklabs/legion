@@ -527,7 +527,7 @@ chromium_launch() {
 go_tests() {
   set -uo pipefail
   local status=0
-  DISPATCH_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable" go test "$@" || status=$?
+  DISPATCH_TEST_DATABASE_URL="postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable" go test -tags testhooks "$@" || status=$?
   awk -v judge="$dgv_work/judge" '
     /^--- PASS: / { passed++ }
     /^--- FAIL: / { failed++ }

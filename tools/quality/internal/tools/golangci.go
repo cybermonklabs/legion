@@ -205,10 +205,20 @@ type golangciCall struct {
 	Module   string
 	Patterns []string
 	GoWork   string
+	Tags     string
 }
+
+var golangciTags = map[string]string{"packages/envoy": "testhooks"}
 
 func (call golangciCall) run(ctx context.Context, root, name string, args ...string) (output, error) {
 	return command(ctx, filepath.Join(root, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, name, args...)
+}
+
+func (call golangciCall) tagArgs(flag string) []string {
+	if call.Tags == "" {
+		return nil
+	}
+	return []string{flag, call.Tags}
 }
 
 func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []string) ([]golangciCall, error) {
@@ -258,7 +268,7 @@ func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []stri
 		if err != nil {
 			return nil, err
 		}
-		calls = append(calls, golangciCall{Module: module, Patterns: list, GoWork: gowork})
+		calls = append(calls, golangciCall{Module: module, Patterns: list, GoWork: gowork, Tags: golangciTags[module]})
 	}
 	return calls, nil
 }
@@ -315,12 +325,12 @@ func golangciGoWork(ctx context.Context, root, module string) (string, error) {
 	}
 }
 
-// Run asks golangciInventory which package patterns of the plan's units on side the default
-// build tags load, installs golangci-lint once into env.Cache and runs it over those patterns,
-// for each module that holds one, with the base's configuration. Inputs is the count of package
-// patterns it passed, a whole module counting one. A side left with no pattern installs and runs
-// nothing and reads no input, at the plan's pin; the executor fails it when it holds changed
-// files.
+// Run asks golangciInventory which package patterns of the plan's units on side each call's build
+// tags load (golangciTags), installs golangci-lint once into env.Cache and runs it over those
+// patterns under the same tags, for each module that holds one, with the base's configuration.
+// Inputs is the count of package patterns it passed, a whole module counting one. A side left
+// with no pattern installs and runs nothing and reads no input, at the plan's pin; the executor
+// fails it when it holds changed files.
 func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	calls, err := golangciCalls(ctx, env, side, plan.Units)
 	if err != nil {
@@ -395,7 +405,7 @@ func golangciInventory(ctx context.Context, root string, files []string, calls [
 	probes := golangciProbes(files, calls)
 	lists := make([][]byte, len(calls))
 	for i, call := range calls {
-		args := slices.Concat([]string{"list", "-e", "-json=" + golangciListFields}, call.Patterns, probes[call.Module])
+		args := slices.Concat([]string{"list", "-e", "-json=" + golangciListFields}, call.tagArgs("-tags"), call.Patterns, probes[call.Module])
 		out, err := call.run(ctx, real, "go", args...)
 		if err != nil {
 			return nil, nil, err
@@ -522,7 +532,7 @@ func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string,
 	if err != nil {
 		return nil, err
 	}
-	args := append([]string{"run", "--config", config, "--output.json.path", reportPath, "--output.text.path", "stderr"}, call.Patterns...)
+	args := slices.Concat([]string{"run", "--config", config, "--output.json.path", reportPath, "--output.text.path", "stderr"}, call.tagArgs("--build-tags"), call.Patterns)
 	out, err := call.run(ctx, root, bin, args...)
 	if err != nil {
 		return nil, err

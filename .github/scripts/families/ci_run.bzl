@@ -148,6 +148,7 @@ def ci_run_targets():
             "go_build_tags.py",
             "test-lib.sh",
             "//bazel/go:defs.bzl",
+            "//:.bazelrc",
         ],
     )
 
@@ -159,6 +160,7 @@ def ci_run_targets():
             "go_name_lists.py",
             "test-lib.sh",
             "//bazel:bazel_patterns.py",
+            "//bazel/go:defs.bzl",
         ],
     )
 

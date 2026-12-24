@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -312,25 +311,6 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 		s.log().Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)
 	}
 	return repair, nil
-}
-
-type askRepairHookAnswer struct {
-	Opened []string `json:"opened"`
-}
-
-func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	var opened []string
-	if _, err := s.repairIssueAsksOf(r.Context(), r.PathValue("key"), &opened); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if opened == nil {
-		opened = []string{}
-	}
-	WriteJSON(w, http.StatusOK, askRepairHookAnswer{Opened: opened})
 }
 
 func latestIssueEventActor(ctx context.Context, tx pgx.Tx, query, issueKey string) (model.Actor, bool, error) {

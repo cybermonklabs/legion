@@ -1,3 +1,5 @@
+//go:build testhooks
+
 // results_ci_repo_created_test.go holds that this build creates check's ci_repo, which block
 // schema version 14 reads and version 19 creates: under this build's own manifest, with no other
 // manifest swapped in, a new version of an issue's Verification document puts ci_repo into a check
@@ -13,33 +15,6 @@ import (
 	"net/http"
 	"testing"
 )
-
-type ciRepoCreatedRead struct {
-	Checks []ciRepoCreatedCheck `json:"checks"`
-}
-
-type ciRepoCreatedCheck struct {
-	BlockID    string `json:"block_id"`
-	CIRepo     string `json:"ci_repo"`
-	PassStands struct {
-		Answer   string                 `json:"answer"`
-		Reason   string                 `json:"reason"`
-		Subjects []ciRepoCreatedSubject `json:"subjects"`
-	} `json:"pass_stands"`
-}
-
-type ciRepoCreatedSubject struct {
-	Basis struct {
-		Commit      string `json:"commit"`
-		PullRequest *int   `json:"pull_request"`
-		Repo        string `json:"repo"`
-	} `json:"basis"`
-	CI *struct {
-		State  string `json:"state"`
-		Commit string `json:"commit"`
-		Repo   string `json:"repo"`
-	} `json:"ci"`
-}
 
 // TestThisBuildWritesAChecksCIRepoAndReadsItAtThatRepositorysHeadsAlone: an issue of acme/widgets
 // whose verification.md holds c1, a check CI proves (ci_check go-checks) that names no repository.
@@ -113,4 +88,31 @@ func TestThisBuildWritesAChecksCIRepoAndReadsItAtThatRepositorysHeadsAlone(t *te
 	if asked := github.requests("acme/infra", ciEachHeadH3); asked != 0 {
 		t.Errorf("GitHub was asked %d times for the check runs at the head of #9 of acme/infra, want never: it is no head of c1", asked)
 	}
+}
+
+type ciRepoCreatedRead struct {
+	Checks []ciRepoCreatedCheck `json:"checks"`
+}
+
+type ciRepoCreatedCheck struct {
+	BlockID    string `json:"block_id"`
+	CIRepo     string `json:"ci_repo"`
+	PassStands struct {
+		Answer   string                 `json:"answer"`
+		Reason   string                 `json:"reason"`
+		Subjects []ciRepoCreatedSubject `json:"subjects"`
+	} `json:"pass_stands"`
+}
+
+type ciRepoCreatedSubject struct {
+	Basis struct {
+		Commit      string `json:"commit"`
+		PullRequest *int   `json:"pull_request"`
+		Repo        string `json:"repo"`
+	} `json:"basis"`
+	CI *struct {
+		State  string `json:"state"`
+		Commit string `json:"commit"`
+		Repo   string `json:"repo"`
+	} `json:"ci"`
 }

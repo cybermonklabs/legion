@@ -231,10 +231,10 @@ func TestWebDisplayFixture(t *testing.T) {
 	if *checkWebFixture {
 		committed, err := os.ReadFile(path)
 		if err != nil {
-			t.Fatalf("read %s: %v (run `go test ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture`)", path, err)
+			t.Fatalf("read %s: %v (run `go test -tags testhooks ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture`)", path, err)
 		}
 		if string(committed) != string(encoded) {
-			t.Fatalf("the committed web display fixture is stale: run `go test ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture`")
+			t.Fatalf("the committed web display fixture is stale: run `go test -tags testhooks ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture`")
 		}
 		t.Logf("web display fixture up to date (%d texts)", len(cases))
 		return

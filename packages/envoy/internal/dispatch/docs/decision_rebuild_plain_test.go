@@ -1,4 +1,4 @@
-//go:build !race
+//go:build !race && testhooks
 
 package docs
 
@@ -39,7 +39,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	issue.replaceAsPerson(issue.spec, seed)
 	service := issue.service
 	ctx := context.Background()
-	resume := service.compactions.pause(ctx)
+	resume := service.compactions.hold(ctx)
 	defer resume()
 	versioned := NewPgVersioned(service.store)
 	if service.srv.GetDoc(issue.spec) != nil {

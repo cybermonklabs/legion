@@ -27,6 +27,8 @@ deploy/compose/nats/nats-*.conf
 # The Dispatch e2e harness's server binary and its build lock (packages/dispatch/e2e/run-server.sh)
 /dispatch-e2e
 /.dispatch-e2e.lock
+# dispatchd-test, the testhooks build of the server cmd/dispatch/README.md builds here by hand
+/dispatchd-test
 # Its dev OIDC issuer's, under DISPATCH_E2E_SIGNIN=oidc (packages/dispatch/e2e/run-signin-issuer.sh)
 /dev-oidc-issuer-e2e
 /.dev-oidc-issuer-e2e.lock

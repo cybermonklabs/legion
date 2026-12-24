@@ -471,7 +471,7 @@ function refusedByGo(changed: Document[], keep: boolean): Map<string, Verdict> {
     changed.map(({ label }) => `${JSON.stringify({ id: label, md: null })}\n`).join("")
   );
   const binary = join(out, "pmdoc.test");
-  const built = Bun.spawnSync(["go", "test", "-c", "-o", binary, "."], {
+  const built = Bun.spawnSync(["go", "test", "-c", "-tags", "testhooks", "-o", binary, "."], {
     cwd: pmdoc,
     env: { ...process.env, GOWORK: "off" },
     stdout: "inherit",

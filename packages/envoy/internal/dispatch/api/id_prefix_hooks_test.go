@@ -9,6 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"bytes"
+	"encoding/json"
+	"net/http/httptest"
+	"time"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -36,7 +41,7 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 		path = strings.ReplaceAll(path, "{number}", "1")
 		return strings.ReplaceAll(path, "{attempt}", "1")
 	}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range (&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes() {
 		name := route.Method + " " + route.Pattern
 		if route.Version != apiV1 || route.IDs == nil || !route.IDs.resolves() {
 			continue
@@ -149,4 +154,55 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 			t.Fatal("no /api/v2 route the tour walks resolves an id, so none was driven")
 		}
 	})
+}
+
+type unknownIDRouteProbe struct {
+	body   any
+	at     func(t *testing.T, database queryer) any
+	bearer bool
+}
+
+var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
+	"PATCH /api/v1/asks/{id}":         {body: map[string]any{"question": "Which way?"}},
+	"PUT /api/v1/asks/{id}/asked-of":  {body: map[string]any{"asked_of": "alice"}},
+	"PUT /api/v1/asks/{id}/agreement": {body: map[string]any{"answer_event_id": 1, "agreed": true}},
+	"POST /api/v1/asks/{id}/resolve":  {body: map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
+	"PUT /api/v1/me/asks/{id}/snooze": {at: func(t *testing.T, database queryer) any {
+		return map[string]any{"snoozed_until": databaseNow(t, database).Add(pastTheRun).UTC().Format(time.RFC3339)}
+	}},
+	"PATCH /api/v1/comments/{id}":                            {body: map[string]any{"body": "A remark."}},
+	"POST /api/v1/comments/{id}/deliveries":                  {body: map[string]any{"actor": sessionActor(), "delivery": "btw"}},
+	"POST /api/v1/comments/{id}/reply":                       {body: map[string]any{"actor": sessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
+	"PATCH /api/v1/messages/{id}":                            {body: map[string]any{"body": "A corrected message."}},
+	"POST /api/v1/messages/{id}/deliveries":                  {body: map[string]any{"actor": sessionActor(), "delivery": "btw"}},
+	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept": {bearer: true},
+	"POST /api/v1/messages/{id}/reply":                       {body: map[string]any{"actor": sessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
+	"POST /api/v1/artifacts/{id}/rebuild":                    {body: map[string]any{}},
+	"PATCH /api/v1/artifacts/{id}":                           {body: map[string]any{"name": "Launch notes"}},
+	"POST /api/v1/artifacts/{id}/versions":                   {body: map[string]any{"summary": "A named version"}},
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":     {body: map[string]any{"text_sha256": strings.Repeat("0", 64)}},
+	"PUT /api/v1/me/documents/{id}/read":                     {body: map[string]any{"version": 1}},
+}
+
+func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path string, probe unknownIDRouteProbe, fallback string) *httptest.ResponseRecorder {
+	t.Helper()
+	if !probe.bearer {
+		if probe.body != nil {
+			return dispatchRequest(t, handler, method, path, probe.body, "alice")
+		}
+		return dispatchRequest(t, handler, method, path, json.RawMessage(fallback), "alice")
+	}
+	encoded := []byte(fallback)
+	if probe.body != nil {
+		var err error
+		if encoded, err = json.Marshal(probe.body); err != nil {
+			t.Fatalf("encode the probe of %s %s: %v", method, path, err)
+		}
+	}
+	request := httptest.NewRequest(method, path, bytes.NewReader(encoded))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer agent-token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
 }

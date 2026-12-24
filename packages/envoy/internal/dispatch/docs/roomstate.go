@@ -39,7 +39,7 @@ type roomState struct {
 	parked            []parkedBytes
 	shadow            *roomShadow
 	settle            clock.Timer
-	settleDue         time.Time
+	settleDue         roomSettleDue
 	unrecorded        map[pmdoc.MarkRef]time.Time
 	departed          map[string]time.Time
 	durableAppends    atomic.Int64
@@ -220,9 +220,7 @@ func (s *Service) queueUpdateClass(room string, update []byte, class documentUpd
 	queued := &queuedClass{documentUpdateClass: class}
 	queued.stored.Store(stored)
 	state.updateClasses = append(state.updateClasses, queued)
-	if hook := s.commitHooks.afterClassQueued.Load(); hook != nil {
-		(*hook)(room, class.cursor, class.seq, class.contentChanged, stored)
-	}
+	s.commitHooks.classQueued(room, class.cursor, class.seq, class.contentChanged, stored)
 	if class.durable {
 		state.pendingUpdates++
 		state.durableAppends.Add(1)

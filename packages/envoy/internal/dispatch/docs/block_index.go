@@ -922,10 +922,8 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	return published, nil
 }
 
-type versionPublicationForTest struct{}
-
 func latePublicationSequence(ctx context.Context, versionEvent int64) int64 {
-	if control, _ := ctx.Value(versionPublicationForTest{}).(bool); control {
+	if stampsVersionEvent(ctx) {
 		return versionEvent
 	}
 	return graphstore.LatestEvent

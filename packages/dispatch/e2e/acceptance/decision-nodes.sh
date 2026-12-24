@@ -6,7 +6,7 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: DATABASE_URL=${LEGION_TEST_PG_DSN%/*}/infra_1150_decision_nodes?sslmode=disable \
          BASELINE_SHA=<the commit of the release this branch lands after> \
-         [BASELINE_BINARY=$TMPDIR/base-dispatch] [HEAD_BINARY=$TMPDIR/bin/envoy-dispatch] \
+         [BASELINE_BINARY=$TMPDIR/base-dispatch] [HEAD_BINARY=$TMPDIR/bin/dispatchd-test] \
          bash e2e/acceptance/decision-nodes.sh
        (run from packages/dispatch; DATABASE_URL names a database on this machine whose name
        begins infra_1150_, which this run drops and creates again. BASELINE_SHA is required and
@@ -30,9 +30,9 @@ if [[ -z "${BASELINE_BINARY:-}" ]]; then
   BASELINE_BINARY="$TMPDIR/base-dispatch"
 fi
 # shellcheck disable=SC2031 # this shell's own TMPDIR
-head_binary="${HEAD_BINARY:-$TMPDIR/bin/envoy-dispatch}"
+head_binary="${HEAD_BINARY:-$TMPDIR/bin/dispatchd-test}"
 [[ -f "$head_binary" && -x "$head_binary" ]] || {
-  printf 'HEAD_BINARY %s is not an executable file: build it as the Verification preamble does\n' "$head_binary" >&2
+  printf 'HEAD_BINARY %s is not an executable file: build it with -tags testhooks as the Verification preamble does\n' "$head_binary" >&2
   exit 2
 }
 readonly head_binary
@@ -1149,7 +1149,7 @@ seed_wait_settled "the decisions.md of $issue_c settles"
 capture "$issue_c" "$decisions_c"
 printf 'captured sections of %s (issue, heading block, ask, author of its newest version):\n%s\n' \
   "$issue_c" "$(<"$work/capture/sections.$issue_c")"
-baseline_extra_env=(DISPATCH_TEST_HOOKS=1)
+baseline_extra_env=()
 baseline_boot head-unheld "$head_binary" "$baseline_database_url"
 head_pid="$baseline_boot_pid"
 server="$baseline_boot_url"

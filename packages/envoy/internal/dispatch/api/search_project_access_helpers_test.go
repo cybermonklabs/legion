@@ -12,6 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const conversationSession = "session-0123456789abcdef"
+
 var everyProjectViewer = *model.ServerViewer
 
 func withoutViewer[T any](arguments []T) []T {

@@ -1,6 +1,10 @@
+//go:build testhooks
+
 package main
 
-import "testing"
+import (
+	"testing"
+)
 
 // TestAnUnconfirmedFilterWriteOnAnotherListenerSendsTheNextHeartbeatToTheFullPath runs two
 // listeners on one server's account: the answering listener holds its machine's durable binding,

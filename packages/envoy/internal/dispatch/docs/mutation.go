@@ -153,7 +153,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 		}
 	}
 	if len(op.write.versions) == 0 {
-		s.hooks.parkLiveWrite(s.logger, op.write.artifactID, PauseAfterFirstAppend)
+		s.hooks.parkAfterFirstAppend(s.logger, op.write.artifactID)
 	}
 	if err := op.write.state.failure(); err != nil {
 		s.log().Warn("dispatch: refuse a joined write on a failed document room",

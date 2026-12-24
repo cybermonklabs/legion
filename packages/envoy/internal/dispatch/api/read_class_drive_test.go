@@ -40,10 +40,6 @@ func statementOf(pattern string) *regexp.Regexp {
 
 const noBroker = "it relays the secrets broker, which this rig does not configure, and answers its no-broker answer from memory"
 
-const testHookRead = "a test hook, it reads this process's memory and no row"
-
-const documentHookRead = "a document test hook on a document service built without its hooks, it answers TEST_HOOKS_OFF from memory"
-
 const readTime = "the moment the read was answered, which each read takes from its own clock"
 
 const searchTook = "how long the search ran, which each read times on its own clock"
@@ -326,24 +322,6 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/machine-logins":           {target: "/api/v1/machine-logins", fromMemory: noBroker, status: http.StatusNotFound},
 	"GET /api/v1/signins":                  {target: "/api/v1/signins", fromMemory: noBroker, status: http.StatusNotFound},
 	"GET /api/v1/credentials/capabilities": {target: "/api/v1/credentials/capabilities", fromMemory: noBroker},
-	"GET /api/v1/artifacts/_test/rooms":    {target: "/api/v1/artifacts/_test/rooms", fromMemory: testHookRead},
-	"GET /api/v1/artifacts/_test/schema-rechecks": {target: "/api/v1/artifacts/_test/schema-rechecks",
-		fromMemory: testHookRead, status: http.StatusNotFound},
-	"GET /api/v1/artifacts/{id}/_test/ask-attributes": {target: "/api/v1/artifacts/$spec/_test/ask-attributes",
-		fromMemory: documentHookRead, status: http.StatusNotFound},
-	"GET /api/v1/artifacts/{id}/_test/room-counters": {target: "/api/v1/artifacts/$spec/_test/room-counters",
-		fromMemory: documentHookRead, status: http.StatusNotFound},
-	"GET /api/v1/artifacts/{id}/_test/yjs-state": {target: "/api/v1/artifacts/$spec/_test/yjs-state",
-		fromMemory: documentHookRead, status: http.StatusNotFound},
-	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/live-write-pauses/after-commit?wait=100ms",
-		fromMemory: documentHookRead, status: http.StatusNotFound},
-	"GET /api/v1/messages/_test/queued": {target: "/api/v1/messages/_test/queued", fromMemory: testHookRead},
-	"GET /api/v1/github/_test/authority": {
-		target:    "/api/v1/github/_test/authority?kind=generation&repository=acme/widgets",
-		statement: statementOf(`\bfrom\s+github_repository_generations\s+where\s+repository\b`),
-	},
-	"GET /api/v1/issues/_test/task-progress-worker": {target: "/api/v1/issues/_test/task-progress-worker",
-		fromMemory: documentHookRead, status: http.StatusNotFound},
 }
 
 var getWriteDrives = map[string]rowDrive{
@@ -380,14 +358,14 @@ func holdsReadAndNotApprove(answer map[string]any) string {
 }
 
 // TestEveryGETRowHasADrive holds the two registries of drives to the read class: every GET row of
-// the table with its test hooks in (readOnlyTable), read off the table, so a GET row added later
-// fails here until it is driven. It fails for each read row with no drive in readRowDrives, each
-// GET that writes with no drive in getWriteDrives, each GET route stating no read class that
-// has a drive in neither, each drive that names no GET row of its class or whose target its
-// row's pattern does not match, each read's drive that names neither a statement its handler runs
-// nor why it reads from memory, or names both, and each drive of a GET that writes that names no
-// write. Every problem is collected first and the test fails once, naming each of them, so one
-// run lists all that is missing.
+// the table with its test hooks in where the build has them (readOnlyTable), read off the table,
+// so a GET row added later fails here until it is driven. It fails for each read row with no drive
+// in readRowDrives, each GET that writes with no drive in getWriteDrives, each GET route stating
+// no read class that has a drive in neither, each drive that names no GET row of its class or
+// whose target its row's pattern does not match, each read's drive that names neither a statement
+// its handler runs nor why it reads from memory, or names both, and each drive of a GET that
+// writes that names no write. Every problem is collected first and the test fails once, naming
+// each of them, so one run lists all that is missing.
 func TestEveryGETRowHasADrive(t *testing.T) {
 	t.Parallel()
 	patterns := map[string]string{}
@@ -417,7 +395,7 @@ func TestEveryGETRowHasADrive(t *testing.T) {
 		}
 	}
 	if len(patterns) == 0 {
-		t.Fatal("the table with its test hooks in holds no GET row, so the walk read nothing")
+		t.Fatal("the table with its test hooks in, where the build has them, holds no GET row, so the walk read nothing")
 	}
 	for _, registry := range []struct {
 		name   string
@@ -443,7 +421,7 @@ func TestEveryGETRowHasADrive(t *testing.T) {
 		}
 	}
 	sort.Strings(problems)
-	t.Logf("walked %d GET rows of the table (test hooks in); readRowDrives holds %d drives and getWriteDrives %d",
+	t.Logf("walked %d GET rows of the table (test hooks in, where the build has them); readRowDrives holds %d drives and getWriteDrives %d",
 		len(patterns), len(readRowDrives), len(getWriteDrives))
 	if len(problems) > 0 {
 		t.Errorf("the drives (read_class_drive_test.go) have %d problems:\n%s", len(problems), strings.Join(problems, "\n"))
@@ -555,11 +533,6 @@ type driveTally struct {
 }
 
 var proofInsert = statementOf(`^\s*insert\s+into\s+dpop_proofs\b`)
-
-var (
-	refreshClaim  = statementOf(`^\s*update\s+github_connections\s+set\s+refresh_claimant\s*=\s*\$\d+::uuid`)
-	refreshedPair = statementOf(`^\s*update\s+github_connections\s+set\s+access_token\s*=\s*\$\d+\s*,\s*refresh_token\s*=`)
-)
 
 // TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter: every read row of the table
 // (readWritesNothing), sent on a seeded store (newDriveWorld) by two pairs of credentials, each
@@ -916,3 +889,8 @@ func sendOrder(t *testing.T, rows []string, drives map[string]rowDrive) []string
 	}
 	return order
 }
+
+var (
+	refreshClaim  = statementOf(`^\s*update\s+github_connections\s+set\s+refresh_claimant\s*=\s*\$\d+::uuid`)
+	refreshedPair = statementOf(`^\s*update\s+github_connections\s+set\s+access_token\s*=\s*\$\d+\s*,\s*refresh_token\s*=`)
+)

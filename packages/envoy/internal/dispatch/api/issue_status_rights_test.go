@@ -688,7 +688,7 @@ func TestAControllersReopenReadsItsBindingOnceAndRechecksIt(t *testing.T) {
 func TestTheChildStatusRefusalsAreDeclaredOnTheirV2Routes(t *testing.T) {
 	t.Parallel()
 	operations := map[string]apiRoute{}
-	for _, route := range servedAt(apiV2, (&server{deps: Deps{TestHooksEnabled: true}}).routes()) {
+	for _, route := range servedAt(apiV2, (&server{deps: everyRouteDeps()}).routes()) {
 		operations[route.Method+" "+route.Pattern] = route
 	}
 	rig := childStatusRig(t)

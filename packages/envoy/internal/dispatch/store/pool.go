@@ -330,7 +330,7 @@ const listenerPoolSize = 1
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
 // shared pool's configuration and hijacked, so it holds no shared connection. The caller closes it.
 // The events outbox (outbox/lease.go) holds one for the life of the process, as does the test
-// hooks' fan-out (api/test_hooks_fanout.go) under DISPATCH_TEST_HOOKS; the delivery hub
+// hooks' fan-out (api/test_hooks_fanout.go) in dispatchd-test; the delivery hub
 // (api/delivery_live_hub.go) and the event stream relay (api/event_stream_relay.go) each hold one
 // while something subscribes to them, and close it when the last subscriber leaves. A connection
 // of the shared pool held that long would be one fewer for every request, and a LISTEN on a
@@ -720,9 +720,9 @@ const testHooksListenerConnections = 1
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
 // production's pool sizes: ConnectionsPerProcess and the test hooks' listener
-// (testHooksListenerConnections), which a process started with DISPATCH_TEST_HOOKS=1 holds. For a
-// process started without the hooks it is one more than it opens, an upper bound. It is the
-// smallest connection budget that keeps production's sizes (ScaledPoolSizes).
+// (testHooksListenerConnections), which dispatchd-test holds. For a production build a test starts
+// it is one more than that build opens, an upper bound. It is the smallest connection budget that
+// keeps production's sizes (ScaledPoolSizes).
 const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
 
 const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + listenerConnections + testHooksListenerConnections + HNSWFreezeConnections

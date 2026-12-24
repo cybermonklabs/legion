@@ -70,7 +70,7 @@ env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$admin_url" -v ON_ERROR_ST
   cannot_measure "create database $database: $(head -c 600 "$work/psql")"
 made_database=1
 
-(cd ../envoy && DISPATCH_LIST_CORPUS_URL="$corpus_url" go test ./internal/dispatch/api \
+(cd ../envoy && DISPATCH_LIST_CORPUS_URL="$corpus_url" go test -tags testhooks ./internal/dispatch/api \
   -run '^TestWriteTheListCorpusForABrowser$' -count=1 -v -timeout 40m) >"$work/seed.log" 2>&1
 seeded=$?
 grep -q '^--- PASS: TestWriteTheListCorpusForABrowser ' "$work/seed.log" && ((seeded == 0)) ||

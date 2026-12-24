@@ -45,8 +45,9 @@ var traversalWords = []string{
 }
 
 const (
-	contractsModule   = "packages/contracts/src/dispatch-api.ts"
-	contractsModuleV2 = "packages/contracts/src/dispatch-api-v2.ts"
+	contractsModule          = "packages/contracts/src/dispatch-api.ts"
+	contractsModuleV2        = "packages/contracts/src/dispatch-api-v2.ts"
+	contractsModuleTestHooks = "packages/contracts/src/dispatch-api-test-hooks.ts"
 )
 
 type versionContracts struct{ module, generated string }
@@ -55,6 +56,8 @@ var contractsOf = map[apiVersion]versionContracts{
 	apiV1: {module: contractsModule, generated: "./dispatch-api.generated"},
 	apiV2: {module: contractsModuleV2, generated: "./dispatch-api-v2.generated"},
 }
+
+var testHookContracts = versionContracts{module: contractsModuleTestHooks, generated: "./dispatch-api-test-hooks.generated"}
 
 // TestTheStoreAddsNoReachAndNoReadChangesShape is this child's negative control. The node and
 // tuple store is a second way to hold what Dispatch already held, so the risk it carries is
@@ -72,7 +75,7 @@ func TestTheStoreAddsNoReachAndNoReadChangesShape(t *testing.T) {
 }
 
 func onePersonRead(t *testing.T) {
-	rows := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+	rows := (&server{deps: everyRouteDeps()}).routes()
 	var found []apiRoute
 	for _, route := range rows {
 		if strings.HasPrefix(route.Pattern, "/api/v1/people/") {
@@ -295,8 +298,12 @@ func routeNames(routes []apiRoute) []string {
 
 func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 	t.Helper()
+	deps := Deps{}
+	if testHooks {
+		deps = everyRouteDeps()
+	}
 	var rows []apiRoute
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: testHooks}}).routes() {
+	for _, route := range (&server{deps: deps}).routes() {
 		if route.Method+" "+route.Pattern == personNodesRoute {
 			continue
 		}
@@ -310,28 +317,46 @@ func routesBeforeThisChild(t *testing.T, testHooks bool) []apiRoute {
 
 func declaredShapesUnchanged(t *testing.T) {
 	root := repositoryRoot(t)
-	routes := routesBeforeThisChild(t, true)
+	public := routesBeforeThisChild(t, false)
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
-		files := contractsOf[version]
-		documentPath := openAPIDocumentPathOf(version)
-		document := committedDocument(t, root, version)
-		module := readRepositoryFile(t, root, files.module)
-		if !strings.Contains(module, `export type * from "`+files.generated+`";`) {
-			t.Fatalf("%s no longer re-exports the generated module, so what it declares is not what the table answers",
-				files.module)
-		}
-		for _, route := range servedAt(version, routes) {
-			operations, held := document.Paths[route.Pattern]
-			if !held {
-				t.Errorf("%s %s is in the table and in no path of %s", route.Method, route.Pattern, documentPath)
-				continue
-			}
-			if _, served := operations[strings.ToLower(route.Method)]; !served {
-				t.Errorf("%s %s is in the table and %s declares no %s for it",
-					route.Method, route.Pattern, documentPath, strings.ToLower(route.Method))
-			}
-		}
+		holdRoutesToContracts(t, root, contractsOf[version], openAPIDocumentPathOf(version),
+			committedDocument(t, root, version), servedAt(version, public))
 	})
+	served := map[string]bool{}
+	for _, route := range public {
+		served[route.Method+" "+route.Pattern] = true
+	}
+	hooks := slices.DeleteFunc(routesBeforeThisChild(t, true), func(route apiRoute) bool {
+		return served[route.Method+" "+route.Pattern]
+	})
+	if len(hooks) == 0 {
+		return
+	}
+	t.Run("test hooks", func(t *testing.T) {
+		document := committedDocumentAt(t, root, OpenAPITestHooksDocumentPath,
+			renderOpenAPIAt(t, OpenAPITestHooksDocumentPath), "go run -tags testhooks ./cmd/dispatch openapi")
+		holdRoutesToContracts(t, root, testHookContracts, OpenAPITestHooksDocumentPath, document, hooks)
+	})
+}
+
+func holdRoutesToContracts(t *testing.T, root string, files versionContracts, documentPath string, document committedOpenAPIShapes, routes []apiRoute) {
+	t.Helper()
+	module := readRepositoryFile(t, root, files.module)
+	if !strings.Contains(module, `export type * from "`+files.generated+`";`) {
+		t.Fatalf("%s no longer re-exports the generated module, so what it declares is not what the table answers",
+			files.module)
+	}
+	for _, route := range routes {
+		operations, held := document.Paths[route.Pattern]
+		if !held {
+			t.Errorf("%s %s is in the table and in no path of %s", route.Method, route.Pattern, documentPath)
+			continue
+		}
+		if _, served := operations[strings.ToLower(route.Method)]; !served {
+			t.Errorf("%s %s is in the table and %s declares no %s for it",
+				route.Method, route.Pattern, documentPath, strings.ToLower(route.Method))
+		}
+	}
 }
 
 type committedOpenAPIShapes struct {
@@ -352,18 +377,22 @@ type openAPISchema struct {
 
 func committedDocument(t *testing.T, root string, version apiVersion) committedOpenAPIShapes {
 	t.Helper()
-	documentPath := openAPIDocumentPathOf(version)
-	rendered := renderOpenAPI(t, version)
+	return committedDocumentAt(t, root, openAPIDocumentPathOf(version), renderOpenAPI(t, version),
+		fmt.Sprintf("envoy-dispatch openapi --version %d", version))
+}
+
+func committedDocumentAt(t *testing.T, root, documentPath string, rendered []byte, command string) committedOpenAPIShapes {
+	t.Helper()
 	committed, err := openapifiles.Read(filepath.Join(root, filepath.FromSlash(documentPath)))
 	if err != nil {
-		t.Fatalf("read the committed /api/v%d OpenAPI document: %v", version, err)
+		t.Fatalf("read the committed %s: %v", documentPath, err)
 	}
 	if !bytes.Equal(committed, rendered) {
-		t.Fatalf("%s is not what the table renders: run `envoy-dispatch openapi --version %d`", documentPath, version)
+		t.Fatalf("%s is not what the table renders: run `%s`", documentPath, command)
 	}
 	var document committedOpenAPIShapes
 	if err := json.Unmarshal(committed, &document); err != nil {
-		t.Fatalf("decode the committed /api/v%d OpenAPI document: %v", version, err)
+		t.Fatalf("decode the committed %s: %v", documentPath, err)
 	}
 	return document
 }

@@ -350,25 +350,6 @@ func storeLatestVersion(t *testing.T, database *store.Store, artifactID, markdow
 	return service
 }
 
-// A rebuild from the latest saved version reads markdown the request did not send. A version that
-// holds an element this build does not know, which a newer build wrote during a release, is newer
-// content (ErrDocNewerContent), as every read of the document is, and not invalid markdown of the
-// caller's. Nothing is replaced.
-func TestARebuildFromAVersionHoldingNewerContentIsRefusedAsNewerContent(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "before\n")
-	newer := "before\n\n:::" + UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
-	service := storeLatestVersion(t, database, artifactID, newer)
-	_, _, err := rebuildDocument(t, service, artifactID, nil)
-	if !errors.Is(err, ErrDocNewerContent) || errors.Is(err, ErrInvalidMarkdown) {
-		t.Fatalf("rebuild from a version holding newer content: %v, want ErrDocNewerContent and not ErrInvalidMarkdown", err)
-	}
-	if !strings.Contains(err.Error(), UnknownElementForTest) {
-		t.Errorf("the refusal %q does not name the element %q", err, UnknownElementForTest)
-	}
-}
-
 // A rebuild whose seed holds more items than ygo decodes in one update (maxUpdateItems) is refused
 // as too large to store, as an append of such an update is (AppendUpdateTx), not failed as a fault:
 // the route answers it 413 CAP_EXCEEDED rather than 500. 160,000 empty list items make about 1.12

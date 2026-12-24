@@ -27,6 +27,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+func historyCarries(history []historyRow, text string) bool {
+	return slices.ContainsFunc(history, func(row historyRow) bool { return bytes.Contains(row.update, []byte(text)) })
+}
+
 func newAdmissionServer(t *testing.T, future bool) (*Service, string, *httptest.Server) {
 	t.Helper()
 	restoreCreatable, err := pmdoc.UseStagedBlockForTest("future", true)

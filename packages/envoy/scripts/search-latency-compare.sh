@@ -15,8 +15,8 @@ command -v python3 >/dev/null || { printf 'python3 is required\n' >&2; exit 1; }
 
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
-(cd "$base_envoy" && go test -c -o "${workdir}/base.test" ./internal/dispatch/api)
-(cd "$head_envoy" && go test -c -o "${workdir}/head.test" ./internal/dispatch/api)
+(cd "$base_envoy" && go test -c -tags testhooks -o "${workdir}/base.test" ./internal/dispatch/api)
+(cd "$head_envoy" && go test -c -tags testhooks -o "${workdir}/head.test" ./internal/dispatch/api)
 
 measure() {
   local round="$1" name="$2" envoy="$3" measured

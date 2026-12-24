@@ -162,7 +162,7 @@ bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # on
 bun test scripts/<file or directory>                         # scripts/ is a workspace of its own, with scripts/package.json
 bun run --cwd packages/contracts gen:api && bunx tsc --noEmit -p scripts/dispatch  # likewise each scripts/ directory with a tsconfig.json
 go -C packages/daemon test ./...                             # the Legion daemon
-go -C packages/envoy test ./...                              # Envoy, Dispatch's server and the Secrets Broker
+go -C packages/envoy test -tags testhooks ./...              # Envoy, Dispatch's server and the Secrets Broker; without the tag none of the module's tagged tests compiles (packages/envoy/README.md)
 go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
 gofmt -l packages/daemon packages/envoy
@@ -183,7 +183,7 @@ added or changed, run by name, such as
 also lets a role compile what it touched there, as one package's `bun run typecheck` does, and
 vet the packages it touched, such as
 `go -C packages/daemon vet -tags e2e ./internal/<package>/`. It sends a whole module's test run,
-vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy test ./...`,
+vet and build, such as `go -C packages/daemon test ./...`, `go -C packages/envoy test -tags testhooks ./...`,
 `go -C packages/daemon vet -tags e2e ./...` and `go -C packages/daemon build ./...`, and a whole
 Postgres-backed package, such as `bun run test` in `packages/dispatch` with `LEGION_TEST_PG_DSN`
 set, to CI. It names no other whole-package

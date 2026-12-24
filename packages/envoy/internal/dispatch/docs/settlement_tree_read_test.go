@@ -75,7 +75,7 @@ func TestTheSettlementTreeReadOfARoomOutsideTheSchemaRefusesItAsTheReadPointDoes
 		},
 		{
 			name:    "newer content",
-			element: UnknownElementForTest,
+			element: "settlement_newer_block",
 			check: func(t *testing.T, what string, err error) {
 				var newer *NewerContentError
 				if !errors.As(err, &newer) {

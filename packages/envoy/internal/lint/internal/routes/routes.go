@@ -278,9 +278,9 @@ func (u Unread) Pos() token.Pos {
 }
 
 // Route is one route the server mounts with its test hooks in, as routes() builds the table of a
-// server whose Deps.TestHooksEnabled is true: a routeDecl at its pattern (v1Route), a test hook
-// at its /api/v1 pattern and at its /api/v2/_test pattern (testHookRoutes), a routeRow at
-// /api/v1, but where its Versions is onlyV2, and at /api/v2 (mountRow).
+// testhooks server whose Deps.TestHooks.Enabled is true: a routeDecl at its pattern (v1Route), a
+// test hook at its /api/v1 pattern and at its /api/v2/_test pattern (testHookRoutes), a routeRow
+// at /api/v1, but where its Versions is onlyV2, and at /api/v2 (mountRow).
 type Route struct {
 	Method      string
 	Pattern     string

@@ -16,7 +16,7 @@ The refusal stands only beside a process that stays live:
 refused, a process logs at WARN which live process refuses it and waits up to the [registry's admission limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) for that process to stop heartbeating, trying again at each [heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), before it exits 1, serving nothing meanwhile (a SIGTERM or Ctrl-C during the wait is a clean stop:
 the process logs `msg="dispatch: stopped while waiting for admission to the registry of live server processes"` at INFO and exits 0).
 So a restart after a kill, whose dead process's row still counts as live, starts once that row lapses, while a live process, heartbeating at the [registry's heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), keeps refusing.
-`DISPATCH_TEST_PROCESS_HEARTBEAT` replaces the [default heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) for an end-to-end test, the live window staying three beats of it, and a deployment never sets it.
+`DISPATCH_TEST_PROCESS_HEARTBEAT` replaces the [default heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) for an end-to-end test, the live window staying three beats of it, and only `dispatchd-test` takes it ([dispatchd-test](/legion/dispatch/server/dispatchd-test/)).
 A process with a minted key therefore refuses beside any live process, and a process refuses beside it;
 processes that share one data directory share its key and start.
 A pod rolled with a changed secret beside pods that hold only the old key refuses the same way, so the roll stalls on the new pod while the old ones keep serving.
@@ -156,10 +156,10 @@ What the two processes share, and what each keeps to itself:
   A targeted message to such a session is queued instead at that moment:
   when neither the listener's registry nor its known-session store holds the session, Dispatch publishes the message on the session's own subject, `notifications.agent.<session>`, under the dedupe key the listener's send would have used, and records the attempt `queued` (`api/message_queue_publish.go`).
   The listener finds no record of the session, waits once for its agent wait (`ENVOY_UNPLACEABLE_RETRY_WINDOW`) and then reports the agent wake, or, for a stopped Legion agent whose project answers, hands the copy to the agent's daemon in place of the wake (the `queueForUnknownSession` comment), and the session reads the copy when it registers again under its id within the stream's 72 hours.
-  When they settle, a process with no NATS (`DISPATCH_NATS_DISABLED=1` without test hooks), a failed publish, a role target, a send whose request set `connected_only`, and a model or thinking switch, which is sent `connected_only` whatever its request says, settle `failed`.
+  When they settle, a process with no NATS (`DISPATCH_NATS_DISABLED=1` in the production build), a failed publish, a role target, a send whose request set `connected_only`, and a model or thinking switch, which is sent `connected_only` whatever its request says, settle `failed`.
   An attempt left unsettled (for example, when a process is killed during the wait) is resumed by the delivery sweep; see [`messages.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/messages.go) and [`envoy_resolve.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/envoy_resolve.go) for send and settlement continuation.
   A receipt timeout is a call the listener did not answer within 5 seconds of its start (`envoy.CallWindow`).
-  A test process can end its listener calls at another moment with `DISPATCH_TEST_ENVOY_CALL_DEADLINE`, an RFC 3339 moment or `none` for no end, for a test that holds a call at its stand-in listener until a fact it waits on; a deployment never sets it.
+  A test process can end its listener calls at another moment with `DISPATCH_TEST_ENVOY_CALL_DEADLINE`, an RFC 3339 moment or `none` for no end, for a test that holds a call at its stand-in listener until a fact it waits on; only `dispatchd-test` takes it.
 
 - Times that one process writes and another compares come from the database's clock, never a host's:
   an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
@@ -774,8 +774,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The stack refuses that Job with `replaceUnderHold`, which would skip the rollout wait.
   The Job uses `pulumi.com/skipAwait=true`, so the apply does not wait for file processing to finish.
 
-The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild ./cmd/dispatch`, in CI `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).
-`packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS whose notification stream the test provisions.
+The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild,testhooks ./cmd/dispatch`, in CI `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`).
+`packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit with `-tags testhooks`, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS whose notification stream the test provisions.
+A previous release from before the tag mounts its hooks only with `DISPATCH_TEST_HOOKS=1`, which the test sets for every process it starts ([dispatchd-test](/legion/dispatch/server/dispatchd-test/)).
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, and races a write of each build on one issue, the previous build's committing first.
 The [document-node tests](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/twobuild_nodes_test.go) describe the removal/create orders each build pairing can run and the node statements each order must leave.
 Where the previous build removes a document's row, as a build before the deleted mark does, the orders cover its removal of a document this build made and a create at the freed address.
@@ -802,6 +803,8 @@ It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 For the owner lock refusal rows (`twobuild_owner_lock_test.go`) `build-dispatch-build.sh` also builds the protocol-0 release `legion-envoy-v30.20.2`, the first-rollout build, with `--commit edb69e0d7588ec037847182e74a04a343a0664c9`: the tests require its dashboard publish and its registration to fail on a migrated database, and require this build's migration to refuse while that release still serves.
 The test ages the build's departure time, and its publish before it, past the hour after that release stops, then starts this build and requires a new boot of the protocol-0 release to be refused at publication.
+That pinned build predates the tag and needs the setting to turn its hooks on.
+The deletion rule is in [dispatchd-test](/legion/dispatch/server/dispatchd-test/).
 That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and `packages/envoy/scripts/dispatch-build-prepare.sh` fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT` of `dispatch-build-pins.txt`).
 The browser target `//packages/dispatch:e2e_cross_build_previous` runs the browser suite's `cross-build.multiprocess` beside the previous release, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 

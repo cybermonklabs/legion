@@ -933,7 +933,7 @@ def query_rules(text):
     attributes; the whole graph's output is tens of megabytes). race is a go_test's race attribute
     (on, off or auto), and '' for a rule with none; wrapped is its env's LEGION_WRAPPED_TEST, which a
     with_tools_test (bazel/tools/defs.bzl) names its wrapped test by, and '' for a rule with none."""
-    lists = ("srcs", "data", "args", "tags", "gotags")
+    lists = ("srcs", "data", "args", "tags")
     rules = {}
     try:
         for line in bazel_patterns.query_lines(text, output="streamed_jsonproto"):

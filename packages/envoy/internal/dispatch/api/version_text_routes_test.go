@@ -359,7 +359,7 @@ func productionGETHandlers() map[string]string {
 
 // TestEveryGETRowIsClassifiedForVersionText holds the classification table (versionTextRoutes) to
 // the production route table ((&server{}).routes(), which excludes test hooks because
-// Deps.TestHooksEnabled is false). A GET row added to the server fails here until someone reads
+// Deps.TestHooks.Enabled is false). A GET row added to the server fails here until someone reads
 // its handler and classes it, and an entry naming a removed route fails too.
 func TestEveryGETRowIsClassifiedForVersionText(t *testing.T) {
 	t.Parallel()

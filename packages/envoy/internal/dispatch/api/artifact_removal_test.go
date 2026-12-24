@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -23,56 +24,6 @@ func removedDocument(t *testing.T, handler http.Handler, artifactID string) {
 	response := removeDocument(t, handler, artifactID)
 	if response.Code != http.StatusNoContent || response.Body.Len() != 0 {
 		t.Fatalf("remove document %s: status=%d body=%s, want 204 and no body", artifactID, response.Code, response.Body.String())
-	}
-}
-
-func markDeleted(t *testing.T, database *store.Store, artifactID string, deleteCount int) {
-	t.Helper()
-	markHistory(t, database, artifactID, "artifact.removed", `mark as (
-		insert into artifact_deletions as d (artifact_id, deleted_at, deleted_by, delete_count)
-		select id, now(), '{"kind":"user","id":"alice"}', $2 from doc
-		on conflict (artifact_id) do update set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by,
-			delete_count = greatest(d.delete_count + 1, excluded.delete_count)
-		returning artifact_id)`, deleteCount)
-}
-
-func unmarkDeleted(t *testing.T, database *store.Store, artifactID string) {
-	t.Helper()
-	markHistory(t, database, artifactID, "artifact.restored", `mark as (
-		update artifact_deletions d set deleted_at = null, deleted_by = null from doc
-		where d.artifact_id = doc.id and $2::int is not null
-		returning d.artifact_id)`, 0)
-}
-
-func markHistory(t *testing.T, database *store.Store, artifactID, eventType, mark string, count int) {
-	t.Helper()
-	var marked string
-	var events int
-	if err := database.Pool.QueryRow(context.Background(), `
-		with doc as (
-			select id, issue_key, kind, name, slug, is_primary, project_key, ref_key, created_at, created_by, session_id
-			from artifacts where id = $1::uuid),
-		issue_seq as (update issues i set last_seq = i.last_seq + 1 from doc where i.key = doc.issue_key
-			returning i.last_seq),
-		doc_seq as (update artifacts a set last_seq = a.last_seq + 1 from doc where a.id = doc.id and doc.issue_key is null
-			returning a.last_seq),
-		`+mark+`,
-		event as (insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
-			select doc.issue_key, case when doc.issue_key is null then doc.id end,
-				coalesce((select last_seq from issue_seq), (select last_seq from doc_seq)), $3,
-				'{"kind":"user","id":"alice"}',
-				jsonb_build_object('artifact', jsonb_build_object('id', doc.id, 'kind', doc.kind, 'name', doc.name,
-					'slug', doc.slug, 'primary', doc.is_primary, 'project', doc.project_key, 'ref_key', doc.ref_key,
-					'versions', null, 'issue_key', doc.issue_key, 'created_at', doc.created_at,
-					'created_by', doc.created_by, 'session_id', doc.session_id)),
-				false, now()
-			from doc returning id)
-		select coalesce((select artifact_id::text from mark), ''), (select count(*)::int from event)
-	`, artifactID, count, eventType).Scan(&marked, &events); err != nil {
-		t.Fatalf("write the %s of the document %s as a build of the marked delete wrote it: %v", eventType, artifactID, err)
-	}
-	if marked != artifactID || events != 1 {
-		t.Fatalf("the %s of the document %s wrote the row of %q and %d events, want its own row and one event", eventType, artifactID, marked, events)
 	}
 }
 
@@ -203,5 +154,55 @@ func TestADeletedDocumentsRefusalNamesWhoAndWhen(t *testing.T) {
 	const want = "artifact design-md (design.md) was deleted by session ses-other at 2026-11-30T14:23:32Z; this Dispatch does not restore documents yet"
 	if body.Error != want {
 		t.Fatalf("the refusal's message is %q, want %q", body.Error, want)
+	}
+}
+
+func markDeleted(t *testing.T, database *store.Store, artifactID string, deleteCount int) {
+	t.Helper()
+	markHistory(t, database, artifactID, "artifact.removed", `mark as (
+		insert into artifact_deletions as d (artifact_id, deleted_at, deleted_by, delete_count)
+		select id, now(), '{"kind":"user","id":"alice"}', $2 from doc
+		on conflict (artifact_id) do update set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by,
+			delete_count = greatest(d.delete_count + 1, excluded.delete_count)
+		returning artifact_id)`, deleteCount)
+}
+
+func unmarkDeleted(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	markHistory(t, database, artifactID, "artifact.restored", `mark as (
+		update artifact_deletions d set deleted_at = null, deleted_by = null from doc
+		where d.artifact_id = doc.id and $2::int is not null
+		returning d.artifact_id)`, 0)
+}
+
+func markHistory(t *testing.T, database *store.Store, artifactID, eventType, mark string, count int) {
+	t.Helper()
+	var marked string
+	var events int
+	if err := database.Pool.QueryRow(context.Background(), `
+		with doc as (
+			select id, issue_key, kind, name, slug, is_primary, project_key, ref_key, created_at, created_by, session_id
+			from artifacts where id = $1::uuid),
+		issue_seq as (update issues i set last_seq = i.last_seq + 1 from doc where i.key = doc.issue_key
+			returning i.last_seq),
+		doc_seq as (update artifacts a set last_seq = a.last_seq + 1 from doc where a.id = doc.id and doc.issue_key is null
+			returning a.last_seq),
+		`+mark+`,
+		event as (insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+			select doc.issue_key, case when doc.issue_key is null then doc.id end,
+				coalesce((select last_seq from issue_seq), (select last_seq from doc_seq)), $3,
+				'{"kind":"user","id":"alice"}',
+				jsonb_build_object('artifact', jsonb_build_object('id', doc.id, 'kind', doc.kind, 'name', doc.name,
+					'slug', doc.slug, 'primary', doc.is_primary, 'project', doc.project_key, 'ref_key', doc.ref_key,
+					'versions', null, 'issue_key', doc.issue_key, 'created_at', doc.created_at,
+					'created_by', doc.created_by, 'session_id', doc.session_id)),
+				false, now()
+			from doc returning id)
+		select coalesce((select artifact_id::text from mark), ''), (select count(*)::int from event)
+	`, artifactID, count, eventType).Scan(&marked, &events); err != nil {
+		t.Fatalf("write the %s of the document %s as a build of the marked delete wrote it: %v", eventType, artifactID, err)
+	}
+	if marked != artifactID || events != 1 {
+		t.Fatalf("the %s of the document %s wrote the row of %q and %d events, want its own row and one event", eventType, artifactID, marked, events)
 	}
 }

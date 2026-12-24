@@ -27,7 +27,7 @@ psql "$LEGION_TEST_PG_DSN" -X -A -t -c "select name || ' = ' || current_setting(
 
 set +e
 DISPATCH_COVERAGE_SCALE_URL="$LEGION_TEST_PG_DSN" \
-  go test -count=1 -v -timeout 3h -run '^TestCoverageStatementScale$' ./internal/dispatch/embedqueue/ 2>&1 | tee "$log"
+  go test -count=1 -v -tags testhooks -timeout 3h -run '^TestCoverageStatementScale$' ./internal/dispatch/embedqueue/ 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}
 set -e
 
@@ -41,7 +41,7 @@ if [ "$serve" = 1 ]; then
   else
     set +e
     DISPATCH_COVERAGE_FILL_URL="$server/$copy?sslmode=disable" \
-      go test -count=1 -v -timeout 3h -run '^TestTheServerFillsTheCoverageCountsAtScale$' ./cmd/dispatch/ 2>&1 | tee "$fill_log"
+      go test -count=1 -v -tags testhooks -timeout 3h -run '^TestTheServerFillsTheCoverageCountsAtScale$' ./cmd/dispatch/ 2>&1 | tee "$fill_log"
     serve_status=${PIPESTATUS[0]}
     set -e
     if ! psql "$LEGION_TEST_PG_DSN" -X -q -v ON_ERROR_STOP=1 -c "drop database if exists $copy"; then

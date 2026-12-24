@@ -825,7 +825,7 @@ It does not change profiles, try a direct GitHub connection, or swap tokens for 
 
 ```sh
 cd packages/envoy
-go test ./cmd/cipher/... ./cmd/cipher-helper/...
+go test -tags testhooks ./cmd/cipher/... ./cmd/cipher-helper/...
 ```
 
 To exercise the pilot socket with both stock clients on Linux, set

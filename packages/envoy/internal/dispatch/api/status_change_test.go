@@ -2730,11 +2730,11 @@ var statusChangeFixtures = filepath.Join("testdata", "status-change")
 // and after one (conflict-midway.json), and a stale expected_sequence (stale.json). Each file is
 // the answer's status and body, every value that differs between runs written as a placeholder
 // (normalizeAskReplyFixture).
-// `go -C packages/envoy test -count=1 -run '^TestStatusChangeAnswersMatchTheirFixtures$' ./internal/dispatch/api -update`
+// `go -C packages/envoy test -tags testhooks -count=1 -run '^TestStatusChangeAnswersMatchTheirFixtures$' ./internal/dispatch/api -update`
 // rewrites them.
 func TestStatusChangeAnswersMatchTheirFixtures(t *testing.T) {
 	t.Parallel()
-	const rewrite = "go -C packages/envoy test -count=1 -run '^TestStatusChangeAnswersMatchTheirFixtures$' ./internal/dispatch/api -update"
+	const rewrite = "go -C packages/envoy test -tags testhooks -count=1 -run '^TestStatusChangeAnswersMatchTheirFixtures$' ./internal/dispatch/api -update"
 	rig := newStatusChangeRig(t, true)
 	type answer struct {
 		name     string

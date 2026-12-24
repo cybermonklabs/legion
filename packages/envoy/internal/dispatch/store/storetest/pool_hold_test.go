@@ -81,7 +81,7 @@ func fatalOf(t *testing.T, call func(t testing.TB)) string {
 // (an event trigger on login needs a superuser); the hold reaches only this binary's admin logins
 // (their application_name, adminApplicationName). Run it alone, so no later row of the binary runs
 // past the connect end while the held drops fill the pool, until 20 s past that end, and fails:
-// STORETEST_POOL_HOLD=1 go test -timeout 90s -run '^TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool$'.
+// STORETEST_POOL_HOLD=1 go test -tags testhooks -timeout 90s -run '^TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool$'.
 // TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld is the row CI runs for
 // the same bound.
 func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing.T) {

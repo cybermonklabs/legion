@@ -821,7 +821,7 @@ plans() {
   step "run TestExcerptStatementPlans from the head tree on the database, the $side side"
   set +e
   (cd "$head_tree/packages/envoy" && DISPATCH_BENCH_DATABASE_URL="$database_url" \
-    go test -count=1 -v -timeout 2h -run '^TestExcerptStatementPlans$' ./internal/dispatch/refs/) 2>&1 | tee "$output"
+    go test -count=1 -v -tags testhooks -timeout 2h -run '^TestExcerptStatementPlans$' ./internal/dispatch/refs/) 2>&1 | tee "$output"
   status=${PIPESTATUS[0]}
   set -e
   ((status == 0)) || fail "TestExcerptStatementPlans failed (status $status); $output holds its output"
@@ -1198,7 +1198,7 @@ repair_plans() {
   step "explain actual production generic/ready insertions with bound values and forced generic plans"
   if (cd "$head_tree/packages/envoy" &&
     DISPATCH_BENCH_DATABASE_URL="$MEASUREMENT_DSN" DISPATCH_EXCERPT_REPAIR_PLANS=1 \
-      go test -count=1 -v -run '^TestExcerptStatementPlans$' ./internal/dispatch/refs/) 2>&1 | tee "$output"; then
+      go test -count=1 -v -tags testhooks -run '^TestExcerptStatementPlans$' ./internal/dispatch/refs/) 2>&1 | tee "$output"; then
     statuses=("${PIPESTATUS[@]}")
   else
     statuses=("${PIPESTATUS[@]}")

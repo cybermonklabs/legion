@@ -112,7 +112,7 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	}
 	var dispatchEnv []string
 	if options.seedStagedDocuments {
-		dispatchEnv = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
+		dispatchEnv = []string{"DISPATCH_TEST_CREATE_STAGED=1"}
 	}
 	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: githubURL, env: dispatchEnv})
 	r := &doneByChecksRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: scratch,
@@ -145,7 +145,7 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	if options.seedStagedDocuments {
 		r.dispatch.stop()
 		r.dispatch.env = slices.DeleteFunc(r.dispatch.env, func(entry string) bool {
-			return entry == "DISPATCH_TEST_HOOKS=1" || entry == "DISPATCH_TEST_CREATE_STAGED=1"
+			return entry == "DISPATCH_TEST_CREATE_STAGED=1"
 		})
 		r.dispatch.start()
 	}

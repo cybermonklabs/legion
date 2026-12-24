@@ -97,7 +97,7 @@ func TestV2RouteTour(t *testing.T) {
 	t.Run("every-route-has-a-step", func(t *testing.T) {
 		t.Parallel()
 		routes := map[string]bool{}
-		for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		for _, route := range (&server{deps: Deps{TestHooks: TestHooks{Enabled: true}}}).routes() {
 			if route.v2Bound() {
 				routes[route.Method+" "+route.Pattern] = true
 			}

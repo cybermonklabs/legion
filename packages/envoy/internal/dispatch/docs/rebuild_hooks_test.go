@@ -6,6 +6,9 @@ import (
 	"context"
 	"testing"
 
+	"errors"
+	"strings"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -31,5 +34,24 @@ func TestARebuildFromAVersionHoldingAnElementThisBuildCannotCreateRestoresIt(t *
 	}
 	if text, err := service.Text(context.Background(), artifactID); err != nil || text != staged {
 		t.Fatalf("the rebuilt document reads %q (%v), want the version's %q", text, err, staged)
+	}
+}
+
+// A rebuild from the latest saved version reads markdown the request did not send. A version that
+// holds an element this build does not know, which a newer build wrote during a release, is newer
+// content (ErrDocNewerContent), as every read of the document is, and not invalid markdown of the
+// caller's. Nothing is replaced.
+func TestARebuildFromAVersionHoldingNewerContentIsRefusedAsNewerContent(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before\n")
+	newer := "before\n\n:::" + UnknownElementForTest + "{#newer-1}\nWritten by a newer build.\n:::\n"
+	service := storeLatestVersion(t, database, artifactID, newer)
+	_, _, err := rebuildDocument(t, service, artifactID, nil)
+	if !errors.Is(err, ErrDocNewerContent) || errors.Is(err, ErrInvalidMarkdown) {
+		t.Fatalf("rebuild from a version holding newer content: %v, want ErrDocNewerContent and not ErrInvalidMarkdown", err)
+	}
+	if !strings.Contains(err.Error(), UnknownElementForTest) {
+		t.Errorf("the refusal %q does not name the element %q", err, UnknownElementForTest)
 	}
 }

@@ -1,6 +1,10 @@
+//go:build testhooks
+
 package main
 
-import "testing"
+import (
+	"testing"
+)
 
 // TestEveryCauseOfAFullRegistrationTakesTheFullPath runs one row for each member of
 // registrationCauses, named by the cause, and fails for a member with no planting row in causeRows

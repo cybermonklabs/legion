@@ -179,6 +179,8 @@ build:race --@rules_go//go/config:race
 # (packages/daemon/internal/core/lean/cores.bzl) build their go_test targets with the tag leancopy,
 # which links the Lean copies, through a transition of their own, so none of them has a
 # configuration here.
+# bazel/go/defs.bzl's CONFIGURED_TAGS lists each tag configured below, so an envoy module test keeps
+# it beside testhooks; //.github/scripts:go_build_tags_test fails when the two lists differ.
 build:basebuild --@rules_go//go/config:tags=basebuild
 build:e2e --@rules_go//go/config:tags=e2e
 build:memory --@rules_go//go/config:tags=memory

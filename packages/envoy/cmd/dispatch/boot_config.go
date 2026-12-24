@@ -57,7 +57,6 @@ type bootConfig struct {
 	SignInDomain               string
 	NATSDisabled               bool
 	NATSReplicas               int
-	TestHooksEnabled           bool
 	SettleDelay                time.Duration
 	MarkWait                   time.Duration
 	UnrecordedMarkTTL          time.Duration

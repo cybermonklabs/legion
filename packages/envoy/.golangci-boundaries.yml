@@ -7,7 +7,9 @@
 #
 # which runs `dispatch-modules check`, then fills a copy of this file in a temporary directory and
 # runs golangci-lint run -c <copy> over the patterns that `go run ./cmd/dispatch-modules patterns`
-# prints. Lint with that command: golangci-lint run with this file itself loads no module rule.
+# prints, twice: untagged, which reads the production build and its !testhooks twins, and with
+# --build-tags testhooks, which reads the test hooks' files. Lint with that command: golangci-lint
+# run with this file itself loads no module rule.
 #
 # Any finding fails that target. The root .golangci.yml is the quality
 # report's, which only reports; this file is the one that blocks.

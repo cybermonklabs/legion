@@ -8,8 +8,10 @@
 # Generated from committed OpenAPI entries; image builds generate their own copies.
 packages/contracts/schemas/dispatch-openapi.json
 packages/contracts/schemas/dispatch-openapi-v2.json
+packages/contracts/schemas/dispatch-openapi-test-hooks.json
 packages/contracts/src/dispatch-api.generated.ts
 packages/contracts/src/dispatch-api-v2.generated.ts
+packages/contracts/src/dispatch-api-test-hooks.generated.ts
 *.log
 # An operator's untracked environment files (.env, .env.local and the like, which .gitignore
 # ignores anywhere), at the root and under every directory a COPY takes whole.

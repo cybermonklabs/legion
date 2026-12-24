@@ -16,7 +16,7 @@ The deployment supplies the Job's image, resources and result storage; this scri
 
 - For `task-form`, nine named task-progress tests in `internal/dispatch/docs` cover recounts, late counts, cancellation, changed versions, bounded transactions and retries after a lock clears.
   It also runs `TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays` in `internal/dispatch/api` and `TestSeedOnTheSchemaBeforeTheTaskProgressRulesTable` in `cmd/dispatch-seed`.
-  `dispatch_task_form_go_rows NAME PACKAGE TEST...` builds one anchored `-run "^(A|B)$"` pattern from the test names and runs `go test` from `packages/envoy` with `-count=1 -v`.
+  `dispatch_task_form_go_rows NAME PACKAGE TEST...` builds one anchored `-run "^(A|B)$"` pattern from the test names and runs `go test -tags testhooks` from `packages/envoy` with `-count=1 -v`.
   It records `NAME`, requires each named top-level test's own pass line through `lib/go-tests-passed.sh` as `NAME-passed`, and refuses any skip line as `NAME-no-skips`.
 
 - For `drawing`, every Chromium row of `e2e/task-comment-drawing.e2e.ts`, its iPhone inbox-question row, and every row of `e2e/task-comment-drawing.multiprocess.e2e.ts` with two processes of this tree (`DISPATCH_E2E_PROCESSES=2`).

@@ -357,21 +357,6 @@ func requireResolvedDecisionAndCopy(t *testing.T, handler http.Handler, database
 	requireLiveText(t, handler, copied, `#close-decision state="resolved" copied_from="`+decision+`"`)
 }
 
-func versionMarkdowns(t *testing.T, database *store.Store, document string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `
-		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 order by number
-	`, document)
-	if err != nil {
-		t.Fatalf("read the versions of %s: %v", document, err)
-	}
-	markdowns, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the versions of %s: %v", document, err)
-	}
-	return markdowns
-}
-
 func awaitRequests(t *testing.T, requests *sync.WaitGroup, start chan struct{}, what string) {
 	t.Helper()
 	answered := make(chan struct{})
@@ -427,4 +412,19 @@ func awaitLockWaiters(t *testing.T, database *store.Store, count int) {
 func awaitAnswer(t *testing.T, answered <-chan *httptest.ResponseRecorder, what string) *httptest.ResponseRecorder {
 	t.Helper()
 	return testwait.Receive(t, what+" to answer", answered)
+}
+
+func versionMarkdowns(t *testing.T, database *store.Store, document string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 order by number
+	`, document)
+	if err != nil {
+		t.Fatalf("read the versions of %s: %v", document, err)
+	}
+	markdowns, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the versions of %s: %v", document, err)
+	}
+	return markdowns
 }

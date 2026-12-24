@@ -50,9 +50,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 
 	var agentStream agentstream.Source
 	if natsClient == nil {
-		if boot.TestHooksEnabled {
-			agentStream = testHookAgentStream()
-		}
+		agentStream = testHookAgentStream()
 		if agentStream == nil {
 			slog.Info("dispatch: agent conversation relay off: it needs NATS")
 		}
@@ -67,13 +65,12 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	}
 
 	var agentPublisher api.AgentPublisher
-	switch {
-	case natsClient != nil:
+	if natsClient != nil {
 		agentPublisher = natsClient
-	case boot.TestHooksEnabled:
-		agentPublisher = api.NewAgentPublishRecorder()
-		slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
-	default:
+	} else {
+		agentPublisher = testHookAgentPublisher()
+	}
+	if agentPublisher == nil {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 	state.natsClient = natsClient

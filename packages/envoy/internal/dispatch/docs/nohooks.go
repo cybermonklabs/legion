@@ -1,0 +1,30 @@
+//go:build !testhooks
+
+package docs
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/clock"
+)
+
+type roomSettleDue struct{}
+
+func (*roomSettleDue) arm(clock.Clock, time.Duration) {}
+
+type settleSeams struct{}
+
+func (*settleSeams) afterLock(string) {}
+
+func (*settleSeams) beforeStart(string) {}
+
+func (*settleSeams) afterVersionWrite(string) error { return nil }
+
+func (*testHooks) nameSettlement(context.Context, pgx.Tx) error { return nil }
+
+func countDocumentRender(string) {}
+
+func countBlockReadBack() {}

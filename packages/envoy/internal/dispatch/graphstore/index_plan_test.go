@@ -112,8 +112,8 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 //
 //	cd packages/envoy
 //	run='^TestEveryCurrentStoreReadRunsThroughTheTupleIndexes$'
-//	go test -count=1 -v -run "$run" ./internal/dispatch/graphstore/ >small.txt
-//	go test -overlay overlay.json -count=1 -v -run "$run" ./internal/dispatch/graphstore/ >million.txt
+//	go test -tags testhooks -count=1 -v -run "$run" ./internal/dispatch/graphstore/ >small.txt
+//	go test -tags testhooks -overlay overlay.json -count=1 -v -run "$run" ./internal/dispatch/graphstore/ >million.txt
 //	shape() {
 //		grep -E 'under force|->|^\s+(Limit|Sort|Merge Append|Gather|Index|Bitmap|Seq|Parallel|Incremental|Unique|Hash|Nested|Result|Subquery|Append|WindowAgg|Aggregate)' "$1" |
 //			grep -v -E 'Sort Key|Sort Method|Index Cond|Index Searches|Recheck|Filter|Buffers|Workers|Rows Removed|Full-sort|Presorted' |

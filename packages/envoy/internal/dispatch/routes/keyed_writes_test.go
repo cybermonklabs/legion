@@ -70,11 +70,11 @@ func newKeyedCensusContext(t *testing.T, devSignIn bool) *AppContext {
 	t.Helper()
 	people := newMemoryPeople()
 	options := AppContextOptions{
-		SigningKey:       testSigningKey,
-		People:           people,
-		Identity:         identity.HeaderIdentity{People: people},
-		Lifetime:         t.Context(),
-		TestHooksEnabled: true,
+		SigningKey: testSigningKey,
+		People:     people,
+		Identity:   identity.HeaderIdentity{People: people},
+		Lifetime:   t.Context(),
+		TestHooks:  everyRouteHooks(),
 	}
 	if devSignIn {
 		options.Sessions = &memorySessionStore{}

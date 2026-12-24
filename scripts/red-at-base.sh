@@ -305,6 +305,17 @@ build_program() {
   ((status == 0)) || refuse "the tool could not build its $2 (its build is above)"
 }
 
+module_tags() {
+  local dir=$1 tags
+  shift
+  tags=$(IFS=,; printf '%s' "$*")
+  case ${dir#./}/ in
+  packages/envoy/infra/*) ;;
+  packages/envoy/*) tags=${tags:+$tags,}testhooks ;;
+  esac
+  [[ -z $tags ]] || printf '%s\n' -tags "$tags"
+}
+
 check_base_package() {
   local dir=$1 files with=''
   shift
@@ -364,8 +375,9 @@ missing_symbols() {
 }
 
 check_line_driver() {
-  local dir=$1 lacks
-  run_logged "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -c -tags e2e -gcflags=-e -o /dev/null .
+  local dir=$1 lacks tags
+  mapfile -t tags < <(module_tags "$dir" e2e)
+  run_logged "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -c "${tags[@]}" -gcflags=-e -o /dev/null .
   ((status != 0)) || return 0
   if grep -q -E 'redeclared|other declaration of' -- "$log"; then
     result="NO-TEST"$'\t'"the e2e driver in $dir declares one name twice, which no list of files can avoid: $(first_error)"
@@ -373,7 +385,7 @@ check_line_driver() {
   fi
   lacks="$(missing_symbols)"
   ((${#lacks} <= 600)) || lacks="${lacks:0:600}..."
-  result="BUILD-FAILED"$'\t'"the e2e driver in $dir (go test -c -tags e2e) does not build with the line's files${lacks:+; what the base lacks: $lacks}: $(first_error)"
+  result="BUILD-FAILED"$'\t'"the e2e driver in $dir (go test -c ${tags[*]}) does not build with the line's files${lacks:+; what the base lacks: $lacks}: $(first_error)"
 }
 
 bun_verdict() {
@@ -544,13 +556,15 @@ for i in "${!kinds[@]}"; do
   drivers=()
   if [[ $kind == go ]]; then
     remove_changed_tests "$dir"
-    check_base_package "$dir"
+    mapfile -t line_tags < <(module_tags "$dir")
+    check_base_package "$dir" "${line_tags[@]}"
   elif [[ $kind == e2e ]]; then
     mapfile -t drivers < <(e2e_packages "${files[@]}")
     remove_changed_tests "${drivers[@]}"
     for driver in "${drivers[@]}"; do
       [[ -z $result ]] || break
-      check_base_package "$driver" -tags e2e
+      mapfile -t driver_tags < <(module_tags "$driver" e2e)
+      check_base_package "$driver" "${driver_tags[@]}"
     done
   fi
   if [[ -z $result ]]; then
@@ -558,7 +572,7 @@ for i in "${!kinds[@]}"; do
     mirror_installed_packages
     case $kind in
     go)
-      run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 -run "$test" .
+      run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 "${line_tags[@]}" -run "$test" .
       result="$("$go_reader" "$test" "$status" <"$log")" || result=''
       echo "   exit $status" >&2
       ;;

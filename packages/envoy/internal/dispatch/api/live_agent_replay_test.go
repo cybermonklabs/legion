@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -377,4 +379,37 @@ func sessionLeaves(t *testing.T, rig *replayRig) {
 	if data := agentFrameOf(t, again, agentEventResponder); data != `{"v":1,"responding":false}` {
 		t.Fatalf("the view opened again after the session left has data %s, want the responder answer of false", data)
 	}
+}
+
+func agentFrameOf(t *testing.T, stream *gatedStream, event string) string {
+	t.Helper()
+	frame, ok := stream.next(t, "the "+event+" of agent").(LiveAgentFrame)
+	if !ok || frame.Sub != "agent" || frame.Event != event {
+		t.Fatalf("frame = %+v, want the %s of agent", frame, event)
+	}
+	return string(frame.Data)
+}
+
+func endedReasonOf(t *testing.T, frame any, sub string) string {
+	t.Helper()
+	ended, ok := frame.(LiveEnded)
+	if !ok || ended.Sub != sub {
+		t.Fatalf("frame = %+v, want the end of %s", frame, sub)
+	}
+	return ended.Reason
+}
+
+func armedCountAt(fake *clocktest.Fake, at time.Time) int {
+	count := 0
+	for _, armed := range fake.Armed() {
+		if armed.Equal(at) {
+			count++
+		}
+	}
+	return count
+}
+
+func paddedFrame(seq, size int) agentstream.Frame {
+	head := fmt.Sprintf(`{"seq":%d,"pad":"`, seq)
+	return agentstream.Frame(head + strings.Repeat("x", size-len(head)-len(`"}`)) + `"}`)
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -935,4 +936,13 @@ func rowsNamingNoNode(t *testing.T, database *store.Store, document string) (blo
 		t.Fatalf("count the rows of document %s that name no node: %v", document, err)
 	}
 	return blocks, links
+}
+
+func signingKeyFingerprints(t *testing.T) []string {
+	t.Helper()
+	keys, err := auth.ParseSigningKeys(processestest.MainProcessSigningKey)
+	if err != nil {
+		t.Fatalf("parse signing key %q: %v", processestest.MainProcessSigningKey, err)
+	}
+	return keys.Fingerprints()
 }

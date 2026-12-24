@@ -1,4 +1,4 @@
-//go:build memory
+//go:build memory && testhooks
 
 package main
 
@@ -131,8 +131,11 @@ type memoryServer struct {
 }
 
 func init() {
-	if os.Getenv(memoryTestServeEnv) == "1" && os.Getenv(memoryTestCollectEnv) == "1" {
-		collectOnSignal()
+	if os.Getenv(memoryTestServeEnv) == "1" {
+		testHooksOff = true
+		if os.Getenv(memoryTestCollectEnv) == "1" {
+			collectOnSignal()
+		}
 	}
 }
 

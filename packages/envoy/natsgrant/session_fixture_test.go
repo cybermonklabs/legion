@@ -39,7 +39,7 @@ func renderSessionFixture(t *testing.T, fixture sessionFixture) []byte {
 // The committed fixture is natsgrant.Session of its placeholder id, element for element, so the Bun
 // rows that start a server from it hold a session to the grant the auth service gives one, and it
 // is the bytes renderSessionFixture writes. A change to the grant, or a hand edit of the file, is
-// red here until the fixture is written again: go test -run
+// red here until the fixture is written again: go test -tags testhooks -run
 // TestTheSessionGrantFixtureIsNatsgrantSession ./natsgrant/ -update.
 func TestTheSessionGrantFixtureIsNatsgrantSession(t *testing.T) {
 	grant, err := natsgrant.Session(sessionFixtureID)
@@ -53,7 +53,7 @@ func TestTheSessionGrantFixtureIsNatsgrantSession(t *testing.T) {
 	var committed sessionFixture
 	readJSON(t, sessionFixturePath, &committed)
 	require.NotEmpty(t, committed.Publish, "%s holds no publish list, so it says nothing about the grant", sessionFixturePath)
-	const rewrite = "write it again with `go test -run TestTheSessionGrantFixtureIsNatsgrantSession ./natsgrant/ -update`"
+	const rewrite = "write it again with `go test -tags testhooks -run TestTheSessionGrantFixtureIsNatsgrantSession ./natsgrant/ -update`"
 	require.Equal(t, want, committed,
 		"%s is not natsgrant.Session(%q): "+rewrite+", and run the Bun rows that read it (packages/envoy-client/test/nats-server.ts, sessionGrantConfig)",
 		sessionFixturePath, sessionFixtureID)
