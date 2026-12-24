@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -65,6 +66,10 @@ const backlinkDefinitionsLock = `select pg_catalog.pg_advisory_xact_lock(pg_cata
 
 const backlinkRetireAfter = `interval '7 days'`
 
+var backlinkCountBegin = "begin isolation level repeatable read; " + store.StatementTimeoutSetting(backlinkCountStatementTimeout)
+
+var errBacklinkCountCut = errors.New("the backlink count's statement bound ended its count")
+
 // ErrBacklinkCatalogMoved is a count pass refused because the catalog no longer reads as the
 // definition was registered over: issue_backlink_count_fingerprint_of over the lists of the build
 // the definition was made of differs from the definition's catalog_fingerprint, or the definition
@@ -97,6 +102,8 @@ type BacklinkWorker struct {
 	fillWake *backlinkBroadcast
 
 	markDelay time.Duration
+
+	cut map[string]bool
 
 	at func(ctx context.Context, point backlinkPoint, tx pgx.Tx, issue string) error
 }
@@ -145,7 +152,7 @@ func (w *BacklinkWorker) logger() *slog.Logger {
 
 // BacklinkPass is what one pass did: how many raw marks it took, and of the issues it listed as
 // owed a count, how many it counted and how many it left for a later pass, held by another
-// worker's claim or refused by a commit after its snapshot.
+// worker's claim, refused by a commit after its snapshot, or ended by the count's statement bound.
 type BacklinkPass struct {
 	Taken, Counted, Skipped int
 	// More says the pass listed a whole batch of owed issues and counted some, so more may be
@@ -274,7 +281,9 @@ func (w *BacklinkWorker) overdue(ctx context.Context) (bool, error) {
 // definition, a batch per distribution, then takes every pending raw mark of the worker's own
 // definition, a batch per take pass, and then counts each issue the definition owes a count, the
 // oldest debt first, up to a batch of them, one count pass each, leaving each whose oldest pending
-// issue mark is younger than the worker's mark delay (markDelay).
+// issue mark is younger than the worker's mark delay (markDelay). An issue whose count the count's
+// statement bound ended (SQLSTATE 57014) keeps its marks, and the pass goes on to the next issue;
+// the worker counts that issue after the others at each of its later passes until it counts it.
 func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 	var pass BacklinkPass
 	for {
@@ -317,6 +326,18 @@ func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 	if err != nil {
 		return pass, fmt.Errorf("list the issues backlink count definition %s owes a count: %w", w.Definition, err)
 	}
+	if len(w.cut) > 0 {
+		ahead := make([]owedIssue, 0, len(issues))
+		var behind []owedIssue
+		for _, issue := range issues {
+			if w.cut[issue.key] {
+				behind = append(behind, issue)
+			} else {
+				ahead = append(ahead, issue)
+			}
+		}
+		issues = append(ahead, behind...)
+	}
 	for _, issue := range issues {
 		if ripe := issue.oldest.Add(w.markDelay).Sub(issue.now); ripe > 0 {
 			if pass.Young == 0 || ripe < pass.Ripe {
@@ -326,12 +347,19 @@ func (w *BacklinkWorker) Pass(ctx context.Context) (BacklinkPass, error) {
 			continue
 		}
 		counted, err := w.count(ctx, issue.key)
-		if err != nil {
+		switch {
+		case errors.Is(err, errBacklinkCountCut):
+			if w.cut == nil {
+				w.cut = map[string]bool{}
+			}
+			w.cut[issue.key] = true
+			pass.Skipped++
+		case err != nil:
 			return pass, err
-		}
-		if counted {
+		case counted:
+			delete(w.cut, issue.key)
 			pass.Counted++
-		} else {
+		default:
 			pass.Skipped++
 		}
 	}
@@ -452,7 +480,8 @@ func (w *BacklinkWorker) count(ctx context.Context, issue string) (bool, error) 
 	if err := w.makeClaim(ctx, issue); err != nil {
 		return false, err
 	}
-	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	began := time.Now()
+	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: backlinkCountBegin})
 	if err != nil {
 		return false, fmt.Errorf("count the backlinks of %s: %w", issue, err)
 	}
@@ -460,14 +489,16 @@ func (w *BacklinkWorker) count(ctx context.Context, issue string) (bool, error) 
 	if err := w.reach(ctx, backlinkCountBegun, tx, issue); err != nil {
 		return false, err
 	}
-	return w.countAndLog(ctx, tx, issue)
+	return w.countAndLog(ctx, tx, issue, began)
 }
 
-func (w *BacklinkWorker) countAndLog(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+func (w *BacklinkWorker) countAndLog(ctx context.Context, tx pgx.Tx, issue string, began time.Time) (bool, error) {
 	counted, err := w.countIn(ctx, tx, issue)
 	switch {
 	case err != nil && backlinkRetry(err):
 		return false, nil
+	case err != nil && w.boundCut(err, issue, began):
+		return false, errBacklinkCountCut
 	case err != nil || !counted.claimed:
 		return false, err
 	}
@@ -491,6 +522,16 @@ func (w *BacklinkWorker) countAndLog(ctx context.Context, tx pgx.Tx, issue strin
 		return true, err
 	}
 	return true, nil
+}
+
+func (w *BacklinkWorker) boundCut(err error, issue string, began time.Time) bool {
+	state := store.ReadSQLState(err)
+	if !state.Is(pgerrcode.QueryCanceled) || !strings.Contains(state.PgError().Message, "statement timeout") {
+		return false
+	}
+	w.logger().Warn("dispatch: backlink count cut by its statement bound", "process", w.Process, "definition", w.Definition,
+		"issue", issue, "duration", time.Since(began), "bound", backlinkCountStatementTimeout)
+	return true
 }
 
 func (w *BacklinkWorker) notifyRelease(ctx context.Context, issue string) error {

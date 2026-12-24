@@ -74,9 +74,14 @@ const backlinkFillEndedSQL = `select fill_ended_at is not null from public.issue
 //     passes, which let their claims go as they commit or as their process ends, or by the hold,
 //     and each round reads every issue's links again (backlinkFillRankSQL), so it runs one only
 //     once something it skipped may be free;
-//   - after a round that failed, which it logs, or whose end a later commit refused (endFill), and
-//     only then, a wait that starts at backlinkRetryFirst and doubles with each such round in a row
-//     up to backlinkRetryMax.
+//   - after a round that failed, which it logs, whose end a later commit refused (endFill), or that
+//     counted nothing and left an issue whose count, or whose wait at the fill's gate, the count's
+//     statement bound ended, and only then, a wait that starts at backlinkRetryFirst and doubles
+//     with each such round in a row up to backlinkRetryMax.
+//
+// A round goes on past an issue whose count, or whose wait at the fill's gate, the count's
+// statement bound ended (SQLSTATE 57014), which keeps its marks and has no count stored, so a later
+// round counts it.
 //
 // The end of each round that counted an issue, each of whose counts committed and let its issue's
 // claim go, wakes a mark loop whose last pass skipped an issue a claim held (RunBacklinkMarks), as
@@ -118,7 +123,7 @@ func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity, passes int
 			case round.counted > 0:
 				retry.Reset()
 				continue
-			case round.refused:
+			case round.refused || round.cut > 0:
 				again = time.After(retry.Next())
 			default:
 				retry.Reset()
@@ -137,7 +142,7 @@ func RunBacklinkFill(ctx context.Context, identity *BacklinkIdentity, passes int
 }
 
 type backlinkFillRound struct {
-	counted        int
+	counted, cut   int
 	ended, refused bool
 }
 
@@ -164,14 +169,15 @@ func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRoun
 	passCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	cursor := &backlinkFillCursor{issues: issues}
-	var counted atomic.Int64
+	var counted, cut atomic.Int64
 	var failure error
 	var failed sync.Once
 	var running sync.WaitGroup
 	for range passes {
 		running.Go(func() {
-			n, err := w.fillPass(passCtx, passes, cursor)
+			n, m, err := w.fillPass(passCtx, passes, cursor)
 			counted.Add(int64(n))
+			cut.Add(int64(m))
 			if err != nil {
 				failed.Do(func() {
 					failure = err
@@ -181,7 +187,7 @@ func (w *BacklinkWorker) fill(ctx context.Context, passes int) (backlinkFillRoun
 		})
 	}
 	running.Wait()
-	round.counted = int(counted.Load())
+	round.counted, round.cut = int(counted.Load()), int(cut.Load())
 	if failure != nil {
 		return round, failure
 	}
@@ -315,32 +321,35 @@ const (
 	backlinkFillNoSlot backlinkFillTry = iota
 	backlinkFillSkipped
 	backlinkFillCounted
+	backlinkFillCut
 )
 
-func (w *BacklinkWorker) fillPass(ctx context.Context, slots int, cursor *backlinkFillCursor) (int, error) {
-	counted := 0
+func (w *BacklinkWorker) fillPass(ctx context.Context, slots int, cursor *backlinkFillCursor) (int, int, error) {
+	counted, cut := 0, 0
 	for !cursor.done() {
 		woken := w.fillWake.wait()
 		try, err := w.fillCount(ctx, slots, cursor)
 		if err != nil {
-			return counted, err
+			return counted, cut, err
 		}
 		switch try {
 		case backlinkFillCounted:
 			counted++
+		case backlinkFillCut:
+			cut++
 		case backlinkFillNoSlot:
 			backOff := time.NewTimer(backlinkFillBackOff)
 			select {
 			case <-ctx.Done():
 				backOff.Stop()
-				return counted, ctx.Err()
+				return counted, cut, ctx.Err()
 			case <-woken:
 			case <-backOff.C:
 			}
 			backOff.Stop()
 		}
 	}
-	return counted, nil
+	return counted, cut, nil
 }
 
 const backlinkSerialSQL = `set local max_parallel_workers_per_gather = 0`
@@ -350,7 +359,8 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 	if err != nil {
 		return 0, err
 	}
-	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	began := time.Now()
+	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: backlinkCountBegin})
 	if err != nil {
 		return 0, fmt.Errorf("begin a fill pass of backlink count definition %s: %w", w.Definition, err)
 	}
@@ -375,6 +385,10 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 			return backlinkFillSkipped, nil
 		}
 		if _, err := tx.Exec(ctx, backlinkFillGateSQL, backlinkFillSlotNamespace, w.Definition); err != nil {
+			if w.boundCut(err, next.key, began) {
+				cursor.skip(next.key)
+				return backlinkFillCut, nil
+			}
 			return 0, fmt.Errorf("wait for the fill gate of backlink count definition %s: %w", w.Definition, err)
 		}
 		var taken int
@@ -407,8 +421,10 @@ func (w *BacklinkWorker) fillCount(ctx context.Context, slots int, cursor *backl
 	if stored {
 		return backlinkFillSkipped, nil
 	}
-	counted, err := w.countAndLog(ctx, tx, issue)
+	counted, err := w.countAndLog(ctx, tx, issue, began)
 	switch {
+	case errors.Is(err, errBacklinkCountCut):
+		return backlinkFillCut, nil
 	case err != nil:
 		return 0, err
 	case counted:

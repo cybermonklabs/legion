@@ -1,7 +1,7 @@
 ---
 title: Issue backlink count
 parent: dispatch-refs
-depends_on: [dispatch-duty, dispatch-store]
+depends_on: {dispatch-duty: build, dispatch-store: build}
 paths: [packages/envoy/internal/dispatch/refs/backlink_credential_rule.txt]
 ---
 
@@ -17,6 +17,10 @@ The worker turns such a node into the issues that cite it in its own snapshot, a
 The mark loop, the fill and the sweep of every definition claim an issue through its one claim row, which no mark touches, so no two passes of any process or definition count one issue at once (`TestTwoWorkersNeverCountOneIssueAtOnce`).
 A count pass counts every part of its issue in one REPEATABLE READ snapshot, and stores them and deletes exactly the marks it read at one commit, so a stop before the commit leaves every mark for the next pass.
 The claim is an update of the claim row, so a pass whose snapshot is older than another pass's commit is refused at the claim, and a count never replaces a count of a later snapshot (`TestAnEarlierSnapshotNeverReplacesALaterCount`).
+
+Each count pass, the wait of the fill's alone count at its gate included, and each comparison of the sweep run in a transaction that bounds its statements at the bound the issue read's own count has (`backlinkCountStatementTimeout`), set in its begin by `store.StatementTimeoutSetting`, since a count of the largest issues can rightly run past the role's default (`store.RoleStatementTimeout`); the ranks, the distribution, the takes, the probes and every other statement keep that default (`TestTheCountsTransactionsRunUnderTheCountsBound`, `TestTheFillsAloneCountWaitsAtItsGateUnderTheCountsBound`).
+A count or comparison that bound ends (SQLSTATE 57014 with Postgres's message of a statement timeout, not of a cancel by request) is logged once with its issue and how long it ran, and its pass goes on to the next issue, so one slow issue holds back no other: the issue keeps its marks and stays owed, the mark loop counts it after the other issues of each later pass until it counts it, the fill tries it again in a later round, and the sweep leaves it uncompared, as it leaves an issue another worker's claim holds (`TestACountTheBoundCutsLeavesItsIssueOwedAndThePassGoesOn`, `TestTheFillMovesPastACountTheBoundCuts`, `TestTheSweepGoesOnPastAComparisonTheBoundCuts`, `TestOnlyAStatementTimeoutIsACut`).
+Any other error, a cancel, a missing function or a lost connection among them, says something about the process's state rather than one issue, so it still ends the pass (`TestAnyOtherErrorOfACountStillEndsThePass`, `TestTheFillHoldsAtMostNPassesAcrossProcesses`).
 
 A reader's stored count is the issue's empty part plus the reader's author part plus its credential part, read in one lookup of the issue's rows by the keys the keys function answers, a part with no row counting 0.
 That sum is what the count statement answers that reader (`TestEveryStoredReadAnswersQOfItsReader`, `TestTheStoredReadAnswersEachCase`).
@@ -39,7 +43,7 @@ The fill counts every issue its definition holds no count of, those with the mos
 N bounds the fill's count passes across every process of a definition, so the database carries at most N of them whatever the number of processes; the passes that follow marks are not among them (`TestTheFillHoldsAtMostNPassesAcrossProcesses`).
 
 Once a day, under one lease across the processes, the sweep compares every stored part of every issue with what the count statement answers now, the issues with the most links first, and marks and logs each issue a part of which differs; it stores nothing (`TestSweep`).
-A sweep that stops does not serve the day, and the next try compares every issue again (`TestASweepThatFailedAtAnIssueIsTriedAgainInTheSameDayUntilItEnds`).
+A sweep that stops does not serve the day, and the next try compares every issue again (`TestASweepThatFailedAtAnIssueIsTriedAgainInTheSameDayUntilItEnds`); a comparison the count's bound ends does not stop it.
 
 The daily sweep is within the rule that a timer only checks liveness: it rescans for what no change source can name, a mark lost after its write committed, as R11 requires.
 Its other two timers check liveness at constant cost: the mark loop's probe reads one index entry, the oldest mark more than a second old, and the identity loop's hourly read reads only the catalog-row stamp and whether the keys function exists, for DDL run outside any migration.

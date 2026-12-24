@@ -48,7 +48,9 @@ const (
 // definition, a lease another process holds, or a lease or record it could not read, it tries
 // again after backlinkSweepRetry, in the same period, until one attempt serves it. After an
 // attempt the definition's unended fill held, it tries again at the fill's end, or after
-// backlinkSweepRetry where that comes first.
+// backlinkSweepRetry where that comes first. A sweep leaves an issue whose comparison the count's
+// statement bound ended (SQLSTATE 57014), as it leaves one another worker's claim holds, and goes
+// on, so that issue does not stop it.
 func RunBacklinkSweep(ctx context.Context, identity *BacklinkIdentity, leases duty.Leases) {
 	runBacklinkSweepOn(ctx, clock.Real(), identity, leases)
 }
@@ -249,7 +251,8 @@ func (w *BacklinkWorker) sweepIssue(ctx context.Context, issue string) (bool, in
 	if err := w.makeClaim(ctx, issue); err != nil {
 		return false, 0, nil, err
 	}
-	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	began := time.Now()
+	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: backlinkCountBegin})
 	if err != nil {
 		return false, 0, nil, fmt.Errorf("sweep the backlink count of %s: %w", issue, err)
 	}
@@ -263,6 +266,8 @@ func (w *BacklinkWorker) sweepIssue(ctx context.Context, issue string) (bool, in
 	}
 	switch {
 	case err != nil && backlinkRetry(err):
+		return false, 0, nil, nil
+	case err != nil && w.boundCut(err, issue, began):
 		return false, 0, nil, nil
 	case err != nil:
 		return false, 0, nil, err

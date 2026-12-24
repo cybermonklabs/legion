@@ -42,7 +42,13 @@ body: |-
   run beside the fill's counts. The fill counts its largest issues, those of 20,000 links or more
   up to 228,000 links in all, one at a time across every process with no other count of the fill
   beside them. The fill and the sweep plan no parallel worker, and a write that changes
-  nothing the count reads runs no mark insert. Each process logs and records once a minute the age of its oldest unacknowledged
+  nothing the count reads runs no mark insert. Each count of the worker, the fill and the sweep,
+  and the wait of the fill's one-at-a-time count for the counts beside it, runs under the 170 s
+  statement timeout the issue read's own count has, not the server role's 30 s default; a count
+  that timeout ends is logged with its issue and how long it ran and keeps its marks, the pass,
+  round or sweep goes on, the worker and the fill try that issue again after the others, and the
+  sweep leaves it as it leaves an issue another worker holds, so one slow issue holds back no
+  other. Each process logs and records once a minute the age of its oldest unacknowledged
   mark (`envoy_dispatch_backlink_mark_oldest_seconds`). A process opens one connection more for
   the sweep's lease and one for the socket's relay, 138 in all. On `envoy-infra:gcp:Dispatch`'s
   default database tier, 500 connections less PostgreSQL's 3 reserved slots leave 497, which admit

@@ -70,6 +70,10 @@ two servers never count one issue at once, since each count takes that issue's o
   The count takes the issue's `issue_backlink_count_claims` row with `for update skip locked`, checks the full fingerprint in its own transaction, and acknowledges the marks it read at the count's commit.
   Changed parts, including a first stored count, take the next generation, notify `dispatch_issue_backlink_counts`, and log `dispatch: backlink count stored` with `process`, `definition`, `issue`, `generation`, `oldest_mark_at`, `claimed_at`, and `committed_at`.
   Unchanged parts keep their generation and `counted_at`, send no count notice, and log `dispatch: backlink count unchanged` with the same fields.
+  Every statement of a count's transaction runs under a statement timeout of 170 s, the one the issue read's own count has, rather than the server role's default of 30 s, which the loop's other statements keep.
+  A count that timeout ends logs, at WARN, `dispatch: backlink count cut by its statement bound` with `process`, `definition`, `issue`, `duration` (how long the count ran) and `bound`; the issue keeps its marks, so the queue line below still counts them, and the pass goes on to the next issue.
+  Each later pass of that server counts the issue after the other issues it lists, until it counts it; a restart forgets this, and the issue leads by its oldest mark again.
+  Any other failed count ends the pass, which is retried as above.
 
 - **The fill.**
   After a deploy whose definition has no stored counts, the first deploy of this count among them, each server counts every issue that has none, the issues with the most links first, beside the mark loop.
@@ -85,6 +89,8 @@ two servers never count one issue at once, since each count takes that issue's o
   That stretch is computed over every issue, stored or not, so a server that starts mid-fill finds the same one.
   The mark loop and the sweep take no slot.
   A round that counts nothing, its issues held by other counts or by the test hold, waits for the next count or release notice, a server leaving the registry (a claim its connection held is let go with no notice), or the hold's release; after the fill ends, the process runs no round until the registration of a definition it did not hold wakes it.
+  Each count of the fill, and the wait of a count it makes one at a time for the counts running beside it, run under the mark loop's 170 s timeout; a count or a wait that timeout ends is logged as the mark loop logs it, the round goes on to the next issue, and a later round counts that issue.
+  After a round that counted nothing but left such an issue, the next round starts a second later, then twice as long each time up to a minute.
 
 - **The report.**
   Once a minute each server reports how long the oldest mark of its definition has waited for its count, whether or not a mark waits:
@@ -129,6 +135,7 @@ two servers never count one issue at once, since each count takes that issue's o
   The sweep holds a lease-pool connection named `backlink-count-sweep` for its whole pass and records served periods in `duty_passes`.
   Its ranking of the issues and each comparison run with `max_parallel_workers_per_gather = 0`, as the fill's counts do, so the sweep takes no parallel worker, and less CPU, from the reads it runs beside.
   After the issues, it compares keys with stored parts that no longer name an issue; it also leaves any issue whose claim another worker holds.
+  Each comparison runs under the mark loop's 170 s timeout; one that timeout ends is logged as the mark loop logs it and its issue left, as an issue whose claim another worker holds is, so the sweep goes on, completes and serves the day.
   Its record fields are `last_sweep_started_at` and `last_sweep_ended_at`, and `first_sweep_started_at` and `first_sweep_ended_at` for the first completed sweep.
 
 So while two versions with two definitions serve one database, each keeps its own counts and marks, and neither deletes a mark the other still needs.
