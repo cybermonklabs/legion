@@ -252,6 +252,7 @@ go_test(
         "workspace_read_claim_test.go",
         "workspace_work_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/sandbox/sandbox_test.tsv",
     check = ":memory_guard_kill_retry_check",  # keep
     data = glob(["testdata/**"]) + [
         "//:deploy/kubernetes/operator-route/pod.yml",  # keep
@@ -358,7 +359,6 @@ go_test(
         "@io_k8s_client_go//tools/clientcmd",
         "@io_k8s_client_go//util/flowcontrol",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/runtime/sandbox/sandbox_test.tsv",
 )
 
 # keep

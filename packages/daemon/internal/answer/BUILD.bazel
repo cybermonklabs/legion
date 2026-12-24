@@ -49,6 +49,7 @@ go_test(
         "tools_test.go",
     ],
     args = ["-test.parallel=5"],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/answer/answer_test.tsv",
     embed = [":answer"],
     env_inherit = ["LEGION_TEST_OMP"],  # keep
     race = "on",  # keep
@@ -86,5 +87,4 @@ go_test(
         ],
         "//conditions:default": [],
     }),
-    case_caps = {"answer_test": "//bazel/casecap/fragments:packages/daemon/internal/answer/answer_test.tsv", "answer_test_shard_2": "//bazel/casecap/fragments:packages/daemon/internal/answer/answer_test_shard_2.tsv"},
 )

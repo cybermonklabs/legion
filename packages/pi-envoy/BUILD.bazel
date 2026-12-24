@@ -236,12 +236,12 @@ bun_test(
         "-t",
         "'NATS path freezes'",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_stall.tsv",
     data = _STACK_DATA,
     env = _STACK_ENV,
     overlay = API_GENERATED,
     script = None,
     tools = ["envoy_stack"],
-    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_stall.tsv",
 )
 
 bun_test(

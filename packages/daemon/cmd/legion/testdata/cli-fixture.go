@@ -18,6 +18,9 @@ func init() {
 		fmt.Fprintln(os.Stderr, "legion CLI fixture: resolve executable:", err)
 		os.Exit(2)
 	}
+	if _, err := os.Stat(self + ".exec"); err == nil {
+		beforeForwardExec = func() { _, _ = os.ReadFile(self + ".exec") }
+	}
 	path := self + ".deadline"
 	data, err := os.ReadFile(path)
 	if err == nil && len(data) != 0 {

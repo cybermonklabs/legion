@@ -91,6 +91,7 @@ A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and r
 The check does not prevent Go tests from writing forged runner frames to standard output. Bun's static timeout check does not see unimported global test registrations; their runtime case cap still applies. A plain shell test that invokes a Go fixture binary directly has only its whole-target time limit.
 
 `bazel/test-inventory.sh` compares the list with the trusted change base and with the targets' declarations. When lowering or removing an exception, update the public test's `case_caps` fragment at `bazel/casecap/fragments/<package>/<target>.tsv` at the same time. If its last row is gone, remove the fragment and the declaration. The central list is not a test input, and one case-cap edit does not change unrelated tests' declared inputs.
+A test split into public shards or parts named `<target>_shard_<n>` keeps one set of rows and one fragment under `<target>`, which every shard declares: a case keeps its cap in whichever shard runs it, and a row is stale only when no shard of `<target>` has the case.
 Remove stale rows when deleting statically enumerated cases. The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.
 
 ## What a test's deadline does when it passes

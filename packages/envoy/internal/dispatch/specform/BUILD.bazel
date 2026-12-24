@@ -59,6 +59,7 @@ go_test(
         "-test.skip",
         anchored(COUNTED),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specform/specform_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":specform"],
     deps = [
@@ -69,7 +70,6 @@ go_test(
         "//packages/envoy/testgo",
         "@com_github_reearth_ygo//crdt",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/specform/specform_test.tsv",
 )
 
 # keep

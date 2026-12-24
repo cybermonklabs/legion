@@ -54,9 +54,13 @@ from pathlib import Path
 # or only a build against a patched dependency does (odatrace: its files call hooks that only
 # the copy of nats-server packages/envoy/scripts/forced-order.sh patches declares, so no vet
 # against the module's own nats-server compiles them; that script's go test is where they are
-# compiled).
+# compiled), or only a build of an older revision does (the composed_*_writer tags: their
+# files are harnesses scripts/e2e/composed-workflows.sh copies into an archive of an older
+# revision and builds there, and they do not compile against the current tree).
 # Passing one as a tag would make a constraint on it true where the toolchain makes it false.
-NOT_TAGS = frozenset({"unix", "cgo", "gc", "gccgo", "race", "msan", "asan", "ignore", "boringcrypto", "odatrace", "leanlink"})
+NOT_TAGS = frozenset({"unix", "cgo", "gc", "gccgo", "race", "msan", "asan", "ignore", "boringcrypto", "odatrace", "leanlink",
+                      "composed_review_hold_writer", "composed_v87_plan_writer", "composed_v87_preplan_writer",
+                      "composed_v87_seal_writer"})
 NOT_TAG_PATTERN = re.compile(r"go1\.\d+|goexperiment\..+")
 # The GOOS and GOARCH values go/build knows beyond `go tool dist list`'s ports (its syslist):
 # names a constraint can use that are platforms, so never tags.

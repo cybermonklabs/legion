@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_test")
 go_test(
     name = "seed-issue-shape_test",
     srcs = ["seed_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cmd/seed-issue-shape/seed-issue-shape_test.tsv",
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/dispatch/events",
@@ -14,5 +15,4 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/cmd/seed-issue-shape/seed-issue-shape_test.tsv",
 )

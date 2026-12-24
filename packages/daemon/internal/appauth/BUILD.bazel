@@ -50,6 +50,7 @@ go_test(
         "tokencommand_role_test.go",
         "tokencommand_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/appauth/appauth_test.tsv",
     embed = [":appauth"],
     tags = ["x86_64"],
     deps = [
@@ -66,5 +67,4 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/githubrate",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/appauth/appauth_test.tsv",
 )

@@ -37,6 +37,7 @@ go_test(
         "session_test.go",
         "socks5_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/natscred/natscred_test.tsv",
     deadline = 300,  # keep
     embed = [":natscred"],
     race = "on",  # keep
@@ -67,5 +68,4 @@ go_test(
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/natscred/natscred_test.tsv",
 )
