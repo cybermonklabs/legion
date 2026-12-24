@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Resolve a runtime handle of a session request to its brief, checkout target and the reports it takes as input, for the Legion daemon of the issue's project on its own broker token (legion-status). Another caller, and a handle Dispatch does not hold, is 404 ISSUE_NOT_FOUND.",
+    "description": "Resolve a runtime handle of a session request to its brief, checkout target and the reports it takes as input. A handle Dispatch does not hold is 404 ISSUE_NOT_FOUND.",
     "operationId": "getApiV2RuntimeHandlesByHandle",
     "parameters": [
       {
