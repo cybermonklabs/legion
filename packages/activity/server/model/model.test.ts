@@ -448,8 +448,13 @@ test("a readonly WAL connection sees the old snapshot during publication and adv
         expect(reader.db.query("SELECT issue_key FROM issues").get()).toEqual({
           issue_key: "DEMO-2",
         });
-        expect(warmReader.activityPointsFor(after.id)).toBeUndefined();
+        // The worker loads the new generation's points on its first read of it, and keeps them
+        // when an old cursor asks for the old generation.
+        const fresh = warmReader.activityPointsFor(after.id);
+        expect(fresh).toBeDefined();
+        expect(fresh?.get("good")?.has("old") ?? false).toBe(false);
         expect(warmReader.activityPointsFor(before.id)).toBeUndefined();
+        expect(warmReader.activityPointsFor(after.id)).toBe(fresh);
       } finally {
         warmReader.close();
       }

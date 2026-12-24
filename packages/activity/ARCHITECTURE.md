@@ -50,7 +50,7 @@ The Timeline indexes hold packed activity timestamps.
 They carry the generation ID so a rollback writer cannot leave stale indexes active.
 The reader uses the raw activity rows until the writer prepares indexes for the saved generation.
 At startup each read worker loads the saved generation's compact activity timestamps before it takes a request.
-After a new generation publishes, it reads the new timestamp arrays from SQLite.
+After a new generation publishes, each worker loads that generation's timestamps on its first read of it (about 0.5 s), so later reads use them too; before this, reads after a publish fell back to SQLite and the all-projects seven days took 1.2 s instead of 0.63 s.
 The Timeline surface prepares issue bucket counts for exact one-day and seven-day windows at publish time.
 Other windows use the indexed points without changing the requested bucket boundaries.
 A session belongs to an issue, experiment, project or all projects for its observed span: the first to the last time the generation records for it in its transcript span, its activity points and, when the generation counts its work, its counted intervals.

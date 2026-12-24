@@ -70,11 +70,16 @@ function readModel(db: Database, preload = false): ReadModel {
   const prepared = db.query<{ id: string }, []>(
     "SELECT generation_id AS id FROM timeline_index_generation"
   );
+  // The points of `generation`, if it is the saved generation and its indexes are prepared. In a
+  // transaction of its own, so the check and the load read one snapshot.
+  const load = db.transaction((generation: string) => {
+    if (read.get()?.id !== generation || prepared.get()?.id !== generation) return undefined;
+    return { id: generation, points: loadActivityPoints(db) };
+  });
   let loaded = preload
-    ? db.transaction(() => {
+    ? (() => {
         const current = read.get();
-        if (!current || prepared.get()?.id !== current.id) return undefined;
-        return { id: current.id, points: loadActivityPoints(db) };
+        return current ? load(current.id) : undefined;
       })()
     : undefined;
   return {
@@ -82,9 +87,14 @@ function readModel(db: Database, preload = false): ReadModel {
     current: () => read.get(),
     failure: () => failure.get()?.refreshError ?? null,
     hasTimelineIndexes: (generation) => prepared.get()?.id === generation,
+    // A worker loads the points of each new generation on its first read of it, so reads after a
+    // publish use the packed points too. A read of an older generation keeps the cache.
     activityPointsFor(generation) {
-      if (loaded?.id !== generation) loaded = undefined;
-      return loaded?.points;
+      if (loaded?.id === generation) return loaded.points;
+      if (!preload) return undefined;
+      const fresh = load(generation);
+      if (fresh) loaded = fresh;
+      return fresh?.points;
     },
     close: () => db.close(),
   };
