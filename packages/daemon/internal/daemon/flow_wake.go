@@ -48,12 +48,26 @@ func (w *workflowRuntime) wakeAtFlowDeadlines(ctx context.Context) {
 			if !at.Equal(armed) || !at.Equal(w.flowWake.next()) {
 				continue
 			}
+			id := fmt.Sprintf("flow-deadline:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
+			if _, err := intake.ApplyFact(ctx, w.pool, "flow-deadline", id, intake.FlowDeadline{At: at}, w.handlers...); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				retry := clock.Now().Add(flowDeadlineRetry)
+				w.log.Warn("apply the admission pass at a delivery age-out failed; it is applied again", "deadline", at, "retry_at", retry, "error", err)
+				if timer != nil {
+					timer.Stop()
+				}
+				timer = clock.At(retry, func() {
+					select {
+					case fired <- at:
+					case <-ctx.Done():
+					}
+				})
+				continue
+			}
 			w.flowWake.fired(at)
 			armed = time.Time{}
-			id := fmt.Sprintf("flow-deadline:%s:%s:%d", w.dispatchProject, w.bootID, at.UnixNano())
-			if _, err := intake.ApplyFact(ctx, w.pool, "flow-deadline", id, intake.FlowDeadline{At: at}, w.handlers...); err != nil && ctx.Err() == nil {
-				w.log.Warn("apply the admission pass at a delivery age-out failed", "deadline", at, "error", err)
-			}
 		}
 	}
 }
