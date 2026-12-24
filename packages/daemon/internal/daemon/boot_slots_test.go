@@ -190,6 +190,8 @@ const checkStateSerialsFenceMigration = 20261223131850
 
 const bootFixtureLastMigration = 20261223125516
 
+const pullRequestSentReadMigration = 20261223191225
+
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
@@ -214,14 +216,20 @@ func migrateBeforeDaemonTaskWritesRemoval(t *testing.T, st *store.Store, version
 	if cut < 0 {
 		t.Fatalf("no embedded migration has version %d", bootFixtureLastMigration)
 	}
-	applyMigrationsByHand(t, st, slices.DeleteFunc(all[:cut+1], func(migration migrations.Migration) bool {
+	set := slices.DeleteFunc(all[:cut+1], func(migration migrations.Migration) bool {
 		switch migration.Version {
 		case treeFenceMigration, sharedReturnReportsFenceMigration, blockerMergeReadsMigration, workerEventsFenceMigration, flowRunsMigration:
 			return true
 		default:
 			return slices.Contains(versions, migration.Version)
 		}
-	}))
+	})
+	for _, migration := range all[cut+1:] {
+		if migration.Version == pullRequestSentReadMigration && !slices.Contains(versions, migration.Version) {
+			set = append(set, migration)
+		}
+	}
+	applyMigrationsByHand(t, st, set)
 }
 
 func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migration) {
