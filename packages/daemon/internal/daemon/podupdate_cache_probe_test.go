@@ -82,13 +82,24 @@ func (r *podUpdateCacheRuntime) holdNextCheck() (entered <-chan struct{}, answer
 
 func (r *podUpdateRig) walkAway() <-chan struct{} {
 	r.t.Helper()
+	var mu sync.Mutex
+	ended := false
+	r.t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		ended = true
+	})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		r.s.walkFrom(r.ctx, func() []supervise.Claim {
 			claims, err := snapshotClaims(r.ctx, r.st, r.sup.project)
 			if err != nil {
-				r.t.Errorf("read the claims for the walk: %v", err)
+				mu.Lock()
+				if !ended {
+					r.t.Errorf("read the claims for the walk: %v", err)
+				}
+				mu.Unlock()
 			}
 			return claims
 		})
