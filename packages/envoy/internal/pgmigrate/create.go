@@ -344,7 +344,8 @@ func (s *stmt) createFunction(i int) error {
 		return nil
 	}
 	closeArgs := s.closing(fn.to)
-	f := CreateFunction{Name: fn.name, Args: s.functionArgs(fn.to+1, closeArgs)}
+	f := CreateFunction{Name: fn.name}
+	f.Args, f.copiesType = s.functionArgs(fn.to+1, closeArgs)
 	body, parsedBody := -1, false
 	for j := closeArgs + 1; j < len(s.toks); j++ {
 		switch {
@@ -417,10 +418,12 @@ func (s *stmt) createFunction(i int) error {
 	})
 }
 
-// functionArgs is CreateFunction.Args of the parameters from up to to.
-func (s *stmt) functionArgs(from, to int) string {
+// functionArgs is CreateFunction.Args of the parameters from up to to, and whether one of those
+// parameters copies a column's type (%type).
+func (s *stmt) functionArgs(from, to int) (string, bool) {
 	modes := map[string]bool{"in": true, "out": true, "inout": true, "variadic": true}
 	var args []string
+	copies := false
 	for _, item := range s.items(from, to) {
 		end := item.to
 		for i := item.from; i < item.to; i++ {
@@ -451,8 +454,9 @@ func (s *stmt) functionArgs(from, to int) string {
 			continue
 		}
 		args = append(args, t.identity())
+		copies = copies || t.pct
 	}
-	return strings.Join(args, ", ")
+	return strings.Join(args, ", "), copies
 }
 
 // pgType is a type name as PostgreSQL's grammar reads it: int reads int4, double precision float8.
@@ -464,11 +468,13 @@ type pgType struct {
 }
 
 // identity is the type as CreateFunction.Args writes it: each part of its name as quotedPart writes
-// it, its schema where written but the pg_catalog and public a type name may carry, then %type, and
-// [] for an array.
+// it, its schema where written, but a pg_catalog, and a public before a name no pg_catalog type
+// bears, then %type, and [] for an array. An unqualified name reaches pg_catalog's type of its name
+// before public's, so public.int4, the row type of a table of public named int4, is a type apart
+// from int4.
 func (t pgType) identity() string {
 	parts := t.parts
-	if len(parts) == 2 && (parts[0] == "pg_catalog" || parts[0] == "public") {
+	if len(parts) == 2 && (parts[0] == "pg_catalog" || parts[0] == "public" && !catalogTypeNames[parts[1]]) {
 		parts = parts[1:]
 	}
 	quoted := make([]string, len(parts))

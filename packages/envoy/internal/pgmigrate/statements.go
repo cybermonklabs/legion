@@ -264,12 +264,30 @@ type PlaceholderConstraint struct {
 // call can be followed.
 type CreateFunction struct {
 	Name     RelationName
-	Args     string // the type of each in, inout or variadic parameter as the grammar reads it (int reads int4), with its schema where written and [] for an array, each name part bare where it is a plain lower-case identifier and else double-quoted with each " doubled (quotedPart), comma-separated, names, defaults and out columns left out: an overload's identity
+	Args     string // the type of each in, inout or variadic parameter as the grammar reads it (int reads int4), with its schema where written, but pg_catalog, and public before a name no pg_catalog type bears, and [] for an array, each name part bare where it is a plain lower-case identifier and else double-quoted with each " doubled (quotedPart), comma-separated, names, defaults and out columns left out
 	Language string // lower case: plpgsql and sql are read; another language is not
 	Body     string
 	// refusal is a rule of AnySizeRefusal its text meets: its own set option of
 	// standard_conforming_strings.
 	refusal anySize
+	// copiesType says that a parameter's type is written as a column's (%type), which names the
+	// type the column has when the definition runs, so Args cannot say which type it is.
+	copiesType bool
+}
+
+// Overload is the identity of a function's overload, under which a later definition replaces an
+// earlier one, as CREATE OR REPLACE does. It is only compared.
+type Overload struct{ definition CreateFunction }
+
+// Overload is f's identity: its name and Args, or, where a parameter copies a column's type, f's
+// whole definition, since two definitions of one such Args, around a change of the column's type,
+// can define two overloads. Such a definition then replaces, and is replaced by, only a definition
+// of its own text, whose body reads as its own.
+func (f CreateFunction) Overload() Overload {
+	if f.copiesType {
+		return Overload{f}
+	}
+	return Overload{CreateFunction{Name: f.Name, Args: f.Args}}
 }
 
 func (DML) isStatement()                   {}
@@ -611,9 +629,9 @@ func readFunctionBody(f CreateFunction) (statementReader, error) {
 // matches a definition of that name in any schema, and an unqualified definition matches a call
 // of that name qualified by any schema, since search_path decides either; a qualified call matches
 // a qualified definition only of its schema; it gives every overload it holds (the last definition
-// of each Args), and none for a name no earlier migration defines, which is not read. A call whose
-// name is a placeholder is returned as an error, which every caller (the guard and store's
-// later-migrations rule) refuses.
+// of each CreateFunction.Overload), and none for a name no earlier migration defines, which is not
+// read. A call whose name is a placeholder is returned as an error, which every caller (the guard
+// and store's later-migrations rule) refuses.
 func FollowCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
 	return new(FunctionBodies).FollowCalls(calls, define)
 }
@@ -658,7 +676,7 @@ func (b *FunctionBodies) read(f CreateFunction) bodyReading {
 // FollowCalls is the package's FollowCalls, reading each body through b.
 func (b *FunctionBodies) FollowCalls(calls []RelationName, define func(RelationName) []CreateFunction) ([]FollowedStatement, error) {
 	var followed []FollowedStatement
-	read := map[CreateFunction]bool{}
+	read := map[Overload]bool{}
 	var follow func([]RelationName) error
 	follow = func(calls []RelationName) error {
 		for _, call := range calls {
@@ -666,7 +684,7 @@ func (b *FunctionBodies) FollowCalls(calls []RelationName, define func(RelationN
 				return fmt.Errorf("a call of a function an execute template names with %s, whose body no check can read", call.Placeholder)
 			}
 			for _, f := range define(call) {
-				identity := CreateFunction{Name: f.Name, Args: f.Args}
+				identity := f.Overload()
 				if read[identity] {
 					continue
 				}
@@ -703,16 +721,15 @@ func (n RelationName) String() string {
 }
 
 // DefinedBelow is the define of the text callers (store's later-migrations rule):
-// for a called name, the last CreateFunction of each Args that a migration of set below version
-// defines, matched by name as FollowCalls says. The guard's define reads the catalog and the run's
-// pending text instead. A migration whose text the reader refuses defines nothing here: Postgres
-// refuses that text too, so no database holds what it defines.
+// for a called name, the last CreateFunction of each CreateFunction.Overload that a migration of
+// set below version defines, matched by name as FollowCalls says. The guard's define reads the
+// catalog and the run's pending text instead. A migration whose text the reader refuses defines
+// nothing here: Postgres refuses that text too, so no database holds what it defines.
 func DefinedBelow(set []Migration, version int) func(RelationName) []CreateFunction {
 	ordered := slices.Clone(set)
 	slices.SortStableFunc(ordered, func(a, b Migration) int { return a.Version - b.Version })
-	type overload struct{ schema, name, args string }
-	last := map[overload]CreateFunction{}
-	var order []overload
+	last := map[Overload]CreateFunction{}
+	var order []Overload
 	for _, m := range ordered {
 		if m.Version >= version {
 			break
@@ -731,7 +748,7 @@ func DefinedBelow(set []Migration, version int) func(RelationName) []CreateFunct
 			if !ok || !f.Name.Known() {
 				continue
 			}
-			key := overload{f.Name.Schema, f.Name.Name, f.Args}
+			key := f.Overload()
 			if _, seen := last[key]; !seen {
 				order = append(order, key)
 			}
@@ -741,8 +758,8 @@ func DefinedBelow(set []Migration, version int) func(RelationName) []CreateFunct
 	return func(call RelationName) []CreateFunction {
 		var found []CreateFunction
 		for _, key := range order {
-			if key.name == call.Name && (call.Schema == "" || key.schema == "" || key.schema == call.Schema) {
-				found = append(found, last[key])
+			if f := last[key]; f.Name.Name == call.Name && (call.Schema == "" || f.Name.Schema == "" || f.Name.Schema == call.Schema) {
+				found = append(found, f)
 			}
 		}
 		return found

@@ -75,23 +75,20 @@ const catalogDefinitionsQuery = `select p.proname::text, p.oid::text, pg_get_fun
 		and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
 	order by p.proname, p.oid`
 
-// overloadKey is one overload of a function of public: its name and its arguments' types
-// (CreateFunction.Args).
-type overloadKey struct{ name, args string }
-
-// overloads is each function of public the guard follows a call to, by overload: the catalog's
-// definition of each function a recorded migration defines, replaced or joined, statement by
-// statement of the run, by each pending migration's definitions.
+// overloads is each function of public the guard follows a call to, by overload
+// (pgmigrate.CreateFunction.Overload): the catalog's definition of each function a recorded
+// migration defines, replaced or joined, statement by statement of the run, by each pending
+// migration's definitions.
 type overloads struct {
-	order []overloadKey
-	defs  map[overloadKey]pgmigrate.CreateFunction
+	order []pgmigrate.Overload
+	defs  map[pgmigrate.Overload]pgmigrate.CreateFunction
 }
 
 func (o *overloads) add(f pgmigrate.CreateFunction) {
 	if !inPublic(f.Name) {
 		return
 	}
-	key := overloadKey{f.Name.Name, f.Args}
+	key := f.Overload()
 	if _, ok := o.defs[key]; !ok {
 		o.order = append(o.order, key)
 	}
@@ -107,8 +104,8 @@ func (o *overloads) define(call pgmigrate.RelationName) []pgmigrate.CreateFuncti
 	}
 	var found []pgmigrate.CreateFunction
 	for _, key := range o.order {
-		if key.name == call.Name {
-			found = append(found, o.defs[key])
+		if f := o.defs[key]; f.Name.Name == call.Name {
+			found = append(found, f)
 		}
 	}
 	return found
@@ -126,7 +123,7 @@ const catalogDefinitionReads = 3
 // that migration may have made it again under a new oid, which only a later snapshot lists, so the
 // statement runs again, up to catalogDefinitionReads times, until it reads every definition it lists.
 func catalogOverloads(ctx context.Context, q pgmigrate.Querier, run pgmigrate.Locking, name string, names []string) (*overloads, error) {
-	o := &overloads{defs: map[overloadKey]pgmigrate.CreateFunction{}}
+	o := &overloads{defs: map[pgmigrate.Overload]pgmigrate.CreateFunction{}}
 	if len(names) == 0 {
 		return o, nil
 	}

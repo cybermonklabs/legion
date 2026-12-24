@@ -1682,7 +1682,11 @@ func TestTheAllowListAdmitsExactlyItsEntries(t *testing.T) {
 // calls another included, and from the definition a pending migration below the caller gives,
 // which replaces the catalog's overload of the same arguments (the catalog's integer and the text's
 // int are one) or adds one, and refuses the call at any size where a body it reaches runs a
-// statement other than a data statement. Each catalog body that builds is written outside the
+// statement other than a data statement. The row type of a table of public named int4, which a
+// written public.int4 names, is a type apart from integer, which int4 alone names. A definition
+// whose parameter copies a column's type (%type) replaces no other definition, since the column's
+// type can change between two of them, so the guard follows a landed text's such definition, which
+// it admits as written, beside a later one. Each catalog body that builds is written outside the
 // runner over a recorded migration's harmless one, since the guard refuses a pending definition of
 // it at any size. A call whose bodies run data statements alone applies.
 func TestTheGuardFollowsCatalogAndPendingDefinitions(t *testing.T) {
@@ -1690,7 +1694,12 @@ func TestTheGuardFollowsCatalogAndPendingDefinitions(t *testing.T) {
 	const (
 		ibK         = `create function ib_k(integer) returns void language plpgsql as $k$ begin perform 1; end $k$`
 		ibKBuilding = `create or replace function ib_k(integer) returns void language plpgsql as $k$ begin create index if not exists things_k on things (n); end $k$`
+		ibKHarmless = `returns void language plpgsql as $k$ begin perform 1; end $k$`
+		// ibKCopies is a landed text: ib_k(integer), whose body builds, then ib_kt.n made text.
+		ibKCopies = "create function ib_k(ib_kt.n%type) returns void language plpgsql as $k$ begin create index if not exists things_k on things (n); end $k$;\n" +
+			"alter table ib_kt alter column n type text"
 	)
+	landedCopies := pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, ibKCopies), Landed: true, Reason: "a landed text"}}
 	var rows []guardRow
 	for _, row := range []guardRow{
 		{name: "(a) a begin atomic body that calls a body that builds", before: []string{
@@ -1710,6 +1719,35 @@ func TestTheGuardFollowsCatalogAndPendingDefinitions(t *testing.T) {
 			direct:  []string{`create or replace function ib_k(integer[]) returns void language plpgsql as $k$ begin create index if not exists things_k on things (n); end $k$`},
 			pending: []string{`create function ib_k("int4[]") returns void language plpgsql as $k$ begin perform 1; end $k$`, "select ib_k(array[1])"},
 			refused: []string{"a call of ib_k", "create index on things", pendingName(1), guardBeforeMerge + fixCalledBody}},
+		{name: "(f) a pending harmless overload of public.int4, of a table named int4, beside the catalog's integer overload that builds",
+			before: []string{"create table int4 (a integer)", ibK}, direct: []string{ibKBuilding},
+			pending: []string{"create function ib_k(public.int4) " + ibKHarmless, "select ib_k(1)"},
+			refused: []string{"a call of ib_k", "create index on things", pendingName(1), guardBeforeMerge + fixCalledBody}},
+		{name: "(f) control: a pending harmless overload of a table of another name",
+			before: []string{"create table ib_rowk (a integer)", ibK}, direct: []string{ibKBuilding},
+			pending: []string{"create function ib_k(public.ib_rowk) " + ibKHarmless, "select ib_k(1)"},
+			refused: []string{"a call of ib_k", "create index on things", pendingName(1), guardBeforeMerge + fixCalledBody}},
+		{name: "(f) control: a pending redefinition of the catalog's integer overload spelled int4, beside a table named int4",
+			before: []string{"create table int4 (a integer)", ibK}, direct: []string{ibKBuilding},
+			pending: []string{"create or replace function ib_k(int4) " + ibKHarmless, "select ib_k(1)"}},
+		{name: "(g) the catalog's harmless overload of public.int4, of a table named int4, beside its integer overload that builds",
+			before: []string{"create table int4 (a integer)", ibK, "create function ib_k(public.int4) " + ibKHarmless}, direct: []string{ibKBuilding},
+			pending: []string{"select ib_k(1)"},
+			refused: []string{"a call of ib_k", "create index on things", pendingName(0), guardBeforeMerge + fixCalledBody}},
+		{name: "(g) control: the catalog's harmless overload of a table of another name",
+			before: []string{"create table ib_rowk (a integer)", ibK, "create function ib_k(public.ib_rowk) " + ibKHarmless}, direct: []string{ibKBuilding},
+			pending: []string{"select ib_k(1)"},
+			refused: []string{"a call of ib_k", "create index on things", pendingName(0), guardBeforeMerge + fixCalledBody}},
+		{name: "(h) a pending harmless ib_k(ib_kt.n%type) once n is text, beside a landed text's that builds, defined while n was integer",
+			before:   []string{"create table ib_kt (n integer, m text)"},
+			pending:  []string{ibKCopies, "create function ib_k(ib_kt.n%type) " + ibKHarmless, "select ib_k(1)"},
+			admitted: landedCopies,
+			refused:  []string{"a call of ib_k", "create index on things", pendingName(2), guardBeforeMerge + fixCalledBody}},
+		{name: "(h) control: a pending harmless definition that copies the type of another column",
+			before:   []string{"create table ib_kt (n integer, m text)"},
+			pending:  []string{ibKCopies, "create function ib_k(ib_kt.m%type) " + ibKHarmless, "select ib_k(1)"},
+			admitted: landedCopies,
+			refused:  []string{"a call of ib_k", "create index on things", pendingName(2), guardBeforeMerge + fixCalledBody}},
 	} {
 		above := row
 		above.name, above.bound = row.name+", above the bound", guardEveryTable

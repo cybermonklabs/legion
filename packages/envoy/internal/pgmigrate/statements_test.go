@@ -376,10 +376,42 @@ func TestReadStatementsKeepsAnOverloadsArgsApartFromTypeSyntax(t *testing.T) {
 	}
 }
 
+// A table of public may bear a pg_catalog type's name, and its row type then bears it too, while an
+// unqualified name reaches pg_catalog's type of that name first: public.int4 is a type apart from
+// integer. An overload's Args keeps public where the last name is a pg_catalog type's, and leaves it
+// out elsewhere, where the unqualified name reaches public's type, and libpg_query's tree reads the
+// same.
+func TestReadStatementsKeepsAPublicTypeApartFromPgCatalogsOfItsName(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ parameters, args string }{
+		{"integer", "int4"},
+		{"int4", "int4"},
+		{"pg_catalog.int4", "int4"},
+		{"public.int4", "public.int4"},
+		{`"public"."int4"`, "public.int4"},
+		{"public.int4[]", "public.int4[]"},
+		{"public._int4", "public._int4"},
+		{"public.text, text", "public.text, text"},
+		{"public.ib_rowt", "ib_rowt"},
+		{"ib_rowt", "ib_rowt"},
+		{`public."Int4"`, `"Int4"`},
+	} {
+		t.Run(row.parameters, func(t *testing.T) {
+			t.Parallel()
+			sql := "create function ib_f(" + row.parameters + ") returns void language sql as $$ select 1 $$"
+			f, ok := readsAsLibpgQueryDoes(t, sql)[0].(CreateFunction)
+			if !ok || f.Args != row.args {
+				t.Fatalf("%q reads Args %q, want %q", sql, f.Args, row.args)
+			}
+		})
+	}
+}
+
 // PostgreSQL's writing of each overload (pg_get_functiondef), which the guard reads for a function
 // a recorded migration defines, reads as the Args of the text that defined it: for types of
-// pg_catalog, a domain whose name needs quoting, an array of it, a domain of another schema, and
-// the types a quoted name looks like, each overload's Args its own.
+// pg_catalog, a domain whose name needs quoting, an array of it, a domain of another schema, the
+// types a quoted name looks like, and the row type of a table of public named int4, each overload's
+// Args its own.
 func TestTheCatalogsWritingOfEachOverloadReadsAsItsTextsArgs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -391,7 +423,8 @@ func TestTheCatalogsWritingOfEachOverloadReadsAsItsTextsArgs(t *testing.T) {
 		create domain ib_s.b as integer;
 		create domain "x"".y" as integer;
 		create domain "Mixed" as integer;
-		create domain "int4, text" as integer`); err != nil {
+		create domain "int4, text" as integer;
+		create table int4 (a integer)`); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []struct{ parameters, args string }{
@@ -406,6 +439,9 @@ func TestTheCatalogsWritingOfEachOverloadReadsAsItsTextsArgs(t *testing.T) {
 		{"int, text", "int4, text"},
 		{`"int4, text"`, `"int4, text"`},
 		{"character varying, timestamp with time zone, double precision", "varchar, timestamptz, float8"},
+		{"public.int4", "public.int4"},
+		{"public.int4[]", "public.int4[]"},
+		{"integer, public.int4", "int4, public.int4"},
 	} {
 		text := "create function ib_f(" + row.parameters + ") returns void language sql as $$ select 1 $$"
 		if _, err := conn.Exec(ctx, text); err != nil {
@@ -1050,6 +1086,24 @@ func TestFollowCallsReadsEachDefinedBodyOnce(t *testing.T) {
 			t.Fatalf("FollowCalls = %#v, want %#v", followed, want)
 		}
 	})
+	t.Run("each definition of one Args that copies a column's type", func(t *testing.T) {
+		t.Parallel()
+		define := defines(
+			definition(t, "create function ib_f(t.c%type) returns void language plpgsql as $$ begin create index x on t (c); end $$"),
+			definition(t, "create function ib_f(t.c%type) returns void language sql as $$ create index y on t (c) $$"),
+		)
+		followed, err := FollowCalls([]RelationName{{Name: "ib_f"}}, define)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []FollowedStatement{
+			{Function: RelationName{Name: "ib_f"}, Statement: IndexBuildStatement{Table: RelationName{Name: "t"}, Index: RelationName{Name: "x"}, Definition: "(c)", Names: []string{"c"}}},
+			{Function: RelationName{Name: "ib_f"}, Statement: IndexBuildStatement{Table: RelationName{Name: "t"}, Index: RelationName{Name: "y"}, Definition: "(c)", Names: []string{"c"}}},
+		}
+		if !reflect.DeepEqual(followed, want) {
+			t.Fatalf("FollowCalls = %#v, want %#v", followed, want)
+		}
+	})
 	t.Run("a qualified call of an unqualified definition", func(t *testing.T) {
 		t.Parallel()
 		calls := callsOf(t, "select public.ib_f()")
@@ -1177,6 +1231,50 @@ func TestDefinedBelowKeepsTheOverloadOfEachTypeAQuotedNameLooksLike(t *testing.T
 		{"int, text", `"int4, text"`, both},
 		{"integer[]", "int array", []string{"select 20"}},
 		{`"int4[]"`, `public."int4[]"`, []string{"select 20"}},
+	} {
+		t.Run(row.first+" then "+row.second, func(t *testing.T) {
+			t.Parallel()
+			set := []Migration{
+				{Version: 10, Name: "0010_a.up.sql", SQL: "create or replace function ib_f(" + row.first + ") returns int language sql as $$ select 10 $$"},
+				{Version: 20, Name: "0020_b.up.sql", SQL: "create or replace function ib_f(" + row.second + ") returns int language sql as $$ select 20 $$"},
+			}
+			define := DefinedBelow(set, 30)
+			var bodies []string
+			for _, f := range define(RelationName{Name: "ib_f"}) {
+				bodies = append(bodies, strings.TrimSpace(f.Body))
+			}
+			if !slices.Equal(bodies, row.bodies) {
+				t.Fatalf("DefinedBelow gives the bodies %q for ib_f, want %q", bodies, row.bodies)
+			}
+			followed, err := FollowCalls([]RelationName{{Name: "ib_f"}}, define)
+			if err != nil || len(followed) != len(row.bodies) {
+				t.Fatalf("FollowCalls reads %d statements (%v), want one of each body of %q", len(followed), err, row.bodies)
+			}
+		})
+	}
+}
+
+// public.int4, the row type of a table of public named int4, is a type apart from integer, which an
+// unqualified int4 reaches first; and a parameter that copies a column's type (%type) names the
+// type the column has when its definition runs, so two definitions of one such Args, around a
+// change of that type, define two overloads. DefinedBelow keeps each such overload beside the
+// other's, and FollowCalls reads both bodies, while a definition under another spelling of the same
+// type replaces the one before it.
+func TestDefinedBelowKeepsTheOverloadOfAPublicTypeUnderAPgCatalogNameAndOfEachTypeCopy(t *testing.T) {
+	t.Parallel()
+	both := []string{"select 10", "select 20"}
+	for _, row := range []struct {
+		first, second string
+		bodies        []string
+	}{
+		{"integer", "public.int4", both},
+		{"public.int4", "int4", both},
+		{"ib_k.n%type", "ib_k.n%type", both},
+		{"integer", "public.ib_rowt", both},
+		{"ib_k.n%type", "ib_k.m%type", both},
+		{"public.int4", `"public"."int4"`, []string{"select 20"}},
+		{"public.ib_rowt", "ib_rowt", []string{"select 20"}},
+		{"pg_catalog.int4", "integer", []string{"select 20"}},
 	} {
 		t.Run(row.first+" then "+row.second, func(t *testing.T) {
 			t.Parallel()
