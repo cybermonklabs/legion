@@ -64,12 +64,13 @@ func TestACopyLeftUnendedForLongerThanAFirstWalkWindowStillGetsItsExpiryNotice(t
 	}
 }
 
-// TestAFirstPassWithNoRecordEndsAStuckCopyAndReadsNoBlockBetweenItAndTheStreamsEnd stores two
-// stuck copies, one Dispatch's and one a session's, in the stream's first block, other kept lanes
-// before and after 27 MB of filler, closes the filler's blocks, and runs the first pass of a
-// listener with no recorded state. A read that walks the kept prefix past the first block fails on
-// the first closed block (the control), so the pass ends the stuck copies only when no read it
-// makes walks from the stream's start to its end.
+// TestAFirstPassWithNoRecordEndsAStuckCopyAndReadsNoBlockBetweenItAndTheStreamsEnd stores an
+// ended lane in the stream's first block, 27 MB of filler, then two stuck copies, one Dispatch's
+// and one a session's, in the last block. It closes the filler's blocks and runs the first pass of
+// a listener with no recorded state. A read that walks the kept prefix from the first block fails
+// on the first closed block, or answers no message there (the control), so a pass that reads the
+// kept prefix from the stream's start never reaches the stuck copies, and the pass ends them only
+// when no read it makes walks the stream from its start.
 func TestAFirstPassWithNoRecordEndsAStuckCopyAndReadsNoBlockBetweenItAndTheStreamsEnd(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a 0000 file")
@@ -81,8 +82,6 @@ func TestAFirstPassWithNoRecordEndsAStuckCopyAndReadsNoBlockBetweenItAndTheStrea
 		role   = "sweep-no-record-stuck"
 		sender = "ses_sweep_no_record_sender"
 	)
-	stuckNotice := rig.keep(role, outboxCopy(role, "", "Dispatch's copy no drain ended before any pass recorded its state"))
-	stuckLetter := rig.keep(role, listenerCopy(role, sender, "a session's copy no drain ended before any pass recorded its state"))
 	before := keepEnded(t, client, "sweep-no-record-ended-before", 0)
 	filler := make([]byte, 900_000)
 	for range 30 {
@@ -90,11 +89,13 @@ func TestAFirstPassWithNoRecordEndsAStuckCopyAndReadsNoBlockBetweenItAndTheStrea
 			t.Fatalf("store a filler message: %v", err)
 		}
 	}
+	stuckNotice := rig.keep(role, outboxCopy(role, "", "Dispatch's copy no drain ended before any pass recorded its state"))
+	stuckLetter := rig.keep(role, listenerCopy(role, sender, "a session's copy no drain ended before any pass recorded its state"))
 	keepEnded(t, client, "sweep-no-record-ended-after", 0)
 
 	blocks := streamBlocks(t, server)
 	if len(blocks) < 4 {
-		t.Fatalf("the stream holds %d blocks, want at least 4: the stuck copy's block, two filler blocks and the block a write goes to", len(blocks))
+		t.Fatalf("the stream holds %d blocks, want at least 4: the ended lane's block, two filler blocks and the block the stuck copies went to", len(blocks))
 	}
 	server.Stop(t)
 	closeBlocks(t, blocks[1:len(blocks)-1])
