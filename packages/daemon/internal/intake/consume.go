@@ -131,7 +131,7 @@ type Consumers struct {
 
 	names       consumerNaming
 	projectWake atomic.Pointer[projectWake]
-	// Boot and the project wake loop set this only after finding no committed record.
+	// Boot and the project wake loop set this only after finding no wake trust record mounted.
 	waitingForWakeTrustMount bool
 
 	progress struct{ dispatch, github, wake *consumerProgress }

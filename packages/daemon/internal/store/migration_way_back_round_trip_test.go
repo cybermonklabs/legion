@@ -13,6 +13,8 @@ import (
 
 const deliveryShimRecordVersion = 20261215202014
 
+const wakeTrustPrivacyVersion = 20261224231503
+
 func databaseState(t *testing.T, store *Store) []string {
 	t.Helper()
 	state := schemaShape(t, store)
@@ -79,6 +81,36 @@ func TestEachWayBackRestoresTheDatabaseBeforeItsMigration(t *testing.T) {
 			"alter table pending_task_deliveries drop column if exists shim_record;")
 		if !slices.ContainsFunc(extra, func(line string) bool { return strings.HasPrefix(line, "column pending_task_deliveries.shim_record ") }) {
 			t.Fatalf("the broken way back left %q beside the database before it, want the shim_record column reported", extra)
+		}
+	})
+	t.Run(strconv.Itoa(wakeTrustPrivacyVersion), func(t *testing.T) {
+		t.Parallel()
+		block, err := migrations.WayBack(wakeTrustPrivacyVersion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store := emptyStore(t)
+		migrateThrough(t, store, wakeTrustPrivacyVersion-1)
+		if _, err := store.Pool().Exec(t.Context(), `insert into wake_trust (project, stream_id, boundary, private)
+			values ('LEGION', 'notifications-incarnation', 41, false)`); err != nil {
+			t.Fatal(err)
+		}
+		backExtra, backMissing, againExtra, againMissing := roundTrip(t, store, wakeTrustPrivacyVersion, block)
+		if len(backExtra)+len(backMissing) != 0 {
+			t.Errorf("after the way back of %d the database holds %q it did not before, and lacks %q",
+				wakeTrustPrivacyVersion, backExtra, backMissing)
+		}
+		if len(againExtra)+len(againMissing) != 0 {
+			t.Errorf("after %d up again the database holds %q it did not after the first, and lacks %q",
+				wakeTrustPrivacyVersion, againExtra, againMissing)
+		}
+	})
+	t.Run("control: a way back that leaves the privacy column's default", func(t *testing.T) {
+		t.Parallel()
+		extra, _ := brokenWayBack(t, wakeTrustPrivacyVersion, "the release that stores each project's wake privacy",
+			"alter table wake_trust alter column private drop default;")
+		if !slices.ContainsFunc(extra, func(line string) bool { return strings.HasPrefix(line, "column wake_trust.private ") }) {
+			t.Fatalf("the broken way back left %q beside the database before it, want the private column reported", extra)
 		}
 	})
 }

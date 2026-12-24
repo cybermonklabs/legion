@@ -89,12 +89,13 @@ func (r WakeTrustRecord) validate(project string, info *jetstream.StreamInfo) er
 	return err
 }
 
-type wakeTrustLookup struct {
-	record        WakeTrustRecord
-	rejectedMount error
+var errNoWakeTrustMount = errors.New("a project wake boundary is committed, but no wake trust record is mounted to give the project's privacy, so project wake intake stays closed")
+
+func refusedWakeTrustMount(err error) error {
+	return fmt.Errorf("mounted project wake trust record refused, so project wake intake stays closed: %w", err)
 }
 
-func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, info *jetstream.StreamInfo) (wakeTrustLookup, error) {
+func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, info *jetstream.StreamInfo) (WakeTrustRecord, error) {
 	input, mountErr := readWakeTrustFile(file)
 	if mountErr == nil && input != nil {
 		mountErr = input.validate(project, info)
@@ -103,33 +104,37 @@ func wakeTrustFor(ctx context.Context, pool store.TxPool, project, file string, 
 		input = nil
 	}
 	id := consumernames.StreamIdentity(info)
-	var record WakeTrustRecord
+	record := WakeTrustRecord{Project: project, Stream: notificationStream, StreamID: id}
 	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if input != nil {
-			if _, err := tx.Exec(ctx, `insert into wake_trust (project, stream_id, boundary, private)
-				values ($1, $2, $3, $4) on conflict (project, stream_id) do nothing`,
-				project, id, int64(input.Sequence), input.Private); err != nil {
+			if _, err := tx.Exec(ctx, `insert into wake_trust (project, stream_id, boundary)
+				values ($1, $2, $3) on conflict (project, stream_id) do nothing`,
+				project, id, int64(input.Sequence)); err != nil {
 				return err
 			}
 		}
 		var seq int64
-		if err := tx.QueryRow(ctx, `select boundary, private from wake_trust where project = $1 and stream_id = $2`, project, id).
-			Scan(&seq, &record.Private); err != nil {
+		if err := tx.QueryRow(ctx, `select boundary from wake_trust where project = $1 and stream_id = $2`, project, id).
+			Scan(&seq); err != nil {
 			return err
 		}
-		record.Project, record.Stream, record.StreamID, record.Sequence = project, notificationStream, id, uint64(seq)
+		record.Sequence = uint64(seq)
 		return record.validate(project, info)
 	})
-	if errors.Is(err, pgx.ErrNoRows) && mountErr != nil {
-		return wakeTrustLookup{}, mountErr
+	switch {
+	case errors.Is(err, pgx.ErrNoRows) && mountErr != nil:
+		return WakeTrustRecord{}, mountErr
+	case err != nil:
+		return WakeTrustRecord{}, err
+	case mountErr != nil:
+		return WakeTrustRecord{}, refusedWakeTrustMount(mountErr)
+	case input == nil:
+		return WakeTrustRecord{}, errNoWakeTrustMount
+	case input.Sequence != record.Sequence:
+		return WakeTrustRecord{}, refusedWakeTrustMount(errors.New("wake trust record differs from the committed boundary"))
 	}
-	if err != nil {
-		return wakeTrustLookup{}, err
-	}
-	if input != nil && record != *input {
-		mountErr = errors.New("wake trust record differs from the committed record")
-	}
-	return wakeTrustLookup{record: record, rejectedMount: mountErr}, nil
+	record.Private = input.Private
+	return record, nil
 }
 
 func projectWakeConsumerName(project string) string { return WakeConsumerName(project) + "-project" }
@@ -138,18 +143,14 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 	if c.spec.WakeTrustFile == "" {
 		return nil, nil
 	}
-	lookup, err := wakeTrustFor(ctx, c.pool, c.spec.Project, c.spec.WakeTrustFile, info)
-	c.waitingForWakeTrustMount = errors.Is(err, pgx.ErrNoRows)
-	if c.waitingForWakeTrustMount {
+	trust, err := wakeTrustFor(ctx, c.pool, c.spec.Project, c.spec.WakeTrustFile, info)
+	c.waitingForWakeTrustMount = errors.Is(err, pgx.ErrNoRows) || errors.Is(err, errNoWakeTrustMount)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("validate and commit the project wake trust record: %w", err)
 	}
-	if lookup.rejectedMount != nil {
-		c.spec.Logger.Error("intake: mounted project wake trust record refused; using the committed record", "error", lookup.rejectedMount)
-	}
-	trust := lookup.record
 	subject, err := listenerwire.ProjectWakeSubject(trust.Project, trust.Private)
 	if err != nil {
 		return nil, err
@@ -164,11 +165,12 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 	p := &projectWake{trust: trust, subject: subject, consumer: consumer,
 		progress: &consumerProgress{name: name, opened: c.spec.Clock.Now()}}
 	c.projectWake.Store(p)
-	c.spec.Logger.Info("intake: project wake durable opened", "consumer", name, "stream_id", trust.StreamID, "boundary", trust.Sequence)
+	c.spec.Logger.Info("intake: project wake durable opened", "consumer", name, "stream_id", trust.StreamID, "boundary", trust.Sequence,
+		"private", trust.Private)
 	return p, nil
 }
 
-// An absent mount cannot establish a new boundary, but it does not revoke a committed one.
+// An absent mount neither establishes nor revokes a boundary, and project wake intake waits for a mount to give the project's privacy.
 func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) error {
 	if p := c.projectWake.Load(); p != nil {
 		return c.consumeConsumer(ctx, p.consumer, p.progress, handlers)
