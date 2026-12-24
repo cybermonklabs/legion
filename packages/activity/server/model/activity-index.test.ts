@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import {
   activityIndexMigrationSql,
+  loadActivityPoints,
   publishActivityIndex,
   readIndexedActivity,
 } from "./activity-index.js";
@@ -114,13 +115,17 @@ test("preserves points at and beyond the unsigned 32-bit offset limit", () => {
   db.transaction(() => publishActivityIndex(db, true))();
 
   const bounds = { from, to: from + limit + 2, bucket: limit, exclude: "missing" };
-  expect(readIndexedActivity(db, issueRows, bounds)).toEqual([
-    { rowKey: "A", bucket: 0, count: 1 },
-    { rowKey: "A", bucket: 1, count: 1 },
-    { rowKey: "B", bucket: 0, count: 1 },
-    { rowKey: "B", bucket: 1, count: 1 },
-  ]);
-  expect(
-    readIndexedActivity(db, issueRows, { ...bounds, from: from + limit + 1, bucket: 1 })
-  ).toEqual([{ rowKey: "A", bucket: 0, count: 1 }]);
+  const later = { ...bounds, from: from + limit + 1, bucket: 1 };
+  // The service reads from points it loaded once; a direct read unpacks each row.
+  for (const cache of [undefined, loadActivityPoints(db)]) {
+    expect(readIndexedActivity(db, issueRows, bounds, cache)).toEqual([
+      { rowKey: "A", bucket: 0, count: 1 },
+      { rowKey: "A", bucket: 1, count: 1 },
+      { rowKey: "B", bucket: 0, count: 1 },
+      { rowKey: "B", bucket: 1, count: 1 },
+    ]);
+    expect(readIndexedActivity(db, issueRows, later, cache)).toEqual([
+      { rowKey: "A", bucket: 0, count: 1 },
+    ]);
+  }
 });

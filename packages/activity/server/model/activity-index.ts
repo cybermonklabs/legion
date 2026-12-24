@@ -76,24 +76,55 @@ export function publishActivityIndex(db: Database, full: boolean): void {
 }
 
 type PackedPoints = { origin: number; last_at: number; points: Uint8Array };
-type PopulationRow = { rowKey: string; host: string; session_id: string };
-export type ActivityPointCache = Map<string, Map<string, PackedPoints>>;
+// `at[i] + base` is a point in milliseconds: offsets from the origin when they fit, else absolute.
+type Points = { first: number; last: number; base: number; at: Uint32Array | Float64Array };
+export type ActivityPointCache = Map<string, Map<string, Points>>;
+
+// The packed points are little-endian, as are the typed arrays on every platform Bun supports.
+function unpack({ origin, last_at, points }: PackedPoints): Points {
+  const size = pointSize(origin, last_at);
+  const aligned = points.byteOffset % size === 0 ? points : points.slice();
+  const { buffer, byteOffset, byteLength } = aligned;
+  return size === 4
+    ? {
+        first: origin,
+        last: last_at,
+        base: origin,
+        at: new Uint32Array(buffer, byteOffset, byteLength / 4),
+      }
+    : {
+        first: origin,
+        last: last_at,
+        base: 0,
+        at: new Float64Array(buffer, byteOffset, byteLength / 8),
+      };
+}
 
 export function loadActivityPoints(db: Database): ActivityPointCache {
   const cache: ActivityPointCache = new Map();
-  for (const { host, session_id, ...entry } of db
-    .query<Omit<PopulationRow, "rowKey"> & PackedPoints, []>(
-      "SELECT host, session_id, origin, last_at, points FROM activity_index"
-    )
-    .iterate()) {
+  for (const [host, session, origin, last_at, points] of db
+    .query<{}, []>("SELECT host, session_id, origin, last_at, points FROM activity_index")
+    .values() as [string, string, number, number, Uint8Array][]) {
     let sessions = cache.get(host);
     if (!sessions) {
       sessions = new Map();
       cache.set(host, sessions);
     }
-    sessions.set(session_id, entry);
+    sessions.set(session, unpack({ origin, last_at, points }));
   }
   return cache;
+}
+
+// The first index at or after `start` whose stored value is at least `value`.
+function firstAtLeast(at: Uint32Array | Float64Array, value: number, start: number) {
+  let lo = start;
+  let hi = at.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if ((at[mid] as number) < value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
 }
 
 export function readIndexedActivity(
@@ -116,46 +147,31 @@ export function readIndexedActivity(
     throw new RangeError("Invalid activity bucket window.");
   }
   // Keep population on the outside so SQLite seeks only the selected session keys.
-  const selected = cache
-    ? db
-        .query<PopulationRow, Bindings>(`${base} SELECT rowKey, host, session_id FROM population`)
-        .iterate(bindings)
-    : db
-        .query<{ rowKey: string } & PackedPoints, Bindings>(
-          `${base}
+  const selected: [string, Points | undefined][] = cache
+    ? (
+        db
+          .query<{}, Bindings>(`${base} SELECT rowKey, host, session_id FROM population`)
+          .values(bindings) as [string, string, string][]
+      ).map(([rowKey, host, session]) => [rowKey, cache.get(host)?.get(session)])
+    : (
+        db
+          .query<{}, Bindings>(
+            `${base}
         SELECT p.rowKey, a.origin, a.last_at, a.points FROM population p
         CROSS JOIN activity_index a USING (host, session_id)
         WHERE a.origin < $to AND a.last_at >= $from`
-        )
-        .iterate(bindings);
+          )
+          .values(bindings) as [string, number, number, Uint8Array][]
+      ).map(([rowKey, origin, last_at, points]) => [rowKey, unpack({ origin, last_at, points })]);
   const buckets = Math.ceil((to - from) / bucket);
   const rows = new Map<string, Uint32Array>();
-  for (const row of selected) {
-    const data = "points" in row ? row : cache?.get(row.host)?.get(row.session_id);
-    if (!data || data.origin >= to || data.last_at < from) continue;
-    const { rowKey } = row;
-    const { origin, last_at, points } = data;
-    const view = new DataView(points.buffer, points.byteOffset, points.byteLength);
-    const size = pointSize(origin, last_at);
-    const length = points.byteLength / size;
-    const at =
-      size === 4
-        ? (i: number) => origin + view.getUint32(i * 4, true)
-        : (i: number) => view.getFloat64(i * 8, true);
-    const firstAtLeast = (value: number, start: number) => {
-      let lo = start;
-      let hi = length;
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (at(mid) < value) lo = mid + 1;
-        else hi = mid;
-      }
-      return lo;
-    };
+  for (const [rowKey, data] of selected) {
+    if (!data || data.first >= to || data.last < from) continue;
+    const { base: zero, at } = data;
     let counts = rows.get(rowKey);
     // A session counts once per bucket, so jump past the rest of each bucket's points.
-    for (let i = firstAtLeast(from, 0); i < length; ) {
-      const point = at(i);
+    for (let i = firstAtLeast(at, from - zero, 0); i < at.length; ) {
+      const point = (at[i] as number) + zero;
       if (point >= to) break;
       const index = Math.floor((point - from) / bucket);
       if (!counts) {
@@ -163,7 +179,7 @@ export function readIndexedActivity(
         rows.set(rowKey, counts);
       }
       counts[index] = (counts[index] ?? 0) + 1;
-      i = firstAtLeast(from + (index + 1) * bucket, i + 1);
+      i = firstAtLeast(at, from + (index + 1) * bucket - zero, i + 1);
     }
   }
   const result: ActivityBucket[] = [];
