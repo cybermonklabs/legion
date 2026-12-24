@@ -340,12 +340,14 @@ Each run writes these tables:
   A store without that view gets no rows, and the run still succeeds.
 
 - `events.git_return_fixes` records, for each changes-requested review by a login that `events.review_app_list` names `legion-reviewer`, the lines added or removed from the review's commit to the commit of that login's next approving or changes-requested review, else to the head.
-  The job counts these lines with `git diff -U0 -w` between the two commits, in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
-  Each commit's base is its merge base with the default branch as it was before the later commit landed; a later commit that the default branch holds through a merge commit takes its merge base as `events.git_merges` does.
-  When the two bases differ, after a rebase, a force-push onto another base or a forward merge, the job merges the two bases into one commit (`git merge-tree --write-tree`, then `git commit-tree`), replays each commit onto it with `git merge-tree --write-tree`, as a rebase would, and diffs the two trees, so the changes of either base and rebased copies of reviewed commits count nothing, whether one base holds the other or neither does.
-  A later commit that is itself on the default branch's first-parent line landed by a fast-forward, and git cannot tell the pull request's commits there from the default branch's, so the job diffs the two commits as they are: every commit of the fix counts, and so do default-branch commits that a rebase before the fast-forward took in or a forward merge after the review brought in.
-  The count is the net change: a line one commit of the fix adds and a later one removes counts nothing.
-  Where a replay conflicts, because the pull request and a base changed the same lines, the conflict's marker lines and the lines of the side the other commit does not have count as fix lines.
+  The lines fall in four classes: documents (`*.md`, `*.txt`, `*.rst`), comments (a line opening `//`, `/*`, `*`, `#`, `--`, `(*` or `"""`), tests (`tests/`, `test/`, `testdata/`, `_test.`, a file name starting `test_`, `.test.`, `.e2e.`), and production (the rest).
+  The row's `line_count_kind` says how the job counted them:
+  - `exact`: the later commit descends from the review's commit, and no merge commit lies between them. The counts are those of `git diff -U0 -w <reviewed> <later>`.
+  - `upper_bound`: any other pair, such as after a rebase, a force-push, a squash, a forward merge or a merged topic branch. The job takes every commit that one of the two commits holds and the other does not, leaves out merge commits, and sums each commit's own diff (`git log --no-merges -p -U0 -w <reviewed>...<later>`).
+    That count includes every fix commit and every reviewed commit the later one dropped, so it is not below the fix, except for a change made inside a merge commit, such as a forward merge's conflict resolution, which it does not count.
+    It also includes rebased copies of reviewed commits and the default-branch commits between the two, so it can be far above the fix.
+  INFRA-9943 is to count the fix exactly for these pairs, from a range-diff against each review's recorded base.
+  The store's `line_count_kind` column is `LowCardinality(String) DEFAULT 'upper_bound'`, so a row from a job version without it reads `upper_bound`.
 
 - `events.git_approvals` records each approving review, with the reviewer's login: from GitHub's reviews in the backfill, then from the stored `review` items in state `approved`.
   When a stored item dismisses an approval, the job writes its row again with `dismissed = 1`.
