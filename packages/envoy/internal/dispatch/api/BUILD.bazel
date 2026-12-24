@@ -576,10 +576,7 @@ go_test_part(
     ],
     deadline = 300,
     shared = True,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-    ],
+    tags = _API_PART_TAGS,
 )
 
 # keep
@@ -598,10 +595,7 @@ go_test_part(
         DISPATCH_XID_REQUIRE_GAP_JUDGMENT = "1",
     ),
     shared = True,
-    tags = [
-        "cpu:16",
-        "exclusive-if-local",
-    ],
+    tags = _API_PART_TAGS,
 )
 
 # keep
