@@ -289,7 +289,7 @@ func TestDesignGateOverdueReminderDelivery(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records, log := record.NewStore(), quietLogger()
 			now := time.Now().UTC().Add(time.Minute)
-			root := seedQuietArchitectStall(t, pool, now.Add(-admit.ArchitectGateWake-5*time.Minute))
+			root := seedQuietArchitectStall(t, pool, now.Add(-workflow.ArchitectGateWake-5*time.Minute))
 			engine := workflow.New(records, workflow.Config{Project: quietStallProject, Repositories: testRepositories,
 				Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 			admission := admit.New(records, engine, 1, quietStallProject, log)
@@ -400,7 +400,7 @@ func TestDesignGateOverdueReminderDelivery(t *testing.T) {
 				t.Fatalf("the resumed root was not overdue yet: %+v after %d publish attempts", got, tried)
 			}
 
-			now = now.Add(admit.ArchitectGateWake + time.Minute)
+			now = now.Add(workflow.ArchitectGateWake + time.Minute)
 			sweepAndDrain("overdue-again")
 			sweepAndDrain("overdue-after-delivery")
 			if tried, got := publisher.snapshot(); tried != 2 || len(got) != 1 || got[0].topic != topic ||

@@ -25,11 +25,6 @@ When the operator pauses or resumes the project, the daemon tells the controller
 An operator's pause stops the controller too, so its `project-paused` notice reaches the controller when the resume starts it again.
 The controller's own pause or resume sends it no notice.
 
-`start_paused: true`, a top-level key of `legion.yaml` (default `false`), makes the daemon open a pause by the operator at its boot, before its first admission pass and before it restores or launches any claim, where no pause is open.
-A daemon on an empty database then admits nothing and starts nothing until `legion project resume`.
-It is how a project moves to a new release paused: set the key, start the new release, read its state, and resume.
-A deployment that leaves the key set pauses again at each boot, so take it out once the project runs.
-
 **What the pause holds.**
 Four gates hold the project's work:
 
@@ -71,10 +66,9 @@ The stops themselves run in the outbox, so a pause of several hundred roles does
 
 - An idle or ready role stops at once.
 
-- A role in a turn is not cut off: its claim answers that it is in a turn (`supervise.ErrInTurn`), and the role stops when that turn ends, with no deadline.
-  The end of the turn asks the role's `pause_stop` row again at once (`supervise.Deps.TurnOver`, `projectPause.turnOver` in `internal/daemon/pause.go`), so a turn the agent starts after the pause puts the stop off only to that turn's end.
+- A role in a turn is not cut off: its claim answers that it is in a turn (`supervise.ErrInTurn`), and the role stops after that turn ends, with no deadline.
   A turn whose prompt's result is still to come ends when that result comes.
-  The row also asks again ten minutes after each such answer (`pauseStopWait`), for a turn whose end no daemon saw, and a boot while the project is paused asks each such stop again at once.
+  The row asks again ten minutes after each such answer (`pauseStopWait`), and a boot while the project is paused asks each such stop again at once.
 
 - A start still in flight is cancelled, and a launch under way (`launching`, `shim_connected` or `registered`) is stopped at once, since its agent has run no turn.
 

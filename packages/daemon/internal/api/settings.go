@@ -55,7 +55,6 @@ type Settings struct {
 	NatsURLs                                []string                   `json:"nats_urls"`
 	DispatchURL                             string                     `json:"dispatch_url,omitempty"`
 	DispatchTokenBroker                     bool                       `json:"dispatch_token_broker,omitempty"`
-	StartPaused                             bool                       `json:"start_paused,omitempty"`
 	BlockerMergeEndsWait                    bool                       `json:"blocker_merge_ends_wait,omitempty"`
 	Projects                                map[string]ProjectSettings `json:"projects"`
 	Gates                                   GatesSettings              `json:"gates"`
@@ -350,7 +349,6 @@ func SettingsOf(cfg config.Config) Settings {
 		NatsURLs:                                make([]string, len(cfg.NatsURLs)),
 		DispatchURL:                             endpointOf(cfg.DispatchURL),
 		DispatchTokenBroker:                     cfg.DispatchTokenBroker,
-		StartPaused:                             cfg.StartPaused,
 		BlockerMergeEndsWait:                    cfg.BlockerMergeEndsWait,
 		Projects:                                make(map[string]ProjectSettings, len(cfg.Projects)),
 		Gates:                                   GatesSettings{Design: append([]record.DesignStep{}, cfg.Gates.Steps()...)},

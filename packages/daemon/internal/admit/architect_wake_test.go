@@ -21,10 +21,10 @@ import (
 const architectWakeGeneration = 2
 
 var (
-	pastTheHandshake   = workflow.NoTurnBound + time.Minute
-	insideTheHandshake = workflow.NoTurnBound - time.Minute
-	pastTheGate        = ArchitectGateWake + 30*time.Minute
-	insideTheGate      = ArchitectGateWake - 30*time.Minute
+	pastTheHandshake   = workflow.StrandedReleaseWake + time.Minute
+	insideTheHandshake = workflow.StrandedReleaseWake - time.Minute
+	pastTheGate        = workflow.ArchitectGateWake + 30*time.Minute
+	insideTheGate      = workflow.ArchitectGateWake - 30*time.Minute
 )
 
 type architectWakeFixture struct {
@@ -305,7 +305,7 @@ func TestArchitectDesignStallTellsOnlyTheRootArchitect(t *testing.T) {
 			admission := quiet(t, 2)
 			const slow, untaken = "LEGION-820", "LEGION-821"
 			fixture := architectWakeRoot(slow)
-			since := fixedNow.Add(-ArchitectGateWake - 2*time.Minute)
+			since := fixedNow.Add(-workflow.ArchitectGateWake - 2*time.Minute)
 			fixture.admittedAt, fixture.raisedAt, fixture.queuedAt = since, since, since
 			seedArchitectWakeRoot(t, pool, fixture)
 			fixture = architectWakeRoot(untaken)
