@@ -43,7 +43,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -490,15 +489,8 @@ func (s *Server) stopBy(t testing.TB, end time.Time, bounded bool, cutoff string
 	if s.name != "" {
 		name = s.name + " at " + s.url
 	}
-	for size := 1 << 20; ; size *= 2 {
-		stacks := make([]byte, size)
-		n := runtime.Stack(stacks, true)
-		if n < len(stacks) {
-			t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s; every goroutine:\n%s",
-				name, s.store, time.Since(began).Round(time.Millisecond), cutoff, stacks[:n])
-			return
-		}
-	}
+	t.Errorf("the NATS server %s (store %s) had not shut down %s after its stop began, %s",
+		name, s.store, time.Since(began).Round(time.Millisecond), cutoff)
 }
 
 func (s *Server) detach() *natsserver.Server {
