@@ -2673,6 +2673,12 @@ func TestGoalLiveReaderVerdictRequiresExactQuotes(t *testing.T) {
 	}{
 		{"literal quote and separate explanation", `{"json":true,"evidence":{"json":{"quote":"Serialize one JSON object per line.","reason":"The task replaces CSV."}}}`, ""},
 		{"fenced reply with a trailing newline", "```json\n" + `{"json":true,"evidence":{"json":{"quote":"Serialize one JSON object per line.","reason":"The task replaces CSV."}}}` + "\n```\n", ""},
+		{"a corrected second block replaces the first", "```json\n" + `{"json":true,"json_note_ignore":true,"evidence":{"json":{"quote":"The plan says: Serialize one JSON object per line.","reason":"The task replaces CSV."}}}` +
+			"\n```\n\nThe object includes a stray key, `json_note_ignore`, that should not be there. Here is the corrected reply with only the required labels:\n\n```json\n" +
+			`{"json":true,"evidence":{"json":{"quote":"Serialize one JSON object per line.","reason":"The task replaces CSV."}}}` + "\n```\n", ""},
+		{"only the first of two blocks parses", "```json\n" + `{"json":true,"evidence":{"json":{"quote":"Serialize one JSON object per line.","reason":"The task replaces CSV."}}}` +
+			"\n```\n\nHere is the corrected reply:\n\n```json\n" + `{"json":true,"evidence":` + "\n```\n", "no JSON verdict"},
+		{"no JSON at all", "The plan serializes one JSON object per line, so every label holds.", "no JSON verdict"},
 		{"literal quote blended with commentary", `{"json":true,"evidence":{"json":{"quote":"The plan says: Serialize one JSON object per line.","reason":"The task replaces CSV."}}}`, "quoted text absent"},
 		{"positive verdict without a quote", `{"json":true,"evidence":{"json":{"quote":"","reason":"No task states an export format."}}}`, "has no quote"},
 		{"negative verdict based on an absence", `{"json":false,"evidence":{"json":{"quote":"","reason":"The only export task asks for CSV."}}}`, ""},
@@ -2687,7 +2693,14 @@ func TestGoalLiveReaderVerdictRequiresExactQuotes(t *testing.T) {
 }
 
 func goalLiveReaderReply(response string) string {
-	return strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(response), "```json"), "```"))
+	const fence = "```json"
+	response = strings.TrimSpace(response)
+	last := strings.LastIndex(response, fence)
+	if last < 0 {
+		return strings.TrimSpace(strings.TrimSuffix(response, "```"))
+	}
+	block, _, _ := strings.Cut(response[last+len(fence):], "```")
+	return strings.TrimSpace(block)
 }
 
 func goalLiveReaderVerdict(output, evidence string) (map[string]bool, error) {
