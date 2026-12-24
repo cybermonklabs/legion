@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -167,18 +168,26 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		PhaseCommits: runtime.PhaseCommits{Known: true, Commits: commits},
 	}
 	var corrected *RepositoryCorrection
+	var engine dispatch.EngineState
 	if s.repository != nil {
 		read, err := s.repository(ctx, c.Issue)
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the repository of %s: %w", c.Token, err)
 		}
-		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
+		spec.Repository, spec.DefaultBranch, corrected, engine = read.Repo, read.DefaultBranch, read.Corrected, read.Engine
+	}
+	if c.Request.Named() {
+		engine = dispatch.EngineState{RunEpoch: c.Request.RunEpoch, Mode: dispatch.ModeA2, ModeEpoch: c.Request.ModeEpoch}
+	}
+	if engine.A2() {
+		spec.Session = runtime.SessionStart{Mode: engine.Mode, RunEpoch: engine.RunEpoch, ModeEpoch: engine.ModeEpoch,
+			RequestID: c.Request.ID, Attempt: c.Attempt()}
 	}
 	repositoryRole, err := s.repositoryRole(ctx, c, spec.Repository, spec.DefaultBranch)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	promptPaths, err := s.rolePromptPaths(c, resolved, repositoryRole.Mode)
+	promptPaths, err := s.rolePromptPaths(c, resolved, repositoryRole.Mode, engine.Mode)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
@@ -253,6 +262,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		spec.Env[runtime.RoleIdentitiesVariable] = runtime.RoleIdentities(identities)
 	}
 	maps.Copy(spec.Env, reviewerEnv)
+	runtime.SessionVariables(spec.Session, func(name, value string) { spec.Env[name] = value })
 	return spec, nil
 }
 
@@ -579,13 +589,14 @@ func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode promp
 	return composer.ControllerPromptPaths(headless)
 }
 
-func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode) ([]string, error) {
+func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode prompts.RepositoryRoleMode, engineMode string) ([]string, error) {
 	switch resolved.source {
 	case stepplan.SourceLegion:
 		return s.overridden(c, func() ([]string, error) {
-			compose := s.prompts.Compose
+			composer := s.prompts.ForMode(engineMode)
+			compose := composer.Compose
 			if mode == prompts.Replace {
-				compose = s.prompts.WorkingWithLegion
+				compose = composer.WorkingWithLegion
 			}
 			parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 			return parts.RolePromptPaths, err
@@ -712,6 +723,7 @@ type launchRepository struct {
 	Repo          ghrepo.Repository
 	DefaultBranch string
 	Corrected     *RepositoryCorrection
+	Engine        dispatch.EngineState
 }
 
 func RepositoriesClause(owners []string) string {

@@ -68,6 +68,10 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, backendFor func(
 		backend = backendFor(role)
 	}
 	legion := stepplan.Deployment{Roles: stepplan.BuiltinRoles()}
+	if planned == nil && role == claim.RoleRetro {
+		return claimRole{def: stepplan.RoleDef{Name: string(role), Type: stepplan.TypeReview, Backend: string(backend)},
+			source: stepplan.SourceLegion, app: appauth.Review}, nil
+	}
 	resolved := claimRole{commits: legion.CommitsInPhase(role, planned)}
 	resolved.def, resolved.source = stepplan.RoleOf(string(role), planned, legion)
 	if resolved.source == stepplan.SourcePlan {

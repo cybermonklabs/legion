@@ -2,6 +2,7 @@ package prompts
 
 import (
 	"bytes"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -29,8 +30,8 @@ var roleSections = [...]string{"Principles", "Workflow", "Working with Legion"}
 const workingWithLegion = 2
 
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
-	c.assembled = make(map[rolePromptKey]string, len(compositions)+len(subOwnerRoles)+3)
-	c.legion = make(map[rolePromptKey]string, len(compositions)+3)
+	c.assembled = make(map[rolePromptKey]string, len(c.compositions)+len(subOwnerRoles)+3)
+	c.legion = make(map[rolePromptKey]string, len(c.compositions)+3)
 	write := func(role claim.Role, variant roleVariant, body []byte) error {
 		file := filepath.Join(c.dir, "composed", string(role)+"-"+strconv.Itoa(int(variant))+".md")
 		if err := syncPrompt(file, body); err != nil {
@@ -54,8 +55,8 @@ func (c *Composer) assemblePrompts(source map[string][]byte) error {
 		c.legion[rolePromptKey{role, variant}] = file
 		return nil
 	}
-	for _, role := range ComposedRoles() {
-		parts := compositions[role]
+	for _, role := range slices.Sorted(maps.Keys(c.compositions)) {
+		parts := c.compositions[role]
 		if err := putLaunched(role, workerRole, append(parts(false), issueParts...)); err != nil {
 			return err
 		}

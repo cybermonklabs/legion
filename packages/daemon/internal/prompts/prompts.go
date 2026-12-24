@@ -33,9 +33,11 @@ type Parts struct {
 }
 
 type Composer struct {
-	dir       string
-	assembled map[rolePromptKey]string
-	legion    map[rolePromptKey]string
+	dir          string
+	assembled    map[rolePromptKey]string
+	legion       map[rolePromptKey]string
+	compositions map[claim.Role]func(isRoot bool) []string
+	a2           *Composer
 }
 
 func eachPart(visit func(name string, body []byte) error) error {
@@ -113,6 +115,32 @@ func markedFor(line []byte) (unmarked []byte, review Review, ok bool) {
 	return nil, "", false
 }
 
+var modeMarkerStart = []byte(" <!-- mode: ")
+
+func forMode(body []byte, mode string) []byte {
+	if !bytes.Contains(body, modeMarkerStart) {
+		return body
+	}
+	var out bytes.Buffer
+	out.Grow(len(body))
+	for line := range bytes.Lines(body) {
+		text, newline := bytes.CutSuffix(line, []byte("\n"))
+		if rest, closed := bytes.CutSuffix(text, reviewMarkerEnd); closed {
+			if at := bytes.LastIndex(rest, modeMarkerStart); at >= 0 {
+				if string(rest[at+len(modeMarkerStart):]) != mode {
+					continue
+				}
+				text = rest[:at]
+			}
+		}
+		out.Write(text)
+		if newline {
+			out.WriteByte('\n')
+		}
+	}
+	return out.Bytes()
+}
+
 func New(stateDir string) (*Composer, error) {
 	return NewForReview(stateDir, ReviewApprove)
 }
@@ -125,18 +153,37 @@ func NewForReview(stateDir string, review Review) (*Composer, error) {
 	}); err != nil {
 		return nil, err
 	}
-	return newComposer(filepath.Join(stateDir, "prompts", partsDir), source, review)
+	c, err := newComposer(filepath.Join(stateDir, "prompts", partsDir), source, review, modeA1, compositions)
+	if err != nil {
+		return nil, err
+	}
+	if c.a2, err = newComposer(filepath.Join(stateDir, "prompts", partsDir+"-a2"), source, review, modeA2, a2Compositions); err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
-func newComposer(dir string, source map[string][]byte, review Review) (*Composer, error) {
+const (
+	modeA1 = "a1"
+	modeA2 = "a2"
+)
+
+func (c *Composer) ForMode(mode string) *Composer {
+	if mode == modeA2 && c != nil && c.a2 != nil {
+		return c.a2
+	}
+	return c
+}
+
+func newComposer(dir string, source map[string][]byte, review Review, mode string, parts map[claim.Role]func(bool) []string) (*Composer, error) {
 	if !slices.Contains(reviews, review) {
 		return nil, fmt.Errorf("compose role prompts: review %q is none of %s and %s", review, ReviewApprove, ReviewComment)
 	}
 	resolved := make(map[string][]byte, len(source))
 	for name, body := range source {
-		resolved[name] = forReview(body, review)
+		resolved[name] = forMode(forReview(body, review), mode)
 	}
-	c := &Composer{dir: dir}
+	c := &Composer{dir: dir, compositions: parts}
 	for _, name := range slices.Sorted(maps.Keys(resolved)) {
 		if err := syncPrompt(filepath.Join(dir, name), resolved[name]); err != nil {
 			return nil, err
@@ -204,6 +251,22 @@ var compositions = map[claim.Role]func(isRoot bool) []string{
 	claim.RoleMerger:      ownPart(claim.RoleMerger),
 }
 
+const workerA2Part = "worker-a2.md"
+
+var a2Compositions = map[claim.Role]func(isRoot bool) []string{
+	claim.RoleArchitect:   a2Parts("architect-a2.md"),
+	claim.RolePlanner:     a2Parts("planner-a2.md", workerA2Part),
+	claim.RoleImplementer: a2Parts("core/implementer.md", "implementer-a2.md", workerA2Part),
+	claim.RoleTester:      a2Parts("core/tester.md", workerA2Part),
+	claim.RoleReviewer:    a2Parts("core/reviewer.md", workerA2Part),
+	claim.RoleMerger:      a2Parts("merger.md", workerA2Part),
+	claim.RoleRetro:       a2Parts("retro-a2.md", workerA2Part),
+}
+
+func a2Parts(parts ...string) func(bool) []string {
+	return func(bool) []string { return slices.Clone(parts) }
+}
+
 var issueParts = []string{podPart, commonPart}
 
 var coreRoles = []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}
@@ -224,7 +287,7 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
 	}
-	if _, ok := compositions[role]; !ok {
+	if _, ok := c.compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
 	return c.prompt(role, composedVariant(role, isRoot)), nil
@@ -234,7 +297,7 @@ func (c *Composer) WorkingWithLegion(role claim.Role, isRoot bool) (Parts, error
 	if c == nil {
 		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
 	}
-	if _, ok := compositions[role]; !ok {
+	if _, ok := c.compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
 	return Parts{RolePromptPaths: []string{c.legion[rolePromptKey{role, composedVariant(role, isRoot)}]}}, nil

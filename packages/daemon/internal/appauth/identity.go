@@ -20,6 +20,9 @@ var ErrRoleNotDefined = errors.New("the issue's plan does not define it")
 var ErrUnknownRoleType = errors.New("the role's type is none of Legion's five")
 
 func AppRoleFor(role claim.Role, planned Planned) (AppRole, error) {
+	if role == claim.RoleRetro && !planned.Defines {
+		return Review, nil
+	}
 	switch plan.SourceOf(string(role), planned.Defines) {
 	case plan.SourceLegion:
 		switch role {
@@ -41,6 +44,9 @@ func AppRoleFor(role claim.Role, planned Planned) (AppRole, error) {
 var legionTypes = plan.BuiltinTypes()
 
 func LeaseRoleFor(role claim.Role, planned Planned) (string, error) {
+	if role == claim.RoleRetro && !planned.Defines {
+		return string(claim.RoleReviewer), nil
+	}
 	var roleType plan.Type
 	switch plan.SourceOf(string(role), planned.Defines) {
 	case plan.SourceLegion:

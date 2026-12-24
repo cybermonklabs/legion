@@ -15,6 +15,8 @@ const (
 	RoleMerger      Role = "merger"
 )
 
+const RoleRetro Role = "retro"
+
 const RoleSubOwner Role = "sub-owner"
 
 const RoleController Role = "controller"

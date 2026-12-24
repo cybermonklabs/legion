@@ -1613,7 +1613,7 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 	if err != nil {
 		return launchRepository{}, err
 	}
-	read := launchRepository{Repo: repo, DefaultBranch: issue.DefaultBranch}
+	read := launchRepository{Repo: repo, DefaultBranch: issue.DefaultBranch, Engine: issue.Engine}
 	if !launch {
 		return read, nil
 	}
