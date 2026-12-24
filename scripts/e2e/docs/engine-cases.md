@@ -41,9 +41,6 @@ The recovery cases use scratch Dispatch, PostgreSQL and a NATS daemon credential
   The current A1 connection takes work through the same receipt route.
   The A2 case reads a pull request finalized during the stop, reads it again as the next architect, refuses a separate request from the old epoch, and checks that the current worker reads its runtime instructions and records its ready receipt.
 
-- `backlog-return` drives the queued start for each of an A1 issue's open tasks and reads the first work sent to each new worker.
-  `--control park-old-cursor` leaves the task cursors on the old run.
-
 An omission counts as `FAIL` (exit 1) only when the selected case reports the omission's own failure.
 Missing observations and other failures of an omission run report `UNKNOWN` (exit 3).
 
@@ -69,8 +66,6 @@ Set `LEGION_ENGINEFAULT_POINT` in the daemon's environment to select one point i
   Restart without the setting to test recovery.
 
 - `skip-receipt-epoch`: the late process passes the receipt fence.
-
-- `park-old-cursor`: returned A1 work keeps the task cursor's old epoch.
 
 Set `LEGION_ENGINEFAULT_HOLD_ANSWER` to a request kind, such as `architect_authority`, to withhold the first matching answer in that daemon process.
 Other kinds and later answers are not held.

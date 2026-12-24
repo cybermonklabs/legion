@@ -22,15 +22,11 @@ import (
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/engineevent"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/enginefault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	legionplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -41,13 +37,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func init() {
 	registerEngineContractCase("v-engine-run-epoch", e6DaemonRunEpoch)
-	registerEngineContractCase("backlog-return", e6DaemonBacklogReturn)
 }
 
 func moveE6Issue(t *testing.T, base, key, status string) {
@@ -591,181 +584,6 @@ func e6CurrentArchitectAndWorker(t *testing.T, f *e6DaemonFeed, worker e6WorkerR
 		return nil
 	}); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func e6DaemonBacklogReturn(t *testing.T) {
-	r := startEngineContract(t)
-	d := r.startDispatch()
-	key := createScratchDispatchIssue(t, d.base)
-	moveE6Issue(t, d.base, key, "todo")
-	moveE6Issue(t, d.base, key, "in_progress")
-	f := newE6DaemonFeed(t, r)
-	f.start()
-	first := f.view(key)
-	ctx := pg.Worker(t.Context(), pg.ClassFacts)
-	const repository = "acme/widgets"
-	arch, err := claim.NewToken("legion", key, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	type cursor struct {
-		task string
-		step int
-		role claim.Role
-	}
-	open := []cursor{{"a", 2, claim.RoleImplementer}, {"b", 3, claim.RoleReviewer}}
-	positions := make(map[string]int, len(open))
-	records := f.w.records
-	if err := store.Transact(ctx, f.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var tasks []record.PlanTask
-		var steps []record.PlanStep
-		for _, c := range open {
-			positions[c.task] = c.step
-			tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, PlanVersion: 1, Task: c.task,
-				State: record.TaskRunning, BlockText: "Work on " + c.task + ".",
-				Place: record.TaskPlace{Kind: record.PlaceStep, Position: c.step}})
-			for pos := 1; pos <= c.step; pos++ {
-				role := c.role
-				if pos < c.step {
-					role = claim.RolePlanner
-				}
-				steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: c.task, Position: pos, Role: string(role),
-					Type: legionplan.BuiltinRoles()[string(role)].Type, Agent: claim.Agent(fmt.Sprintf("%s-%s-%d", role, c.task, pos))})
-			}
-		}
-		tasks = append(tasks, record.PlanTask{Issue: key, Generation: 1, PlanVersion: 1, Task: "join",
-			Needs: []string{"a", "b"}, State: record.TaskWaiting, BlockText: "Join both tasks."})
-		steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "join", Position: 1, Role: string(claim.RoleTester),
-			Type: legionplan.BuiltinRoles()[string(claim.RoleTester)].Type, Agent: "join-tester"})
-		return records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "a1-plan",
-			Source: record.PlanSourceOwner, GivenBy: arch, GivenAt: time.Now()}, tasks, steps)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	putOutboxIssue(t, f.w.pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
-		Repo: repository, GitHubRepo: repository, DefaultBranch: "main", Status: "in_progress", DispatchStatus: "in_progress",
-		Rank: "A", Generation: 1, LastDispatchSeq: first.Revision, HandedOver: true, Phase: phase.Implementing})
-	if err := store.Transact(ctx, f.w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()}); err != nil {
-			return err
-		}
-		return openTreeTx(ctx, tx, "LEGION", key)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	rt := e6ProcessRuntime(t, f)
-	old := make(map[string]*localPane, len(open))
-	for _, c := range open {
-		agent := claim.Agent(fmt.Sprintf("%s-%s-%d", c.role, c.task, c.step))
-		_, pane := launchE6Process(t, f, rt, key, c.role, agent, first.Mode, first.RunEpoch, 1, fmt.Sprintf("task %s step %d", c.task, c.step))
-		old[c.task] = pane
-	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, f.w.log, workflowtest.Core)
-	admission := admit.New(records, engine, 2, "LEGION", f.w.log)
-	f.w.outbox.engine = engine
-	f.w.outbox.handlers = []intake.Handler{engine, admission}
-	worker := attachE6WorkerRig(t, f)
-	move := func(status string) record.EngineIssue {
-		t.Helper()
-		moveE6Issue(t, d.base, key, status)
-		f.await(key, status, first.AppliedEventSeq+1)
-		row := f.view(key)
-		update := intake.DispatchIssue{Key: key, Seq: row.Revision, Type: "issue.updated", Status: row.Status,
-			Title: key, ResolvedRepo: repository, Rank: "A", HandedOver: true}
-		if _, err := intake.ApplyFact(ctx, f.w.pool, "dispatch", fmt.Sprintf("e6-backlog-%d", row.Revision), update, engine, admission); err != nil {
-			t.Fatal(err)
-		}
-		return row
-	}
-	parked := move("backlog")
-	if parked.RunEpoch != first.RunEpoch+1 {
-		t.Fatalf("backlog epoch %d, want %d", parked.RunEpoch, first.RunEpoch+1)
-	}
-	drainE6RunStops(t, f, key, len(open))
-	for task, pane := range old {
-		if !waitGone(pane, 3*time.Second) || alive(pane.pid) {
-			t.Fatalf("ENGINE_CASE_FAIL retired-process: backlog left the old %s process %d live", task, pane.pid)
-		}
-	}
-	if os.Getenv(rigLeaveOutEnv) == "park-old-cursor" {
-		t.Setenv("LEGION_ENGINEFAULT_POINT", "park-old-cursor")
-		if !enginefault.ParkOldCursor() {
-			t.Fatal("UNKNOWN: the cursor control requires a driver built with enginefault")
-		}
-	}
-	returned := move("todo")
-	if returned.RunEpoch != parked.RunEpoch {
-		t.Fatalf("the todo return opened another epoch: %d, want %d", returned.RunEpoch, parked.RunEpoch)
-	}
-	drainFixtureRank(t, f.w.pool, admission, f.client, engine, admission)
-	for _, c := range open {
-		var pos, epoch int64
-		err := f.w.pool.QueryRow(ctx, `select p.position, p.run_epoch from plan_tasks p join issues i on i.key=p.issue
-			where p.issue=$1 and p.generation=i.generation and p.task=$2 and p.state='running'`, key, c.task).Scan(&pos, &epoch)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("UNKNOWN: could not read returned task %s: %v", c.task, err)
-		}
-		if err != nil || pos != int64(positions[c.task]) || epoch != returned.RunEpoch {
-			t.Fatalf("ENGINE_CASE_FAIL park-old-cursor: returned task %s at step %d epoch %d: %v; want step %d epoch %d", c.task, pos, epoch, err, c.step, returned.RunEpoch)
-		}
-	}
-	starts, err := f.w.pool.Query(ctx, `select id, payload->>'planTask', payload->>'task', run_epoch
-		from outbox where issue=$1 and kind='supervise' and payload->>'op'='start' and payload ? 'planTask'
-		and coalesce(payload->>'task','') <> '' order by id`, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	type queued struct {
-		id    int64
-		task  string
-		text  string
-		epoch int64
-	}
-	queuedStarts, err := pgx.CollectRows(starts, func(row pgx.CollectableRow) (queued, error) {
-		var v queued
-		err := row.Scan(&v.id, &v.task, &v.text, &v.epoch)
-		return v, err
-	})
-	if err != nil {
-		t.Fatalf("UNKNOWN: could not read the returned starts: %v", err)
-	}
-	if len(queuedStarts) != len(open) {
-		t.Fatalf("ENGINE_CASE_FAIL returned-start-count: return offered %d work starts, want %d", len(queuedStarts), len(open))
-	}
-	seen := map[string]bool{}
-	for _, s := range queuedStarts {
-		step, ok := taskStepOf(shimwire.Prompt{Message: s.text})
-		if !ok || seen[s.task] || step.task != s.task || step.place != positions[s.task] || s.epoch != returned.RunEpoch {
-			t.Fatalf("ENGINE_CASE_FAIL returned-start: task %s offered %+v, prompt %q; want only one start at step %d in epoch %d", s.task, s, s.text, positions[s.task], returned.RunEpoch)
-		}
-		seen[s.task] = true
-		if err := f.w.outbox.runRow(ctx, record.OutboxRow{ID: s.id, Issue: key, Kind: record.OutboxKindSupervise}); err != nil {
-			t.Fatal(err)
-		}
-		token := old[s.task].spec.Claim
-		pane := rt.current(token)
-		if pane == nil || pane == old[s.task] || pane.pid == old[s.task].pid || !pane.running() ||
-			pane.spec.Session.RunEpoch != returned.RunEpoch || len(rt.LaunchesOf(token)) != 2 {
-			t.Fatalf("ENGINE_CASE_FAIL returned-launch: queued start %d did not launch exactly one current-epoch process for %s: %+v", s.id, s.task, rt.LaunchesOf(token))
-		}
-		ready, prompts := worker.connect(pane)
-		if code, body := worker.ready(ready); code != http.StatusNoContent {
-			t.Fatalf("ENGINE_CASE_FAIL returned-receipt: task %s could not receive its returned work: HTTP %d %s", s.task, code, body)
-		}
-		got := testwait.Receive(t, "the returned worker's first prompt", prompts)
-		place, parsed := taskStepOf(got)
-		if !parsed || place.task != s.task || place.place != positions[s.task] || len(prompts) != 0 {
-			t.Fatalf("ENGINE_CASE_FAIL returned-first-work: task %s received the wrong first work: %q", s.task, got.Message)
-		}
-		if err := f.w.outbox.runRow(ctx, record.OutboxRow{ID: s.id, Issue: key, Kind: record.OutboxKindSupervise}); err != nil {
-			t.Fatal(err)
-		}
-		if len(rt.LaunchesOf(token)) != 2 || len(prompts) != 0 {
-			t.Fatalf("ENGINE_CASE_FAIL returned-retry: retry of start %d started or prompted task %s twice", s.id, s.task)
-		}
-		t.Logf("task %s received step %d under epoch %d in process %d (was %d)", s.task, place.place, s.epoch, pane.pid, old[s.task].pid)
 	}
 }
 

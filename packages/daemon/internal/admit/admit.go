@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/enginefault"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -1333,14 +1332,11 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		return fmt.Errorf("re-admit %s: generation overflows", stored.Key)
 	}
 	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
-	returningEpoch, err := record.CarryReturningA1Backlog(ctx, tx, a.store, stored, o.Seq, o.RunEpoch, enginefault.ParkOldCursor())
-	if err != nil {
-		return err
-	}
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	oldBinding := stored.LiveSlotBinding()
 	var gates map[record.DesignStep]record.DesignGate
 	var pulls []record.PullRequest
+	var err error
 	if orphan {
 		if err := a.engine.PrepareCarriedReviewHistory(ctx, tx, stored); err != nil {
 			return fmt.Errorf("preserve review history of re-admitted orphan %s: %w", stored.Key, err)
@@ -1366,10 +1362,8 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	carriedWait := stored.ChildrenWait
 	stored.SetChildrenWait(nil)
 	if !orphan {
-		if !returningEpoch {
-			if err := a.engine.ReleaseHeldTasks(ctx, tx, stored); err != nil {
-				return fmt.Errorf("release the held tasks of re-admitted %s: %w", stored.Key, err)
-			}
+		if err := a.engine.ReleaseHeldTasks(ctx, tx, stored); err != nil {
+			return fmt.Errorf("release the held tasks of re-admitted %s: %w", stored.Key, err)
 		}
 		stored.OwnState, stored.Awaiting = record.IssueAdmitted, nil
 		if !claim.IsTreeRoot(stored.Key, oldTree) {
@@ -1393,10 +1387,8 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	written := stored
 	if orphan {
 		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
-			return fmt.Errorf("carry the open plan of re-admitted %s: %w", stored.Key, err)
+			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
 		}
-	}
-	if orphan {
 		if err := a.engine.EnterCarriedVerification(ctx, tx, &written); err != nil {
 			return fmt.Errorf("enter carried verification of re-admitted orphan %s: %w", stored.Key, err)
 		}

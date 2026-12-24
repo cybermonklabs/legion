@@ -2,13 +2,11 @@ package record
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
@@ -117,58 +115,4 @@ func EngineLaunchWasRetired(ctx context.Context, tx pgx.Tx, token, session strin
 		where a.claim_token = $1 and a.launch_generation = $2 and a.session_id <> '' and a.session_id = $3
 		  and a.run_epoch < i.run_epoch)`, token, generation, session).Scan(&ended)
 	return ended, err
-}
-
-func SaveA1BacklogCursor(ctx context.Context, tx pgx.Tx, issue Issue, to phase.Phase, status string) error {
-	if status != "backlog" || to != phase.Done || !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return nil
-	}
-	_, err := tx.Exec(ctx, `update plan_tasks p set backlog_cursor = jsonb_build_object(
-			'state', state, 'stopped_reason', stopped_reason, 'hold_reason', hold_reason,
-			'hold_origin_unknown', hold_origin_unknown)
-		where p.issue = $1 and p.generation = $2 and p.backlog_cursor is null
-		  and exists (select 1 from engine_issues e where e.issue_key = p.issue and e.mode = 'a1')`, issue.Key, issue.Generation)
-	return err
-}
-
-func restoreA1BacklogCursor(ctx context.Context, tx pgx.Tx, issue string, oldGeneration, generation uint64) error {
-	_, err := tx.Exec(ctx, `update plan_tasks next set state = previous.backlog_cursor->>'state',
-			stopped_reason = previous.backlog_cursor->>'stopped_reason', hold_reason = previous.backlog_cursor->>'hold_reason',
-			hold_origin_unknown = (previous.backlog_cursor->>'hold_origin_unknown')::boolean
-		from plan_tasks previous
-		where next.issue = $1 and next.generation = $3
-		  and previous.issue = next.issue and previous.generation = $2 and previous.task = next.task
-		  and previous.backlog_cursor is not null`, issue, oldGeneration, generation)
-	return err
-}
-
-func CarryReturningA1Backlog(ctx context.Context, tx pgx.Tx, records Store, issue Issue, revision, runEpoch int64, skipCursor bool) (bool, error) {
-	if issue.DispatchStatus != "backlog" || !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return false, nil
-	}
-	var advancing, ready *bool
-	if err := tx.QueryRow(ctx, `select e.run_epoch > coalesce(i.run_epoch, 0),
-		e.status <> '' and e.status <> all($2::text[]) and
-		(case when $3::bigint > 0 then e.run_epoch = $3 else e.revision >= $4::bigint end)
-		from issues i left join engine_issues e on e.issue_key = i.key and e.mode = 'a1'
-		where i.key = $1`, issue.Key, OutOfWorkflowStatuses, runEpoch, revision).Scan(&advancing, &ready); err != nil {
-		return false, fmt.Errorf("read the stopped A1 run of %s: %w", issue.Key, err)
-	}
-	if advancing == nil {
-		return false, nil
-	}
-	if !*advancing || !*ready {
-		return false, fmt.Errorf("the Dispatch run epoch of %s has not returned from backlog", issue.Key)
-	}
-	if skipCursor {
-		return true, nil
-	}
-	next := issue.Generation + 1
-	if err := records.CarryPlan(ctx, tx, issue.Key, issue.Generation, next, true); err != nil {
-		return false, fmt.Errorf("carry the parked A1 plan of %s: %w", issue.Key, err)
-	}
-	if err := restoreA1BacklogCursor(ctx, tx, issue.Key, issue.Generation, next); err != nil {
-		return false, fmt.Errorf("restore the parked A1 steps of %s: %w", issue.Key, err)
-	}
-	return true, nil
 }

@@ -33,7 +33,7 @@ check 3 'UNKNOWN: legion engine view' a2-mode-probe --source "$work/old-legion" 
 ENGINE_FIXTURE_MODE=a1 check 1 'FAIL: RIG-1' a2-mode-probe --source "$work/new-legion" --issue RIG-1
 ENGINE_FIXTURE_MODE=a2 check 0 'PASS: RIG-1' a2-mode-probe --source "$work/new-legion" --issue RIG-1
 listing=$(bash "$runner" --list)
-for name in a2-mode-probe backlog-freeze backlog-return v-engine-replay v-engine-request-answer v-engine-run-epoch; do
+for name in a2-mode-probe backlog-freeze v-engine-replay v-engine-request-answer v-engine-run-epoch; do
   if [[ $'\n'$listing$'\n' != *$'\n'"$name"$'\n'* ]]; then
     printf 'engine case %s is missing from the inventory:\n%s\n' "$name" "$listing" >&2
     exit 1
