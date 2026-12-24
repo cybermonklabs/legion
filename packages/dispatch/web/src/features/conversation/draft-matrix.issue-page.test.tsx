@@ -263,9 +263,8 @@ async function sendAfterOwnerRedirect(
 ): Promise<void> {
   expect(page.getComment).not.toHaveBeenCalled();
   expect(page.createComment.mock.calls).toEqual(attempts);
-  const action = replyToA ? "Reply" : "Send";
   await page.user.click(
-    within(composer).getByRole("button", { name: held === "typed" ? action : "Retry" })
+    within(composer).getByRole("button", { name: held === "typed" ? "Send" : "Retry" })
   );
   await waitFor(() => expect(page.createComment).toHaveBeenCalledTimes(attempts.length + 1));
   const sent = page.createComment.mock.calls.at(-1);
@@ -377,7 +376,7 @@ async function holdInThreadA(page: Page, held: Held): Promise<void> {
   await page.user.click(threadField(dialog));
   await page.user.paste(BODY);
   if (held === "refused") {
-    await page.user.click(within(dialog).getByRole("button", { name: "Reply" }));
+    await page.user.click(within(dialog).getByRole("button", { name: "Send" }));
     await within(dialog).findByText(REFUSED_NOTE);
   }
 }
