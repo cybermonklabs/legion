@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -34,9 +33,10 @@ func RecordFullBackfill(ctx context.Context, q execer, generation int64, durable
 
 var ErrServingRefused = errors.New("CI serving mode refused")
 
-// SetServing selects event evidence after a full backfill, or returns to legacy without stopping
-// the CI intake. A concurrent activation cannot inherit a previous generation's selection.
-func SetServing(ctx context.Context, pool *store.Pool, generation int64, event bool, wakes ...string) error {
+// SetServing selects event evidence after a full backfill on durable's position, or returns to
+// legacy without stopping the CI intake. A concurrent activation cannot inherit a previous
+// generation's selection.
+func SetServing(ctx context.Context, pool *store.Pool, generation int64, durable string, event bool, wakes ...string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -52,7 +52,7 @@ func SetServing(ctx context.Context, pool *store.Pool, generation int64, event b
 		c.backfill_completed_at is not null and exists (
 			select from ci_event_positions p where p.durable = $1 and p.worker = 0 and p.stream_epoch = c.stream_epoch
 		), c.serving from ci_lane_controls c order by c.generation desc limit 1`,
-		bus.DispatchCINotificationsDurable).Scan(&current, &op, &backed, &serving)
+		durable).Scan(&current, &op, &backed, &serving)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}

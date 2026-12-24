@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -183,7 +184,7 @@ func TestWindowLegacyCIReadRetriesTimeouts(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			attempts := 0
 			r, _ := newWindowTestReconcile(t, nil)
-			if err := cievents.SetServing(t.Context(), r.pool, 0, false); err != nil {
+			if err := cievents.SetServing(t.Context(), r.pool, 0, bus.DispatchCINotificationsDurable, false); err != nil {
 				t.Fatal(err)
 			}
 			r.WithLegacyCI(windowLegacyRead(func() (cistore.State, bool, error) {
