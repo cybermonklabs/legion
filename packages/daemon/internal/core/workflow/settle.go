@@ -115,13 +115,6 @@ func signOffHeld(s State) bool {
 	return holds
 }
 
-// SignedOff says whether t stands signed off at its owner's acceptance: running there with no wait
-// and the acceptance's row completed, which is how the loader presents the owner's sign-off. A
-// sign-off is of one visit: the store clears a place's sign-off when that place's next run starts,
-// and the entry into the acceptance (enter) and a rejoin into it (rejoinedRow) clear its row's
-// completion, which the save then deletes from the store, so a completed row of the acceptance t
-// stands at is a sign-off of this visit. The settle's sign-off pass moves such a task, and the
-// loader reads its pull request for that move.
 func SignedOff(s State, t Task) bool {
 	step, ok := stepAt(t, t.At)
 	return ok && t.State == TaskRunning && t.Wait == "" && step.Phase == Accepting &&

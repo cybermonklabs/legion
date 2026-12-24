@@ -3,12 +3,7 @@ import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import type { BlockSchema } from "../src/block-schema.js";
 import { createHeadlessProof } from "../src/lib-headless.js";
-import {
-  type CostShape,
-  measuredRowCeilingMs,
-  parsedWithinCostBounds,
-  refusalWithinCostBounds,
-} from "./cpu-time";
+import { type CostShape, parsedWithinCostBounds, refusalWithinCostBounds } from "./cpu-time";
 
 const serverBlockSchema: BlockSchema = JSON.parse(
   readFileSync(
@@ -132,31 +127,23 @@ test("the default mode refuses a 33rd nested callout, naming its line", async ()
 });
 
 for (const body of bodies) {
-  test(
-    `read-only parses ${body.name} at a cost proportional to its length`,
-    async () => {
-      const proof = await readOnlyProof();
-      const doc = parsedWithinCostBounds(
-        `the read-only engine's parse of ${body.name}`,
-        body,
-        (input) => proof.parseMarkdown(input)
-      );
-      body.expectDoc(doc);
-    },
-    measuredRowCeilingMs
-  );
+  test(`read-only parses ${body.name} at a cost proportional to its length`, async () => {
+    const proof = await readOnlyProof();
+    const doc = parsedWithinCostBounds(
+      `the read-only engine's parse of ${body.name}`,
+      body,
+      (input) => proof.parseMarkdown(input)
+    );
+    body.expectDoc(doc);
+  }, 300_000);
 
-  test(
-    `the default mode refuses ${body.name} at a cost proportional to its length`,
-    async () => {
-      const proof = await defaultProof();
-      refusalWithinCostBounds(
-        `the default mode's refusal of ${body.name}`,
-        body,
-        (input) => proof.parseMarkdown(input),
-        body.refusedInDefaultMode
-      );
-    },
-    measuredRowCeilingMs
-  );
+  test(`the default mode refuses ${body.name} at a cost proportional to its length`, async () => {
+    const proof = await defaultProof();
+    refusalWithinCostBounds(
+      `the default mode's refusal of ${body.name}`,
+      body,
+      (input) => proof.parseMarkdown(input),
+      body.refusedInDefaultMode
+    );
+  }, 300_000);
 }

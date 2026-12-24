@@ -1,0 +1,9 @@
+["TestACloseGitHubAppliedUnderA5xxAnswerIsRecordedWithItsEvent"]	300
+["TestACloseHappensOncePerEntryAndAfterAFreshRead"]	300
+["TestAClosePassWithNothingToCloseCostsTheSameStatementsWhateverIsStored"]	300
+["TestANewEntryWhoseCommitReadGitHubFailsToAnswerWaitsWithNoAttempt"]	300
+["TestAnIdleCloseRecoversTheCommentBeforeJudgingTheUpdatedHead"]	300
+["TestAnIdleCloseRetriedAfterItsCommentClosesWhenGitHubMovedTheUpdateTimeByASecond"]	300
+["TestCloseAttemptAnswers"]	300
+["TestCloseRepair"]	300
+["TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues"]	300

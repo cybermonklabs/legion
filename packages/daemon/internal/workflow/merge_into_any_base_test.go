@@ -154,18 +154,6 @@ func childInMergingOn(t *testing.T, base string) (*pgxpool.Pool, *Engine) {
 	return pool, engine
 }
 
-// A child's merge of its own pull request is its merge, whatever base it merged into: the issue's
-// own base main, a long-lived base of the project, a per-issue base, a branch of the issue's own,
-// a task's branch of its own, the branch of its parent, which has opened no pull request yet, a
-// task's branch of the parent, the branch of an issue the record does not hold, and a join branch
-// of the parent, of a task of the parent, of the child itself or of a task of its own. Each records
-// #43 as the task's own merge (record.PullRequest.MergedAsOwn), moves the child from merging to
-// verifying, where its close waits for the checks of its goal, writes its merge snapshot on #43 at
-// merge-43 into that base, and tells nobody pr-merged-into-base. main is the control.
-//
-// The fault it catches is a merge judged by the name of the branch it went into, under which a
-// merge into a branch that names another issue, or into a join branch, left the child in merging
-// with no snapshot.
 func TestAChildsMergeIntoAnyBaseIsItsMerge(t *testing.T) {
 	t.Parallel()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"

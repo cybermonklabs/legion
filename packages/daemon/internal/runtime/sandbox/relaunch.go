@@ -125,8 +125,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("ensure its sandbox", err)
 	}
-	// Selecting virtual must not delete or strand an existing kept checkout. Its claim belongs
-	// to this Sandbox, so keep using checkout mode even when the previous pod is already gone.
 	if l.virtual != nil && keptVolume(l.kind, l.microVM, false) && ownsKeptVolume(s) {
 		l.virtual = nil
 		r.workspaceCache(&l)

@@ -12,16 +12,10 @@ import (
 )
 
 var (
-	// ErrNoTask is Body's refusal outside a task's Open, or of a second Body in one task, and
-	// Send's outside a task.
-	ErrNoTask = errors.New("engine: no task runs on this context")
-	// ErrFinalLeftUnspent fails a task whose Final fact its handlers left unspent: the fact applies
-	// once, so a refusal that should retry must be its type's policy, never a silent mark.
+	ErrNoTask           = errors.New("engine: no task runs on this context")
 	ErrFinalLeftUnspent = errors.New("engine: a final fact was left unspent")
 )
 
-// RerouteError is Body's answer for a task whose Route names keys it does not hold: Submit runs
-// the task again on Keys.
 type RerouteError struct{ Keys []Key }
 
 func (e *RerouteError) Error() string {
@@ -35,12 +29,8 @@ func (e *RerouteError) Error() string {
 const maxBeforeNextHooks = 64
 
 type taskScope struct {
-	// engine is the engine that runs the task: nil under Alone.
-	engine *Engine
-	// run is the task's slot in the scheduler, nil for a join or a task run by Alone.
-	run *run
-	// outermost is the queued task whose commit releases the keys this task runs under.
-	// It is this scope for a queued task and nil for a standalone Alone task.
+	engine    *Engine
+	run       *run
 	outermost *taskScope
 	name      string
 	keys      []Key
@@ -73,7 +63,6 @@ func newScope(e *Engine, r *run, t *Task, keys []Key) *taskScope {
 	return s
 }
 
-// holdsKeys reports whether the queued task whose keys this scope uses still holds them.
 func (s *taskScope) holdsKeys() bool {
 	return s != nil && s.outermost != nil && !s.outermost.engine.isReleased(s.outermost.run)
 }
@@ -94,7 +83,6 @@ func (s *taskScope) project() string {
 	return s.engine.project
 }
 
-// runJoined retains the enclosing task's lock set across every level of nested joins.
 func runJoined(ctx context.Context, e *Engine, t *Task, keys []Key) (Done, error) {
 	outer := scopeOf(ctx)
 	if outer == nil {
@@ -111,8 +99,6 @@ func runJoined(ctx context.Context, e *Engine, t *Task, keys []Key) (Done, error
 
 type alone struct{ owners *Owners }
 
-// Alone runs tasks without a queue or workers. Its tasks take locks and write marks in their
-// transaction body. A nil owner table permits only tasks without facts.
 func Alone(owners *Owners) Submitter { return alone{owners: owners} }
 
 func (a alone) Submit(ctx context.Context, t Task) (Done, error) {
@@ -143,10 +129,6 @@ func (a alone) Submit(ctx context.Context, t Task) (Done, error) {
 	}
 }
 
-// Body runs a task inside its write transaction. The opening batch supplies the key locks, message
-// consume and fact mark; joined and Alone tasks execute them in the body. Body checks the route,
-// runs fn with the turn, and registers the key-release hook. A previously consumed message does not
-// run fn. A Final fact left unspent fails; an unspent RetryUnspent or Judge fact loses a new mark.
 func Body(ctx context.Context, tx pg.Tx, fn func(ctx context.Context, turn Turn) (Outcome, error)) error {
 	s := scopeOf(ctx)
 	if s == nil {
@@ -210,7 +192,6 @@ func Body(ctx context.Context, tx pg.Tx, fn func(ctx context.Context, turn Turn)
 	return nil
 }
 
-// open reads the opening batch's results, or runs the statements for a joined or Alone task.
 func (s *taskScope) open(ctx context.Context, tx pg.Tx) ([]pg.CommandTag, error) {
 	if s.run != nil {
 		tags := pg.Opened(ctx)
@@ -238,7 +219,6 @@ func (s *taskScope) open(ctx context.Context, tx pg.Tx) ([]pg.CommandTag, error)
 	return tags, nil
 }
 
-// opening is the lock statement, the consume of the message, and the mark of the fact.
 func (s *taskScope) opening() []pg.Statement {
 	first := make([]pg.Statement, 0, 3)
 	first = append(first, lockStatement(s.keys))
@@ -251,8 +231,6 @@ func (s *taskScope) opening() []pg.Statement {
 	return first
 }
 
-// releaseAtCommit is the first ordinary commit hook. First-phase hooks already ran, so the
-// engine can hand the keys and worker on.
 func (s *taskScope) releaseAtCommit() {
 	s.engine.release(s.run)
 }
@@ -266,7 +244,6 @@ func holds(held, want []Key) bool {
 	return true
 }
 
-// Write is a task's Open over p: one write transaction, in which Body runs fn with the task's Turn.
 func Write(p *pg.Pool, fn func(ctx context.Context, tx pg.Tx, turn Turn) (Outcome, error)) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
 		return p.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
@@ -275,10 +252,6 @@ func Write(p *pg.Pool, fn func(ctx context.Context, tx pg.Tx, turn Turn) (Outcom
 	}
 }
 
-// OnCommitBeforeNext registers fn before the queued task's key-release hook, including for joins.
-// A savepoint rollback discards the hook and returns its slot. With no queued task it is an
-// ordinary commit hook. A commit whose outcome is unknown can run fn late; fn must be safe to
-// run late and must not wait or perform I/O.
 func OnCommitBeforeNext(ctx context.Context, fn func()) {
 	s := scopeOf(ctx)
 	if s != nil {

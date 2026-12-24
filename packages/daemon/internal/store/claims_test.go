@@ -525,10 +525,6 @@ func TestADeliveryKeepsOnlyItsOwnMinimumPluginContract(t *testing.T) {
 	check("outbox:45", 0)
 }
 
-// A delivery keeps the run of the acceptance whose owner step it carries
-// (supervise.Delivery.OwnerStep) under its own id: a daemon of an older release that replaces the
-// claim's delivery without naming the column leaves a delivery with no run, and a delivery that
-// carries none writes none.
 func TestADeliveryKeepsOnlyItsOwnOwnerStepRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

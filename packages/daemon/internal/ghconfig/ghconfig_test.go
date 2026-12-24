@@ -271,6 +271,12 @@ func TestWriteBringsTheDirectoryToTheRender(t *testing.T) {
 
 func ghBinary(t *testing.T) string {
 	t.Helper()
+	if path := os.Getenv("LEGION_TEST_GH"); path != "" {
+		return path
+	}
+	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
+		t.Fatal("LEGION_TEST_GH is unset: ghconfig_test must declare the gh tool")
+	}
 	if path := os.Getenv("LEGION_GH_PATH"); path != "" {
 		return path
 	}
@@ -317,9 +323,10 @@ func TestGhReadsTheRenderedFilesWithoutWriting(t *testing.T) {
 		"GH_HOST=",
 		"GH_NO_UPDATE_NOTIFIER=1",
 	}
+	ctx := testwait.Context(t)
 	run := func(stdin string, args ...string) string {
 		t.Helper()
-		cmd := exec.Command(gh, args...)
+		cmd := exec.CommandContext(ctx, gh, args...)
 		cmd.Env = env
 		cmd.Stdin = strings.NewReader(stdin)
 		var stderr bytes.Buffer

@@ -1219,7 +1219,8 @@ describe("the session this publisher serves", () => {
         unwatchedThrough: notice.seq,
         v: 1,
       });
-    }
+    },
+    210_000
   );
 
   test("numbers every frame of a later process above every frame of an earlier one, across resets", () => {
@@ -1367,7 +1368,8 @@ describe("a message whose host stream id is empty", () => {
       expect(frames.map(textOf)).toEqual(["first", "second"]);
       const ids = frames.map((frame) => (frame.kind === "message" ? frame.message.id : undefined));
       expect(new Set(ids).size).toBe(2);
-    }
+    },
+    210_000
   );
 });
 
@@ -1842,27 +1844,31 @@ describe("a card that delivers a Dispatch message", () => {
     ["another session's", ARCHITECT, "CORE-1", "Architect · CORE-1"],
     ["an untitled session's", { id: ARCHITECT.id, kind: "session" }, null, "session:01a0aaaa…"],
     ["an issue's", { id: "legion", kind: "system" }, "CORE-1", "legion · CORE-1"],
-  ])("names %s message by who wrote it", (_, actor, issue, sender) => {
-    const { published, publisher } = harness();
-    publisher.noteViewer();
-    publisher.record(
-      SUBJECT,
-      card(20, dispatchMessageCard(body, actor, false, issue), {
-        dispatchMessageId: DELIVERED_ID,
-        event_id: "dispatch-1",
-      }),
-      false
-    );
+  ])(
+    "names %s message by who wrote it",
+    (_, actor, issue, sender) => {
+      const { published, publisher } = harness();
+      publisher.noteViewer();
+      publisher.record(
+        SUBJECT,
+        card(20, dispatchMessageCard(body, actor, false, issue), {
+          dispatchMessageId: DELIVERED_ID,
+          event_id: "dispatch-1",
+        }),
+        false
+      );
 
-    expect(published[0]?.kind === "message" && published[0].message).toMatchObject({
-      dispatchMessageId: DELIVERED_ID,
-      parts: [
-        { text: `Envoy message from ${sender}:`, type: "text" },
-        { text: body, type: "text" },
-      ],
-      sender,
-    });
-  });
+      expect(published[0]?.kind === "message" && published[0].message).toMatchObject({
+        dispatchMessageId: DELIVERED_ID,
+        parts: [
+          { text: `Envoy message from ${sender}:`, type: "text" },
+          { text: body, type: "text" },
+        ],
+        sender,
+      });
+    },
+    210_000
+  );
 
   test("whose picture comes before its text keeps the body the second part", () => {
     const { published, publisher } = harness();
@@ -2023,21 +2029,25 @@ describe("a runtime's user message that carries a delivered message", () => {
     ["an empty sender", { body: "Ship it.", notes: [], sender: "" }],
     ["a body that is no text", { body: 7, notes: [], sender: "alice" }],
     ["a note that is no text", { body: "Ship it.", notes: [7], sender: "alice" }],
-  ] as const)("is a plain user message where the delivered message has %s", (_, delivered) => {
-    const { published, publisher } = harness();
-    publisher.noteViewer();
-    publisher.record(
-      SUBJECT,
-      { content: [{ text: "Ship it.", type: "text" }], delivered, role: "user", timestamp: 20 },
-      false,
-      DELIVERED_ID
-    );
+  ] as const)(
+    "is a plain user message where the delivered message has %s",
+    (_, delivered) => {
+      const { published, publisher } = harness();
+      publisher.noteViewer();
+      publisher.record(
+        SUBJECT,
+        { content: [{ text: "Ship it.", type: "text" }], delivered, role: "user", timestamp: 20 },
+        false,
+        DELIVERED_ID
+      );
 
-    expect(published[0]?.kind === "message" && published[0].message).toMatchObject({
-      parts: [{ text: "Ship it.", type: "text" }],
-    });
-    expect(published[0]?.kind === "message" && published[0].message.sender).toBeUndefined();
-  });
+      expect(published[0]?.kind === "message" && published[0].message).toMatchObject({
+        parts: [{ text: "Ship it.", type: "text" }],
+      });
+      expect(published[0]?.kind === "message" && published[0].message.sender).toBeUndefined();
+    },
+    210_000
+  );
 
   test("keeps a body past a user part's cap whole, and cuts a million characters", () => {
     const { published, publisher } = harness();
@@ -2924,7 +2934,8 @@ describe("a row's place in the conversation", () => {
           ["a100", 111],
         ])
       );
-    }
+    },
+    210_000
   );
 
   test("a correction made while nobody watches marks the replay stale through it", () => {

@@ -11,7 +11,7 @@ LEGION_E2E_IMAGE=<worker-image>@sha256:<digest> bash scripts/e2e/pod-update-sche
 ```
 
 Run on an amd64 Linux host with privileged Docker, Go, Git, kubectl, curl, jq, Bun, zstd and GNU tar with `--zstd`.
-Set `TMPDIR` to the run's scratch volume; on a hosted runner the script also accepts `RUNNER_TEMP`.
+Set `TMPDIR` to the run's scratch volume.
 `LEGION_E2E_KIND` can name an installed kind binary.
 Otherwise the script installs the pinned kind used by `lib/kind-sandbox.sh` into its scratch directory.
 `POD_UPDATE_SCHEDULING_EVIDENCE_DIR` optionally names the retained evidence directory.
@@ -20,16 +20,13 @@ The default is a fresh directory under `TMPDIR`.
 ## Execution route
 
 Kind's node container requires privilege.
-Use a GitHub-hosted Linux runner, as `controller-sweep-kind.sh` does.
+Run it on an amd64 Linux VM with a privileged Docker daemon, as [Running end-to-end proofs](running-proofs.md#proof-scripts) says.
 A GKE build or grade worker cannot run this proof: those workers reject privileged containers.
 Do not run kind, Docker, the driver builds or the proof in a shared issue pod.
-`.github/e2e-scripts.json` registers this proof as one row of the existing hosted `e2e.yaml` route, with `dispatch_only` and `head_worker_image`.
-Run `gh workflow run e2e.yaml --ref <branch> -f script=pod-update-scheduling-kind.sh`.
-The 350-minute hosted limit covers the five sequential driver builds, the main case with its two controls, the standing-records case with its control, and ten hold, restart and near-bound cases, with setup and teardown headroom.
-The script resolves the checkout's `sha-<12 hex of HEAD>` worker-image digest when `LEGION_E2E_IMAGE` is unset.
+The script resolves the checkout's `sha-<12 hex of HEAD>` worker-image digest when `LEGION_E2E_IMAGE` is unset, and fails naming the tag if it is absent.
+If the tag does not exist, publish it first with a `worker-image.yaml` dispatch from that ref.
 An explicit digest must also be built from that exact head: the image's own `legion version` is checked before the builds, and its output is retained as `worker-image-version.txt`.
 An older compatible image or a merge-ref image is not accepted.
-The worker-image build route is described in `.github/ci-notes/ci-job-worker-image.md`, “Why a kind proof dispatches the build of its own head first.”
 
 ## Real parts and substitutions
 
