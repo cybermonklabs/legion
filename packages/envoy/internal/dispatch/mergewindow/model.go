@@ -29,8 +29,9 @@ const (
 // GitHubCaller is the caller kind of every call the merge window makes to GitHub
 // (githubrate.WithCaller): the reconcile's complete passes and refreshes
 // (delivery.WindowReconcile), and the evaluator's passes, its token mints, the conflict worker's
-// among them, and its check-run reads and writes. Dispatch's GitHub rate reading counts the
-// window's calls of each installation under it, apart from every other caller.
+// among them, its check-run reads and writes, and its writes of HeldLabel (Evaluator.Labels).
+// Dispatch's GitHub rate reading counts the window's calls of each installation under it, apart
+// from every other caller.
 const GitHubCaller = "merge_window"
 
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
@@ -215,6 +216,7 @@ type PullRequest struct {
 	CodeOwners                        []CodeOwnerSet
 	ChangesRequested                  []string
 	ReviewDecision                    string
+	Labels                            []string
 }
 
 // CheckRun is one check run of a pull request's checks at ChecksHead, the newest of its name by

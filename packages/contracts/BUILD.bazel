@@ -482,6 +482,7 @@ exports_files(
         "fixtures/envoy-native/publisher-source.json",
         "fixtures/envoy-native/receipts.json",
         "fixtures/envoy-native/role-catchup.json",
+        "fixtures/envoy-native/role-chain.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/transfer.json",
     ],

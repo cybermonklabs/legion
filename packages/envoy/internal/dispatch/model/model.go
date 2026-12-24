@@ -1569,8 +1569,7 @@ const (
 // middle two why a result's commit cannot be placed (ResultCommitStands.Reason). They are kept
 // apart because each is a different thing for a reader to do: there is no pull request and no
 // branch to compare with, the App cannot read the repository, a read Dispatch makes did not
-// answer, or Dispatch holds no merge of the work of an `after_merge` check's issue anywhere, in
-// its own repository or through a pull request it links, so no commit can hold one yet.
+// answer, or no merge of the issue's work into a repository's default branch is known.
 const (
 	ReasonNoPullRequestOrBranch = "no_pull_request_or_branch"
 	ReasonRepositoryUnreadable  = "repository_unreadable"
@@ -1618,11 +1617,9 @@ const (
 // of a pull request of a fork's parent names the parent in Repo, and its head's commit is the
 // fork's (HeadRepo).
 //
-// MergeCommit is set on a `branch` basis where Dispatch holds the merge of the issue's work on
-// that branch: the merge commit of the issue's newest merged pull request in that basis's
-// repository on the branch it merged into, and on the default branch, where it merged into
-// another, the merge commit of the pull request that landed that branch there. A result stands
-// at the branch only at a commit whose history holds it. A branch basis names none where no merge
+// MergeCommit names the merge that brought the issue's work to the default branch, whether
+// directly or by landing another branch. A result stands only at a branch commit that contains
+// the required merge. A branch basis names none where no merge
 // is asked of its commits (the default branch of a `default_branch` check of an issue with no
 // merged pull request anywhere), where no commit of it can count (a branch of the issue's own
 // repository where its only merges are linked), and where Dispatch cannot learn or order the
@@ -2666,16 +2663,20 @@ type AskEditEventPayload struct {
 const RewriteByPerson = "person"
 
 // AskRewriteEdit is the record of a rewrite an ask.edited carries: By is RewriteByPerson,
-// AskedBy who asked for it, and Reason why (a person's Rewrite gives none). AgentAnswer is
-// whether the rewrite read the asking session's answer to Dispatch's side question, and
-// QuestionMessage the message that keeps that question and its answer, on the asking session's
-// own conversation, absent where no side question was sent. Original is set on a refine alone, the
-// edit that writes a rewrite that read the answer over the run's first rewrite: the wording before
-// that first rewrite, the agent's own, since the refine's previous wording is the first rewrite.
+// AskedBy who asked for it, and Reason why: the instructions the person gave the Rewrite, which
+// its first rewrite and its refine both followed, "" where they gave none. Kept names the rules of
+// what a rewrite keeps (reviewer.Keep) that the instructions asked this rewrite to change and it
+// kept, absent for none. AgentAnswer is whether the rewrite read the asking session's answer to
+// Dispatch's side question, and QuestionMessage the message that keeps that question and its
+// answer, on the asking session's own conversation, absent where no side question was sent.
+// Original is set on a refine alone, the edit that writes a rewrite that read the answer over the
+// run's first rewrite: the wording before that first rewrite, the agent's own, since the refine's
+// previous wording is the first rewrite.
 type AskRewriteEdit struct {
 	By              string       `json:"by"`
 	AskedBy         Actor        `json:"asked_by"`
 	Reason          string       `json:"reason"`
+	Kept            []string     `json:"kept,omitempty"`
 	AgentAnswer     bool         `json:"agent_answer"`
 	QuestionMessage string       `json:"question_message,omitempty"`
 	Original        *TextWording `json:"original,omitempty"`
@@ -2697,16 +2698,20 @@ var RewriteStates = []string{RewriteRewriting, RewriteRewritten, RewriteFailed}
 // TextRewrite is what the read of an ask carries as `rewrite` where a rewrite of it runs, was
 // written or failed: its state (RewriteRewriting, RewriteRewritten,
 // RewriteFailed), whose rewrite it is (By: RewriteByPerson), when it started, was written or
-// failed, the wording before it (Original, in the kind's fields), and why a failed one failed. A
-// rewritten ask's comes from its ask.edited, and a run that goes on or failed from its
-// ask_rewrites row. Set on reads only, never on an event payload; absent where no rewrite touched
-// the text.
+// failed, the wording before it (Original, in the kind's fields), and the instructions the person
+// gave the run, "" for none. Reason is why a failed one failed, and, on a written one, the
+// sentence of each rule of what a rewrite keeps that the instructions asked it to change and it
+// kept (AskRewriteEdit.Kept), "" for none. A rewritten ask's comes from its ask.edited, whose
+// reason holds the instructions, and a run that goes on or failed from its ask_rewrites row. Set
+// on reads, and on the payloads of ask.rewriting and ask.rewrite_failed, never on an ask.edited;
+// absent where no rewrite touched the text.
 type TextRewrite struct {
-	State    string      `json:"state"`
-	By       string      `json:"by"`
-	At       time.Time   `json:"at"`
-	Original TextWording `json:"original"`
-	Reason   string      `json:"reason,omitempty"`
+	State        string      `json:"state"`
+	By           string      `json:"by"`
+	At           time.Time   `json:"at"`
+	Original     TextWording `json:"original"`
+	Reason       string      `json:"reason,omitempty"`
+	Instructions string      `json:"instructions,omitempty"`
 }
 
 // TextWording is a text's wording in its kind's fields: an issue's title and spec (Body), an
@@ -4094,16 +4099,9 @@ type StepPlanDocument struct {
 	Version    int    `json:"version"`
 }
 
-// AttestationRecord is one attestation of an issue as the routes give it: the verdict one testing
-// or review step of the Legion daemon gave on the work of one task (PUT
-// /issues/{key}/attestations/{generation}/{task}/{attester}/{place}, which /api/v1 and /api/v2
-// both serve, writes it). The key names the issue and the plan's generation, the attested
-// and attesting task slugs, and the place of the attesting step in its task. The optional
-// TaskBlockID and AttesterBlockID distinguish tasks that reuse those slugs. Step is the
-// attesting run's step record id, Entry and Attempt that run's entry and join attempt, SourceHead
-// the attested task's head the step read, ReadHead the head it read it at, Verdict its verdict
-// (read is a reviewer's completed read, no approval), and Report the handoff its completion named,
-// null for none. Writer and WrittenAt are the actor and the moment of the write that last set it.
+// AttestationRecord keeps the task block identities and source pull request, even when another
+// source supplies the verdict, heads and run provenance. Repo and PullRequest are both null for
+// an unnamed record. Report is null when the run named no handoff.
 type AttestationRecord struct {
 	Issue           string    `json:"issue"`
 	Generation      int64     `json:"generation"`
@@ -4112,6 +4110,8 @@ type AttestationRecord struct {
 	TaskBlockID     string    `json:"task_block_id,omitempty"`
 	AttesterBlockID string    `json:"attester_block_id,omitempty"`
 	Place           int       `json:"place"`
+	Repo            *string   `json:"repo"`
+	PullRequest     *int      `json:"pull_request"`
 	Step            string    `json:"step"`
 	Entry           int64     `json:"entry"`
 	Attempt         int64     `json:"attempt"`
@@ -4123,11 +4123,9 @@ type AttestationRecord struct {
 	WrittenAt       time.Time `json:"written_at"`
 }
 
-// IssueAttestations is GET /issues/{key}/attestations on /api/v1 and /api/v2. It orders visible
-// verdicts by generation, attested task, attesting task and place. If the latest plan of a
-// generation gives any task a block ID, a verdict needs both block IDs and both must match.
-// If that plan has no block IDs or has not arrived, only verdicts without block IDs are visible.
-// An issue with no matching evidence answers [].
+// IssueAttestations orders visible verdicts by generation, attested task, attesting task,
+// place, repository and pull request number, unnamed first. The latest plan of each generation
+// selects which task block identities are visible.
 type IssueAttestations struct {
 	Issue        string              `json:"issue"`
 	Attestations []AttestationRecord `json:"attestations"`

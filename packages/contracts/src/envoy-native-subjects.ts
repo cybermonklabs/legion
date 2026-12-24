@@ -31,8 +31,12 @@ export const ENVOY_DEAD_LETTER_PREFIX = "notifications.envoy.deadletter." as con
 export const ENVOY_ROLE_DEAD_LETTER_PREFIX = `${ENVOY_DEAD_LETTER_PREFIX}r.` as const;
 export const ENVOY_CATCHUP_PREFIX = "envoy.catchup.v1." as const;
 export const ENVOY_ROLE_SERVICE_PREFIX = "envoy.roles.v1." as const;
+export const ENVOY_ROLE_CHAIN_VERB = "successors" as const;
+export const ENVOY_ROLE_CHAIN_CALLERS = ["catchup", "fanout"] as const;
+export type RoleChainCaller = (typeof ENVOY_ROLE_CHAIN_CALLERS)[number];
 export const ENVOY_SESSION_INBOX_PREFIX = "_INBOX_envoy.session." as const;
 export const ENVOY_DAEMON_INBOX_PREFIX = "_INBOX_envoy.daemon." as const;
+export const ENVOY_CALLER_INBOX_PREFIX = "_INBOX_envoy." as const;
 export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
 export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
 /** The secrets broker's wake of one session; only the `broker-wake` kind publishes it. */
@@ -65,6 +69,7 @@ export const ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES = 64;
 const CONTEXT_TOKEN_BYTES = 1 + DIGEST_HEX_LENGTH;
 const SESSION_SERVICE_TOKEN = ".session.";
 const ROLE_CATCHUP_VERB = "catchup";
+const ROLE_CHAIN_PREFIX = `${ENVOY_ROLE_SERVICE_PREFIX}${ENVOY_ROLE_CHAIN_VERB}.`;
 const PRESENCE_INSTANCE_TOKEN_MAX_BYTES = Math.ceil((ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES * 8) / 6);
 
 const SESSION_SUBJECT_MAX_OVERHEAD = Math.max(
@@ -123,6 +128,39 @@ export const ENVOY_NATIVE_SESSION_ID_MAX_BYTES = Math.min(
       "SUB",
       sid + Math.max(SESSION_SUBJECT_MAX_OVERHEAD, SESSION_REPLY_MAX_OVERHEAD),
       NATS_SUBSCRIPTION_ID_MAX_DIGITS
+    )
+  )
+);
+
+const ROLE_CHAIN_CALLER_MAX_BYTES = Math.max(
+  ...ENVOY_ROLE_CHAIN_CALLERS.map((caller) => caller.length)
+);
+
+const ROLE_CHAIN_SUBJECT_MAX_OVERHEAD = ROLE_CHAIN_PREFIX.length + ROLE_CHAIN_CALLER_MAX_BYTES + 1;
+
+const ROLE_CHAIN_REPLY_MAX_OVERHEAD =
+  ENVOY_CALLER_INBOX_PREFIX.length +
+  ROLE_CHAIN_CALLER_MAX_BYTES +
+  1 +
+  ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES;
+
+export const ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES = Math.min(
+  largestSessionIdWithin(SUBJECT_MAX_BYTES, (id) => id + ROLE_CHAIN_REPLY_MAX_OVERHEAD),
+  largestSessionIdWithin(NATS_MAX_CONTROL_LINE_BYTES, (id) =>
+    clientLineBytes(
+      "PUB",
+      id + ROLE_CHAIN_SUBJECT_MAX_OVERHEAD,
+      id + ROLE_CHAIN_REPLY_MAX_OVERHEAD,
+      NATS_SIZE_FIELD_MAX_DIGITS
+    )
+  ),
+  largestSessionIdWithin(NATS_MAX_CONTROL_LINE_BYTES, (id) =>
+    clientLineBytes(
+      "HPUB",
+      id + ROLE_CHAIN_SUBJECT_MAX_OVERHEAD,
+      id + ROLE_CHAIN_REPLY_MAX_OVERHEAD,
+      NATS_SIZE_FIELD_MAX_DIGITS,
+      NATS_SIZE_FIELD_MAX_DIGITS
     )
   )
 );
@@ -251,6 +289,43 @@ export function sessionServiceSubject(verb: string, sid: string, ctx: string): s
 
 export function roleCatchupSubject(sid: string, ctx: string): string {
   return `${ENVOY_ROLE_SERVICE_PREFIX}${ROLE_CATCHUP_VERB}${SESSION_SERVICE_TOKEN}${sessionAndContext(sid, ctx)}`;
+}
+
+function isRoleChainCaller(caller: string): caller is RoleChainCaller {
+  return (ENVOY_ROLE_CHAIN_CALLERS as readonly string[]).includes(caller);
+}
+
+function isRoleChainIdentity(identity: string): boolean {
+  return utf8Bytes(identity) <= ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES && isSubjectToken(identity);
+}
+
+function callerAndIdentity(caller: string, identity: string): string {
+  if (!isRoleChainCaller(caller)) refuse("not a chain caller", caller);
+  if (!isRoleChainIdentity(identity)) {
+    refuse(
+      `not an identity of one subject token of at most ${ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES} bytes`,
+      identity
+    );
+  }
+  return `${caller}.${identity}`;
+}
+
+export function roleChainSubject(caller: string, identity: string): string {
+  return `${ROLE_CHAIN_PREFIX}${callerAndIdentity(caller, identity)}`;
+}
+
+export function roleChainReplyPrefix(caller: string, identity: string): string {
+  return `${ENVOY_CALLER_INBOX_PREFIX}${callerAndIdentity(caller, identity)}`;
+}
+
+export function parseRoleChainSubject(
+  subject: string
+): { caller: RoleChainCaller; identity: string } | undefined {
+  if (!subject.startsWith(ROLE_CHAIN_PREFIX)) return undefined;
+  const [caller = "", identity = "", ...extra] = subject.slice(ROLE_CHAIN_PREFIX.length).split(".");
+  return extra.length === 0 && isRoleChainCaller(caller) && isRoleChainIdentity(identity)
+    ? { caller, identity }
+    : undefined;
 }
 
 export function sessionReplyPrefix(sid: string, ctx: string): string {
