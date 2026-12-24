@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -189,6 +190,7 @@ type PaneInputs struct {
 	RoleConfigFiles                                                          []string
 	Variants                                                                 []runtime.Variant
 	LeakCheck, LeakCheckManifestSHA256                                       string
+	DispatchBroker                                                           []string
 }
 
 func (r *Runtime) paneStateDir() string {
@@ -227,7 +229,12 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 	add("ENVOY_URL", in.EnvoyURL)
 	if in.DispatchURL != "" {
 		add("DISPATCH_URL", in.DispatchURL)
-		add("DISPATCH_TOKEN_FILE", in.DispatchTokenFile)
+		if in.DispatchBroker == nil {
+			add("DISPATCH_TOKEN_FILE", in.DispatchTokenFile)
+		}
+		for _, pair := range in.DispatchBroker {
+			pairs = append(pairs, "-e", pair)
+		}
 	}
 	if in.GHOwnersDir != "" {
 		add("GH_CONFIG_DIR", ghconfig.Dir(in.GHOwnersDir, in.GHDefault))
@@ -391,6 +398,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
+	resumedByID := spec.ResumeSession
 	if spec.ResumeSessionFile != "" || spec.ResumeSession != "" {
 		var found string
 		if r.sessionInDatabase(backend) {
@@ -402,6 +410,14 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 			return runtime.Locator{}, err
 		}
 		spec.ResumeSessionFile, spec.ResumeSession = found, ""
+	}
+	var identity *paneIdentity
+	if r.paneBroker != nil && backend == runtime.BackendOmp {
+		made, err := newPaneIdentity(spec, resumedByID)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+		identity = &made
 	}
 	credential, err := r.mintGitHubCredential(ctx, spec)
 	if err != nil {
@@ -424,9 +440,23 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, err
 	}
+	host := Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}
+	var broker []string
+	if identity != nil {
+		r.endPaneSession(spec.Claim, "")
+		keyDir, registrar, err := r.registerPane(ctx, spec.Claim, *identity)
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+		broker = r.paneBroker.pairs(registrar, keyDir)
+		if identity.fresh {
+			host.Session = identity.registration.Session
+		}
+	}
 	path := r.paneLaunchPath()
-	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}, promptFile)
+	inner, backendPairs, err := launcher.Launch(spec, host, promptFile)
 	if err != nil {
+		r.releaseUnopened(spec.Claim, identity)
 		return runtime.Locator{}, err
 	}
 	if promptArms != "" {
@@ -458,8 +488,17 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		SessionDSNFile: r.sessionDSNFile,
 		OperatorEnv:    r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
+		DispatchBroker: broker,
 	}, files)
-	return r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
+	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))
+	if err != nil {
+		r.releaseUnopened(spec.Claim, identity)
+		return runtime.Locator{}, err
+	}
+	if identity != nil {
+		r.keepPaneSession(spec.Claim, loc.Incarnation, identity.registration, false)
+	}
+	return loc, nil
 }
 
 type launchGitHubCredential struct {
@@ -481,7 +520,7 @@ func (r *Runtime) mintGitHubCredential(ctx context.Context, spec runtime.SpawnSp
 	}
 	noOwner := spec.Role == claim.RoleController && errors.Is(err, runtime.ErrNoGitHubOwner)
 	if err != nil && !noOwner {
-		return launchGitHubCredential{}, fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, err)
+		return launchGitHubCredential{}, fmt.Errorf("spawn %s: write the github credential: %w", spec.Claim, appauth.LaunchFailure(err))
 	}
 	return launchGitHubCredential{root: runtime.GHConfigDir(r.stateDir, spec.Claim), bundle: bundle, noOwner: noOwner}, nil
 }
