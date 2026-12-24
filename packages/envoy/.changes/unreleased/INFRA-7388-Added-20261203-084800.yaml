@@ -25,8 +25,8 @@ body: |-
     `dispatch: refused the CI checks map` with the repository, the commit and the reason, and
     keeps the version in force. A moved head row logs `dispatch: imported the CI checks map`. A
     failed GitHub read of the file fails the sync, so the next trigger reads that commit again.
-  - A stored version that names `merge-window` or `merge-bot` under `apps`, `checks` or
-    `workflows`, which an importer of an earlier build could store, decides no read: the
+  - A stored version that names `merge-window` or `merge-bot` as a `checks` target or an `apps` or
+    `workflows` key, which an importer of an earlier build could store, decides no read: the
     repository's checks resolve by exact name with GitHub Actions as the CI App, as with no head
     row, until a version that this build takes moves the head row.
   This repository also gains `.dispatch/ci-checks.yaml`, which names GitHub Actions

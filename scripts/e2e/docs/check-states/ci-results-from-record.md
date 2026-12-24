@@ -20,7 +20,6 @@ The stand-in logs each request with what made it, read off its User-Agent, the c
 Since every part of the server that holds that client carries the same token, its requests are told apart by their path alone: a listing of the runs of the CI-results workflows is the CI-results repair's, and the driver waits for one before any case drives a head; a read of a commit's check runs, check suites or statuses, or of one check run or check suite, is attributable to state settlement, and the stand-in answers it 500 and logs it so.
 Every answer carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`, and `GET /rate_limit`, which the backfill reads its allowance from, is left out of every count.
 The listener is given no GitHub address and reads nothing from GitHub.
-The run's stream-owning listener enables per-message TTL on the notification stream, so the CI copies and their receipts use their production lifetimes.
 
 Some inputs differ from a deployment's, so a row sees in minutes what a deployment sees in days.
 The CI record's bucket is made before the listener starts with an age limit of three minutes in place of seven days: the listener opens a bucket it finds as it is.
