@@ -254,6 +254,12 @@ func TestAnAfterMergeCheckCannotRuleOutAMergeWithoutTheLinkedDefaultBranch(t *te
 	comparedNothing(t, readResults(t, handler, issue), "k5", model.ReasonRepositoryUnreadable, model.PassStandsUnknown)
 }
 
+// TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge: v-after-merge, cases 1, 2 and 3. An
+// `after_merge` check counts a result only at a commit of the branch that holds the merge, and the
+// newest that counts decides; a `default_branch` check of an issue with no merged pull request
+// counts any commit of the default branch. Case 1 records at C1 a fail and then a later pass, and
+// at C2, another commit of main that holds the merge, a pass and then a later fail: in either
+// order, a pass and a fail at one commit read as not known.
 func TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge(t *testing.T) {
 	t.Parallel()
 	rig := newAfterMergeRig(t)
@@ -449,6 +455,13 @@ func TestProbeTheLandingWalkSkipsLandingsOlderThanTheMerge(t *testing.T) {
 	}
 }
 
+// TestAResultBeforeTheLinkedMergeDoesNotCount: an issue whose only merge is acme/tools#9, a pull
+// request it links, merged into acme/tools' main as toolsMerge. Its `after_merge` check compares
+// with its own main, which holds no merge of the work, and with acme/tools' main at toolsMerge,
+// before any result of acme/tools exists. A result at a commit of acme/tools' main counts only
+// where it holds toolsMerge, and toolsMerge holds itself with no read. An issue with no merge
+// anywhere compares with nothing for not_merged. An issue with a merge of its own and the linked
+// one walks its own results in its own repository alone.
 // If this test fails because it is brittle, delete it.
 func TestAResultBeforeTheLinkedMergeDoesNotCount(t *testing.T) {
 	t.Parallel()
@@ -545,6 +558,9 @@ func TestAResultBeforeTheLinkedMergeDoesNotCount(t *testing.T) {
 	}
 }
 
+// TestAMergeCommitDispatchHasNotStoredIsReadOnce: #70's row holds no merge commit. The first read
+// refreshes the row from GitHub once, which stores the merge commit and the time GitHub gives,
+// and names the merge; a second read asks GitHub nothing.
 func TestAMergeCommitDispatchHasNotStoredIsReadOnce(t *testing.T) {
 	t.Parallel()
 	rig := newAfterMergeRig(t)
@@ -560,6 +576,10 @@ func TestAMergeCommitDispatchHasNotStoredIsReadOnce(t *testing.T) {
 	}
 }
 
+// TestAMergeThatCannotBeLearnedReadsNotKnown: #70's row holds no merge commit, and the refresh
+// cannot give it one: GitHub's read fails, or its answer names none. The branch names no merge, a
+// result at a commit main carries is not known for read_failed, and the check answers not known
+// for not_placed, named by that result.
 func TestAMergeThatCannotBeLearnedReadsNotKnown(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

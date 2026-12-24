@@ -216,6 +216,13 @@ func TestAskWithoutOptionsEmitsEmptyOptionsArray(t *testing.T) {
 	}
 }
 
+// An anchored ask opens on its quote at the version its document stands at, is read back, stays
+// open in the inbox beside a second ask, is refused the shared token's answer, takes a person's
+// answer, which the issue's log records, and refuses a second one. Its document service runs on a
+// fake clock, a clocktest.New one, since no moment the service reads off its clock reaches the
+// database in this test: the settlement the issue's creation armed runs before the ask is written
+// (awaitSettledOn), so the anchor at version 1 says that settlement wrote no version of the
+// untouched spec, rather than that it had not run yet.
 func TestAnchoredAskAnswerAndInbox(t *testing.T) {
 	t.Parallel()
 	documentClock := clocktest.New(time.Now())
@@ -850,6 +857,11 @@ func TestDocumentEditRejectsTargetSpanningTextblocks(t *testing.T) {
 	}
 }
 
+// A document edit with no summary writes one unnamed version 2 and one artifact.version event.
+// Its document service runs on a fake clock, a clocktest.New one, since no moment the service
+// reads off its clock reaches the database in this test: the settlement the edit armed runs
+// before the counts are read (awaitSettledOn), so one event says that settlement wrote no version
+// of its own, rather than that it had not run yet.
 func TestDocumentEditWithoutSummaryWritesUnnamedVersionAndEvent(t *testing.T) {
 	t.Parallel()
 	documentClock := clocktest.New(time.Now())
@@ -884,6 +896,12 @@ func TestDocumentEditWithoutSummaryWritesUnnamedVersionAndEvent(t *testing.T) {
 	}
 }
 
+// An anchored ask on a document whose live text is its latest version's pins that version and
+// writes none: version 2 is not found, and the issue's log holds its creation and the ask's opening
+// alone. Its document service runs on a fake clock, a clocktest.New one, since no moment the
+// service reads off its clock reaches the database in this test: the settlement the ask's mark
+// armed runs before those reads (awaitSettledOn), so they say that settlement wrote no version
+// either, rather than that it had not run yet.
 func TestAnchorsKeepCleanDocumentAtExistingVersion(t *testing.T) {
 	t.Parallel()
 	documentClock := clocktest.New(time.Now())
@@ -1002,6 +1020,11 @@ func TestCommentsSuggestionsAndArtifactFilter(t *testing.T) {
 	}
 }
 
+// Accepting a suggestion replaces its anchor text in the live document and removes its mark. The
+// document service runs on a fake clock (clocktest.New, since no moment it reads off its clock
+// reaches the database here) with production's settle and mark wait; VerifyMark answers the mark
+// missing only once its wait has run out, so the test moves the clock to that wait's end while
+// VerifyMark waits; the settlements stand further ahead and do not run.
 func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
 	t.Parallel()
 	documentClock := clocktest.New(time.Now())
@@ -1204,6 +1227,13 @@ func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T
 	}
 }
 
+// TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent: a legacy open anchored ask whose
+// ask.opened event has been pruned is still readable through GET /api/v1/asks/{id}
+// (loadAsk's events.AskOpenedEventIDSQL falls back across ask.opened/answered/resolved/edited), and
+// the anchor-refresh cascade must find it the same way: a stricter ask.opened-only lookup there would
+// abort the whole document mutation with a load error when that row's anchor needs refreshing.
+// The cascade resolves it with events.OpenedEventIDs, which takes the lowest id among the same
+// event types as events.AskOpenedEventIDSQL.
 func TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -1269,6 +1299,11 @@ func TestSuggestionAcceptRefreshesLegacyAskAnchorWithoutOpenedEvent(t *testing.T
 	}
 }
 
+// A suggestion whose quote a replacement of the document removed is orphaned, and its accept
+// answers 409 ANCHOR_ORPHANED once the replacement's settlement has written version 2. The
+// document service settles on a fake clock, which the test moves through that settlement
+// (awaitSettledOn) rather than waiting the settle delay out on the wall clock; a clocktest.New
+// fake, since no moment the service reads off its clock reaches the database in this test.
 func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 	t.Parallel()
 	documentClock := clocktest.New(time.Now())
@@ -1307,6 +1342,10 @@ func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 	}
 }
 
+// An orphaned suggestion can be neither accepted nor rejected (the mark is gone), so Resolve
+// is the one way to close it; the resolve branch must tolerate the missing mark the way
+// accept and reject already do. The document service settles on a fake clock, which the test
+// moves through the replacement's settlement, as TestAcceptOrphanedSuggestionIs409's does.
 func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
 	t.Parallel()
 	documentClock := clocktest.New(time.Now())
@@ -1352,6 +1391,9 @@ func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
 	}
 }
 
+// A resolved orphaned suggestion reopens like any resolved thread; the missing mark is not fatal.
+// The document service settles on a fake clock, which the test moves through the replacement's
+// settlement, as TestAcceptOrphanedSuggestionIs409's does.
 func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
 	t.Parallel()
 	documentClock := clocktest.New(time.Now())
@@ -1494,6 +1536,8 @@ func TestSuggestionAcceptClearsPendingAuthorBeforeNextVersion(t *testing.T) {
 	}
 }
 
+// An upload's version takes its author sequence at the upload write's room read, so a browser edit
+// made after that read stays pending until a later version holds and credits it (LEGION-503).
 // If this test fails because it is brittle, delete it.
 func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.T) {
 	t.Parallel()
@@ -1541,6 +1585,15 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 	}
 }
 
+// An upload that changes the document clears every credit pending at its write's room read, so no
+// later version credits an edit the upload was written over, whether its replacement dropped that
+// edit or kept it. An upload that changes nothing clears nothing (LEGION-503).
+//
+// The three rows share one server and run beside each other. Each row files its issue in a project
+// of its own, since the near-copy gate compares an issue with the open issues of its project
+// (duplicateGate), and each reads only its own document: a pending credit belongs to one document
+// (its room and its stored pending authors), and the version a row checks is the answer to its
+// own edit.
 func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
 	t.Parallel()
 	session := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
@@ -1601,6 +1654,9 @@ func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
 	}
 }
 
+// An upload's version credits its uploader and holds the upload's write to the document, and the
+// uploader's browser edits it is written over, so the next version, a session's named edit,
+// credits that session alone (LEGION-503).
 func TestUploadClearsItsUploaderBeforeNextVersion(t *testing.T) {
 	t.Parallel()
 	documentService, handler, _ := browserDocumentService(t)
@@ -1976,6 +2032,8 @@ func TestAskReplyMustBelongToItsIssue(t *testing.T) {
 	}
 }
 
+// A closed issue still takes a comment, a reply on one of its asks included: the ask stays open
+// and unanswerable, but the conversation under it goes on.
 func TestAskReplyOnClosedIssueIsPosted(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -2011,6 +2069,8 @@ func TestAskReplyOnClosedIssueIsPosted(t *testing.T) {
 	}
 }
 
+// A done issue refuses every mutation but a comment and a message, which a closed issue still
+// takes (TestClosedIssueTakesCommentsAndMessagesFromPeopleAndAgents).
 func TestDoneIssueRejectsEveryMutation(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -2202,6 +2262,12 @@ func TestEditArtifactWithoutSummaryReturnsUnnamedVersion(t *testing.T) {
 	}
 }
 
+// A batch that changes nothing mints nothing and says so, with or without a summary: a `summary`
+// that reached NamedVersion unconditionally would version a byte-identical document. Each row's
+// document service runs on a fake clock, a clocktest.New one, since no moment the service reads
+// off its clock reaches the database in this test: the settlement the edit armed runs before the
+// document's versions are read (awaitSettledOn), so its one version says that settlement wrote
+// none either, rather than that it had not run yet.
 func TestEditArtifactThatChangesNothingMintsNoVersionAndSaysSo(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -2276,6 +2342,9 @@ func TestArtifactTextReportsTheLatestVersion(t *testing.T) {
 	}
 }
 
+// The route renders INVALID_OP, TARGET_AMBIGUOUS and FIND_CROSSES_SPAN from the typed error, not
+// the wrapped chain, so a refusal inside a multi-operation batch has to reach the response still
+// naming its operation.
 func TestDocumentEditRefusalsReachTheResponseNamingTheirOperation(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

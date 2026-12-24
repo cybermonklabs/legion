@@ -74,6 +74,8 @@ func TestAskCreationWordingLimit(t *testing.T) {
 	}
 }
 
+// A to-do handed to a human is an ordinary question whose asker chose Done / Can't; no option
+// label carries a server rule of its own.
 func TestDoneCantQuestionAnswersLikeAnyQuestion(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -203,6 +205,10 @@ func listIssueAskRows(t *testing.T, handler http.Handler, issueKey, query string
 	return decodeBody[[]issueAskListRow](t, response)
 }
 
+// An issue's ask list always carries the newest reply a client orders by; `?thread=1` adds what
+// a client would otherwise fetch once per ask, the thread to render. Every state is listed,
+// each row is still the ask it was before, and each thread - its answers among them - is the
+// one the single-ask read hands back.
 func TestIssueAskListCarriesLastReplyAndThreadOnRequest(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

@@ -1,16 +1,28 @@
 package apicode
 
+// Condition names one condition a request can be refused for. A v2 route but a row of the
+// INFRA-979 tree, which keeps its /api/v1 answers, and a test hook,
+// declares a refusal it answers as a Refusal, a (condition, code) pair, so one condition gets
+// one code on every route that declares it (dispatch://INFRA-4071/spec R7). Like a Code it is a
+// struct with an unexported field, so a string does
+// not convert to one.
 type Condition struct {
 	name string
 }
 
+// String is the condition's name, for a test's or a log's message.
 func (c Condition) String() string { return c.name }
 
+// Refusal is one refusal a v2 route declares: when Condition holds, the route answers Code.
 type Refusal struct {
 	Condition Condition
 	Code      Code
 }
 
+// The objects a v2 path names, each missing: the path's {key}, {id}, {block_id}, {number} or
+// {attempt} names a row Dispatch stores, and that row does not exist. VersionMissing is also the
+// version a Define body names (POST /api/v2/definitions's version) that its document does not
+// have, which the version routes answer the same way.
 var (
 	IssueMissing             = Condition{"issue missing"}
 	ProjectMissing           = Condition{"project missing"}
@@ -67,6 +79,7 @@ var (
 	PushBodyInput          = Condition{"push registration is missing an endpoint or has missing or invalid device keys"}
 )
 
+// The conditions of a path value written in no form the object it names takes.
 var (
 	// RunIDMalformed is the {id} of a deploy run (GET /api/v2/deploy-runs/{id}) that is no
 	// positive integer, the form of a GitHub run id.
@@ -85,10 +98,14 @@ var (
 	RequestKeyMalformed = Condition{"request key malformed"}
 )
 
+// The conditions of a request's headers.
 var (
+	// IfMatchMissing is a write that takes effect only over the state its caller read, sent with
+	// no If-Match naming an ETag of that state: none at all, an empty one, or `*`.
 	IfMatchMissing = Condition{"If-Match missing"}
 )
 
+// The conditions of an earlier page of an agent's conversation.
 var (
 	HistorySessionNotUUID = Condition{"agent history session id is not a UUID"}
 	HistoryCursorInvalid  = Condition{"agent history cursor missing or invalid"}
@@ -107,6 +124,7 @@ var (
 	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
 )
 
+// The conditions of what the object a request's path names is, where the route serves another.
 var (
 	// DocumentOfIssue is an issue's document on a route of a project document's comments, asks,
 	// events or subscribers, which an issue's are its own.
@@ -136,6 +154,7 @@ var (
 	ThreadWithoutRoot = Condition{"comment thread without a root"}
 )
 
+// The conditions of the state the object a request's path names stands in.
 var (
 	// MapWalkTooLarge is an issue map walk that reads more descendants than its bound.
 	MapWalkTooLarge = Condition{"issue map walk too large"}
@@ -200,6 +219,7 @@ var (
 	RequestKeyNotReceiving = Condition{"request key receiving no body"}
 )
 
+// The conditions of a request body's members.
 var (
 	// ValuePastBound is a request value longer, or holding more items, than its bound.
 	ValuePastBound = Condition{"value past its bound"}
@@ -294,6 +314,7 @@ var (
 	RoleHoldersInvalid = Condition{"role holders invalid"}
 )
 
+// The conditions of who the caller is, where the route takes only some callers.
 var (
 	// ActingSessionMismatch is a request naming, in its body's actor or its session parameter, a
 	// session other than the one its credential proved.
@@ -353,6 +374,8 @@ var (
 	DirectThreadOfAnotherSession = Condition{"direct conversation read as a session outside it"}
 )
 
+// The conditions of the delivery attempt an accept names (PUT
+// /api/v2/messages/{id}/deliveries/{attempt}/state).
 var (
 	AcceptOfIndirectMessage      = Condition{"accept of a message not sent directly to the session"}
 	AcceptOfMessageNoPersonWrote = Condition{"accept of a message no person wrote"}
@@ -366,7 +389,10 @@ var (
 	AcceptOfStaleAttempt         = Condition{"accept of an attempt older than a minute"}
 )
 
+// The conditions of a write another write changed the ground under.
 var (
+	// DocumentPreconditionUnmet is a write's precondition the live document no longer meets, or
+	// one on a first upload of a name, which replaces no version.
 	DocumentPreconditionUnmet = Condition{"document precondition unmet"}
 	// EditLost is an edit, a suggestion's accept, or a reject whose update reinserted kept text,
 	// whose text a concurrent change removed before it could be versioned.
@@ -396,6 +422,7 @@ var (
 	CommitPastBound = Condition{"commit past its bound"}
 )
 
+// The conditions of what a request names that nothing holds, or that names more than one thing.
 var (
 	// CorrectionOfDirectMessage is an edit or a delete of a message of a conversation with no issue.
 	CorrectionOfDirectMessage = Condition{"correction of a direct message"}
@@ -442,6 +469,7 @@ var (
 	SuggestionMarkGone = Condition{"suggestion mark gone"}
 )
 
+// The conditions of what a write puts into a document, or of the document it writes into.
 var (
 	// MarkdownRefused is markdown a write puts into a document that is no Proof document, that
 	// repeats a block id, or that leaves an open anchor's quote nowhere its mark may stand, or a
@@ -487,6 +515,7 @@ var (
 	ConditionalEditsQueued = Condition{"conditional edits queued"}
 )
 
+// The conditions of an issue's write and of the members of an issue's body.
 var (
 	AdvancesInvalid          = Condition{"advances invalid"}
 	AdvancesRevisionMoved    = Condition{"advances revision moved"}
@@ -562,6 +591,7 @@ var (
 	ReferencesBudgetSpent = Condition{"references read budget spent"}
 )
 
+// The conditions of a check result's record and retraction, and of a step's and a plan's write.
 var (
 	ResultInputInvalid     = Condition{"result input invalid"}
 	ResultCountsContradict = Condition{"result counts contradict its verdict"}
@@ -580,6 +610,8 @@ var (
 	PlanOfAnotherIssue               = Condition{"plan of another issue"}
 )
 
+// The conditions of an ask's write: its reword, its answer, its decline and resolution, its
+// followers.
 var (
 	AskNotOpenToEdit = Condition{"reword of an ask that is not open"}
 	AskKindChange    = Condition{"reword of an approval ask"}
@@ -601,6 +633,7 @@ var (
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 
+// The conditions of what a search, a going request, a related search and an opened hit name.
 var (
 	// SearchAuthorInvalid is a search's author filter that is no one actor id.
 	SearchAuthorInvalid = Condition{"search author invalid"}
@@ -663,6 +696,8 @@ var (
 	SearchRecordsWindowOverADay = Condition{"search records window over 24 hours"}
 )
 
+// The conditions of what a session group, a project, an architecture source and a priority write
+// refuses.
 var (
 	// SessionGroupInvalid is a session group's name or sessions the write refuses, or an edit
 	// that would leave it empty.
@@ -698,6 +733,7 @@ var (
 	PriorityWrittenSinceRead = Condition{"priority written since the edit began"}
 )
 
+// The conditions of the GitHub App's repository reads and of the secrets broker's relays.
 var (
 	// RepositoryPathInvalid is a repository path whose owner or name GitHub does not allow.
 	RepositoryPathInvalid = Condition{"repository path invalid"}
@@ -717,10 +753,18 @@ var (
 	BrokerRefusalUndeclared = Condition{"secrets broker refusal undeclared"}
 )
 
+// The condition of the routes that read a person's linked GitHub account, which belongs to the
+// immutable account a verified browser sign-in named.
 var (
+	// BrowserPrincipalMissing is a request whose credential names no verified browser principal: a
+	// machine credential (a personal or broker-issued token, the shared token), a header identity,
+	// or a session cookie no verified sign-in bound a principal to.
 	BrowserPrincipalMissing = Condition{"no verified browser principal"}
 )
 
+// The conditions of the refusals the secrets broker answers on the routes Dispatch's credential
+// routes call. Its
+// 404 NOT_FOUND is the condition of the object the route's path names.
 var (
 	BrokerAccountLacksPower        = Condition{"ACCOUNT_LACKS_POWER relayed from the secrets broker"}
 	BrokerAccountNotListed         = Condition{"ACCOUNT_NOT_LISTED relayed from the secrets broker"}
@@ -770,6 +814,7 @@ var (
 	BrokerStateInput               = Condition{"STATE_INPUT relayed from the secrets broker"}
 )
 
+// The conditions of a service Dispatch relies on.
 var (
 	// EnvoyUnreachable is a route that needs the Envoy listener, on a Dispatch configured with
 	// none or whose listener did not answer.
@@ -803,6 +848,7 @@ var (
 	SourceMapReadsAtCapacity = Condition{"source map reads at capacity"}
 )
 
+// The conditions many v2 routes share (R4, R5 and R7 of dispatch://INFRA-4071/spec).
 var (
 	// PathUnknown is a path under /api/v2 that no route serves.
 	PathUnknown = Condition{"path unknown"}
@@ -830,6 +876,7 @@ var (
 	OpenForeignChild = Condition{"open foreign child"}
 )
 
+// The conditions of what a request names outside its path.
 var (
 	// QueryVersionMissing is a version a request's query names that the document holds no version
 	// of: GET /api/v2/artifacts/{id}/changes's version_from and version_to, each answered as GET
@@ -868,6 +915,7 @@ var (
 	ProjectTelemetryQueryInvalid = Condition{"project telemetry query invalid"}
 )
 
+// The conditions of what the caller's credential covers.
 var (
 	// DeploymentMemberScoped is a body member that belongs to the deployment rather than to a
 	// project, written by a credential scoped to one project through a row whose own class is a
@@ -898,6 +946,7 @@ var (
 	SessionMoveRegistrationNonPerson = Condition{"the authenticated registration names a service principal"}
 	// SessionMoveRegistrationUnsupported is an authenticated registration that is neither person nor service.
 	SessionMoveRegistrationUnsupported = Condition{"the authenticated registration uses an unsupported principal type"}
+	// SessionMoveRegistrationUnavailable is a first assignment whose Envoy owner cannot yet be confirmed.
 	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not confirm the session's Envoy registration owner"}
 	// SessionMoveStale is a report or retry superseded by a more recent assignment.
 	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
@@ -905,6 +954,7 @@ var (
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )
 
+// The conditions of who wrote what a request's path names.
 var (
 	// NotTheAuthor is a write only the author of the post or the ask the path names may make,
 	// from a caller that is not that author: the edit and the delete of a comment and of an issue
@@ -921,13 +971,19 @@ var (
 	SearchRecordOfAnotherCaller = Condition{"search record of another caller"}
 )
 
+// The conditions of who may see a node a write makes.
 var (
+	// VisibilityNotAdmittedForKind is a write that names a visibility the kind of node it writes
+	// does not take: `author` on a comment (POST /api/v2/issues/{key}/comments and
+	// /api/v2/artifacts/{id}/comments), since not every read of a comment binds the visibility
+	// predicate.
 	VisibilityNotAdmittedForKind = Condition{"visibility not admitted for the kind"}
 	// AuthorProvedByNobody is a write that keeps a node for its author, from a credential that
 	// proves no author: the deployment's shared agent bearer.
 	AuthorProvedByNobody = Condition{"author proved by nobody"}
 )
 
+// The conditions of what a deployment configures.
 var (
 	// BrokerUnconfigured is a request to a route that relays to the secrets broker, on a Dispatch
 	// configured with none (DISPATCH_AGENT_SECRETS_URL unset).
@@ -961,6 +1017,7 @@ var (
 	RewriteBodyGiven = Condition{"rewrite body given"}
 )
 
+// The conditions of a person's Define and of the words a person asked about.
 var (
 	// DefinitionInvalid is a Define body no definition can be made of: no words, too many
 	// selections or one too long, neither or both of an ask and a document, an id of neither, a
@@ -982,6 +1039,9 @@ var (
 	ReaderWordsOfAnotherPerson = Condition{"reader words of another person"}
 )
 
+// The conditions of who may see a project and who changes that: a project's access record, the
+// deployment's members, the secrets broker's access answers, and the projects a personal token
+// lists.
 var (
 	// AccessInputInvalid is an access write naming neither an owner nor a visibility, a visibility
 	// that is neither public nor private, or a person by no email.
@@ -1029,6 +1089,7 @@ var (
 	RestrictedMemberOff = Condition{"restricted member not available"}
 )
 
+// Conditions specific to the lens write and its whole-chain read.
 var (
 	LensInputInvalid        = Condition{"lens input invalid"}
 	LensKindMissing         = Condition{"lens kind missing"}

@@ -326,6 +326,9 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	return rig
 }
 
+// On Rewrite and Define's anthropic group, whose effort is off, a Rewrite asks for thinking
+// disabled with no output_config effort, and a Define asks for thinking disabled at effort low
+// (dispatch://INFRA-1588/artifact/effort-low-quality-md).
 func TestARewriteAsksForThinkingDisabledWithNoEffortAndADefineAtEffortLow(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRigWith(t, []string{"btw", "steer"}, rewriteRigOptions{kind: agentloop.AnthropicMessages})
@@ -602,6 +605,14 @@ func runRecordOf(t *testing.T, logged *logBuffer, run string) map[string]string 
 	return nil
 }
 
+// A person's Rewrite answers at once and calls the model at once from Dispatch's record: a second
+// press while it runs starts nothing and gets the first's result, and the rewrite is applied as a
+// quiet ask.edited from Dispatch that holds the old wording and who asked, before the writer
+// session answers. That session, live with a host that advertises btw, gets one side question
+// from Dispatch as a message on its own conversation, linked to the ask by its address; its answer
+// refines the applied rewrite with a second quiet ask.edited, which read the answer and names the
+// agent's own wording as the original that every ask read carries. Each request is a
+// rewrite_requested row, and an answer to the agent's wording is refused ASK_EDITED.
 // If this test fails because it is brittle, delete it.
 func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 	t.Parallel()
@@ -707,6 +718,10 @@ func TestARewriteCallsTheModelBeforeTheAgentAnswers(t *testing.T) {
 	}
 }
 
+// A press that starts a Rewrite is answered before its run sends the writer session its side
+// question and appends the rewrite's events (runAskRewrite), so its answer calls the audience
+// unknown, though every event the press appended resolves; a second press while that run goes on
+// starts nothing, appends no event and answers a known empty audience.
 func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 	t.Parallel()
 	hold, release := heldReply(t)
@@ -743,6 +758,8 @@ func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 	rig.waitRewrite(id, model.RewriteRewritten)
 }
 
+// A writer session whose host does not advertise btw gets no side question: the rewrite reads
+// the record alone, and its ask.edited says the agent's answer was not read.
 func TestARewriteSendsNoSideQuestionToAHostWithoutBtw(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -812,6 +829,10 @@ func TestARewriteReadsTheWritersAnswerOnlyWithinItsWait(t *testing.T) {
 	}
 }
 
+// A writer session the listener reads unresponsive gets no side question, though its host
+// advertises btw: the run calls the model once and ends with its row naming no side question and
+// its record no refine. The server's clock stands still, and a run's wait for an answer runs on
+// that clock (awaitSideAnswer), so a run that waits for one never ends and fails the wait below.
 // If this test fails because it is brittle, delete it.
 func TestARewriteAsksNoUnresponsiveSession(t *testing.T) {
 	t.Parallel()
@@ -856,6 +877,10 @@ func (e rewriteRunEnd) String() string {
 	return fmt.Sprintf("its row is %s and names the side question %q; its run record is %v", e.state, e.question, e.record)
 }
 
+// A refine belongs to its run: a person who presses Rewrite again after the first rewrite applied,
+// while its side question still waits, starts a new run, which keeps that question on its row and
+// sends the session no second one. The session's one answer refines the new run alone: the
+// replaced run makes no refine call and writes nothing over it.
 // If this test fails because it is brittle, delete it.
 func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
 	t.Parallel()
@@ -913,6 +938,14 @@ func TestARefineOfAReplacedRunWritesNothing(t *testing.T) {
 	}
 }
 
+// A run that joins the side question an earlier run left waiting names that question on its row
+// from its start, so a third press, once the joining run has applied its rewrite and while the
+// question still waits, finds it waiting too and joins it: the writer session gets the one side
+// question the first run sent, and its one answer reaches the third run. This is the join path's
+// own test: a joining run that named the question only some time after its start would leave the
+// third press finding none, and the third run would send a second one. The session's frames are
+// read once the third run has ended rewritten, which it does only after its side question's
+// answer or wait is over, so a second question it sent at any point is counted.
 func TestAThirdPressFindsTheQuestionAJoiningRunWaitsOn(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
@@ -955,6 +988,11 @@ func TestAThirdPressFindsTheQuestionAJoiningRunWaitsOn(t *testing.T) {
 	}
 }
 
+// A run that joins the side question an earlier run left waiting names it on its row in the
+// transaction that starts the run, so a run that fails or stops before it waits still leaves the
+// question named, and a later press asks the session no second one. The joining run is held where
+// it reads the record (BuildRecord reads the person's words from word_questions), before it can do
+// anything about the side question, so the row read there is the one its start committed.
 func TestAJoiningRunsRowNamesTheQuestionAsItsStartCommits(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -986,6 +1024,12 @@ func TestAJoiningRunsRowNamesTheQuestionAsItsStartCommits(t *testing.T) {
 	rig.waitRewrite(id, model.RewriteRewritten)
 }
 
+// A refine writes nothing once the ask changed after the run's rewrite, and records no failure:
+// the person answered the ask, declined it, or its agent edited it. A change before the session's
+// answer reaches the run costs no refine call (refineTakes); a change while the refine call is out
+// is caught as the refine is written (applyAskRewriteRefine). Either way the run's row stays
+// rewritten with no reason, no ask.rewrite_failed is appended, and the ask is as the change left
+// it.
 // If this test fails because it is brittle, delete it.
 func TestARefineOfAChangedAskWritesNothingAndFailsNothing(t *testing.T) {
 	t.Parallel()
@@ -1066,6 +1110,9 @@ func TestARefineOfAChangedAskWritesNothingAndFailsNothing(t *testing.T) {
 	}
 }
 
+// A person's answer is stored only against wording they read: an answer to the first rewrite
+// once its refine has landed is refused 409 ASK_EDITED and stores nothing, and the same answer to
+// the refined wording is taken.
 // If this test fails because it is brittle, delete it.
 func TestAnAnswerToTheFirstRewriteIsRefusedAfterItsRefine(t *testing.T) {
 	t.Parallel()
@@ -1091,6 +1138,10 @@ func TestAnAnswerToTheFirstRewriteIsRefusedAfterItsRefine(t *testing.T) {
 	}
 }
 
+// A second run of an ask starts with none of the first run's values: the press that starts it
+// clears every column a run writes, the side question among them once it has its answer, so
+// neither the card nor a record mixes the two. The second run's model reply is held until the
+// test has read its row.
 // If this test fails because it is brittle, delete it.
 func TestASecondRunOfAnAskStartsWithNoValueOfTheFirst(t *testing.T) {
 	t.Parallel()
@@ -1122,6 +1173,9 @@ func TestASecondRunOfAnAskStartsWithNoValueOfTheFirst(t *testing.T) {
 	rig.waitRewrite(id, model.RewriteRewritten)
 }
 
+// The asking session's lookup on the listener goes beside the model call, not before it: with the
+// listener's answer to the lookup held, the stand-in gets the rewrite's call while the lookup is
+// still out.
 func TestARewriteCallsTheModelWhileItsListenerLookupIsOut(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -1135,6 +1189,10 @@ func TestARewriteCallsTheModelWhileItsListenerLookupIsOut(t *testing.T) {
 	rig.waitRewrite(id, model.RewriteRewritten)
 }
 
+// Each run logs one record when it ends, and only then: a rewrite that was refined names when its
+// first words, its whole rewrite and its refine were stored, as its row holds them (its first
+// draft's first_text_at, its finished_at and its refined_at); a rewrite Dispatch does not apply
+// ends not_applied, and one whose model call fails ends failed, neither with any words' time.
 // If this test fails because it is brittle, delete it.
 func TestARewriteLogsOneRecordPerRun(t *testing.T) {
 	t.Parallel()
@@ -1186,6 +1244,10 @@ func TestARewriteLogsOneRecordPerRun(t *testing.T) {
 	}
 }
 
+// A rewrite's ask.rewriting and ask.rewrite_failed notify nobody: each is stored with notify
+// false, the broker holds each quiet (events.Quiet), the outbox beside the server publishes each
+// on its issue's topics alone, which carry it to an open page and to no session as a card, and no
+// session is sent either.
 func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
@@ -1236,6 +1298,10 @@ func TestTheRewriteEventsAreQuietAndReachNoSession(t *testing.T) {
 	}
 }
 
+// A press of Rewrite answers the ask's original question and each original option with its tree,
+// to a caller that sent `Dispatch-Trees: 1` alone. ask.rewriting and ask.rewrite_failed carry the
+// trees of that same wording under `payload.rewrite.original`: in the event log's trees map under
+// the header alone, and in a live frame's own reading of the payload.
 func TestARewriteAnswersAndLogsTheTreesOfItsOriginalWording(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
@@ -1328,6 +1394,9 @@ func requireRewriteOriginalTrees(t *testing.T, what, prefix string, trees, want 
 	}
 }
 
+// A Define and a Rewrite call one model group through one share of its deployment's pacer
+// (modelpace): a quota that serves one call a minute at once makes a call wait while the other
+// still holds its charge, whichever of the two each is.
 func TestRewriteAndDefineShareTheirDeploymentsPace(t *testing.T) {
 	t.Parallel()
 	var (
@@ -1378,6 +1447,9 @@ func TestRewriteAndDefineShareTheirDeploymentsPace(t *testing.T) {
 	}
 }
 
+// A rewrite's reply writes no option id, and an applied rewrite keeps each option's id all the
+// same: the part index keeps an option's part through an edit that rewords it in its place, so
+// the ask's read shows the ids it showed before, beside the rewrite's descriptions.
 func TestAnAppliedRewriteKeepsTheAsksOptionIDs(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -1406,6 +1478,8 @@ func preserveQuestion(marker string) string {
 		"![the wait](https://ci.test/chart.png)\nRef: finding 7"
 }
 
+// Each break of what a rewrite keeps leaves the ask as it was: the run fails with the rule's
+// reason, a quiet ask.rewrite_failed carries it, and the ask's read carries the failed rewrite.
 func TestEachBreakOfWhatARewriteKeepsLeavesTheAskAsItWas(t *testing.T) {
 	t.Parallel()
 	ship, hold := option("Ship", "Release it."), option("Hold", "Wait.")
@@ -1489,6 +1563,8 @@ func (rig *rewriteRig) uploadBlock(markdown string) string {
 	return askID
 }
 
+// A person's Rewrite of a decision block writes a new version of its document, through the one
+// decision-block rewrite path, whose quiet ask.edited holds the original wording.
 func TestARewriteOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -1522,6 +1598,8 @@ func TestARewriteOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
 	}
 }
 
+// A refine of a decision block writes through the decision-block path its first rewrite took: the
+// document's next version holds the refine, and the block's ask asks it.
 func TestARefineOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"}, refineRule(t))
@@ -1541,6 +1619,8 @@ func TestARefineOfADecisionBlockWritesANewVersionOfItsDocument(t *testing.T) {
 	}
 }
 
+// A decision block's option line that holds more than its plain text is one the document's edit
+// path does not rewrite, so a rewrite that changes it is not applied.
 func TestARewriteOfADecisionBlockKeepsItsOptionLines(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -1553,6 +1633,10 @@ func TestARewriteOfADecisionBlockKeepsItsOptionLines(t *testing.T) {
 	}
 }
 
+// A person's Rewrite of a decision block whose question holds a link and a picture reads the
+// question as the document holds it, in markdown, and writes the rewrite back as markdown: the
+// document's new version keeps the picture and the link, and the row takes the plain text. A
+// rewrite that writes the picture as a bare address is not applied.
 func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1605,6 +1689,10 @@ func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 	}
 }
 
+// A refusal of the document's own write reaches the person as the failed rewrite's reason, in the
+// words the edit route would answer it with (handlerRefusalOf), and not as Dispatch's own failure:
+// a rewrite of a decision block that would grow its document past the 1 MiB one upload may hold
+// fails with the document's 413 reason, and the block keeps its question.
 func TestARewriteTheDocumentRefusesFailsWithTheDocumentsReason(t *testing.T) {
 	t.Parallel()
 	longer := "Ship the reviewer?\n" + strings.Repeat("The held ask's test fails on its first call. ", 100)
@@ -1626,6 +1714,13 @@ func TestARewriteTheDocumentRefusesFailsWithTheDocumentsReason(t *testing.T) {
 	}
 }
 
+// askRewriteRefusal decides a person's failed Rewrite as the edit route would answer it: a
+// decision block that cannot hold the rewrite says so, and any other error the edit route would
+// answer below 500 is refused with that route's words, a document's refusal as much as the
+// handler's own. One a later write could clear is among them, since no later write takes a
+// person's Rewrite up again: a full queue of conditional edits, a document a newer build wrote
+// and a history that does not load each give the person that refusal's own message. A server
+// fault, the handler's own 500 among them, is no refusal.
 // If this test fails because it is brittle, delete it.
 func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 	t.Parallel()
@@ -1665,6 +1760,10 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 	}
 }
 
+// A person's Rewrite of a decision block whose document a newer build wrote an element into fails
+// with the document's own refusal (409 DOC_NEWER_CONTENT), in the words the edit route answers it
+// with, and the block keeps its question: the person is told to try again rather than that
+// Dispatch could not write the rewrite.
 func TestARewriteOfADocumentANewerBuildWroteFailsWithTheDocumentsWords(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -1688,6 +1787,8 @@ func TestARewriteOfADocumentANewerBuildWroteFailsWithTheDocumentsWords(t *testin
 	}
 }
 
+// The asking agent's edit while a rewrite runs is never written over: the rewrite fails and the
+// ask keeps the agent's words.
 // If this test fails because it is brittle, delete it.
 func TestARewriteIsNotAppliedOverTheAgentsEdit(t *testing.T) {
 	t.Parallel()
@@ -1712,6 +1813,7 @@ func TestARewriteIsNotAppliedOverTheAgentsEdit(t *testing.T) {
 	}
 }
 
+// A Rewrite needs an open question that is no approval request, and the person scope.
 // If this test fails because it is brittle, delete it.
 func TestARewriteRefusesWhatItDoesNotRewrite(t *testing.T) {
 	t.Parallel()
@@ -1768,6 +1870,10 @@ func (rig *rewriteRig) asksOfDeletableDocuments() []deletedAskSubject {
 	}
 }
 
+// A Rewrite refused for a document a database holds marked deleted is recorded, as every request
+// for an ask that exists is: the Rewrite of the decision block of a marked issue document, and of a
+// question of a marked project document, each answers 410 ARTIFACT_DELETED naming who deleted the
+// document and when, starts no run, and writes one rewrite_requested row.
 func TestARewriteRefusedForADeletedDocumentIsRecorded(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -1786,6 +1892,9 @@ func TestARewriteRefusedForADeletedDocumentIsRecorded(t *testing.T) {
 	}
 }
 
+// A Rewrite of an issue ask anchored to a document a database holds marked deleted is refused at
+// both API versions. It names who deleted the document and when, records the request, and starts
+// no run or model call. The control: once the mark is gone (unmarkDeleted), the same Rewrite runs.
 func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
@@ -1821,6 +1930,11 @@ func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.
 	}
 }
 
+// A Rewrite whose document a database comes to hold marked deleted while its model call runs fails
+// with the 410 as its reason (askRewriteRefusal), so the person reads why it was not written rather
+// than Dispatch's own failure: the decision block of an issue's document, a question of a project's
+// document, and an issue ask anchored to a document. Each run fails with the words GET
+// /api/v1/artifacts/{id} answers the marked document with, and the ask keeps its wording.
 // If this test fails because it is brittle, delete it.
 func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *testing.T) {
 	t.Parallel()
@@ -1851,6 +1965,12 @@ func TestARewriteWhoseDocumentIsDeletedDuringItsRunFailsWithTheDeletesWords(t *t
 	}
 }
 
+// A Define of words in a document a database holds marked deleted is refused 410 ARTIFACT_DELETED,
+// naming who deleted the document and when, at /api/v1 and /api/v2, before any model call and with
+// no definition stored (defineSubject): the document named by its id, and an ask whose record reads
+// the document - the decision block it holds, a question of the issue anchored to its words, and a
+// question of a project document, its owner. Each mark is one a build of the marked delete left
+// (markDeleted); the control: each is defined once the mark is gone (unmarkDeleted).
 func TestADefineOfADeletedDocumentsWordsIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"steer"})
@@ -1887,6 +2007,12 @@ func TestADefineOfADeletedDocumentsWordsIsRefused(t *testing.T) {
 	}
 }
 
+// A Rewrite decides on the ask as it stands under the ask's owner's lock: an answer that commits
+// while the request waits for that lock refuses it 409 ASK_NOT_OPEN, and it starts no run. The test
+// holds the issue's owner lock as an answer's write does and commits the answer while the request
+// waits there; a request that decided on its read from before the lock would start a run of an
+// answered ask. The rig's documents settle after an hour, so no settlement queues on the lock
+// beside the request.
 func TestARewriteThatWaitedOutAnAnswerStartsNoRun(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{settle: time.Hour})
@@ -1929,6 +2055,11 @@ func TestARewriteThatWaitedOutAnAnswerStartsNoRun(t *testing.T) {
 	}
 }
 
+// A run that ends before its model call keeps none of the calls of the run before it: the row a
+// new run takes reads calls [] from the run's start. The first run calls the model and keeps that
+// call, and fails on the rewrite it gets, which drops an option, so no rewrite's edit stands
+// between the two runs; the process then stops right after the second press commits, so the
+// second run makes no model call, and once its heartbeat lapsed a read gives it as failed.
 // If this test fails because it is brittle, delete it.
 func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	t.Parallel()
@@ -2120,6 +2251,12 @@ func (rig *rewriteRig) completedDefinition(login string, read definitionRead) de
 	return read
 }
 
+// A Define answers at once with the definition read from the record, records the use as the
+// person's word question with source define, and sends the live writer session one side question
+// as a frame from Dispatch carrying the definition's id. The session's answer is kept with the
+// definition and writes no message row and no event; another session's answer is refused. Each
+// 202 carries the answer the definition keeps: empty on an error report, and the first answer on
+// every answer after it.
 // If this test fails because it is brittle, delete it.
 func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	t.Parallel()
@@ -2185,6 +2322,10 @@ func TestADefinitionKeepsTheAgentsAnswerWithNoMessageAndNoEvent(t *testing.T) {
 	}
 }
 
+// A call's record keeps how long its tries waited for the pacer and how long their model runs took,
+// in whole milliseconds, and the run's record sums the queue time of every call the run made and
+// takes its first piece from the first call that got one. A run whose model sent no piece still
+// measured both, so its record holds two zeros, not two absent values.
 func TestACallsRecordKeepsItsQueueAndModelTimes(t *testing.T) {
 	t.Parallel()
 	started := time.Date(2026, time.December, 17, 9, 0, 0, 0, time.UTC)
@@ -2223,6 +2364,10 @@ func TestACallsRecordKeepsItsQueueAndModelTimes(t *testing.T) {
 	}
 }
 
+// Two Defines by one person on two words of one ask send the same cached part: the second Define's
+// reader words hold the first's use, after the cut, and the two requests' bodies are the same up
+// to their first cache mark, with the same system prompt, so the second reads from the prompt
+// cache what the first wrote to it.
 func TestTwoDefinesByOnePersonSendTheSameCachedPart(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRigWith(t, nil, rewriteRigOptions{anthropic: true})
@@ -2269,6 +2414,10 @@ func TestTwoDefinesByOnePersonSendTheSameCachedPart(t *testing.T) {
 	}
 }
 
+// A Define that sends the asking session a side question reaches that session as a frame with no
+// event, and a write's recipients are read from its events alone, so its answer calls the audience
+// unknown; a Define of words the ask's text does not hold sends none, appends no event and
+// answers a known empty audience.
 func TestADefinitionThatSendsASideQuestionAnswersAnUnknownAudience(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -2297,6 +2446,9 @@ func TestADefinitionThatSendsASideQuestionAnswersAnUnknownAudience(t *testing.T)
 	}
 }
 
+// A Define's definition and its Define use commit in one transaction: a use the database refuses
+// leaves no definition either, answered 500, and the same Define once nothing refuses writes both,
+// so the repeat a request's key answers never finds a definition without its use.
 func TestADefinitionAndItsDefineUseCommitTogether(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, nil)
@@ -2339,6 +2491,10 @@ func (rig *rewriteRig) defineCalls() int {
 	return calls
 }
 
+// A Define whose model call the provider answers with an error status, its one retry too, is
+// answered 201 with a definition that holds a failure, a 429 and a 500 alike, and holds no word of
+// what the provider wrote with it. The call still ends on the provider's fault on the definition's
+// calls, and the provider got the call and its one retry.
 func TestADefineNamesTheModelRefusalStatus(t *testing.T) {
 	t.Parallel()
 	const providerWords = "the provider's private words at https://provider.invalid/v1?key=sk-private"
@@ -2568,6 +2724,15 @@ func TestAKeyedDefineWhoseInsertFailsNeverCallsTheModel(t *testing.T) {
 	}
 }
 
+// A Define whose write the database holds past its bound ends at that bound on the server's
+// clock, while the database still holds the write: the keyed request answers 500 once the clock
+// reaches the bound, far short of the keyed layer's own (contracts.IdempotencyRunLimit, ten
+// minutes), and the definition and its Define use never commit, once the hold has ended too. The
+// bound is DefineBound, or the shorter one a test process sets (Deps.DefineBound,
+// DISPATCH_TEST_DEFINE_BOUND), and the Define is armed at the one in force. The server runs on a
+// fake clock the test moves to the bound. A trigger on definitions makes each insert wait for an
+// advisory lock the test holds and nothing else takes, so the backend that waits behind the
+// test's lock is the Define's insert, and the test lets it go only after the answer.
 func TestADefinitionHandlerBoundsDatabaseWait(t *testing.T) {
 	t.Parallel()
 	for _, limit := range []struct {
@@ -2650,6 +2815,11 @@ func TestADefinitionHandlerBoundsDatabaseWait(t *testing.T) {
 	}
 }
 
+// A session's reply to a definition's side question sent under an Idempotency-Key, and sent again
+// under the same key, is replayed as it was first answered: the definition's id, the side
+// question's state and the answer the definition keeps, 202, and no 404 for the message no row
+// holds. An error report while the side question waits is replayed waiting with an empty body,
+// even once an answer came after it, and an answer is replayed answered with it.
 func TestAKeyedRepeatOfADefinitionsReplyReplaysItsAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -2681,6 +2851,9 @@ func TestAKeyedRepeatOfADefinitionsReplyReplaysItsAnswer(t *testing.T) {
 	reply("definition-error-report", errorReport, waiting, true)
 }
 
+// A side question recorded as not sent keeps an answer that landed first: a send can report an
+// error after its frame reached the session, whose answer then keeps its question and reads
+// answered. A side question with no answer reads none once it is recorded as not sent.
 // If this test fails because it is brittle, delete it.
 func TestASideQuestionNotSentKeepsAnAnswerThatLanded(t *testing.T) {
 	t.Parallel()
@@ -2766,6 +2939,10 @@ func (rig *rewriteRig) blockDocument(id string) (string, int) {
 	return document, version
 }
 
+// A selection the ask's own text does not hold is no refusal: it is defined from Dispatch's record
+// alone, with Define's one model call, and recorded as the reader's question, and the asking
+// session gets no side question. The ask's issue's title is no words of the ask's own, and words a
+// document of the issue does not hold are defined the same way.
 func TestADefineOfWordsTheAskDoesNotHoldSendsNoSideQuestion(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -2792,6 +2969,10 @@ func TestADefineOfWordsTheAskDoesNotHoldSendsNoSideQuestion(t *testing.T) {
 	}
 }
 
+// Of two selections, one the ask's own text holds and one it does not, the side question lists the
+// held one alone, while the definition keeps and defines both. Each run of white space reads as
+// one space on both sides, and the question is held as it is shown as well as kept, so a selection
+// of the shown words over a line break the text holds as a space is held.
 func TestADefinesSideQuestionListsOnlyTheSelectionsTheAskHolds(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -2810,6 +2991,8 @@ func TestADefinesSideQuestionListsOnlyTheSelectionsTheAskHolds(t *testing.T) {
 	}
 }
 
+// The original question and options an applied rewrite left, which the card keeps under the
+// rewritten wording, are words of the ask's own text: a selection of them gets the side question.
 func TestADefineOfARewritesOriginalGetsTheSideQuestion(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -2833,6 +3016,11 @@ func TestADefineOfARewritesOriginalGetsTheSideQuestion(t *testing.T) {
 	}
 }
 
+// A `dispatch://` reference in an ask's question is words of the ask's own text as it is written
+// and as the card draws it, an issue's as its key alone, in its place among the question's words:
+// a selection of either gets the side question. The issue's title is drawn nowhere, so neither it
+// alone nor the words across the reference with the title after the key are words of the ask's
+// own: a selection of them is defined from the record alone, with no side question.
 func TestADefineOfAReferenceTakesItAsWrittenAndAsTheCardDrawsIt(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -2852,6 +3040,9 @@ func TestADefineOfAReferenceTakesItAsWrittenAndAsTheCardDrawsIt(t *testing.T) {
 	}
 }
 
+// A decision block's own text is the block's question and options, never the rest of its
+// document: a selection of the document's other words is defined from the record alone, with no
+// side question, and one of the block's question or of an option's words gets the side question.
 func TestADefineOfADecisionBlockTakesTheBlocksOwnWordsAlone(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -2871,6 +3062,11 @@ func TestADefineOfADecisionBlockTakesTheBlocksOwnWordsAlone(t *testing.T) {
 	}
 }
 
+// A Define of words the page draws at a past version of a document names that version. A decision
+// block's question and options are then read as that version holds them, so words an edit since
+// took out of the block get the side question with the version and none without it, while the
+// edit's words get it without; and a document is read at that version, which its definition
+// records.
 func TestADefineAtAPastVersionTakesThatVersionsWords(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -2914,6 +3110,9 @@ func TestADefineAtAPastVersionTakesThatVersionsWords(t *testing.T) {
 	}
 }
 
+// A version names a version of a document: with an ask that is no decision block's it is refused
+// 400 DEFINITION_INPUT, and a version the document does not have, the document's own or a decision
+// block's document's, is refused 404 VERSION_NOT_FOUND, each before any model call.
 // If this test fails because it is brittle, delete it.
 func TestADefineRefusesAVersionItCannotRead(t *testing.T) {
 	t.Parallel()
@@ -2942,6 +3141,10 @@ func TestADefineRefusesAVersionItCannotRead(t *testing.T) {
 	}
 }
 
+// A decision block whose document holds an unreadable version never fails a Define with 500: at
+// that version explicitly it defines from the record with no side question, and with that version
+// as the newest it keeps the ask row's wording, sending a side question for words the ask row
+// holds and none for words outside it.
 func TestADefineReadsThroughAnUnreadableDocumentVersion(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -3004,7 +3207,12 @@ func TestADefineReadsThroughAnUnreadableDocumentVersion(t *testing.T) {
 	})
 }
 
+// A Define version is a whole number from 1 to maxIntegerColumn: 0, negative numbers and numbers
+// past the integer column are refused 400 DEFINITION_INPUT before any query or model call, on
+// both /api/v1 and /api/v2 and for both a decision block and a document, with no ERROR log line.
+//
 // If this test fails because it is brittle, delete it.
+//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
@@ -3045,6 +3253,9 @@ func TestADefineRefusesAVersionOutsideTheColumnsRange(t *testing.T) {
 	}
 }
 
+// A definition's side question lists each selection on one line: a selection over a line break
+// reaches the asking session with that break as a space, while Define's own model call reads the
+// selection as it was selected, and the definition keeps it so.
 func TestADefinitionsSideQuestionListsEachSelectionOnOneLine(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw", "steer"})
@@ -3070,6 +3281,9 @@ func TestADefinitionsSideQuestionListsEachSelectionOnOneLine(t *testing.T) {
 	}
 }
 
+// A Define use is recorded on its day: its word_questions row is written at the server's clock
+// and dated by that time's UTC day, on the ask's project, with the model that served it. The
+// server's clock (Deps.Clock) stands at lastTenthOfADay, so the day the test reads is the use's.
 func TestADefineUseIsRecordedOnItsDay(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRigWith(t, nil, rewriteRigOptions{clock: clocktest.New(lastTenthOfADay)})
@@ -3116,6 +3330,10 @@ func runRecords(t *testing.T, logged *logBuffer, aid string) []map[string]string
 	return records
 }
 
+// A Define records when it started and when it finished on the server's clock: started_at is the
+// POST's first instant, finished_at the moment its row is written once the model answered, and the
+// one run record it logs names the start and the time between the two. The stand-in moves the
+// server's fake clock 2 s forward as it answers.
 // If this test fails because it is brittle, delete it.
 func TestADefinitionRecordsWhenItStartedAndFinished(t *testing.T) {
 	t.Parallel()
@@ -3195,6 +3413,9 @@ func TestAFailedDefinitionRecordsItsRunWithNoWordsTime(t *testing.T) {
 	}
 }
 
+// Definitions are kept for their person alone: another person reads none of them, by id or in
+// their own list, and a Define of words in a document reads the record alone, with no side
+// question.
 func TestTheDefinitionsRoutesServeNoOtherPerson(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw"})
@@ -3225,6 +3446,8 @@ func TestTheDefinitionsRoutesServeNoOtherPerson(t *testing.T) {
 	}
 }
 
+// GET /me/definitions pages the caller's definitions, the newest first: limit of them from offset,
+// total counting every one, and a page past the last one empty with the total still counted.
 func TestTheCallersDefinitionsArePaged(t *testing.T) {
 	t.Parallel()
 	rig := newRewriteRig(t, []string{"btw"})

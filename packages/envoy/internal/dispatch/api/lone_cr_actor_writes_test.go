@@ -13,6 +13,8 @@ import (
 
 const actorWriter = "session-actor-writer"
 
+// An actor's id is stored unchanged. Author checks still compare exact session identities: a
+// spelling with a CR is not the plain author's id, but it can write and correct its own post.
 func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 	t.Parallel()
 	live := &liveRegistry{}
@@ -180,6 +182,7 @@ func TestABodyActorIDWithALoneCRWarnsAndKeepsExactIdentity(t *testing.T) {
 	}
 }
 
+// Follower paths keep their existing trims. The trimmed id is the stored key and event's id.
 func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -266,6 +269,8 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 	})
 }
 
+// Personal tokens keep the existing session trims in both the query and the body. Equal v2
+// answered and declined PUTs keep their old act and append no event, even if the new id holds a CR.
 func TestAnActSessionWithALoneCRWarnsAndKeepsItsTrimAndNoOp(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
