@@ -198,14 +198,14 @@ func newRig(t *testing.T, configure func(*nativeclient.ContextConfig), opts ...f
 		t.Fatalf("NewMachine: %v", err)
 	}
 	r.m = m
-	started := map[string]bool{}
+	started, recorded := map[string]bool{}, map[string]bool{}
 	for _, c := range cfg.Contexts {
-		started[c.ID] = c.Activated
+		started[c.ID], recorded[c.ID] = c.Activated, c.Position != nil
 		if p := c.Position; p != nil {
 			r.registrations[c.ID] = tailRegistrationOf(native.ContextRetirementPair{Seq: p.RegistrationSeq, Stream: p.RegistrationStream}, streamA, t0)
 		}
 	}
-	r.inv = newInvariants(t, m, started)
+	r.inv = newInvariants(t, m, started, recorded)
 	return r
 }
 

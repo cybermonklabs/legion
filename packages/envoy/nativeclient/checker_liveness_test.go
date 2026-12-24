@@ -663,6 +663,60 @@ func TestTheInvariantCheckerFailsTwoCapturedIdentitiesForOneRegistration(t *test
 	}
 }
 
+// The checker fails a PositionFound the Session cannot send: the Session sends one only for a
+// write of a context whose start read no record, until a write of that context is confirmed or
+// meets a record. A context that started from a record, one whose first write was confirmed and
+// one whose first write met a record each take a PositionFound of another pair, and the hook is
+// told of the context, the write and why. The first context's tail checks name another
+// registration than its position's, so it holds no capture of its position's pair: the input on
+// which a reconcile that takes that capture as the identity of the position's watermark voids the
+// watermark. Catches: a checker that takes every PositionFound, so a case can rest on a found
+// record the Session never hands the machine.
+func TestTheInvariantCheckerFailsAPositionFoundTheSessionCannotSend(t *testing.T) {
+	t.Parallel()
+	t.Run("started from a record", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t, activatedAt(3))
+		r.registrations[r.ctx] = tailRegistrationOf(native.ContextRetirementPair{Seq: 9, Stream: registrationStream}, streamA, t0)
+		r.settle()
+		d := one[nativeclient.Deliver](t, r.live(r.liveCopy(4, 3)))
+		w := one[nativeclient.WritePosition](t, r.host(d.Ticket, nativeclient.HostApplied))
+		found := *positionAt(r.ctx, 3, 3)
+		found.RegistrationSeq = 4
+		wantUnsent(t, r, nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: w.Write, Position: found}, "its start read a record")
+	})
+	t.Run("after a confirmed write", func(t *testing.T) {
+		t.Parallel()
+		r, _, w := startedWithNoRecord(t, false)
+		r.written(w.Write)
+		found := r.foundRecord()
+		found.RegistrationSeq = 4
+		wantUnsent(t, r, nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: w.Write, Position: found}, fmt.Sprintf("its write %d was confirmed", w.Write))
+	})
+	t.Run("after a write that met a record", func(t *testing.T) {
+		t.Parallel()
+		r, _, w := startedWithNoRecord(t, false)
+		found := r.foundRecord()
+		found.RegistrationSeq = 4
+		again := one[nativeclient.WritePosition](t, r.step(nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: w.Write, Position: found}))
+		wantUnsent(t, r, nativeclient.PositionFound{Now: r.now, Context: r.ctx, Write: again.Write, Position: found}, fmt.Sprintf("its write %d met a record", w.Write))
+	})
+}
+
+// wantUnsent steps in on r and requires the checker to fail it as a PositionFound the Session does
+// not send, for why, with a message that names the context, the write and why.
+func wantUnsent(t *testing.T, r *rig, in nativeclient.PositionFound, why string) {
+	t.Helper()
+	failures := recordFailures(r)
+	var faults []foundFault
+	r.inv.unsent = func(f foundFault) { faults = append(faults, f) }
+	r.step(in)
+	if want := []foundFault{{context: in.Context, why: why, write: in.Write}}; !slices.Equal(faults, want) {
+		t.Fatalf("the PositionFound of write %d left the checker's faults %+v, want %+v", in.Write, faults, want)
+	}
+	wantFailure(t, failures(), fmt.Sprintf("impossible rig input: context %s takes the PositionFound of write %d, but %s,", in.Context, in.Write, why))
+}
+
 func (r *rig) stepBroken(in nativeclient.Input, fault func()) []nativeclient.Effect {
 	r.t.Helper()
 	r.record(in)

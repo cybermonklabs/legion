@@ -102,6 +102,8 @@ type fakeBucket struct {
 	attempt    []byte
 	attemptRev uint64
 	writes     []native.NativePosition
+	// found says the last read found a record.
+	found bool
 }
 
 // put stores p as another writer would, whatever revision the key holds, and returns the new one.
@@ -137,9 +139,10 @@ func (b *fakeBucket) taken() []string {
 	return slices.Clone(b.ops)
 }
 
-func (b *fakeBucket) read() nativeclient.PositionRead {
+func (b *fakeBucket) read() (answer nativeclient.PositionRead) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	defer func() { b.found = answer.Position != nil }()
 	b.ops = append(b.ops, "read")
 	if len(b.staleReads) > 0 {
 		read := b.staleReads[0]
@@ -843,7 +846,11 @@ func (r *sessionRig) stepChecked(activated bool) func(*nativeclient.Machine, nat
 		at := len(r.published.all())
 		r.checkMu.Lock()
 		if r.inv == nil {
-			r.inv = newInvariants(r.t, m, map[string]bool{r.ctx: activated})
+			// The first step follows the start's read of the context's key, the last read of it so far.
+			r.bucket.mu.Lock()
+			recorded := r.bucket.found
+			r.bucket.mu.Unlock()
+			r.inv = newInvariants(r.t, m, map[string]bool{r.ctx: activated}, map[string]bool{r.ctx: recorded})
 		}
 		before := r.inv.snapshot()
 		effects := m.Step(in)

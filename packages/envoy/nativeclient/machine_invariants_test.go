@@ -37,7 +37,10 @@ import (
 //   - no rig input is one catch-up and fan-out cannot produce: inputs that name two captured
 //     identities for one registration of a context (capture), or a registration marker stored
 //     under a restored identity where fan-out cannot store it, by the identity its registration
-//     was captured under (stored).
+//     was captured under (stored);
+//   - no PositionFound is one the Session cannot send: the Session sends one only for a write of a
+//     context whose start read no record, until a write of that context is confirmed or meets a
+//     record (foundRecord).
 //
 // A host call is outstanding from its effect to the HostAnswer or ContextIsNewAnswer that names its
 // context and ticket: the host has returned once the input comes.
@@ -78,9 +81,14 @@ type invariants struct {
 	misordered func(orderFault)
 	belowBound func(boundFault)
 	retripled  func(tripleFault)
-	ending     bool
-	suspended  bool
-	closed     bool
+	// confirmed says why the Session sends no PositionFound for each context it names: the
+	// context's start read a record, a write of it was confirmed, or one met a record already.
+	// unsent, when set, is told of each PositionFound that foundRecord fails.
+	confirmed map[string]string
+	unsent    func(foundFault)
+	ending    bool
+	suspended bool
+	closed    bool
 }
 
 // activationMiss is a known activation point of context that differs from the one the markers the
@@ -111,6 +119,12 @@ type boundFault struct {
 type tripleFault struct {
 	context, captured, other string
 	pair                     native.ContextRetirementPair
+}
+
+// foundFault is a PositionFound of write of context that the Session does not send, for why.
+type foundFault struct {
+	context, why string
+	write        uint64
 }
 
 type invariantCall struct {
@@ -147,20 +161,27 @@ type contextSnapshot struct {
 	withheld   uint64
 }
 
-func newInvariants(t *testing.T, m *nativeclient.Machine, started map[string]bool) *invariants {
+// newInvariants checks m, whose contexts are started, each with its ContextConfig.Activated;
+// recorded says each that started from a record.
+func newInvariants(t *testing.T, m *nativeclient.Machine, started, recorded map[string]bool) *invariants {
 	v := &invariants{t: t, m: m, fail: t.Errorf, started: started, writes: map[string]map[uint64]native.NativePosition{},
 		held: map[string]map[uint64]native.NativePosition{}, armed: map[nativeclient.Timer]time.Time{}, unfollows: map[string]map[uint64]uint64{},
 		changes: map[string]map[uint64]bool{}, tails: map[string]tailCheck{}, registrations: map[string]registrationAttempt{}, results: map[string]int{},
 		challenges: map[string]native.ContextBinding{}, recoveries: map[string]string{}, subscribed: map[string]bool{},
 		bounds: map[string]restoreBound{}, floors: map[string]uint64{}, exempt: map[string]bool{}, markers: map[string][]native.Frame{},
-		captures: map[string]map[native.ContextRetirementPair]string{}, faults: map[any]bool{}}
+		captures: map[string]map[native.ContextRetirementPair]string{}, faults: map[any]bool{}, confirmed: map[string]string{}}
 	for id, activated := range started {
 		if view, ok := m.View(id); ok {
 			v.floors[id], v.exempt[id] = view.MailboxSeq, activated
 		}
+		if recorded[id] {
+			v.confirmed[id] = startedFromARecord
+		}
 	}
 	return v
 }
+
+const startedFromARecord = "its start read a record"
 
 // contexts is every context the checker has seen named.
 func (v *invariants) contexts() []string {
@@ -215,6 +236,10 @@ func (v *invariants) take(in nativeclient.Input, before map[string]contextSnapsh
 	case nativeclient.ChangeScope:
 		if _, held := before[in.To.ID]; !held {
 			v.started[in.To.ID] = in.To.Activated
+			delete(v.confirmed, in.To.ID)
+			if in.To.Position != nil {
+				v.confirmed[in.To.ID] = startedFromARecord
+			}
 		}
 	case nativeclient.ChangeTopics:
 		if v.changes[in.Context] == nil {
@@ -252,6 +277,9 @@ func (v *invariants) take(in nativeclient.Input, before map[string]contextSnapsh
 		v.end(in.Context, in.Ticket, true, in.Err == nil && in.New)
 	case nativeclient.PositionWritten:
 		v.settle(in.Context, in.Write)
+		if _, named := v.confirmed[in.Context]; !named {
+			v.confirmed[in.Context] = fmt.Sprintf("its write %d was confirmed", in.Write)
+		}
 	case nativeclient.PositionWriteFailed:
 		v.hold(in.Context, in.Write)
 	case nativeclient.PositionFound:
@@ -323,7 +351,18 @@ func (v *invariants) capture(cid string, pair native.ContextRetirementPair, iden
 	}
 }
 
+// foundRecord takes PositionFound in, and fails it where the Session cannot send it (unconfirmed in
+// Session.writePosition).
 func (v *invariants) foundRecord(in nativeclient.PositionFound) {
+	v.t.Helper()
+	if why, named := v.confirmed[in.Context]; named {
+		v.fail("invariant: impossible rig input: context %s takes the PositionFound of write %d, but %s, and the Session sends one only for a write of a context whose start read no record, until a write of that context is confirmed or meets a record", in.Context, in.Write, why)
+		if v.unsent != nil {
+			v.unsent(foundFault{context: in.Context, why: why, write: in.Write})
+		}
+	} else {
+		v.confirmed[in.Context] = fmt.Sprintf("its write %d met a record", in.Write)
+	}
 	rec, ok := v.writes[in.Context][in.Write]
 	if !ok {
 		rec, ok = v.held[in.Context][in.Write]

@@ -333,6 +333,32 @@ func TestAPositionWriteComparesAndSetsOnTheRevisionTheSessionHolds(t *testing.T)
 	}
 }
 
+// A position write of a context whose start read a record, refused because another writer moved
+// the key, leaves the machine at its own position: the record the read after the refusal finds is
+// no start for the machine to take in place of its own (PositionFound), so the machine holds copy
+// 4's write for its retry. Catches: a session that hands the machine any record a refused write's
+// read finds, so the context takes another writer's position, mailbox_seq 2 with 99 repeats, in
+// place of its own after copy 4.
+func TestARefusedWriteOfAContextThatStartedFromARecordKeepsTheMachinesPosition(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r.connect(3, 3)
+	r.positionAtLeast(3)
+	foreign := *positionAt(r.ctx, 2, 2)
+	foreign.Repeats = 99
+	r.bucket.put(t, foreign)
+	r.frame(r.liveCopyFor(4, 3))
+	r.hostCall(2)
+	r.countOf(nativeclient.CountPositionConflict, 1)
+	v, err := r.s.View(testwait.Context(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.MailboxSeq != 4 || v.ReadSeq != 4 || v.Repeats != 0 {
+		t.Fatalf("after the refused write the machine holds mailbox_seq %d, read_seq %d and %d repeats; want its own position after copy 4, (4, 4) with no repeat, not the record the read found, (2, 2) with 99", v.MailboxSeq, v.ReadSeq, v.Repeats)
+	}
+}
+
 // A position write whose answer was lost, though the bucket stored it, reads the key by its direct
 // get and goes again at once on the revision its first attempt named: the bucket refuses that
 // write, and the read, which found the first attempt's position, confirms it, so the machine is
