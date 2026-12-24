@@ -18,19 +18,17 @@ import (
 )
 
 type botWindow struct {
-	h       *mergewindowtest.Harness
-	bot     *mergebot.Bot
-	store   *mergebotstore.Store
-	gh      *fakeReads
-	head    string
-	hooked  atomic.Int32
-	mu      sync.Mutex
-	failing bool
-	// undecided has results fail c-ready as a check the listener's CI record cannot decide yet.
+	h         *mergewindowtest.Harness
+	bot       *mergebot.Bot
+	store     *mergebotstore.Store
+	gh        *fakeReads
+	head      string
+	hooked    atomic.Int32
+	mu        sync.Mutex
+	failing   bool
 	undecided bool
-	// records is the CI record keys each results read answers it folded.
-	records []string
-	asked   int
+	records   []string
+	asked     int
 }
 
 func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {

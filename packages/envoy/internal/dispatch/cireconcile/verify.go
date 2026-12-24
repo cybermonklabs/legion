@@ -541,11 +541,6 @@ type requestedRead struct {
 	pull     pullHead
 }
 
-// readRequested reads the head a request names from GitHub whole (readWhole, readWorkflowRuns) and
-// records what it read (record); then, for a verify request, answered writes the answer, both
-// behind the gate Verify describes. before is the head's classification the caller read before the
-// GitHub read, nil where that read failed. created is when the request was stored, zero for a
-// verify request, which carries no time. A Reconciler with no Pool, a test's, writes with no lock.
 func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, created time.Time, before *headStanding, c *counts, answered func(headAnswer)) requestedRead {
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, head.Owner, head.Repo)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {

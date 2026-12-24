@@ -303,7 +303,6 @@ func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testin
 	}
 }
 
-// setMaxAge sets the CI bucket's MaxAge, as an operator's change of its TTL does.
 func setMaxAge(t *testing.T, conn *natsgo.Conn, maxAge time.Duration) {
 	t.Helper()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -412,7 +411,6 @@ func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
 	}
 }
 
-// runRevisions runs revisions' watch until t ends.
 func runRevisions(t *testing.T, revisions *RecordRevisions) *RecordRevisions {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
@@ -428,9 +426,6 @@ func runRevisions(t *testing.T, revisions *RecordRevisions) *RecordRevisions {
 	return revisions
 }
 
-// holdRescan holds the second scan of revisions' watch, the first after the scan it attached with,
-// once that scan has read every record: held is closed then, and the scan goes on once release is
-// closed or t ends.
 func holdRescan(t *testing.T, revisions *RecordRevisions) (held <-chan struct{}, release chan<- struct{}) {
 	holding, releasing := make(chan struct{}), make(chan struct{})
 	scans := 0
@@ -448,8 +443,6 @@ func holdRescan(t *testing.T, revisions *RecordRevisions) (held <-chan struct{},
 	return holding, releasing
 }
 
-// caughtUp waits until revisions holds key's spellings, and each at the revision the bucket holds
-// it at.
 func caughtUp(t *testing.T, revisions *RecordRevisions, conn *natsgo.Conn, key string, spellings ...string) {
 	t.Helper()
 	want := make(map[string]uint64, len(spellings))
@@ -472,7 +465,6 @@ func caughtUp(t *testing.T, revisions *RecordRevisions, conn *natsgo.Conn, key s
 	})
 }
 
-// bucketEntry is the revision and the put time of key's entry in the CI bucket.
 func bucketEntry(t *testing.T, conn *natsgo.Conn, key string) (uint64, time.Time) {
 	t.Helper()
 	js, err := jetstream.New(conn)
@@ -494,14 +486,11 @@ func ciBucketConfig() *natsgo.KeyValueConfig {
 	return &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour}
 }
 
-// ciBucketOn makes the CI bucket on conn as the listener does, with no store over it: the watch
-// reads only the keys' metadata.
 func ciBucketOn(t *testing.T, conn *natsgo.Conn) natsgo.KeyValue {
 	t.Helper()
 	return testnats.CreateKeyValueOn(t, conn, ciBucketConfig())
 }
 
-// putFirst puts key into kv as the bucket's first write, at revision 1.
 func putFirst(t *testing.T, kv natsgo.KeyValue, key string) {
 	t.Helper()
 	if revision, err := kv.Put(key, []byte("{}")); err != nil || revision != 1 {
