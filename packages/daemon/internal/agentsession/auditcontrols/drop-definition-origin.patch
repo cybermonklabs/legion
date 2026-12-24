@@ -1,7 +1,7 @@
 --- a/packages/daemon/internal/agentsession/gateway/legion.go
 +++ b/packages/daemon/internal/agentsession/gateway/legion.go
 @@ -264,7 +264,7 @@
- 		CreatedAt:     h.CreatedAt,
+ 		QuarantineReason: h.QuarantineReason,
  	}
  	if h.DefinitionOrigin != "" {
 -		r.AgentDefinition = &legionacp.DefinitionSource{Origin: h.DefinitionOrigin, Digest: h.DefinitionDigest}

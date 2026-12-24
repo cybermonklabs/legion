@@ -7,5 +7,5 @@
 -	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
 +	s.step(core.Recovered{Missing: callIDs(slices.Concat(rec.Live, rec.Exited, rec.Missing))})
  	if loaded.Checkpoint == nil {
- 		// The session's first decision: the checkpoint that opens its first window with the head
- 		// every request of the window keeps.
+ 		// This is the first decision: the checkpoint that opens the first window.
+ 		open, err := reqctx.Open(s.newWindowHead(), core.EncodeState(s.origin.state))

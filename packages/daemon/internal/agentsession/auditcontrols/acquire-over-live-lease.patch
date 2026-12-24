@@ -5,8 +5,8 @@ diff --git a/packages/daemon/internal/agentsession/sessionlog/pg.go b/packages/d
  		err := tx.QueryRow(ctx, pg.Write(`
  			update sessions set lease_owner = $2, lease_epoch = lease_epoch + 1,
  				lease_expires_at = clock_timestamp() + $3 * interval '1 microsecond'
--			where id = $1 and (lease_expires_at is null or lease_expires_at <= clock_timestamp())
-+			where id = $1
+-			where id = $1 and not quarantined and (lease_expires_at is null or lease_expires_at <= clock_timestamp())
++			where id = $1 and not quarantined
  			returning lease_epoch`, sid, owner, l.lease.Microseconds())).Scan(&epoch)
  		if errors.Is(err, pgx.ErrNoRows) {
  			return missingOr(ctx, tx, sid, ErrHeld)
