@@ -121,22 +121,7 @@ func TestSandboxReviewerLaunchUsesAuthenticatedReviewRound(t *testing.T) {
 			runtimeHandle, testTree, requestID, state, reviewRound)
 	}))
 	t.Cleanup(server.Close)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := x509.MarshalPKCS8PrivateKey(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	credential, err := json.Marshal(map[string]string{"access_token": token, "dpop_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded}))})
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "credential")
-	if err := os.WriteFile(path, credential, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path := runtimeTestCredential(t, token)
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -175,4 +160,25 @@ func TestSandboxReviewerLaunchUsesAuthenticatedReviewRound(t *testing.T) {
 	if len(startsSent(g, spec.Claim, commands)) != 0 {
 		t.Error("a superseded round sent a start command to the launcher")
 	}
+}
+
+func runtimeTestCredential(t *testing.T, token string) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	credential, err := json.Marshal(map[string]string{"access_token": token, "dpop_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded}))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "credential")
+	if err := os.WriteFile(path, credential, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

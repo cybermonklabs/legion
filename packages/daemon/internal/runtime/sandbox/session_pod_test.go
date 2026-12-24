@@ -1,6 +1,9 @@
 package sandbox
 
 import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -123,13 +126,26 @@ func TestSandboxLaunchKeepsReservedSessionID(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			spec := rootSpec(t)
+			const token = "runtime-test"
+			runtimeToken := runtimeTestCredential(t, token)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/"+spec.Issue+"/work-record" ||
+					r.Header.Get("Authorization") != "DPoP "+token || r.Header.Get("DPoP") == "" {
+					t.Errorf("unexpected work record request: %s %s", r.Method, r.URL.Path)
+					http.Error(w, "unexpected work record request", http.StatusBadRequest)
+					return
+				}
+				fmt.Fprintf(w, `{"issue_key":%q,"mode":"a2","architect_kind":"root","run_epoch":1,"mode_epoch":1}`, spec.Issue)
+			}))
+			t.Cleanup(server.Close)
 			g := newRig(t, nil, withOptions(func(opts *Options) {
 				row.configure(opts)
-				opts.SessionWork = handle.NewSessionWork("", "", composer)
+				opts.SessionWork = handle.NewSessionWork(server.URL, runtimeToken, composer)
 			}))
-			spec := rootSpec(t)
 			const reserved = "c8278004-bdd9-4fd8-880b-62611dcaf49a"
-			spec.Session = runtime.SessionStart{Issue: spec.Issue, Role: string(spec.Role), Mode: "a2", Architect: true, SessionID: reserved}
+			spec.Session = runtime.SessionStart{Issue: spec.Issue, Role: string(spec.Role), Mode: "a2",
+				Architect: true, RunEpoch: 1, ModeEpoch: 1, SessionID: reserved}
 			g.spawn(spec)
 			argv := lastStart(t, g, spec.Claim).Argv
 			at := slices.Index(argv, "--session-id")
