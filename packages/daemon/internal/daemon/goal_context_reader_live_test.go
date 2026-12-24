@@ -390,6 +390,9 @@ func readerRun(ctx context.Context, tx pgx.Tx, records record.Store, task record
 	if err != nil || ended.IsZero() {
 		return err
 	}
-	_, _, err = records.EndRun(ctx, tx, run.Ref, "")
-	return err
+	ended2, _, err := records.EndRun(ctx, tx, run.Ref, "")
+	if err != nil {
+		return err
+	}
+	return records.MarkRunEnded(ctx, tx, ended2.Ref, ended)
 }

@@ -28,11 +28,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
 	recoveryInterval    = 1440 * time.Minute
 	recoveryContextMark = "Legion runtime: goal context"
+	recoveryWorkerAPI   = "recovery-worker"
 	recoverySummaryV1   = "Keep one copy of each approved record."
 	recoverySummaryV2   = "Keep two copies of each approved record."
 	recoveryPlanTask    = "retention"
@@ -89,13 +92,13 @@ func TestGoalContextRecoveryLive(t *testing.T) {
 		r.await("the daemon to record approved spec version 2", versionNewsWait, func() bool {
 			var applied bool
 			if err := r.st.Pool().QueryRow(t.Context(), `select exists (
-				select 1 from design_approvals where issue = $1 and document = $2 and version = 2
+				select 1 from design_gates where issue = $1 and artifact_id = $2 and approved_version = 2
 			)`, r.root, r.spec).Scan(&applied); err != nil {
 				t.Fatal(err)
 			}
 			return applied
 		})
-		r.turnEnded(r.findRequest(approvalMark, "The approved design of "+r.root+" has a new version."))
+		r.turnEnded(r.findRequest(approvalMark, "A person approved a new version of the design of "+r.root+"."))
 		r.samePane(initial)
 		before := len(readCompactionEntries(t, initial.SessionFile))
 		mark := r.mark()
@@ -182,7 +185,7 @@ func newGoalContextRecovery(t *testing.T) *goalContextRecovery {
 	cfg := workflowConfigOn(t, nats, func(*testing.T, string) string { return board.base })
 	cfg.PostgresDSN = testdb.Database(t, "legion_goal_recovery")
 	cfg.GoalCheckInterval = recoveryInterval
-	cfg.Gates.Design = []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}
+	cfg.Gates.Design = []record.DesignStep{record.DesignStepSpec}
 	proof := newLiveProofWithConfig(t, cfg, false, true)
 	proof.cfg.DispatchURL, proof.cfg.EnvoyURL = board.base, listener
 	writeProofFile(t, cfg.DispatchTokenFile, board.token+"\n")
@@ -204,16 +207,24 @@ func newGoalContextRecovery(t *testing.T) *goalContextRecovery {
 	if err := os.MkdirAll(agent, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	model := standinModel(archArchitectAPI)
-	writeProofFile(t, filepath.Join(agent, "models.yml"), "providers:\n"+r.stand.provider(archArchitectAPI, "architect"))
-	writeProofFile(t, filepath.Join(agent, "config.yml"), "enabledModels:\n  - "+model+"\nstartup:\n  setupWizard: false\n")
-	operator, role := filepath.Join(work, "operator.yml"), filepath.Join(work, "architect.yml")
+	model, workerModel := standinModel(archArchitectAPI), standinModel(recoveryWorkerAPI)
+	writeProofFile(t, filepath.Join(agent, "models.yml"), "providers:\n"+r.stand.provider(archArchitectAPI, "architect")+
+		r.stand.provider(recoveryWorkerAPI, "worker"))
+	writeProofFile(t, filepath.Join(agent, "config.yml"), "enabledModels:\n  - "+model+"\n  - "+workerModel+
+		"\nstartup:\n  setupWizard: false\n")
+	operator, role, worker := filepath.Join(work, "operator.yml"), filepath.Join(work, "architect.yml"), filepath.Join(work, "worker.yml")
 	writeProofFile(t, operator, fmt.Sprintf("retry:\n  enabled: false\ncompaction:\n  keepRecentTokens: %d\n", compactKeepRecentTokens))
 	writeRoleOverlay(t, role, model)
+	writeRoleOverlay(t, worker, workerModel)
 	r.rt = newLocalRuntime(t, cfg.StateDir, r.legion, omp, home, profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = cfg.DaemonURL, listener, cfg.NatsURLs
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = board.base, cfg.DispatchTokenFile
-	r.rt.overlays = func(claim.Token) []string { return []string{operator, role} }
+	r.rt.overlays = func(token claim.Token) []string {
+		if token == r.token {
+			return []string{operator, role}
+		}
+		return []string{operator, worker}
+	}
 	r.seed()
 	options := r.rt.daemonOverrides(r.rt)
 	options.workflowTokens = &workflowTokenRecorder{}
@@ -265,8 +276,6 @@ func (r *goalContextRecovery) seed() {
 	}
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	goal := record.GoalCheck{Issue: r.root, Generation: 1, OpenedAt: now, DueAt: now.Add(recoveryInterval),
-		Opening: fmt.Sprintf("%s:1:%d", r.root, now.UnixMicro())}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.root, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.root,
@@ -301,14 +310,8 @@ func (r *goalContextRecovery) seed() {
 			[]record.NewsItem{{Step: record.DesignStep("spec:" + r.spec), To: 1}}, now); err != nil {
 			return err
 		}
-		if err := r.records.PutGoalCheck(ctx, tx, goal); err != nil {
-			return err
-		}
-		due, err := record.NewOutboxRow(r.root, record.GoalCheckDue{Opening: goal.Opening, DueAt: goal.DueAt}, goal.DueAt)
-		if err != nil {
-			return err
-		}
-		if err := r.records.Enqueue(ctx, tx, due); err != nil {
+		engine := workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
+		if err := (workflow.GoalReconciler{Engine: engine}).SettleFact(engine.OpenFact(ctx), tx); err != nil {
 			return err
 		}
 		return r.admit(ctx, tx, r.root)
