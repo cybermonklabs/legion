@@ -98,7 +98,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	cfg.logger.LogEvent(slog.LevelInfo, "listener kept role sweep pass started",
 		slog.Uint64("through", sweep.through),
 		slog.Uint64("end", end),
-		slog.Uint64("floor", floor))
+		slog.Uint64("floor", floor.seq))
 	sweep.takeFound(cfg.keptIndex.takeFound(sweep.stream))
 	var err error
 	if sweep.through == 0 {
@@ -123,7 +123,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	budget := keptReadBudget{left: cfg.keptPassReadBound(), pacer: cfg.keptReads}
 	if walked {
 		if floorRead {
-			cfg.roleKeptSweepWalked.Add(int64(nameOpenCopies(ctx, cfg, sweep.stream, floor, &walk, &budget)))
+			cfg.roleKeptSweepWalked.Add(int64(nameOpenCopies(ctx, cfg, sweep.stream, floor.seq, &walk, &budget)))
 			cfg.roleKeptSweepStretchReads.Add(int64(budget.reads))
 		}
 		cfg.keptIndex.publish(walk, through, throughAt, sweep.stream)

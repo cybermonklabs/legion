@@ -207,7 +207,8 @@ func TestAFirstPassWithNoRecordEndsAStuckCopyAndReadsNoBlockBetweenItAndTheStrea
 // the closed blocks and fails (the control), so a first pass with no record ends the stuck copy
 // only when no read it or its drain makes starts before the floor. In the second row no read
 // decodes the lane's cursor at the first pass, so the pass names the lane's copies from the
-// stretch's start; the cursor reads at the second pass.
+// stretch's start; the cursor reads at the second pass. In the third row the floor is the byte
+// bound, about one message of the stream's mean size, under the default age.
 func TestAFirstPassWithNoRecordReadsNoBlockBetweenALanesAcknowledgedCopyAndItsStuckCopy(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a 0000 file")
@@ -216,9 +217,11 @@ func TestAFirstPassWithNoRecordReadsNoBlockBetweenALanesAcknowledgedCopyAndItsSt
 	for _, row := range []struct {
 		name        string
 		undecodable bool
+		floorBytes  uint64
 	}{
 		{name: "the lane's cursor reads"},
 		{name: "no read decodes the lane's cursor at the first pass", undecodable: true},
+		{name: "the byte bound sets the floor", floorBytes: 1_000_000},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			server, url := testnats.Start(t)
@@ -266,6 +269,9 @@ func TestAFirstPassWithNoRecordReadsNoBlockBetweenALanesAcknowledgedCopyAndItsSt
 
 			cfg := rig.listeners[0].cfg
 			cfg.keptFloorAge = floorAge
+			if row.floorBytes != 0 {
+				cfg.keptFloorAge, cfg.keptFloorBytes = 0, row.floorBytes
+			}
 			rig.moveClock(roleKeepWindow + time.Minute)
 			sweep := newKeptRoleSweep()
 			sweepAgain(t, cfg, sweep)

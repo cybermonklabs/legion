@@ -51,29 +51,52 @@ func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage
 	return stored, err
 }
 
-// FirstSequenceWithin is the sequence of the first message the notification stream stored within
-// window of its newest message, and false when the stream holds no message. It reads the stream's
-// info and then names a start time and no subject, so the leader finds the sequence by the time
-// range of each block and loads one block: a start from it bounds how far back a later filtered
-// read walks, which no filtered read bounds by itself. An answer of no message is an error, not
-// the end of the stream: the newest message lies within every window, so that answer means the
-// stream changed under the read, and a caller that took it as the end would skip every copy.
-func (c *Client) FirstSequenceWithin(ctx context.Context, window time.Duration) (uint64, bool, error) {
+// ReadFloor is the lowest sequence a filtered read of the notification stream may start at so that
+// it walks no more than window of the stream's newest messages and, by the stream's mean message
+// size, no more than maxBytes of them, with that message's store time; false when the stream holds
+// no message. A filtered read loads every block from its start to its next match under the
+// stream's read lock, and only its start bounds that walk. The time bound is a start-time read
+// that names no subject, so the leader finds the sequence by each block's time range and loads
+// one block; the byte bound comes from the stream's info, and its message is read at its exact
+// sequence. The stored time is zero when the stream no longer holds the message at the byte
+// bound. An answer of no message to the start-time read is an error, not the end of the stream:
+// the newest message lies within every window, so that answer means the stream changed under the
+// read, and a caller that took it as the end would skip every copy.
+func (c *Client) ReadFloor(ctx context.Context, window time.Duration, maxBytes uint64) (uint64, time.Time, bool, error) {
 	state, err := c.readStreamState(ctx)
 	if err != nil || state.lastSeq == 0 || state.lastTime.IsZero() {
-		return 0, false, err
+		return 0, time.Time{}, false, err
 	}
-	type sequenceOnly struct {
-		Sequence uint64 `json:"seq"`
+	type sequenceAndTime struct {
+		Sequence uint64    `json:"seq"`
+		Time     time.Time `json:"time"`
 	}
-	first, err := requestStoredMessage[sequenceOnly](ctx, c, struct {
+	first, err := requestStoredMessage[sequenceAndTime](ctx, c, struct {
 		StartTime time.Time `json:"start_time"`
 		NoHeader  bool      `json:"no_hdr"`
 	}{StartTime: state.lastTime.Add(-window).UTC(), NoHeader: true})
 	if err != nil {
-		return 0, false, fmt.Errorf("bus: read the first sequence %s stored within %v of its newest message: %w", Stream, window, err)
+		return 0, time.Time{}, false, fmt.Errorf("bus: read the first sequence %s stored within %v of its newest message: %w", Stream, window, err)
 	}
-	return first.Sequence, true, nil
+	if state.bytes <= maxBytes || state.messages == 0 {
+		return first.Sequence, first.Time, true, nil
+	}
+	within := maxBytes * state.messages / state.bytes
+	if within >= state.lastSeq || state.lastSeq+1-within <= first.Sequence {
+		return first.Sequence, first.Time, true, nil
+	}
+	floor := state.lastSeq + 1 - within
+	at, err := requestStoredMessage[sequenceAndTime](ctx, c, struct {
+		Seq      uint64 `json:"seq"`
+		NoHeader bool   `json:"no_hdr"`
+	}{Seq: floor, NoHeader: true})
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return floor, time.Time{}, true, nil
+	}
+	if err != nil {
+		return 0, time.Time{}, false, fmt.Errorf("bus: read the message at %d, the byte bound of the reads of %s: %w", floor, Stream, err)
+	}
+	return floor, at.Time, true, nil
 }
 
 // KeptSweepSubject holds the kept-role sweep's state: the record each completed pass of any

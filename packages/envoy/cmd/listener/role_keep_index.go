@@ -275,12 +275,11 @@ const (
 )
 
 // readKeptLaneBySubject reads lane's first copy at or after start by the lane's subject, from no
-// earlier than floor, the first sequence the stream stored within cfg.keptReadFloorAge() of its
-// newest message (keptReadFloor). A read by subject loads every block from its start to the lane's
-// next copy under the stream's read lock, which every publish waits behind, and nothing else
-// bounds how far back its start lies; a copy below the floor is read only by its exact sequence,
-// when a pass named it. A read over roleKeepSlowRead holds the listener's next paced read for
-// roleKeepReadSpacingMax and is logged with its subject, start, floor and site.
+// earlier than floor, the read floor (keptReadFloor). A read by subject loads every block from its
+// start to the lane's next copy under the stream's read lock, which every publish waits behind,
+// and nothing else bounds how far back its start lies; a copy below the floor is read only by its
+// exact sequence, when a pass named it. A read over roleKeepSlowRead holds the listener's next
+// paced read for roleKeepReadSpacingMax and is logged with its subject, start, floor and site.
 func readKeptLaneBySubject(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, start, floor uint64, site string) (bus.StoredMessage, time.Duration, error) {
 	start = max(start, floor)
 	began := time.Now()
@@ -300,35 +299,56 @@ func readKeptLaneBySubject(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	return stored, took, err
 }
 
-// keptReadFloor is the first sequence stream stored within cfg.keptReadFloorAge() of its newest
-// message, or 0 when it holds none: the floor of every read by subject of a kept lane. It reuses a
+// keptReadBytesMax is how many of the stream's newest bytes one read by subject of a kept lane may
+// walk: the hub's disk read bound of about 5 MB a second, over one minute.
+const keptReadBytesMax = 300_000_000
+
+// keptFloor is the read floor of a pass: the lowest sequence a read by subject of a kept lane
+// starts at, and the store time of the message there (zero when the stream no longer holds it).
+type keptFloor struct {
+	seq uint64
+	at  time.Time
+}
+
+// readKeptFloor reads the read floor: the stream's newest cfg.keptReadFloorAge() and, by its mean
+// message size, its newest cfg.keptReadBytesBound() bytes (bus.Client.ReadFloor); 0 when the
+// stream holds no message.
+func readKeptFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig) (keptFloor, error) {
+	seq, at, _, err := cfg.client.ReadFloor(ctx, cfg.keptReadFloorAge(), cfg.keptReadBytesBound())
+	if err != nil {
+		return keptFloor{}, fmt.Errorf("read the floor of the reads of the kept lanes: %w", err)
+	}
+	return keptFloor{seq: seq, at: at}, nil
+}
+
+// keptReadFloor is the floor of every read by subject of a kept lane (readKeptFloor). It reuses a
 // floor a pass or a drain of this listener read within keptFloorReuse.
 func keptReadFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string) (uint64, error) {
 	if floor, ok := cfg.keptIndex.keptFloor(stream, time.Now()); ok {
 		return floor, nil
 	}
 	read := time.Now()
-	floor, _, err := cfg.client.FirstSequenceWithin(ctx, cfg.keptReadFloorAge())
+	floor, err := readKeptFloor(ctx, cfg)
 	if err != nil {
-		return 0, fmt.Errorf("read the floor of the reads of the kept lanes: %w", err)
+		return 0, err
 	}
-	cfg.keptIndex.keepFloor(stream, floor, read)
-	return floor, nil
+	cfg.keptIndex.keepFloor(stream, floor.seq, read)
+	return floor.seq, nil
 }
 
 // keptPassFloor reads the floor of a pass's stretch reads, fresh, and reports whether it read
 // one; a pass with none reads no stretch.
-func keptPassFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string) (uint64, bool) {
+func keptPassFloor(ctx context.Context, cfg listenerDeliveryHandlerConfig, stream string) (keptFloor, bool) {
 	read := time.Now()
-	floor, _, err := cfg.client.FirstSequenceWithin(ctx, cfg.keptReadFloorAge())
+	floor, err := readKeptFloor(ctx, cfg)
 	if err != nil {
 		if ctx.Err() == nil {
 			cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep could not read the floor of its stretch reads, so this pass reads no open stretch",
 				slog.String("error", err.Error()))
 		}
-		return 0, false
+		return keptFloor{}, false
 	}
-	cfg.keptIndex.keepFloor(stream, floor, read)
+	cfg.keptIndex.keepFloor(stream, floor.seq, read)
 	return floor, true
 }
 
