@@ -22,9 +22,9 @@ import (
 
 // Query selects one node's edges. Direction "in" reads edges pointing at the node (Kind, ID
 // are its to_kind, to_id: ref_key for artifacts); "out" reads edges it writes (from_kind,
-// from_id: the uuid for artifacts). Kinds narrows edge types; Since keeps mentions whose
-// source_seq is greater, and Through those whose source_seq is at or below it; either excludes
-// every structural edge.
+// from_id: the uuid for artifacts). Kinds narrows edge types; DependencyKind keeps the depends_on
+// edges of that kind alone; Since keeps mentions whose source_seq is greater, and Through those
+// whose source_seq is at or below it; either excludes every structural edge.
 //
 // A document's read also lists the edges at its current blocks: on "in", every edge pointing at
 // one of them, and on "out", every link one of them holds; each such edge names that block as
@@ -39,11 +39,12 @@ import (
 type Query struct {
 	// Origins are the server's origins the caller reads with, whose dashboard URLs an edge's
 	// excerpt is cut around as references (itemExcerpt).
-	Origins   text.Origins
-	Direction string
-	Kind      string
-	ID        string
-	Kinds     []string
+	Origins        text.Origins
+	Direction      string
+	Kind           string
+	ID             string
+	Kinds          []string
+	DependencyKind string
 	// ExcludeKinds drops edge kinds the caller never means by "referenced by": an ask's
 	// inbound `replies_to` edges are its own clarification thread, which its card renders.
 	ExcludeKinds []string
@@ -129,7 +130,8 @@ type edgeRow struct {
 	sourceSeq *int64
 	// atBlock is the node id of the queried document's, comment's, message's or ask's block at
 	// the queried end — a part, for an ask — on such a read of an edge at one of its blocks.
-	atBlock *string
+	atBlock        *string
+	dependencyKind *string
 }
 
 // itemKinds is every item kind whose blocks the graph reads, in the order a predicate over all
@@ -292,7 +294,7 @@ func keyedBlockArm(blockKind, ids, source string) string {
 		}
 	}
 	arms = append(arms, keyedTupleArm(blockKind), keyedStoreArm(blockKind))
-	return `select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
+	return `select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id, null::text
 			from ` + ids + ` k (node_id)
 			cross join lateral (
 				` + strings.Join(arms, `
@@ -458,7 +460,7 @@ func blockKindAt(kind string) string {
 // is one at a block that is (visibility.go). Each edge carries what its excerpt was cut from
 // (Edge.Source): the string the node's loader scanned where the read cut the excerpt from it, and
 // a document block's text_sha256 where the excerpt is the block's stored one.
-func Edges(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]Edge, error) {
+func Edges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]Edge, error) {
 	resolved, err := resolveEdges(ctx, q, who, query)
 	if err != nil {
 		return nil, err
@@ -470,7 +472,7 @@ func Edges(ctx context.Context, q store.Queryer, who model.Actor, query Query) (
 	return edges, nil
 }
 
-func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]resolvedEdge, error) {
+func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]resolvedEdge, error) {
 	rows, err := readEdgeRows(ctx, q, who, query)
 	if err != nil {
 		return nil, err
@@ -512,6 +514,9 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 				SourceSeq: row.sourceSeq,
 			}},
 			refKey: node.refKey,
+		}
+		if row.dependencyKind != nil {
+			edge.DependencyKind = *row.dependencyKind
 		}
 		if row.atBlock != nil {
 			block, found := nodes[[2]string{atKind, *row.atBlock}]
@@ -561,7 +566,59 @@ func excerptSourceOf(node resolvedNode) ExcerptSource {
 // statement's text from its first token, and so drops a comment before it.
 const EdgesTag = "/* refs.Edges */"
 
-func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]edgeRow, error) {
+// readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
+// narrow. A document's, comment's, message's or ask's read adds the edges at its blocks — an
+// ask's parts among them (see Query) — and every inbound read lists an item's mention from the
+// block holding it (heldByABlock). A whole-document read lists each citer by its item instead,
+// an ask citing the document from a part included (asksCitingTheDocument). The statement it
+// sends opens with `select` and then EdgesTag.
+//
+// An inbound read's arm over the node's blocks reads the node's current block ids once, and then
+// each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
+// to_id in those ids: the planner does not push that set into the view's arms, so that form read
+// refs by to_kind alone and hash-joined every block of that kind before a semi-join kept the
+// node's own. Measured at --scale 1 with jit off, it took 165 of the 166 ms of the statement for
+// the seed's root message with the most replies and 205 of the 261 ms of the one for the seed's
+// anchored document, and it grew with every block link of that kind in the database. The arm over
+// the node itself reads graph_edges by to_kind and to_id, which reach each arm's index.
+//
+// Every arm carries the visibility predicate of the end it answers, bound from the registry
+// (visibility.go) and never applied to the rows in Go: an edge whose far end who may not see is
+// no row of this read, and neither is one at a block who may not see. Each predicate is bound
+// through the gate (authorOnlyGate), so it reads `graph_nodes` only for an end that can be
+// reserved for its author: the far end of an edge, whose kind is a column, is tested on its kind
+// in SQL first, and an end whose kind is a literal of the build - a block of the node read, or the
+// block holding an edge out of it - binds its kind's predicate only where the gate keeps it
+// (gatedKind): a document's block does, and a block of an ask, a comment or a message, which the
+// store reserves for nobody, binds none. The count binds each source's predicate whole
+// (BacklinkCounts), which the gate equals on every row a writer stores, so a count and the list
+// behind it agree on every such row.
+//
+// The node's own kind is written into the statement as a literal and only its id is bound, as
+// the count writes the kind it counts for (backlinkCountSQL). graph_edges is a union of
+// arms, most of which fix their from_kind and to_kind as literals of their own, and a kind the
+// statement states lets the planner throw every arm that cannot match away before it plans it.
+// With the kind bound instead, it can only do that while it plans for the values in hand, so
+// Postgres finds its generic plan far dearer than the custom one, keeps making a custom plan
+// for every execution, and the read pays for planning the whole view again every time:
+// measured on this pod over the chain of 200 blocks, 6.9 ms a step of which 6.5 ms was that
+// planning, against 0.4 ms a step once the statement is one plan the connection keeps.
+//
+// An inbound read compares the far end with its id as a value Postgres reads once, before the
+// read, `(select $1::text)`, and not with $1 itself, so the plan it makes for the id in hand is the
+// plan it makes for any id. With $1, the custom plan of a node with a handful of edges into it is
+// costed far below the generic plan, whose estimate of the edges into a node is the store's
+// average (the 5,000 into one node of the read-cost corpus among them), while the custom plan of
+// that 5,000-edge node costs far above it. Postgres keeps the generic plan or a custom plan for
+// each execution by comparing the two costs over the executions each pooled connection has made of
+// the statement, so which plan a read got depended on which nodes that connection happened to read
+// first: a connection that had read the 5,000-edge node kept the generic plan, 1.5 ms; one that
+// had read only small nodes planned the whole view again for every execution, 20 ms (on this pod,
+// for a node with 7 edges into it). With the id read as a value, the custom plan is the generic
+// plan, every connection keeps the generic plan from its sixth execution on, and that plan walks
+// graph_tuples_as_of_in and the arms' own indexes keyed on the far end, as the custom plan did
+// (check c-read-cost).
+func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]edgeRow, error) {
 	if !slices.Contains(nodeKinds, query.Kind) {
 		// A kind no loader resolves is the address of no node this build knows, and the
 		// arms answer nothing for it, which is what the read answered while the kind was
@@ -574,21 +631,25 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, statement+edgeRowsOrder, query.planned(args)...)
-	if err != nil {
-		return nil, fmt.Errorf("read graph edges: %w", err)
-	}
-	defer rows.Close()
 	edges := []edgeRow{}
-	for rows.Next() {
-		var row edgeRow
-		if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock); err != nil {
-			return nil, fmt.Errorf("scan graph edge: %w", err)
+	batch := &pgx.Batch{}
+	restore := store.QueueStatementTimeout(batch, edgesStatementTimeout)
+	batch.Queue(statement+edgeRowsOrder, args...).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var row edgeRow
+			if err := rows.Scan(&row.kind, &row.otherKind, &row.otherID, &row.createdAt, &row.sourceSeq, &row.atBlock, &row.dependencyKind); err != nil {
+				return fmt.Errorf("scan graph edge: %w", err)
+			}
+			edges = append(edges, row)
 		}
-		edges = append(edges, row)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate graph edges: %w", err)
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("read graph edges: %w", err)
+		}
+		return nil
+	})
+	restore()
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
+		return nil, err
 	}
 	return edges, nil
 }
@@ -637,7 +698,7 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 			args = append(args, ids)
 			own += ` and (g.from_kind = 'artifact' or g.from_id = any($` + strconv.Itoa(len(args)) + `))`
 		}
-		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text
+		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + own
 		switch {
 		case document:
@@ -660,38 +721,38 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 		// The document's own edges name it by its uuid, but the one the store states out of it
 		// with no projection row behind it, which names it by its ref_key (edgeFrom), read through
 		// that ref_key.
-		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
+		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
-			select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
+			select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.from_kind = ` + kind + ` and g.kind = '` + graphstore.TupleChangedByRun + `'
 			and g.from_id = (select a.ref_key from artifacts a where a.id = ` + blocks + `::uuid)` +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
-			select b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq, b.from_node
+			select b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq, b.from_node, null::text
 			from block_refs b where b.artifact_id = ` + blocks + `::uuid and ` + blockRefListed("b", "b.to_id") +
 			` and ` + gatedKind("block", "b.from_node", seen) + ` and ` + gatedEnd("b.to_kind", "b.to_id", true, seen)
 	case query.Direction == "out" && itemBlocks:
 		tables, _ := item.tables()
-		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
+		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
-			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, r.from_node
+			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, r.from_node, null::text
 			from ` + itemBlockLinks(item) + `
 			where r.` + tables.item + ` = ` + blocks + `::uuid and ` + itemBlockCurrent +
 			` and ` + gatedKind(item.BlockKind(), "r.from_node", seen) + ` and ` + gatedEnd("r.to_kind", "r.to_id", true, seen)
 	case query.Direction == "out":
-		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
+		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id +
 			` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
 	default:
 		return "", nil, "", fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
 	var sql strings.Builder
-	sql.WriteString(`select ` + EdgesTag + ` kind, other_kind, other_id, created_at, source_seq, at_block from (` + arms + `)
-		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true`)
+	sql.WriteString(`select ` + EdgesTag + ` kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind from (` + arms + `)
+		as e (kind, other_kind, other_id, created_at, source_seq, at_block, dependency_kind) where true`)
 	if len(query.Kinds) > 0 {
 		args = append(args, query.Kinds)
 		sql.WriteString(" and kind = any($" + strconv.Itoa(len(args)) + ")")
@@ -699,6 +760,10 @@ func edgeRowsStatement(who model.Actor, query Query) (statement string, args []a
 	if len(query.ExcludeKinds) > 0 {
 		args = append(args, query.ExcludeKinds)
 		sql.WriteString(" and not (kind = any($" + strconv.Itoa(len(args)) + "))")
+	}
+	if query.DependencyKind != "" {
+		args = append(args, query.DependencyKind)
+		sql.WriteString(" and kind = 'depends_on' and dependency_kind = $" + strconv.Itoa(len(args)))
 	}
 	if foldsAnswers(query) {
 		if query.Direction == "in" {
@@ -745,6 +810,8 @@ func (query Query) planned(args []any) []any {
 	}
 	return append([]any{pgx.QueryExecModeDescribeExec}, args...)
 }
+
+const edgesStatementTimeout = 120 * time.Second
 
 func foldsAnswers(query Query) bool {
 	return query.Kind == "comment" &&

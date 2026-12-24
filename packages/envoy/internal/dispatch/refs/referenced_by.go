@@ -72,7 +72,7 @@ func ReferencedByIssue(ctx context.Context, q store.Queryer, who model.Actor, qu
 // (ReferencedByIssue), and an issue the list has none of answers a page with no node and no row
 // having read none of its links. No node of the page names a node the reader may not read
 // (withholdUnreadNames).
-func ReferencedByRows(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery, offset, limit int) (ReferencedByPage, error) {
+func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery, offset, limit int) (ReferencedByPage, error) {
 	if offset < 0 || limit < 1 {
 		return ReferencedByPage{}, fmt.Errorf("read the referenced by rows of %s: offset %d and limit %d must be at least 0 and 1", query.Issue, offset, limit)
 	}
@@ -189,7 +189,7 @@ func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, 
 //
 // q is a pool, one connection or the caller's transaction. On a pool or a connection the count
 // reads in a read-only transaction of its own, which opens, sets its plan, counts and rolls back in
-// one pipeline (BatchSender), one round trip on a connection that has the statement prepared and
+// one pipeline (BatchQueryer), one round trip on a connection that has the statement prepared and
 // two on its first count, where pgx prepares it; in a transaction, the caller's snapshot, which
 // holds the reader's grants too, it sets its plan and counts in one pipeline and leaves the
 // transaction open, its settings set for the rest of it. A count that fails on a pool or a
@@ -201,7 +201,7 @@ func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, 
 // preview seeded to production's links, for a plan no better: the issue's id is read behind
 // `(select $1::text)` in either plan, and the generic plan of this statement held after each of 8
 // analyzes there.
-func ReferencedByCount(ctx context.Context, q BatchSender, who model.Actor, query ReferencedByQuery) (int, error) {
+func ReferencedByCount(ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery) (int, error) {
 	if err := query.valid(); err != nil {
 		return 0, err
 	}
@@ -248,12 +248,6 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 	return statement, args, nil
 }
 
-// BatchSender sends a batch of statements in one pipeline on one connection: a store.Pool, which
-// sends it on a pooled connection, one connection of its own, or a pgx.Tx, in its transaction.
-type BatchSender interface {
-	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
-}
-
 // ReferencedByFootnoteDocuments is the uuids of the first max documents, in today's order, among
 // the edges of the issue's whole read (refs.Edges for Query{Direction: "in", Kind: "issue", ID:
 // query.Issue}: every kind, whatever the surface and the kinds the page draws) held to the
@@ -265,7 +259,7 @@ type BatchSender interface {
 // which takes no place. It reads only the candidates whose stored excerpt calls a footnote
 // (footnoteCandidatesStatement), checks them as a page's rows are checked, its blocks answered as
 // the whole read answers them (readMovedBlocks, readBlockScope), and stops at max documents.
-func ReferencedByFootnoteDocuments(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery, max int) ([]string, error) {
+func ReferencedByFootnoteDocuments(ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery, max int) ([]string, error) {
 	documents := []string{}
 	if max < 1 {
 		return documents, nil
@@ -537,7 +531,7 @@ func (c *countedRows) condition(bind func(value any) string, seen string, viewer
 
 type referencedByWalk struct {
 	ctx            context.Context
-	q              store.Queryer
+	q              BatchQueryer
 	who            model.Actor
 	query          ReferencedByQuery
 	candidates     []referencedByCandidate
@@ -569,7 +563,7 @@ func (query ReferencedByQuery) valid() error {
 	return nil
 }
 
-func newReferencedByWalk(ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery) (*referencedByWalk, error) {
+func newReferencedByWalk(ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery) (*referencedByWalk, error) {
 	candidates, err := readReferencedByCandidates(ctx, q, candidatesStatement, query.Issue)
 	if err != nil {
 		return nil, err

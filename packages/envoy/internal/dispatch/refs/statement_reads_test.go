@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 type recordedStatement struct {
@@ -37,11 +38,15 @@ func (r *statementRecorder) QueryRow(ctx context.Context, sql string, args ...an
 
 func (r *statementRecorder) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	for _, queued := range batch.QueuedQueries {
-		if len(queued.Arguments) > 0 {
+		if len(queued.Arguments) > 0 && !boundsAStatement(queued.SQL) {
 			r.statements = append(r.statements, recordedStatement{sql: queued.SQL, args: queued.Arguments})
 		}
 	}
-	return r.Queryer.(BatchSender).SendBatch(ctx, batch)
+	return r.Queryer.(BatchQueryer).SendBatch(ctx, batch)
+}
+
+func boundsAStatement(sql string) bool {
+	return sql == store.SaveStatementTimeout || strings.HasPrefix(sql, "select set_config('statement_timeout', ")
 }
 
 func copyText(t testing.TB, tx pgx.Tx, table string, columns []string, rows [][]any) {
@@ -135,7 +140,7 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the fixture: %v", err)
 	}
-	if _, err := pool.Exec(ctx, "analyze "+strings.Join(names, ", ")); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, "analyze "+strings.Join(names, ", ")); err != nil {
 		t.Fatalf("analyze the fixture: %v", err)
 	}
 }

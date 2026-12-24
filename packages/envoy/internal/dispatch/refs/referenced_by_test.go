@@ -870,7 +870,7 @@ func requireLinksReadByTarget(t *testing.T, plan json.RawMessage, unnoded float6
 	}
 }
 
-func requirePagesJoinTo(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery, size int, want referencedByList) {
+func requirePagesJoinTo(t *testing.T, ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery, size int, want referencedByList) {
 	t.Helper()
 	joined, pages := joinPages(t, ctx, q, who, query, size)
 	if !reflect.DeepEqual(want.unaddressed(joined), want.unaddressed(want.edges)) {
@@ -903,7 +903,7 @@ func requirePagesJoinTo(t *testing.T, ctx context.Context, q store.Queryer, who 
 	}
 }
 
-func joinPages(t *testing.T, ctx context.Context, q store.Queryer, who model.Actor, query ReferencedByQuery, size int) ([]Edge, []ReferencedByPage) {
+func joinPages(t *testing.T, ctx context.Context, q BatchQueryer, who model.Actor, query ReferencedByQuery, size int) ([]Edge, []ReferencedByPage) {
 	t.Helper()
 	joined := []Edge{}
 	var pages []ReferencedByPage
@@ -946,7 +946,7 @@ func (l referencedByList) unaddressed(edges []Edge) []Edge {
 	return edges
 }
 
-func referencedByOracle(t *testing.T, q store.Queryer, who model.Actor, query ReferencedByQuery) referencedByList {
+func referencedByOracle(t *testing.T, q BatchQueryer, who model.Actor, query ReferencedByQuery) referencedByList {
 	t.Helper()
 	return referencedByOracleWithout(t, q, who, query, referencedByWithheld{})
 }
@@ -969,7 +969,7 @@ func (w referencedByWithheld) unnamed(node model.GraphNode) model.GraphNode {
 	return node
 }
 
-func referencedByOracleWithout(t *testing.T, q store.Queryer, who model.Actor, query ReferencedByQuery, withheld referencedByWithheld) referencedByList {
+func referencedByOracleWithout(t *testing.T, q BatchQueryer, who model.Actor, query ReferencedByQuery, withheld referencedByWithheld) referencedByList {
 	t.Helper()
 	whole, err := Edges(context.Background(), q, who, Query{Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue})
 	if err != nil {
@@ -1041,7 +1041,7 @@ func oracleBlockItem(node model.GraphNode) *model.NodeParent {
 	return nil
 }
 
-func oracleFootnoteDocuments(t *testing.T, q store.Queryer, who model.Actor, issue string, max int, withheld referencedByWithheld) []string {
+func oracleFootnoteDocuments(t *testing.T, q BatchQueryer, who model.Actor, issue string, max int, withheld referencedByWithheld) []string {
 	t.Helper()
 	ctx := context.Background()
 	query := Query{Origins: referencedByOrigins, Direction: "in", Kind: "issue", ID: issue}

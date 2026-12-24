@@ -464,6 +464,9 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v1/projects/{key}/membership":          "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
 	"GET /api/v2/projects/{key}/membership":          "a verified service-account token that DISPATCH_ACCESS_ACCOUNTS names, which the probe's person is not",
 	"GET /api/v2/access/projects/{key}/repositories": "a verified service-account token whose subject and issuer an entry of DISPATCH_PROJECT_REPOSITORY_READERS names, which the probe's person is not",
+
+	"GET /api/v1/request-keys/{key}/received": "a keyed request whose body this process is still reading",
+	"GET /api/v2/request-keys/{key}/received": "a keyed request whose body this process is still reading",
 }
 
 func routeProbeQueries(owned crossProject) map[string]string {
