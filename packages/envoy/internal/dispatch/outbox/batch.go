@@ -958,16 +958,6 @@ var standInWholeFields = map[string]bool{
 
 var standInMemberFields = map[string]bool{"version": true}
 
-// standInEnvelope is item with the event's payload left out: the same topic, event id and
-// payload_summary, and in place of the payload an object holding every top-level field of it
-// whose encoded value is at most standInPayloadFieldBytes, every field standInWholeFields
-// names whatever its size, each object field standInMemberFields names with only its members of
-// at most that size, plus payload_omitted: true. A reader then learns which event it is
-// and reads the item itself for the rest, where today it learns nothing at all.
-//
-// A payload that is not a JSON object - an array, a string, a number, a boolean, null, or no
-// payload at all - has no field to keep, so its stand-in's payload is {"payload_omitted":true}.
-// So every event has a stand-in.
 func standInEnvelope(item contracts.Envelope) contracts.Envelope {
 	var event map[string]json.RawMessage
 	if json.Unmarshal([]byte(item.Payload), &event) != nil || event == nil {
