@@ -12,3 +12,5 @@ import Engine.ControlProofs
 import Engine.Contracts
 import Engine.NativeTimingControls
 import Engine.NativeDrainControls
+import Engine.Proofs.R12_20.ParentLinkOwnership
+import Engine.Proofs.R12_20.ReparentReturn
