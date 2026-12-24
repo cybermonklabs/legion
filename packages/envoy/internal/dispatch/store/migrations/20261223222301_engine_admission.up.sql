@@ -21,12 +21,6 @@ create table issue_eligibility (
     unmet jsonb not null
 );
 
-create table project_engine_rank (
-    project_key text primary key references projects(key) on delete cascade,
-    rank_revision bigint not null,
-    ordered_keys text[] not null
-);
-
 create table issue_experiment_assignments (
     issue_key text not null references issues(key) on delete cascade,
     experiment_id text not null,

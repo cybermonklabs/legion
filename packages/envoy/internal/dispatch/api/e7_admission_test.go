@@ -89,41 +89,64 @@ func TestE7CommittedRelativeRankMatchesSnapshot(t *testing.T) {
 	}
 }
 
-func TestE7SnapshotKeepsBoardRankFromBeforeTheFirstEngineRankEvent(t *testing.T) {
+func TestE7RankReadsTheDeliveryRankStores(t *testing.T) {
 	t.Parallel()
 	rig := newControllerAPIRig(t, testServerOptions{})
 	project := brokerTestProject
-	earlier := rig.issue(t, project, "Created first", map[string]any{"labels": []string{"legion"}}).Key
-	later := rig.issue(t, project, "Ranked first", map[string]any{"labels": []string{"legion"}}).Key
-	for _, key := range []string{earlier, later} {
+	legion := map[string]any{"labels": []string{"legion"}}
+	first := rig.issue(t, project, "Ranked first", legion).Key
+	second := rig.issue(t, project, "Ranked second", legion).Key
+	third := rig.issue(t, project, "Ranked third", legion).Key
+	closed := rig.issue(t, project, "Closed before any rank event", legion).Key
+	plain := rig.issue(t, project, "Outside Legion", nil).Key
+	for _, key := range []string{first, second, third} {
 		requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]string{"status": "todo"}), http.StatusOK)
 	}
-	seedExec(t, rig.database, "set ranks from before the engine rank writer",
-		`update issues set rank=case when key=$1 then 't' else '5' end where key in ($1,$2)`, earlier, later)
-	const legacyRevision = 41
-	seedExec(t, rig.database, "set the last legacy project rank revision",
-		`insert into delivery_rank_project_revisions(project_key,revision) values($1,$2)
-		on conflict(project_key) do update set revision=excluded.revision`, project, legacyRevision)
-	before := e7Snapshot(t, rig)
-	rank := before.Rank
-	if want := []string{later, earlier}; !slices.Equal(rank.OrderedKeys, want) {
-		t.Fatalf("the initial snapshot lost the committed board order: got %v, want %v", rank.OrderedKeys, want)
+	requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+closed, map[string]string{"status": "done"}), http.StatusOK)
+	seedExec(t, rig.database, "order the board",
+		`update issues set rank=case key when $1 then '0' when $2 then '1' when $3 then '5' when $4 then 't' else 'w' end
+		where key in ($1,$2,$3,$4,$5)`, plain, closed, first, second, third)
+	seedExec(t, rig.database, "set the project's rank revision",
+		`insert into delivery_rank_project_revisions(project_key,revision) values($1,41)
+		on conflict(project_key) do update set revision=excluded.revision`, project)
+	snapshot := func(what string, want []string, revision int64) engineevent.EngineSnapshot {
+		t.Helper()
+		got := e7Snapshot(t, rig)
+		if !slices.Equal(got.Rank.OrderedKeys, want) || got.Rank.RankRevision != revision {
+			t.Fatalf("%s: snapshot rank %+v, want %v at revision %d", what, got.Rank, want, revision)
+		}
+		return got
 	}
-	if rank.RankRevision != legacyRevision {
-		t.Fatalf("the initial snapshot lost the board revision: got %d, want %d", rank.RankRevision, legacyRevision)
+	published := func(what string, after int64, want []string, revision int64) {
+		t.Helper()
+		var count int
+		var got int64
+		var keys []string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) over (),
+			(engine_payload->'payload'->>'rank_revision')::bigint,
+			array(select jsonb_array_elements_text(engine_payload->'payload'->'ordered_keys'))
+			from events where engine_project=$1 and type='rank.committed' and event_seq>$2 order by event_seq desc`,
+			project, after).Scan(&count, &got, &keys); err != nil || count != 1 || got != revision || !slices.Equal(keys, want) {
+			t.Fatalf("%s: rank events %d, the last at revision %d with %v; want one at %d with %v: %v", what, count, got, keys, revision, want, err)
+		}
+		var stored int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `select revision from delivery_rank_project_revisions where project_key=$1`, project).
+			Scan(&stored); err != nil || stored != revision {
+			t.Fatalf("%s: the project's delivery rank revision is %d, want the published %d: %v", what, stored, revision, err)
+		}
 	}
-	requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+earlier,
-		map[string]any{"rank": map[string]string{"before": later}}), http.StatusOK)
-	rank = e7Snapshot(t, rig).Rank
-	if rank.RankRevision <= before.Rank.RankRevision || !slices.Equal(rank.OrderedKeys, []string{earlier, later}) {
-		t.Fatalf("the first engine rank did not advance the committed board rank: %+v -> %+v", before.Rank, rank)
-	}
-	var eventRevision int64
-	if err := rig.database.Pool.QueryRow(t.Context(), `select (engine_payload->'payload'->>'rank_revision')::bigint
-		from events where engine_project=$1 and type='rank.committed' and event_seq>$2`,
-		project, before.Watermark).Scan(&eventRevision); err != nil || eventRevision != rank.RankRevision {
-		t.Fatalf("the first typed rank event has revision %d, want snapshot revision %d: %v", eventRevision, rank.RankRevision, err)
-	}
+	start := snapshot("the board", []string{first, second, third}, 41)
+	seedExec(t, rig.database, "change the project's rank setting",
+		`insert into project_rank_orders(project_key,rank_order) values($1,'board_rank_alone')
+		on conflict(project_key) do update set rank_order=excluded.rank_order`, project)
+	snapshot("the rank setting", []string{first, second, third}, 42)
+	requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+first, map[string]string{"status": "done"}), http.StatusOK)
+	closing := snapshot("closing a ranked issue", []string{second, third}, 43)
+	published("closing a ranked issue", start.Watermark, []string{second, third}, 43)
+	requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+third,
+		map[string]any{"rank": map[string]string{"before": second}}), http.StatusOK)
+	snapshot("a reorder", []string{third, second}, 44)
+	published("a reorder", closing.Watermark, []string{third, second}, 44)
 }
 
 func TestE7GrantRequiresProvenProjectAndReplaysOnce(t *testing.T) {

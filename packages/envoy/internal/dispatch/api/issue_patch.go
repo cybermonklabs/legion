@@ -727,15 +727,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	}
 	if rankBefore.OrderedKeys == nil && (statusChanged && (before.Status == "done" || status == "done") ||
 		waitsProvided || changesBlockers || labelsAfter != nil && carriesLegion(before.Labels) != carriesLegion(*labelsAfter)) {
-		var committedRank bool
-		if err := tx.QueryRow(ctx, `select exists(select from project_engine_rank where project_key=$1)`, before.Project).Scan(&committedRank); err != nil {
+		rankBefore, err = projectAdmissionRank(ctx, tx, before.Project)
+		if err != nil {
 			return issueWriteResult{}, err
-		}
-		if committedRank {
-			rankBefore, err = projectAdmissionRank(ctx, tx, before.Project)
-			if err != nil {
-				return issueWriteResult{}, err
-			}
 		}
 	}
 	if priorityProvided {
