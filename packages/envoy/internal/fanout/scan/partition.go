@@ -198,6 +198,7 @@ type heldSource struct {
 // changed it, which is the state as of the source before it; refusal is why its last store failed.
 type owed struct {
 	src      protocol.Source
+	markers  []store.Marker
 	writes   []protocol.Write
 	stored   int
 	backfill *store.Backfill
@@ -206,7 +207,7 @@ type owed struct {
 	retained uint64
 }
 
-func (o *owed) settled() bool { return o.stored == len(o.writes) }
+func (o *owed) settled() bool { return o.stored == len(o.markers)+len(o.writes) }
 
 // Activate acquires partition of cfg on conn, a connection as fan-out's storage user, and
 // recovers it, and returns its owner's arm ready for its first source: it takes every step of an
@@ -467,6 +468,7 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 	if p.rebuild, err = p.cw.StartRebuild(ctx, rec, p); err != nil {
 		return nil, err
 	}
+	p.oweHeld(rec.After.Seq, rec.Gaps)
 	return p, nil
 }
 
@@ -500,6 +502,7 @@ func (p *Partition) RebuildStep(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	rec := p.rec
+	p.oweHeld(rec.Through, rebuildCompletes(rec))
 	p.rebuild, p.rec, p.rebuilding, p.kept = nil, nil, false, nil
 	p.seen, p.settled = max(p.seen, rec.Through), max(p.settled, rec.Through)
 	if n := len(p.incoming); n > 0 {
@@ -611,8 +614,11 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	p.identity = rec.Chain.Identity
 	p.seen, p.settled = rec.After.Seq, rec.After.Seq
 	p.rec, p.rebuilding, p.kept = rec, true, kept
-	p.rebuild, err = p.cw.StartRebuild(ctx, rec, p)
-	return err
+	if p.rebuild, err = p.cw.StartRebuild(ctx, rec, p); err != nil {
+		return err
+	}
+	p.oweHeld(rec.After.Seq, rec.Gaps)
+	return nil
 }
 
 // readHeads makes the owner's head-record adapter of the epoch of the bucket's source now
@@ -1732,7 +1738,11 @@ func (p *Partition) store(ctx context.Context, o *owed) error {
 			var seqs []uint64
 			seqs, err = o.backfill.Store(ctx, p.cw)
 			o.stored += len(seqs)
-		} else if _, err = p.cw.Store(ctx, o.writes[o.stored], o.src); err == nil {
+		} else if o.stored < len(o.markers) {
+			if _, err = p.cw.StoreMarker(ctx, o.markers[o.stored]); err == nil {
+				o.stored++
+			}
+		} else if _, err = p.cw.Store(ctx, o.writes[o.stored-len(o.markers)], o.src); err == nil {
 			o.stored++
 		}
 		if err != nil {

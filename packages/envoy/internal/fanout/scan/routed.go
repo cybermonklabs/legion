@@ -99,9 +99,11 @@ func (p *Partition) TakeGone(ctx context.Context, seq uint64) error {
 	if err != nil {
 		return err
 	}
-	if err := p.cw.StoreRetentionGap(ctx, p, protocol.Position{StreamID: p.identity, Seq: seq}); err != nil {
+	gap := protocol.Position{StreamID: p.identity, Seq: seq}
+	if err := p.cw.StoreRetentionGap(ctx, p, gap); err != nil {
 		return err
 	}
+	p.oweRetention(gap)
 	p.seen = max(seq, floor)
 	p.settled = p.seen
 	return nil
@@ -127,9 +129,11 @@ func (p *Partition) TakeRetentionGap(ctx context.Context, after uint64) (bool, e
 	if p.rebuild != nil || p.held != nil || len(p.incoming) > 0 || len(p.queue) > 0 {
 		return false, fmt.Errorf("scan: partition %d takes the gap after %d through %d only once each source it was handed is settled", p.partition, p.seen, after)
 	}
-	if err := p.cw.StoreRetentionGap(ctx, p, protocol.Position{StreamID: p.identity, Seq: p.seen + 1}); err != nil {
+	gap := protocol.Position{StreamID: p.identity, Seq: p.seen + 1}
+	if err := p.cw.StoreRetentionGap(ctx, p, gap); err != nil {
 		return false, err
 	}
+	p.oweRetention(gap)
 	p.seen = after
 	return true, nil
 }

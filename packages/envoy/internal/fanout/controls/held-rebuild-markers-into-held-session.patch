@@ -1,0 +1,18 @@
+Control held-rebuild-markers-into-held-session: a rebuild stores its gap markers and rebuild_complete in a held session's mailboxes, ahead of its held copies.
+It must fail TestHoldCausesAreReDerivedAtActivation's row "a restore's rebuild markers wait for the held session's release":
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestHoldCausesAreReDerivedAtActivation$/^a_restore' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -115,7 +115,10 @@
+ // up (store.RebuildArm): a rebuild stores none of the session's markers meanwhile, and the drain
+ // writes each in source order, after the session's copies of the sources at or below the source
+ // the rebuild stored it after.
+-func (p *Partition) Held(sid string) bool { return p.heldFor(sid) }
++func (p *Partition) Held(sid string) bool {
++	// Control held-rebuild-markers-into-held-session: a rebuild stores its markers in a held session's mailboxes.
++	return false
++}
+ 
+ func (p *Partition) oweHeld(after uint64, markers []store.Marker) {
+ 	if len(markers) == 0 {

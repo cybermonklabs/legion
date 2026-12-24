@@ -35,9 +35,15 @@ type sessionHold struct {
 	marks    map[string]holdMark
 	values   map[string]listenerwire.FanoutContextState
 	replaced map[string]uint64
+	owes     []heldMarkers
 	drain    *sessionDrain
 	caughtUp bool
 	joinedAt uint64
+}
+
+type heldMarkers struct {
+	after   uint64
+	markers []store.Marker
 }
 
 type holdCause struct {
@@ -54,6 +60,7 @@ type holdMark struct {
 type sessionDrain struct {
 	core  *protocol.Partition
 	next  uint64
+	owed  int
 	queue []*owed
 	held  *heldSource
 	reads <-chan protocol.Source
@@ -102,6 +109,40 @@ func (h *sessionHold) mark(ctx string, position protocol.Position, at time.Time)
 func (p *Partition) heldFor(sid string) bool {
 	h := p.holds[sid]
 	return h != nil && !h.caughtUp
+}
+
+// Held reports whether session sid is held, from its hold's first cause until its drain has caught
+// up (store.RebuildArm): a rebuild stores none of the session's markers meanwhile, and the drain
+// writes each in source order, after the session's copies of the sources at or below the source
+// the rebuild stored it after.
+func (p *Partition) Held(sid string) bool { return p.heldFor(sid) }
+
+func (p *Partition) oweHeld(after uint64, markers []store.Marker) {
+	if len(markers) == 0 {
+		return
+	}
+	for sid, h := range p.holds {
+		if !p.heldFor(sid) {
+			continue
+		}
+		h.owes = append(h.owes, heldMarkers{after: after, markers: slices.Clone(markers)})
+		slices.SortStableFunc(h.owes, func(a, b heldMarkers) int { return cmp.Compare(a.after, b.after) })
+	}
+}
+
+func (p *Partition) oweRetention(gap protocol.Position) {
+	p.oweHeld(gap.Seq-1, []store.Marker{{Kind: native.GapKindRetention, Gap: gap}})
+}
+
+func rebuildCompletes(rec *store.Recovery) []store.Marker {
+	var completes []store.Marker
+	for _, link := range rec.Restores {
+		m := store.Marker{Kind: native.MarkerRebuildComplete, RecoveryID: link.RecoveryID}
+		if !slices.Contains(completes, m) {
+			completes = append(completes, m)
+		}
+	}
+	return completes
 }
 
 // HoldSession begins cause on session sid's context ctx at position, a source of the partition's
@@ -439,6 +480,9 @@ func (p *Partition) drainSession(ctx context.Context, sid string, h *sessionHold
 		if !ok {
 			break
 		}
+		if err := p.drainMarkers(sid, h, d, src.Seq); err != nil {
+			return err
+		}
 		if src.Seq > d.next {
 			if err := p.retentionGap(d, src.Seq); err != nil {
 				return err
@@ -448,14 +492,49 @@ func (p *Partition) drainSession(ctx context.Context, sid string, h *sessionHold
 			return err
 		}
 	}
+	if err := p.drainMarkers(sid, h, d, d.next); err != nil {
+		return err
+	}
 	if err := p.storeDrain(ctx, h); err != nil {
 		return err
 	}
-	if len(h.causes) == 0 && d.next > through && len(d.queue) == 0 && d.held == nil {
+	if len(h.causes) == 0 && d.next > through && len(d.queue) == 0 && d.held == nil && d.owed == len(h.owes) {
 		p.core.JoinSession(sid, d.core)
 		d.stop()
-		h.drain, h.caughtUp, h.joinedAt = nil, true, p.decided()
+		h.drain, h.owes, h.caughtUp, h.joinedAt = nil, nil, true, p.decided()
 		p.log.Info("a session's drain has caught up; the session leaves its hold", "session", sid, "through", through)
+	}
+	return nil
+}
+
+func (p *Partition) drainMarkers(sid string, h *sessionHold, d *sessionDrain, before uint64) error {
+	if d.held != nil {
+		before = min(before, d.held.src.Seq)
+	}
+	for ; d.owed < len(h.owes) && h.owes[d.owed].after < before; d.owed++ {
+		owe := h.owes[d.owed]
+		state := d.core.State()
+		var mailboxes []string
+		for _, key := range slices.SortedFunc(maps.Keys(state.Contexts), compareContextKeys) {
+			if key.Session != sid || state.Contexts[key].Status != listenerwire.FanoutContextStatusRegistered {
+				continue
+			}
+			mailbox, err := native.SessionMailboxSubject(key.Session, key.Context)
+			if err != nil {
+				return err
+			}
+			mailboxes = append(mailboxes, mailbox)
+		}
+		o := &owed{src: protocol.Source{StreamID: p.identity, Seq: owe.after}}
+		for _, m := range owe.markers {
+			for _, mailbox := range mailboxes {
+				m.Mailbox = mailbox
+				o.markers = append(o.markers, m)
+			}
+		}
+		if len(o.markers) > 0 {
+			d.queue = append(d.queue, o)
+		}
 	}
 	return nil
 }

@@ -391,6 +391,9 @@ type RebuildArm interface {
 	Process(ctx context.Context, src protocol.Source) error
 	// State is the core's state as of the last source it decided.
 	State() protocol.State
+	// Held reports whether session sid is held: the rebuild stores none of its markers, which its
+	// hold's release writes in order.
+	Held(sid string) bool
 }
 
 // Rebuild rebuilds the partition's copies from rec, the recovery Recover or RecoverInPlace
@@ -496,7 +499,8 @@ func (w *CopyWriter) setHeld(held map[string]uint64) {
 }
 
 // storeInRegistered stores each of markers in each registered mailbox of the partition, as arm's
-// core holds it now, in ascending order of context, each marker in every mailbox before the next.
+// core holds it now, but none of a held session's (RebuildArm.Held), in ascending order of context,
+// each marker in every mailbox before the next.
 func (w *CopyWriter) storeInRegistered(ctx context.Context, arm RebuildArm, markers []Marker) error {
 	if len(markers) == 0 {
 		return nil
@@ -506,7 +510,7 @@ func (w *CopyWriter) storeInRegistered(ctx context.Context, arm RebuildArm, mark
 	for _, key := range slices.SortedFunc(maps.Keys(state.Contexts), func(a, b protocol.ContextKey) int {
 		return cmp.Or(cmp.Compare(a.Session, b.Session), cmp.Compare(a.Context, b.Context))
 	}) {
-		if state.Contexts[key].Status != listenerwire.FanoutContextStatusRegistered {
+		if state.Contexts[key].Status != listenerwire.FanoutContextStatusRegistered || arm.Held(key.Session) {
 			continue
 		}
 		mailbox, err := native.SessionMailboxSubject(key.Session, key.Context)

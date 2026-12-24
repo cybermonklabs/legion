@@ -1,0 +1,16 @@
+Control held-rebuild-markers-dropped: a held session's rebuild markers are skipped and never written at its release.
+It must fail TestHoldCausesAreReDerivedAtActivation's row "a restore's rebuild markers wait for the held session's release":
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestHoldCausesAreReDerivedAtActivation$/^a_restore' ./internal/fanout/service/
+
+--- a/packages/envoy/internal/fanout/scan/hold.go
++++ b/packages/envoy/internal/fanout/scan/hold.go
+@@ -118,7 +118,8 @@
+ func (p *Partition) Held(sid string) bool { return p.heldFor(sid) }
+ 
+ func (p *Partition) oweHeld(after uint64, markers []store.Marker) {
+-	if len(markers) == 0 {
++	// Control held-rebuild-markers-dropped: a held session's rebuild markers are never written.
++	if len(markers) == 0 || after >= 0 {
+ 		return
+ 	}
+ 	for sid, h := range p.holds {

@@ -85,8 +85,11 @@
 // waiting unsettled; a context whose cause a replacing registration ended copies nothing until that
 // registration; and once retention has passed the held source and the retention marker of its gap
 // is stored in each registered mailbox of the session, the hold position is the first retained
-// source. The session leaves the hold only once the drain has decided every source through the
-// partition's live position and every write it made is stored, when the session's state becomes
+// source. A rebuild's markers, its gap markers and rebuild_complete, and a routed owner's retention
+// markers go to no mailbox of a held session (Partition.Held): the drain writes each, in order,
+// after the session's copies of the sources at or below the source it was stored after. The
+// session leaves the hold only once the drain has decided every source through the partition's
+// live position and every write and marker it owes is stored, when the session's state becomes
 // the drain's (protocol.Partition.JoinSession); the hold positions leave the values only in the
 // first checkpoint batch whose state holds that. Causes are not stored: each activation resolves
 // again the head at each stored hold position, through its checkpoint, before its first decision,

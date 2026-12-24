@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -250,10 +251,14 @@ func TestTheHoldSurvivesARestartAndATakeover(t *testing.T) {
 	opts.LivenessEvery = options.LivenessEvery()
 	first := w.run(t, 0, opts, faults)
 	w.awaitOwned(t, first.Service, "the first replica to run partition 0")
+	began := time.Now()
 	w.register(t, held, ctxN(1), alpha)
 	d1 := w.directMail(t, held)
 	w.awaitCheckpoint(t, 0, d1)
 	stored := w.awaitHeldValue(t, held, ctxN(1))
+	if stored.HoldAt.Before(began) || stored.HoldAt.After(time.Now()) {
+		t.Fatalf("the held context's hold_at is %v, want the hold's start, after %v and before now", stored.HoldAt, began)
+	}
 
 	first.drain(t)
 	restarted := w.run(t, 0, opts, faults)
@@ -283,11 +288,13 @@ func TestTheHoldSurvivesARestartAndATakeover(t *testing.T) {
 	w.awaitItems(t, "once the context resolves after the takeover", held, ctxN(1), registration, copyOf(d1), copyOf(d2), copyOf(d3))
 }
 
-// The causes of a hold are derived again at each activation from the stored hold positions.
+// The causes of a hold are derived again at each activation from the stored hold positions, and
+// the rebuild of that activation leaves the markers of a held session to the hold's release.
 func TestHoldCausesAreReDerivedAtActivation(t *testing.T) {
 	t.Run("a context that resolves at a restart ends its hold", rederivedHoldResolves)
 	t.Run("two contexts that still cannot resolve stay two holds", rederivedHoldsStayTwo)
 	t.Run("a resolution whose read fails leaves the hold and retries the activation", rederiveReadFails)
+	t.Run("a restore's rebuild markers wait for the held session's release", rederivedHoldKeepsRebuildMarkers)
 }
 
 func rederivedHoldResolves(t *testing.T) {
@@ -344,6 +351,35 @@ func rederivedHoldsStayTwo(t *testing.T) {
 	second.Release()
 	w.awaitItems(t, "once the second context resolves", held, ctxN(1), registration, copyOf(d1))
 	w.awaitItems(t, "once the second context resolves", held, ctxN(2), registration, copyOf(d1))
+}
+
+func rederivedHoldKeepsRebuildMarkers(t *testing.T) {
+	w := startHoldWorld(t, 1, fanouttest.Options{})
+	held, other := w.sessionIn(t, "ses_restored", 0), w.sessionIn(t, "ses_other", 0)
+	r := w.run(t, 0, w.options("replica-a"), nil)
+	w.awaitOwned(t, r.Service, "the replica to run partition 0")
+	w.register(t, other, ctxN(1), charlie)
+	w.unavailable(t, r, held, ctxN(1), alpha)
+	w.register(t, held, ctxN(1), alpha)
+	d1 := w.directMail(t, held)
+	w.awaitCheckpoint(t, 0, d1)
+	w.awaitHeldValue(t, held, ctxN(1))
+	r.drain(t)
+	fanouttest.ReidentifyNotifications(t, w.ops, "restored-notifications", "restore-of-the-held-session")
+
+	var missing *testnats.ReplacedAnswers
+	restarted := w.run(t, 0, w.options("replica-a"), func(proxy *testnats.Proxy) {
+		missing = fanouttest.NoMessageForKey(t, proxy, fanouttest.TopicKey(t, held, contextOf(t, held, ctxN(1)), alpha), testnats.UntilReleased)
+	})
+	w.awaitOwned(t, restarted.Service, "the restarted replica to run partition 0")
+	rebuilt := []string{"gap " + native.GapKindStreamReplaced, native.MarkerRebuildComplete}
+	w.awaitItems(t, "after the restore's rebuild", other, ctxN(1), append([]string{registration}, rebuilt...)...)
+	w.requireItems(t, "while the held context cannot resolve after the restore", held, ctxN(1))
+	missing.Release()
+	released := append([]string{registration, copyOf(d1)}, rebuilt...)
+	w.awaitItems(t, "once the held context resolves", held, ctxN(1), released...)
+	d2 := w.directMail(t, held)
+	w.awaitItems(t, "after a later mail", held, ctxN(1), append(released, copyOf(d2))...)
 }
 
 func rederiveReadFails(t *testing.T) {
@@ -1517,7 +1553,21 @@ func fillerSubject(t *testing.T) string {
 
 func (w *holdWorld) fillMailboxes(t *testing.T) {
 	t.Helper()
-	fanouttest.FillMailboxesTo(t, w.ops, w.writer, fillerSubject(t), 0)
+	subject := fillerSubject(t)
+	for _, size := range []int{1 << 10, 64, 1} {
+		for {
+			ack, err := w.writer.Publish(testnats.Context(t), subject, make([]byte, size))
+			if err != nil {
+				if !strings.Contains(err.Error(), "maximum bytes exceeded") {
+					t.Fatalf("store filler on %s: %v; want it stored or refused at %s's byte limit", subject, err, native.MailboxStream)
+				}
+				break
+			}
+			if ack.Stream != native.MailboxStream {
+				t.Fatalf("filler on %s was stored in %s, not %s", subject, ack.Stream, native.MailboxStream)
+			}
+		}
+	}
 }
 
 func (w *holdWorld) purgeFiller(t *testing.T) {

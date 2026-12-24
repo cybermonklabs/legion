@@ -109,6 +109,8 @@ func (a *partitionArm) Process(ctx context.Context, src protocol.Source) error {
 
 func (a *partitionArm) State() protocol.State { return a.core.State() }
 
+func (a *partitionArm) Held(string) bool { return false }
+
 // owner is partition 0's owner, acquired as holder through member, and its copy writer.
 func (r *restoreRig) owner(t *testing.T, member int, holder string) (*store.Owner, *store.CopyWriter) {
 	t.Helper()
