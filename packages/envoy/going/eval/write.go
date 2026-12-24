@@ -510,7 +510,7 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 		}
-		parts, err := refs.PlanAskParts(partIndex, refs.NewReader(ctx, w.tx, stored.Author, "ask", id, text.Origins{}), stored, at)
+		parts, err := refs.PlanAskParts(partIndex, refs.NewReader(ctx, w.tx, stored.Author, "ask", id, text.Origins{}), stored, refs.AskIndexedText(stored, false), at)
 		if err != nil {
 			return fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 		}

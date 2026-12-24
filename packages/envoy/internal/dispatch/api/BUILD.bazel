@@ -97,6 +97,7 @@ go_library(
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/push/pushstore",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewer",
@@ -161,6 +162,8 @@ ACCESS_CASES = [
     "TestTheWaitingCountReadingTellsARefusalFromAMissingProject",
 ]
 
+ARCHITECTURE_NOTES = ["TestTheHeadsNotesImportWithTheirKinds"]
+
 NORACE_COUNTED = [
     "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
     "TestTheWalksOfTheListGrowInProportionToWhatTheyRead",
@@ -189,7 +192,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + APPEND_COST + BOARD_TELEMETRY),
+        anchored(NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + ACCESS_CASES + ARCHITECTURE_NOTES + APPEND_COST + BOARD_TELEMETRY),
     ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = glob(["testdata/**"]) + [
@@ -374,6 +377,7 @@ go_test(
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/prioritystore",
         "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/push/pushstore",
         "//packages/envoy/internal/dispatch/readiness",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/refs/refstest",
@@ -451,6 +455,7 @@ go_test(
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
         "@org_golang_x_tools//go/cfg",
     ],
@@ -512,6 +517,23 @@ go_test_part(
         "bun_checkout",
         "source_tree",
     ],
+)
+
+# keep
+go_test_part(
+    name = "api_architecture_notes_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(ARCHITECTURE_NOTES),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    data = ["//:dispatch_architecture"],
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
 )
 
 # keep
@@ -789,4 +811,10 @@ filegroup(
 go_srcs(
     name = "commands_go_srcs",
     deps = ["//packages/envoy/cmd/dispatch"],
+)
+
+# keep
+exports_files(
+    ["status_change.go"],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

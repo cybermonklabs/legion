@@ -648,7 +648,9 @@
 //     approval check ask holds to its commit (lockWindowFacts), and a repository's merge-window
 //     base, which a base move's mark holds to its commit (lockWindowBase). In mergebotstore: a
 //     repository's staging starts (lockStagingStarts) and a staging half's pull requests
-//     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation.
+//     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation. In
+//     pushstore: the push waits' lock, which the sender's comparison and an enrollment take
+//     (LockWaits), and a subscription write's lock on its person's row (lockPerson).
 //   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     lock that the priority_members and issue_resolved boot fills' batches take
@@ -721,9 +723,10 @@
 //   - `"lock table " + name` with no mode: it renders as `lock table` and a gap, which reads the same
 //     as internal/pgmigrate's own statement-kind text `lock table`.
 //   - A lock clause held in a variable that the analyzer cannot fold (one set from a call, a
-//     parameter, a range variable, or +=, or passed to fmt.Sprintf), or split across calls such as
-//     strings.Builder or strings.Join rather than concatenation: it renders as a gap or as separate
-//     literals, because its text is known only at run time.
+//     parameter, a range variable, or +=, or passed to fmt.Sprintf), concatenated straight from a
+//     call's result, or split across calls such as strings.Builder or strings.Join rather than
+//     concatenation: it renders as a gap or as separate literals, because its text is known only at
+//     run time.
 //   - An advisory or row lock written without select or perform (such as
 //     `values (pg_advisory_xact_lock(…))` or `table t for update`), an owner_lock call whose mode is
 //     not a literal 'exclusive' or 'shared', or a lock in a Go string literal broken by a SQL
@@ -763,13 +766,13 @@
 // (20261206010100_priority_members_fields.up.sql) has a lock-only body with control flow
 // (if … else). Only trigger functions call it, directly or through priority_members_trigger_lock,
 // so no statement that the server's Go code sends takes its lock past the helpers. The server's code
-// holds one of these forms: api/going_grant.go's goingTokenCaller takes its token row's lock clause
-// as a parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the
-// grant, and passes from its token case), so the analyzer does not see that row lock, and no
-// lockwaits.Exemptions entry can name it. It reads its answer (the token's owner, name, scopes,
+// holds one of these forms: api/going_grant.go's goingGrantCaller and goingTokenCaller concatenate
+// their row's lock clause straight from a call's result, goingGrantCheck.lock (for share when a
+// storing call holds the grant), so the analyzer sees neither row lock, and no lockwaits.Exemptions
+// entry can name them. Each reads its
+// answer (the grant's kind, login, generation, expiry and token; the token's owner, name, scopes,
 // revocation and expiry, in a materialized with) under the role's default, as the exempt row locks
-// do; goingGrantCallerOn's own lock of the grant row, folded from its local, stands in
-// lockwaits.Exemptions. Review, not this analyzer, holds that form and any new one to the rule.
+// do. Review, not this analyzer, holds that form and any new one to the rule.
 //
 // # Caller share of database time
 //
