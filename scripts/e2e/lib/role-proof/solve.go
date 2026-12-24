@@ -46,6 +46,12 @@ type state struct {
 	calleeless   map[*callSite]bool
 	emptied      map[*callSite]bool
 	work         []pending
+	track        *consulted
+}
+
+type consulted struct {
+	nodes map[*node]bool
+	sites map[*callSite]bool
 }
 
 type candidateSite struct {
@@ -152,6 +158,9 @@ func (s *state) has(n *node, o *object) bool {
 }
 
 func (s *state) objects(n *node) []*object {
+	if s.track != nil {
+		s.track.nodes[n] = true
+	}
 	own := slices.Clip(s.held[n])
 	if s.parent == nil {
 		return own
@@ -269,6 +278,9 @@ func (s *state) successors(from *funcNode) []*funcNode {
 }
 
 func (s *state) siteCallees(site *callSite) []*object {
+	if s.track != nil {
+		s.track.sites[site] = true
+	}
 	own := slices.Clip(s.callees[site])
 	if s.parent == nil {
 		return own
@@ -489,6 +501,9 @@ func (s *state) isFiled(f filing) bool {
 }
 
 func (s *state) reachesNoCallee(site *callSite) bool {
+	if s.track != nil {
+		s.track.sites[site] = true
+	}
 	for l := s; l != nil; l = l.parent {
 		if l.calleeless[site] {
 			return true
@@ -676,10 +691,27 @@ func (s *state) methodValueObject(mv methodValue, o *object) {
 
 func (p *program) implementation(t, ifaceType types.Type, m *types.Func) (*types.Func, *types.Var) {
 	iface, ok := ifaceType.Underlying().(*types.Interface)
-	if !ok || !types.Implements(t, iface) {
+	if !ok || !p.implements(t, ifaceType, iface) {
 		return nil, nil
 	}
 	return p.methodOf(t, m)
+}
+
+type implKey struct{ t, iface types.Type }
+
+func (p *program) implements(t, ifaceType types.Type, iface *types.Interface) bool {
+	key := implKey{p.intern(t), p.intern(ifaceType)}
+	p.memoMu.RLock()
+	yes, ok := p.implemented[key]
+	p.memoMu.RUnlock()
+	if ok {
+		return yes
+	}
+	yes = types.Implements(t, iface)
+	p.memoMu.Lock()
+	p.implemented[key] = yes
+	p.memoMu.Unlock()
+	return yes
 }
 
 func (s *state) ifaceDispatch(site *callSite, t types.Type) {

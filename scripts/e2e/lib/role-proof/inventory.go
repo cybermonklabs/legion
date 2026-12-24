@@ -45,7 +45,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -146,7 +145,8 @@ func (r *runner) progress(format string, args ...any) {
 	if r.side != "" {
 		side = r.side + " "
 	}
-	fmt.Fprintf(os.Stderr, "inventory: %s %s"+format+"\n", append([]any{time.Now().UTC().Format(time.RFC3339Nano), side}, args...)...)
+	line := strings.ReplaceAll(fmt.Sprintf(format, args...), "\n", "\\n")
+	fmt.Fprintf(os.Stderr, "inventory: %s %s%s\n", time.Now().UTC().Format(time.RFC3339Nano), side, line)
 }
 
 type activity struct {
@@ -247,25 +247,6 @@ func run() (code int) {
 	return inventory()
 }
 
-func setMemoryLimit() int64 {
-	if os.Getenv("GOMEMLIMIT") != "" {
-		return debug.SetMemoryLimit(-1)
-	}
-	for _, file := range []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"} {
-		data, err := os.ReadFile(file)
-		if err != nil {
-			continue
-		}
-		limit, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-		if err != nil || limit <= 0 || limit >= 1<<60 {
-			continue
-		}
-		debug.SetMemoryLimit(limit / 100 * 85)
-		break
-	}
-	return debug.SetMemoryLimit(-1)
-}
-
 func inventory() int {
 	var (
 		base, head, headTree, baseTree, diffFile string
@@ -305,8 +286,7 @@ func inventory() int {
 	r := newRunner(headTree)
 	r.baseTree, r.out, r.baseCache, r.baseTreeID = baseTree, out, baseCache, baseTreeID
 	r.headNotes, r.baseNotes = headNotes, baseNotes
-	limit := setMemoryLimit()
-	r.progress("runtime=%s GOMAXPROCS=%d available_cpus=%d memory_limit=%d head=%s base=%s base_tree=%s cache=%q", runtime.Version(), runtime.GOMAXPROCS(0), runtime.NumCPU(), limit, head, base, baseTreeID, baseCache)
+	r.progress("runtime=%s GOMAXPROCS=%d available_cpus=%d GOMEMLIMIT=%d head=%s base=%s base_tree=%s cache=%q", runtime.Version(), runtime.GOMAXPROCS(0), runtime.NumCPU(), debug.SetMemoryLimit(-1), head, base, baseTreeID, baseCache)
 	rep, err := r.build(base, head, diffFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "role-proof-inventory: %v\n", err)
@@ -387,6 +367,7 @@ func (r *runner) build(base, head, diffFile string) (*report, error) {
 	r.judgeEdges(rep.Edges)
 	sortEdges(rep.Edges)
 	rep.Tests = r.testInventory(changes)
+	r.parsed = map[string]parsedFile{}
 	r.judgeTests()
 	rep.BaseModules = r.baseModules
 	if rep.BaseModules == nil {

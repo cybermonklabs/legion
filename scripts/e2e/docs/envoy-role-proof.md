@@ -290,6 +290,8 @@ A test's own fixpoint takes a candidate only for a call it finds empty or unknow
 
 A binary's walks run one after another, and then its per-test fixpoints run at once, up to `GOMAXPROCS` at a time.
 Each reads only what the program and the binary built before them: every body's template, the binary's fixpoint, the seed every test's own fixpoint starts from and the places of the binary's shared package state.
+Before they start, the binary reads each body the seed reaches once, in the seed, and records the locations and calls that read consulted.
+A test's own fixpoint adds values to locations and callees to calls over the seed's, so a test takes the seed's read of a body where its own fixpoint added none to what that read consulted, and reads the body itself otherwise; either way the read is the one the test's own state gives.
 The tables of locations and values they still fill are shared under locks, and the answers are taken in the tests' order, so a run gives the same bytes as one that takes the tests one at a time.
 
 The fixpoint runs over calls, stores and conversions together, until no location gains a value.
@@ -353,9 +355,10 @@ For each signature through which a call that does not resolve may start a bubble
 A test's own fixpoint judges such a call with the functions its own reach uses as values.
 
 The inventory writes timestamped phase-start, progress and phase-end lines to standard error, which `architecture.sh` streams live and keeps as `logs/inventory.err`.
+Each entry is one line: a newline inside a message, such as in a `go list` error, is written as `\n`.
 Each line identifies the head or base, module and build, and the binary or test where the phase has one, with completed units, a total where known and elapsed time.
-Long phases report progress every 15 seconds; the runtime line records the toolchain, effective `GOMAXPROCS`, available CPUs and compared commits, and the base pass records cache hits and misses.
-For each selection it reports the test binaries listed and how many link a changed package, for each listing the packages listed, for each type check the repository packages checked, for each SSA build the bodies and repository packages built (`ssa <listing>: N bodies of M repository packages`), and for each test binary the roots and bodies its fixpoint reaches and how many of the calls it reaches reach no callee (`; N calls reach no callee`), the tests walked and selected and the per-test fixpoints run, each with its time.
+Long phases report progress every 15 seconds; the runtime line records the toolchain, effective `GOMAXPROCS`, available CPUs, the Go memory limit (`GOMEMLIMIT=`, the bytes of the `GOMEMLIMIT` the command was given, or the largest int64 where it was given none) and compared commits, and the base pass records cache hits and misses.
+For each selection it reports the test binaries listed and how many link a changed package, for each listing the packages listed, for each type check the repository packages checked, for each SSA build the bodies and repository packages built (`ssa <listing>: N bodies of M repository packages`), and for each test binary the roots and bodies its fixpoint reaches and how many of the calls it reaches reach no callee (`; N calls reach no callee`), the tests walked and selected and the per-test fixpoints run, each with its time, and how many body reads the tests took from the seed and how many they made themselves (`body reads taken from the seed N, made in the tests M`).
 Each phase-end line is followed by the process's peak resident size so far (`event=memory ... vmhwm=`), and each per-test fixpoint's start and end lines name the worker that runs it.
 The line before the last, `calls the binaries' fixpoints reach that reach no callee: N (base M)`, counts the calls the binaries' fixpoints reach that reach no callee, at the head and at the base.
 Its last line has the time each phase took: `selection` (the selection listings and `forced-order-prepare.sh`), `listing` (the other `go list` runs), `type check`, `ssa` (each listing's SSA build, with the indexing of each body and its constraints), `fixpoint` (the binaries' fixpoints), `walks` and `per-test fixpoints` (the time each binary's per-test fixpoints took running at once), and then the process's peak resident size (`; peak resident N`).
