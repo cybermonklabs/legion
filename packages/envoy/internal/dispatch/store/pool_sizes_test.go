@@ -21,7 +21,7 @@ import (
 // test process whatever its budget.
 func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
-	if got := productionPoolSizes.total() + healthPoolSize + healthRetirementAllowance + registryPoolSize + listenerConnections + HNSWFreezeConnections; got != ConnectionsPerProcess {
+	if got := productionPoolSizes.total() + healthPoolSize + healthRetirementAllowance + observerPoolSize + registryPoolSize + listenerConnections + HNSWFreezeConnections; got != ConnectionsPerProcess {
 		t.Fatalf("production's PoolSizes and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
 	}
 }

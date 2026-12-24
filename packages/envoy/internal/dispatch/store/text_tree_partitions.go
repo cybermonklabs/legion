@@ -89,6 +89,8 @@ const (
 	textTreeDropStatementTimeout = 10 * time.Minute
 )
 
+const TextTreeRetentionApplicationName = "dispatch-text-tree-retention"
+
 // ErrTextTreePartitionRepairBusy is what a repair of a detach-pending partition answers when another
 // session holds TextTreePartitionLockKey: another process is repairing it, or changing the
 // partitions. The repair is skipped; its caller - a step-off boot or envoy-dispatch migrate, which
