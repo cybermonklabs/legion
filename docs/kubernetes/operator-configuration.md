@@ -41,7 +41,12 @@ each issue's pod (every role of it alike) and the image probe's.
   A later change of it moves the record onto the new repository, its default branch and GitHub's spelling of it, in the pass that reads the change: a live Dispatch event of the issue, the hand-over the outbox completes, or a pass over Dispatch's listing, which makes the single-issue correction for each recorded issue it reads, as a live event of that issue would: the one pass over every recorded issue the daemon makes once its boot is over, or one it owes an issue whose earlier pass GitHub did not answer (below) or found the record moved.
   Each of those passes reads both role Apps' installations on the repository the change names, GitHub's spelling of it and its default branch at that moment, and writes the correction from that read alone.
   That correction is one statement in the fact's own transaction (`record.(*Postgres).CorrectIssueRepository`), so it moves nothing to the backlog, reruns nothing and opens no generation, and the record keeps the repository the issue left and the moment of the correction.
-  Under this runtime the daemon opens an update round because the pod holds the old repository and its credentials. Each role gets a request to push its work and answer. Before the bound, the round waits for every answer, no running turn and activity reports that show no running subagent or background job. At the bound the round no longer waits for those conditions. Replacement still checks that the target pod and project permit it. See [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod).
+  Under this runtime the daemon opens an update round because the pod holds the old repository and its credentials.
+  Each role gets a request to push its work and answer.
+  Before the bound, the round waits for every answer, no running turn and activity reports that show no running subagent or background job.
+  At the bound the round no longer waits for those conditions.
+  Replacement still checks that the target pod and project permit it.
+  See [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod).
   Under `runtime: tmux` the daemon replaces nothing ([How workspaces are provisioned on the host](../deployment.md#how-workspaces-are-provisioned-on-the-host)).
   The next task of each worker of the issue names the new repository, the repository the issue left and the moment of the correction, and, where the correction left the issue's pull request open on the repository the issue left, that pull request and that repository, and that the daemon applies no GitHub event of it to the issue from then on.
   The record says the same with no key of its own: the issue's `pullRequest.repo` on `GET /legion/v1/state` is the repository the pull request was opened on, which no correction moves, and `repo` beside it is the repository the issue works now.
@@ -118,6 +123,7 @@ each issue's pod (every role of it alike) and the image probe's.
   Percent-encode such a credential's `/`, `?` and `#`, or give the dashboard address with no credential.
   A refused value with an `@`, a `?` or a `#` is named without its userinfo, query and fragment.
   A query or a fragment loads: an agent's links then fall back to `dispatch://` references.
+  Beside the `dispatch` command's token files (`DISPATCH_BROKER_TOKEN_FILE` and `DISPATCH_BROKER_DPOP_KEY_FILE`), the origin of `DISPATCH_PUBLIC_URL` is also the one each proof names when the command's `DISPATCH_URL` is a Kubernetes Service name (a host that ends in `.svc.cluster.local`), and any other `DISPATCH_URL` off that origin stops the command at start ([the token files](../../packages/envoy-client/README.md#the-dispatch-commands-token-files)).
   The controller's `slack_post` refuses a reply linking an address inside the cluster.
   Like every `pod.env` variable, it reaches an agent with the start command of its next generation, so set it in the same restart that installs this release, which relaunches the controller once.
   To hand a later change to a running agent, start its next generation with `legion claims stop` and then `legion claims retry`, which resumes its session; the stop cuts off a turn that runs, so stop the agent between turns.
@@ -203,7 +209,7 @@ each issue's pod (every role of it alike) and the image probe's.
 - **The order those wakes go out in** is the daemon's: each paced wake waits in one of two queues in front of that bucket (`Pacer`, `internal/wakepace/pacer.go`).
   The first queue holds the wake of a role that has an Envoy message waiting, the relaunch of a role whose own process died, and the merger's start after an architect signs off an issue.
   The relaunch after an end from outside the pod charges no death, so it waits in the second queue, as the relaunch of a role whose pod was replaced under it does.
-  The second holds every other paced wake: the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, the catch-up that a start writes in place of a launch, and a later start of the merger in `merging`, such as one for a merge forward or a CI settlement.
+  The second holds every other paced wake: the relaunch of a role whose pod was replaced under it, a stale-plugin relaunch, the catch-up that a start writes in place of a launch, and a later start of the merger in `merging`, such as one for a CI settlement.
   At each turn of the bucket the pacing lets out the wake at the head of the first queue, except that while both queues hold wakes the turn after three first-queue wakes in a row goes to the head of the second, so the second queue keeps one turn in four.
   No two wakes are let out in one turn, so the queues change the order of a wave and never its rate.
   An issue's numeric priority gives no wake a preference.

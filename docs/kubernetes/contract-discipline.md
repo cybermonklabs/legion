@@ -24,8 +24,10 @@ So each `plugin-refresh` wake in the pacing holds a credit, and the lane never h
 A start that waits for the session store or for the pod's update round gives its credit back, because that wait can take hours.
 The retry of that start waits as a plain `launch` wake.
 The pass re-reads the machines' own waiting wakes at every orphan sweep and corrects the count, and the sweep posts the next credits' worth, so a fleet of N stale sessions drains in about N ÷ rate minutes.
-A deployment that omits `worker_wakes_per_minute` or sets it to `0` has no pacing. The refresh gate grants every request, and the pass admits every stale claim in one tick.
-Each of those relaunches waits under a wake kind of its own, `plugin-refresh`, which no other launch carries, so `wakesWaiting` on `GET /legion/v1/state` tells a fleet's refresh from the launches that start work; `claimsToRefresh` on the same body is what the lane still has to do, which the wakes cannot say while the gate holds only a minute of them.
+A deployment that omits `worker_wakes_per_minute` or sets it to `0` has no pacing.
+The refresh gate grants every request, and the pass admits every stale claim in one tick.
+Each of those relaunches waits under a wake kind of its own, `plugin-refresh`, which no other launch carries, so `wakesWaiting` on `GET /legion/v1/state` tells a fleet's refresh from the launches that start work;
+`claimsToRefresh` on the same body is what the lane still has to do, which the wakes cannot say while the gate holds only a minute of them.
 
 Two relaunches stand outside the gate.
 The project controller's own claim is relaunched at once, mid-turn, whatever contract it records: its pod holds no issue workspace, so it has nothing to push, and its wake is exempt from the pacing altogether, so an operator reads a running wave through the one session that comes back ahead of it.
@@ -52,7 +54,8 @@ A pod the same relaunch replaces
 — a suspended Sandbox, a lost launcher binding, a failed init container, a moved address, a pod no round covers running as another ServiceAccount, a controller pod built on another image, a controller pod whose recorded GitHub default the controller's bundle no longer holds
 — installs nothing: it comes up on the configured image, whose copies the boot gate already holds to the daemon's contract.
 A different image opens no update round and does not make a role relaunch replace the pod.
-The pod takes the configured image when it is next made. A raised contract floor can open an update round ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+The pod takes the configured image when it is next made.
+A raised contract floor can open an update round ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 Where an update round over the pod is over and no role process runs in it, a relaunch into it makes the round's own replacement (`roundPodEndsAtLaunch`), under the round's mark, and installs nothing, as any launch into that pod does (`RoundPodEnds`, `internal/runtime/sandbox/relaunch.go`, [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The controller's pod, which no round covers, is replaced by any relaunch that installs nothing, for any drift, and by a relaunch that installs the pair only when it was built on another image (`podImageDrift`, `internal/runtime/sandbox/drift.go`) or runs as a ServiceAccount other than the configured one (`accountDrift`, `internal/runtime/sandbox/sandbox.go`): the account is fixed for the pod's life, so `relaunch.go` replaces a pod no round covers for that drift whatever the launch installs.
 Any relaunch, installing or not, also replaces a controller pod whose role Secret records a GitHub default owner the controller's bundle no longer holds (`controllerDefaultUnserved`, `internal/runtime/sandbox/ghcredential.go`), since the launch's credential write refuses such a pod and only a pod a launch makes takes a new default ([Daemon-launched controller](daemon-launched-controller.md#daemon-launched-controller), "The pod").
@@ -99,7 +102,7 @@ Such a pane is decided by the same lane as any other pane: a relaunch onto the c
 A stale caller's registration is refused 409 with `pi-legion speaks daemon API contract <got>; this daemon requires <want>: the daemon is relaunching
 this process onto the current plugin` (or, when it registered no contract at all, `pi-legion registered no daemon API contract; this daemon requires <want>: …`).
 Its other calls get the same sentence — a claim route answers `{"error": …}`, a credential or workflow route `{"code":"STALE_PLUGIN_CONTRACT","error": …}` — logged `api: refused a call from a process on another plugin contract`;
-the operator's own controller instead gets `…: run legion controller start from the release built with this daemon`, since there is no pod for the daemon to relaunch it in.
+the operator's own controller instead gets `…: run legion controller start with legion and legiond from this daemon's release`, since there is no pod for the daemon to relaunch it in.
 A claim whose launch installs no plugin (a Claude Code role in a pod) is never refused on its contract: nothing relaunches it, so it is served on its old contract until its pod is next made, such as by the update round of a floor raised above its pod, and the next pod brings the configured image.
 Every other undecodable request body is logged `api: refused an undecodable request body` naming the route and the decoder's error.
 A string anywhere in a request body, a member's name or its value, that holds a NUL character (U+0000), which PostgreSQL's text and jsonb cannot hold and the daemon's store would keep as U+FFFD, makes the body undecodable too:
@@ -171,7 +174,7 @@ The optional `legion review-read file`, `legion review-read diff` and `legion re
 Their input bounds and verification checks apply only to the helper, not to other tools or directories.
 A helper failure does not prevent ordinary inspection, testing or a verdict supported by those tools.
 
-Before sending a task or merge-forward message after the recorded head moves, the daemon starts another generation of the review role in the same session (`supervise.ReviewHeadMoved`).
+Before sending a review task or a conflict notice to the reviewer after the recorded head moves, the daemon starts another generation of the review role in the same session (`supervise.ReviewHeadMoved`).
 The daemon also checks for a changed recorded head when the review role's own turn ends.
 The next generation uses the daemon's record, which can lag GitHub after a push.
 The claim's row keeps the head each launch was given (`claims.review_launch_head` and `claims.review_launch_generation`), so a daemon that restarts goes on sending a live review role its tasks in the process it found while the head has not moved; only a process an earlier release launched, whose row records no head, is started again at its next task.

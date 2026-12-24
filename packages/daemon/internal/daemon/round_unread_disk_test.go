@@ -101,3 +101,30 @@ func TestARoundAtItsBoundWillNotReplaceAPodAfterANewTurnStarts(t *testing.T) {
 		t.Fatalf("a newer turn was not fenced, replacement calls = %+v", calls)
 	}
 }
+
+func TestARequestedRoundReplacesItsPodOnceWhateverItsDiskHolds(t *testing.T) {
+	t.Parallel()
+	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
+	rig := newPodUpdateRig(t, readyWorker(roles[0]), readyWorker(roles[1]))
+	rig.answerControllersRound(roles...)
+	rig.awaitReplacement(1, "over a disk that holds the heads of dead incarnations, a merge in progress and scratch clones")
+	for _, role := range roles {
+		rig.awaitSwept(role, "its round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+	}
+	asks := len(rig.rows(record.OutboxKindUpdateAsk))
+	for range roundSweeps {
+		rig.tick()
+	}
+	rig.settleAll()
+	for _, role := range roles {
+		if c := rig.claimOf(role); c.UpdateRound != "" {
+			t.Fatalf("after the replacement the %s records round %q, want no round over the new pod", role, c.UpdateRound)
+		}
+	}
+	if after := len(rig.rows(record.OutboxKindUpdateAsk)); after != asks {
+		t.Fatalf("the sweeps after the replacement queued %d update asks, want none", after-asks)
+	}
+	if calls := rig.replacements(); len(calls) != 1 {
+		t.Fatalf("replacements = %+v, want the one", calls)
+	}
+}

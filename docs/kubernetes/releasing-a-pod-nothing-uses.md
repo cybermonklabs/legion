@@ -9,14 +9,16 @@ Once a minute, on every runtime that runs a pod per issue, its pod pass (`tickId
 
 Each acts only once the pod has recorded nothing for the quiet period, 10 minutes, read as the newest write to any claim row of the issue.
 The period is a constant of the code (`podQuietPeriod`), and no setting changes it.
-A `legion.yaml` with the obsolete `runtime.kubernetes.idle_release` block loads with a warning. Remove that block from the configuration.
+A `legion.yaml` with the obsolete `runtime.kubernetes.idle_release` block loads with a warning.
+Remove that block from the configuration.
 Neither act runs while the project is paused (`paused`, [Pausing a project](pausing-a-project.md#pausing-a-project)).
 
 **The release of a pod no claim owns.**
 It changes no claim, so each claim keeps its state, its phase, its budgets and its pending task.
 It deletes the pod, the disk that pod owns, and the issue's Sandbox with the role Secrets it owns.
 Where the Sandbox owns a kept volume, it deletes the pod and the Secrets the Sandbox owns, keeps the Sandbox `Suspended` with its volume, and reads no disk ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
-The next claim start creates a pod. A pod with a new disk provisions a workspace from the repository; a pod that remounts a kept volume reuses the workspace on it.
+The next claim start creates a pod.
+A pod with a new disk provisions a workspace from the repository; a pod that remounts a kept volume reuses the workspace on it.
 A start that waits for a pod built before its role waits on this release, and the next pod is built with every role.
 The rule keeps the pod, and names the first of these that holds as the hold:
 
@@ -43,16 +45,21 @@ The daemon writes each hold to its hold records (`pod_holds`) but six, which the
 The runtime answers a kept Sandbox that carries the release's record `legion.dev/secrets-released` as absent (`IssueSandbox`, `podimage.go`), so the pass does not release it again.
 
 A start or turn after the release's mark cancels the teardown (`overtaken`), as does loss of authorization (`unauthorized`).
-The release binds the pod's UID at the decision. If the runtime holds a different pod at teardown, the release is cancelled as `overtaken`.
+The release binds the pod's UID at the decision.
+If the runtime holds a different pod at teardown, the release is cancelled as `overtaken`.
 Once the store marks the release committed under the pod's launch turn, no cause cancels it, and every start of a role of the issue waits for the teardown (`CommitIssueRelease`, `internal/store/issue_release.go`).
 
 **The close of a left pod.**
-When a child leaves the workflow, its close stops or closes its claims and deletes its Sandbox. Its running tree does not close that child a second time.
+When a child leaves the workflow, its close stops or closes its claims and deletes its Sandbox.
+Its running tree does not close that child a second time.
 Once a pod built again for it has had no turn in progress, no delivery waiting for a role of it and no background work reported for the quiet period, the pass finishes that close:
 it stops each live claim and suspends the issue's Sandbox, which deletes it with the pod and the disk.
-The pass queues the stops and suspension together. If no live claim stands, it queues only the suspension.
-The stop and suspension rows carry the target pod's UID and the newest turn start. A later turn can prevent the stop or suspension from acting on that pod.
-The pass excludes a child whose production check is open, even when no look of that check is open. The close also waits while a role stop, a Sandbox suspension or a retro after the close is pending (`tree_not_live`);
+The pass queues the stops and suspension together.
+If no live claim stands, it queues only the suspension.
+The stop and suspension rows carry the target pod's UID and the newest turn start.
+A later turn can prevent the stop or suspension from acting on that pod.
+The pass excludes a child whose production check is open, even when no look of that check is open.
+The close also waits while a role stop, a Sandbox suspension or a retro after the close is pending (`tree_not_live`);
 while the project is paused (`paused`); while a live claim is in a turn, starting or stopping (`in_turn`);
 while a stopped claim records a process (`unowned_claim_process`);
 while a delivery waits for a role of the pod (`delivery_waiting`);

@@ -117,8 +117,10 @@ Where no claim records a process in the pod, the daemon replaces the pod through
 The claim's next try, within a minute, starts in the new pod, which carries the exchange identity.
 
 When no role process runs in the target pod and the round permits it, the sweep can replace the pod by issue, or the waiting claim can replace it at launch.
-When another role process runs in the target pod, the round replaces it through that process. The waiting claim starts in the new pod on its next try.
-The daemon checks the target pod and whether the project is paused before replacement. It does not check the checkout.
+When another role process runs in the target pod, the round replaces it through that process.
+The waiting claim starts in the new pod on its next try.
+The daemon checks the target pod and whether the project is paused before replacement.
+It does not check the checkout.
 
 The daemon keeps the waiting pod in memory only.
 After a daemon restart, the claim gets the pod back only at its next refused launch (`startWaitsForPodRound`).

@@ -6,21 +6,39 @@ The driver verifies the image change itself, without changing resources or addin
 
 ## Cases
 
-- Published, dirty and unpushed run against separate issue pods. The driver records the checkout and origin commit IDs and confirms the expected working-copy state before each update.
-  An operator obtains a controller grant and explicitly requests an update for that pod. The worker answers the actual round and the driver watches the old pod disappear and the new image start.
-- Ordinary image drift runs without a replacement request. The daemon reads the real runtime's image-only drift and keeps the quiet pod.
-- Stale target recreates the real Pod with a new Kubernetes identity, under the same Sandbox owner, after the old identity reaches the replacement call. The old request must not delete the new pod.
-- An active turn and an asynchronous writer are separate cases. Each reaches a worker answer before the observation window. The turn remains open or the writer keeps writing until the driver clears that activity. Then the pod must be replaced.
-- The dirty case also closes a dirty child through its Dispatch close event and previews and releases the root through `legion project release`. The preview preserves the pod, processes and claim without publishing or recording a release. The release sends a push request, stops the role and deletes the pod.
+- Published, dirty and unpushed run against separate issue pods.
+  The driver records the checkout and origin commit IDs and confirms the expected working-copy state before each update.
+  An operator obtains a controller grant and explicitly requests an update for that pod.
+  The worker answers the actual round and the driver watches the old pod disappear and the new image start.
 
-The driver observes worker-stream requests, Kubernetes operations and Dispatch asks and notices. It also reads the actual pod identity, Sandbox ownership and the new image from Kubernetes. The fixture's own `kubectl exec` uses a separate client.
+- Ordinary image drift runs without a replacement request.
+  The daemon reads the real runtime's image-only drift and keeps the quiet pod.
+
+- Stale target recreates the real Pod with a new Kubernetes identity, under the same Sandbox owner, after the old identity reaches the replacement call.
+  The old request must not delete the new pod.
+
+- An active turn and an asynchronous writer are separate cases.
+  Each reaches a worker answer before the observation window.
+  The turn remains open or the writer keeps writing until the driver clears that activity.
+  Then the pod must be replaced.
+
+- The dirty case also closes a dirty child through its Dispatch close event and previews and releases the root through `legion project release`.
+  The preview preserves the pod, processes and claim without publishing or recording a release.
+  The release sends a push request, stops the role and deletes the pod.
+
+The driver observes worker-stream requests, Kubernetes operations and Dispatch asks and notices.
+It also reads the actual pod identity, Sandbox ownership and the new image from Kubernetes.
+The fixture's own `kubectl exec` uses a separate client.
 
 ## Run the proof
 
 Use an x86-64 Linux runner with Docker, Go, Git, Bun, OpenSSL, `jq`, `kubectl`, `curl`, `zstd`, GNU tar with `--zstd`, `awk`, `sha256sum` and `sha512sum`.
-The driver starts private PostgreSQL and NATS services, a model stand-in, a repository server and a [test secrets broker](./lib/kind-broker.md#libkind-brokersh). It requires no production credentials.
+The driver starts private PostgreSQL and NATS services, a model stand-in, a repository server and a [test secrets broker](./lib/kind-broker.md#libkind-brokersh).
+It requires no production credentials.
 
-The script builds the daemon and command from the recorded checkout. It pins a published worker image that still answers the retired launcher read, so the helper control can run a real read. `LEGION_E2E_IMAGE` overrides that worker digest; the replacement image differs from it only by a label.
+The script builds the daemon and command from the recorded checkout.
+It pins a published worker image that still answers the retired launcher read, so the helper control can run a real read.
+`LEGION_E2E_IMAGE` overrides that worker digest; the replacement image differs from it only by a label.
 
 ```sh
 bash scripts/e2e/automatic-upgrade-kind.sh
@@ -29,13 +47,19 @@ bash scripts/e2e/automatic-upgrade-kind.sh --case ordinary
 bash scripts/e2e/automatic-upgrade-kind.sh --control replacement-stale-uid
 ```
 
-With no arguments, the script runs the independent faults before the unchanged daemon. `--case` runs one unchanged fixture; `--positive` runs them all. `--control` applies a single production patch in a private copy of the recorded source. Failure to build, provision a fixture, or observe the named operation does not prove a control.
+With no arguments, the script runs the independent faults before the unchanged daemon.
+`--case` runs one unchanged fixture; `--positive` runs them all.
+`--control` applies a single production patch in a private copy of the recorded source.
+Failure to build, provision a fixture, or observe the named operation does not prove a control.
 
 | Control | Defect the driver rejects |
 | :--- | :--- |
-| `replacement-read-logs-only` | The replacement runs a checkout probe and discards the result except for a log. The pod replacement completes but its trace fails. |
-| `replacement-helper-read-logs-only` | The replacement makes a real read through the old launcher. The pod replacement completes but the worker-stream trace fails. |
-| `replacement-dirty-old-hold` | The clean, published fixture still replaces. The dirty fixture is actually read and held. |
+| `replacement-read-logs-only` | The replacement runs a checkout probe and discards the result except for a log.
+The pod replacement completes but its trace fails. |
+| `replacement-helper-read-logs-only` | The replacement makes a real read through the old launcher.
+The pod replacement completes but the worker-stream trace fails. |
+| `replacement-dirty-old-hold` | The clean, published fixture still replaces.
+The dirty fixture is actually read and held. |
 | `replacement-stale-uid` | The final runtime check accepts the newer pod as the old request's target. |
 | `replacement-ignore-active-turn` | The acknowledged update removes the pod while the turn is still open. |
 | `replacement-ignore-background-writer` | The acknowledged update removes the pod with a running writer and no active turn. |
@@ -46,4 +70,5 @@ With no arguments, the script runs the independent faults before the unchanged d
 
 For a pushed branch, start the hosted proof with `gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=automatic-upgrade-kind`.
 
-`AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR` sets where the script keeps the transcripts, daemon logs, CLI responses and `report.json` with case-level observer counts, pod identities and Kubernetes operations. The script uses a private cluster and removes it after the run.
+`AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR` sets where the script keeps the transcripts, daemon logs, CLI responses and `report.json` with case-level observer counts, pod identities and Kubernetes operations.
+The script uses a private cluster and removes it after the run.

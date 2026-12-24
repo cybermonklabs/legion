@@ -26,8 +26,8 @@ import (
 )
 
 const (
-	cutoverOldSchema = 20261223125516
-	cutoverNewSchema = 20261224005449
+	cutoverOldSchema = 20261224023049
+	cutoverNewSchema = 20261224062010
 	cutoverRoot      = "LEGION-880"
 	cutoverLauncher  = "LEGION-881"
 	cutoverRoles     = "LEGION-882"

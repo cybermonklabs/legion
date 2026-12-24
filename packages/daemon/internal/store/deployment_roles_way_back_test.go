@@ -55,16 +55,43 @@ func tokenRoleBeforeTheRoles(token string) bool {
 	return prefixed && suffixed && project != "" && strings.Trim(project, "abcdefghijklmnopqrstuvwxyz0123456789") == ""
 }
 
+const historicalMergeForwardKind record.OutboxKind = "merge_forward"
+
 type mergeForwardBeforeTheRoles struct {
-	Role        claim.Role              `json:"role"`
-	Step        record.MergeForwardStep `json:"step"`
-	Head        string                  `json:"head"`
-	Landed      string                  `json:"landed,omitempty"`
-	Base        string                  `json:"base"`
-	Phase       phase.Phase             `json:"phase"`
-	PullRequest int                     `json:"pullRequest"`
-	Why         record.ConflictWhy      `json:"why,omitempty"`
-	SentLaunch  uint64                  `json:"sentLaunch,omitempty"`
+	Role        claim.Role  `json:"role"`
+	Step        string      `json:"step"`
+	Head        string      `json:"head"`
+	Landed      string      `json:"landed,omitempty"`
+	Base        string      `json:"base"`
+	Phase       phase.Phase `json:"phase"`
+	PullRequest int         `json:"pullRequest"`
+	Why         string      `json:"why,omitempty"`
+	SentLaunch  uint64      `json:"sentLaunch,omitempty"`
+}
+
+func (mergeForwardBeforeTheRoles) OutboxKind() record.OutboxKind { return historicalMergeForwardKind }
+
+func deploymentRolesOutboxRow(issue string, payload record.OutboxPayload, at time.Time) (record.OutboxRow, error) {
+	switch payload.(type) {
+	case mergeForwardBeforeTheRoles, deploymentRolesWorkspaceCheck:
+		raw, err := json.Marshal(payload)
+		return record.OutboxRow{Kind: payload.OutboxKind(), Issue: issue, Payload: raw, NextAt: at}, err
+	}
+	return record.NewOutboxRow(issue, payload, at)
+}
+
+func decodeDeploymentRolesRow(row record.OutboxRow) (record.OutboxPayload, error) {
+	switch row.Kind {
+	case historicalMergeForwardKind:
+		var message mergeForwardBeforeTheRoles
+		err := decodedStrictly(row.Payload, &message)
+		return message, err
+	case deploymentRolesWorkspaceCheck{}.OutboxKind():
+		var check deploymentRolesWorkspaceCheck
+		err := decodedStrictly(row.Payload, &check)
+		return check, err
+	}
+	return record.DecodeOutboxPayload(row)
 }
 
 type catchUpIssueBeforeTheRoles struct {
@@ -124,12 +151,12 @@ func refusedBeforeTheRoles(row record.OutboxRow) error {
 				return fmt.Errorf("decode the issues of the catch-up on row %d: %w", row.ID, err)
 			}
 		}
-	case record.OutboxKindMergeForward:
+	case historicalMergeForwardKind:
 		var message mergeForwardBeforeTheRoles
 		if err := decodedStrictly(row.Payload, &message); err != nil {
 			return fmt.Errorf("decode the merge-forward message on row %d: %w", row.ID, err)
 		}
-		if (message.Step == record.MergeForwardHold || message.Step == record.MergeForwardLanded) && !claim.IsBuiltin(message.Role) {
+		if (message.Step == "hold" || message.Step == "landed") && !claim.IsBuiltin(message.Role) {
 			return fmt.Errorf("a merge-forward hold or landed goes to the planner, the tester, the reviewer or the merger; a %s to %q is none of these",
 				message.Step, message.Role)
 		}
@@ -193,25 +220,6 @@ type deploymentRolesWorkspaceCheck struct {
 
 func (deploymentRolesWorkspaceCheck) OutboxKind() record.OutboxKind { return "issue_bundle" }
 
-func deploymentRolesOutboxRow(issue string, payload record.OutboxPayload, at time.Time) (record.OutboxRow, error) {
-	if old, ok := payload.(deploymentRolesWorkspaceCheck); ok {
-		body, err := json.Marshal(old)
-		return record.OutboxRow{Kind: old.OutboxKind(), Issue: issue, Payload: body, NextAt: at}, err
-	}
-	return record.NewOutboxRow(issue, payload, at)
-}
-
-func decodeDeploymentRolesOutboxRow(row record.OutboxRow) (record.OutboxPayload, error) {
-	var old deploymentRolesWorkspaceCheck
-	if row.Kind != old.OutboxKind() {
-		return record.DecodeOutboxPayload(row)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(row.Payload))
-	decoder.DisallowUnknownFields()
-	err := decoder.Decode(&old)
-	return old, err
-}
-
 const (
 	deploymentRolesRollingBack            = "LEGION"
 	deploymentRolesStaying                = "OTHER"
@@ -255,7 +263,7 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 		{Key: issue, Title: "The deployment's own check", Phase: phase.Testing, Status: "in_progress"},
 		{Key: project + "-312", Parent: issue, Title: "The check's fixture", Phase: phase.Implementing, Status: "in_progress"},
 	}
-	review := record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardReview, Head: "c0de", Landed: "d00d",
+	review := mergeForwardBeforeTheRoles{Role: claim.RoleReviewer, Step: "review", Head: "c0de", Landed: "d00d",
 		Base: "main", Phase: phase.Step, PullRequest: 42}
 	stateChange := func(changes ...record.StateFieldChange) record.StateChange {
 		return record.StateChange{Project: project, Run: deploymentRolesRun, Issue: issue, Changes: changes}
@@ -276,20 +284,20 @@ func deploymentRolesWayBackRows(project string) []deploymentRolesQueued {
 		{name: "a catch-up whose tree has two issues at a role's step", keyed: issue, payload: catchUp(atStep), left: catchUp(stripped)},
 		keeps("a catch-up whose tree has no issue at step", issue, catchUp(atNoStep)),
 		{name: "a merge-forward review at step, waiting to retry", keyed: issue, payload: review, left: review, waiting: true},
-		keeps("a merge-forward review in retro", issue, record.MergeForwardMessage{Role: claim.RoleReviewer, Step: record.MergeForwardReview,
+		keeps("a merge-forward review in retro", issue, mergeForwardBeforeTheRoles{Role: claim.RoleReviewer, Step: "review",
 			Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Retro, PullRequest: 42}),
-		deletes("a merge-forward hold to a role of the deployment", issue, record.MergeForwardMessage{Role: checker, Step: record.MergeForwardHold,
-			Head: "c0de", Base: "main", Phase: phase.Step, PullRequest: 42, Why: record.ConflictMergeNext}),
-		deletes("a merge-forward landed to a role of the deployment", issue, record.MergeForwardMessage{Role: checker, Step: record.MergeForwardLanded,
-			Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Step, PullRequest: 42, Why: record.ConflictRulesUnread}),
-		keeps("a merge-forward hold to the merger", issue, record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardHold,
-			Head: "c0de", Base: "main", Phase: phase.Merging, PullRequest: 42, Why: record.ConflictMergeNext}),
-		keeps("a merge-forward landed to the tester", issue, record.MergeForwardMessage{Role: claim.RoleTester, Step: record.MergeForwardLanded,
-			Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: record.ConflictRulesUnread}),
-		keeps("a merge-forward ask to the implementer at step", issue, record.MergeForwardMessage{Role: claim.RoleImplementer,
-			Step: record.MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Step, PullRequest: 42, Why: record.ConflictMergeNext}),
-		keeps("a merge-forward withdrawal to the implementer at step", issue, record.MergeForwardMessage{Role: claim.RoleImplementer,
-			Step: record.MergeForwardWithdrawn, Head: "c0de", Base: "main", Phase: phase.Step, PullRequest: 42, Why: record.ConflictMergeNext}),
+		deletes("a merge-forward hold to a role of the deployment", issue, mergeForwardBeforeTheRoles{Role: checker, Step: "hold",
+			Head: "c0de", Base: "main", Phase: phase.Step, PullRequest: 42, Why: "merge-next"}),
+		deletes("a merge-forward landed to a role of the deployment", issue, mergeForwardBeforeTheRoles{Role: checker, Step: "landed",
+			Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Step, PullRequest: 42, Why: "base-rules-unread"}),
+		keeps("a merge-forward hold to the merger", issue, mergeForwardBeforeTheRoles{Role: claim.RoleMerger, Step: "hold",
+			Head: "c0de", Base: "main", Phase: phase.Merging, PullRequest: 42, Why: "merge-next"}),
+		keeps("a merge-forward landed to the tester", issue, mergeForwardBeforeTheRoles{Role: claim.RoleTester, Step: "landed",
+			Head: "c0de", Landed: "d00d", Base: "main", Phase: phase.Testing, PullRequest: 42, Why: "base-rules-unread"}),
+		keeps("a merge-forward ask to the implementer at step", issue, mergeForwardBeforeTheRoles{Role: claim.RoleImplementer,
+			Step: "ask", Head: "c0de", Base: "main", Phase: phase.Step, PullRequest: 42, Why: "merge-next"}),
+		keeps("a merge-forward withdrawal to the implementer at step", issue, mergeForwardBeforeTheRoles{Role: claim.RoleImplementer,
+			Step: "withdrawn", Head: "c0de", Base: "main", Phase: phase.Step, PullRequest: 42, Why: "merge-next"}),
 		deletes("a pause's stop of a role of the deployment", issue, record.SuperviseRequest{Op: "pause_stop", Tree: issue, Role: checker,
 			Generation: 3, Pause: 7}),
 		keeps("a pause's stop of the implementer", issue, record.SuperviseRequest{Op: "pause_stop", Tree: issue, Role: claim.RoleImplementer,
@@ -448,10 +456,10 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 						"every attempt: %v", q.name, project, err))
 				}
 			}
-			decoded, err := decodeDeploymentRolesOutboxRow(row)
+			decoded, err := decodeDeploymentRolesRow(row)
 			switch {
 			case err != nil:
-				problems = append(problems, fmt.Sprintf("this release's decode of %s of project %s after the way back: %v", q.name, project, err))
+				problems = append(problems, fmt.Sprintf("decode %s of project %s after the way back: %v", q.name, project, err))
 			case !reflect.DeepEqual(decoded, want) && rollsBack:
 				problems = append(problems, fmt.Sprintf("%s of project %s reads %#v after the way back, want %#v: the row as it was queued, "+
 					"its role of the deployment taken out", q.name, project, decoded, want))

@@ -60,7 +60,8 @@ These ends of a pod keep the Sandbox, so the issue's next pod mounts the same cl
 - The relabel of the Sandbox for the issue's new tree (`ensureSandbox`).
 
 The next pod cannot reuse the volume if its Sandbox carries the reset mark `legion.dev/volume-reset`, or if the configured disk shape has changed.
-Push work before an update, even on a retained volume. The ends below can delete that volume.
+Push work before an update, even on a retained volume.
+The ends below can delete that volume.
 
 **The ends that delete the volume.**
 Each of these ends deletes the Sandbox with foreground propagation.

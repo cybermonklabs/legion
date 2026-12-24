@@ -56,9 +56,9 @@ packages/daemon/internal/store/migrations/20261207062440_drop_outbox_kinds.up.sq
 packages/daemon/internal/store/migrations/20261211232919_outbox_project_kind_due.up.sql	*	historical migration
 packages/daemon/internal/store/migrations/20261213032308_outbox_lifecycle_pause_indexes.up.sql	*	historical migration
 packages/daemon/internal/store/migrations/20261217084910_core_point_due_index.up.sql	*	historical migration
-packages/daemon/internal/store/migrations/20261223203741_idle_release_removed.up.sql	*	retirement of the previous idle-release rows
-packages/daemon/internal/store/migrations/20261224005449_no_sandbox_check.up.sql	*	converts pending cleanup and removes the inspection schema
-docs/rollbacks/20261224005449_no_sandbox_check.md	*	rollback for this cutover
+packages/daemon/internal/store/migrations/20261224054318_idle_release_removed.up.sql	*	retirement of the previous idle-release rows
+packages/daemon/internal/store/migrations/20261224062010_no_sandbox_check.up.sql	*	converts pending cleanup and removes the inspection schema
+docs/rollbacks/20261224062010_no_sandbox_check.md	*	rollback for this cutover
 packages/claude-envoy/.changes/unreleased/pr6718-Changed-20261202-064316.yaml	*	shipped release note
 packages/contracts/.changes/unreleased/INFRA-8057-Added-20261206-031442.yaml	*	shipped release note
 packages/contracts/.changes/unreleased/pr7700-Added-20261207-043724.yaml	*	shipped release note
@@ -82,8 +82,8 @@ packages/pi-legion/.changes/unreleased/pr7700-Added-20261207-043725.yaml	*	shipp
 # Compatibility records and negative controls.
 packages/daemon/internal/store/deployment_roles_way_back_test.go	issue_bundle	role-layout rollback fixture for the old schema
 packages/daemon/internal/store/testdata/claims-statements-at-main.txt	*	historical SQL statement inventory
-packages/daemon/internal/store/migration_20261223203741_test.go	issue_bundle	seeds and checks a release before the sandbox cutover
-packages/daemon/internal/store/migration_20261224005449_test.go	*	seeds and checks removed rows on the earlier schema
+packages/daemon/internal/store/migration_20261224054318_test.go	issue_bundle	seeds and checks a release before the sandbox cutover
+packages/daemon/internal/store/migration_20261224062010_test.go	*	seeds and checks removed rows on the earlier schema
 packages/daemon/internal/store/migration_upgrade_from_main_test.go	issue_bundle	seeds the outbox of the older source release
 packages/daemon/internal/daemon/sandbox_cutover_upgrade_test.go	*	seeds and checks removed rows on the earlier schema
 packages/daemon/internal/daemon/kept_notice_controller_test.go	workspace-kept	negative control for an old listener report

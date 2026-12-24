@@ -10,7 +10,8 @@ The same log names each pod running as a ServiceAccount other than the one its k
 <account>; its agents hold that identity until the pod is replaced — by its update round where a round covers the pod, by the next launch of one of its roles where none does` (`accountDrift`, warned by the same function)
 — one warning per Sandbox per kind of drift, so a pod holding both is named twice.
 A repository cache's pod is warned of for neither, whether it runs as `runtime.kubernetes.repository_cache.service_account`, while its bucket is on, or as `service_account`, since its own sweep replaces it for either drift ([The repository cache](the-repository-cache.md#the-repository-cache)).
-A pod runs as the ServiceAccount it was created with until it is replaced. An issue pod's update round asks running roles to push first.
+A pod runs as the ServiceAccount it was created with until it is replaced.
+An issue pod's update round asks running roles to push first.
 The round replaces the pod when the roles have answered, their turns have ended and their activity reports show no running background work, or when the round's bound expires.
 A repository cache that the new pod needs can hold back the replacement past that bound.
 The next launch replaces the controller's pod, which has no update round, and resumes its roles in the new pod.
@@ -30,13 +31,16 @@ A release that raises the floor reaches each running issue pod below it as cache
 A turn still running when the daemon replaces the pod ends with it.
 A role's own push is what keeps its work, and work a role did not push before the pod goes is lost with the disk, a failed claim's and a passed-over claim's included, unless the disk is a kept volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)); an operator who wants such work kept runs [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) before the roll.
 The project's controller requests replacement for one issue with `replace_pod` (`POST /legion/v1/issues/pod-update`).
-The request opens an ordinary round, subject to the same pause and rate limits (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`). The controller does not delete the pod itself.
-The runtime checks that the authorized pod is still the target before it acts. A kept volume changes which files survive, not which pod the round can replace.
+The request opens an ordinary round, subject to the same pause and rate limits (`pod_update_max_open_rounds`, `pod_update_rounds_per_minute`).
+The controller does not delete the pod itself.
+The runtime checks that the authorized pod is still the target before it acts.
+A kept volume changes which files survive, not which pod the round can replace.
 A role whose plugin predates `ready_for_update` still gets a message asking it to push its work and finish its turn.
 The bound ends the daemon's wait for that role's answer.
 After replacement the role resumes in its own session on the new image.
 A role on Claude Code, whose plugin is its pod image's own and which no install can move, keeps its pod and its plugin until the pod is next made, and where the floor rises above its pod first, that same round carries it with no operator step ([Contract discipline](contract-discipline.md#contract-discipline)).
-Kubernetes can refuse a replacement or fail to return the target pod's metadata. Those failures can keep a round open past its bound, as can a needed repository cache that is not ready, a busy claim or uncertainty about which pod to replace.
+Kubernetes can refuse a replacement or fail to return the target pod's metadata.
+Those failures can keep a round open past its bound, as can a needed repository cache that is not ready, a busy claim or uncertainty about which pod to replace.
 The daemon reports such a round to the project's controller once as `update-stalled`.
 
 The daemon-launched controller's pod is in scope for the warning and in no round:
@@ -57,7 +61,8 @@ A pod running as a ServiceAccount other than the configured one is replaced by a
 Everything else a running pod cannot be changed to carry
 — its image, its pod kind's reservation, the roles it was built with, the operator's volumes and mounts, the disk size, its sandbox, a role's overlays, the leak check digest it records, a GitHub owner it lacks, the secrets broker's enrollment, the exchange identity, the session store, a daemon contract below the floor, the repository it was built from once the issue's record names another, and the ServiceAccount it runs as wherever a round covers the pod
 — is drift, which no launch replaces the pod for:
-drift that breaks the pod opens an update round. Drift the roles can work under opens no round unless a start or claim waits on it or the issue's plan names a slot the pod lacks.
+drift that breaks the pod opens an update round.
+Drift the roles can work under opens no round unless a start or claim waits on it or the issue's plan names a slot the pod lacks.
 The roles a pod was built with are drift that drains (`runtime.DriftRoles`):
 every role the pod was built with keeps working in it, and the pod keeps working until it ends.
 When a claim or start needs a role that the pod was built without (`waitingStartDrift`, `rolesDrift`), it waits for a round.
@@ -467,8 +472,8 @@ That architect is the issue's own architect while its claim holds its role, else
 The reminder's architect notice and the stall watch's notice of a stuck call go to the architect it names.
 The claim owes work only while the record holds that work open for the claim's role, and only where the completion route would take the claim's completion of it (`owedBy`, `packages/daemon/internal/api/owed.go`).
 So a role whose completion stands owes nothing.
-A planner, tester, reviewer or merger that the daemon told to wait while another role merges the base forward owes nothing until that merge lands, the pull request closes, or the implementer is told the merge is no longer its work.
-A merger that the daemon asked to merge the base forward in `merging` owes that phase, since the merge is its own work (cybermonklabs/legion#4979).
+A conflict does not remove a tester's or reviewer's duty to report.
+Resolving it is part of the ordinary merger task.
 A claim behind the entry its phase is on, or serving no run of the issue's current generation, owes nothing until the task of that entry reaches it.
 The end-of-turn reminder of both harnesses asks this route at each turn's end and keeps no phase of its own.
 It reminds only a claim the answer says owes work, and a read that fails or gets no answer within 3 seconds reminds no one then and asks again at the reminder's interval (`UNREAD_CHECK`, `packages/pi-shared/src/phase-reminder.ts`).

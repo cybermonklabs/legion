@@ -45,18 +45,25 @@ func init() {
 func routeAnswerProblems() []string {
 	answersWritten.mu.Lock()
 	defer answersWritten.mu.Unlock()
+	return routeAnswerProblemsOf(answersWritten.pairs)
+}
+
+func routeAnswerProblemsOf(pairs map[routeAnswer]bool) []string {
 	routes := map[AnswerID][]string{}
 	for _, answer := range Answers() {
 		routes[answer.ID] = answer.Routes
 	}
 	problems := []string{}
 	removed := RemovedRoutes()
-	for pair := range answersWritten.pairs {
-		if pair.pattern == "" || pair.id == AnswerRefusal || pair.id == answerUnparsed {
+	for pair := range pairs {
+		if pair.pattern == "" || pair.id == AnswerRefusal {
 			continue
 		}
-		if removed[pair.pattern] != 0 {
-			problems = append(problems, fmt.Sprintf("%s wrote %s after its removal", pair.pattern, pair.id))
+		if _, retired := removed[pair.pattern]; retired {
+			problems = append(problems, fmt.Sprintf("%s wrote the answer %s, but a removed route may write only a refusal", pair.pattern, pair.id))
+			continue
+		}
+		if pair.id == answerUnparsed {
 			continue
 		}
 		if pair.id == AnswerObservedState {
@@ -80,6 +87,18 @@ func routeAnswerProblems() []string {
 	}
 	slices.Sort(problems)
 	return problems
+}
+
+func TestTheAnswerCensusRejectsASuccessOnARemovedRoute(t *testing.T) {
+	const route, signoff = "POST /legion/v1/phase/retry", "POST /legion/v1/signoff"
+	problems := routeAnswerProblemsOf(map[routeAnswer]bool{
+		{pattern: route, id: AnswerEmptyObject}:   true,
+		{pattern: route, id: AnswerRefusal}:       true,
+		{pattern: signoff, id: AnswerEmptyObject}: true,
+	})
+	if len(problems) != 1 || !strings.Contains(problems[0], route) || !strings.Contains(problems[0], string(AnswerEmptyObject)) {
+		t.Fatalf("answer census problems = %v, want only the success on %s", problems, route)
+	}
 }
 
 const observedStateDoor = "GET /legion/v1/state"

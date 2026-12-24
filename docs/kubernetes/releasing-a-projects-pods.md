@@ -53,7 +53,8 @@ The release does five things, in this order:
 
 3. It asks each running role of a pod to push when a role is in a turn or reports background work.
    A role that has not reported activity since its last turn also makes the pod eligible for a request.
-   A pod with no running role gets no request. Each pod's requests and wait are independent of other pods.
+   A pod with no running role gets no request.
+   Each pod's requests and wait are independent of other pods.
    The ask reaches each running claim once, on that claim's own Envoy topic, as an update round's ask does, so it can arrive in the middle of a turn (`supervise.ReleaseTask`), and the pod's line keys each asked entry by its claim token (`token`), telling two agents of one role apart.
    It gives the deadline for push answers and warns that deleting the pod also deletes its disk.
    It asks the role to push to `legion/<KEY>`, to let its subagents and background jobs finish and push what they made, to answer with the `legion` tool's `ready_for_update` naming the ask's round (`release:<id>`), and to end its turn.
@@ -105,7 +106,8 @@ The release does five things, in this order:
 Then the release finishes: it writes its finish and its result to the daemon's database, and a finish the database does not take is written again, a second later and then up to 10 seconds apart, until the database takes it or the daemon stops.
 The command reads the release every 5 seconds until it finishes.
 Then it prints one line for each Sandbox, `sandbox <name> <kind> <issue> <outcome>`, and one for each claim it stopped, `claim <token> <issue> <role> <session> <how it ended>`, or with `--json` the daemon's object.
-A Sandbox's outcome is `deleted` or `left`. A `left` outcome includes the reason the Sandbox stayed.
+A Sandbox's outcome is `deleted` or `left`.
+A `left` outcome includes the reason the Sandbox stayed.
 While the release has not ended a Sandbox's line yet, its outcome is `waiting`, and a line still `waiting` when the release finishes, stops short, or is ended by a boot counts as a Sandbox left.
 Until the bound, the line of an asked pod names each role the ask was written to, and when it answered.
 At the bound it keeps only the roles the ask reached and those that answered, and for each of them that did not answer it says that the bound passed first.
@@ -165,7 +167,7 @@ The release's ask is no task, and no daemon sends it again.
 Each new pod builds its workspace from the issue's pushed branch.
 The daemon keeps no copy of a workspace, so a new pod restores none ([Rolling back the release that keeps no saved workspace](../rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace)).
 A delivery that waited reaches its claim after the start.
-Seven deliveries for such a claim wait for the start, each until the start's session holds the claim's role again (`bootStartComing`, `packages/daemon/internal/daemon/projectrelease_mark.go`): a notice, a role message, a phase-ended message, a hook prompt, a kept prompt to an agent of a task, a merge-queue removal message and a merge-forward message.
+Six deliveries wait until the new session holds the claim's role again: a notice, a role message, a phase-ended message, a hook prompt, a kept prompt to an agent of a task and a merge-queue removal message (`bootStartComing`, `packages/daemon/internal/daemon/projectrelease_mark.go`).
 A role message published while nobody holds the role would end undelivered, and a phase-ended message, a hook prompt or a kept prompt to an agent of a task would be refused by a listener that keeps nothing for a publish naming no sender session, or kept by an earlier listener for an hour that could lapse before the session is back, so none of the four is published before then.
 The hour that the row of a phase-ended message, a hook prompt or a kept prompt to an agent of a task waits for a session does not run while the release holds the row or while the row waits for the start, and runs from the started session's ready after it ([A message to a role no live session holds](a-message-to-a-role-no-live-session-holds.md#a-message-to-a-role-no-live-session-holds), the item on the daemon's kept messages).
 One for a claim that failed, or whose mark a later end or launch cleared, is handled as any delivery for a role nobody holds, and so is one for a claim of an issue that left the workflow which the boot leaves stopped.

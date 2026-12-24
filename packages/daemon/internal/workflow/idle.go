@@ -76,10 +76,10 @@ func (h IdleHold) String() string {
 }
 
 type IdleDecision struct {
-	Release bool
-	Close   bool
-	Hold    IdleHold
-	Claims []store.ReleasedClaim
+	Release   bool
+	Close     bool
+	Hold      IdleHold
+	Claims    []store.ReleasedClaim
 	HoldKinds []string
 }
 
