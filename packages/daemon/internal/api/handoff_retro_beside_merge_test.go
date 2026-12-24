@@ -64,6 +64,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	const handoffID = "00000000-0000-0000-0000-000000000001"
+	const pluginCommit = "a99e0000000000000000000000000000000000ff"
 	for _, tc := range []struct {
 		name    string
 		held    bool
@@ -72,12 +73,12 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 		handoff bool
 	}{
 		{name: "the rating and no commit"},
-		{name: "the rating and the commit a plugin of the release before sends", commit: headSHA},
+		{name: "the rating and the commit a plugin of the release before sends", commit: pluginCommit},
 		{name: "held from merging as an earlier release held a failed merger: the rating and no commit", held: true},
 		{name: "held from merging as an earlier release held a failed merger: the rating, the commit and a report, refused",
-			held: true, commit: headSHA, handoff: true},
+			held: true, commit: pluginCommit, handoff: true},
 		{name: "in verifying after its merge: the rating and no commit", merged: true},
-		{name: "in verifying after its merge: the rating and the commit a plugin of the release before sends", merged: true, commit: headSHA},
+		{name: "in verifying after its merge: the rating and the commit a plugin of the release before sends", merged: true, commit: pluginCommit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, engine, facts := newEntryHarness(t)

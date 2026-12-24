@@ -272,7 +272,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 		}
 		seeded = append(seeded, bootIssue(heldReady, running, "retro", phase.Merging))
 		for _, issue := range seeded {
-			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
+			if err := seedLegacyBootIssue(ctx, tx, records, issue); err != nil {
 				return err
 			}
 		}

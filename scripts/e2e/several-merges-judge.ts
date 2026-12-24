@@ -44,6 +44,16 @@ type Check = {
   results: CheckResult[];
 };
 type Close = { actor?: { kind: string; id: string; proven?: boolean }; at: string };
+type Restart = {
+  leftPull: number;
+  leftMergedAt: string;
+  beforePid: number;
+  afterPid: number;
+  port: number;
+  stoppedAt: string;
+  startedAt: string;
+  healthyAt: string;
+};
 
 export type Evidence = {
   issue: string;
@@ -55,6 +65,7 @@ export type Evidence = {
   steps: Step[];
   merges: Merge[];
   mergedOnDefault: string[];
+  restart?: Restart;
   checks: Check[];
 };
 
@@ -102,6 +113,30 @@ export function judge(e: Evidence): string[] {
   );
   check(leftAt < rightAt, `right merged before left (#${right.number} before #${left.number})`);
 
+  const restart = e.restart;
+  observed(restart, "no daemon restart observation");
+  const { beforePid, afterPid, port } = restart;
+  check(
+    restart.leftPull === left.number &&
+      clock(restart.leftMergedAt, "the pre-restart merge") === leftAt,
+    "the restart observation does not match left's recorded merge"
+  );
+  check(
+    beforePid !== afterPid &&
+      [beforePid, afterPid].every((pid) => Number.isSafeInteger(pid) && pid > 1),
+    "the restart did not identify two distinct daemon processes"
+  );
+  check(Number.isInteger(port) && port > 0 && port <= 65535, "the restart names no valid daemon port");
+  const stoppedAt = clock(restart.stoppedAt, "the original daemon's stop");
+  const startedAt = clock(restart.startedAt, "the restarted daemon's start");
+  const healthyAt = clock(restart.healthyAt, "the restart's health check");
+  check(stoppedAt >= leftAt + second, "the daemon did not stop observably after left's merge");
+  check(
+    stoppedAt < startedAt && startedAt < healthyAt,
+    "the daemon's stop, start and health times are not in strict order"
+  );
+  check(healthyAt < rightAt, "the new daemon did not answer before right's recorded merge");
+
   const passed = (task: string, kind: string, role?: string, pull?: number) => {
     const label = `${task}'s ${role ?? kind}${pull ? ` for #${pull}` : ""}`;
     const rows = e.steps.filter(
@@ -125,7 +160,13 @@ export function judge(e: Evidence): string[] {
     const { task, number, mergedAt, paths } = merge;
     const path = `runs/${e.issue}/${task}.txt`;
     check(paths.length === 1 && paths[0] === path, `#${number} did not deliver only ${path}`);
-    passed(task, "step", "implementer", number);
+    const implementation = passed(task, "step", "implementer", number);
+    if (task === "right") {
+      check(
+        healthyAt < clock(implementation.ended_at, "right's implementation handoff"),
+        "right handed off before the restarted daemon answered its health check"
+      );
+    }
     passed(task, "step", "reviewer", number);
     const merger = passed(task, "merge", "merger", number);
     const retro = passed(task, "retro", undefined, number);
@@ -184,8 +225,12 @@ export function judge(e: Evidence): string[] {
     firstFollowAt < rightAt,
     `follow did not start before right's recorded merge (${firstFollow.started_at} vs ${right.mergedAt})`
   );
+  check(firstFollowAt < stoppedAt, "follow did not start before the daemon stopped");
   lines.push(
     `right's ${overlapping.role} ran ${overlapping.started_at}–${overlapping.ended_at}; follow started ${firstFollow.started_at}, between the merges, and opened no pull request`
+  );
+  lines.push(
+    `daemon on port ${port}: PID ${beforePid} stopped at ${restart.stoppedAt}; PID ${afterPid} started at ${restart.startedAt} and answered /healthz at ${restart.healthyAt}`
   );
 
   check(e.status === "done", `the issue is ${e.status}, not done`);
@@ -304,7 +349,7 @@ type CheckRun = {
 };
 type Event = { type: string; actor?: Close["actor"]; payload?: { closed_at: string } };
 
-async function evidence(repo: string, capture: string): Promise<Evidence> {
+async function evidence(repo: string, capture: string, restartFile: string): Promise<Evidence> {
   const index = JSON.parse(await readFile(join(capture, "index.json"), "utf8")) as {
     files?: string[];
     errors?: Record<string, string>;
@@ -317,7 +362,7 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
     );
     return JSON.parse(await readFile(join(capture, name), "utf8")) as T;
   };
-  const [inventory, stepsRead, issue, events, results, pulls, repository, rules] =
+  const [inventory, stepsRead, issue, events, results, pulls, repository, rules, restart] =
     await Promise.all([
       read<{ pulls: number[] }>("inventory.json"),
       read<{ issue: string; tasks: { task: string; steps: Omit<Step, "task">[] }[] }>("steps.json"),
@@ -327,6 +372,7 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
       read<Pull[]>("prs.json"),
       read<{ full_name: string; default_branch: string }>("repository.json"),
       read<Rule[]>("default-branch-rules.json"),
+      readFile(restartFile, "utf8").then((text) => JSON.parse(text) as Restart),
     ]);
   observed(
     index.issue === issue.key &&
@@ -431,6 +477,7 @@ async function evidence(repo: string, capture: string): Promise<Evidence> {
     steps,
     merges,
     mergedOnDefault: await mergesOnto(repo, defaultBranch, merges),
+    restart,
     checks: checksOf(results),
   };
 }
@@ -458,23 +505,24 @@ if (import.meta.main) {
       options: {
         repo: { type: "string" },
         capture: { type: "string" },
+        restart: { type: "string" },
         "drop-merge": { type: "string" },
       },
     });
     const drop = v["drop-merge"];
     observed(
-      v.repo && v.capture && (drop === undefined || drop === "left" || drop === "right"),
-      "usage: several-merges-judge.ts --repo OWNER/REPO --capture DIR [--drop-merge left|right]"
+      v.repo && v.capture && v.restart && (drop === undefined || drop === "left" || drop === "right"),
+      "usage: several-merges-judge.ts --repo OWNER/REPO --capture DIR --restart FILE [--drop-merge left|right]"
     );
     let e: Evidence;
     try {
-      e = await evidence(v.repo, v.capture);
+      e = await evidence(v.repo, v.capture, v.restart);
     } catch (err) {
       throw new Unknown(err instanceof Error ? err.message : String(err));
     }
     if (drop) e.merges = e.merges.filter((m) => m.task !== drop);
     for (const line of judge(e)) console.log(`  ${line}`);
-    console.log("PASS: two independent task merges and automatic close");
+    console.log("PASS: two independent task merges with a daemon restart and automatic close");
   } catch (error) {
     const unknown = error instanceof Unknown;
     console.log(

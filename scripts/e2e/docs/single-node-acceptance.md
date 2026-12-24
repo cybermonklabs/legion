@@ -46,11 +46,15 @@ Green creates a disposable App key for only scratch Dispatch and passes it throu
 
 - `two-merges`: `left` and `right` have no plan dependency on one another.
   Each independently changes one file, gets reviewed and merges its own pull request into the repository's default branch.
-  The fixture keeps the right implementation step open until left merges and Dispatch records the start of `follow`, so the judge can check the overlap and ordering without relying on the relative speed of two agents.
+  The fixture keeps the right implementation step open until left merges and Dispatch records the start of `follow`.
   `follow` needs only `left`; after left merges, it reads left's delivered file without writing a commit or opening a pull request.
   `--expect refused` passes when the real architect's `register_plan` refuses the two merging tasks and no plan is selected.
   [`lib/plan-answer.ts`](lib/plan-answer.md) reads the result of the architect's own tool call.
-  `--expect two-merges` passes when the same plan registers and [`several-merges-judge.ts`](several-merges-judge.md) confirms the two merges, their records, required checks and the automatic close.
+  In `--expect two-merges`, the driver then signals and reaps only the original daemon process.
+  It reuses the same binary, configuration, Postgres database, NATS JetStream and Envoy listener.
+  The port keeper holds the same daemon socket throughout.
+  The driver releases the right implementation handoff only after the new process owns that socket and answers `/healthz`.
+  [`several-merges-judge.ts`](several-merges-judge.md) confirms the two merges, the dependent start, the restart, the required checks and the automatic close.
   The driver also runs the judge with one merge omitted from the same evidence and requires it to reject the result for seeing one merge.
   The run notes the daemon's writes as [`daemon-writes.ts`](daemon-writes.md) counts them, and judges nothing by them.
 
@@ -110,6 +114,8 @@ The positive run requires `done` within 90 minutes and listener receipts for bot
 
 The evidence directory holds `transcript.log` (every check and note), `build-info.txt` (the commit and digest of each binary), `relay.jsonl`, `logs/` (each service's log, the daemon's, the listener's, the compose project's and the listener image build's among them), `transcripts/` (every Oh My Pi session), `counter/<label>/` (what the counter read and decided) and `runs/<case>/`:
 the runner's manifest, its capture under `snapshots/end/` (Dispatch's issue, events, steps, handoffs, the selected plan, the pull requests with their reviews and checks), `register-plan-answer.txt`, `agent-turns.txt` (each session's assistant turns), `judge.txt` and `judge-one-merge-control.txt`, `started-at`, `ended-at` and `cleanup.json`.
+The positive `two-merges` run also holds `daemon-restart.json`, with the first pull request's GitHub merge time, the old and new process IDs, the kept port, and the times the daemon stopped, started and answered `/healthz`.
+The final pull request capture supplies both GitHub merge timestamps; `judge.txt` shows both alongside the restart.
 Keep the transcripts private; share reviewed excerpts.
 
 ## Teardown

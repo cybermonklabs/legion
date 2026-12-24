@@ -1,13 +1,13 @@
 # several-merges-judge.ts
 
-Judges the [`single-node-acceptance.sh`](single-node-acceptance.md) `two-merges` scenario from native Dispatch and GitHub records.
+Judges the [`single-node-acceptance.sh`](single-node-acceptance.md) `two-merges` scenario from native Dispatch and GitHub records and the driver's `daemon-restart.json`.
 
 ```sh
-bun scripts/e2e/several-merges-judge.ts --repo OWNER/REPO --capture "$capture"
-bun scripts/e2e/several-merges-judge.ts --repo OWNER/REPO --capture "$capture" --drop-merge left
+bun scripts/e2e/several-merges-judge.ts --repo OWNER/REPO --capture "$capture" --restart "$restart"
+bun scripts/e2e/several-merges-judge.ts --repo OWNER/REPO --capture "$capture" --restart "$restart" --drop-merge left
 ```
 
-Run the second command on the same complete capture as the first.
+Use the same complete capture and restart record for both commands.
 It removes only left's merge from the judge input, leaving the other observations alone, and must exit 1 with one observed merge.
 The same command accepts `--drop-merge right` to omit the other merge instead.
 
@@ -21,6 +21,11 @@ The Dispatch step records must show that both implementations and reviews passed
 A right work step must span left's merge, and follow's read-only `follow-check` step must begin after left's merge and before right's, pass, and have no pull request or merge step.
 GitHub's merge timestamps have second precision: the judge cannot infer order within that second from a finer Dispatch timestamp.
 
+The driver must have recorded the same left pull request and merge time before the restart.
+Follow must start before the original daemon exits.
+The record must name two different process IDs on the same port, with the stop, new start and successful `/healthz` probe in strict order between GitHub's two merge timestamps.
+Right must hand off its implementation after that probe.
+
 Dispatch must have one close event attributed to the proven session of the daemon for this project, with the same close time as the issue.
 The close must follow both merges and all planned work steps, including follow.
 The `files-on-main` check must have a successful historical result at left's exact merge commit and a standing pass at right's exact merge commit.
@@ -28,4 +33,4 @@ Each result must have been recorded after its merge and by the close.
 
 The last line is `PASS: …` (exit 0), `FAIL: …` (exit 1), or `UNKNOWN: …` (exit 2).
 An incomplete inventory, an unread record or a missing deciding check result does not count as a pass.
-`bun test scripts/e2e/several-merges-judge.test.ts` runs the judge on a small fixture and varies the evidence of overlap, the dependent, the two mergers, required checks, and automatic close.
+`bun test scripts/e2e/several-merges-judge.test.ts` runs the judge on a small fixture and varies the evidence of overlap, the dependent, the restart, the two merges, required checks, and automatic close.

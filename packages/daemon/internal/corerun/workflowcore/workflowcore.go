@@ -37,7 +37,6 @@ type Engine interface {
 	SendOwedEntryOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep, run record.Run,
 		owed record.ObligationRef, obligationGeneration uint64, fresh bool, reason string) error
 	CarryReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
-	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, taskFinished bool) error
 	StartReady(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) error
 	RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error

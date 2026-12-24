@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -455,17 +456,30 @@ func TestTwoTaskDeliveriesWaitForTheLastWorkerTheLinkedBranchReadAndBothMergeChe
 	for firstPass, name := range []string{"only the earlier merge passes", "only the later merge passes"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			replayTwoTaskDeliveries(t, firstPass, false)
+			replayTwoTaskDeliveries(t, firstPass, deliveryUninterrupted)
 		})
 	}
 }
 
 func TestAMergerReportDoesNotSkipTheQueuedLinkedBranchRead(t *testing.T) {
 	t.Parallel()
-	replayTwoTaskDeliveries(t, 0, true)
+	replayTwoTaskDeliveries(t, 0, deliveryReportBeforeBranchAnswer)
 }
 
-func replayTwoTaskDeliveries(t *testing.T, firstPass int, reportWhileBranchReadQueued bool) {
+func TestTwoTaskDeliveriesSurviveABootBetweenMerges(t *testing.T) {
+	t.Parallel()
+	replayTwoTaskDeliveries(t, 0, deliveryBootBetweenMerges)
+}
+
+type deliveryReplay uint8
+
+const (
+	deliveryUninterrupted deliveryReplay = iota
+	deliveryReportBeforeBranchAnswer
+	deliveryBootBetweenMerges
+)
+
+func replayTwoTaskDeliveries(t *testing.T, firstPass int, schedule deliveryReplay) {
 	t.Helper()
 	const left, right, follow = "left", "right", "follow"
 	const followRole claim.Role = "follow-check"
@@ -538,8 +552,8 @@ func replayTwoTaskDeliveries(t *testing.T, firstPass int, reportWhileBranchReadQ
 	if starts := taskStarts(t, rig.pool, waitRoot, follow); len(starts) != 0 {
 		t.Fatalf("fixture: read-only task started before its input merged: %+v", starts)
 	}
-	publish := streamPublisher(t, rig.pool, rig.engine)
-	deliverMerge := func(i int) {
+	var publish func(subject, source string, payload map[string]any) string
+	deliverMerge := func(t *testing.T, publish func(string, string, map[string]any) string, i int) {
 		t.Helper()
 		merge := merges[i]
 		number := fmt.Sprint(merge.Number)
@@ -567,7 +581,16 @@ func replayTwoTaskDeliveries(t *testing.T, firstPass int, reportWhileBranchReadQ
 		}
 		notClosedByItself(t, rig, waitRoot)
 	}
-	deliverMerge(0)
+	if schedule == deliveryBootBetweenMerges {
+		if !t.Run("first delivery on the original daemon", func(t *testing.T) {
+			deliverMerge(t, streamPublisher(t, rig.pool, rig.engine), 0)
+		}) {
+			return
+		}
+	} else {
+		publish = streamPublisher(t, rig.pool, rig.engine)
+		deliverMerge(t, publish, 0)
+	}
 	noVerification("the first delivery with the second still running")
 	if pr := storedPullRequest(t, rig.pool, waitRepo, waitChildNumber); pr == nil || pr.State != record.PullRequestOpen {
 		t.Fatalf("after the first delivery the second pull request = %+v, want it still open", pr)
@@ -582,6 +605,50 @@ func replayTwoTaskDeliveries(t *testing.T, firstPass int, reportWhileBranchReadQ
 	}
 
 	reportMerge(left, leftRun, headOne)
+	var workerSession string
+	if schedule == deliveryBootBetweenMerges {
+		worker := returnWalk{attestationFixture: &attestationFixture{t: t, pool: rig.pool, engine: rig.engine, issue: root}}
+		workerSession = worker.working(follow, phase.Step, run)
+		factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+			return rig.engine.OwedStartFinished(ctx, tx, record.OwedStart{Issue: waitRoot, OwedEffect: start.OwedEffect})
+		})
+		firstCheck := checkOfEachMerge(t, rig.pool, waitRoot, "the first delivery before boot", merges[0])[0]
+		restarted := newWaitRigOn(t, rig.pool, claim.RoleTester)
+		restarted.now, restarted.facts = rig.now.Add(time.Second), rig.facts
+		rig = restarted
+		const bootID = "boot:LEGION:1"
+		rig.engine.AwaitBoot("daemon", bootID)
+		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(rig.pool), "daemon", bootID,
+			intake.DaemonBooted{Boot: 1}, rig.engine, admissionStub{})
+		if err != nil {
+			t.Fatalf("apply restart boot between deliveries: %v", err)
+		}
+		mustTake(t, "the restart boot between deliveries", result)
+		if !processedEvent(t, rig.pool, bootID) {
+			t.Fatalf("the restart boot has no receipt under %s", bootID)
+		}
+		factLeft(t, rig.pool)
+		noVerification("boot with only the first delivery and a working dependent")
+		if got := rig.issue(waitRoot).Merge; got.Number != waitRootNumber || got.SHA != waitRootMerge || !got.MergedAt.Equal(waitMergedAt) {
+			t.Fatalf("boot changed the recorded first merge: got %+v, want #%d at %s", got, waitRootNumber, waitRootMerge)
+		}
+		if got := checkOfEachMerge(t, rig.pool, waitRoot, "boot between the deliveries", merges[0])[0]; !got.OpenedAt.Equal(firstCheck.OpenedAt) || got.Looks != firstCheck.Looks {
+			t.Fatalf("boot repeated the first merge's check: before %+v, after %+v", firstCheck, got)
+		}
+		if got := taskRoleRun(t, rig.pool, rig.engine, waitRoot, follow, followRole); got.Ref != run.Ref || got.Mark != record.RunOpen {
+			t.Fatalf("boot changed the read-only worker's run: before %+v, after %+v", run, got)
+		}
+		if starts := taskStarts(t, rig.pool, waitRoot, follow); len(starts) != 0 {
+			t.Fatalf("boot repeated the read-only worker's start: %+v", starts)
+		}
+		if got := taskRoleRun(t, rig.pool, rig.engine, waitRoot, right, claim.RoleImplementer); got.Ref != rightRetro.Ref || got.Mark != record.RunOpen {
+			t.Fatalf("boot changed the unfinished independent worker's retro: before %+v, after %+v", rightRetro, got)
+		}
+		if pr := storedPullRequest(t, rig.pool, waitRepo, waitChildNumber); pr == nil || pr.State != record.PullRequestOpen {
+			t.Fatalf("boot changed the second pull request before its merge: %+v", pr)
+		}
+		publish = streamPublisher(t, rig.pool, rig.engine)
+	}
 	mustTake(t, "the independent task finishes its retro", rig.fact(intake.HandoffComplete{
 		Issue: waitRoot, Generation: waitGeneration, Task: right, Role: claim.RoleImplementer, Claim: rightRetro.Claim,
 		Entry: rightRetro.Entry.Entry, Summary: "The second change is ready to merge.", Commit: headTwo,
@@ -591,8 +658,8 @@ func replayTwoTaskDeliveries(t *testing.T, firstPass int, reportWhileBranchReadQ
 	if rightRun.Mark != record.RunOpen || rightRun.Entry.Entry <= leftRun.Entry.Entry || rightStart.Entry != rightRun.Entry.Entry {
 		t.Fatalf("the independent task's start = %+v and run = %+v, want its own new merger entry after %d", rightStart, rightRun, leftRun.Entry.Entry)
 	}
-	deliverMerge(1)
-	if !reportWhileBranchReadQueued {
+	deliverMerge(t, publish, 1)
+	if schedule != deliveryReportBeforeBranchAnswer {
 		reportMerge(right, rightRun, headTwo)
 	}
 	noVerification("the second delivery with the read-only worker still running")
@@ -603,7 +670,7 @@ func replayTwoTaskDeliveries(t *testing.T, firstPass int, reportWhileBranchReadQ
 	const reportID = "follow-report"
 	mustTake(t, "the read-only report", completeRaw(t, rig.pool, rig.engine, reportID, intake.HandoffComplete{
 		Issue: waitRoot, Claim: startClaim(t, waitRoot, start), Task: follow, Role: followRole, Generation: waitGeneration,
-		Place: 1, Entry: run.Entry.Entry, Verdict: "pass", Summary: "Read the protected delivery.", Commit: waitRootMerge,
+		Place: 1, Entry: run.Entry.Entry, Verdict: "pass", Summary: "Read the protected delivery.", Commit: waitRootMerge, Session: workerSession,
 	}))
 	if !processedEvent(t, rig.pool, reportID) {
 		t.Fatal("the accepted read-only report has no receipt")
@@ -613,7 +680,6 @@ func replayTwoTaskDeliveries(t *testing.T, firstPass int, reportWhileBranchReadQ
 	if !queued || read.AttestationEntry != run.Entry.Entry || read.AttestationPosition != 1 {
 		t.Fatalf("queued read of the report = %+v (found %t), want step 1 entry %d", read, queued, run.Entry.Entry)
 	}
-	// The delivered merge is a squash; it does not contain the pull request's head.
 	f.answerRead(read, waitRootMerge, nil, map[string]string{"head:" + follow: waitRootMerge})
 	settleOnce(t, rig.pool, rig.engine, waitRoot)
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitRoot), follow, record.TaskDone, followPlace)
@@ -622,7 +688,6 @@ func replayTwoTaskDeliveries(t *testing.T, firstPass int, reportWhileBranchReadQ
 	}
 	noVerification("the last report with the unrelated pull request still open")
 	correct := answerOf(waitRoot, nil, passing("c-after", waitLaterMerge))
-	// An early production look may ask for context before the close is judged.
 	if rig.rows(waitRoot, string(record.OutboxKindCloseRead)) != 0 {
 		mustSpend(t, "the early production look's read", rig.runQueuedRead(waitRoot, correct))
 		noVerification("the early read while the link is still open")
@@ -641,7 +706,7 @@ func replayTwoTaskDeliveries(t *testing.T, firstPass int, reportWhileBranchReadQ
 		!slices.Contains(reads[0].Branches, leftBranch) || !slices.Contains(reads[0].Branches, rightBranch) {
 		t.Fatalf("closing the link queued branch reads %+v, want one covering both task branches for %s", reads, linkedPR)
 	}
-	if reportWhileBranchReadQueued {
+	if schedule == deliveryReportBeforeBranchAnswer {
 		kind := string(record.OutboxKindPullRequestBranchRead)
 		rows := issueOutboxOf(t, rig.pool, waitRoot, kind)
 		if len(rows) != 1 || !rig.issue(waitRoot).MergerCompletionOwed {
@@ -656,7 +721,6 @@ func replayTwoTaskDeliveries(t *testing.T, firstPass int, reportWhileBranchReadQ
 		if pending := issueOutboxOf(t, rig.pool, waitRoot, kind); len(pending) != 1 || pending[0].id != row.id {
 			t.Fatalf("the merger report left branch reads %+v, want the original row %d", pending, row.id)
 		}
-		// The outbox worker applies the answer before acknowledging its row.
 		read := reads[0]
 		id := fmt.Sprintf("branch-read:%s:%d", waitRoot, row.id)
 		result, err := intake.ApplyFact(t.Context(), testpg.ForProject(rig.pool), "outbox", id, intake.PullRequestBranchReadDone{

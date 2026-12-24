@@ -501,11 +501,19 @@ write_legion_config() {
 start_daemon() {
   keep_port daemon_keeper port_daemon
   write_legion_config
+  launch_daemon
+  await_daemon_health
+}
+
+launch_daemon() {
   start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
     env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
     -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" "${session_unsets[@]}" -u ANTHROPIC_API_KEY \
     HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
     "${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml"
+}
+
+await_daemon_health() {
   await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
 }
@@ -728,6 +736,16 @@ follow-check with a nonempty started_at. Only then does the right implementer re
 completion. Bound the wait to 15 minutes and report if either observation is missing.
 This changes neither the plan dependencies nor the contents of either change.
 EOF
+  if [ "$expect" = two-merges ]; then
+    cat >>"$work/instructions.md" <<'EOF'
+
+For the right implementer, the driver also restarts the daemon after left's merge and follow's
+start. Do not submit a handoff until the driver creates $LEGION_E2E_RUN/several-merges-restart-ready.
+Wait with `timeout 900 bash -c 'until [ -f "$LEGION_E2E_RUN/several-merges-restart-ready" ]; do sleep 1; done'`.
+Only report completion if that command succeeds and the observations above are present.
+Do not create the file. If it does not appear, report the missing restart and stop without a handoff.
+EOF
+  fi
 }
 
 instructions_for_control() {
@@ -968,8 +986,67 @@ both_merge_deliveries() {
           .status == 200 and .number == $number and .sha == $head))' "$evidence/relay.jsonl"
 }
 
+left_merged_and_follow_started() {
+  local steps
+  steps=$(dispatch_get "issues/$issue/steps") || return 1
+  left_pull=$(jq -er --arg issue "$issue" '
+    select(.issue == $issue and any(.tasks[] | select(.task == "follow") | .steps[];
+      .kind == "step" and .role == "follow-check" and ((.started_at // "") | length > 0)))
+    | [.tasks[] | select(.task == "left") | .steps[]
+      | select(.kind == "merge" and .role == "merger" and .result == "passed") | .pull_request]
+    | select(length == 1) | .[0] | select(type == "number" and . > 0 and floor == .)
+  ' <<<"$steps") || return 1
+  left_merged_at=$(timeout 20 gh api "repos/$repo/pulls/$left_pull" \
+    --jq 'select(.merged == true and .merge_commit_sha != null) | .merged_at // empty') || return 1
+  [ -n "$left_merged_at" ]
+}
+
+daemon_exited() {
+  ! kill -0 "$1" 2>/dev/null
+}
+
+restart_between_merges() {
+  local left_pull left_merged_at old_pid old_start stopped_at restarted_at healthy_at
+  until_true 1200 "GitHub's left merge and Dispatch's follow-check start" left_merged_and_follow_started
+  note "GitHub recorded left merge #$left_pull at $left_merged_at; Dispatch recorded follow's start"
+
+  old_pid=$daemon_pid
+  [ -n "$old_pid" ] || fail "cannot restart: the driver has no daemon PID"
+  old_start=${started_at[$old_pid]:-}
+  if [ -z "$old_start" ] || ! freeze_if "$old_pid" "$old_start" TERM; then
+    fail "cannot signal the original daemon $old_pid: its recorded process identity is not live"
+  fi
+  until_true 60 "the original daemon $old_pid to exit" daemon_exited "$old_pid"
+  wait "$old_pid" || fail "the original daemon $old_pid did not exit cleanly after SIGTERM (exit $?)"
+  daemon_pid=
+  stopped_at=$(now)
+  note "daemon $old_pid stopped at $stopped_at"
+  held_only_by "$port_daemon" "$daemon_keeper_pid" 2>/dev/null ||
+    fail "the port keeper $daemon_keeper_pid did not hold port $port_daemon alone after daemon $old_pid exited"
+
+  launch_daemon
+  restarted_at=$(now)
+  [ "$daemon_pid" != "$old_pid" ] ||
+    fail "relaunch did not give the daemon a different PID"
+  note "daemon $daemon_pid started at $restarted_at on the same port $port_daemon"
+  await_daemon_health
+  healthy_at=$(now)
+  held_only_by "$port_daemon" "$daemon_keeper_pid" "$daemon_pid" 2>/dev/null ||
+    fail "the process answering port $port_daemon was not the restarted daemon $daemon_pid with the original keeper"
+
+  jq -n --argjson leftPull "$left_pull" --arg leftMergedAt "$left_merged_at" \
+    --argjson beforePid "$old_pid" --argjson afterPid "$daemon_pid" --argjson port "$port_daemon" \
+    --arg stoppedAt "$stopped_at" --arg startedAt "$restarted_at" --arg healthyAt "$healthy_at" \
+    '{$leftPull, $leftMergedAt, $beforePid, $afterPid, $port, $stoppedAt, $startedAt, $healthyAt}' \
+    >"$run_dir/daemon-restart.json"
+  : >"$work/several-merges-restart-ready"
+  note "daemon $daemon_pid answered /healthz at $healthy_at; released the right implementation"
+}
+
 run_two_merges() {
   local started verdict answer judged control run_open='' plan_refused='' judge_status=0 control_status=0
+  local done_until
+  local -a judge_args
   two_merges_spec
   two_merges_plan
   two_merges_verification
@@ -988,7 +1065,9 @@ run_two_merges() {
     plan_refused=1
   elif [ "$expect" = two-merges ]; then
     runner watch --until-plan --timeout 60 >"$run_dir/selected-plan.json"
-    runner watch --until 'done' --timeout 5400 >"$run_dir/done.json" || run_open=1
+    done_until=$((SECONDS + 5400))
+    restart_between_merges
+    runner watch --until 'done' --timeout "$((done_until - SECONDS))" >"$run_dir/done.json" || run_open=1
     if [ -z "$run_open" ]; then
       (until_true 300 "Dispatch to record both task retros" both_task_retros) ||
         note "capturing the incomplete retro records"
@@ -1011,8 +1090,9 @@ run_two_merges() {
     two-merges)
       [ -z "$plan_refused" ] || fail "register_plan refused the plan of two merging tasks: $answer"
       [ -z "$run_open" ] || note "$issue did not reach done within 90 minutes"
-      judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" --repo "$repo" --capture "$run_dir/snapshots/end") || judge_status=$?
-      control=$(bun "$root/scripts/e2e/several-merges-judge.ts" --repo "$repo" --capture "$run_dir/snapshots/end" --drop-merge left) ||
+      judge_args=(--repo "$repo" --capture "$run_dir/snapshots/end" --restart "$run_dir/daemon-restart.json")
+      judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}") || judge_status=$?
+      control=$(bun "$root/scripts/e2e/several-merges-judge.ts" "${judge_args[@]}" --drop-merge left) ||
         control_status=$?
       printf '%s\n' "$judged" >"$run_dir/judge.txt"
       printf '%s\n' "$control" >"$run_dir/judge-one-merge-control.txt"

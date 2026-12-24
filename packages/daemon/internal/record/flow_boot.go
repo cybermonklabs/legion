@@ -88,33 +88,24 @@ func (s *Postgres) seedFlowLegacy(ctx context.Context, tx pgx.Tx, project string
 		return fmt.Errorf("read possible legacy deliveries of %s: %w", project, err)
 	}
 	for _, c := range candidates {
-		byIssue, err := issueRows(ctx, tx, []string{c.key}, fmt.Sprintf("read the pull requests of %s's legacy delivery", c.key), "seedFlowLegacy")
+		own, err := s.MergePullRequestRow(ctx, tx, c.key)
 		if err != nil {
 			return err
 		}
-		pulls := byIssue[c.key]
-		tasks := []string{""}
-		if len(pulls) != 0 && pulls[0].plan != nil {
-			tasks = pulls[0].plan.MergingTasks()
-		}
 		var possible [2]flowPullKey
 		keys := possible[:0]
-		hasOwn := false
-		for _, task := range tasks {
-			if at := ownPullRequest(pulls, task); at >= 0 {
-				hasOwn = true
-				pr := &pulls[at]
-				if pr.State == PullRequestMerged {
-					keys = append(keys, flowPullKey{pr.Repo, pr.Number})
-				}
-			}
+		if IssueMerged(own) {
+			keys = append(keys, flowPullKey{own.Repo, own.Number})
 		}
 		if c.missingRow {
 			keys = append(keys, flowPullKey{c.snapshotRepo, c.number})
-		} else if !hasOwn && c.number != 0 {
-			for i := range pulls {
-				pr := &pulls[i]
-				if pr.Number == c.number && strings.EqualFold(pr.Repo, c.snapshotRepo) && pr.Linked && pr.Task == "" && pr.State == PullRequestMerged {
+		} else if own == nil && c.number != 0 {
+			sets, err := s.PullRequestSetsOf(ctx, tx, []string{c.key})
+			if err != nil {
+				return err
+			}
+			for _, pr := range sets[c.key] {
+				if pr.Number == c.number && strings.EqualFold(pr.Repo, c.snapshotRepo) && pr.Linked && pr.Task == "" && IssueMerged(&pr) {
 					keys = append(keys, flowPullKey{pr.Repo, pr.Number})
 					break
 				}

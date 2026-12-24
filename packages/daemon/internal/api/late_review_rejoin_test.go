@@ -81,9 +81,11 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 					t.Fatalf("c = %+v with its reviewer's row %+v, want c joined again at attempt 2 on a's new head, with the row cleared to its completion", c, row)
 				}
 				_, start := queuedStart(t, h, key, claim.RoleReviewer)
-				if start.PlanTask != "c" || start.Generation != 1 || start.Phase != phase.Reviewing ||
-					start.Claim != reviewer.token || start.Entry != 2 {
-					t.Fatalf("the rejoined review's queued start = %+v, want c's review entry 2 of run 1 for %s", start, reviewer.token)
+				token, err := start.ClaimOf(testProject, key)
+				if err != nil || token != reviewer.token || start.PlanTask != "c" || start.Generation != 1 ||
+					start.Phase != phase.Reviewing || start.Entry != 2 {
+					t.Fatalf("the rejoined review's queued start = %+v, claim %s (%v), want c's review entry 2 of run 1 for %s",
+						start, token, err, reviewer.token)
 				}
 				served, found, err := h.store.ReadClaim(t.Context(), reviewer.token)
 				if err != nil || !found || served.ServingRun() != start.Generation || served.ServingEntry(claim.RoleReviewer) != 1 {

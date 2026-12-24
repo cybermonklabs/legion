@@ -20,8 +20,8 @@ function capture(): Evidence {
       ["left", "step", "reviewer", 21, "05", "10"],
       ["left", "merge", "merger", 21, "11", "22"],
       ["left", "retro", "implementer", 21, "11", "23"],
-      ["right", "step", "implementer", 22, "02", "25"],
-      ["right", "step", "reviewer", 22, "26", "36"],
+      ["right", "step", "implementer", 22, "02", "31"],
+      ["right", "step", "reviewer", 22, "32", "36"],
       ["right", "merge", "merger", 22, "37", "42"],
       ["right", "retro", "implementer", 22, "37", "44"],
       ["follow", "step", "follow-check", null, "25", "52"],
@@ -58,6 +58,16 @@ function capture(): Evidence {
       },
     ],
     mergedOnDefault: ["a".repeat(40), "b".repeat(40)],
+    restart: {
+      leftPull: 21,
+      leftMergedAt: at("20"),
+      beforePid: 4098,
+      afterPid: 4107,
+      port: 43861,
+      stoppedAt: at("27"),
+      startedAt: at("28"),
+      healthyAt: at("30"),
+    },
     checks: [
       {
         check: "files-on-main",
@@ -73,13 +83,41 @@ function capture(): Evidence {
   };
 }
 
-test("accepts two independent deliveries, with the dependent and the check before automatic close", () => {
-  expect(() => judge(capture())).not.toThrow();
+test("accepts two deliveries with a dependent start, daemon restart and automatic close", () => {
+  const report = judge(capture()).join("\n");
+  expect(report).toContain("PID 4098 stopped");
+  expect(report).toContain("PID 4107 started");
 });
 
 test("rejects a one-merge observation without disturbing the other evidence", () => {
   const e = capture();
-  expect(() => judge({ ...e, merges: e.merges.slice(0, 1) })).toThrow();
+  expect(() => judge({ ...e, merges: e.merges.slice(0, 1) })).toThrow(
+    "expected two merges into main; observed 1"
+  );
+});
+
+test("does not accept a missing daemon restart observation", () => {
+  expect(() => judge({ ...capture(), restart: undefined })).toThrow(Unknown);
+});
+
+test.each([
+  [{ leftPull: 22 }, "left's recorded merge"],
+  [{ leftMergedAt: "2026-12-22T16:10:19Z" }, "left's recorded merge"],
+  [{ beforePid: 4107 }, "distinct daemon processes"],
+  [{ afterPid: 0 }, "distinct daemon processes"],
+  [{ port: 0 }, "valid daemon port"],
+  [{ stoppedAt: "2026-12-22T16:10:20.900Z" }, "after left's merge"],
+  [{ stoppedAt: "2026-12-22T16:10:24Z" }, "before the daemon stopped"],
+  [{ startedAt: "2026-12-22T16:10:27Z" }, "stop, start and health"],
+  [{ startedAt: "2026-12-22T16:10:26Z" }, "stop, start and health"],
+  [{ healthyAt: "2026-12-22T16:10:28Z" }, "stop, start and health"],
+  [{ healthyAt: "2026-12-22T16:10:41Z" }, "before right's recorded merge"],
+  [{ healthyAt: "2026-12-22T16:10:32Z" }, "right handed off before"],
+  [{ healthyAt: "" }, "restart's health check has no UTC RFC 3339 time"],
+])("rejects restart evidence %j", (fault, message) => {
+  const e = capture();
+  assert.ok(e.restart);
+  expect(() => judge({ ...e, restart: { ...e.restart, ...fault } })).toThrow(message);
 });
 
 test("rejects a right task that was not running when left merged", () => {

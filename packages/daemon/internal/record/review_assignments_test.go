@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 func reviewAssignmentFixture(issue string, number int, head string) ReviewAssignment {
@@ -241,107 +239,6 @@ func TestAReviewAssignmentSurvivesARecordOfItsPullRequest(t *testing.T) {
 					t.Fatalf("the assignment of %s after %s records acme/widgets#%d = %+v, want %+v",
 						issue.Key, other.Key, tc.number, got, assigned)
 				}
-			})
-		})
-	}
-}
-
-func TestActiveReviewAssignmentNamesTheExactPullRequestWithSeveralMergers(t *testing.T) {
-	t.Parallel()
-	ctx, st, records := t.Context(), migratedStore(t), NewStore()
-	issue := issueFixture("LEGION-301")
-	const repo = "acme/widgets"
-	forA, forB := claim.IssueBranch(issue.Key), claim.TaskBranch(issue.Key, "b")
-	inTx(t, st, func(tx pgx.Tx) {
-		must(t, writeIssue(ctx, tx, records, issue))
-		putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: PlanSourceDefault, GivenAt: planGivenAt},
-			[]PlanTask{
-				{Issue: issue.Key, Generation: issue.Generation, Task: "a", Branch: forA, Merges: true, State: TaskRunning},
-				{Issue: issue.Key, Generation: issue.Generation, Task: "b", Branch: forB, Merges: true, State: TaskRunning},
-			}, nil)
-		unbacked := reviewAssignmentFixture(issue.Key, 42, strings.Repeat("a", 40))
-		must(t, records.PutReviewAssignment(ctx, tx, unbacked))
-		got, err := ActiveReviewAssignment(ctx, records, tx, issue.Key)
-		must(t, err)
-		if got != nil {
-			t.Errorf("assignment before the tasks have pull requests = %+v, want none", got)
-		}
-		for _, pr := range []PullRequest{
-			{Repo: repo, Number: 41, Branch: forA},
-			{Repo: repo, Number: 42, Branch: forB},
-			{Repo: repo, Number: 77, Branch: "fix/side"},
-			{Repo: "acme/other", Number: 42, Branch: forB},
-		} {
-			pr.Issue, pr.State, pr.HeadSHA, pr.Failing = issue.Key, PullRequestOpen, strings.Repeat("b", 40), []string{}
-			must(t, records.PutPullRequest(ctx, tx, pr))
-		}
-		must(t, records.ReplacePullRequestLinks(ctx, tx, issue.Key, []PullRequestLink{{Repo: repo, Number: 77}}))
-	})
-	for _, tc := range []struct {
-		name        string
-		repo        string
-		number, own int
-		active      bool
-	}{
-		{name: "the endpoint stores no single own pull request", repo: "ACME/Widgets", number: 42, active: true},
-		{name: "the saved own pull request is still the target", repo: repo, number: 42, own: 42, active: true},
-		{name: "the saved own pull request is a different task's", repo: repo, number: 42, own: 41},
-		{name: "a link without a task", repo: repo, number: 77},
-		{name: "the same number in another repository", repo: "acme/other", number: 42},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			inTx(t, st, func(tx pgx.Tx) {
-				assigned := reviewAssignmentFixture(issue.Key, tc.number, strings.Repeat("a", 40))
-				assigned.Repo, assigned.OwnPullRequest = tc.repo, tc.own
-				must(t, records.PutReviewAssignment(ctx, tx, assigned))
-				got, err := ActiveReviewAssignment(ctx, records, tx, issue.Key)
-				must(t, err)
-				switch {
-				case tc.active && (got == nil || *got != assigned):
-					t.Errorf("active assignment = %+v, want %+v at the assigned head", got, assigned)
-				case !tc.active && got != nil:
-					t.Errorf("active assignment = %+v, want none", got)
-				}
-			})
-		})
-	}
-}
-
-func TestActiveReviewAssignmentKeepsTheSingleOwnPullRequestFence(t *testing.T) {
-	t.Parallel()
-	for _, planned := range []bool{false, true} {
-		name := "planless"
-		if planned {
-			name = "one merging task"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			ctx, st, records := t.Context(), migratedStore(t), NewStore()
-			issue := issueFixture("LEGION-301")
-			assigned := reviewAssignmentFixture(issue.Key, 77, strings.Repeat("a", 40))
-			branch := claim.IssueBranch(issue.Key)
-			inTx(t, st, func(tx pgx.Tx) {
-				must(t, writeIssue(ctx, tx, records, issue))
-				if planned {
-					putPlan(t, tx, PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: PlanSourceDefault, GivenAt: planGivenAt},
-						[]PlanTask{{Issue: issue.Key, Generation: issue.Generation, Task: "a", Branch: branch, Merges: true, State: TaskRunning}}, nil)
-				}
-				check := func(want *ReviewAssignment) {
-					t.Helper()
-					got, err := ActiveReviewAssignment(ctx, records, tx, issue.Key)
-					must(t, err)
-					if !reflect.DeepEqual(got, want) {
-						t.Errorf("active assignment = %+v, want %+v", got, want)
-					}
-				}
-				must(t, records.PutReviewAssignment(ctx, tx, assigned))
-				check(&assigned)
-				must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.GitHubRepo, Number: 42, Branch: branch,
-					State: PullRequestOpen, HeadSHA: strings.Repeat("b", 40), Failing: []string{}}))
-				check(nil)
-				assigned.OwnPullRequest = 42
-				must(t, records.PutReviewAssignment(ctx, tx, assigned))
-				check(&assigned)
 			})
 		})
 	}

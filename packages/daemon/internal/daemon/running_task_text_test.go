@@ -140,7 +140,8 @@ func TestALaterVersionChangesTheTextOfARunningTaskForEveryLaterStart(t *testing.
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		const one, two = "Text one", "Text two"
 		markdown := textPlan("a", "implementer reviewer", one) +
-			":::plan_task{#b needs=\"dispatch://" + r.key + "/artifact/plan-md#b-a\" merges=\"false\" steps=\"implementer:b-prep tester\"}\nText of b.\n:::\n"
+			":::plan_task{#b needs=\"dispatch://" + r.key + "/artifact/plan-md#b-a\" merges=\"false\" steps=\"implementer:b-prep tester\"}\n" +
+			prepareTaskText + "\n:::\n"
 		plan := r.document("plan.md", markdown)
 		r.registeredRunning(plan, 1)
 		r.openGate(phase.Implementing)

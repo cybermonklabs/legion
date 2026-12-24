@@ -103,7 +103,7 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 	if !completed && !receiptWritten {
 		return nil
 	}
-	return c.flow.WriteIssue(ctx, tx, *issue)
+	return c.store.PutStanding(ctx, tx, *issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
 }
 
 func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row) error {
