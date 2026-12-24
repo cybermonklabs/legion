@@ -59,8 +59,10 @@
   The NATS client, route and monitoring ports, the three route fronts (`dev-airlock-stands front`), the fault proxy, the control service and both listener HTTP sockets are kernel-chosen ports bound on loopback.
   All three members must name their routes at start, so each NATS member listens for routes on `127.0.0.1:-1`, reports its port in its log, and has its front, bound first, pointed at that port, while naming all three fronts in `routes`.
   No listener creates a bucket it copies, so once the cluster forms, `fixturebuckets -replicas 3` creates them on it before any listener starts (`fixturebuckets.log`).
-  The open listener starts once every member shows the listener's streams with their leaders and three replicas (`listener-streams.txt`).
+  The open listener starts once every member shows the listener's streams with their leaders and three replicas (`listener-streams.txt`): a member that has not yet applied a stream's create answers `stream not found`, which ends a listener's start.
   Session registration retries only the listener's retryable 503 answers, using its normal client pause within one live window or the driver's deadline.
+  Each relay holder of a case registers again with the same request every `contracts.SessionHeartbeat`, as a plugin session does, while its case is active: the listener leaves a consumer create that missed its bound to the session's next registration.
+  The listener's bearer and the broker account token are random values of the run, each in a file of mode 0600; the bearer reaches the listener as a `--setting` of its start and curl reads its header from a file, so no token is in the repository or in a process's arguments.
 
   `ROLE_PUBLISH_WORK` names build scratch; `ROLE_PUBLISH_EVIDENCE` names logs and verdicts (default `$ROLE_PUBLISH_WORK/evidence`).
   `ROLE_PUBLISH_GO_LOCK` names the shared Go lock.
