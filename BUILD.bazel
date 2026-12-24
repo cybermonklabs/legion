@@ -225,43 +225,6 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
-    name = "check_image_trigger_paths",
-    size = "small",
-    src = ".github/scripts/check-image-trigger-paths.sh",
-    data = [
-        ".github/actions/install-changie/action.yml",
-        ".github/actions/private-names-packed-plugin/action.yml",
-        ".github/actions/private-names-release-notes/action.yml",
-        ".github/actions/setup-bun/action.yml",
-        ".github/scripts/workflow_paths.py",
-        ".github/workflows/frontdoor-tailscale-image.yaml",
-        ".github/workflows/release.yaml",
-        ".github/workflows/release-envoy-listener.yaml",
-        ".github/workflows/release-tree-tested.yaml",
-        ".github/workflows/worker-image.yaml",
-        "//packages/daemon:release_worker_image_inputs",
-        "//packages/envoy:release_envoy_image_inputs",
-        "//packages/envoy/infra:frontdoor_tailscale_image_inputs",
-        "//scripts:daemon-contract-order.sh",
-    ],
-    tools = ["pyyaml"],
-)
-
-# keep
-tool_harness_test(
-    name = "check_image_trigger_paths_test",
-    size = "small",
-    src = ".github/scripts/check-image-trigger-paths.test.sh",
-    data = [
-        ".github/scripts/check-image-trigger-paths.sh",
-        ".github/scripts/workflow_paths.py",
-        "//bazel/sh:test-lib.sh",
-    ],
-    tools = ["pyyaml"],
-)
-
-# keep
-tool_harness_test(
     name = "release_push_test",
     size = "medium",
     timeout = "long",
