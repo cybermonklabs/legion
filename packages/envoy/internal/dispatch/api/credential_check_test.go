@@ -1897,8 +1897,10 @@ func (s *heldProofStore) holdNext(t *testing.T) (release func()) {
 // armed one check after that moment.
 //
 // Control: the verification admitting the answer that ended during the spend without asking again
-// (VerifyHeld and Recheck taking that answer's check as passed) answers both upgrades 101 while
-// the broker holds the socket's first check, and both subtests fail at their wait for the park.
+// (VerifyHeld and Recheck taking that answer's check as passed) answers both upgrades 101. The
+// first subtest fails at its wait for the park, while the broker holds the socket's first check;
+// the second, whose first check has no time left before its deadline to ask the broker, gives up
+// waiting for the ask.
 func TestABrokerSocketWhoseKeptAnswerEndsDuringItsUpgradesSpendIsCheckedAtOnce(t *testing.T) {
 	t.Parallel()
 	const check = time.Second

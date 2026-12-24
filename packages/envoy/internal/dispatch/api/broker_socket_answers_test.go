@@ -112,7 +112,8 @@ func TestABrokerInitialUpgradeRefusesAnAnswerThatExpiredOnItsWay(t *testing.T) {
 // seconds after the send, and the broker holds it until the clock reaches that expiry, or a
 // quarter second past it.
 //
-// Control: Verifier.live with no check of the answer's deadline admits both upgrades.
+// Control: Verifier.live with no check of the answer's deadline, and Verifier.Recheck admitting the
+// second answer without its check, admit both upgrades. Either check alone refuses them.
 func TestABrokerFreshUpgradeRefusesAnAnswerThatExpiredOnItsWay(t *testing.T) {
 	t.Parallel()
 	const check = 4 * time.Second
