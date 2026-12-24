@@ -283,6 +283,7 @@ func TestBlockerMergeWindowChangesWhenABranchPullCloses(t *testing.T) {
 }
 
 func TestBlockerMergeStoreFencesReadsAndAcceptances(t *testing.T) {
+	t.Parallel()
 	ctx, st := t.Context(), migratedStore(t)
 	const project, dependent, blocker = "LEGION", "LEGION-21", "LEGION-22"
 	at := time.Unix(500, 0).UTC()

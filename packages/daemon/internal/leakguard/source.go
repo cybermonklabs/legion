@@ -156,7 +156,7 @@ func (s *Source) read(ctx context.Context, tag string, bound time.Duration) (Ser
 		return Served{}, refused(Cause(what, nil), nil)
 	}
 	in := &bodyRead{r: response.Body}
-	body, manifest, err := PackTarballManifest(in)
+	body, manifest, err := PackTarballManifest(tag, in)
 	if err != nil {
 		if ctx.Err() != nil {
 			return Served{}, s.readFailure(ctx, tag, bound, err)

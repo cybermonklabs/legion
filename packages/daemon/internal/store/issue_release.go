@@ -301,7 +301,11 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
 	var decision ReleaseDecision
-	err := TransactScoped(ctx, s.pool, "issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	mode := pgx.ReadOnly
+	if commit != nil {
+		mode = pgx.ReadWrite
+	}
+	err := transactScoped(ctx, s.pool, "issue release", treelock.Exclusive(), mode, func(ctx context.Context, tx pgx.Tx) error {
 		decision = ReleaseDecision{}
 		if commit != nil {
 			if _, err := tx.Exec(ctx, `select 1 from issue_releases where project = $1 and issue = $2 for update`,

@@ -12,6 +12,7 @@ import (
 )
 
 func TestSessionHeldReadsTheHoldsOfItsClaim(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	holder := claim.Token("legion-legion-LEGION-208-implementer")
@@ -43,6 +44,7 @@ func TestSessionHeldReadsTheHoldsOfItsClaim(t *testing.T) {
 }
 
 func TestAFailedSessionHeldReadLeavesTheFactUsable(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	holder := claim.Token("legion-legion-LEGION-208-implementer")

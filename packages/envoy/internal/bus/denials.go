@@ -13,7 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 var publishRefusal = regexp.MustCompile(`Publish to ("(?:[^"\\]|\\.)*")`)
@@ -34,10 +34,6 @@ func unloggedPublishRefusals(record func(*nats.Conn, error)) nats.Option {
 	}
 }
 
-// RefusedPublishSubject is the subject err names the server's refusal of a publish to, unquoted
-// (publishRefusal), and whether err is such a refusal: the violation a connection reports, or an
-// error that carries its text, as ErrPublishDenied does (deniedPublishError). A refusal whose
-// subject does not unquote is none.
 func RefusedPublishSubject(err error) (string, bool) {
 	match := publishRefusal.FindStringSubmatch(err.Error())
 	if match == nil {

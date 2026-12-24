@@ -141,11 +141,11 @@ func TestNewRefusesAPaneVariableThatMovesSessionsOrHoldsAPassword(t *testing.T) 
 }
 
 func refusedPaneVariables(env map[string]string, providerKeys []string) error {
-	return CheckOperatorNames(nil, paneuser.Account{}, env, providerKeys, true)
+	return CheckOperatorNames(nil, paneuser.Account{}, env, providerKeys, true, false)
 }
 
 func refusedProviderKeys(names ...string) error {
-	return CheckOperatorNames(nil, paneuser.Account{}, nil, names, true)
+	return CheckOperatorNames(nil, paneuser.Account{}, nil, names, true, false)
 }
 
 func TestAProviderKeyThePaneWouldCarryIsRefusedAtBoot(t *testing.T) {
@@ -197,7 +197,7 @@ func TestAProviderKeyThePaneWouldCarryIsRefusedAtBoot(t *testing.T) {
 		{name: "SUDO_HOME with no pane user", key: "SUDO_HOME"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CheckOperatorNames(environ, tc.account, tc.paneEnv, []string{tc.key}, true)
+			err := CheckOperatorNames(environ, tc.account, tc.paneEnv, []string{tc.key}, true, false)
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("CheckOperatorNames = %v, want no refusal", err)
@@ -217,10 +217,10 @@ func TestPaneVariablesOfThePaneUsersAccountAreRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			paneEnv := map[string]string{name: "/srv/panes"}
 			want := "tmux runtime: pane variable " + name + " is one the runtime sets on every pane itself"
-			if err := CheckOperatorNames(nil, account, paneEnv, nil, true); err == nil || err.Error() != want {
+			if err := CheckOperatorNames(nil, account, paneEnv, nil, true, false); err == nil || err.Error() != want {
 				t.Errorf("CheckOperatorNames under a pane user = %v, want %q", err, want)
 			}
-			if err := CheckOperatorNames(nil, paneuser.Account{}, paneEnv, nil, true); err != nil {
+			if err := CheckOperatorNames(nil, paneuser.Account{}, paneEnv, nil, true, false); err != nil {
 				t.Errorf("CheckOperatorNames with no pane user = %v, want no refusal", err)
 			}
 		})

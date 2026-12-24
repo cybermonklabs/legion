@@ -149,7 +149,7 @@ func TestRunRefusesAConfigurationItCannotSuperviseUnder(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
-			err := run(ctx, cfg, quietLogger(), o)
+			err := run(ctx, cfg, quietLogger(), bootEnviron(cfg, o))
 
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("run = %v, want a refusal naming %q", err, want)
@@ -1323,9 +1323,7 @@ func putClaim(t *testing.T, cfg config.Config, c supervise.Claim) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateTestStore(t, ctx, cfg.PostgresDSN, st)
 	if _, err := st.OpenTreeLifecycle(ctx, c.Project, c.Tree, treelifecycle.AuthorityOperator); err != nil {
 		t.Fatalf("admit the tree of %s: %v", c.Token, err)
 	}

@@ -12,6 +12,7 @@ import (
 )
 
 func TestNameAgentsGivesOneNameToEachAgentAndKeepsAKeysName(t *testing.T) {
+	t.Parallel()
 	steps := []PlanStep{
 		{Task: "t", Position: 1, Role: "implementer", AgentKey: "a"},
 		{Task: "t", Position: 2, Role: "tester", AgentKey: "a"},
@@ -85,6 +86,7 @@ func TestAStepWhosePlaceHeldNoNameIsNamedForItsRole(t *testing.T) {
 }
 
 func TestAKeyKeepsItsNameWhenALaterVersionGivesItsRoleToAFreshStep(t *testing.T) {
+	t.Parallel()
 	v1 := NameAgents(nil, nil, nil, []PlanStep{
 		{Task: "t", Position: 1, Role: "implementer", AgentKey: "a"},
 		{Task: "t", Position: 2, Role: "tester", AgentKey: "a"},
@@ -107,6 +109,7 @@ func TestAKeyKeepsItsNameWhenALaterVersionGivesItsRoleToAFreshStep(t *testing.T)
 }
 
 func TestASecondAgentOfOneRoleGetsANameOfItsOwn(t *testing.T) {
+	t.Parallel()
 	steps := []PlanStep{
 		{Task: "t", Position: 1, Role: "implementer"},
 		{Task: "t", Position: 2, Role: "reviewer"},
@@ -136,6 +139,7 @@ func TestASecondAgentOfOneRoleGetsANameOfItsOwn(t *testing.T) {
 }
 
 func TestTwoKeysThatHeldOneNameInTurnGetTwoNames(t *testing.T) {
+	t.Parallel()
 	earlier := []PlanStep{
 		{Generation: 1, Task: "t", Position: 1, Role: "implementer", AgentKey: "a", Agent: "implementer"},
 		{Generation: 1, Task: "t", Position: 2, Role: "reviewer", Agent: "reviewer"},
@@ -162,6 +166,7 @@ func TestTwoKeysThatHeldOneNameInTurnGetTwoNames(t *testing.T) {
 }
 
 func TestANameAKeyHeldIsKeptForThatKey(t *testing.T) {
+	t.Parallel()
 	v1 := NameAgents(nil, nil, nil, []PlanStep{
 		{Generation: 1, Task: "a", Position: 1, Role: "implementer", AgentKey: "k"},
 		{Generation: 1, Task: "a", Position: 2, Role: "reviewer"},
@@ -210,6 +215,7 @@ func TestANameAKeyHeldIsKeptForThatKey(t *testing.T) {
 }
 
 func TestANameWhoseClaimHoldsAKeysSessionIsKeptForThatKey(t *testing.T) {
+	t.Parallel()
 	token := func(name claim.Agent) claim.Token {
 		got, err := claim.AgentToken("legion", "LEGION-208", name)
 		if err != nil {
@@ -254,6 +260,7 @@ func TestANameWhoseClaimHoldsAKeysSessionIsKeptForThatKey(t *testing.T) {
 }
 
 func TestAKeyDoesNotTakeANameAnotherKeyHeldAfterItInRowsOfTheReleaseBefore(t *testing.T) {
+	t.Parallel()
 	earlier := []PlanStep{
 		{Generation: 1, Task: "t", Position: 1, Role: "implementer", AgentKey: "a", Agent: "implementer"},
 		{Generation: 1, Task: "t", Position: 2, Role: "reviewer", Agent: "reviewer"},
@@ -281,6 +288,7 @@ func TestAKeyDoesNotTakeANameAnotherKeyHeldAfterItInRowsOfTheReleaseBefore(t *te
 }
 
 func TestANumberedNameOnlyAgentsWithNoKeyHeldIsGivenAgain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		key  string
@@ -308,6 +316,7 @@ func TestANumberedNameOnlyAgentsWithNoKeyHeldIsGivenAgain(t *testing.T) {
 }
 
 func TestAnAgentPassesOverANameAnotherRoleHeld(t *testing.T) {
+	t.Parallel()
 	steps := func(task string, words ...string) []PlanStep {
 		named := make([]PlanStep, len(words))
 		for i, word := range words {
@@ -357,6 +366,7 @@ func TestAnAgentPassesOverANameAnotherRoleHeld(t *testing.T) {
 }
 
 func TestAStepWithNoKeyTakesANameWhereItsPlacesRowHoldsNone(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		earlier [2]claim.Agent
@@ -390,6 +400,7 @@ func TestAStepWithNoKeyTakesANameWhereItsPlacesRowHoldsNone(t *testing.T) {
 }
 
 func TestAStepNamesTheAgentItsRowHolds(t *testing.T) {
+	t.Parallel()
 	if got := (PlanStep{Role: "reviewer"}).AgentName(); got != "" {
 		t.Errorf("AgentName = %q, want none: the row names no agent", got)
 	}
@@ -419,6 +430,7 @@ func agentNames(named []PlanStep) []claim.Agent {
 }
 
 func TestAKeyOfALaterGenerationTakesNoNameAnEarlierKeyHeld(t *testing.T) {
+	t.Parallel()
 	first := ofGeneration(1, NameAgents(nil, nil, nil, []PlanStep{
 		{Task: "t", Position: 1, Role: "implementer", AgentKey: "a"},
 		{Task: "t", Position: 2, Role: "tester"},
@@ -460,6 +472,7 @@ func TestANameOnlyTheRecordHoldsIsTheKeys(t *testing.T) {
 }
 
 func TestAKeysNameIsItsNewestAcrossGenerations(t *testing.T) {
+	t.Parallel()
 	first := ofGeneration(1, NameAgents(nil, nil, nil, []PlanStep{
 		{Task: "t", Position: 1, Role: "tester", AgentKey: "a"},
 		{Task: "t", Position: 2, Role: "implementer"},
@@ -518,6 +531,7 @@ func TestADroppedKeysNameIsTakenByNoOtherAgent(t *testing.T) {
 }
 
 func TestTheOwnersEarlierRowsNameNoAgent(t *testing.T) {
+	t.Parallel()
 	earlier := ofGeneration(1, NameAgents(nil, nil, nil, []PlanStep{
 		{Task: "t", Position: 1, Role: "implementer"},
 		{Task: "t", Position: 2, Role: "acceptance", AgentKey: "owner"},
@@ -567,6 +581,7 @@ func TestTheClaimAStartRunsAPlannedStepOnIsTheTokenOfTheNameItsClaimRunsOn(t *te
 }
 
 func TestANameWhoseClaimHoldsAnotherRoleIsNotGivenToAnAgentOfALongRole(t *testing.T) {
+	t.Parallel()
 	a, b := strings.Repeat("r", 30)+"-a", strings.Repeat("r", 30)+"-b"
 	cut := claim.Agent(strings.Repeat("r", 30) + "-2")
 	if claim.NumberedAgentName(claim.Role(a), 2) != cut || claim.NumberedAgentName(claim.Role(b), 2) != cut {
@@ -605,6 +620,7 @@ func TestANameWhoseClaimHoldsAnotherRoleIsNotGivenToAnAgentOfALongRole(t *testin
 }
 
 func TestANameTheLastingRecordHoldsForAKeyIsKeptForThatKey(t *testing.T) {
+	t.Parallel()
 	held := []KeyName{{Name: "implementer", AgentKey: "k", Generation: 1}}
 	v2 := NameAgents(nil, held, nil, []PlanStep{
 		{Generation: 1, Task: "a", Position: 1, Role: "implementer"},

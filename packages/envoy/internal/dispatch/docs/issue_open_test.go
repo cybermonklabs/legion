@@ -84,6 +84,22 @@ func connectWithScope(t *testing.T, serverURL, artifactID, login, scope, text st
 	return requireScopeAndText(t, connectPeer(t, serverURL, artifactID, login), login, scope, text)
 }
 
+func connectCurrentPage(t *testing.T, database *store.Store, serverURL, artifactID, login, scope, text string) *docstest.Peer {
+	t.Helper()
+	peer := docstest.Dial(t, currentPageURL(t, database, serverURL, artifactID),
+		http.Header{"X-Dispatch-User": []string{login}}, artifactID, crdt.New())
+	return requireScopeAndText(t, peer, login, scope, text)
+}
+
+func currentPageURL(t *testing.T, database *store.Store, serverURL, artifactID string) string {
+	t.Helper()
+	deletes, _, err := readDeletes(context.Background(), database.Pool, artifactID)
+	if err != nil {
+		t.Fatalf("read the count of deletes of %s: %v", artifactID, err)
+	}
+	return countedSocketURL(serverURL, artifactID, strconv.FormatInt(deletes, 10))
+}
+
 func requireScopeAndText(t *testing.T, peer *docstest.Peer, login, scope, text string) *docstest.Peer {
 	t.Helper()
 	granted, err := peer.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion()))
@@ -754,6 +770,7 @@ func awaitConnectedBrowser(t *testing.T, dialed <-chan dialedBrowser, login stri
 	return &docstest.Peer{Peer: connected.peer}
 }
 
+// close alone (roomInstance.refusedAppendClose, refuseClosedIssueAppend); the three after it
 func TestABurstOfRefusedKeystrokesClosesItsRoomOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

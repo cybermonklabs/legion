@@ -9,17 +9,11 @@ import (
 
 const AwaitingChildren Phase = "awaiting_children"
 
-const (
-	TaskHeldForChildren  TaskState = "held_for_children"
-	TaskAwaitingChildren TaskState = "awaiting_children"
-)
+const TaskAwaitingChildren TaskState = "awaiting_children"
 
 const EffectAwaitChildren EffectKind = "await_children"
 
-const (
-	NoticeRetroHeld        = "retro-held"
-	NoticeAwaitingChildren = "awaiting-children"
-)
+const NoticeAwaitingChildren = "awaiting-children"
 
 type ChildrenWait struct {
 	Owner    string
@@ -35,88 +29,33 @@ type OpenChild struct {
 	Cycle  string
 }
 
-type RestingRoot struct {
-	Key   string
-	Steps []string
-	Phase Phase
-}
-
 const (
 	signOffChildInWorkflow = "SIGNOFF_CHILD_IN_WORKFLOW"
-	signOffRestingRoot     = "SIGNOFF_RESTING_ROOT_IN_WORKFLOW"
 	signOffChildOpen       = "SIGNOFF_CHILD_OPEN"
 )
 
-type retroHold struct {
-	code   string
-	names  string
-	before string
-}
-
 func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, reason string, ended Notice) bool {
+	if !st.childrenHold(t, ended.Phase) {
+		return false
+	}
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	if hold, ok := retroHoldOf(st.s, t); ok {
-		t.RetroHeldMovedBack = movedBack
-		st.holdRetro(ti, t, hold, ended)
-		return true
-	}
-	if st.childrenHold(t, ended.Phase) {
-		st.awaitChildren(ti, t, movedBack, carried, reason, ended)
-		return true
-	}
-	if _, at := heldBefore(t); at && t.RetroHeldTold != nil {
-		t.RetroHeldTold = nil
-		st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	}
-	return false
+	st.awaitChildren(ti, t, movedBack, carried, reason, ended)
+	return true
 }
 
-func retroHoldOf(s State, t Task) (retroHold, bool) {
-	before, at := heldBefore(t)
-	if !at {
-		return retroHold{}, false
-	}
+func acceptanceHoldOf(s State) (code, names string, holds bool) {
 	switch {
 	case len(s.Beneath) > 0:
-		return retroHold{code: signOffChildInWorkflow, names: strings.Join(s.Beneath, ", "), before: before}, true
-	case len(s.Resting) > 0:
-		return retroHold{code: signOffRestingRoot, names: restingNames(s.Resting), before: before}, true
+		return signOffChildInWorkflow, strings.Join(s.Beneath, ", "), true
 	case len(s.OpenChildren) > 0:
-		return retroHold{code: signOffChildOpen, names: openChildNames(s.OpenChildren), before: before}, true
+		return signOffChildOpen, openChildNames(s.OpenChildren), true
 	}
-	return retroHold{}, false
-}
-
-func heldBefore(t Task) (string, bool) {
-	switch t.Line[t.At-1].Phase {
-	case Retro:
-		return heldBeforeRetro, true
-	case Merging:
-		if !slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Retro }) {
-			return heldBeforeMerge, true
-		}
-	}
-	return "", false
-}
-
-func (st *stepping) holdRetro(ti int, t Task, hold retroHold, ended Notice) {
-	t.State = TaskHeldForChildren
-	tells := !slices.Contains(t.RetroHeldTold, hold.code)
-	if tells {
-		t.RetroHeldTold = append(slices.Clone(t.RetroHeldTold), hold.code)
-		slices.Sort(t.RetroHeldTold)
-	}
-	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	st.tellEnded(ended)
-	if tells {
-		st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticeRetroHeld, Task: t.ID, Place: t.At,
-			Role: Implementer, Phase: Retro, Why: retroHeldWords(st.s.Issue, hold, t.RetroHeldMovedBack)}})
-	}
+	return "", "", false
 }
 
 func (st *stepping) childrenHold(t Task, from Phase) bool {
 	s := st.s
-	merged := s.PullRequest.State == PullRequestMerged && !s.PullRequest.MergedIntoIssueBase
+	merged := s.PullRequest.State == PullRequestMerged
 	return len(s.OpenChildren) > 0 && openChildHolds(from) && openChildHolds(t.Line[t.At-1].Phase) && !merged &&
 		s.ChildrenWait.Start == "" && len(s.Tasks) <= 1
 }

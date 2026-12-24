@@ -31,7 +31,7 @@ func firstLineOfPiece(piece string, origins text.Origins) string {
 	return mentions.HeadRefsOfPiece(contracts.FirstNonEmptyLine(piece), firstLineRunes, "…", origins)
 }
 
-func itemExcerpt(body string, origins text.Origins) string {
+func ItemExcerpt(body string, origins text.Origins) string {
 	return mentions.HeadRefs(body, excerptRunes, "", origins)
 }
 

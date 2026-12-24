@@ -15,6 +15,7 @@ import (
 const stepRecordID = "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b"
 
 func TestAStepRecordKeepsWhatItOmitsApartFromWhatItWritesEmpty(t *testing.T) {
+	t.Parallel()
 	started := time.Date(2026, 11, 16, 23, 0, 0, 123456789, time.UTC)
 	ended := started.Add(time.Hour)
 	session, model, result, report := "ses-1", "anthropic/claude-opus-5", "failed", "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
@@ -145,6 +146,7 @@ func stepRecordFields(r StepRecord) string {
 }
 
 func TestAStepRecordWithoutItsIDOrIdentityIsRefusedWhereItIsQueued(t *testing.T) {
+	t.Parallel()
 	whole := StepRecord{ID: stepRecordID, Task: "default", Step: 2, Kind: "step", Role: "implementer",
 		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Generation: 1}
 	if _, err := NewOutboxRow("LEG-1", whole, time.Now()); err != nil {
@@ -179,6 +181,7 @@ func TestAStepRecordWithoutItsIDOrIdentityIsRefusedWhereItIsQueued(t *testing.T)
 }
 
 func TestARetrosRatingIsTakenWithItsReasonOrNotAtAll(t *testing.T) {
+	t.Parallel()
 	retro := StepRecord{ID: stepRecordID, Task: "default", Step: 0, Kind: "retro", Role: "implementer", Type: "",
 		Agent: "legion-leg-leg-1-implementer", Generation: 1}
 	identity := `{"id":"` + stepRecordID + `","task":"default","step":0,"kind":"retro","role":"implementer","type":"",` +
@@ -230,6 +233,7 @@ func TestARetrosRatingIsTakenWithItsReasonOrNotAtAll(t *testing.T) {
 }
 
 func TestAStepRecordsExperimentIsTakenWithItsVariantOrNotAtAll(t *testing.T) {
+	t.Parallel()
 	start := StepRecord{ID: stepRecordID, Task: "default", Step: 2, Kind: "step", Role: "implementer",
 		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Generation: 1}
 	identity := `{"id":"` + stepRecordID + `","task":"default","step":2,"kind":"step","role":"implementer",` +
@@ -287,6 +291,7 @@ func TestAStepRecordsExperimentIsTakenWithItsVariantOrNotAtAll(t *testing.T) {
 }
 
 func TestAStepRecordsPullRequestIsTakenWithItsNumberOrNotAtAll(t *testing.T) {
+	t.Parallel()
 	start := StepRecord{ID: stepRecordID, Task: "default", Step: 2, Kind: "step", Role: "implementer",
 		Type: "implementation", Agent: "legion-leg-leg-1-implementer", Generation: 1}
 	identity := `{"id":"` + stepRecordID + `","task":"default","step":2,"kind":"step","role":"implementer",` +
@@ -355,6 +360,7 @@ func TestAStepRecordsPullRequestIsTakenWithItsNumberOrNotAtAll(t *testing.T) {
 const planRecordID = "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e"
 
 func TestAPlanRecordKeepsItsTasksInOrderThroughTheOutbox(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		plan    func() PlanRecord
@@ -427,6 +433,7 @@ func TestAPlanRecordKeepsItsTasksInOrderThroughTheOutbox(t *testing.T) {
 }
 
 func TestAPlanRecordWithoutItsIDIsRefusedWhereItIsQueued(t *testing.T) {
+	t.Parallel()
 	whole := PlanRecord{ID: planRecordID, Generation: 1, Source: "default", Tasks: []PlanRecordTask{{ID: "default", Steps: []string{"planner"}}}}
 	if _, err := NewOutboxRow("LEG-1", whole, time.Now()); err != nil {
 		t.Fatalf("the whole plan was refused: %v", err)

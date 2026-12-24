@@ -1,0 +1,82 @@
+["packages/claude-envoy/tests/answers-claude.test.ts","compaction: after `/compact` in stream-json, the next Messages request carries the list"]	240
+["packages/claude-envoy/tests/answers-claude.test.ts","over NATS","real mod link: a configuration directory too deep for the socket links under the home, and a NATS Send's row reaches the router"]	150
+["packages/claude-envoy/tests/answers-claude.test.ts","over NATS","real references: Claude real terminal take survives 74h in fresh and cached old-cut hook lists, then production cleanup after 32 untouched days removes only its reference"]	150
+["packages/claude-envoy/tests/answers-claude.test.ts","over NATS","real references: Legion bridge inbox, Aside, slash command and BTW each become eligible in a later real hook list [requires LEGION_TEST_LEGION]"]	150
+["packages/claude-envoy/tests/answers-claude.test.ts","over NATS","real references: a NATS Send held in the accept queue stays out of the first SubagentStart list until the parent actually takes it"]	150
+["packages/claude-envoy/tests/answers-claude.test.ts","over NATS","real references: a NATS Send to the session's role, taken as a card, stays out of a SubagentStart list until its take and reaches a later one"]	150
+["packages/claude-envoy/tests/answers-claude.test.ts","over NATS","real references: a released Claude reader ignores targeted metadata and preserves the same field-absent response"]	150
+["packages/claude-envoy/tests/answers-claude.test.ts","over NATS","real references: a still-running slash command remains excluded until its final reply, even when the fixed-cut item still reads not_known"]	150
+["packages/claude-envoy/tests/answers-claude.test.ts","over NATS","real references: rollout keeps legacy rows not handled attempts, final command marks, old-server items and capped asOf lists"]	150
+["packages/claude-envoy/tests/answers-claude.test.ts","over NATS","real references: same-id resume holds NATS Send and issue card until the first list, then terminal rows reach a later SubagentStart list"]	150
+["packages/claude-envoy/tests/answers-claude.test.ts","resume: `claude -p --resume <id>` carries the list as it reads at the resume"]	180
+["packages/claude-envoy/tests/answers-claude.test.ts","startup: the first Messages request of `claude -p` carries the list"]	120
+["packages/claude-envoy/tests/answers-claude.test.ts","subagent: the subagent's first Messages request carries the list, read for the parent's session"]	120
+["packages/claude-envoy/tests/codex-real-terminal.test.ts","the Codex plugin on the real Codex binary","over NATS","real references: Codex idle queue and end-turn sweep require actual transcript user takes before the later SessionStart list"]	150
+["packages/claude-envoy/tests/codex-real-terminal.test.ts","the Codex plugin on the real Codex binary","over NATS","real references: an idle codex --no-daemon terminal whose rollout left its path takes an Envoy message as a new turn"]	150
+["packages/claude-envoy/tests/codex-real.test.ts","the Codex plugin on the real Codex binary","SessionStart records the session; a waiting message reaches the running turn at its next tool call"]	150
+["packages/claude-envoy/tests/codex-real.test.ts","the Codex plugin on the real Codex binary","Stop continues the turn once with the reminder and MCP tool guidance when a 25-hour ask is open"]	120
+["packages/claude-envoy/tests/codex-real.test.ts","the Codex plugin on the real Codex binary","a side question runs in an ephemeral fork with the plugin off and leaves the session's transcript alone"]	120
+["packages/claude-envoy/tests/codex-real.test.ts","the Codex plugin on the real Codex binary","over NATS","real references: Codex Aside, slash-command refusal and BTW side reply survive a later SessionStart list"]	150
+["packages/claude-envoy/tests/codex-real.test.ts","the Codex plugin on the real Codex binary","over NATS","real references: Codex preserves old-server message items and only final command marks bypass an absent take"]	150
+["packages/claude-envoy/tests/codex-real.test.ts","the Codex plugin on the real Codex binary","over NATS","real references: Codex real take survives 74h in fresh and cached old-cut hook lists, then production cleanup after 32 untouched days removes only its reference"]	150
+["packages/claude-envoy/tests/codex-real.test.ts","the Codex plugin on the real Codex binary","over NATS","real references: Codex resume excludes a Send really received into the preceding turn's inbox but never taken"]	150
+["packages/claude-envoy/tests/codex-real.test.ts","the Codex plugin on the real Codex binary","over NATS","real references: a NATS Send to the session's role, taken as a PostToolUse card, stays out of a resume's SessionStart list until its take and reaches a later one"]	150
+["packages/claude-envoy/tests/codex-real.test.ts","the Codex plugin on the real Codex binary","over NATS","real references: a released Codex reader ignores targeted metadata and preserves the same field-absent response"]	150
+["packages/claude-envoy/tests/codex-real.test.ts","the Codex plugin on the real Codex binary","over NATS","real references: actual Codex PostToolUse hook and MCP writer overlap across an old-format turns rewrite; a fresh reader retains both takes"]	150
+["packages/claude-envoy/tests/codex-real.test.ts","the Codex plugin on the real Codex binary","over NATS","real references: same-id stopped/resume NATS barrier, PostToolUse Send and targeted issue card, then a later SessionStart list"]	150
+["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","PostToolUse fires for the model's own tool call and for no call the hook itself makes"]	180
+["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","a background subagent that finished inside its turn is reported as background work until its result starts the next turn"]	180
+["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","a backgrounded command that finished inside its turn is reported as background work until its result starts the next turn"]	180
+["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","a role loads a community skill by its package's plugin name, and a skill's script runs its sibling skill's script by its path"]	180
+["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","a turn that ends with a background task running earns no reminder, and the task's result starts the next turn, which is reminded"]	180
+["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","each role loads its own generated plugins: the skills of its row under each source's own plugin name, and no question tool"]	180
+["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","the generated hook entries arm on the real binary: a Stop answered with a block carries the reminder into one more turn of the same session"]	180
+["packages/claude-envoy/tests/legion-phase-hook-claude.test.ts","the tester's row loads ce-dogfood and the implementer's row refuses it"]	180
+["packages/claude-envoy/tests/open-asks-hook.test.ts","a DISPATCH_TOKEN_FILE with no DISPATCH_URL names the lost URL and still where the old file belongs"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","a SessionStart carrying a session title records it, and one carrying none removes it"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","a hook whose credential is traded at the broker by a Compute Engine machine's metadata server (metadata), the first service never answering, waits on nothing but that route's bounds"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","a hook whose credential is traded at the broker by a person signed in on the machine, the first service never answering, waits on nothing but that route's bounds"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","a hook whose credential is traded at the broker by a pod's projected token (kubernetes), the first service never answering, waits on nothing but that route's bounds"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","a hook whose credential is traded at the broker by a workload identity pool (pool), the first service never answering, waits on nothing but that route's bounds"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","a hook whose jj and Dispatch answer at once writes its summary with no start or wait beyond theirs"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","a hook whose jj and Dispatch read each run out their time waits on exactly those two, each to its bound"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","a hook whose jj and token command each run out their time waits on exactly those two, each to its bound"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","a machine with no Dispatch configured and no Legion pane: the hook ends with no start and no timed wait"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","a profile with no envoy.json whose old file the hook names, in a session with an env file: the hook ends with no start and no timed wait"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","a summary larger than a pipe holds arrives whole before the hook ends its process"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","adds nothing to context when Dispatch is not configured"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","every place the open-asks hook's code can wait on a process, a fetch, a socket or a stream carries a bound the census sees, or a reviewed one"]	240
+["packages/claude-envoy/tests/open-asks-hook.test.ts","gives up on a jj that never answers, keeping the other exports and the summary"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","hands on the CLAUDE_CONFIG_DIR envoy.json, single-quoted so the shell reads the path as written"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","input with no session id, which the hook throws on: the hook ends with no start and no timed wait"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","keeps one JJ_CONFIG export, naming the chain this run resolved, when the same id runs again"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","keeps the session's own export when a later run of the same id has no jj to answer"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","names Claude Code as the dispatch host and hands on the session's envoy.json in CLAUDE_ENV_FILE, after whatever other hooks wrote"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","names a checkout's unread .opencode/envoy.json and still summarises the asks from the user file's server"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","names an unreachable Dispatch whose password holds an '@' by no part of the password"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","reads and hands on Claude Code's own envoy.json, never the ENVOY_CONFIG_FILE or omp profile it inherited"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","reports an unreachable Dispatch as unavailable, still exits 0, and still records the session id"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","says nothing of the unread old user file when a checkout's enabled: false turns Dispatch off"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","single-quotes the chain, so a shell sourcing the file reads a state directory path whole"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","summarises a missing Claude profile file with where its unread old file belongs"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","summarises the session's open asks into context and records the session id for its Claude process"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","the Codex session-start hook names itself to Dispatch as its program and release"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","the Codex session-start hook sends the broker nothing, and its host's kill while it waits on the reader leaves the device login whole"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","the census sees each child a script starts through node:child_process"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","the hook's start-up and its jj, token command and Dispatch bounds end inside the timeout hooks.json gives open-asks"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","the open-asks hook names itself to Dispatch as its program and release"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","the open-asks hook sends the broker nothing, and its host's kill while it waits on the reader leaves the device login whole"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","the open-asks hook takes no open asks a reader read before the hook started"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","the open-asks hook whose read uses the device login prints its summary line and exits 0 where the reader cannot run"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","under a token that carries a cut, an ask whose person the answer left out is asked of a person left out at the cut"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","with a relative XDG_CONFIG_HOME, hands on no envoy.json, says why Dispatch is unavailable, and still exits 0"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","writes no environment line anywhere when Claude Code names no env file"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","writes no overlay and no JJ_CONFIG for a session that is no Legion pane"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","writes the host and envoy.json lines once however many SessionStarts write the same env file"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","writes the pane's JJ_EMAIL into the duplicate template's author test"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","writes the pane's attribution overlay and exports the chain layering it over jj's own config"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","writes the pane's role after the session line, in the unscoped table and the scoped one"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","writes the session line alone when the daemon named no issue key"]	150
+["packages/claude-envoy/tests/open-asks-hook.test.ts","writes the session line alone when the pane names no workspace"]	150
+["packages/claude-envoy/tests/stop-open-asks-claude.test.ts","stop-open-asks on the real Claude Code binary","a 25-hour ask continues the turn once with its age, makes no read on stop_hook_active, stays quiet at T+24h-1s and prompts again at T+24h"]	150
+["packages/claude-envoy/tests/stop-open-asks-claude.test.ts","stop-open-asks on the real Claude Code binary","a young ask earns no continuation"]	150

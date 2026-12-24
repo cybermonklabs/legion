@@ -127,7 +127,6 @@ func TestAStepThatReadsAPullRequestWaitsForAnImplementer(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	r.testerFirstRefused()
-	r.unattestedRefused("implementer", "planner")
 
 	r.givePlan("implementer", "planner", "tester")
 	r.openGate(phase.Implementing)
@@ -172,25 +171,6 @@ func (r *ownerStepsRig) testerFirstRefused() string {
 		t.Fatalf("the refused plan left %d plan rows on %s, want none", rows, r.key)
 	}
 	return body
-}
-
-func (r *ownerStepsRig) unattestedRefused(steps ...string) {
-	t := r.t
-	t.Helper()
-	status, body := r.registerPlan(r.document("unattested.md", planOf(steps...)), 1)
-	var refusal api.PlanRefusal
-	if status == http.StatusConflict {
-		if err := json.Unmarshal([]byte(body), &refusal); err != nil {
-			t.Fatalf("decode the refusal of register_plan %q: %v", body, err)
-		}
-	}
-	want := []api.PlanReason{unattestedReason}
-	if status != http.StatusConflict || refusal.Code != "PLAN_REFUSED" || !slices.Equal(refusal.Reasons, want) {
-		t.Fatalf("register_plan of the plan `%s` = %d %s, want 409 PLAN_REFUSED with the one reason %+v", strings.Join(steps, " "), status, body, want)
-	}
-	if rows := r.planRows(); rows != 0 {
-		t.Fatalf("the refused plan left %d plan rows on %s, want none", rows, r.key)
-	}
 }
 
 func (r *ownerStepsRig) pullRequest() *record.PullRequest {

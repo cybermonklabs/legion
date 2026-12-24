@@ -11,6 +11,7 @@ import (
 )
 
 func TestDispatchPriorityReadsDispatchsFourLevelsAndNone(t *testing.T) {
+	t.Parallel()
 	level := func(n int) *int { return &n }
 	for _, tc := range []struct {
 		name  string
@@ -43,6 +44,7 @@ func TestDispatchPriorityReadsDispatchsFourLevelsAndNone(t *testing.T) {
 }
 
 func TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -98,6 +100,7 @@ func TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel(t *testing.T) {
 }
 
 func TestLevelIsTheLevelDispatchPriorityRead(t *testing.T) {
+	t.Parallel()
 	for _, level := range []*int{nil, new(0), new(1), new(2), new(3)} {
 		priority, read := DispatchPriority(level)
 		if !read {

@@ -266,8 +266,7 @@ func noReaderRecord(t *testing.T, write func(context.Context, *testing.T, *noRea
 func pauseThroughTheService(t *testing.T) (*store.Pool, func(context.Context) error) {
 	t.Helper()
 	r := newPauseRig(t, claim.RoleArchitect)
-	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
-		WorkerWakesPerMinute: 8}
+	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}}}
 	service, err := pause.New(pause.Options{Store: r.st, Records: record.NewStore(), Project: "LEGION", Config: capable, Log: quietLogger()})
 	if err != nil {
 		t.Fatal(err)
@@ -345,9 +344,6 @@ var writerRows = []writerRow{
 			Obligation: record.ObligationRef{Kind: "work", Subject: barrierClaim.Issue, Episode: 1}, Point: "due"})
 	}),
 	{name: "outbox lane: conflictRoleMessage", prepare: deliveredConflictNotice},
-	onBarrierRig("outbox lane: endMergeForwardAsk", nil, func(ctx context.Context, rig *barrierRig) error {
-		return rig.runner.endMergeForwardAsk(ctx, record.OutboxRow{ID: 1, Issue: "TEST-1"}, record.MergeForwardMessage{}, "barrier-token", false, 0, nil)
-	}),
 	onBarrierRig("outbox lane: dropHandover", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.runner.dropHandover(ctx, "TEST-1", record.StatusWrite{})
 	}),

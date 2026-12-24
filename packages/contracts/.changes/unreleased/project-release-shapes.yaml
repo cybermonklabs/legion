@@ -11,7 +11,7 @@ body: |-
   enumerated fields are rows of `fixtures/daemon-api/contracts/20261221094715_project-release.json`.
   An asked role's `role` takes any role of the step grammar (`legionStepRole`), and a stopped
   claim's `role` takes one or `controller`: the release asks and stops every role its pods run, a
-  role the deployment defines among them, so neither field is an enum. A stopped claim's `ended`
+  role of the issue's plan among them, so neither field is an enum. A stopped claim's `ended`
   takes each suspension source, the controller's `controller` among them. A claim's `suspendedBy`
   on the operator routes gains `project_release`, a claim the project release
   stopped, which the daemon's next boot starts again. An in-flight controller action can also

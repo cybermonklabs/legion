@@ -60,6 +60,7 @@ func queueWaitingChecker(t *testing.T, records *Postgres, tx pgx.Tx, at time.Tim
 }
 
 func TestRetryOutboxRecordsAWaitForThePodInItsOwnColumn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -108,6 +109,7 @@ func TestRetryOutboxRecordsAWaitForThePodInItsOwnColumn(t *testing.T) {
 }
 
 func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -143,6 +145,7 @@ func TestStartsWaitingForPodSinceDatesEachWaitFromItsFirstTry(t *testing.T) {
 }
 
 func TestStartsWaitingForPodNamesEachStartByTheClaimItsRowActsOn(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

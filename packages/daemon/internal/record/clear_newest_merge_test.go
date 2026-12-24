@@ -9,6 +9,7 @@ import (
 )
 
 func TestAClearKeepsTheNewestMergeOfTheSetAsTheSnapshot(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	records := NewStore()
 	const key = "LEGION-208"

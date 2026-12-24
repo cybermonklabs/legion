@@ -37,6 +37,11 @@ type RepositoryCacheSweeper interface {
 	SweepRepositoryCaches(ctx context.Context) error
 }
 
+type RepositoryCacheGate interface {
+	IssueRepositoryCacheWait(issue string, repo ghrepo.Repository) error
+	CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error
+}
+
 var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 
 var ErrSessionStore = errors.New("the session store could not be asked")
@@ -464,7 +469,7 @@ type ControllerMemoryGuardKilled func(ctx context.Context, token claim.Token, po
 
 type VolumeReported func(ctx context.Context, issue, podUID string, report shimwire.LauncherVolumeReport) error
 
-type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string) (bool, error)
+type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error)
 
 type PauseStopCovers func(ctx context.Context, token claim.Token, issue, podUID string) (PauseStopAnswer, error)
 

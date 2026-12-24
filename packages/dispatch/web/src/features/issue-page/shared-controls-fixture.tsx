@@ -295,6 +295,7 @@ export const priorities: Priorities = {
 export const architecture: ArchitectureTree = {
   components: [
     {
+      dependencies: [],
       depends_on: [],
       done: 0,
       external: false,

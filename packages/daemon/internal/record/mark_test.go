@@ -6,6 +6,7 @@ import (
 )
 
 func TestAnActWithNoSequenceIsOrderedByTimeAgainstASequencedStart(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name  string
@@ -30,6 +31,7 @@ func TestAnActWithNoSequenceIsOrderedByTimeAgainstASequencedStart(t *testing.T) 
 }
 
 func TestMergedKeepsWhatEitherReadGave(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	if got := (EventMark{At: at}).Merged(EventMark{Seq: 9, At: at}); got != (EventMark{Seq: 9, At: at}) {
 		t.Fatalf("time-only read merged with the sequenced one = %#v, want both parts", got)

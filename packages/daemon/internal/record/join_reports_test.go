@@ -28,6 +28,7 @@ func joinedPlan(issue string, generation uint64) (PlanVersion, []PlanTask, []Pla
 }
 
 func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -135,6 +136,7 @@ func TestAJoinKeepsEachReportUntilItsTaskMoves(t *testing.T) {
 }
 
 func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()
@@ -170,7 +172,7 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 		}
 		check := func(token claim.Token, generation uint64, at phase.Phase, want bool) {
 			t.Helper()
-			got, err := records.StepStands(ctx, tx, key, generation, token, at)
+			got, err := records.StepStands(ctx, tx, key, generation, token, at, "")
 			if err != nil || got != want {
 				t.Fatalf("StepStands(%s, generation %d, %s) = %t, %v; want %t", token, generation, at, got, err, want)
 			}
@@ -200,12 +202,13 @@ func TestStepStandsReadsTheJoinedStepsStandingAndReport(t *testing.T) {
 		must(t, records.MoveTask(ctx, tx, task, TaskPlace{Kind: PlaceStep, Position: 3}, TaskRunning))
 		check(reviewer, 1, phase.Reviewing, true)
 		check(reviewer, 1, phase.Testing, false)
-		must(t, records.HoldTask(ctx, tx, task, HoldEscalated))
+		must(t, seedHeldTask(ctx, tx, task, HoldEscalated))
 		check(reviewer, 1, phase.Reviewing, false)
 	})
 }
 
 func TestOwedJoinedStartsAndSlotWaitFollowEachStepsReport(t *testing.T) {
+	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
 	records := NewStore()

@@ -62,6 +62,10 @@
       "bun": "./src/memory-root.ts",
       "default": "./src/memory-root.ts"
     },
+    "./mise-environment": {
+      "types": "./src/mise-environment.ts",
+      "bun": "./src/mise-environment.ts"
+    },
     "./names-whole": {
       "types": "./src/names-whole.ts",
       "bun": "./src/names-whole.ts"
@@ -133,7 +137,7 @@
     }
   },
   "scripts": {
-    "typecheck": "bunx tsc --noEmit",
+    "typecheck": "bun x --no-install tsgo --noEmit",
     "lint": "bunx biome check src/"
   },
   "devDependencies": {

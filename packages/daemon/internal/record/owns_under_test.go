@@ -3,6 +3,7 @@ package record
 import "testing"
 
 func TestOwnsUnderIsTheRuleOfTheArchitectsChildOperations(t *testing.T) {
+	t.Parallel()
 	const (
 		root            = "LEGION-1"
 		child           = "LEGION-2"

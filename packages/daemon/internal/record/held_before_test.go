@@ -6,6 +6,7 @@ import (
 )
 
 func TestTheHeldWordsThatTakeTheBlockedArmAreTheEightTheLadderReadsBeforeTheLinks(t *testing.T) {
+	t.Parallel()
 	var before []HeldReason
 	for _, word := range HeldReasons {
 		if HeldBefore(word, HeldDispatchBlocker) {
@@ -17,7 +18,7 @@ func TestTheHeldWordsThatTakeTheBlockedArmAreTheEightTheLadderReadsBeforeTheLink
 	if !slices.Equal(before, want) {
 		t.Errorf("the words HeldBefore reads before dispatch_blocker = %v, want %v", before, want)
 	}
-	for _, word := range []HeldReason{HeldDispatchBlocker, HeldChildrenFirst, HeldChildrenBeforeRetro,
+	for _, word := range []HeldReason{HeldDispatchBlocker, HeldChildrenFirst,
 		HeldTaskStopped, HeldAtWork, HeldUnclassified, "", "not_a_word"} {
 		if HeldBefore(word, HeldDispatchBlocker) {
 			t.Errorf("HeldBefore(%q, dispatch_blocker) = true, want false", word)

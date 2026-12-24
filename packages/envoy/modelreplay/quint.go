@@ -21,10 +21,8 @@ import (
 )
 
 const rootMarker = ".bazelversion"
-const installHint = "Use the Bazel target with the declared Quint tool. For a direct run, use " +
-	"`bash .github/actions/install-model-tools/install.sh <tools dir>`, put the printed QUINT on PATH, and export QUINT_HOME."
+const toolHint = "Run the Bazel target that declares Quint and its evaluator."
 
-// QuintRunner runs pinned Quint with an explicit model root.
 type QuintRunner struct {
 	root, binary, home, version, evaluator string
 	evaluatorPath                          string
@@ -32,17 +30,15 @@ type QuintRunner struct {
 	binaryDigest, evaluatorDigest          string
 }
 
-// Quint finds and checks the pinned CLI and evaluator. Missing tools are test failures.
 func Quint(t testing.TB) QuintRunner {
 	t.Helper()
 	runner, err := findQuint(t.Context())
 	if err != nil {
-		t.Fatalf("model replay unavailable: %v. %s", err, installHint)
+		t.Fatalf("model replay unavailable: %v. %s", err, toolHint)
 	}
 	return runner
 }
 
-// WithModelRoot keeps the verified tools and resolves models from root instead.
 func (q QuintRunner) WithModelRoot(root string) QuintRunner {
 	q.root = root
 	return q
@@ -135,9 +131,6 @@ func executableDigest(path string) (string, error) {
 	return taken, nil
 }
 
-// RepoRoot looks for the workspace marker, but does not climb from a Bazel test's
-// runfiles into the live checkout. Nested Go tests outside the runfiles use the
-// marker copied into their own source tree.
 func RepoRoot() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
@@ -230,7 +223,6 @@ func readQuintRow(env, name string) (string, error) {
 	return fields[1], nil
 }
 
-// RunOptions sets the seed and bounds of a single-threaded Quint simulation.
 type RunOptions struct {
 	Main            string
 	Module          string
@@ -239,7 +231,6 @@ type RunOptions struct {
 	Steps           int
 }
 
-// Run simulates a repository model and reads each ITF file it writes, in file name order.
 func (q QuintRunner) Run(t testing.TB, opts RunOptions) []Trace {
 	t.Helper()
 	if !filepath.IsLocal(opts.Main) || opts.Traces < 1 || opts.Samples < 1 || opts.Steps < 1 || opts.Seed == "" {
@@ -299,7 +290,7 @@ func (q QuintRunner) generate(t testing.TB, opts RunOptions, dir string) []Trace
 	cmd.Env = append(q.environment(), "PWD="+cmd.Dir)
 	out, err := cmd.CombinedOutput()
 	if text := string(out); strings.Contains(text, "Fetching Rust evaluator") || strings.Contains(text, "Downloading Apalache") {
-		t.Fatalf("model replay unavailable: Quint tried to download a tool; %s\n%s", installHint, out)
+		t.Fatalf("model replay unavailable: Quint tried to download a tool; %s\n%s", toolHint, out)
 	}
 	if err != nil {
 		t.Fatalf("model replay unavailable: quint run %s: %v\n%s", opts.Main, err, out)

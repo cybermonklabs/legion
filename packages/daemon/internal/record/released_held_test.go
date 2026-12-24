@@ -9,6 +9,7 @@ import (
 )
 
 func TestAnIssueReleasedForAWaitTakesNoHeldRow(t *testing.T) {
+	t.Parallel()
 	released := time.Date(2026, 11, 13, 8, 0, 0, 0, time.UTC)
 	approved := 1
 	working := linePartIssue("LEGION-12", "LEGION-10", "in_progress", phase.Implementing, "O")

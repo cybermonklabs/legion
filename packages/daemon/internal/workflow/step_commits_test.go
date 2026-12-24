@@ -201,11 +201,13 @@ func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		pr   record.PullRequest
+		want string
 	}{
-		{name: "a pull request closed without a merge", pr: record.PullRequest{State: record.PullRequestClosed}},
-		{name: "a merge into another issue's branch", pr: record.PullRequest{State: record.PullRequestMerged, MergeSHA: "merge", MergedIntoIssueBase: true}},
+		{name: "a pull request closed without a merge leaves the task no head", pr: record.PullRequest{State: record.PullRequestClosed}},
+		{name: "a merge into another issue's branch leaves the task at its merged head",
+			pr: record.PullRequest{State: record.PullRequestMerged, MergeSHA: "merge", Base: claim.IssueBranch("LEGION-300")}, want: "head"},
 	} {
-		t.Run(tc.name+" leaves the task no head", func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
 			stepRoot(t, pool, phase.Merging)
@@ -219,8 +221,8 @@ func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {
 				head = headOf(own)
 				return err
 			})
-			if head != "" {
-				t.Fatalf("the task's head with %s = %q, want none", tc.name, head)
+			if head != tc.want {
+				t.Fatalf("the task's head with %s = %q, want %q", tc.name, head, tc.want)
 			}
 		})
 	}

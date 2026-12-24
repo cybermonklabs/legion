@@ -13,6 +13,7 @@ import (
 )
 
 func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
+	t.Parallel()
 	at := func(key string, p phase.Phase) Issue {
 		return Issue{Key: key, Tree: key, Project: "LEGION", Phase: p, Status: "in_progress"}
 	}
@@ -49,6 +50,7 @@ func TestStartedParentsAreTheIssuesWhosePhasesStarted(t *testing.T) {
 }
 
 func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
+	t.Parallel()
 	const (
 		root       = "LEGION-700"
 		parent     = "LEGION-701"
@@ -108,6 +110,7 @@ func TestStartedParentWaitsReadsTheOpenChildrenOfAStartedParent(t *testing.T) {
 }
 
 func TestTheAwaitingChildrenWordNamesTheStartedParentsOpenChildren(t *testing.T) {
+	t.Parallel()
 	waiting := Issue{Key: "LEGION-801", Tree: "LEGION-800", Project: "LEGION", Phase: phase.AwaitingChildren,
 		Status: "in_progress", Parent: ParentOf("LEGION-800")}
 	root := Issue{Key: "LEGION-800", Tree: "LEGION-800", Project: "LEGION", Phase: phase.Admitted, Status: "in_progress", HandedOver: true}

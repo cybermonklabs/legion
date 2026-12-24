@@ -8,6 +8,9 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -18,6 +21,17 @@ import (
 const LoginService = "person"
 
 const OwnerLabel = "agent-session/owner"
+
+const SandboxAPIVersion = "agents.x-k8s.io/v1beta1"
+
+const SandboxKind = "Sandbox"
+
+// RecordedSessionAnnotation is the Sandbox annotation the session watch writes with the Oh My Pi
+// session the Sandbox's pod runs, which a move keeps as the moving session's own id. The broker
+// reads it rather than taking a session name from the pod; admission lets only the watch's own
+// accounts write it, as it lets only the controller own the pod. The launcher's proposal of a
+// move is a different annotation, which the broker never reads.
+const RecordedSessionAnnotation = "agent-session/recorded-omp-session"
 
 const RosterSetting = "BROKER_PERSON_ROSTER_GROUPS"
 
@@ -42,13 +56,37 @@ type Review struct {
 }
 
 type Pod struct {
-	UID    string
-	Labels map[string]string
+	UID               string
+	Labels            map[string]string
+	CreationTimestamp string
+	OwnerReferences   []podOwner
+}
+
+type podOwner struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	UID        string `json:"uid"`
+	Controller bool   `json:"controller"`
+}
+
+// Sandbox is what the broker reads of the Sandbox a pod's controller owner reference names: its
+// identity, whether it is being deleted, and the session watch's own annotations.
+type Sandbox struct {
+	APIVersion  string
+	Kind        string
+	Name        string
+	Namespace   string
+	UID         string
+	Deleting    bool
+	Annotations map[string]string
 }
 
 type Cluster interface {
 	ReviewToken(ctx context.Context, token string, audiences []string) (Review, error)
 	Pod(ctx context.Context, namespace, name string) (Pod, error)
+	// Sandbox reads the Sandbox namespace/name, ErrPodNotFound where there is none.
+	Sandbox(ctx context.Context, namespace, name string) (Sandbox, error)
 }
 
 type Persons struct {
@@ -59,6 +97,9 @@ type Persons struct {
 	Cluster   Cluster
 	Groups    record.Groups
 	Named     map[string]string
+	// SandboxAttestedAfter names only namespaces of Issuer where admission protects Pod
+	// controller references. Pods created at or before the cutover cannot attest a Sandbox.
+	SandboxAttestedAfter map[string]time.Time
 }
 
 func Namespace(subject string) string {
@@ -144,14 +185,23 @@ func SessionName(podUID string) string {
 }
 
 func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.PodClaims) (string, error) {
-	return p.personOfPod(ctx, token, pod, nil)
+	return p.personOfPod(ctx, token, pod, nil, nil)
+}
+
+// PersonOfPodForExchange returns the same person decision, with the pod's Sandbox and the session
+// the session watch recorded on it where the configured namespace cutover makes the reviewed pod's
+// controller reference authoritative and the cluster proves both.
+func (p *Persons) PersonOfPodForExchange(ctx context.Context, token string, pod identity.PodClaims) (string, identity.SandboxAssignment, error) {
+	var sandbox identity.SandboxAssignment
+	person, err := p.personOfPod(ctx, token, pod, nil, &sandbox)
+	return person, sandbox, err
 }
 
 func (p *Persons) PersonOfPodWithSnapshot(ctx context.Context, token string, pod identity.PodClaims, snapshot RosterSnapshot) (string, error) {
-	return p.personOfPod(ctx, token, pod, &snapshot)
+	return p.personOfPod(ctx, token, pod, &snapshot, nil)
 }
 
-func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot) (string, error) {
+func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.PodClaims, snapshot *RosterSnapshot, sandbox *identity.SandboxAssignment) (string, error) {
 	if reason := p.NotRostered(pod.Issuer, pod.Subject); reason != "" {
 		return "", fmt.Errorf("%w: %s: %s", ErrNotRostered, pod.Subject, reason)
 	}
@@ -197,7 +247,59 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 	if err := snapshot.Err(); err != nil {
 		return "", fmt.Errorf("%w (the owner of the pod %s/%s)", err, namespace, review.PodName)
 	}
+	if sandbox != nil {
+		*sandbox = p.assignment(ctx, held, namespace, p.SandboxAttestedAfter[namespace])
+	}
 	return person, nil
+}
+
+// Admission protects controller references after the configured cutoff and permits only the
+// session watch to write the recorded-session annotation.
+func (p *Persons) assignment(ctx context.Context, held Pod, namespace string, cutoff time.Time) identity.SandboxAssignment {
+	owner := held.controllerSandboxAfter(cutoff)
+	if owner == nil {
+		return identity.SandboxAssignment{}
+	}
+	box, err := p.Cluster.Sandbox(ctx, namespace, owner.Name)
+	if err != nil || box.APIVersion != SandboxAPIVersion || box.Kind != SandboxKind ||
+		box.Name != owner.Name || box.Namespace != namespace || box.UID != owner.UID || box.Deleting {
+		return identity.SandboxAssignment{}
+	}
+	session := box.Annotations[RecordedSessionAnnotation]
+	if !sessionID(session) {
+		return identity.SandboxAssignment{}
+	}
+	return identity.SandboxAssignment{UID: owner.UID, Session: session}
+}
+
+func sessionID(value string) bool {
+	parsed, err := uuid.Parse(value)
+	return err == nil && parsed != uuid.Nil && parsed.String() == value
+}
+
+func (p Pod) controllerSandboxAfter(cutoff time.Time) *podOwner {
+	if cutoff.IsZero() {
+		return nil
+	}
+	created, err := time.Parse(time.RFC3339, p.CreationTimestamp)
+	if err != nil || !created.After(cutoff) {
+		return nil
+	}
+	var owner *podOwner
+	for i := range p.OwnerReferences {
+		ref := &p.OwnerReferences[i]
+		if !ref.Controller {
+			continue
+		}
+		if owner != nil {
+			return nil
+		}
+		owner = ref
+	}
+	if owner == nil || owner.APIVersion != SandboxAPIVersion || owner.Kind != SandboxKind || owner.Name == "" || owner.UID == "" {
+		return nil
+	}
+	return owner
 }
 
 func (p *Persons) owner(pod Pod, namespace, name string) (string, error) {

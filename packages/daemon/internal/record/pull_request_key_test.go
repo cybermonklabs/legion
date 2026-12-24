@@ -28,6 +28,7 @@ func repoNumbers(prs []PullRequest) []string {
 }
 
 func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -203,6 +204,7 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 }
 
 func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -300,6 +302,7 @@ func TestARunNamesItsBranchsOwnPullRequest(t *testing.T) {
 }
 
 func TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository(t *testing.T) {
+	t.Parallel()
 	const issueRepo, otherRepo = "acme/widgets", "acme/gadgets"
 	firstRead := time.Date(2026, 11, 27, 1, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
@@ -309,8 +312,6 @@ func TestAnOutboxRowOfTheReleaseBeforeReadsInTheIssuesRepository(t *testing.T) {
 		{OutboxKindMergeQueueRead, `{"number":42,"head":"c0de"}`},
 		{OutboxKindMergeQueueRemoval, `{"number":42,"head":"c0de","unread":true}`},
 		{OutboxKindConflictConfirm, `{"number":42,"head":"c0de","firstReadAt":"` + firstRead.Format(time.RFC3339) + `"}`},
-		{OutboxKindMergeForward, `{"role":"implementer","step":"ask","head":"c0de","base":"main","phase":"implementing","pullRequest":42,"why":"` +
-			string(ConflictCheckNotGreen) + `"}`},
 	} {
 		t.Run(string(row.kind), func(t *testing.T) {
 			for _, tc := range []struct {

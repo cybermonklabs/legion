@@ -12,6 +12,7 @@ import (
 )
 
 func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -108,6 +109,7 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 }
 
 func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -147,6 +149,7 @@ func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *te
 }
 
 func TestDeclareRefusesAHandBackWithNoSequence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -159,6 +162,7 @@ func TestDeclareRefusesAHandBackWithNoSequence(t *testing.T) {
 }
 
 func TestAnAnsweredRootWaitsAheadOfEveryRootThatNeverRan(t *testing.T) {
+	t.Parallel()
 	early := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
 	late := early.Add(time.Hour)
 	waiting := func(key, rank string, answered *time.Time, awaiting bool) Issue {
@@ -193,6 +197,7 @@ func TestAnAnsweredRootWaitsAheadOfEveryRootThatNeverRan(t *testing.T) {
 }
 
 func TestARootWaitingOnAPersonKeepsTheAncestryHold(t *testing.T) {
+	t.Parallel()
 	awaiting := Issue{Key: "LEGION-4", Tree: "LEGION-4", Project: "LEGION", Title: "LEGION-4", Phase: phase.AwaitingPerson, Generation: 1,
 		Status: "in_progress", Rank: "A", HandedOver: true, Awaiting: &Awaiting{Ask: "ask-q", Since: EventMark{Seq: 5}}}
 	parent := "LEGION-5"
