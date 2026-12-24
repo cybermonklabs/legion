@@ -1,8 +1,5 @@
 //go:build smoke
 
-// Package smoke exercises the Envoy listener image against a disposable NATS server.
-// Bazel loads both images from the test's inputs. Direct go test uses the image named by
-// ENVOY_SMOKE_IMAGE and the digest-pinned NATS image used by the hub.
 package smoke
 
 import (

@@ -107,5 +107,4 @@ func LastTryError(err error) error {
 	return err
 }
 
-// CredentialName names the configured credential without exposing its seed or token.
 var CredentialName = natscred.CredentialName

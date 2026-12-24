@@ -17,9 +17,19 @@ func moveListenerBinary(t *testing.T) string {
 	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{"main.storeRequestWaitBuild=150s"}})
 }
 
+func fastHealthMoveListenerBinary(t *testing.T) string {
+	t.Helper()
+	return listenertest.Binary(t, listenertest.Build{Tags: []string{listenertest.ObservationTag}, X: []string{"main.storeRequestWaitBuild=150s", "main.selfHealthIntervalBuild=250ms"}})
+}
+
 func startMoveListener(t *testing.T, uri, machine string, held bool, env ...string) *listenertest.Listener {
 	t.Helper()
-	listener := launchMoveListener(t, uri, machine, held, env...)
+	return startMoveListenerOf(t, moveListenerBinary(t), uri, machine, held, env...)
+}
+
+func startMoveListenerOf(t *testing.T, binary, uri, machine string, held bool, env ...string) *listenertest.Listener {
+	t.Helper()
+	listener := launchMoveListenerOf(t, binary, uri, machine, held, env...)
 	if held {
 		listener.Control.AwaitReached(t, 0, initialBindHold(t, listener))
 	} else {
@@ -36,7 +46,12 @@ func startMoveListener(t *testing.T, uri, machine string, held bool, env ...stri
 
 func launchMoveListener(t *testing.T, uri, machine string, held bool, env ...string) *listenertest.Listener {
 	t.Helper()
-	options := listenertest.Options{Binary: moveListenerBinary(t), NATSURL: uri, MachineID: machine, Token: listenerTestToken, Observe: true, Env: env}
+	return launchMoveListenerOf(t, moveListenerBinary(t), uri, machine, held, env...)
+}
+
+func launchMoveListenerOf(t *testing.T, binary, uri, machine string, held bool, env ...string) *listenertest.Listener {
+	t.Helper()
+	options := listenertest.Options{Binary: binary, NATSURL: uri, MachineID: machine, Token: listenerTestToken, Observe: true, Env: env}
 	if held {
 		options.Holds = []string{barrierListenerBeforeBind}
 	}
@@ -301,7 +316,7 @@ func TestASameProcessRebindCountsNoBindingMove(t *testing.T) {
 	registerMoveSession(t, a, sessionID)
 	requireFrameOf(t, standIn, publisher, sessionID, "before the original process ends")
 	stopMoveListener(t, a, publisher, machine)
-	d := startMoveListener(t, uri, machine, false, relayLogOn)
+	d := startMoveListenerOf(t, fastHealthMoveListenerBinary(t), uri, machine, false, relayLogOn)
 	old := awaitRelayPull(t, d, 0, sessionID)
 	firstBind := awaitLogRecords(t, d, relayEventBind, nil, 1)[0]
 	requireProcessMoves(t, d, 0, 1)

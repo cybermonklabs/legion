@@ -295,7 +295,7 @@ func TestARebindOfTheSameProcessKeepsAMarkStampedBeforeIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	const machine, elsewhere, sessionID = "marks-rebind", "marks-rebind-elsewhere", "ses_marks_rebind"
-	listener := startMoveListener(t, uri, machine, false, relayLogOn)
+	listener := startMoveListenerOf(t, fastHealthMoveListenerBinary(t), uri, machine, false, relayLogOn)
 	first := awaitLogRecords(t, listener, relayEventBind, nil, 1)[0]
 	publisher := connectPublisher(t, uri)
 	registeredOn(t, moveRegistrar(t, publisher), sessionID, elsewhere, listener)
@@ -316,7 +316,7 @@ func TestARebindWithNoOtherHolderKeepsAMarkMadeWhileUnbound(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
 	const machine, elsewhere, sessionID = "marks-unbound", "marks-unbound-elsewhere", "ses_marks_unbound"
-	listener := startMoveListener(t, uri, machine, false, relayLogOn)
+	listener := startMoveListenerOf(t, fastHealthMoveListenerBinary(t), uri, machine, false, relayLogOn)
 	first := awaitLogRecords(t, listener, relayEventBind, nil, 1)[0]
 	publisher := connectPublisher(t, uri)
 	registeredOn(t, moveRegistrar(t, publisher), sessionID, elsewhere, listener)

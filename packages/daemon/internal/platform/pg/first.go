@@ -6,9 +6,6 @@ import (
 	"fmt"
 )
 
-// ErrFirstUnsent refuses declared first statements (WithFirst) that no opening batch can send: a
-// read-only transaction, a transaction that joins an open one, and a transaction of a pool that is
-// not this layer's. It is returned before anything is sent.
 var ErrFirstUnsent = errors.New("platform/pg: declared first statements can be sent only by a write that begins on this layer")
 
 type firstKey struct{}
@@ -18,19 +15,10 @@ type firstState struct {
 	opened     []CommandTag
 }
 
-// WithFirst is ctx with statements declared as the first statements of the next write transaction
-// that begins on it: the opening batch sends them after BEGIN and the leader gate, and before it
-// reads the transaction's id, in one round trip, whichever opener begins it (Pool.Write, or a door
-// of the store over Pool.BeginRaw). Each is a Write or a Lock. The body's context carries no
-// declaration, so a transaction the body opens or joins does not send them again; it carries what
-// they gave instead (Opened). A declaration on a read-only begin, a join, or a pool that is not this
-// layer's is refused with ErrFirstUnsent, before anything is sent.
 func WithFirst(ctx context.Context, statements ...Statement) context.Context {
 	return context.WithValue(ctx, firstKey{}, &firstState{statements: statements})
 }
 
-// Opened is, in the body's context of a transaction whose begin sent declared first statements
-// (WithFirst), the command tag of each, in the order they were declared; nil elsewhere.
 func Opened(ctx context.Context) []CommandTag {
 	if state := firstStateOf(ctx); state != nil {
 		return state.opened
