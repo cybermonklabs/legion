@@ -26,6 +26,7 @@ go_library(
 
 go_test(
     name = "advisorystore_test",
+    size = "small",
     srcs = [
         "batch_timers_test.go",
         "keys_test.go",

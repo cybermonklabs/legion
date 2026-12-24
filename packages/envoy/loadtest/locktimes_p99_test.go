@@ -9,6 +9,7 @@ import (
 // percentile is in the bucket of the slower wait, so the report's p99 is that bucket's bound,
 // 2,000 ms; a p99 of 2 ms would say that no wait of the window took longer than 2 ms.
 func TestTheP99OfTwoLockWaitsIsTheBucketOfTheSlowerOne(t *testing.T) {
+	t.Parallel()
 	timer := summarizeLockTimer([]histBucket{
 		{0.001, 0}, {0.002, 1}, {0.5, 1}, {1, 1}, {2, 2}, {5, 2}, {math.Inf(1), 2},
 	})

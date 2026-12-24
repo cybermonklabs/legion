@@ -9,6 +9,8 @@ import (
 // The recorder writes each take with what its connection holds at that moment, as the tracer
 // keeps it: a rollback to a savepoint ends the holds taken after it, and the call site is the
 // write's own.
+//
+//nolint:paralleltest // it turns on the process's lock-order recorder (recordInto), which writes every traced take of the test binary into the records it reads.
 func TestTheRecorderWritesEachTakeWithWhatItsConnectionHolds(t *testing.T) {
 	pool := testPool(t, false)
 	dir := recordInto(t)

@@ -48,6 +48,7 @@ func fixtureLocks(t *testing.T) *sampler {
 // only before the first scrape (the boot's migration lock) did not move, so the report leaves it
 // out.
 func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
+	t.Parallel()
 	s := fixtureLocks(t)
 	if _, booted := s.locks.first[`envoy_dispatch_advisory_lock_wait_seconds_count{lock="migration"}`]; !booted {
 		t.Fatal("the fixture's first scrape holds no migration lock series; the case of a lock that did not move reads nothing")
@@ -95,6 +96,7 @@ func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 
 // A wait past the last finite bound reads as above it, never as a bound it did not reach.
 func TestALockTimerPastItsLastBoundReadsAsAbove(t *testing.T) {
+	t.Parallel()
 	inf := math.Inf(1)
 	timer := summarizeLockTimer([]histBucket{{0.001, 0}, {3600, 1}, {inf, 4}})
 	if timer.Count != 4 || timer.P50Ms != nil || timer.P99Ms != nil || timer.AboveMs == nil || *timer.AboveMs != 3_600_000 {

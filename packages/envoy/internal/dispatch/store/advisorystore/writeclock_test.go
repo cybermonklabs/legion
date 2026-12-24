@@ -101,8 +101,9 @@ func TestAPartsSIsItsFrontendsFirstWriteSinceItsLatestRead(t *testing.T) {
 // A batch must use its own write even after a preceding operation has left an older send time
 // on the connection. Exec mode writes through pgconn.ExecBatch rather than Frontend.Flush; the
 // other modes use the frontend. The clock must work with and without the registry's tracer.
+//
+//nolint:paralleltest // each row installs the process's lock timers.
 func TestABatchStartsItsClockAfterThePrecedingOperation(t *testing.T) {
-	// Not parallel: each row installs the process's lock timers.
 	pool := testPool(t, false)
 	for _, mode := range []struct {
 		name string
@@ -168,7 +169,9 @@ func TestABatchStartsItsClockAfterThePrecedingOperation(t *testing.T) {
 // data; each row then writes a part's opening messages, then arms a fresh part and closes its
 // write side, whose alert is that part's only write: the fresh part has no S and logs its missing
 // clock (sentPart.readS). The records' sizes are those tls13ControlRecordMax and the legacy type
-// rule rest on, written by the running Go. Not parallel: it replaces the default logger.
+// rule rest on, written by the running Go.
+//
+//nolint:paralleltest // it replaces the default logger.
 func TestADirectPartTakesNoGoTLSControlRecord(t *testing.T) {
 	for _, row := range []struct {
 		name    string

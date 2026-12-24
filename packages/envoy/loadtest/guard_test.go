@@ -78,6 +78,7 @@ func TestGuardTakesEndpointsFromTheStack(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // isolatePG sets the PG environment and HOME with t.Setenv, which panics in a parallel test.
 func TestTheStacksMetricsAreDispatchsOwnPort(t *testing.T) {
 	isolatePG(t)
 	e, err := resolveEndpoints(endpointFlags{}, testStack())
@@ -129,8 +130,8 @@ func checkRolloutWarning(t *testing.T, w rolloutWarning, field, replacement, fil
 	}
 }
 
+//nolint:paralleltest // isolatePG sets the PG environment and HOME with t.Setenv, and it replaces the default logger (logtest.SetDefault) to read the rollout warnings.
 func TestAStackJSONWithTheRetiredMetricsPortIsReadWithOneWarning(t *testing.T) {
-
 	isolatePG(t)
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
@@ -194,8 +195,8 @@ func TestAStackJSONWithTheRetiredMetricsPortIsReadWithOneWarning(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the default logger (logtest.SetDefault) to read the rollout warnings.
 func TestAStepWhoseSummaryHoldsTheRetiredCommitOrderLockIsReadWithAWarning(t *testing.T) {
-
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
 	read := func(body string) (stepData, string) {
