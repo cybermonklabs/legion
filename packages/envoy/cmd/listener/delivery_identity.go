@@ -286,6 +286,9 @@ func (m *sessionRelays) framePublished(frame *relayFrame) {
 	if record.ended {
 		return
 	}
+	if record.move.kind == moveMachine {
+		m.outcomes().moved(moveMachine)
+	}
 	if identity != nil {
 		identity.sends++
 		if !identity.received && !identity.settled && !identity.awaiting {
