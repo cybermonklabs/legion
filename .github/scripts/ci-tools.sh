@@ -323,6 +323,7 @@ ci_tools_row() {
   fi
   ci_tools__row_fields=$(CI_TOOLS_ROW="$row" CI_TOOLS_FILE="$manifest" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
 import os
+import re
 import sys
 
 import yaml
@@ -346,25 +347,29 @@ if row is None:
 registry = document.get("registry") or ""
 
 
-def plain(field, value):
+def line(field, value):
+    if not isinstance(field, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", field):
+        sys.stderr.write(
+            f"::error::ci-tools: {want}: the field name {field!r} in {path} is not [a-z][a-z0-9_]*, the form every field name takes\n"
+        )
+        raise SystemExit(1)
     text = "" if value is None else str(value)
-    for name, shown in ((str(field), "name"), (text, "value")):
-        if any(ord(character) < 0x20 or ord(character) == 0x7F for character in name):
-            sys.stderr.write(
-                f"::error::ci-tools: {want}: the {shown} of the field {str(field)!r} in {path} holds a control character (U+0000 to U+001F, or U+007F), which no field may hold\n"
-            )
-            raise SystemExit(1)
-    return text
+    if any(ord(character) < 0x20 or ord(character) == 0x7F for character in text):
+        sys.stderr.write(
+            f"::error::ci-tools: {want}: the value of the field {field!r} in {path} holds a control character (U+0000 to U+001F, or U+007F), which no field may hold\n"
+        )
+        raise SystemExit(1)
+    return f"{field}\t{text}"
 
 
-print(f"registry\t{plain('registry', registry)}")
+print(line("registry", registry))
 # A field the manifest leaves null reads as an empty string, which is the reading
 # .github/scripts/check-ci-tools.sh already has of `primary:` with no value and the reading
 # every caller here is written for. Python's own `None` would reach a caller as the word None:
 # an install would fetch the URL `None` through the whole retry ladder before it read the
 # second source, and the filler would ask tar for the member `None`.
 for field, value in row.items():
-    print(f"{plain(field, field)}\t{plain(field, value)}")
+    print(line(field, value))
 PY
   ) || return 1
   ci_tools__row_cache[$key]=$ci_tools__row_fields

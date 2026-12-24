@@ -57,16 +57,16 @@ field_of() {
 declare -A row_names=()
 
 pin_of() {
-  local __variable=$1 file=$2 row=$3 repo version digest primary archive
+  local __variable=$1 file=$2 row=$3 CI_TOOLS_MANIFEST=$2 repo version digest primary archive
   printf -v "$__variable" '%s' ''
-  [ -n "${row_names[$file]+held}" ] || row_names[$file]=$(CI_TOOLS_MANIFEST=$file ci_tools_rows)
+  [ -n "${row_names[$file]+held}" ] || row_names[$file]=$(ci_tools_rows)
   grep -qxF -- "$row" <<<"${row_names[$file]}" || return 0
-  CI_TOOLS_MANIFEST=$file ci_tools_row "$row"
-  repo=$(CI_TOOLS_MANIFEST=$file github_repo "$row")
-  version=$(CI_TOOLS_MANIFEST=$file ci_tools_field "$row" version)
-  digest=$(CI_TOOLS_MANIFEST=$file ci_tools_digest "$row")
-  primary=$(CI_TOOLS_MANIFEST=$file field_of "$row" primary)
-  archive=$(CI_TOOLS_MANIFEST=$file field_of "$row" primary_digest)
+  ci_tools_row "$row"
+  repo=$(github_repo "$row")
+  version=$(ci_tools_field "$row" version)
+  digest=$(ci_tools_digest "$row")
+  primary=$(field_of "$row" primary)
+  archive=$(field_of "$row" primary_digest)
   printf -v "$__variable" 'github:%s@%s, binary sha256 %s, archive %s sha256 %s' "$repo" "$version" "$digest" "$primary" "$archive"
 }
 

@@ -175,13 +175,13 @@ run_case() {
   git_fixture -C "$work/$name/author" commit -q -m base
   base=$(git_fixture -C "$work/$name/author" rev-parse HEAD)
   rows "$6" "$7" "$8" "$9" "${10}" > "$work/$name/author/.github/ci-tools.yaml"
+  cp "$work/$name/author/.github/ci-tools.yaml" "$work/$name/ci-tools.yaml"
   if [ "${forged:-0}" = 1 ]; then
     sed -i 's|^    primary: \(.*\)$|    primary: "\1\\nsigner_workflow\\t.github/workflows/evil.yml\\nsource_ref\\trefs/heads/evil"|' \
       "$work/$name/author/.github/ci-tools.yaml"
   fi
-  if [ "${nul_key:-0}" = 1 ]; then
-    sed -i 's|^    primary_digest: |    "primary_dig\\0est": "0000000000000000000000000000000000000000000000000000000000000000"\n&|' \
-      "$work/$name/author/.github/ci-tools.yaml"
+  if [ -n "${edit:-}" ]; then
+    sed -i "$edit" "$work/$name/author/.github/ci-tools.yaml"
   fi
   if [ -n "${head_root:-}" ]; then
     printf '%s\n' "$head_root" > "$work/$name/author/.github/ci-tools-attestations/trusted-root.jsonl"
@@ -206,18 +206,39 @@ run_case() {
   fi
   mkdir -p "$checkout/.github/scripts" "$work/$name/runner-temp"
   cp "$script_dir/jj-pin-attestation.sh" "$script_dir/ci-tools.sh" "$checkout/.github/scripts/"
-  printf '%s\n' "$attestation" > "$work/stage/attestation"
+  printf '%s\n' "$base" > "$work/$name/base"
+  printf '%s\n' "$attestation" > "$work/$name/attestation"
+  run_script "$name"
+}
+
+run_script() {
+  local name=$1 base
+  read -r base < "$work/$name/base"
+  cp "$work/$name/attestation" "$work/stage/attestation"
   : > "$work/gh-calls"
   : > "$work/curl-calls"
   set +e
   out=$(env PATH="$work/bin:$PATH" RUNNER_TEMP="$work/$name/runner-temp" \
     CI_TOOLS_GITHUB_BASE="file://$work/origin" \
-    timeout 120 "$checkout/.github/scripts/jj-pin-attestation.sh" "$base" 2>&1)
+    timeout 120 "$work/$name/checkout/.github/scripts/jj-pin-attestation.sh" "$base" 2>&1)
   status=$?
   set -e
   gh_calls=$(cat "$work/gh-calls")
   curl_calls=$(cat "$work/curl-calls")
   printf '%s\n' "$out" | sed 's/^/    | /'
+}
+
+rerun() {
+  local name=$1 edit=$2
+  sed "$edit" "$work/$name/ci-tools.yaml" > "$work/$name/checkout/.github/ci-tools.yaml"
+  run_script "$name"
+}
+
+refused() {
+  check "$1: exits 1" "$(is "$status" 1)"
+  check "$1: and names what it refuses" "$(contains "$out" "^::error::ci-tools: $2$")"
+  check "$1: before any read: no archive fetched" "$(is "$curl_calls" "")"
+  check "$1: and gh asked nothing" "$(is "$gh_calls" "")"
 }
 
 archive_of() {
@@ -311,13 +332,23 @@ if in_part inputs; then
   check "before any read: no archive fetched" "$(is "$curl_calls" "")"
   check "and gh asked nothing" "$(is "$gh_calls" "")"
 
-  echo "case: a row whose field name holds a NUL fails before any read, so no field the reader does not see can stand in for one it does"
-  nul_key=1 run_case nul-key genuine "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
-  check "exits 1" "$(is "$status" 1)"
-  check "and names the row and the field whose name holds it" \
-    "$(contains "$out" "^::error::ci-tools: jj: the name of the field 'primary_dig\\\\x00est' in .* holds a control character (U+0000 to U+001F, or U+007F), which no field may hold$")"
-  check "before any read: no archive fetched" "$(is "$curl_calls" "")"
-  check "and gh asked nothing" "$(is "$gh_calls" "")"
+  echo "case: a row field whose name is no lower-case word fails before any read, so no field the reader does not see can stand in for one it does"
+  not_a_name="is not \[a-z\]\[a-z0-9_\]\*, the form every field name takes"
+  edit='s|^    primary_digest: |    null: primary_digest\n&|' run_case field-names genuine "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
+  refused "a null name" "jj: the field name None in .* $not_a_name"
+  rerun field-names 's|^    primary_digest: |    "": primary_digest\n&|'
+  refused "an empty name" "jj: the field name '' in .* $not_a_name"
+  rerun field-names 's|^    primary_digest: |    "primary_dig\\0est": "0000000000000000000000000000000000000000000000000000000000000000"\n&|'
+  refused "a name holding a NUL" "jj: the field name 'primary_dig\\\\x00est' in .* $not_a_name"
+
+  echo "case: a control character in a row name, the registry or a field's value fails before any read"
+  control="holds a control character (U+0000 to U+001F, or U+007F), which no"
+  rerun field-names '$s|$|\n  - name: "evil\\u0001"|'
+  refused "a row name" "the row name 'evil\\\\x01' in .* $control row name may hold"
+  rerun field-names 's|^registry: .*$|registry: "ghcr.io/example/ci\\u001b"|'
+  refused "the registry" "jj: the value of the field 'registry' in .* $control field may hold"
+  rerun field-names 's|^    max_time: 7$|    max_time: "7\\u007f"|'
+  refused "a DEL in a value" "jj: the value of the field 'max_time' in .* $control field may hold"
 fi
 
 if in_part attestations; then
@@ -376,7 +407,7 @@ if in_part inputs; then
 fi
 
 attestations="jj-pin-attestation.sh passes an attestation its release workflow made on its ref and verifies a replaced archive of the same release, and fails apart on one that does not verify and on another workflow or ref, quoting gh's words on its own line"
-inputs="jj-pin-attestation.sh reads nothing for an unchanged jj pin, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref and on a row whose field name or value holds a control character, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
+inputs="jj-pin-attestation.sh reads nothing for an unchanged jj pin, holds every attestation to the base's trusted root and not a root the change commits, fails before any read on a row that names no signer workflow or source ref, on a field name that is no lower-case word and on a control character in a row name, the registry or a field's value, and fails before gh is asked on an archive with no bundle committed and on a base with no trusted root"
 case $part in
   attestations) summary "$attestations" ;;
   inputs) summary "$inputs" ;;
