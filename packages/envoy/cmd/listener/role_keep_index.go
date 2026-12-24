@@ -1,9 +1,11 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -22,6 +24,15 @@ type keptLaneIndex struct {
 	throughAt time.Time
 	walk      keptCopyWalk
 	published bool
+	// found is what drains read by subject in an open stretch since the last publish: per lane,
+	// the copies they found and where the stretch now starts, for the next pass to take
+	// (takeFound), so it does not read that part of the stretch again.
+	found map[keptLane]keptFound
+}
+
+type keptFound struct {
+	copies []walkedKeptCopy
+	from   uint64
 }
 
 type keptIndexView struct {
@@ -31,6 +42,7 @@ type keptIndexView struct {
 	throughAt time.Time
 	copies    []uint64
 	open      keptOpenRange
+	inMemory  bool
 }
 
 func newKeptLaneIndex() *keptLaneIndex {
@@ -41,9 +53,60 @@ func (x *keptLaneIndex) publish(walk keptCopyWalk, through uint64, throughAt tim
 	if x == nil {
 		return
 	}
+	var copied keptCopyWalk
+	walk.each(copied.add)
+	for lane, open := range walk.open {
+		copied.openLane(lane, open)
+	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	x.published, x.stream, x.through, x.throughAt, x.walk = true, stream, through, throughAt, walk
+	x.published, x.stream, x.through, x.throughAt, x.walk, x.found = true, stream, through, throughAt, copied, nil
+}
+
+// noteFound records that a drain's read by subject of lane from start found stored inside the
+// lane's open stretch: no copy of the lane lies from start to stored, so the stretch starts past
+// it.
+func (x *keptLaneIndex) noteFound(lane keptLane, start uint64, stored bus.StoredMessage) {
+	if x == nil {
+		return
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	open, ok := x.walk.open[lane]
+	if !x.published || !ok || open.unseen || start > open.from || stored.Sequence < open.from || stored.Sequence > open.through {
+		return
+	}
+	found := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)}
+	x.walk.add(lane, found)
+	slices.SortFunc(x.walk.lanes[lane.role][lane.keepFor], func(a, b walkedKeptCopy) int { return cmp.Compare(a.seq, b.seq) })
+	open.from = stored.Sequence + 1
+	if open.from > open.through {
+		delete(x.walk.open, lane)
+	} else {
+		x.walk.open[lane] = open
+	}
+	if x.found == nil {
+		x.found = make(map[keptLane]keptFound)
+	}
+	noted := x.found[lane]
+	noted.copies, noted.from = append(noted.copies, found), open.from
+	x.found[lane] = noted
+}
+
+// takeFound hands the sweep, and forgets, what drains found in the open stretches of the state
+// the sweep published for stream through through.
+func (x *keptLaneIndex) takeFound(stream string, through uint64) map[keptLane]keptFound {
+	if x == nil {
+		return nil
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	found := x.found
+	x.found = nil
+	if !x.published || x.stream != stream || x.through != through {
+		return nil
+	}
+	return found
 }
 
 func (x *keptLaneIndex) clear() {
@@ -64,7 +127,9 @@ func (x *keptLaneIndex) view(lane keptLane) keptIndexView {
 	if !x.published {
 		return keptIndexView{}
 	}
-	return x.walk.view(lane, x.stream, x.through, x.throughAt)
+	view := x.walk.view(lane, x.stream, x.through, x.throughAt)
+	view.inMemory = true
+	return view
 }
 
 func storedAtStands(ctx context.Context, client *bus.Client, seq uint64, at time.Time) (bool, error) {
@@ -161,7 +226,11 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 		// A read by subject finds the lane's first copy from where it starts, a named one included,
 		// so it may start in the open stretch only when no named copy comes before that start.
 		if start := max(after+1, index.open.from); len(named) == 0 || start < named[0] {
-			return heldLaneRead(ctx, cfg, lane, start, named)
+			stored, err := heldLaneRead(ctx, cfg, lane, start, named)
+			if err == nil && index.inMemory {
+				cfg.keptIndex.noteFound(lane, start, stored)
+			}
+			return stored, err
 		}
 	}
 	for i, seq := range named {

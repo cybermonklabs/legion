@@ -99,6 +99,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	if !ok {
 		return
 	}
+	sweep.takeFound(cfg.keptIndex.takeFound(sweep.stream, sweep.through))
 	var err error
 	if sweep.through == 0 {
 		fresh, err = seedKeptCopies(ctx, cfg, sweep.stream, end)
@@ -233,6 +234,28 @@ func (s *keptRoleSweep) unstage() {
 	}
 }
 
+// takeFound moves each open stretch past the copies drains found in it since the last pass
+// (keptLaneIndex.noteFound), naming those copies, so this pass does not read that part again.
+func (s *keptRoleSweep) takeFound(found map[keptLane]keptFound) {
+	for lane, noted := range found {
+		open, ok := s.held.open[lane]
+		if !ok || open.unseen || noted.from <= open.from {
+			continue
+		}
+		for _, walked := range noted.copies {
+			if walked.seq >= open.from {
+				s.held.add(lane, walked)
+			}
+		}
+		slices.SortFunc(s.held.lanes[lane.role][lane.keepFor], func(a, b walkedKeptCopy) int { return cmp.Compare(a.seq, b.seq) })
+		if noted.from > open.through {
+			delete(s.held.open, lane)
+		} else {
+			s.held.open[lane] = keptOpenRange{from: noted.from, through: open.through}
+		}
+	}
+}
+
 // keepProgress keeps what a walk that failed part way read: every kept message through
 // fresh.read, its copies held by sequence for the next pass's lane-head reads, so the next pass
 // reads on from there and not from where this one started. A pass that adopted the record, or
@@ -309,6 +332,9 @@ func (b *keptReadBudget) take(ctx context.Context, n int) bool {
 	return true
 }
 
+// errKeptReadsSpent ends a read the pass's read budget had no room for.
+var errKeptReadsSpent = errors.New("the kept-role sweep pass's read budget is spent")
+
 // nameOpenCopies spends the pass's read budget on the lanes' open stretches, the stretches no
 // lane-head read has narrowed first (unseen: a lane a pass with no record listed), then the
 // others. For an unseen stretch it reads the lane's last copy and cursor, and closes the stretch
@@ -328,13 +354,13 @@ func nameOpenCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, walk
 		}
 		open := walk.open[lane]
 		if open.unseen {
-			if !budget.take(ctx, 2) {
+			if budget.left < 2 {
 				break
 			}
 			headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
-			head, err := readKeptLaneHead(headCtx, cfg.client, lane)
+			head, err := readKeptLaneHeadSpaced(headCtx, cfg.client, lane, func() bool { return budget.take(ctx, 1) })
 			cancelHead()
-			if err != nil && (ctx.Err() != nil || keptReadUnanswered(err)) {
+			if err != nil && (ctx.Err() != nil || errors.Is(err, errKeptReadsSpent) || keptReadUnanswered(err)) {
 				// The read got no answer: the lane stays unseen for the next pass.
 				continue
 			}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -835,12 +836,25 @@ type keptLaneHead struct {
 }
 
 func readKeptLaneHead(ctx context.Context, client *bus.Client, lane keptLane) (keptLaneHead, error) {
+	return readKeptLaneHeadSpaced(ctx, client, lane, func() bool { return true })
+}
+
+// readKeptLaneHeadSpaced reads lane's head as readKeptLaneHead does, calling next before each of
+// its two stored-message reads; a next that answers false ends the read with ctx's error, or
+// errKeptReadsSpent.
+func readKeptLaneHeadSpaced(ctx context.Context, client *bus.Client, lane keptLane, next func() bool) (keptLaneHead, error) {
+	if !next() {
+		return keptLaneHead{}, cmp.Or(ctx.Err(), errKeptReadsSpent)
+	}
 	last, err := client.LastStoredMessage(ctx, lane.subject())
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return keptLaneHead{}, nil
 	}
 	if err != nil {
 		return keptLaneHead{}, fmt.Errorf("read role %s's kept lane: %w", lane.role, err)
+	}
+	if !next() {
+		return keptLaneHead{}, cmp.Or(ctx.Err(), errKeptReadsSpent)
 	}
 	stored, err := client.ReadKeptRoleCursorAt(ctx, lane.role, lane.cursorSubject())
 	if err != nil {
