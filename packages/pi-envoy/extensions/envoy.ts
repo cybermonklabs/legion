@@ -1042,7 +1042,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     sessionDirectory = context.cwd;
     sessionID = context.sessionManager.getSessionId();
     if (previousSessionID !== sessionID) {
-      undoPendingFollows();
+      leaveFollows();
       clearSubagentTopics();
       hasRelayedSubagentTopics = false;
       parentFollowSince.clear();
@@ -1080,6 +1080,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     refreshAgentStreamBranch(sessionID, context, { branch, live, entries });
     bindStreamRuntimeContext(context);
     ledger?.restore(replaySnapshot(entries));
+    if (previousSessionID !== "" && previousSessionID !== sessionID) {
+      // A start's first pass recovers these once its relay opens; a switch follows them here, so
+      // the session follows its own recorded topics from the switch on, even where that pass
+      // stops between opening its relay and recovering.
+      for (const topic of rememberedTopics(ledger?.state().topics)) {
+        follow(topic);
+        roleTopicFollows.claimOwn(topic);
+      }
+    }
     unwritten.requeueNotices(heldReplayNotices(entries));
     markPicturesShown(shownPictures(sessionID), transcriptPictures(live));
     if (previousSessionID !== sessionID) {
@@ -2987,15 +2996,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       );
     });
   };
-  const undoPendingFollows = (): void => {
+  const leaveFollows = (): void => {
     const notices = new Set(registrationState.pluginRoleSubjects());
-    for (const pending of pendingFollows) {
-      for (const subject of [...pending.subjects, ...pending.claimed]) {
-        if (notices.has(subject) || roleTopicFollows.has(subject)) {
-          roleTopicFollows.releaseOwn(subject);
-        } else {
-          dropFollow(subject);
-        }
+    for (const subject of followed) {
+      if (notices.has(subject) || roleTopicFollows.has(subject)) {
+        roleTopicFollows.releaseOwn(subject);
+      } else {
+        dropFollow(subject);
       }
     }
     pendingFollows.clear();
