@@ -215,6 +215,7 @@ if [[ "$control" == views-legacy-steps ]]; then
   jq -n --arg control "$control" --arg assertion "$assertion" --argjson status "$run_status" \
     '{control:$control, assertion:$assertion, failing_status:$status, complete:true}' >"$evidence/control.json"
   echo "CONTROL $control: observed required behavioral failure (exit $run_status); evidence: $evidence"
+  run_end
   exit 0
 fi
 [[ "$run_status" -ne 2 ]] || exit 2
