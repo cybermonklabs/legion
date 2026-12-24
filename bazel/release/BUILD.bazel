@@ -1,3 +1,4 @@
+load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # keep
@@ -12,3 +13,5 @@ tool_harness_test(
         "tar",
     ],
 )
+
+all_files()
