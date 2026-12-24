@@ -470,7 +470,10 @@ describe("exportJjSessionAttribution", () => {
   it.skipIf(JJ === null && !ON_ACTIONS)(
     "the overlay's three templates give each jj command the running pair",
     async () => {
-      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
+      if (JJ === null)
+        throw new Error(
+          "no jj on PATH on GitHub Actions (the target's declared tool jj puts one there)"
+        );
       const root = await mkdtemp(path.join(memoryRoot(), "jj-attribution-jj-"));
       dirs.push(root);
       const base = path.join(root, "base.toml");
@@ -565,7 +568,10 @@ describe("exportJjSessionAttribution", () => {
   it.skipIf(JJ === null && !ON_ACTIONS)(
     "the issue key is in a commit of each working copy of the issue's clone",
     async () => {
-      if (JJ === null) throw new Error("no jj on PATH on GitHub Actions (install-jj installs one)");
+      if (JJ === null)
+        throw new Error(
+          "no jj on PATH on GitHub Actions (the target's declared tool jj puts one there)"
+        );
       const root = await mkdtemp(path.join(memoryRoot(), "jj-attribution-copies-"));
       dirs.push(root);
       const isolated = versionControlEnvironment(path.join(root, "home"));

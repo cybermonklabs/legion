@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
+# The check //:jj_pin_attestation runs: where the jj or jj-aarch64 row of .github/ci-tools.yaml
+# moved from the change base's, each moved archive must verify, offline, against the bundle the
+# change commits for it and the trusted root the base holds, for the row's repository, signer
+# workflow and source ref.
+# JJ_PIN_BASE_STATE is the runfiles path of the state file of @jj_pin_base (bazel/change_base.bzl),
+# which holds the base's manifest and trusted root. JJ_PIN_ARCHIVE_JJ and JJ_PIN_ARCHIVE_JJ_AARCH64
+# are the runfiles paths of the archives the head's rows pin, which Bazel fetched and held to each
+# row's primary_digest (ci_tools_primary_archive in bazel/ci_tools.bzl).
 set -euo pipefail
 shopt -s inherit_errexit
 
-base=${1:?usage: jj-pin-attestation.sh <base commit>}
 cd "$(dirname "$0")/../.."
 
 # shellcheck source=.github/scripts/ci-tools.sh
@@ -13,25 +20,42 @@ CI_TOOLS_MANIFEST=$manifest
 bundles=.github/ci-tools-attestations
 trusted_root=$bundles/trusted-root.jsonl
 rows=(jj jj-aarch64)
+declare -A archives=([jj]=${JJ_PIN_ARCHIVE_JJ:-} [jj-aarch64]=${JJ_PIN_ARCHIVE_JJ_AARCH64:-})
 
-guarded() {
-  local token status=0
-  token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
-  echo "::stop-commands::$token" >&2
-  "$@" || status=$?
-  printf '\n::%s::\n' "$token" >&2
-  return "$status"
-}
+state=${TEST_SRCDIR:-}/${JJ_PIN_BASE_STATE:-}
+if [ -z "${TEST_SRCDIR:-}" ] || [ -z "${JJ_PIN_BASE_STATE:-}" ] || [ ! -f "$state" ]; then
+  echo "::error::jj-pin-attestation: no change base state file at $state; run bazel test //:jj_pin_attestation" >&2
+  exit 2
+fi
+base_root=${state%/*}
+if [ "$(<"$base_root/paths")" != "$trusted_root"$'\n'"$manifest" ]; then
+  echo "::error::jj-pin-attestation: @jj_pin_base reads other paths than $trusted_root and $manifest; set them in MODULE.bazel's jj_pin_base" >&2
+  exit 2
+fi
+case $(<"$state") in
+  base) ;;
+  none)
+    echo "jj-pin-attestation: the run has no change base (CI_COMPARISON_KIND=none), so no jj pin is compared, and no archive and no attestation is read"
+    exit 0
+    ;;
+  unset)
+    echo "::error::jj-pin-attestation: @jj_pin_base's state is unset: no change base was staged, so no pin of the head's can be compared with the base's; a run stages one with LEGION_BASE_SHA and LEGION_BASE_SNAPSHOTS (bazel/change_base.bzl)" >&2
+    exit 2
+    ;;
+  *)
+    echo "::error::jj-pin-attestation: $state holds '$(<"$state")', and a change base's state is base, none or unset" >&2
+    exit 2
+    ;;
+esac
 
+# A refusal quotes one line of gh's words, each carriage return made a space, so nothing gh prints
+# begins a line of its own in the job's log, where GitHub reads a line that starts with :: as a
+# workflow command.
 first_line() {
   local line=''
   IFS= read -r line || true
   printf '%s\n' "${line//$'\r'/ }"
 }
-
-scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT
-guarded git show "$base:$manifest" > "$scratch/base-ci-tools.yaml"
 
 github_repo() {
   local row=$1 version field address
@@ -75,16 +99,16 @@ pins=()
 for row in "${rows[@]}"; do
   pin_of head_pin "$manifest" "$row"
   [ -n "$head_pin" ] || {
-    echo "::error::jj-pin-attestation: $manifest holds no $row row, which .github/actions/install-jj installs" >&2
+    echo "::error::jj-pin-attestation: $manifest holds no $row row, which pins the jj the tests and the worker image run" >&2
     exit 1
   }
-  pin_of base_pin "$scratch/base-ci-tools.yaml" "$row"
+  pin_of base_pin "$base_root/files/$manifest" "$row"
   pins+=("$row: $head_pin")
   [ "$base_pin" = "$head_pin" ] || changed+=("$row")
 done
 
 if [ "${#changed[@]}" -eq 0 ]; then
-  echo "jj-pin-attestation: the jj pin did not change from $base, so no archive and no attestation is read"
+  echo "jj-pin-attestation: the jj pin did not change from the change base's, so no archive and no attestation is read"
   printf '  %s\n' "${pins[@]}"
   exit 0
 fi
@@ -103,13 +127,14 @@ for row in "${changed[@]}"; do
   fi
 done
 [ "$missing" -eq 0 ] || exit 1
-root=$scratch/trusted-root.jsonl
-if ! git rev-parse --verify --quiet "$base:$trusted_root" > /dev/null; then
-  echo "::error::jj-pin-attestation: the base commit $base holds no trusted root at $trusted_root, which gh verifies the committed attestations against with no network read: commit it in a change of its own, written by: gh attestation trusted-root > $trusted_root" >&2
+root=$base_root/files/$trusted_root
+if [ ! -s "$root" ]; then
+  echo "::error::jj-pin-attestation: the change base holds no trusted root at $trusted_root, which gh verifies the committed attestations against with no network read: commit it in a change of its own, written by: gh attestation trusted-root > $trusted_root" >&2
   exit 1
 fi
-guarded git show "$base:$trusted_root" > "$root"
 
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
 failed=0
 for row in "${changed[@]}"; do
   repo=$(github_repo "$row")
@@ -120,15 +145,10 @@ for row in "${changed[@]}"; do
   identity="https://github.com/$repo/$workflow@$ref"
   primary=$(ci_tools_field "$row" primary)
   asset=${primary##*/}
-  archive="$scratch/$row/$asset"
-  mkdir -p "$scratch/$row"
+  archive=$TEST_SRCDIR/${archives[$row]}
   echo "jj-pin-attestation: $row now pins $tool; reading its archive $asset, held to an attestation by $identity on $ref"
-  if ! ci_tools_fetch_primary "$row" "$archive"; then
-    echo "::error::jj-pin-attestation: $row: the archive of the release v$version of $repo could not be read and held to the row, so its attestation was not read" >&2
-    failed=1
-    continue
-  fi
-  read -r sha256 _ < <(sha256sum -- "$archive")
+  sha256=$(sha256sum < "$archive")
+  sha256=${sha256%% *}
   bundle="$bundles/sha256-$sha256.jsonl"
   if [ ! -s "$bundle" ]; then
     echo "::error::jj-pin-attestation: $row: no attestation of $asset (sha256 $sha256), the archive of the release v$version of $repo, is committed: commit GitHub's attestations of it as $bundle with: b=\$(gh api repos/$repo/attestations/sha256:$sha256 --jq '.attestations[].bundle | tojson') && printf '%s\\n' \"\$b\" > $bundle. Where GitHub holds none, gh exits 1 and that writes nothing: the release has no attestation, so nothing proves which build made it, and a person decides whether CI takes this release" >&2
