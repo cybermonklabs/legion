@@ -1,10 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load(":testdata/exports.bzl", "export_fixture")  # keep
-
-export_fixture(
-    name = "shared_export",
-    src = "testdata/shared.go",
-)
 
 go_library(
     name = "testguardinputs",
@@ -21,7 +15,7 @@ go_test(
     size = "small",  # keep
     timeout = "short",  # keep
     srcs = ["bundle_test.go"],
-    data = [":shared_export"],  # keep
+    data = glob(["testdata/**"]),
     embed = [":testguardinputs"],
-    env = {"GUARD_INPUT_TEST_EXPORT": "$(rlocationpath :shared_export)"},  # keep
+    tools = ["go"],  # keep
 )

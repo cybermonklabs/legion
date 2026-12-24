@@ -2,13 +2,16 @@ package testguardinputs
 
 import (
 	"encoding/json"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strings"
+	"slices"
+	"sync"
 	"testing"
 )
 
@@ -22,7 +25,7 @@ func TestRelocatedBundlePreservesImportedTypeIdentity(t *testing.T) {
 	if err := os.Rename(bundle, movedBundle); err != nil {
 		t.Fatal(err)
 	}
-	listed, err := Read(movedCheckout, movedBundle, Patterns())
+	listed, err := Read(movedCheckout, movedBundle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,11 +141,24 @@ func TestBundleRefusesInvalidInputs(t *testing.T) {
 		{"wrong_patterns", func(t *testing.T, _, bundle string) {
 			changeFixtureManifest(t, bundle, func(m *manifest) { m.Patterns = []string{"./cmd/dispatch"} })
 		}},
+		{"narrowed_query", func(t *testing.T, checkout, bundle string) {
+			listing := fixtureListing(t, checkout, bundle)
+			listing.Flags = []string{"-trimpath"}
+			listing.Patterns = []string{"./cmd/dispatch", "./internal/dispatch/api/testdata/writeguards"}
+			listing.Packages = listing.Packages[:4]
+			if err := Write(bundle, checkout, listing); err == nil {
+				t.Error("the producer validated the bundle of a narrowed query")
+			}
+			recorded := fixtureManifest(t, bundle)
+			if !slices.Equal(recorded.Patterns, listing.Patterns) || !slices.Equal(recorded.Flags, listing.Flags) {
+				t.Errorf("the bundle records the query %q %q, not the %q %q that ran", recorded.Flags, recorded.Patterns, listing.Flags, listing.Patterns)
+			}
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			checkout, bundle := bundleFixture(t)
 			test.breakInput(t, checkout, bundle)
-			if _, err := Read(checkout, bundle, Patterns()); err == nil {
+			if _, err := Read(checkout, bundle); err == nil {
 				t.Fatal("invalid bundle was accepted")
 			}
 		})
@@ -156,7 +172,7 @@ func TestBazelRequiresDeclaredBundle(t *testing.T) {
 				t.Setenv(name, "")
 			}
 			t.Setenv(variable, "set")
-			if _, _, err := FromEnvironment(t.TempDir(), Patterns()); err == nil {
+			if _, err := FromEnvironment(t.TempDir()); err == nil {
 				t.Fatal("Bazel accepted an unset bundle")
 			}
 		})
@@ -167,16 +183,40 @@ func TestDirectGoTestUsesLiveInputs(t *testing.T) {
 	for _, name := range []string{"TEST_TARGET", "TEST_SRCDIR", "TEST_WORKSPACE", BundleEnv} {
 		t.Setenv(name, "")
 	}
-	listed, bundled, err := FromEnvironment(t.TempDir(), Patterns())
-	if err != nil || bundled || listed != nil {
-		t.Fatalf("direct go test input acquisition = %v, %v, %v", listed, bundled, err)
+	t.Setenv("GOWORK", "off")
+	checkout := t.TempDir()
+	module := filepath.Join(checkout, ModuleDir)
+	writeFixtureFile(t, filepath.Join(module, "go.mod"), "module github.com/sjawhar/envoy\n\ngo 1.24\n")
+	sources := map[string]string{
+		Server:   "cmd/dispatch/dispatch.go",
+		Fixtures: "internal/dispatch/api/testdata/writeguards/fixture.go",
+		"github.com/sjawhar/envoy/internal/dispatch/api": "internal/dispatch/api/api.go",
+	}
+	for _, source := range sources {
+		writeFixtureFile(t, filepath.Join(module, source), "package "+filepath.Base(filepath.Dir(source))+"\n")
+	}
+	listed, err := FromEnvironment(checkout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != len(sources) {
+		t.Errorf("the live listing has %d packages, want %d: %v", len(listed), len(sources), listed)
+	}
+	for path, source := range sources {
+		pkg := listed[path]
+		if pkg.Module == nil || !pkg.Module.Main || pkg.DepOnly || pkg.Dir != filepath.Dir(filepath.Join(module, source)) || !slices.Equal(pkg.GoFiles, []string{filepath.Base(source)}) {
+			t.Errorf("the live listing of %s = %+v", path, pkg)
+		}
+		if err := regularFile(pkg.Export); err != nil {
+			t.Errorf("the live listing of %s has no export data: %v", path, err)
+		}
 	}
 }
 
 func TestMalformedExportFailsImport(t *testing.T) {
 	checkout, bundle := bundleFixture(t)
 	writeFixtureFile(t, filepath.Join(bundle, "exports/shared.a"), "not compiler export data")
-	listed, err := Read(checkout, bundle, Patterns())
+	listed, err := Read(checkout, bundle)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,12 +235,9 @@ func TestBazelReadsTheBundleFromTheCheckoutCopy(t *testing.T) {
 	t.Setenv("TEST_WORKSPACE", "_main")
 	t.Setenv("TEST_TARGET", "//packages/envoy/internal/dispatch/api:api_write_guards_test")
 	t.Setenv(BundleEnv, "_main/"+declared)
-	listed, bundled, err := FromEnvironment(checkout, Patterns())
+	listed, err := FromEnvironment(checkout)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !bundled {
-		t.Fatal("Bazel did not read the declared bundle")
 	}
 	if _, err := CompilerImporter(token.NewFileSet(), listed).Import("example.invalid/shared"); err != nil {
 		t.Fatal(err)
@@ -246,35 +283,14 @@ func walkFiles(t *testing.T, from, to string, place func(source, destination str
 
 func TestProducerCopiesExportsOutsideItsCache(t *testing.T) {
 	checkout, fixture := bundleFixture(t)
-	data, err := os.ReadFile(filepath.Join(fixture, "packages.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var metadata manifest
-	if err := json.Unmarshal(data, &metadata); err != nil {
-		t.Fatal(err)
-	}
-	var stream strings.Builder
-	encoder := json.NewEncoder(&stream)
-	for _, pkg := range metadata.Packages {
-		if pkg.Module != nil && pkg.Module.Main {
-			pkg.Dir = filepath.Join(checkout, pkg.Dir)
-		}
-		if pkg.Export != "" {
-			pkg.Export = filepath.Join(fixture, pkg.Export)
-		}
-		if err := encoder.Encode(pkg); err != nil {
-			t.Fatal(err)
-		}
-	}
 	out := filepath.Join(t.TempDir(), "produced")
-	if err := Write(out, checkout, strings.NewReader(stream.String())); err != nil {
+	if err := Write(out, checkout, fixtureListing(t, checkout, fixture)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(fixture); err != nil {
 		t.Fatal(err)
 	}
-	listed, err := Read(checkout, out, Patterns())
+	listed, err := Read(checkout, out)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,11 +307,7 @@ func bundleFixture(t *testing.T) (string, string) {
 	writeFixtureFile(t, filepath.Join(checkout, ModuleDir, "internal/dispatch/api/testdata/writeguards/fixture.go"), "package writeguards\nimport \"example.invalid/shared\"\nvar Shared shared.Value\n")
 	writeFixtureFile(t, filepath.Join(checkout, "packages/daemon/sibling/sibling.go"), "package sibling\nfunc SiblingSource() {}\n")
 	writeFixtureFile(t, filepath.Join(checkout, ModuleDir, "internal/dispatch/unlinked/unlinked.go"), "package unlinked\nfunc UnlinkedSource() {}\n")
-	exportPath := os.Getenv("GUARD_INPUT_TEST_EXPORT")
-	if !filepath.IsAbs(exportPath) && os.Getenv("TEST_SRCDIR") != "" {
-		exportPath = filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(exportPath))
-	}
-	export, err := os.ReadFile(exportPath)
+	export, err := sharedExport()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,10 +333,39 @@ func bundleFixture(t *testing.T) (string, string) {
 	return checkout, bundle
 }
 
-func changeFixtureManifest(t *testing.T, bundle string, change func(*manifest)) {
+var sharedExport = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "guard-input-export-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	out := filepath.Join(dir, "shared.a")
+	cmd := exec.Command("go", "tool", "compile", "-p", "example.invalid/shared", "-pack", "-o", out, filepath.Join("testdata", "shared.go"))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("%s: %w\n%s", cmd, err, output)
+	}
+	return os.ReadFile(out)
+})
+
+func fixtureListing(t *testing.T, checkout, bundle string) Listing {
 	t.Helper()
-	path := filepath.Join(bundle, "packages.json")
-	data, err := os.ReadFile(path)
+	metadata := fixtureManifest(t, bundle)
+	listing := Listing{Flags: metadata.Flags, Patterns: metadata.Patterns}
+	for _, pkg := range metadata.Packages {
+		if pkg.Module != nil && pkg.Module.Main {
+			pkg.Dir = filepath.Join(checkout, pkg.Dir)
+		}
+		if pkg.Export != "" {
+			pkg.Export = filepath.Join(bundle, pkg.Export)
+		}
+		listing.Packages = append(listing.Packages, pkg)
+	}
+	return listing
+}
+
+func fixtureManifest(t *testing.T, bundle string) manifest {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(bundle, "packages.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,12 +373,18 @@ func changeFixtureManifest(t *testing.T, bundle string, change func(*manifest)) 
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		t.Fatal(err)
 	}
+	return metadata
+}
+
+func changeFixtureManifest(t *testing.T, bundle string, change func(*manifest)) {
+	t.Helper()
+	metadata := fixtureManifest(t, bundle)
 	change(&metadata)
-	data, err = json.Marshal(metadata)
+	data, err := json.Marshal(metadata)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFixtureFile(t, path, string(data))
+	writeFixtureFile(t, filepath.Join(bundle, "packages.json"), string(data))
 }
 
 func writeFixtureFile(t *testing.T, path, content string) {

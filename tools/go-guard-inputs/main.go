@@ -8,11 +8,16 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 3 {
-		fmt.Fprintln(os.Stderr, "usage: go-guard-inputs <bundle> <checkout>")
+	if len(os.Args) != 4 {
+		fmt.Fprintln(os.Stderr, "usage: go-guard-inputs <go> <bundle> <checkout>")
 		os.Exit(2)
 	}
-	if err := testguardinputs.Write(os.Args[1], os.Args[2], os.Stdin); err != nil {
+	goBin, bundle, checkout := os.Args[1], os.Args[2], os.Args[3]
+	listing, err := testguardinputs.List(goBin, checkout, []string{"-p", "4", "-trimpath"}, testguardinputs.Patterns())
+	if err == nil {
+		err = testguardinputs.Write(bundle, checkout, listing)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "go-guard-inputs:", err)
 		os.Exit(1)
 	}

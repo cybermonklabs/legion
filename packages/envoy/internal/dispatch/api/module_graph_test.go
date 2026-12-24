@@ -3,17 +3,13 @@
 package api
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
-	"io"
 	"maps"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -109,7 +105,7 @@ func buildCopyLockGraph() (*lockGraph, error) {
 		Defs:       map[*ast.Ident]types.Object{},
 		Uses:       map[*ast.Ident]types.Object{},
 		Selections: map[*ast.SelectorExpr]*types.Selection{},
-	}, "./internal/dispatch/...", "./cmd/dispatch", "./internal/dispatch/api/testdata/writeguards")
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +129,7 @@ func buildCopyLockGraph() (*lockGraph, error) {
 	return newLockGraph(root, modules, constants), nil
 }
 
-func listModule(info *types.Info, patterns ...string) (string, *moduleImporter, error) {
+func listModule(info *types.Info) (string, *moduleImporter, error) {
 	dir, err := testcheckout.Find()
 	if err != nil {
 		return "", nil, err
@@ -142,30 +138,9 @@ func listModule(info *types.Info, patterns ...string) (string, *moduleImporter, 
 	if err != nil {
 		return "", nil, err
 	}
-	listed, bundled, err := testguardinputs.FromEnvironment(filepath.Join(root, "../.."), patterns)
+	listed, err := testguardinputs.FromEnvironment(filepath.Join(root, "../.."))
 	if err != nil {
 		return "", nil, err
-	}
-	if !bundled {
-		command := exec.Command("go", append([]string{"list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export,Module,DepOnly,Deps"}, patterns...)...)
-		command.Dir = root
-		var stderr strings.Builder
-		command.Stderr = &stderr
-		output, err := command.Output()
-		if err != nil {
-			return "", nil, fmt.Errorf("list %s: %w\n%s", strings.Join(patterns, " "), err, stderr.String())
-		}
-		listed = map[string]listedPackage{}
-		decoder := json.NewDecoder(bytes.NewReader(output))
-		for {
-			var pkg listedPackage
-			if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
-				break
-			} else if err != nil {
-				return "", nil, fmt.Errorf("decode go list: %w", err)
-			}
-			listed[pkg.ImportPath] = pkg
-		}
 	}
 	fset := token.NewFileSet()
 	return root, &moduleImporter{
