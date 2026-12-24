@@ -1120,7 +1120,7 @@ delete.
 | --- | --- |
 | `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` | `notifications.envoy.exceptions.notifications.role.>` |
 | `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` | `_INBOX.>` |
-| `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>` | |
+| `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>` | `notifications.dispatch.engine.>` |
 | `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>` | |
 | `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` | |
 | `$JS.ACK.ENVOY_NOTIFICATIONS.>` | |

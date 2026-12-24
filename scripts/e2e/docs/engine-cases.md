@@ -22,4 +22,4 @@ Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with Go and 
 
 The cross-project refusal is checked at the HTTP replay route.
 The NATS control checks the subscription grant, not project isolation.
-The daemon's durable filters by project, but its grant allows reads and consumer creation on the whole notification stream.
+The daemon's grant allows reads and consumer creation on the whole notification stream.

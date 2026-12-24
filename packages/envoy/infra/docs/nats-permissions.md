@@ -640,7 +640,6 @@ any consumer of that stream, and their acknowledgements. The daemon also publish
 use to `notifications.envoy.github_rate.>`, and to no other notification subject. The notification
 stream stores each message and acknowledges it on a reply inbox. The daemon subscribes to its
 role-lane delivery exceptions, reply inboxes and `notifications.dispatch.engine.>`.
-Its durable filters to its project. The user's grant does not enforce that filter.
 The consumer subjects are not narrowed to its own three, so its seed can read, recreate and drain every consumer of the stream, each host's listener
 consumer included, and create a push consumer that delivers the stream's messages to any subject,
 one it may not publish to included. Its `_INBOX.>` subscription receives every reply any client
