@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -83,6 +84,7 @@ done
 		}
 	}
 	c := r.dial()
+	c.conn.SetLogger(slog.New(slog.NewTextHandler(os.Stderr, nil)).With("side", "load-client"))
 	conn, err := pgxConnect(r.ctx, r.dsn)
 	if err != nil {
 		t.Fatal(err)

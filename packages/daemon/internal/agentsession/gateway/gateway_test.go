@@ -716,25 +716,21 @@ func TestDeltasComeBeforeTheReplyAndAreNotRepeated(t *testing.T) {
 		}
 		return false
 	})
-	if got, want := c.texts(sid, "agent"), []string{"I wi", attemptFailedText("stream cut"), "Let me ", "look."}; !slices.Equal(got, want) {
-		t.Fatalf("the client got the agent's text %q, want the deltas %q and nothing more", got, want)
+	if got, want := strings.Join(c.texts(sid, "agent"), ""), "I wi"+attemptFailedText("stream cut")+"Let me look."; got != want {
+		t.Fatalf("the client got the agent's text %q, want %q and nothing more", got, want)
 	}
-	var notices, deltas int
+	var notices int
 	for _, n := range c.notifications() {
 		var delta legionacp.Delta
 		if n.Meta.Get(legionacp.KeyDelta, &delta) != nil {
 			continue
 		}
-		deltas++
 		if delta.After < seq {
 			t.Fatalf("a delta is placed after seq %d, before the prompt's input %d", delta.After, seq)
 		}
 		if delta.Failed {
 			notices++
 		}
-	}
-	if deltas != 4 {
-		t.Fatalf("the client got %d deltas, want 4", deltas)
 	}
 	if notices != 1 {
 		t.Fatalf("the client got %d notices of a failed attempt, want 1", notices)
@@ -996,4 +992,68 @@ func TestRequestsOnASessionThisConnectionNeverLoaded(t *testing.T) {
 	if first.Reason != "claim retired" || second.Reason != acp.AgentMethodSessionClose || !strings.HasPrefix(first.DeliveryID, "acp:") || !strings.HasPrefix(second.DeliveryID, "acp:") {
 		t.Fatalf("the close requests read %+v and %+v; want their reasons and assigned delivery ids", first, second)
 	}
+}
+
+func TestBurstOfLiveDeltasDoesNotFillThePeerNotificationQueue(t *testing.T) {
+	s := newStream(nil, uuid.Nil, 1)
+	const pieces = 1025 // The ACP SDK admits 1024 notifications before disconnecting.
+	for i := range pieces {
+		s.offerLive(live{turn: 1, step: 2, text: fmt.Sprintf("%04d π ", i)})
+	}
+	s.offerLive(live{turn: 1, step: 2, failed: true, text: "retry"})
+	s.offerLive(live{turn: 1, step: 2, thought: true, text: "thinking"})
+	s.offerLive(live{turn: 1, step: 3, text: "next step"})
+	queued := s.takeLive()
+	if len(queued) > 40 {
+		t.Fatalf("the stream would send %d notifications for %d consecutive deltas; want at most 40", len(queued), pieces)
+	}
+	var got, want strings.Builder
+	for _, chunk := range queued[:len(queued)-3] {
+		got.WriteString(chunk.text)
+	}
+	for i := range pieces {
+		fmt.Fprintf(&want, "%04d π ", i)
+	}
+	if got.String() != want.String() {
+		t.Fatal("coalescing lost or reordered text")
+	}
+	last := queued[len(queued)-3:]
+	if !last[0].failed || last[0].text != "retry" || !last[1].thought || last[1].text != "thinking" || last[2].step != 3 {
+		t.Fatalf("coalescing crossed an attempt, content kind or step boundary: %+v", last)
+	}
+}
+
+func TestLiveDeltaBatchStopsAtACommittedBoundary(t *testing.T) {
+	s := newStream(nil, uuid.Nil, 1)
+	s.offerLive(live{turn: 1, step: 2, text: "before"})
+	s.kickNow()
+	s.offerLive(live{turn: 1, step: 2, text: "after"})
+	queued := s.takeLive()
+	if len(queued) != 2 || queued[0].text != "before" || queued[1].text != "after" {
+		t.Fatalf("coalescing crossed a committed update: %+v", queued)
+	}
+}
+
+func TestFirstLivePieceDoesNotWaitForBatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		agent, peer := net.Pipe()
+		defer agent.Close()
+		defer peer.Close()
+		c := &conn{ctx: ctx, ready: make(chan struct{})}
+		c.side = acp.NewAgentSideConnection(c, agent, agent)
+		close(c.ready)
+		s := &stream{c: c, sid: uuid.New(), lived: make(chan struct{}, 1), streamed: map[step]bool{}}
+		go s.pump()
+		before := time.Now()
+		s.offerLive(live{turn: 1, step: 1, text: "first π"})
+		line, err := bufio.NewReader(peer).ReadString('\n')
+		if err != nil || !strings.Contains(line, "first π") {
+			t.Fatalf("first update: %q, %v", line, err)
+		}
+		if elapsed := time.Since(before); elapsed != 0 {
+			t.Fatalf("first live piece waited %s for batching", elapsed)
+		}
+	})
 }
