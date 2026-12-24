@@ -202,6 +202,42 @@ func TestTheReplayKeepsActivationBeyondTheRestoredBoundary(t *testing.T) {
 			want:    3,
 		},
 		{
+			name: "the first of two registration markers above the boundary wins",
+			items: []mailboxItem{
+				{ctx: "O", kind: "copy"},
+				{ctx: "N", kind: "stream_replaced"},
+				{ctx: "N", kind: "register", src: 7},
+				{ctx: "N", kind: "copy"},
+				{ctx: "N", kind: "register", src: 7},
+				{ctx: "N", kind: "rebuild_complete"},
+			},
+			through: 2,
+			want:    3,
+		},
+		{
+			name: "the first of two registration markers wins with no restore",
+			items: []mailboxItem{
+				{ctx: "O", kind: "copy"},
+				{ctx: "N", kind: "register", src: 7},
+				{ctx: "N", kind: "copy"},
+				{ctx: "N", kind: "register", src: 7},
+			},
+			through: noRestore,
+			want:    2,
+		},
+		{
+			name: "a registration marker stored again above the boundary wins over its kept copy",
+			items: []mailboxItem{
+				{ctx: "N", kind: "register", src: 7},
+				{ctx: "O", kind: "copy"},
+				{ctx: "N", kind: "stream_replaced"},
+				{ctx: "N", kind: "register", src: 7},
+				{ctx: "N", kind: "rebuild_complete"},
+			},
+			through: 2,
+			want:    4,
+		},
+		{
 			name: "kept markers from an earlier restore activate nothing",
 			items: []mailboxItem{
 				{ctx: "N", kind: "stream_replaced"},

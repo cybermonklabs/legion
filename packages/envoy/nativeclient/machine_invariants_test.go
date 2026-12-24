@@ -569,8 +569,7 @@ func (v *invariants) activation(id string, view nativeclient.ContextView, point 
 // registration marker of the view's pair stored above the floor and, where a restore bound applies
 // (through is not nil), above through; with none seen there under a bound, the first
 // rebuild_complete above both. It is 0 while the markers seen decide none. Of two markers of that
-// registration above the boundary it takes the first, which the machine meets first reading its
-// mailbox in order, where actPoint takes the highest.
+// registration above the boundary it takes the first.
 func (v *invariants) decided(id string, view nativeclient.ContextView, through *uint64) (uint64, string) {
 	pair := native.ContextRetirementPair{Seq: view.RegistrationSeq, Stream: view.RegistrationStream}
 	above, boundary := v.floors[id], fmt.Sprintf("the floor %d", v.floors[id])
