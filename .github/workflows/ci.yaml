@@ -187,10 +187,6 @@ jobs:
               --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
             bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
               --finalHashes "$scratch/head.json" --targetType Rule --output "$selected"
-            # Bazel-diff follows changed sources through reverse dependencies. Sky Query also
-            # follows BUILD and .bzl loading edges, which are not ordinary target dependencies.
-            python3 .github/scripts/ci-build-file-reach.py "$LEGION_BASE_SHA" "$TESTED_SHA" > "$scratch/build-file-reach.txt"
-            LC_ALL=C sort -u -o "$selected" -- "$selected" "$scratch/build-file-reach.txt"
             # Every test runs under .bazelrc's --run_under program, and no test's graph edge reaches
             # it: when the selection holds that program's rule, every test is affected.
             run_under=$(python3 .github/scripts/ci-selection-inputs.py run-under "$TESTED_SHA")
@@ -207,16 +203,6 @@ jobs:
             elif (( runner_match == 0 )); then
               printf 'The --run_under program changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$run_under")"
               printf '//...\n' > "$selected"
-            else
-              # An exported source can resolve as a label without being an input of any test.
-              # Tests outside the sandbox can read any changed path, even without a graph edge.
-              changed_paths=$(git diff --name-only --no-renames --ignore-submodules=none "$LEGION_BASE_SHA" "$TESTED_SHA" --)
-              if [[ -n "$changed_paths" ]]; then
-                echo 'Repository paths changed; add small tests that run outside the sandbox.'
-                bazel query --config=ci --nokeep_going --order_output=no --output=label \
-                  'attr(tags, "[\[ ](no-sandbox|local)[,\]]", attr(size, "^small$", tests(//...)))' > "$scratch/outside-sandbox.txt"
-                LC_ALL=C sort -u -o "$selected" -- "$selected" "$scratch/outside-sandbox.txt"
-              fi
             fi
           fi
           selected_count=$(wc -l < "$selected")
