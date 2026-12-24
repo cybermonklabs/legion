@@ -51,113 +51,18 @@ const destinationColumns = `select e.type, e.payload->>'id' as id, e.payload->'r
 const personWords = `e.actor->>'kind' = 'user'
 		  and e.type in ` + model.PersonWordsEventTypesSQL
 
-// destinationTest is the SQL predicate, on e, of query's S1: personWords, created since the
-// parameter since, whose published_destinations hold one of the session's forms, the parameter
-// forms: every form of the session's agent subject a build records (sessionForms).
 func destinationTest(since, forms string) string {
 	return personWords + `
 		  and e.created_at >= ` + since + `
 		  and e.published_destinations && ` + forms + `::text[]`
 }
 
-// destinationPredicate holds that arm to the events of query's S1 (destinationTest). query and
-// cutQuery name since and forms $2 and $3; cutPublicationQuery, which takes no session, $1 and $2.
 func destinationPredicate(since, forms string) string {
 	return `
 		from events e
 		where ` + destinationTest(since, forms)
 }
 
-// query reads, in one statement, every item a person wrote that Dispatch delivered to the session
-// $1 since $2, $3 being every form of the session's own topic (sessionForms). Its three sources:
-//
-//   - S1 (reached_by_destination): events a person wrote of a type that carries a person's words
-//     to a session - ask.answered, comment.created, message.created, message.answered (a reply to
-//     a message) and ask.resolved, of which the list takes the declines alone (an ask a person
-//     chose not to answer) - created since the window's start, whose published_destinations hold
-//     the session's topic in one of its forms: the outbox's own record of each topic it published
-//     the event to (outbox.recordBatch), so the list holds what the follower, author and session
-//     routes delivered, and never what an issue's role: route delivered to a role topic, which
-//     names no session. On a database of production's size and shape it finds them through the
-//     partial GIN index events_person_words_destinations: it holds a person's events of these five
-//     types by (published_destinations, created_at), so one index condition holds both the
-//     session's forms and the window's start, and the read reads only the session's events in the
-//     window. Where the window holds far fewer of a person's events, the planner can instead read
-//     all of them through events_person_words_with_declines, by time alone, and keep the
-//     session's: that read costs fewer buffers there, and it too reads no event before the window,
-//     which is why events_person_words_with_declines stays. The test is
-//     published_destinations && $3, which GIN's array_ops serves as it serves @>, and not = any.
-//     The forms are bound as an array from Go rather than read from projects in the statement,
-//     since a read of projects there would be a scan with no index condition.
-//   - S2 (message_ids' second arm): the session's message deliveries the listener took: targeted
-//     messages, direct or on an issue, and broadcast copies. `sent` is one it handed to the
-//     running session, `queued` one it stored for a session that is not running and hands over
-//     when it runs again (api/envoy_resolve.go, deliveryOutcome); both are words a person wrote
-//     that reach the session, so both are read (model.DeliveryTakenStatesSQL). It is an index-only
-//     scan of message_deliveries_session_taken (20261114081435, which replaced 0147's
-//     message_deliveries_session_created), whose predicate holds both states and which carries
-//     `state` beside message_id: Postgres drops a predicate's clause from a scan only where it can
-//     prove it, and over two states it keeps the arm's own state test, which the carried column
-//     answers from the index. message_id is the one column the arm returns, so a cached generic
-//     plan chooses it over message_deliveries_session (0051, session_id alone) too.
-//     Readers that declare commandOutcomes also list failed accepted commands with an explicit
-//     outcome or the exact stopped receipt. Their failed_receipt_ids arm reads session-authored
-//     failures through events_session_failed_message_deliveries. Other readers omit this source.
-//   - S3 (mentioned): the session's comment deliveries the listener took, a mention's
-//     (comment_deliveries_session, 0146), by the same two states.
-//
-// A delivery row's created_at is its transaction's now(), which for a first attempt can precede the
-// comment's or message's own clock_timestamp() created_at by as long as that transaction ran, so
-// the window is applied to the comment or message and not to its delivery. Each delivery arm still
-// reads only the session's rows created since an hour before the window, a range of its index on
-// (session_id, created_at desc), so a long-lived session's earlier deliveries - a session that
-// receives every broadcast copy holds tens of thousands - are not read on every request: a
-// delivery of an item in the window was created in or after the transaction that wrote the item,
-// and no such transaction runs for an hour.
-//
-// Each source names a row by its id, and each kind's ids are a set, so an item reached several ways
-// is one row. Every row is then read at its current words: an ask's current answer as every read
-// of an answer shows it (R3, asks.NodeAnswerJSONOf) - the answer its node holds on an ask it holds
-// answered, null on an ask it holds otherwise, and the row's own answer where the row names no
-// node, its answer's one record until the boot step's backfill marks it - when that answer's own
-// time is in the window; a comment or message's current body, with its edit time and deletion
-// mark. The answer is read in the statement rather than through the decoder every reader in Go
-// shares (asks.NodeAnswer), since the window and the order take its time (the answer arm's
-// `(n.answer->>'at')::timestamptz`), whose cast refuses an answered_at that is no time and so
-// fails the read as that decoder fails it. A decline is read from its ask.resolved event, whose
-// published_destinations hold the session's topic. The asks row supplies the question, owner and
-// whether the session owns the ask. The read excludes agent and system posts. IDs are compared as
-// text through the asks_id_text, comments_id_text and messages_id_text indexes, so an event with a
-// non-UUID payload ID cannot fail the read.
-//
-// owns, on the three arms that name an ask, says whether the session owns that ask (ownsAsk): the
-// answer's ask, the decline's ask, and the ask whose thread a comment is in (none outside one).
-// scan tells the session that an ask is its own only then. The follower route reaches the ask's
-// followers, but the session route, the claimant route, a credit on the issue's primary document
-// and a mention reach other sessions too, and each of those reads the item by its own reason.
-//
-// replaced counts an ask's real answers as api's answerEventsQuery does: the ask.answered events
-// whose actor is the user the answer names, one per answer time (a settlement that restores an
-// answered block writes the same answer again under its editor). answer_events reads the listed
-// asks' ask.answered events by their payload id alone (presentAnswerEvents, through
-// events_ask_payload_id; cutAnswerEvents at a cut) and is materialized, so the actor check runs on
-// those few rows: with it inside the scan, the planner ANDs in events_person_words_with_declines,
-// whose predicate the check implies, and reads every entry of that index for each ask. row_answer
-// is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
-// other arm.
-//
-// targeted, on the message arm, holds where the message has a target (m.target is not null),
-// whatever that target names. The outbox gives a message that has a target no route, claim or
-// author copy (outbox.eventDestinations), so such a message reaches a session only through a
-// delivery attempt to it, which the session's own delivery (S2) lists: a person's direct message,
-// a message on an issue sent to the session, a message sent to a role the session holds
-// (role:<name>), which the attempt resolved to the role's holder, a person's reply that continues
-// any of those threads, which takes its root's target (api's createStoredMessage), and a broadcast
-// copy, whose target is its recipient (api's broadcasts.go). A failed command that a receipt lists
-// (failed_receipt_ids) is a direct Send to the session, so it holds there too. The test reads a
-// column of the row the arm already reads rather than one more probe of message_deliveries. It is
-// false on every other row: a message with no target, which reached the session only through its
-// issue's route, its claim or its author route, and every answer, comment and decline.
 var query = currentQuery(false)
 var commandQuery = currentQuery(true)
 
@@ -563,13 +468,6 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 	return items, nil
 }
 
-// sessionForms is every form of session's agent subject a build records (subjectnames.AgentForms):
-// the old form, the form under no project and the form under each project the projects table
-// holds, read once for the read that binds them, through db: List's pool, or an after read's
-// transaction (Changes). A session whose old form, the shortest, is longer than
-// contracts.SubjectMaxBytes has no copy under any form, since the bus publishes on no longer
-// subject, so it reads its old form alone: the id comes from a request's path, and one form per
-// project would multiply it by the projects.
 func sessionForms(ctx context.Context, db store.Queryer, session string) ([]string, error) {
 	if old := contracts.LegacyAgentSubject(session); len(old) > contracts.SubjectMaxBytes {
 		return []string{old}, nil

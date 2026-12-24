@@ -97,25 +97,9 @@ type Deps struct {
 	// resolveRoleHolders): role claims read from the role bucket and holders read from the
 	// session bucket, neither of which the resolution writes to. cmd/dispatch passes one
 	// roles.Buckets for both, reading on Publisher's connection.
-	RoleClaims roles.ClaimStore
-	Sessions   roles.SessionLookup
-	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
-	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
-	// next (handOverKept), and where the expiry pass reads the copies the listeners' expiry notices
-	// name and the stream's identity (passKeptExpiries). cmd/dispatch passes the same bus.Client it
-	// publishes through, whose grant covers those reads. A nil reader makes no handover at all, as
-	// a nil role reader is errNoRoleReaders: the kept copy then waits for the listener's next
-	// handover of the lane - the role's next claim, a keep, the registration that makes a session
-	// holding the role live again or the claim route's refresh that does, or the sweep
-	// (handOverKept) - which is what this package's tests that publish through a stand-in with no
-	// stream behind it leave it to. A nil reader reads no notice either. New bounds each of its
-	// calls at probeTimeout (boundedKeptLanes).
-	KeptLanes KeptLaneReader
-	// KeptExpiryNotices is where the expiry pass reads the listeners' expiry notices, one at a time
-	// from past the outbox's cursor (readKeptExpiries). cmd/dispatch passes Envoy's public reader,
-	// envoybus.KeptExpiries, on a connection of its own. The pass reads notices only when both it
-	// and KeptLanes are set. New bounds each of its reads at probeTimeout
-	// (boundedKeptExpiryNotices).
+	RoleClaims        roles.ClaimStore
+	Sessions          roles.SessionLookup
+	KeptLanes         KeptLaneReader
 	KeptExpiryNotices KeptExpiryNoticeReader
 	// PostIssueMessage posts message, written by actor, a system actor, on the issue
 	// message.IssueKey names, under the id message.ID, and answers the id of the message it
@@ -2119,9 +2103,6 @@ func commentedDocument(event model.Event) string {
 	return document
 }
 
-// publishedDestinationSet is the set of an event's published_destinations, each by its old form
-// (subjectnames.OldForm), so a copy recorded under either form of a session's or a role's name is
-// a copy that reached it (reachedIn). Each form of an issue's name is a name of its own.
 func publishedDestinationSet(subjects []string) map[string]struct{} {
 	delivered := make(map[string]struct{}, len(subjects))
 	for _, subject := range subjects {
@@ -2130,8 +2111,6 @@ func publishedDestinationSet(subjects []string) map[string]struct{} {
 	return delivered
 }
 
-// reachedIn reports whether delivered, a set publishedDestinationSet made, holds subject in either
-// form.
 func reachedIn(delivered map[string]struct{}, subject string) bool {
 	_, ok := delivered[subjectnames.OldForm(subject)]
 	return ok

@@ -36,22 +36,15 @@ import (
 )
 
 type fakeListener struct {
-	mu        sync.Mutex
-	interests map[string][]string
-	lastSeen  map[string]int64
-	// stopped names the sessions whose interest row carries the reaper's stopped mark.
+	mu              sync.Mutex
+	interests       map[string][]string
+	lastSeen        map[string]int64
 	stopped         map[string]bool
 	sessions        []map[string]any
 	calls           []unsubscribeCall
 	failUnsubscribe bool
-	// filters is whether the listener serves its three filters by the listener's rule
-	// (listenerTopicsMatching): GET /v1/sessions?ids= answers only the named sessions, GET
-	// /v1/interests/?subject= only the rows with a matching topic, each narrowed to those topics,
-	// and GET /v1/interests/{id}?subject= the row narrowed so, with no topic where none matches.
-	// Off, each read is answered whole, as a listener that predates the filters answers it.
-	filters bool
-	// requests is each request the listener was sent, as METHOD PATH?QUERY, in the order it came.
-	requests []string
+	filters         bool
+	requests        []string
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
 	refuseList func(w http.ResponseWriter, path string) bool
 }
@@ -61,9 +54,6 @@ type unsubscribeCall struct {
 	topics    []string
 }
 
-// listenerTopicsMatching is topics narrowed to those that deliver a message published on subject,
-// in their order: the listener's rule (store.MatchingTopics), a form of the topic
-// (contracts.TopicForms) as a pattern against the subject.
 func listenerTopicsMatching(topics []string, subject string) []string {
 	matched := []string{}
 	for _, topic := range topics {
@@ -191,7 +181,6 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 	return server.URL, state
 }
 
-// requestLines is each request the listener was sent, as METHOD PATH?QUERY, in the order it came.
 func (f *fakeListener) requestLines() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -813,8 +802,6 @@ func TestTheRemovalNamesAndRemovesTopicsInTheListenersStoredOrder(t *testing.T) 
 					t.Errorf("the refusal %q names another topic than %s, the first in the stored order", refusal, row.names)
 				}
 			}
-			// A removal the listener takes is one unsubscribe and one request, each of the exact
-			// topics; a refused one is neither.
 			var want [][]string
 			if row.removed != nil {
 				want = [][]string{row.removed}
@@ -1259,27 +1246,14 @@ func TestAnUnsubscribeQueuedBehindAnotherTakesItsPendingRequest(t *testing.T) {
 	}
 }
 
-// subscribersGolden is the answers of the subscriber routes over subscriberRecords' listener
-// records, as the routes gave them at the base of the change that moved them onto the listener's
-// filtered reads (TestTheSubscriberAnswerIsTheSameAsBefore writes it under -update).
 const subscribersGolden = "testdata/subscribers-golden.json"
 
-// subscriberRecords is one set of listener records and the Dispatch server that reads them: an
-// issue (TEST-1), an issue whose stored project (REAL) differs from its key's prefix (PREFIX-1), a
-// project document, an issue a test fills with followers (crowded) and an issue nobody follows
-// (unfollowed). The listener holds a follower of each form of TEST-1's topic (the old form, the
-// project's form, every issue of the project and every Dispatch event), one of another issue, one
-// of the document, one registered unresponsive, one whose row is stopped with the last heartbeat
-// the listener knows, one that no registration names, one of PREFIX-1 in its stored project's
-// form, and a registered session that no interest names.
 type subscriberRecords struct {
 	handler                              http.Handler
 	listener                             *fakeListener
 	issue, crowded, unfollowed, document string
 }
 
-// subscriberRecordsDiffering is the key of subscriberRecords' issue whose stored project differs
-// from its key's prefix.
 const subscriberRecordsDiffering = "PREFIX-1"
 
 func newSubscriberRecords(t *testing.T) subscriberRecords {
@@ -1338,13 +1312,10 @@ func newSubscriberRecords(t *testing.T) subscriberRecords {
 	}
 }
 
-// subscriberRead is one request of a subscriber route, named by its key in subscribersGolden.
 type subscriberRead struct {
 	name, method, target string
 }
 
-// reads is each list route over each owner, then each removal route, in the order they run: a
-// removal changes the records, so the lists read them first.
 func (records subscriberRecords) reads() []subscriberRead {
 	issue := func(version, key string) string { return "/api/" + version + "/issues/" + key + "/subscribers" }
 	document := func(version string) string {
@@ -1366,8 +1337,6 @@ func (records subscriberRecords) reads() []subscriberRead {
 	}
 }
 
-// subscriberAnswer is a route's answer as subscribersGolden holds it: its status and its body,
-// byte for byte.
 type subscriberAnswer struct {
 	Status int    `json:"status"`
 	Body   string `json:"body"`
@@ -1426,9 +1395,6 @@ func TestTheSubscriberAnswerIsTheSameAsBefore(t *testing.T) {
 	}
 }
 
-// subscriberReadRefusal names what is wrong with line, a request a subscriber route sent the
-// listener: a session list read with no ids, or an interest read, of the list or of one session,
-// with no subject. It is empty for every other line.
 func subscriberReadRefusal(t *testing.T, line string) string {
 	t.Helper()
 	method, target, _ := strings.Cut(line, " ")
@@ -1450,7 +1416,6 @@ func subscriberReadRefusal(t *testing.T, line string) string {
 	return ""
 }
 
-// sessionReadSizes is the number of ids each GET /v1/sessions?ids= among lines names, in order.
 func sessionReadSizes(t *testing.T, lines []string) []int {
 	t.Helper()
 	var sizes []int
@@ -1504,9 +1469,6 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 		}
 	}
 
-	// The sessions that follow every issue of the project and every event follow the crowded and
-	// the unfollowed issue too: they leave, so the one is followed by the crowd alone and the other
-	// by nobody.
 	const crowd = listenerwire.MaxSessionQueryIDs + 1
 	records.listener.mu.Lock()
 	delete(records.listener.interests, "project-wide")
@@ -1518,8 +1480,6 @@ func TestTheSubscriberRouteAsksForOneTopicAndItsSessionsOnly(t *testing.T) {
 			map[string]any{"session_id": session, "title": session, "state": envoy.StateLive, "last_seen": 1800000000000 + int64(index)})
 	}
 	records.listener.mu.Unlock()
-	// /api/v2 pages at most listenerwire.MaxSessionQueryIDs rows, so it is read in two pages, each
-	// of which reads the whole list of followers from the listener.
 	crowded := "/api/v1/issues/" + records.crowded + "/subscribers"
 	paged := "/api/v2/issues/" + records.crowded + "/subscribers?limit=" + strconv.Itoa(listenerwire.MaxSessionQueryIDs)
 	for _, pages := range [][]string{{crowded}, {paged, paged + "&offset=" + strconv.Itoa(listenerwire.MaxSessionQueryIDs)}} {
