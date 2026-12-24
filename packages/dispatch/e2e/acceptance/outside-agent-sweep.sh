@@ -1,37 +1,6 @@
 # shellcheck shell=bash
 # shellcheck disable=SC2154,SC2034 # the leg that sources this file sets what it reads, and reads what it sets
-# The read sweep's full-member half and its controls (restricted-sweep.sh, beside this file, row
-# sweep): outside-agent-tailnet.sh sources this file from beside it, after outside-agent-lib.sh. It
-# defines functions alone. They read the leg's `work`, `here`, `person`, `results`, `tab`,
-# `newline`, `background`, `browser_problem`, `token_problem` and its `browser` and
-# `full_token_get` functions, and set `sweep_problem`, `sweep_fills` (the fills file, base64, for
-# the workflow), `writer_pid`, `proxy_control` and `proxy_control_problem`.
-#
-# A full member has no cookie at the outside origin, and no full member's credential goes on the
-# runner. So this box runs the sweep's fills mode, which makes the full member's half of every
-# row, and passes the file to the workflow as `sweep_fills`; and it runs the sweep's writer, which
-# every 15 s comments on the write issue and sends a direct message to the fills' session, prints
-# `write <began> <ended> <comment id> <message id> delivered` for each the full member's own feed
-# was sent (`began` read before the comment's POST, `ended` after the message's POST answered),
-# and so is the live socket's control. Both make their reads and writes with the full member's
-# token (OUTSIDE_SWEEP_FULL_TOKEN_FILE, a personal token of the person scope), which reaches the
-# sweep as SWEEP_FULL_TOKEN. Fills mode writes the full member's half of the GitHub proxy rows (a
-# `can_fail` line for each read that can fail) with the full member's browser session where it is
-# given (OUTSIDE_FULL_COOKIE_FILE, as SWEEP_FULL_COOKIE), and with that token where it is not. A
-# build of Dispatch whose proxy reads a browser's person alone refuses the token (401 NO_IDENTITY,
-# 403 OAUTH_SCOPE_REQUIRED): its fills then hold no `can_fail` line, the proxy control, made with
-# the same credential, reads UNKNOWN naming that refusal, and so the sweep row reads UNKNOWN, never
-# PASS.
-#
-# The contract this file reads is #4608's at ca10a682ba, fills version 4: `routes`, the SHA-256 of
-# the routes.txt the fills were made from, `deployment`, of the member's own projects' keys and
-# creation times, and `origin_sha256`, of the origin they were made at. A runner refuses fills of
-# another version, of another routes.txt than its own checkout's, or of another deployment, and
-# refuses a SWEEP_LIVE_SECONDS below 45; each such refusal is its UNKNOWN, and the sweep row's. So
-# the workflow's checkout must hold this checkout's routes.txt, and this box sends the fills only
-# when they are version 4.
 
-# sweep_setup: sets sweep_script and sweep_problem, from the inputs.
 sweep_setup() {
   sweep_script="$here/restricted-sweep.sh"
   sweep_fills=''
@@ -42,11 +11,6 @@ sweep_setup() {
     sweep_problem="OUTSIDE_SWEEP_FULL_TOKEN_FILE names $OUTSIDE_SWEEP_FULL_TOKEN_FILE, which cannot be read"
 }
 
-# sweep_exec MODE OUT: becomes the sweep in MODE with the box's full member, its output in OUT.
-# Its last word is `exec`, so a call started with `&` leaves `$!` naming the sweep itself, and a
-# call that must return runs in a subshell: `( sweep_exec fills OUT )`. The token and the cookie
-# reach the sweep through its environment alone, never its command line; the cookie only where the
-# full member's browser session was read, and SWEEP_FULL_COOKIE is empty otherwise.
 sweep_exec() {
   SWEEP_FULL_TOKEN=$(tr -d '\r\n' <"$OUTSIDE_SWEEP_FULL_TOKEN_FILE")
   SWEEP_FULL_COOKIE=''
@@ -59,8 +23,6 @@ sweep_exec() {
     exec bash "$sweep_script" >"$2" 2>&1 </dev/null
 }
 
-# sweep_prepare: the fills, and then the writer, which comments every 15 s on a scratch issue
-# (OUTSIDE_SWEEP_WRITE_ISSUE), about four comments a minute, until sweep_writer_stop.
 sweep_prepare() {
   local first='' version=4
   [ -z "$sweep_problem" ] || return 0
@@ -82,20 +44,10 @@ sweep_prepare() {
   fi
 }
 
-# sweep_writer_stop: the public leg has ended, so the writer has nothing more to show it.
 sweep_writer_stop() {
   [ -z "${writer_pid:-}" ] || stop_child "$writer_pid"
 }
 
-# sweep_proxy_control: the sweep's proxy rows' positive control. The runner reads the GitHub proxy
-# as the test person for the repository the fills name as one only the sweep's project's issues
-# resolve to, and must be answered as for a repository the App is not installed on. That answer
-# means something only where the proxy answers the same repository to a person who may see it.
-# So the fills must hold the full member's answer that can fail for each proxy read the runner
-# makes (a `can_fail` line each), and this box reads, through the proxy, the workflow runs of the
-# commit the sweep's own proxy rows name, as the full member, with the credential the fills were
-# made with (the browser session where it is given, else the token), and must get 200 with a list
-# of workflow runs. Without either, the sweep row reads UNKNOWN.
 sweep_proxy_control() {
   local proxy_sha=0123456789abcdef0123456789abcdef01234567 proxy_repo='' can_fail blind='' name value each status answer as
   local proxy_reads='GET /api/github/rest/repos/{owner}/{repo}/pulls/{number}
@@ -119,8 +71,6 @@ GET /api/v1/github/app-installation/{owner}/{repo}'
       can_fail) can_fail="$can_fail$value$newline" ;;
     esac
   done <"$work/sweep-fills"
-  # The read comes first, so a build that refuses the credential is named, beside fills it left
-  # blind for that same reason.
   case $proxy_repo in
     '') proxy_control_problem="the sweep's fills name no repository that only $OUTSIDE_SWEEP_PROJECT's issues resolve to" ;;
     *[!A-Za-z0-9_./-]* | */*/* | /* | */) proxy_control_problem="the sweep's fills name no owner/name repository: $proxy_repo" ;;
@@ -150,12 +100,6 @@ EOF
   fi
 }
 
-# sweep_row: the sweep row: the read sweep on the runner, held to this box's two controls: at
-# least one of the full member's writes (a comment and a direct message) delivered inside the
-# window the sweep read the member's feed over, with every write of the writer delivered, which is
-# what makes its "nothing reached the member" mean something, and the
-# proxy control, which is what makes its proxy rows' "answered as a repository the App is not
-# installed on" mean something. A FAIL of the sweep stands without either.
 sweep_row() {
   local want="restricted-sweep.sh on the runner PASS, with every write of the writer (a comment and a direct message) delivered and one inside its live window, and the full member answered 200 by the GitHub proxy for the repository its proxy rows read"
   local log="$results/restricted-sweep.log" sweep_exit window='' w0='' w1='' inside='' line verdict_line=''
@@ -174,19 +118,8 @@ sweep_row() {
   while IFS= read -r line; do
     case $line in 'live window '*) window=${line#live window } ;; esac
   done <"$log"
-  # The window's two ends, as `date -u +%Y-%m-%dT%H:%M:%SZ` prints them; any other window is none.
   read -r w0 w1 rest <<<"$window"
   [[ $w0 =~ $stamp && $w1 =~ $stamp && -z $rest && ! $w0 > $w1 ]] || window=''
-  # The writer prints one line a write: `write <began> <ended> <comment id> <message id>
-  # delivered`, `... not delivered` when the full member's feed was not sent both, or `write
-  # <began> <ended> - not written`. As #4608's own join reads them, every line must be readable and
-  # delivered: a write not delivered or not written anywhere, inside the window or across one of its
-  # ends or before it, means the feed lost one, and a line whose stamps are not of that form, or that
-  # began after it ended, or a delivered one whose ids are not of the lowercase 8-4-4-4-12 form
-  # Dispatch gives them, cannot be read; either holds the row UNKNOWN. Then one delivered write
-  # inside the window is the control: one that began after the window opened and ended before it
-  # closed (UTC whole seconds, compared as strings), so the whole write fell inside the window the
-  # sweep read the member's feed over.
   while IFS= read -r line; do
     read -r word began ended comment message state rest <<<"$line"
     [ "$word" = write ] || continue
@@ -207,7 +140,6 @@ sweep_row() {
       *) unread=${unread:-$line} ;;
     esac
   done <"$work/sweep-writer.log"
-  # The verdict is the sweep's last line; the log's first is the workflow's own note.
   while IFS= read -r line; do
     [ -z "$line" ] || verdict_line=$line
   done <"$log"

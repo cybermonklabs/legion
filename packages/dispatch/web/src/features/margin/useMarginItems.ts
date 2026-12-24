@@ -1,4 +1,5 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
 
@@ -36,7 +37,7 @@ import { useIssuePageChoice } from "../issue-page/choice";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { useNewIssuePageFreshness } from "../refs/reference-target";
+import { commentQuery, useNewIssuePageFreshness } from "../refs/reference-target";
 import { useAnsweredAsks } from "./useAnsweredAsks";
 import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
 
@@ -46,19 +47,14 @@ export type MarginOwner =
   | { kind: "issue"; key: string }
   | { kind: "document"; artifactId: string; project: string; slug: string };
 
-/** Where a composer in the margin sends: the margin's issue, or its project document. */
 export function composerOwner(owner: MarginOwner): ComposerOwner {
   return owner.kind === "issue"
     ? { issueKey: owner.key, kind: "issue" }
     : { artifactId: owner.artifactId, kind: "artifact", project: owner.project };
 }
 
-/** The margin's owner, stable while the route and its artifact are: a fresh object here gave
- *  every `owner`-keyed memo, callback and effect in the margin a new identity each render. */
 export function useMarginOwner(): MarginOwner | undefined {
   const { pathname, search } = useLocation();
-  // Where the reader draws today's page, an address of the new issue page alone is no issue's,
-  // so the margin has no owner there, as on `main` (`unknownToShell`).
   const newPage = useIssuePageChoice()[0] === "outline";
   const issueRoute = unknownToShell(pathname, newPage)
     ? undefined
@@ -82,19 +78,10 @@ export function useMarginOwner(): MarginOwner | undefined {
   }, [artifactId, issueKey, project, slug]);
 }
 export type MarginItemAction = CommentAction;
-/** One entry of the Decisions read beside one node of the spec it shaped: an entry that shaped
- *  several nodes is one item at each. */
 export interface DecisionMarginItem {
   readonly blockId: string;
   readonly decision: DecisionEntry;
-  /** The artifact id of the document the decision is written in (`decisionDocumentId`), the
-   *  record its text is, which a `#id` in that text names a question block of: the one the entry
-   *  names (`DecisionEntry.document`), or, for an entry of a server of the release before, which
-   *  names none, the issue's document its address names. Undefined for an entry that names no
-   *  document and whose document the issue read has not listed. */
   readonly documentId: string | undefined;
-  /** `decision:<node id>:<spec node id>`: the node that holds the entry, and the spec node it
-   *  shaped, so two documents' decisions under one block id are two items. */
   readonly id: string;
   readonly kind: "decision";
 }
@@ -108,11 +95,6 @@ export interface MarkPlacement {
   top: number;
 }
 
-/**
- * A comment as a thread renders it. The margin builds threads from read rows (`Comment`) and the
- * Conversation from comment event payloads (`CommentEventPayload`), which omit `mentions` and
- * `deliveries` on events recorded before 2026-09-18; no thread renderer reads either field.
- */
 export type ThreadComment = Omit<CommentWithTrees, "mentions" | "deliveries">;
 
 export interface Thread {
@@ -124,27 +106,16 @@ export interface Thread {
   root: { comment: ThreadComment; kind: "comment" };
 }
 
-/** A Conversation card the reader pinned, as the Pinned tab shows it: who opened it, when, and
- *  its text - an ask's question, a comment's or a message's body. A flattened view model, so
- *  the two marks a corrected post carries are read here and not from the row. */
 export interface PinnedConversationCard {
   readonly at: string;
   readonly author: Actor;
   readonly body: string;
-  /** The post's deletion, null for an ask and for a post nobody deleted. */
   readonly deleted: PostDeletion | null;
-  /** When the post's author last replaced its body; null for an ask and for one nobody
-   *  edited. */
   readonly edited: string | null;
-  /** The reading Go made of `body`, which the card draws (`MarkdownBody`). */
   readonly tree?: DisplayTree;
-  /** The `dismissed` id it is pinned under, which Unpin removes: `<kind>:<id>`. */
   readonly id: string;
   readonly kind: ConversationPinKind;
-  /** The record's own id, without the kind the pin marker spells before it: what names the
-   *  record this card's text is (`textSourceOf`). */
   readonly recordId: string;
-  /** The issue that record is on. */
   readonly issue: string | null;
 }
 
@@ -169,10 +140,6 @@ export async function fetchPinnedEvents(
   return events.flat().sort((left, right) => left.seq - right.seq);
 }
 
-// A comment that replies directly to an ask (`ask_id` set), or transitively replies to one
-// of those replies, belongs to that ask's own thread — AskCard already renders it via
-// AskThread. Without this exclusion it would also surface here as a standalone root
-// comment, rendering the same reply twice.
 function withoutAskThreadReplies(comments: Comment[]): Comment[] {
   const askThreadIds = new Set(
     comments.filter((comment) => comment.ask_id !== null).map((comment) => comment.id)
@@ -193,10 +160,6 @@ function withoutAskThreadReplies(comments: Comment[]): Comment[] {
   }
   return comments.filter((comment) => !askThreadIds.has(comment.id));
 }
-/**
- * Comments whose thread root is anchored to `artifactId`: the roots themselves and every reply
- * chained to one.
- */
 export function anchoredThreadComments(
   comments: Comment[],
   artifactId: string | undefined
@@ -239,10 +202,7 @@ function commentThreads(comments: Comment[]): Thread[] {
   });
 }
 
-/** The ask or comment a card shows. */
-export function marginItemRecord(
-  item: Exclude<MarginItem, DecisionMarginItem>
-): Ask | ThreadComment {
+function marginItemRecord(item: Exclude<MarginItem, DecisionMarginItem>): Ask | ThreadComment {
   return item.kind === "ask" ? item.ask : item.comment;
 }
 
@@ -254,8 +214,6 @@ export function marginItemMarkId(item: MarginItem): string | undefined {
   return item.kind === "decision" ? undefined : marginItemRecord(item).anchor?.mark_id;
 }
 
-/** The block a card stands at and lights up when selected: the spec block a decision shaped, or
- *  the block of an anchor whose mark is gone. */
 export function marginItemBlockId(item: MarginItem): string | undefined {
   if (item.kind === "decision") return item.blockId;
   const anchor = marginItemRecord(item).anchor;
@@ -284,7 +242,6 @@ function isInBlock(anchor: Anchor | null, blockFilterId: string | undefined): bo
   return blockFilterId === undefined || anchor?.block_id === blockFilterId;
 }
 
-/** What orders a card: where it stands in the document, if it is placed, and when it was made. */
 interface Placed {
   readonly at: string | null;
   readonly id: string;
@@ -313,9 +270,6 @@ function placedItem(
     : placedRecord(marginItemRecord(item), markPlacements, blockPlacements);
 }
 
-/** Document order for anchored cards: placed ones by position, unplaced ones after them, and
- *  among the unplaced the newest first, by time and then by id; one with no time is the oldest.
- *  Cards at one position keep the order they came in. */
 function byPlacementThenNewest(left: Placed, right: Placed): number {
   if (left.placement !== undefined && right.placement !== undefined) {
     return left.placement.pos - right.placement.pos;
@@ -329,20 +283,11 @@ function byPlacementThenNewest(left: Placed, right: Placed): number {
   return compareTimestamps(right.at, left.at) || left.id.localeCompare(right.id);
 }
 
-/** An ask of an owner's own list, which on an issue's list carries its thread's newest reply. */
 type OwnerAsk = Ask & { readonly last_reply?: { readonly created_at: string } | null };
 
-/** One owner's open asks in the Inbox's order (`listInbox`'s `order by`, the server's
- *  `api/inbox.go`): the priority their issue resolves to, which every ask of one owner shares and
- *  so orders nothing here; then the person's turn before the agent's; then the newest activity
- *  first, its thread's newest reply or else when it was asked; then the greater id. An issue's
- *  list carries each ask's newest reply (`last_reply`); a document's carries none, so it is taken
- *  from `comments`, the owner's whole comment list, which holds the replies to its asks (each
- *  naming its ask in `ask_id`): the newest by `created_at` and then by id, as the server picks
- *  `last_reply` (`newestReply`, the server's `api/ask_rows.go`). */
-function inInboxOrder(asks: readonly OwnerAsk[], comments: readonly Comment[]): OwnerAsk[] {
+function inInboxOrder(asks: readonly OwnerAsk[], comments?: readonly Comment[]): OwnerAsk[] {
   const newest = new Map<string, Comment>();
-  for (const comment of comments) {
+  for (const comment of comments ?? []) {
     if (comment.ask_id === null) continue;
     const held = newest.get(comment.ask_id);
     const later = held === undefined ? 1 : compareTimestamps(comment.created_at, held.created_at);
@@ -364,6 +309,39 @@ function inInboxOrder(asks: readonly OwnerAsk[], comments: readonly Comment[]): 
 const NO_THREADS: ReadonlySet<string> = new Set();
 const NO_PLACEMENTS: ReadonlyMap<string, boolean> = new Map();
 
+export const issueMarginCommentsKey = (key: string, artifact: string | null | undefined) =>
+  ["comments", key, "margin", { artifact }] as const;
+
+async function readIssueMarginComments(
+  key: string,
+  artifact: string,
+  signal: AbortSignal
+): Promise<CommentWithTrees[]> {
+  const comments: CommentWithTrees[] = [];
+  let before: string | null = null;
+  do {
+    const page = await api.listCommentThreads(
+      key,
+      { artifact, before: before ?? undefined, limit: MAX_THREAD_PAGE_LIMIT },
+      undefined,
+      signal
+    );
+    for (const { comment, replies } of page.threads ?? []) {
+      comments.push(comment);
+      if (replies !== null) {
+        for (const reply of replies) comments.push(reply);
+      }
+    }
+    before = page.before;
+  } while (before !== null);
+  // A reply can move its thread to a different activity page. Preserve the
+  // flat read's order when two anchors have the same placement.
+  return comments.sort(
+    (left, right) =>
+      compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
+  );
+}
+
 export function useMarginItems(
   owner: MarginOwner | undefined,
   tab: MarginTab,
@@ -377,44 +355,34 @@ export function useMarginItems(
     issue,
     issueClosed,
   }: {
-    /** Whether the document whose margin this is has reported its layout: the issue page keeps
-     *  its Spec editor mounted while the Conversation covers it, so without this the decisions
-     *  of every issue page would be read where nothing shows them. */
     readonly documentShown?: boolean;
-    /** Threads whose card's reply holds a send of its own - out, or refused - each of which stays
-     *  in the list it was in, open or resolved, whoever resolves or reopens it meanwhile: moving
-     *  it between them would remount its card, and the composer and what it holds with it. */
     readonly held?: ReadonlySet<string>;
-    /** The fields of the margin's issue read by which `decisionDocumentId` finds the document of
-     *  a decision the Decisions read names none for, as only a server of the release before
-     *  answers one; undefined until the read answers. */
     // kept for one release: compat-objects
     readonly issue?: DecisionDocuments;
-    /** Whether the margin's issue is closed, from the issue read the margin already holds:
-     *  undefined for a document, and while that read has not answered, when only the open asks
-     *  anchored to the visible document are the issue's for certain. */
     readonly issueClosed?: boolean;
   } = {}
 ) {
   const queryClient = useQueryClient();
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
+  const artifactId = visibleArtifact?.id;
+  const readsComments =
+    owner?.kind === "document" || (issueKey !== undefined && artifactId !== undefined);
   const commentsQueryKey =
     owner?.kind === "issue"
-      ? ["comments", owner.key]
+      ? issueMarginCommentsKey(owner.key, artifactId)
       : owner?.kind === "document"
         ? ["artifact", owner.artifactId, "comments"]
         : ["comments", undefined];
   const freshness = useNewIssuePageFreshness();
   const comments = useQuery({
-    enabled: owner !== undefined,
+    enabled: readsComments,
     queryKey: commentsQueryKey,
-    queryFn: () => {
-      if (owner === undefined) {
-        throw new Error("Margin comments require an owner.");
+    queryFn: (context) => {
+      if (owner?.kind === "document") return api.listArtifactComments(owner.artifactId);
+      if (issueKey !== undefined && artifactId !== undefined) {
+        return readIssueMarginComments(issueKey, artifactId, context.signal);
       }
-      return owner.kind === "document"
-        ? api.listArtifactComments(owner.artifactId)
-        : api.listComments(owner.key);
+      throw new Error("Margin comments require a displayed artifact.");
     },
     ...freshness,
   });
@@ -433,12 +401,7 @@ export function useMarginItems(
     },
   });
   const answeredAsks = useAnsweredAsks(owner, visibleArtifact?.id);
-  // This list supplies the opening cards. Keep their reads in the document's first flush even
-  // when the document builds before the list answers. A refused list releases the pause too.
   usePageReadsPending(owner !== undefined && answeredAsks.pending);
-  // A Conversation card is pinned under its own id (`features/issue/pins.ts`), so the Pinned tab
-  // resolves it from the lists this margin already reads: the issue's asks and its comments.
-  // Only a pinned message needs a read of its own, and only while the tab is open.
   const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
   const pinnedMessageIds = useMemo(
     () => pinnedMarkers.filter((marker) => marker.kind === "message").map((marker) => marker.id),
@@ -454,13 +417,35 @@ export function useMarginItems(
       return Promise.all(pinnedMessageIds.map((id) => api.getMessage(owner.key, id)));
     },
   });
+  const scopedComments = useMemo(
+    () => new Map((comments.data ?? []).map((comment) => [comment.id, comment])),
+    [comments.data]
+  );
+  const pinnedCommentReads = useQueries({
+    queries:
+      issueKey !== undefined && tab === "pinned" && !(comments.isPending && comments.isFetching)
+        ? pinnedMarkers
+            .filter(({ id, kind }) => kind === "comment" && !scopedComments.has(id))
+            .map(({ id }) => commentQuery(id))
+        : [],
+    combine: (reads) => reads.map(({ data }) => data?.comment),
+  });
   const pinnedCards = useMemo<PinnedConversationCard[]>(() => {
     const asks = new Map(answeredAsks.all.map((ask) => [ask.id, ask]));
-    const roots = new Map((comments.data ?? []).map((comment) => [comment.id, comment]));
+    const pinnedComments = new Map<string, CommentWithTrees>();
+    for (const comment of pinnedCommentReads) {
+      if (comment !== undefined && comment.issue_key === issueKey) {
+        pinnedComments.set(comment.id, comment);
+      }
+    }
     const messages = new Map((pinnedMessages.data ?? []).map((read) => [read.message.id, read]));
     return pinnedMarkers.flatMap(({ id, kind }) => {
       const record =
-        kind === "ask" ? asks.get(id) : kind === "comment" ? roots.get(id) : messages.get(id);
+        kind === "ask"
+          ? asks.get(id)
+          : kind === "comment"
+            ? (scopedComments.get(id) ?? pinnedComments.get(id))
+            : messages.get(id);
       if (record === undefined) {
         return [];
       }
@@ -481,16 +466,18 @@ export function useMarginItems(
         },
       ];
     });
-  }, [answeredAsks.all, comments.data, pinnedMarkers, pinnedMessages.data]);
-  // Needs-you cards use Inbox order, not anchor order. Closed issues have no Inbox entries,
-  // so their margin retains the visible document's order instead. An ask the reader's answer or
-  // decline has taken out of the Inbox leaves Needs you as it leaves the Inbox: while that press
-  // is out, and after it lands until the owner's list answers again. One of the visible
-  // document's asks stays where the reader is, and moves to the decided asks in place once its
-  // list holds it answered.
+  }, [
+    answeredAsks.all,
+    issueKey,
+    pinnedCommentReads,
+    pinnedMarkers,
+    pinnedMessages.data,
+    scopedComments,
+  ]);
   const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
   const takenOut = useAsksTakenOut();
   const listedAt = answeredAsks.updatedAt;
+  const askComments = owner?.kind === "document" ? comments.data : undefined;
   const needsYou = useMemo<Ask[]>(() => {
     const shown = (ask: Ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId);
     if (!everyOpenAsk) return answeredAsks.asks.filter(shown);
@@ -499,13 +486,13 @@ export function useMarginItems(
       answeredAsks.all.filter(
         (ask) => shown(ask) && (visible.has(ask.id) || !takenOut(ask.id, listedAt))
       ),
-      comments.data ?? []
+      askComments
     );
   }, [
     answeredAsks.all,
     answeredAsks.asks,
     blockFilterId,
-    comments.data,
+    askComments,
     everyOpenAsk,
     listedAt,
     takenOut,
@@ -518,10 +505,6 @@ export function useMarginItems(
       ),
     [answeredAsks.asks, blockFilterId]
   );
-  /** Issue-level (unanchored) comments belong to the Conversation tab; a standalone document
-   * has no Conversation, so its margin also lists document-level threads without a mark.
-   * `anchoredThreadComments` returns a fresh array, so it has to be derived inside the memo:
-   * outside it, every render gave the whole item pipeline below a new identity. */
   const ownerKind = owner?.kind;
   const allThreads = useMemo(() => {
     const visibleComments =
@@ -544,9 +527,6 @@ export function useMarginItems(
     () => [...allThreads].sort(compareThreads),
     [allThreads, compareThreads]
   );
-  // Whether each held thread sits with the resolved ones: where it was when its hold began. Kept
-  // across renders, and set during render (React's pattern for state derived from props), so the
-  // render that first holds a thread already places it.
   const [heldPlacement, setHeldPlacement] = useState(NO_PLACEMENTS);
   const placement = useMemo(() => {
     const next = new Map<string, boolean>();
@@ -571,10 +551,6 @@ export function useMarginItems(
     () => sortedThreads.filter((thread) => placement.get(thread.key) ?? thread.resolved),
     [placement, sortedThreads]
   );
-  // The decisions that shaped the issue's spec, beside it alone: each decision of the Decisions
-  // read (isDecisionEntry: an open or a declined ask is none) at every spec node its `shaped`
-  // tuples reach (a replaced decision shaped nothing the spec says now), in the spec's order. Read
-  // only once that spec is on screen, since the issue page keeps it mounted under the Conversation.
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
   const decisionsView = useQuery({
@@ -586,7 +562,6 @@ export function useMarginItems(
     if (!showsDecisions) return [];
     const decisionItems = (decisionsView.data?.entries ?? []).flatMap((decision) => {
       if (decision.replaced || !isDecisionEntry(decision)) return [];
-      // The spec nodes this entry shaped, each once: a node of the spec on screen, by its id.
       const nodes = new Map<string, string>();
       for (const link of decision.shaped ?? []) {
         const blockId = link.to.block_id;
@@ -594,7 +569,6 @@ export function useMarginItems(
           nodes.set(link.to.id, blockId);
         }
       }
-      // `issue` finds the document of an entry a server of the release before names none for.
       // kept for one release: compat-objects
       const documentId = decisionDocumentId(issue, decision);
       return [...nodes]
@@ -647,11 +621,6 @@ export function useMarginItems(
   const { actionFailure, mutateItem, pendingActionIds, retryItem } = useCommentActionQueue<{
     previous: Comment[] | undefined;
   }>({
-    // A read of the comments asked while an action is out waits until Dispatch has taken it - its
-    // answer, or the comment's own event (`comment.resolved`, `comment.reopened`,
-    // `suggestion.accepted`, `suggestion.rejected`) - for at most `SEND_DEADLINE_MS`: Dispatch can
-    // answer it before, with the comment as it was. The owner's comments are everyone's, so the
-    // hold ends on the event rather than wait out an answer that is late.
     holds: ({ id, kind }) => ({ endsOn: commentWritten(id, kind), keys: [commentsQueryKey] }),
     issue: issueKey,
     onError: (_error, _input, context) => {
@@ -701,12 +670,10 @@ export function useMarginItems(
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
     commentsError: comments.isError,
-    commentsPending: comments.isPending,
+    commentsFetching: comments.isFetching,
+    commentsPending: readsComments && comments.isPending,
     commentRecords: comments.data ?? [],
-    /** The decisions beside the spec's blocks, in the spec's order. */
     decisions,
-    /** One attempt of an edit's save, as the composer's press made it (`SaveCommentEdit`): what
-     *  it saved is read again once it lands (`readAfterOwnEdit`). */
     editComment: (async (id, save) => {
       const saved = await save();
       void readAfterOwnEdit(queryClient, commentsQueryKey, id);

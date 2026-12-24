@@ -1,4 +1,3 @@
-// The record is answered on the policy its person rule checked.
 package requests
 
 import (

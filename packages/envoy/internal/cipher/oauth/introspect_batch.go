@@ -64,15 +64,10 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 	if err != nil {
 		return nil, err
 	}
-	// people is each live token's person as its answer spells it, and slot that person's place in
-	// distinct, which holds each canonical person once.
 	people := make([]string, len(tokens))
 	slot := make([]int, len(tokens))
 	personIndex := make(map[string]int)
 	var distinct []string
-	// elsewhere is the batch's first position answered not live as bound to other listed callers
-	// (or as a binding claim that does not read), and boundCount the count of such positions,
-	// logged once after the loop (boundElsewhere.log).
 	var elsewhere *boundElsewhere
 	boundCount := 0
 	for i, row := range rows {
@@ -90,8 +85,6 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 			}
 			continue
 		}
-		// The library's scalar introspector merges the stored request into a fresh access
-		// request. Keep its scope deduplication and session mapping here too.
 		request := oauth2.NewAccessRequest(row.Request.GetSession())
 		request.Merge(row.Request)
 		answer, person, refused, err := introspectionAnswer(request, reader)
@@ -120,9 +113,6 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 	if elsewhere != nil {
 		elsewhere.log(boundCount)
 	}
-	// Token rows are closed before asking the gate. Four Decide calls at a time bound concurrent
-	// Dispatch calls and standing reads without serializing thousands of independent people.
-	// Every Decide inherits the request deadline, so the gate keeps its existing read reserve.
 	verdicts := make([]hold.Verdict, len(distinct))
 	var deciding errgroup.Group
 	deciding.SetLimit(4)
@@ -136,8 +126,6 @@ func (p *Provider) IntrospectBatch(ctx context.Context, tokens []string, reader 
 	for i := range results {
 		if people[i] != "" {
 			verdict := verdicts[slot[i]]
-			// Decide canonicalizes the lookup but retains its caller's spelling in Words.
-			// Reuse the decision while keeping each scalar refusal's original spelling.
 			verdict.Person = people[i]
 			results[i].Answer, results[i].Err = HoldAnswer(results[i].Answer, verdict)
 		}

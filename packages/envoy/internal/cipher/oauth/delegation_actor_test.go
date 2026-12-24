@@ -39,9 +39,6 @@ func delegationDaemonSession(service any) *oauthstore.ExchangeSession {
 // with no service, and the second case fails.
 func TestARestoredActorTokenWithAMalformedClaimIsNoActor(t *testing.T) {
 	t.Parallel()
-	// The library's own map of the restored session (rfc8693's AccessTokenTypeHandler.validate):
-	// the session's claims map, its client and its granted scopes; its aud, which nothing here
-	// reads, is left out.
 	libraryMap := func(session *oauthstore.ExchangeSession) map[string]any {
 		actor := session.AccessTokenClaimsMap()
 		actor["client_id"] = oauthwire.ExchangeClientID

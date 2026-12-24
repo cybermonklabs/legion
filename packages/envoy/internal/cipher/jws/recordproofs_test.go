@@ -55,8 +55,6 @@ func TestRecordProofSerializationFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// dpopProofAt is private to oauth_test. Reuse the real client signer with the same claims
-	// and protected header instead of exporting that test helper or copying its signing code.
 	dpop, err := dpopproof.SignAt(key, "POST", "https://secrets.example/v1/oauth/token", "", "", now)
 	if err != nil {
 		t.Fatal(err)

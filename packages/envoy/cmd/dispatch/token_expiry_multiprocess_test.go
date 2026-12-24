@@ -1,12 +1,5 @@
 //go:build multiprocess
 
-// A personal token's expiry on one real envoy-dispatch built from this tree: from its expiry on a
-// token is refused 401 TOKEN_EXPIRED and the live socket it opened closes, a mint naming no expiry
-// gets one 90 days ahead, a mint naming one more than 366 days ahead or in the past is refused 400
-// AGENT_TOKEN_INPUT, and a change of a token's scopes keeps its expiry. That a token minted before
-// the expiry migration ends 90 days after the migration ran is held by the two-build test
-// TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration (twobuild_token_expiry_test.go).
-
 package main
 
 import (
@@ -27,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// expiringToken is the members of a token answer the expiry rows read.
 type expiringToken struct {
 	ID        string    `json:"id"`
 	Token     string    `json:"token"`
@@ -36,22 +28,8 @@ type expiringToken struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// On one envoy-dispatch process, row by row:
-//
-//   - a token minted with expires_at 30 seconds ahead answers GET /api/v1/whoami 200 before that
-//     time and 401 TOKEN_EXPIRED, naming the expiry, once the database's clock has passed it, and
-//     the live socket it opened before then closes within 10 seconds of the moment the row sees
-//     the database's clock pass the expiry;
-//   - a token minted naming no expires_at is listed by GET /api/v1/me/agent-tokens and GET
-//     /api/v2/me/agent-tokens with an expires_at 90 days after its created_at, by the database's
-//     own arithmetic;
-//   - a mint naming an expires_at 367 days ahead, and one naming a minute ago, are each 400
-//     AGENT_TOKEN_INPUT;
-//   - a token whose scopes change keeps its expires_at, in the patch's answer and in both lists.
-//
-// The wait for the expiry reads the database's clock, the one the server judges by, and is bounded
-// by the test binary's deadline alone; the socket then has 10 seconds to close (revokeBound), as
-// the socket of a revoked credential does.
+const personalTokenTestLifetime = 12 * time.Second
+
 func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -71,10 +49,8 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 		return token
 	}
 
-	// The token that expires during the row, minted and its socket opened first, so the rows below
-	// run while its 30 seconds pass.
-	expiry := expiryDatabaseNow(t, database).Add(30 * time.Second)
-	soon := minted(t, mint(t, map[string]any{"name": "expires in 30 seconds", "scopes": []string{model.ScopePerson}, "expires_at": expiry.Format(time.RFC3339Nano)}))
+	expiry := expiryDatabaseNow(t, database).Add(personalTokenTestLifetime)
+	soon := minted(t, mint(t, map[string]any{"name": "expires during the test", "scopes": []string{model.ScopePerson}, "expires_at": expiry.Format(time.RFC3339Nano)}))
 	if !soon.ExpiresAt.Equal(expiry) {
 		t.Errorf("the mint answered expires_at %s, want the %s it named", soon.ExpiresAt.Format(time.RFC3339Nano), expiry.Format(time.RFC3339Nano))
 	}
@@ -139,8 +115,6 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 		}
 	})
 
-	// The token's own row: wait for the database's clock to pass its expiry, then read and watch
-	// the socket.
 	select {
 	case end := <-ended:
 		t.Fatalf("the token's live socket ended before its expiry, at %s: %v\n%s", end.at.Format(time.RFC3339Nano), end.err, process.Output.String())
@@ -170,8 +144,6 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 	}
 }
 
-// expiryDatabaseNow is one transaction's now() on database: the clock the server judges a
-// token's expiry by.
 func expiryDatabaseNow(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
 	var now time.Time
@@ -181,8 +153,6 @@ func expiryDatabaseNow(t *testing.T, database *store.Store) time.Time {
 	return now
 }
 
-// expiryDatabaseLater is at plus interval by the database's own arithmetic, the one the column's
-// default and the mint's bound add with.
 func expiryDatabaseLater(t *testing.T, database *store.Store, at time.Time, interval string) time.Time {
 	t.Helper()
 	var later time.Time
@@ -192,9 +162,6 @@ func expiryDatabaseLater(t *testing.T, database *store.Store, at time.Time, inte
 	return later
 }
 
-// listedExpiringToken is the token id names as the list of the version at prefix answers it to
-// the test's login: GET /api/v1/me/agent-tokens whole, or GET /api/v2/me/agent-tokens's largest
-// page. It fails t when the list holds no such token.
 func listedExpiringToken(t *testing.T, process *dispatchProcess, prefix, id string) expiringToken {
 	t.Helper()
 	var tokens []expiringToken

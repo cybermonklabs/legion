@@ -11,16 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// compactInstructions stands for what the API sends with every compaction: the instructions
-// keep the reviewer's entry in Oh My Pi's handoff document, and Machine.Compact refuses a
-// compaction that carries none.
 const testCompactInstructions = "Write the summary as text."
 
-// ladderStuck is the claim the provider-errors notice names, idle between the ladder's sends:
-// six turns of it in a row ended in a provider error, so the notice at providerErrorRunTold has
-// gone once, the task it owes is unconfirmed on the claim, and the ladder's next step is ten
-// minutes away. ladderSends is how many prompts the connection has seen by then. set, when it is
-// given, changes the dependencies before the machine is built, as workingClaim's own does.
 const ladderSends = providerErrorRunTold
 
 func ladderStuck(t *testing.T, notices *int, set ...func(*Deps)) *harness {
@@ -47,14 +39,6 @@ func ladderStuck(t *testing.T, notices *int, set ...func(*Deps)) *harness {
 	return h
 }
 
-// A compaction that ran starts the claim's run of provider-error turns again, so the notice at
-// providerErrorRunTold goes a second time after six more refused turns. Without the reset it
-// would go once and not again until another of the run's ends (Claim.ProviderErrorRun), and a
-// compaction the controller asked for would buy it no second look.
-//
-// The owed task goes again at once rather than at the end of the ladder step the compaction
-// interrupted: the next step of that ladder is ten minutes away, and putting the task in front
-// of the shortened session is the whole point of the operation.
 func TestACompactionStartsTheRunOfProviderErrorsAgainSoItIsHandedOnASecondTime(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -93,9 +77,6 @@ func TestACompactionStartsTheRunOfProviderErrorsAgainSoItIsHandedOnASecondTime(t
 	}
 }
 
-// A handoff Oh My Pi refused resets nothing: the session is as it was, so the run of refused
-// turns it carried still stands and the notice does not go again for it. The owed task goes
-// again all the same.
 func TestACompactionThatWasRefusedKeepsTheRunOfProviderErrors(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -118,8 +99,6 @@ func TestACompactionThatWasRefusedKeepsTheRunOfProviderErrors(t *testing.T) {
 	h.wantPrompts(sent + 1)
 }
 
-// runtimeRefusalReason is the words the far side refused with, as runtime.RefusalReason reads
-// them; it is spelled here so this file needs no import for one call.
 func runtimeRefusalReason(err error) string {
 	var refusal interface{ RefusalReason() string }
 	if errors.As(err, &refusal) {
@@ -128,9 +107,6 @@ func runtimeRefusalReason(err error) string {
 	return ""
 }
 
-// A claim being compacted is busy exactly as a claim in a turn is: it is working, a newer task
-// waits rather than being sent into the compaction, a second compaction is refused, and the end
-// of the compaction is what releases the task.
 func TestAClaimBeingCompactedIsBusyUntilTheCompactionEnds(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -163,10 +139,6 @@ func TestAClaimBeingCompactedIsBusyUntilTheCompactionEnds(t *testing.T) {
 	}
 }
 
-// waitForCompacting waits until the machine reports the claim being compacted and the compaction
-// has reached the connection held: the machine reports the claim compacting as it takes it,
-// before it asks Oh My Pi (Machine.Compact), so a test that moves the claim at that report alone
-// can move it before the ask and read the answer of a compaction that never began.
 func waitForCompacting(t *testing.T, h *harness) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -179,11 +151,6 @@ func waitForCompacting(t *testing.T, h *harness) {
 	t.Fatal("the claim never reported itself being compacted with the compaction held at its connection")
 }
 
-// compactOverAnOwedTake runs a compaction whose take the rule owes: the take's write fails with a
-// broken connection, the claim is taken all the same and Oh My Pi is asked, and the store takes
-// writes again before the compaction ends, so the end's decision makes the owed write at its head
-// (repair). before is called once the compaction is held at the connection, with the take still
-// unwritten. It answers what Machine.Compact did.
 func compactOverAnOwedTake(t *testing.T, h *harness, before func()) error {
 	t.Helper()
 	release := h.conn.HoldCompact()
@@ -205,10 +172,6 @@ func compactOverAnOwedTake(t *testing.T, h *harness, before func()) error {
 	return testwait.Receive(t, "the compaction's answer", compacted)
 }
 
-// A turn that ends while the session is being compacted leaves the claim exactly where it is: a
-// turn can start and end under the compaction, a background turn among them, and taking its end
-// for the compaction's end would hand the claim its owed task while Oh My Pi is still writing the
-// handoff document.
 func TestATurnThatEndsDuringACompactionLeavesTheClaimWorking(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -233,8 +196,6 @@ func TestATurnThatEndsDuringACompactionLeavesTheClaimWorking(t *testing.T) {
 	h.wantPrompts(sent + 1)
 }
 
-// A compaction asked for with no instructions is refused before anything is sent: the
-// instructions are what keep the reviewer's entry in Oh My Pi's handoff document.
 func TestACompactionWithNoInstructionsIsRefusedBeforeAnythingIsSent(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -253,10 +214,6 @@ func TestACompactionWithNoInstructionsIsRefusedBeforeAnythingIsSent(t *testing.T
 	}
 }
 
-// A turn Oh My Pi starts as the compaction ends — a follow-up an Envoy delivery queued while the
-// session was being compacted — leaves the claim working for that turn. Idling it there would
-// send the owed task into a running agent, and that turn's own end would then arrive at an idle
-// claim, where it means nothing.
 func TestATurnThatStartsDuringACompactionKeepsTheClaimWorkingUntilItEnds(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -290,10 +247,6 @@ func TestATurnThatStartsDuringACompactionKeepsTheClaimWorkingUntilItEnds(t *test
 	}
 }
 
-// A claim that was ready is ready again when the compaction ends: no turn of it has begun or
-// ended, so idling it would say one had. The rollback of a take the rule refuses restores the same
-// state; a take whose write the rule owes is a compaction asked, which gives the claim back ready
-// at its end.
 func TestACompactionGivesBackAReadyClaimReady(t *testing.T) {
 	t.Parallel()
 	t.Run("refused", func(t *testing.T) {
@@ -313,8 +266,6 @@ func TestACompactionGivesBackAReadyClaimReady(t *testing.T) {
 			t.Fatalf("Oh My Pi was asked for %d compactions, want none: the claim was never taken", got)
 		}
 		h.store.fail("PutClaim", nil)
-		// The next compaction comes a probe interval on, past the window in which no claim write of
-		// the refused claim reaches the store.
 		h.advance(testProbe)
 
 		if err := h.m.Compact(h.ctx, testCompactInstructions); err != nil {
@@ -350,10 +301,6 @@ func TestACompactionGivesBackAReadyClaimReady(t *testing.T) {
 	})
 }
 
-// A compaction whose take the rule refuses asked Oh My Pi nothing and sent the claim nothing, so
-// it is told apart from a compaction that ran and was refused: its caller answers a failure rather
-// than report a compaction that did not run, which carries the claim's task with it (api's
-// compact). A take whose write the rule owes is a compaction that ran, and its end sends the task.
 func TestACompactionTheStoreWouldNotTakeSaysNothingWasAsked(t *testing.T) {
 	t.Parallel()
 	t.Run("refused", func(t *testing.T) {
@@ -387,20 +334,12 @@ func TestACompactionTheStoreWouldNotTakeSaysNothingWasAsked(t *testing.T) {
 	})
 }
 
-// A compaction the store refuses puts back the end it dated as well as the state: its take closes
-// a turn the claim's times still show open (compactStart), and a write the rule refuses leaves the
-// claim exactly as it found it, in memory and in the store. A claim left with the end dated and no
-// compaction running would read as in no turn, and the controller keeper would never end the turn
-// that is still open (dispatch://INFRA-2045 R2). A take whose write the rule owes keeps the end it
-// dated with the compaction it runs, in memory, while the store still holds the turn open.
 func TestACompactionTheStoreWouldNotTakeLeavesTheCutOffTurnOpen(t *testing.T) {
 	t.Parallel()
 	openTurn := func(t *testing.T) (*harness, Claim) {
 		h := newHarness(t)
 		h.reach(StateReady)
 		h.must(StreamTurnStart{Claim: h.token})
-		// A displacement cuts the turn off without dating its end, and the relaunched agent
-		// stands ready with that turn still open.
 		h.observeDisplaced(runtime.Gone)
 		h.relaunched()
 		before := h.claim()
@@ -449,11 +388,6 @@ func TestACompactionTheStoreWouldNotTakeLeavesTheCutOffTurnOpen(t *testing.T) {
 	})
 }
 
-// A compaction of a claim whose shim is not connected asks nothing and takes nothing: the daemon
-// has no connection to ask through, which is no refusal of the claim's state — the state takes a
-// compaction — so it answers the take that did not happen, and its caller reports the one
-// failure it is rather than reading the claim's state for a cause that state does not hold
-// (api's compact).
 func TestACompactionWhoseShimIsNotConnectedSaysNothingWasAsked(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -478,10 +412,6 @@ func TestACompactionWhoseShimIsNotConnectedSaysNothingWasAsked(t *testing.T) {
 	h.wantPrompts(ladderSends)
 }
 
-// A compaction whose end the store would not write is told apart from one that was refused: Oh
-// My Pi compacted the session, the write that gives the claim back failed, and the task the
-// claim owes is unsent. Answered as a compaction that did not run, it would tell its caller the
-// claim was back and its task had gone again (api's compact).
 func TestACompactionWhoseEndTheStoreWouldNotWriteSaysTheClaimWasNotGivenBack(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -508,10 +438,6 @@ func TestACompactionWhoseEndTheStoreWouldNotWriteSaysTheClaimWasNotGivenBack(t *
 	}
 }
 
-// A claim that loses its process while its session is being compacted gets nothing from the end
-// of that compaction: the end reaches a claim the relaunch has moved past, so it decides nothing
-// and sends nothing. The task the claim owes goes at the relaunch, once its agent is ready
-// again, and the answer says so rather than reporting a compaction that gave the claim back.
 func TestACompactionWhoseClaimLosesItsProcessLeavesTheOwedTaskToTheRelaunch(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -540,12 +466,6 @@ func TestACompactionWhoseClaimLosesItsProcessLeavesTheOwedTaskToTheRelaunch(t *t
 	}
 }
 
-// A death the wake pacing parks the relaunch of leaves the claim exactly as the park found it:
-// working, over the dead process it still records, at the generation the compaction was taken
-// at. The park writes nothing of the claim at all, so the compaction is dropped where the death
-// is read (compactionLostProcess) and the end of the compaction finds none to give back
-// (ownsCompaction). Taken for a compaction that ran, the end would give the claim back idle and
-// prompt a process that is gone, and the answer would promise its caller both.
 func TestACompactionWhoseRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -557,8 +477,6 @@ func TestACompactionWhoseRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn(t *test
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
 
-	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
-	// charges waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 	waiting := h.wantWaitingWake(WakeLaunch)
@@ -588,25 +506,6 @@ func TestACompactionWhoseRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn(t *test
 	}
 }
 
-// What that same claim records once the launch's turn has come and the turn's own lifecycle
-// recheck refused it: the refusal keeps the process the claim records and the wake is spent,
-// so nothing waits over the claim and nothing will end the turn it is not in (runWake,
-// relaunchRefused). The next report of that process raises a relaunch again, and until one
-// does the claim stands stored working over a process that is gone.
-//
-// What that claim records of its process is the verdict that raised the relaunch, kept where
-// every verdict is judged (Claim.ProcessGone, reportedProcess): state, the compaction in
-// flight, the suspension held and the wake waiting all read as a claim genuinely in a turn
-// reads, so this record is the whole of what the machine's own side has to tell the two apart,
-// and a suspension that reaches such a claim lands where it arrives on it (holdSuspension).
-// It is memory, so it is no answer for a recovery door: a restart forgets it, and both doors
-// read the process itself at the moment of the request instead (ReadProcess, api's
-// refuseWorkingClaim). What ends this window is a launch, raised by the next report of that
-// process or by the fresh session that stops the claim and starts it again.
-//
-// This case was TestAParkedRelaunchRefusedAtItsTurnRecordsNothingThatTellsItFromATurn, which
-// held that nothing of the claim told the two apart: that is the gap this round closes, so the
-// case is rewritten to read the fact that closes it rather than kept beside it.
 func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -625,8 +524,6 @@ func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
 
-	// The store cannot answer the lifecycle recheck when the launch's turn comes, which is the
-	// refusal that keeps the process and clears by itself (unansweredCheckLaunchStore).
 	h.m.deps.Store = &unansweredCheckLaunchStore{memStore: h.store, failing: true}
 	h.advance(waiting.At.Sub(h.clock.Now()))
 
@@ -646,32 +543,10 @@ func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T
 	}
 }
 
-// A false death during a compaction leaves the end of that compaction owing the claim what it owes
-// a claim no death touched: the claim back as the compaction found it, over the same process at
-// the same generation, and the task it owes sent once. The gone verdict drops the compaction with
-// the process it ran over and keeps it on the machine (judge, compactionLostProcess,
-// Machine.lostCompaction), and the pacing parks the death's relaunch, so the claim stands working
-// over its process with no turn running. A running verdict then ends the death, recorded in one
-// place (reportedProcess) and given back in one place (returnDroppedCompaction) whichever way it
-// comes: the runtime's report while the relaunch still waits, which drops that relaunch (judge,
-// dropOutlivedRelaunch), or a door's read after the relaunch's turn was refused (ReadProcess). The
-// process ran on, so the compaction ran over a live session. Where its end comes after the
-// verdict, Machine.Compact answers nil, as it answers a compaction no death touched. Where it came
-// before, the end was fenced as no longer the claim's own and answered ErrCompactProcessGone
-// (ownsCompaction), so compactEnded never ran, and the claim is given back at the verdict instead.
-//
-// The negative control is the running verdict not giving the compaction back (no call of
-// returnDroppedCompaction in judge or ReadProcess): every row fails, the end answering
-// ErrCompactProcessGone in the rows where it comes after the verdict, and in each the claim stays
-// working with the owed task unprompted, since nothing hands a working claim its task
-// (sendPending). The clears of the dropped compaction at a turn's start and end change nothing
-// here (turnStarted, turnStartedWhileBusy, turnEnded): no turn runs.
 func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *testing.T) {
 	t.Parallel()
 	verdicts := []struct {
 		name string
-		// find is the running verdict over the claim the gone report left working over kept,
-		// the process it records, with its relaunch waiting as waiting.
 		find func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator)
 	}{
 		{"the runtime's report while the relaunch waits", func(t *testing.T, h *harness, _ WakeWaiting, _ runtime.Locator) {
@@ -700,8 +575,6 @@ func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *te
 				release, compacted := h.compactHeld()
 				kept, generation, started := h.locator(), h.generation(), h.starts(h.token)
 
-				// A claim of the wave takes the turn the limiter had saved, so the relaunch this
-				// death charges waits for the next one rather than running where it is raised.
 				queueAhead(h, 1)
 				h.observe(runtime.Gone)
 				waiting := h.wantWaitingWake(WakeLaunch)
@@ -749,19 +622,6 @@ func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *te
 	}
 }
 
-// A kept end is given back at a verdict of alive alone: a process alive at a stale address is one
-// repoint relaunches, and the task the compaction's end owes waits for that relaunch rather than
-// going to the process it replaces (returnDroppedCompaction, judge, repoint). The false death
-// drops the compaction and the pacing parks its relaunch, the compaction's end comes while the
-// compaction is dropped and is kept on it, and the runtime's next report finds the process alive
-// at a stale address: that report drops the death's relaunch and raises repoint's, which the
-// pacing parks too, and the claim is sent nothing. The kept end stays until that relaunch lets the
-// process go (letGo), and the relaunched agent's ready sends the owed task once.
-//
-// The negative control is the give-back made at every running verdict (returnDroppedCompaction
-// without its runtime.Alive guard on a kept end): the stale address report gives the claim back
-// and prompts the process the parked relaunch replaces, so the claim is sent the task before the
-// relaunch.
 func TestACompactionEndKeptOverAStaleAddressWaitsForTheRelaunchsReady(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -769,8 +629,6 @@ func TestACompactionEndKeptOverAStaleAddressWaitsForTheRelaunchsReady(t *testing
 	owed := h.pending().ID
 	release, compacted := h.compactHeld()
 
-	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
-	// charges waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 	h.wantWaitingWake(WakeLaunch)
@@ -803,20 +661,6 @@ func TestACompactionEndKeptOverAStaleAddressWaitsForTheRelaunchsReady(t *testing
 	}
 }
 
-// A compaction a false death dropped whose end is still to come is put back in flight at the
-// runtime's report of its process alive at a stale address, as at a report of it alive: the
-// process runs on until the relaunch that replaces it lets it go, so the compaction runs over a
-// live session and its end is the claim's own again (returnDroppedCompaction, ownsCompaction). The
-// false death drops the compaction and the pacing parks its relaunch, and the report at the stale
-// address then drops the death's relaunch, puts the compaction back and raises repoint's
-// relaunch, which the pacing parks too (judge, repoint). The compaction's end then answers nil and
-// gives the claim back idle, as the compaction found it (compactEnded), and the task that end owes
-// waits for the relaunch rather than going to the process at the stale address (sendPending's
-// launchWaits): the relaunched agent's ready sends it once.
-//
-// The negative control is returnDroppedCompaction putting a compaction whose end is still to come
-// back at runtime.Alive alone: the stale address report leaves the compaction dropped, so the
-// claim reports none, and its end answers ErrCompactProcessGone and leaves the claim working.
 func TestAStaleAddressReportRestoresAnUnendedCompactionAFalseDeathDroppedAndHoldsItsTaskForTheRelaunch(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -824,8 +668,6 @@ func TestAStaleAddressReportRestoresAnUnendedCompactionAFalseDeathDroppedAndHold
 	owed := h.pending().ID
 	release, compacted := h.compactHeld()
 
-	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
-	// charges waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 	h.wantWaitingWake(WakeLaunch)
@@ -861,22 +703,6 @@ func TestAStaleAddressReportRestoresAnUnendedCompactionAFalseDeathDroppedAndHold
 	}
 }
 
-// A door's read that finds the process alive at a stale address leaves a compaction a false death
-// dropped where it is, though its end is still to come: the read makes no repoint, so no relaunch
-// follows it, and a compaction put back there would give the claim back at its end and prompt the
-// process at the stale address, whose addresses may never reach the daemon again (repoint). The
-// false death drops the compaction and the pacing parks its relaunch, whose turn the lifecycle
-// recheck refuses, so the claim stands working over its process with no wake left (runWake,
-// relaunchRefused), and a door's read then finds the process at a stale address (ReadProcess). The
-// compaction's end, which comes after that read, is no longer the claim's own: it answers
-// ErrCompactProcessGone and is kept on the dropped compaction (Machine.fence, compacting.ended),
-// and the claim stays working and is sent nothing. The sweep's report of the stale address raises
-// repoint's relaunch, and the relaunched agent's ready sends the owed task once.
-//
-// The negative control is ReadProcess calling returnDroppedCompaction without its runtime.Alive
-// guard: the read puts the compaction back at the stale address, so its end is the claim's own
-// again, answers nil, gives the claim back idle and prompts the process at the stale address, and
-// prompts sent is ladderSends+1 before any relaunch.
 func TestADoorsReadAtAStaleAddressLeavesTheCompactionAFalseDeathDroppedToTheRelaunch(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -885,8 +711,6 @@ func TestADoorsReadAtAStaleAddressLeavesTheCompactionAFalseDeathDroppedToTheRela
 	release, compacted := h.compactHeld()
 	kept := h.locator()
 
-	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
-	// charges waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 	refuseParkedRelaunch(t, h, h.wantWaitingWake(WakeLaunch), kept)
@@ -924,9 +748,6 @@ func TestADoorsReadAtAStaleAddressLeavesTheCompactionAFalseDeathDroppedToTheRela
 	}
 }
 
-// refuseParkedRelaunch runs the turn of the parked relaunch waiting with the store unable to
-// answer its lifecycle recheck, so the relaunch is refused and the claim keeps kept, its process,
-// stored working with no wake left (runWake, relaunchRefused).
 func refuseParkedRelaunch(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) {
 	t.Helper()
 	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
@@ -939,20 +760,6 @@ func refuseParkedRelaunch(t *testing.T, h *harness, waiting WakeWaiting, kept ru
 	}
 }
 
-// A turn that ends between a false death and the running verdict takes the claim out of working,
-// so it clears the compaction the false death dropped (turnEnded, Machine.lostCompaction): that
-// compaction no longer explains any working, and the turn's end has given the claim back itself.
-// A turn starts under the held compaction and is marked on it (turnStartedWhileBusy,
-// compacting.inTurn), the gone report drops the compaction with that mark and the pacing parks the
-// death's relaunch, and the turn's end idles the claim. The runtime's report that the process runs
-// then drops the relaunch and finds no compaction to give back (judge, returnDroppedCompaction),
-// so the idle claim reports no compaction, and the compaction's end is no longer the claim's own
-// and answers ErrCompactProcessGone.
-//
-// The negative control is turnEnded without its clear of Machine.lostCompaction: the running
-// verdict puts the compaction back in flight over the idle claim, and its end meets the idle
-// claim's ignore of it (onCompactEnded) and answers nil, so the idle claim goes on reporting itself
-// compacted after the compaction is over.
 func TestATurnThatEndsAfterAFalseDeathDuringACompactionLeavesTheRunningVerdictNoCompaction(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -960,8 +767,6 @@ func TestATurnThatEndsAfterAFalseDeathDuringACompactionLeavesTheRunningVerdictNo
 	release, compacted := h.compactHeld()
 	h.must(StreamTurnStart{Claim: h.token})
 
-	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
-	// charges waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 	h.wantWaitingWake(WakeLaunch)
@@ -983,27 +788,10 @@ func TestATurnThatEndsAfterAFalseDeathDuringACompactionLeavesTheRunningVerdictNo
 	}
 }
 
-// A running verdict gives the claim back from the compaction a false death dropped in the state
-// the compaction took it from, ready or idle (compacting.back), whichever path brings that
-// verdict: the runtime's report while the death's relaunch waits (onObservation, observe), the
-// probe of a closed connection (onClosed, closed) and the retry of an uncertain probe
-// (onProbeTimer, reprobe), the last two once the relaunch was refused at its turn, since a probe
-// asks nothing while a launch waits (probe). Each row's decision ends the claim in a state its row
-// names (Machine.handle), so the rows name ready and idle among their ends. The compaction's end
-// came while the compaction was dropped and was kept on it (Machine.fence, compacting.ended), so
-// the verdict gives the claim back with that end, and the task handed to the claim while it was
-// compacting is sent (returnDroppedCompaction, compactionOver).
-//
-// The negative control is the rows without the ends this gives them (ready on onObservation's,
-// ready and idle on onClosed's and onProbeTimer's): every row but the runtime's report over an
-// idle claim fails with errOutsideRow, answered by the decision or logged by the timer's.
 func TestARunningVerdictGivesTheClaimBackFromACompactionAFalseDeathDroppedThroughEveryRow(t *testing.T) {
 	t.Parallel()
 	verdicts := []struct {
 		name string
-		// find brings the running verdict over the claim the gone report left working over kept,
-		// with its relaunch waiting as waiting, and answers the fault the verdict's decision
-		// answered or logged.
 		find func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) error
 	}{
 		{"the runtime's report while the relaunch waits", func(t *testing.T, h *harness, _ WakeWaiting, kept runtime.Locator) error {
@@ -1024,7 +812,6 @@ func TestARunningVerdictGivesTheClaimBackFromACompactionAFalseDeathDroppedThroug
 				t.Fatalf("premise: after the uncertain probe the claim is %s, want it still working", got)
 			}
 			h.advance(testProbe)
-			// A timer's decision answers no caller: its fault is logged (fire).
 			if lines := h.logs.lines(errOutsideRow.Error()); len(lines) != 0 {
 				return fmt.Errorf("the probe timer's decision logged %v", lines)
 			}
@@ -1069,12 +856,6 @@ func TestARunningVerdictGivesTheClaimBackFromACompactionAFalseDeathDroppedThroug
 	}
 }
 
-// A displacement the pacing parks the relaunch of is the same loss: the process the compaction
-// ran over is gone, however the daemon recovers the claim, so its end gives the claim back
-// nothing and the owed task waits for the wake's turn. The drop is made where the runtime's
-// verdict is read, before a death is told from a displacement (judge), so both judgements carry
-// it; made in the death alone, a displaced claim would report itself compacted until that turn,
-// and the compaction's end would prompt the process the replacement ended.
 func TestACompactionWhoseDisplacedRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTurn(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -1085,8 +866,6 @@ func TestACompactionWhoseDisplacedRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTur
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
 
-	// A claim of the wave takes the turn the limiter had saved, so the relaunch this
-	// displacement raises waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observeDisplaced(runtime.Gone)
 	waiting := h.wantWaitingWake(WakeLaunch)
@@ -1115,17 +894,6 @@ func TestACompactionWhoseDisplacedRelaunchWaitsItsTurnLeavesTheOwedTaskToThatTur
 	}
 }
 
-// A process found alive at a stale address is replaced rather than lost (repoint), and the wake
-// pacing can park that replacement over a session being compacted. The compaction ran on a
-// process that is still running, so it is the claim's own to the end: the claim is given back,
-// its run of provider-error turns starts again, and the answer is the compaction's own. What
-// waits is the owed task, which goes at the turn of the launch parked over the process a send
-// would reach (sendPending), not into a process that turn is about to replace.
-//
-// Read as a lost process — which a parked launch alone says nothing about — the caller would be
-// told its compaction failed for a compaction that ran, the claim would be left working with
-// its run of provider errors still at providerErrorRunTold, and the notice, which goes only as the
-// run reaches that count, could never go a second time.
 func TestACompactionUnderAParkedRepointGivesTheClaimBackAndLeavesTheTaskToThatTurn(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -1136,8 +904,6 @@ func TestACompactionUnderAParkedRepointGivesTheClaimBackAndLeavesTheTaskToThatTu
 	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
 	waitForCompacting(t, h)
 
-	// A claim of the wave takes the turn the limiter had saved, so the relaunch the stale
-	// address raises waits for the next one rather than running where it is raised.
 	queueAhead(h, 1)
 	h.observe(runtime.StaleAddress)
 	waiting := h.wantWaitingWake(WakeLaunch)
@@ -1170,11 +936,6 @@ func TestACompactionUnderAParkedRepointGivesTheClaimBackAndLeavesTheTaskToThatTu
 	}
 }
 
-// A compaction asked for while a launch already waits its turn over the claim's process is a
-// take that did not happen: that launch lets the process go at its turn, so nothing is asked of
-// its session, nothing is written and nothing is sent. The claim is left exactly where the
-// request found it — idle, holding the task it owes, its run of provider errors still at the
-// notice — and its caller answers the one failure it is (api's compact, 409 COMPACTION_FAILED).
 func TestACompactionAskedOverALaunchWaitingItsTurnIsNotTaken(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -1214,10 +975,6 @@ func TestACompactionAskedOverALaunchWaitingItsTurnIsNotTaken(t *testing.T) {
 	}
 }
 
-// A death that spends the claim's last launch leaves it failed, and a failed claim relaunches of
-// no accord of its own: an operator's retry is what starts it again. The end of the compaction
-// finds a claim with no compaction recorded, which it must give nothing back — taken for a
-// compaction that ran it would idle the failed claim and prompt the process the death ended.
 func TestACompactionWhoseClaimItsDeathFailedGivesItBackNothing(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -1246,11 +1003,6 @@ func TestACompactionWhoseClaimItsDeathFailedGivesItBackNothing(t *testing.T) {
 	}
 }
 
-// An operator's suspension that arrives under the compaction is held for its end, and its stop
-// timeout is what ends the wait when the compaction outlasts it: the process is stopped and the
-// claim suspended, which only the operator's resume starts again. The end of the compaction
-// finds a claim with no compaction recorded, which it must give nothing back — taken for a
-// compaction that ran it would idle the suspended claim and prompt the process the stop ended.
 func TestACompactionAHeldSuspensionStoppedGivesTheClaimBackNothing(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -1283,12 +1035,6 @@ func TestACompactionAHeldSuspensionStoppedGivesTheClaimBackNothing(t *testing.T)
 	}
 }
 
-// An operator's suspension that arrives under the compaction and lands at its end leaves the
-// claim suspended with its process stopped and the task it owes unsent, so the compaction
-// answers what became of the claim rather than nil: nil is the claim back and its task gone
-// again, which its caller reports as a recovery that worked (ErrCompactSuspended, api's
-// CompactResponse). Only the operator's resume starts such a claim again, and the task goes
-// then.
 func TestACompactionAHeldSuspensionEndsSaysTheClaimWasNotGivenBack(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -1319,11 +1065,6 @@ func TestACompactionAHeldSuspensionEndsSaysTheClaimWasNotGivenBack(t *testing.T)
 	}
 }
 
-// A turn Oh My Pi started under the compaction keeps the claim working at the compaction's end,
-// and a suspension held meanwhile runs at that turn's end instead (turnEnded). The claim is
-// back on neither its agent nor its task — the hold stops it when the turn is over — so the
-// compaction says so as the end that runs the hold itself does: the two endings differ in when
-// the stop lands and in nothing the answer may promise.
 func TestACompactionThatEndsInATurnUnderAHeldSuspensionSaysTheClaimWasNotGivenBack(t *testing.T) {
 	t.Parallel()
 	notices := 0
@@ -1355,24 +1096,12 @@ func TestACompactionThatEndsInATurnUnderAHeldSuspensionSaysTheClaimWasNotGivenBa
 		t.Fatalf("the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
 	}
 
-	// The turn's end is where that hold lands, and the claim is suspended with the task still
-	// owed: what the compaction answered is what became of it.
 	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateSuspended)
 	h.wantPrompts(ladderSends)
 }
 
-// A compaction asked for over a claim a suspension is already held over is taken for nothing:
-// the hold's end stops the process more often than not, so the ten minutes of a model reading
-// the transcript would be spent on a session that is about to go, and the compaction's own end
-// would hand the claim to that hold rather than back to its agent. The claim is left exactly
-// where the request found it, which here is ready with the operator's hold intact — a
-// ready-time stop the runtime refused, waiting on its retry at the probe interval.
-//
-// It is refused in that state, as every other action refuses a held claim, so the api door
-// answers the hold once for both recoveries rather than writing a second sentence of its own
-// (RefusedError, api's refuseState and refuseHeldSuspension).
 func TestACompactionOfAClaimASuspensionIsHeldOverIsNotTaken(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -1415,26 +1144,11 @@ func TestACompactionOfAClaimASuspensionIsHeldOverIsNotTaken(t *testing.T) {
 			got.SuspensionHeld, got.SuspensionHeldBy, got.Compacting)
 	}
 
-	// The hold's own retry is what the claim was left waiting for, and it lands.
 	h.advance(testProbe)
 
 	h.wantState(StateSuspended)
 }
 
-// restartedMidCompaction is the daemon that stopped while one of its claims was being compacted,
-// and the one its operator started again: the claim is taken, Oh My Pi is still writing the
-// summary (the compaction is held and never let go), and a new machine is built over the store
-// as a restart builds one.
-//
-// What the new machine has of the compaction is nothing. It is memory only (compacting), the
-// claim records only the working the take wrote (compactStart), and the shim carries no event of
-// a compaction either: Oh My Pi answers the `handoff` request, and that answer goes to the
-// connection of the daemon that asked (shimwire.Handoff). So the restored claim is the shape
-// every other restored working claim is, and its recovery is that shape's: the daemon asks the
-// agent whether the turn an earlier daemon saw start is still running (askTurnOver).
-//
-// The machine the stop left is dropped where it stands, as a stopped daemon's machines are. Its
-// Compact waits on the held connection until the harness's context ends with the test.
 func restartedMidCompaction(t *testing.T) *harness {
 	t.Helper()
 	notices := 0
@@ -1455,11 +1169,6 @@ func restartedMidCompaction(t *testing.T) *harness {
 	return h
 }
 
-// A daemon that restarts while one of its sessions is being compacted asks that session's agent
-// whether the turn an earlier daemon saw start is still running, and the agent answers that one
-// is. Nothing is sent into it: the claim stays working and the task it owes waits, exactly as it
-// waits for any turn this daemon did not see begin, and the end of that turn gives the claim
-// back and sends it.
 func TestARestartWhileASessionIsBeingCompactedSendsNothingWhileItsAgentIsInATurn(t *testing.T) {
 	t.Parallel()
 	h := restartedMidCompaction(t)
@@ -1474,15 +1183,12 @@ func TestARestartWhileASessionIsBeingCompactedSendsNothingWhileItsAgentIsInATurn
 		t.Fatalf("the claim holds %+v, want the task %s still owed and unconfirmed", got, owed)
 	}
 
-	// Oh My Pi is done and the turn the agent reported ends.
 	h.mustQuiet(StreamTurnEnd{Claim: h.token})
 
 	h.wantState(StateIdle)
 	wantOwedSentNext(t, h, owed)
 }
 
-// wantOwedSentNext is the check that the next send after the restart's ladder carries owed, the
-// task the restored claim owes.
 func wantOwedSentNext(t *testing.T, h *harness, owed string) {
 	t.Helper()
 	prompts := h.wantPrompts(ladderSends + 1)
@@ -1491,19 +1197,6 @@ func wantOwedSentNext(t *testing.T, h *harness, owed string) {
 	}
 }
 
-// The same restart, and the agent answers that no turn is running — the answer the question gets
-// while Oh My Pi is still writing the handoff document, since a handoff is not a turn of the
-// agent and the daemon has no second word to ask about one. The restarted daemon ends the turn it
-// was asking about and the owed task goes, into a session that may still be handing off.
-//
-// That is the recovery compactStart states and the only one a restart can make: no store and no
-// frame tells the new daemon a compaction is in flight (restartedMidCompaction), so the agent's
-// own answer is the whole of what it has to go on, and a daemon that distrusted that answer
-// would hold the claim working with nothing left to end it — the stuck worker this issue is
-// about. What the recovery must not do is lose the task, and it does not: the task stays
-// pending and unconfirmed under the id it was sent as, so the turn Oh My Pi starts for that
-// prompt once the handoff is over confirms it, and a prompt that starts no turn is sent again by
-// the sweep that follows (observe).
 func TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskWhenItsAgentSaysNoTurnIsRunning(t *testing.T) {
 	t.Parallel()
 	h := restartedMidCompaction(t)
@@ -1519,12 +1212,6 @@ func TestARestartWhileASessionIsBeingCompactedSendsTheOwedTaskWhenItsAgentSaysNo
 	}
 }
 
-// The same restart, and the agent does not answer the question: its get_state fails, so the
-// restored claim stays working with the question armed. Then a turn starts that names no delivery
-// — an Envoy follow-up, or the turn of the task's prompt that Oh My Pi parked, which start alike —
-// and ends. The task stays pending and unconfirmed through the turn, and the turn's end sends it.
-// The row guards `m.askFirst = false` in turnStartedWhileBusy: without it the start confirms the
-// task, the end retires it as served, and no prompt after the restart carries it.
 func TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatNamesNoDelivery(t *testing.T) {
 	t.Parallel()
 	h := restartedMidCompaction(t)
@@ -1547,9 +1234,6 @@ func TestARestartWhileASessionIsBeingCompactedKeepsTheOwedTaskThroughATurnThatNa
 	wantOwedSentNext(t, h, owed)
 }
 
-// The same restart with the question unanswered, and the turn that starts names the owed task: the
-// shim's replay of a start it saw for that delivery (shimwire's dedupe). That start confirms the
-// task, as such a start does in a ready claim.
 func TestARestartWhileASessionIsBeingCompactedConfirmsTheOwedTaskAtAStartThatNamesIt(t *testing.T) {
 	t.Parallel()
 	h := restartedMidCompaction(t)

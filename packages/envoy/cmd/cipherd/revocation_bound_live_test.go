@@ -208,7 +208,6 @@ func startHoldersRig(t *testing.T) *holdersRig {
 		upstream: upstream,
 		secrets:  []string{keptSecret},
 		env: []string{
-			// After the rig's own: os/exec keeps the last copy of a variable.
 			"BROKER_SERVICE_LOGINS=" + rereadService + "=" + rereadLoginAccount + " " + registrarService + "=" + registrarAccount,
 			"BROKER_API_ACCOUNTS=dispatch=" + apiAccount,
 			"BROKER_POD_REGISTRARS=" + registrarAccount + "=" + podAccount,
@@ -236,14 +235,12 @@ func startHoldersRig(t *testing.T) *holdersRig {
 
 	r.verifierAnswers = newHeldAnswers(t)
 	r.verifier, err = ciphertoken.New(ciphertoken.Options{
-		BrokerURL: "http://" + airlock.broker.Addr,
-		Account:   staticAccount(r.apiToken),
-		Origins:   []string{holdersOrigin},
-		Replay:    &spentProofs{},
-		Address:   func(*http.Request) string { return "127.0.0.1" },
-		HTTP:      &http.Client{Timeout: verifierIntrospectWindow, Transport: r.verifierAnswers},
-		// Each probe of the revoked token past its answer's deadline introspects again, ten a
-		// second, which the default bucket of five a second would refuse as rate limited.
+		BrokerURL:    "http://" + airlock.broker.Addr,
+		Account:      staticAccount(r.apiToken),
+		Origins:      []string{holdersOrigin},
+		Replay:       &spentProofs{},
+		Address:      func(*http.Request) string { return "127.0.0.1" },
+		HTTP:         &http.Client{Timeout: verifierIntrospectWindow, Transport: r.verifierAnswers},
 		AddressLimit: ratelimit.Limit{Every: time.Millisecond, Burst: 1000},
 	})
 	if err != nil {
@@ -361,8 +358,6 @@ func (b *batchRenewer) renew(ctx context.Context) {
 	}
 	request.Header.Set("Authorization", "Bearer "+b.bearer)
 	request.Header.Set("Content-Type", "application/json")
-	// The renewer's own send, from which each answer's validity counts, so the time the answer
-	// takes to arrive is spent from it.
 	sent := time.Now()
 	b.mu.Lock()
 	b.calls = append(b.calls, sent)
@@ -568,8 +563,6 @@ func TestARevocationStopsEveryHolderWithinTenSeconds(t *testing.T) {
 		}
 	}
 
-	// The verifier's next introspection of the revoked token comes once its first answer's
-	// validity runs out. The renewer's next call is sent at once after it.
 	verifierHeld := r.verifierAnswers.hold(introspectionOf(r.tokens[revokedCredential]))
 	requireLiveScalar(t, testwait.Receive(t, "the broker's answer to the verifier's next introspection of the revoked token", verifierHeld.written))
 	renewerHeld := r.renewerAnswers.hold(anyCall)
@@ -585,13 +578,18 @@ func TestARevocationStopsEveryHolderWithinTenSeconds(t *testing.T) {
 	}
 	revokeAnswered := time.Now()
 	stalled := r.renewerAnswers.hold(anyCall)
-	go func() {
-		testwait.Pause(time.Until(revokeSent.Add(stalledRenewalUntil)))
-		close(stalled.release)
-	}()
-	testwait.Pause(inFlightPastCommit)
+	testwait.Span(t, inFlightPastCommit, "positions the held answers' arrival on the wall clock, inFlightPastCommit "+
+		"after the revocation answered: the holders count each answer's validity on their real clocks and the bound "+
+		"is read on the wall clock, so only real time moves them, and nothing the holders or the broker do marks that moment")
 	close(verifierHeld.release)
 	close(renewerHeld.release)
+	if wait := time.Until(revokeSent.Add(stalledRenewalUntil)); wait > 0 {
+		testwait.Span(t, wait, "positions the stalled renewal's arrival on the wall clock, stalledRenewalUntil after the "+
+			"revocation was sent and past revocationBound, so that until then only the kept answer's deadline can stop the "+
+			"renewer: nothing the broker or the renewer does marks that moment, and a release at a state of the renewer, "+
+			"such as its kept answer running out, would end the stall when the code under test does, not past the bound")
+	}
+	close(stalled.release)
 
 	for _, row := range rows {
 		testwait.Until(t, fmt.Sprintf("the %s to refuse the revoked credential at a probe sent %s after the revocation", row.name, refusedPast), func() (string, bool) {
@@ -611,7 +609,6 @@ func TestARevocationStopsEveryHolderWithinTenSeconds(t *testing.T) {
 				last = p
 			}
 		}
-		// A span below zero is a last admission before the revocation was sent.
 		if took := last.decided.Sub(revokeSent); took > revocationBound {
 			t.Errorf("the %s last admitted the revoked credential %s after the revocation was sent; want %s at most", row.name, took.Round(time.Millisecond), revocationBound)
 		} else {
@@ -619,8 +616,6 @@ func TestARevocationStopsEveryHolderWithinTenSeconds(t *testing.T) {
 		}
 		switch row.name {
 		case verifierHolder:
-			// The verifier kept no answer for the revoked token while its introspection was on
-			// its way, so an admission decided after the revocation answered is the held answer's.
 			if !slices.ContainsFunc(probes, func(p holderProbe) bool { return p.admitted && p.decided.After(revokeAnswered) }) {
 				t.Errorf("the verifier admitted no request on the answer that was on its way across the commit; want it kept until its send plus valid_for")
 			}

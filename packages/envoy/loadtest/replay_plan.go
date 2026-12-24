@@ -1,14 +1,5 @@
 package main
 
-// The replay request source's plan (loadgen run -source replay): a replay bundle's logged writes
-// (window.jsonl) become the requests the dispatch CLI 10.25.1 sends for each one, at their offsets
-// from the bundle's instant, with read actions before each write at a stated assumption. Planning
-// is pure: one bundle, one set of inputs and one rng seed give one plan (planReplay), which loadgen
-// replay-plan prints without a stack. Sending the plan is replay_run.go.
-//
-// Nothing here logs a body, title, quote or document text: routes are templates, failures are
-// statuses, counts are counts.
-
 import (
 	"bytes"
 	"encoding/binary"
@@ -34,26 +25,16 @@ import (
 )
 
 const (
-	defaultReplayReadMix = "read=0.55,docread=0.30,commentref=0.10,search=0.05"
-	// replayActionDeadline bounds every request of one action together; no request is retried.
-	replayActionDeadline = 60 * time.Second
-	// replayDrainCap bounds the wait, after the window, for the actions still in flight.
-	replayDrainCap = 300 * time.Second
-	// replayIdleBefore is the interval before the window over which Dispatch's idle CPU is read.
-	replayIdleBefore = 30 * time.Second
-	// replayReadSpacing separates the read actions before a write: read j of n is sent
-	// (n-j) x replayReadSpacing before its write, never before the sub-window's start.
-	replayReadSpacing = time.Second
-	// replayRosterEntryBytes is the listener registration body each roster session is sized to.
+	defaultReplayReadMix   = "read=0.55,docread=0.30,commentref=0.10,search=0.05"
+	replayActionDeadline   = 60 * time.Second
+	replayDrainCap         = 300 * time.Second
+	replayIdleBefore       = 30 * time.Second
+	replayReadSpacing      = time.Second
 	replayRosterEntryBytes = 458
-	// replayDiffCap is the length at which production cut an artifact.version diff.
-	replayDiffCap = 4094
-	// replayDaemonPrefix starts the actor id of the Legion daemon's writes.
-	replayDaemonPrefix = cipheroauth.LegionDaemonSessionPrefix
+	replayDiffCap          = 4094
+	replayDaemonPrefix     = cipheroauth.LegionDaemonSessionPrefix
 )
 
-// Action kinds: the write kinds (summary.json replay.writes) and the read kinds. Each request's
-// route in summary.json and TABLES.md is "<method> <pattern> [<kind>]".
 const (
 	rkAnchored      = "anchored"
 	rkReply         = "reply"
@@ -86,21 +67,16 @@ const (
 
 var replayReadKinds = []string{rkRead, rkDocRead, rkCommentRef, rkSearch}
 
-// replayDerived are the event types the server derives from another write: never sent.
 var replayDerived = map[string]bool{
 	evChildStatus: true, evCommentAnchorRefreshed: true, evCommentReopened: true,
 	evMessageDelivery: true, evMessageAccepted: true, evMessageWithdrawn: true,
 }
 
-// --- inputs ----------------------------------------------------------------------------------------
-
-// readMix is the read actions' mix: kinds in flag order with their shares (summing to 1).
 type readMix struct {
 	Kinds  []string
 	Shares []float64
 }
 
-// parseReadMix reads kind=weight,... over the read kinds; weights are normalized to shares.
 func parseReadMix(s string) (readMix, error) {
 	var m readMix
 	sum := 0.0
@@ -132,7 +108,6 @@ func parseReadMix(s string) (readMix, error) {
 	return m, nil
 }
 
-// pick is the kind at u in [0,1).
 func (m readMix) pick(u float64) string {
 	acc := 0.0
 	for i, s := range m.Shares {
@@ -152,7 +127,6 @@ func (m readMix) asMap() map[string]float64 {
 	return out
 }
 
-// replayOptions are the replay's inputs.
 type replayOptions struct {
 	inputs   string
 	rate     float64
@@ -161,16 +135,11 @@ type replayOptions struct {
 	uploads  float64
 	from, to time.Duration
 	roster   int
-	keys     map[string]bool // nil: every issue
-	// docTexts is the current markdown of logged documents, read from the build under test
-	// before the window (readBaseTexts). The client models a document this map names from that
-	// text, not from the bundle's: a build renders a stored document its own way, and an upload
-	// sends the client's whole text. nil (loadgen replay-plan) keeps the bundle's text.
+	keys     map[string]bool
 	docTexts map[string]string
 	rngSeed  uint64
 }
 
-// replayFlags are the replay's flags, shared by loadgen run and loadgen replay-plan.
 type replayFlags struct {
 	inputs, mix, keysFile *string
 	rate, reads, uploads  *float64
@@ -192,7 +161,6 @@ func registerReplayFlags(fs *flag.FlagSet) *replayFlags {
 	}
 }
 
-// options validates the flags, each refusal naming its input.
 func (f *replayFlags) options(rngSeed uint64) (replayOptions, error) {
 	o := replayOptions{inputs: *f.inputs, rate: *f.rate, reads: *f.reads, uploads: *f.uploads, from: *f.from, to: *f.to, roster: *f.roster, rngSeed: rngSeed}
 	switch {
@@ -227,7 +195,6 @@ func (f *replayFlags) options(rngSeed uint64) (replayOptions, error) {
 	return o, nil
 }
 
-// loadReplay reads the bundle and plans the replay, refusing a sub-window past the bundle's.
 func loadReplay(o replayOptions) (*replayBundle, *replayPlan, error) {
 	b, err := readBundle(o.inputs)
 	if err != nil {
@@ -243,22 +210,13 @@ func loadReplay(o replayOptions) (*replayBundle, *replayPlan, error) {
 	return b, p, nil
 }
 
-// --- the plan --------------------------------------------------------------------------------------
-
-// replayRef names a logged object: kind is issue, artifact, comment or ask (the kinds of
-// public.loadtest_replay_ids), or message, which the seed never writes (the state holds no
-// message), so only the run's own create of it can resolve one.
 type replayRef struct {
 	Kind   string
 	Logged string
 }
 
-// idMessage is replayRef's kind of an issue message.
 const idMessage = "message"
 
-// replayArg is a path placeholder's value: a local id (Ref), the dispatch:// URI of an issue (Ref,
-// URI) or of a comment of it (Ref, Sub, URI), query-escaped; the last event sequence an earlier
-// response of the action named, less 10 (After); or a literal.
 type replayArg struct {
 	Ref   *replayRef
 	Sub   *replayRef
@@ -267,69 +225,47 @@ type replayArg struct {
 	Lit   string
 }
 
-// replayPrevEditedAt in a body is the edited_at an earlier response of the action carried (the
-// ask an answer must name as expected_edited_at).
 type replayPrevEditedAt struct{}
 
-// replayDocToken in a body is the document token an earlier read of the same action carried: the
-// base a whole-document upload names (its `precondition`).
 type replayDocToken struct{}
 
-// replayFile is a multipart upload's file: deterministic bytes of the logged size.
 type replayFile struct {
 	Name, MIME, Seed string
 	Size             int
 	Actor            map[string]any
 }
 
-// replayProduce maps a response field to the logged object the request created.
 type replayProduce struct {
 	Ref   replayRef
-	Field string // id, key or primary_artifact_id
+	Field string
 }
 
-// replayReq is one request: Path is Dispatch's pattern with {placeholders}, which Params fill.
 type replayReq struct {
-	Method   string
-	Path     string
-	Params   map[string]replayArg
-	Body     map[string]any
-	File     *replayFile
-	Person   string
-	Produces []replayProduce
-	// Tolerate is a status that does not fail the action (the 404 of architecture-sources at
-	// 35efd326).
-	Tolerate int
-	// ReadsBase marks the read that carries an upload's base (replayDocToken): it waits for the
-	// planned write before it on the document, as the upload itself does, so the token it reads
-	// is the one the upload meets.
+	Method    string
+	Path      string
+	Params    map[string]replayArg
+	Body      map[string]any
+	File      *replayFile
+	Person    string
+	Produces  []replayProduce
+	Tolerate  int
 	ReadsBase bool
 }
 
-// replayAction is one CLI call: its stages run in order, the requests of a stage in parallel.
 type replayAction struct {
-	Offset  time.Duration
-	Issue   string // the logged issue key
-	Kind    string
-	Write   bool
-	EventID int64
-	// Doc is the logged document the action's write lands on (an anchored root, a reply or
-	// resolve in an anchored thread, an edit, upload or create, an anchored ask, a typed ask's
-	// answer or resolve); "" when none. The run sends a document's writes in plan order.
-	Doc    string
-	Stages [][]*replayReq
-	// What the plan derived: a substituted anchor quote, an edit from the logged diff or a
-	// substitute, a version's content (edit or upload) from a substitute.
+	Offset                                  time.Duration
+	Issue                                   string
+	Kind                                    string
+	Write                                   bool
+	EventID                                 int64
+	Doc                                     string
+	Stages                                  [][]*replayReq
 	QuoteSub, EditDiff, EditSub, ContentSub bool
-	// text is an edit's document text once its ops applied, as the client holds it: what Dispatch
-	// then holds.
-	text string
+	text                                    string
 }
 
-// route is the request's name in summary.json and TABLES.md.
 func (r *replayReq) route(kind string) string { return r.Method + " " + r.Path + " [" + kind + "]" }
 
-// refs are the logged objects the action's requests name.
 func (a *replayAction) refs() []replayRef {
 	seen := map[replayRef]bool{}
 	var out []replayRef
@@ -366,58 +302,35 @@ func (a *replayAction) refs() []replayRef {
 	return out
 }
 
-// replayPlan is the replay's actions in send order, with what planning counted.
 type replayPlan struct {
-	Project string
-	Actions []*replayAction
-	Counts  replayPlanCounts
-	// IssueKeys are the kept issues that existed at the bundle's instant, in key order.
+	Project   string
+	Actions   []*replayAction
+	Counts    replayPlanCounts
 	IssueKeys []string
-	// BaseDocs is the text each document the plan modelled started from, by logged id: the
-	// bundle's, or the build's own when the run read it (readBaseTexts). Documents the window
-	// creates are not in it, since no stored text precedes them.
-	BaseDocs map[string]string
+	BaseDocs  map[string]string
 }
 
-// replayPlanCounts is what loadgen replay-plan prints: counts only.
 type replayPlanCounts struct {
-	IssuesKept int `json:"issues_kept"`
-	// TransactionsPlanned counts the kept, in-window transactions with an event to send.
-	TransactionsPlanned int            `json:"transactions_planned"`
-	Actions             int            `json:"actions"`
-	WriteActions        int            `json:"write_actions"`
-	ReadActions         int            `json:"read_actions"`
-	Requests            int            `json:"requests"`
-	WritesByKind        map[string]int `json:"writes_by_kind"`
-	ReadsByKind         map[string]int `json:"reads_by_kind"`
-	RequestsByRoute     map[string]int `json:"requests_by_route"`
-	// NotSent counts the kept, in-window events no request stands for, by reason.
-	NotSent map[string]int `json:"not_sent"`
-	// DroppedTransactions and OutsideWindow count the window's transactions sampling dropped and those
-	// outside [from, to).
+	IssuesKept          int               `json:"issues_kept"`
+	TransactionsPlanned int               `json:"transactions_planned"`
+	Actions             int               `json:"actions"`
+	WriteActions        int               `json:"write_actions"`
+	ReadActions         int               `json:"read_actions"`
+	Requests            int               `json:"requests"`
+	WritesByKind        map[string]int    `json:"writes_by_kind"`
+	ReadsByKind         map[string]int    `json:"reads_by_kind"`
+	RequestsByRoute     map[string]int    `json:"requests_by_route"`
+	NotSent             map[string]int    `json:"not_sent"`
 	DroppedTransactions int               `json:"dropped_transactions"`
 	OutsideWindow       int               `json:"outside_window_transactions"`
 	Substitutes         replaySubstitutes `json:"substitutes"`
 	Edits               replayEdits       `json:"edits"`
-	// Unanchorable counts anchored roots sent unanchored: no usable quote in the client's text.
-	Unanchorable int `json:"unanchorable"`
-	// PatchUnchanged counts issue.updated writes no PATCH field changed in (a rank, claim or
-	// components change): sent as a PATCH of the unchanged status.
-	PatchUnchanged int `json:"patch_unchanged"`
-	// SpecSizes counts created issues' specs by where their text came from: version1_text is the
-	// spec's version 1 in created-docs/; otherwise a synthetic text of the first logged version's
-	// size (first_version) or of the window's created documents' median first version
-	// (created_docs_median).
-	SpecSizes map[string]int `json:"spec_sizes"`
-	// DeletedBodies counts, by event type, the comment and message creates sent with
-	// deletedPostBody: their author deleted the post since, so the log serves them without a
-	// body.
-	DeletedBodies map[string]int `json:"deleted_bodies"`
+	Unanchorable        int               `json:"unanchorable"`
+	PatchUnchanged      int               `json:"patch_unchanged"`
+	SpecSizes           map[string]int    `json:"spec_sizes"`
+	DeletedBodies       map[string]int    `json:"deleted_bodies"`
 }
 
-// --- planning --------------------------------------------------------------------------------------
-
-// rpDoc is the client's copy of a document: its text and the logged size of its last version.
 type rpDoc struct {
 	text string
 	size int
@@ -431,28 +344,21 @@ type replayPlanner struct {
 	at  time.Time
 	key func(string) bool
 
-	artifacts     map[string]*replayArtifact // state artifacts by logged id
+	artifacts     map[string]*replayArtifact
 	docs          map[string]*rpDoc
-	issueDocs     map[string][]string // logged document ids by issue key, files apart
+	issueDocs     map[string][]string
 	issueComments map[string][]string
 	snap          map[string]map[string]json.RawMessage
 	stateIssue    map[string]*replayIssue
 	claim         map[string]*replayActor
-	firstSize     map[string]int // the first logged version size of each artifact in the window
-	// bornAt is the offset of the write that creates each comment and document the window creates:
-	// a read sent before it never names the object.
-	bornAt      map[string]time.Duration
-	specDefault int
-	// threadDoc is the document of each anchored thread's comments (its root's anchor), by
-	// logged comment id; askDoc the document of each typed ask block, by logged ask id.
-	threadDoc map[string]string
-	askDoc    map[string]string
-	// messages are the logged messages a planned write creates: the only ones a message.deleted
-	// can name, since the seed writes no message.
-	messages map[string]bool
+	firstSize     map[string]int
+	bornAt        map[string]time.Duration
+	specDefault   int
+	threadDoc     map[string]string
+	askDoc        map[string]string
+	messages      map[string]bool
 }
 
-// planReplay plans the bundle's window under o.
 func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 	pl := &replayPlanner{
 		b: b, o: o, at: b.State.At,
@@ -499,7 +405,6 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 			pl.p.IssueKeys = append(pl.p.IssueKeys, is.Key)
 		}
 	}
-	// A reply's thread is its root's.
 	for i := range b.State.Issues {
 		for _, c := range b.State.Issues[i].Comments {
 			root := c.ThreadRootID
@@ -520,8 +425,6 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 		}
 		return events[i].ID < events[j].ID
 	})
-	// Sizes the plan needs before it reaches them: each artifact's first logged version size, and
-	// the median first version of the window's created documents (a created spec's default).
 	var createdSizes []int
 	for _, ev := range events {
 		switch ev.Type {
@@ -545,7 +448,6 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 		pl.specDefault = createdSizes[len(createdSizes)/2]
 	}
 
-	// One logged write is one transaction: the events of one actor at one instant.
 	type group struct{ evs []replayEvent }
 	var groups []*group
 	byKey := map[string]*group{}
@@ -570,7 +472,6 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 			}
 		}
 		for _, ev := range g.evs {
-			// issue.closed is its PATCH's event when no issue.updated shares the transaction.
 			if replayDerived[ev.Type] || strings.HasPrefix(ev.Type, evPrefixUserState) || (ev.Type == evIssueClosed && hasUpdate) {
 				continue
 			}
@@ -604,9 +505,6 @@ func planReplay(b *replayBundle, o replayOptions) (*replayPlan, error) {
 				pl.p.Counts.NotSent["no_issue:"+ev.Type]++
 				continue
 			}
-			// The reads before a write are planned before it, so they never pick the comment or
-			// document the write creates, nor see the claim it changes; an issue.created's reads
-			// are on its parent.
 			readsOn := *ev.IssueKey
 			if ev.Type == evIssueCreated {
 				readsOn = ""
@@ -664,7 +562,6 @@ func (pl *replayPlanner) add(a *replayAction) {
 	a.tally(&c.Substitutes, &c.Edits)
 }
 
-// tally counts the action's substitutes and edit kinds into s and e.
 func (a *replayAction) tally(s *replaySubstitutes, e *replayEdits) {
 	if a.QuoteSub {
 		s.Quote++
@@ -680,8 +577,6 @@ func (a *replayAction) tally(s *replaySubstitutes, e *replayEdits) {
 	}
 }
 
-// replayUnit is a uniform draw in [0,1) from the rng seed and the parts: FNV-1a 64 through the
-// splitmix64 finalizer, as keepIssue.
 func replayUnit(rngSeed uint64, parts ...string) float64 {
 	return float64(replayHash(rngSeed, parts...)>>11) / float64(1<<53)
 }
@@ -698,7 +593,6 @@ func replayHash(rngSeed uint64, parts ...string) uint64 {
 	return splitmix64(h.Sum64())
 }
 
-// splitmix64 is the splitmix64 finalizer.
 func splitmix64(x uint64) uint64 {
 	x ^= x >> 30
 	x *= 0xbf58476d1ce4e5b9
@@ -708,8 +602,6 @@ func splitmix64(x uint64) uint64 {
 	return x
 }
 
-// doc is the client's copy of a logged document, read on first use from the build's own text when
-// the run read it (o.docTexts), else from the bundle; nil when the bundle has none.
 func (pl *replayPlanner) doc(id string) (*rpDoc, error) {
 	if d, ok := pl.docs[id]; ok {
 		return d, nil
@@ -747,16 +639,12 @@ func (pl *replayPlanner) doc(id string) (*rpDoc, error) {
 	return d, nil
 }
 
-// --- payloads --------------------------------------------------------------------------------------
-
 type rpAnchor struct {
 	ArtifactID string  `json:"artifact_id"`
 	Quote      string  `json:"quote"`
 	BlockID    *string `json:"block_id"`
 }
 
-// rpComment is a comment.* payload; DeletedAt is the delete mark of a comment its author deleted
-// since, whose events then carry no body.
 type rpComment struct {
 	ID        string     `json:"id"`
 	Body      string     `json:"body"`
@@ -798,28 +686,25 @@ type rpIssueCreated struct {
 	Claim             *replayClaim `json:"claim"`
 }
 
-// rpMessage is a message.* payload; DeletedAt is as rpComment's.
 type rpMessage struct {
 	ID        string     `json:"id"`
 	Body      string     `json:"body"`
 	DeletedAt *time.Time `json:"deleted_at"`
 }
 
-// rpClaimed is the claim an issue.claimed or issue.updated payload carries.
 type rpClaimed struct {
 	Claim *replayClaim `json:"claim"`
 }
 
 type rpAsk struct {
-	ID       string            `json:"id"`
-	Question string            `json:"question"`
-	Kind     string            `json:"kind"`
-	Options  []replayAskOption `json:"options"`
-	Multiple bool              `json:"multiple"`
-	Urgency  string            `json:"urgency"`
-	Anchor   *rpAnchor         `json:"anchor"`
-	// BlockID and BlockArtifact name a typed ask block and its document.
-	BlockID       *string `json:"block_id"`
+	ID            string            `json:"id"`
+	Question      string            `json:"question"`
+	Kind          string            `json:"kind"`
+	Options       []replayAskOption `json:"options"`
+	Multiple      bool              `json:"multiple"`
+	Urgency       string            `json:"urgency"`
+	Anchor        *rpAnchor         `json:"anchor"`
+	BlockID       *string           `json:"block_id"`
 	BlockArtifact *struct {
 		ID string `json:"id"`
 	} `json:"block_artifact"`
@@ -830,13 +715,8 @@ type rpAsk struct {
 	} `json:"resolution"`
 }
 
-// replayPatchFields are the issue fields an issue.updated is re-sent with when they changed.
 var replayPatchFields = []string{"title", "status", "labels", "priority", "route", "assignee", "parent", "blocked_by", "repo", "due_date", "external_links"}
 
-// --- writes ----------------------------------------------------------------------------------------
-
-// actorFor is how a logged actor writes: a session through the bearer with the session in the
-// body, a person through the identity header.
 func actorFor(a replayActor) (person string, actor map[string]any) {
 	if a.Kind == "user" {
 		return a.ID, nil
@@ -860,7 +740,6 @@ func getIssue(key string) *replayReq {
 	return &replayReq{Method: "GET", Path: "/api/v1/issues/{key}", Params: keyParams(key)}
 }
 
-// planWrite plans one logged write; a nil action is not sent, for the reason returned.
 func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*replayAction, string, error) {
 	key := *ev.IssueKey
 	act := &replayAction{Offset: offset, Issue: key, Write: true, EventID: ev.ID}
@@ -966,9 +845,6 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		switch {
 		case upload:
 			act.Kind = rkUpload
-			// The upload replaces a document that exists, so it names the base it replaces: the
-			// read ahead of it carries the document's token into its precondition, and waits,
-			// as the write does, for the planned write before it on this document to return.
 			read := map[string]replayArg{"id": refArg(replayRef{idArtifact, v.ArtifactID})}
 			act.Stages = [][]*replayReq{
 				{{Method: "GET", Path: "/api/v1/artifacts/{id}/text", Params: read, ReadsBase: true}},
@@ -1155,8 +1031,6 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		if err != nil {
 			return nil, "", err
 		}
-		// The delete projects the thread's margin mark again, so it is a write on its anchored
-		// thread's document, as a resolve is.
 		act.Kind = rkCommentDelete
 		r := &replayReq{Method: "DELETE", Path: "/api/v1/comments/{id}", Params: map[string]replayArg{"id": refArg(replayRef{idComment, c.ID})}, Person: person}
 		if actor != nil {
@@ -1172,7 +1046,6 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		post := &replayReq{Method: "POST", Path: "/api/v1/issues/{key}/messages", Params: keyParams(key), Person: person,
 			Body: withActor(map[string]any{"body": loggedBody(m.Body, m.DeletedAt)}, actor)}
 		if m.DeletedAt != nil {
-			// Only a message its author deleted since can be named by a later message.deleted.
 			pl.p.Counts.DeletedBodies[ev.Type]++
 			post.Produces = []replayProduce{{Ref: replayRef{idMessage, m.ID}, Field: "id"}}
 			pl.messages[m.ID] = true
@@ -1189,8 +1062,6 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		if err != nil {
 			return nil, "", err
 		}
-		// A message no planned write creates - one written before the window, which the seed
-		// never writes, or outside the sub-window - has no copy on the stack to delete.
 		if !pl.messages[m.ID] {
 			return nil, "unseeded_message:" + ev.Type, nil
 		}
@@ -1269,21 +1140,8 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 	return act, "", nil
 }
 
-// replayedFileSuffix is what replayFileName adds to a recorded file's name that names a role
-// document.
 const replayedFileSuffix = " (replayed file)"
 
-// replayFileName is the name the replay sends a recorded file or image under: its recorded name,
-// except where that name's slug (model.ArtifactSlug) is the slug of an issue's role document
-// (model.RoleOfDocumentSlug), where replayedFileSuffix follows it: plan.md is sent as
-// "plan.md (replayed file)", slug plan-md-replayed-file, which names no role. Dispatch refuses a
-// file or an image under the name or the slug of an issue's plan or Verification document (400
-// ARTIFACT_ROLE_NAME, R15 of dispatch://INFRA-4071/spec), and production
-// holds such files from before that refusal (dispatch://BET-1328's plan-md was stored as a file),
-// so under its recorded name such a file would stop the seed (ensureFile) and fail the run's
-// file-create and file-version actions.
-// The file's bytes, size and type stay as recorded, so the load
-// is the same.
 func replayFileName(recorded string) string {
 	if model.RoleOfDocumentSlug(model.ArtifactSlug(recorded)) == "" {
 		return recorded
@@ -1291,8 +1149,6 @@ func replayFileName(recorded string) string {
 	return recorded + replayedFileSuffix
 }
 
-// fileUpload is a multipart upload of deterministic bytes of the logged size, under the name the
-// replay sends the recorded file's name as (replayFileName).
 func fileUpload(key, name string, mime *string, seed string, size int, actor map[string]any, person string, produce []replayProduce) *replayReq {
 	m := "application/octet-stream"
 	if mime != nil && *mime != "" {
@@ -1302,7 +1158,6 @@ func fileUpload(key, name string, mime *string, seed string, size int, actor map
 		File: &replayFile{Name: replayFileName(name), MIME: m, Seed: seed, Size: size, Actor: actor}}
 }
 
-// stateSnapshot is the issue's fields at the bundle's instant, those the state carries.
 func stateSnapshot(is *replayIssue) map[string]json.RawMessage {
 	out := map[string]json.RawMessage{}
 	if is == nil {
@@ -1322,7 +1177,6 @@ func stateSnapshot(is *replayIssue) map[string]json.RawMessage {
 	return out
 }
 
-// sameJSON compares two JSON values by their compact bytes; absent is null.
 func sameJSON(a, b json.RawMessage) bool {
 	norm := func(x json.RawMessage) string {
 		if len(bytes.TrimSpace(x)) == 0 {
@@ -1344,10 +1198,6 @@ func nullIfEmpty(x json.RawMessage) json.RawMessage {
 	return x
 }
 
-// anchorQuote is the quote an anchored root comment sends: the logged quote when the client's text
-// holds it exactly once and its rendered text (renderedLine) occurs at most once in the document's
-// (a quote Dispatch matches in two places is 409 TARGET_AMBIGUOUS), else substituteAnchor's; ""
-// when the text has no usable quote.
 func anchorQuote(text string, bm *replayBlockMap, blockID, quote string, rngSeed uint64, docID, itemID string) (string, bool) {
 	if quote != "" && strings.Count(text, quote) == 1 && strings.Count(scanMarkdown(text).rendered, renderedLine(quote)) <= 1 {
 		return quote, false
@@ -1359,8 +1209,6 @@ func anchorQuote(text string, bm *replayBlockMap, blockID, quote string, rngSeed
 	return q, true
 }
 
-// replaySynthDoc is n bytes of synthetic markdown: numbered sentences of synthetic words in
-// paragraphs, so fallbackCandidates finds unique sentences in it.
 func replaySynthDoc(n int, salt uint64) string {
 	if n <= 0 {
 		return ""
@@ -1389,10 +1237,6 @@ func replaySynthDoc(n int, salt uint64) string {
 	return s
 }
 
-// --- reads -----------------------------------------------------------------------------------------
-
-// planReads plans the read actions before a write on key at offset: the integer part of the reads
-// per write plus a Bernoulli draw for its fraction, each of a kind drawn from the mix.
 func (pl *replayPlanner) planReads(key string, eventID int64, offset time.Duration) []*replayAction {
 	eid := strconv.FormatInt(eventID, 10)
 	whole, frac := math.Modf(pl.o.reads)
@@ -1412,7 +1256,6 @@ func (pl *replayPlanner) planReads(key string, eventID int64, offset time.Durati
 func (pl *replayPlanner) readAction(key, kind, eid string, j int, at time.Duration) *replayAction {
 	act := &replayAction{Offset: at, Issue: key, Kind: kind}
 	pick := func(ids []string, what string) string {
-		// ids are in log order: those born at or after the read are a suffix.
 		n := len(ids)
 		for n > 0 {
 			if born, ok := pl.bornAt[ids[n-1]]; !ok || born < at {
@@ -1454,7 +1297,6 @@ func (pl *replayPlanner) readAction(key, kind, eid string, j int, at time.Durati
 			Params: map[string]replayArg{"q": {Lit: q}, "project": {Lit: url.QueryEscape(pl.p.Project)}}}}}
 		return act
 	}
-	// read, and a docread or commentref on an issue with no document or comment to read.
 	act.Kind = rkRead
 	last := []*replayReq{{Method: "GET", Path: "/api/v1/references?to={key_ref}", Params: issueURI}, {Method: "GET", Path: "/api/v1/references?from={key_ref}", Params: issueURI}}
 	if c := pl.claim[key]; c != nil && c.Kind == "session" {
@@ -1468,9 +1310,6 @@ func (pl *replayPlanner) readAction(key, kind, eid string, j int, at time.Durati
 	return act
 }
 
-// --- loadgen replay-plan ---------------------------------------------------------------------------
-
-// replayPlanOutput is what loadgen replay-plan prints.
 type replayPlanOutput struct {
 	Inputs replayInputs     `json:"inputs"`
 	Counts replayPlanCounts `json:"counts"`
@@ -1500,7 +1339,6 @@ func runReplayPlan(args []string) error {
 	return enc.Encode(replayPlanOutput{Inputs: o.inputsRecord(b), Counts: p.Counts})
 }
 
-// inputsRecord is the inputs as summary.json records them; the stack's fields stay empty.
 func (o replayOptions) inputsRecord(b *replayBundle) replayInputs {
 	return replayInputs{RateFactor: o.rate, ReadsPerWrite: o.reads, ReadMix: o.mix.asMap(), UploadShare: o.uploads, RNGSeed: o.rngSeed,
 		FromS: o.from.Seconds(), ToS: o.to.Seconds(), BundleSHA256: b.MetaSHA256}

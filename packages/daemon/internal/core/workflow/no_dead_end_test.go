@@ -14,10 +14,6 @@ const (
 	cOutliner = "LEG-7/outliner"
 )
 
-// TestNoDeadEnd walks the cases where a failed step once stopped its task. No step ends in a stop:
-// a failed step with no step of the type implementation before it runs again itself, a counted
-// return; a failure of an attesting step that no return can take back records a defect of the issue
-// and the task goes on.
 func TestNoDeadEnd(t *testing.T) {
 	t.Parallel()
 	for _, c := range noDeadEndSequences() {
@@ -42,8 +38,6 @@ func TestNoDeadEnd(t *testing.T) {
 	}
 }
 
-// firstStep is task b of LEG-7 whose first step, before its implementer, runs as step with role on
-// claim, of the type typ ("" for none).
 func firstStep(role, claim, typ string) State {
 	return with(auditing(), func(s *State) {
 		s.Tasks[0].Line[0] = LineStep{Phase: StepPhase, Role: role, Claim: claim, Implements: typ == TypeImplementation, Type: typ}
@@ -51,21 +45,15 @@ func firstStep(role, claim, typ string) State {
 	})
 }
 
-// fixing is task b whose first step is a fix: the deployment's coder, a step of the type
-// implementation, with no step of that type before it.
 func fixing() State { return firstStep("coder", cCoder, TypeImplementation) }
 
-// planning is task b whose first step is the deployment's outliner, a step of the type planning.
 func planning() State { return firstStep("outliner", cOutliner, TypePlanning) }
 
-// failsAt1 is role's failure on claim of task b's step 1 at h2, under key, naming no step to return to.
 func failsAt1(key, role, claim, summary string) Report {
 	return Report{Key: key, Claim: claim, Role: role, Task: "b", Generation: 3, Serving: 3, Entry: 1,
 		Commit: "h2", Verdict: VerdictFail, Summary: summary}
 }
 
-// againAt1 is start once role's failure at 200, under key, ran task b's step 1 again: its entry 2
-// given, moved back, owed by effect owed, its Pass raised, last the last effect.
 func againAt1(start State, key, role, claim string, owed, last core.EffectID) State {
 	return with(start, func(s *State) {
 		s.Applied = []Applied{{Key: key}}
@@ -78,8 +66,6 @@ func againAt1(start State, key, role, claim string, owed, last core.EffectID) St
 	})
 }
 
-// againAt1Owed is the run of task b's step 1 again from effect id: role's task of entry 2 owed on
-// claim with its open, carrying the failure, and the owner told the step finished.
 func againAt1Owed(role, claim, summary string, id core.EffectID) []Effect {
 	return []Effect{
 		{ID: id, Kind: EffectOweTask, Owe: Owe{Claim: claim, Role: role, Task: "b", Place: 1, Phase: StepPhase, Entry: 2, MovedBack: true,
@@ -89,13 +75,10 @@ func againAt1Owed(role, claim, summary string, id core.EffectID) []Effect {
 	}
 }
 
-// againAt1End is the end of role's run of task b's step 1, entry 1, failed, returning to step 1.
 func againAt1End(id core.EffectID, role, claim string) Effect {
 	return stepEnd(id, StepRecord{Task: "b", Place: 1, Role: role, Claim: claim, Entry: 1, Result: ResultFailed, ReturnedTo: 1, Commit: "h2"})
 }
 
-// refixing is task b with two fixes before its implementer: the coder at step 1 passed, and the
-// fixer, a second step of the type implementation, runs step 2.
 func refixing() State {
 	return with(fixing(), func(s *State) {
 		s.Tasks[0].Line = []LineStep{
@@ -109,13 +92,10 @@ func refixing() State {
 	})
 }
 
-// unattested is attesting on a run that does not attest: task c, which implements nothing, runs an
-// attesting step whose run attests no input.
 func unattested() State {
 	return with(attesting(), func(s *State) { s.Attests = false })
 }
 
-// unattesting is attesting with task c's step one that attests nothing, and c's join current.
 func unattesting() State {
 	return with(attesting(), func(s *State) {
 		s.Tasks[2].Line[0].Attests = false
@@ -123,13 +103,6 @@ func unattesting() State {
 	})
 }
 
-// doneInputs is attesting with both of task c's inputs done.
-func doneInputs() State {
-	return with(attesting(), func(s *State) { s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone })
-}
-
-// reviewingFirst is task a of LEG-7 whose first step is the reviewer's, before its implementer: the
-// reviewer's row holds a request for changes of head h2.
 func reviewingFirst() State {
 	return with(atTesting(), func(s *State) {
 		s.Tasks[0].Line = []LineStep{

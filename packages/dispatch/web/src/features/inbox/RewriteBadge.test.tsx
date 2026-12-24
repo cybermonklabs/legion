@@ -1,12 +1,12 @@
 import { expect, mock, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 
+import { disarm } from "../../__tests__/armed-press";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { RewriteBadge, RewriteBadgeSizes } from "./RewriteBadge";
-
-// The one mark a rewrite leaves: Rewriting… while it runs, Rewritten once it is
-// in place, Original while the original wording shows, and Rewrite failed with its reason only
-// in the tooltip.
 
 test("a rewrite that runs reads Rewriting…, which is no control", () => {
   const view = render(
@@ -109,6 +109,41 @@ test("a failed rewrite reads Rewrite failed, says why only in its tooltip, and t
   }
 });
 
+test("Rewrite failed hands the focus on at its press", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  function Header() {
+    const [running, setRunning] = useState(false);
+    return (
+      <main>
+        <a href="#asker">Implementer</a>
+        <RewriteBadge
+          onRetry={() => setRunning(true)}
+          onToggle={() => {}}
+          rewrite={{ reason: "The rewrite changed an option's label.", state: "failed" }}
+          running={running}
+          showingOriginal={false}
+          toggleKey="w"
+        />
+      </main>
+    );
+  }
+  const view = render(<Header />);
+  try {
+    const retry = screen.getByRole("button", { name: "Rewrite failed" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    expect(retry).not.toBeInTheDocument();
+    expect(screen.getByRole("status").textContent).toBe("Rewriting…");
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "Implementer" }));
+  } finally {
+    disarm();
+    view.unmount();
+    stopFocusFixup();
+  }
+});
+
 test("no rewrite, and a state this release does not know, draw nothing", () => {
   for (const rewrite of [undefined, { state: "queued" }]) {
     const view = render(
@@ -122,9 +157,6 @@ test("no rewrite, and a state this release does not know, draw nothing", () => {
   }
 });
 
-// The badge's sizes beside the badge itself, as a card's line draws both (`AskHeader`): only the
-// badge is a control a reader, a screen reader or the keyboard reaches, and only its own words,
-// name and tooltip are there to read.
 test("the badge's sizes beside the badge add no control, name, words, description or Tab stop", async () => {
   const user = userEvent.setup();
   const reason = "The rewrite changed an option's label.";
@@ -148,7 +180,6 @@ test("the badge's sizes beside the badge add no control, name, words, descriptio
     expect(screen.queryAllByRole("status")).toHaveLength(0);
     expect(screen.getAllByText("Rewrite failed")).toHaveLength(1);
     expect(view.container.textContent).toBe("Rewrite failed");
-    // Only the badge carries a tooltip, and nothing an id names a description by.
     const described = [...view.container.querySelectorAll("[id], [title], [aria-describedby]")];
     expect(described).toHaveLength(1);
     expect(described[0]).toBe(badge);

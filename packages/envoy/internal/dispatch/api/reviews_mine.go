@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// myReviewRead is a person's document review made without an approval ask: the review as every
-// review read shapes it (artifactReviewRead), beside the document it was given on and that
-// document's address.
 type myReviewRead struct {
 	artifactReviewRead
 	Document model.MyReviewDocument `json:"document"`
@@ -21,7 +18,6 @@ type myReviewRead struct {
 	Root     string                 `json:"root,omitempty"`
 }
 
-// myReviewsRead is one offset page of direct document reviews.
 type myReviewsRead struct {
 	Rows   []myReviewRead `json:"rows"`
 	Total  int            `json:"total"`
@@ -29,8 +25,6 @@ type myReviewsRead struct {
 	Offset int            `json:"offset"`
 }
 
-// listMyReviews complements /me/answers: approval asks already occur there, so
-// this list holds only reviews with no ask, not the same decision a second time.
 func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
@@ -54,14 +48,6 @@ func (s *server) listMyReviews(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-// readMyReviews orders across owners like readMyAnswers: recorded time, then the
-// global event id. Owner-local review sequences cannot order another owner's
-// reviews. A legacy review with no event keeps its stored time and UUID tie break.
-// Each row carries every JSON member of model.ArtifactReview. The select names the
-// review's columns itself, not docs.ReviewColumns: those unqualified names (id, kind,
-// created_at) are ambiguous beside the joined artifacts and events, created_at here
-// is the time of the review's event where it has one, and docs.ScanReview scans no
-// joined column.
 func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offset int) (myReviewsRead, error) {
 	response := myReviewsRead{Rows: []myReviewRead{}, Limit: limit, Offset: offset}
 	filters, err := parseHistoryFilters(r)

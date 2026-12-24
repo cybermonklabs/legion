@@ -22,10 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// reviewCloneRemoval is an outbox whose acts are the ones given, the workspace removal row of an
-// issue whose linger expired, that issue's workspace, and the retired review clone an earlier
-// build kept for the issue's reviewer, with its `.jj` and a file, beside the supervisor and the
-// fake runtime the outbox's claims run on.
 type reviewCloneRemoval struct {
 	runner  *outbox
 	row     record.OutboxRow
@@ -69,8 +65,6 @@ func newReviewCloneRemoval(t *testing.T, acts workspaceActs) *reviewCloneRemoval
 	return &reviewCloneRemoval{runner: runner, row: row, working: working, review: review, sup: sup, rt: rt}
 }
 
-// gone fails t unless the retired review clone, and the name a removal moves it aside to, are
-// both gone.
 func (r *reviewCloneRemoval) gone(t *testing.T) {
 	t.Helper()
 	for _, gone := range []string{r.review, r.review + ".removing"} {
@@ -80,10 +74,6 @@ func (r *reviewCloneRemoval) gone(t *testing.T) {
 	}
 }
 
-// The removal of an issue's workspace at its linger's expiry removes the retired review clone an
-// earlier build kept for the issue's reviewer with it, so no reviewed issue leaves that checkout
-// on the daemon's host. A removal whose issue has no retired clone removes nothing else. Another
-// issue's claim blocked inside a runtime call while this removal runs holds nothing of it.
 func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 	t.Parallel()
 	removals := 0
@@ -130,10 +120,6 @@ func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 	}
 }
 
-// A review role the deployment defines works in the issue's workspace, as the reviewer does, so
-// the removal of that workspace, with the retired review clone beside it, waits while any such
-// role's claim of the issue still runs, and runs once every one of them has retired. Another
-// issue's retired clone stays.
 func TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -204,9 +190,6 @@ func TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires(t *testing.T) {
 	}
 }
 
-// answeringSwitch is a paneuser.Switch that answers each act at once with its done line, as a
-// helper that made the act answers, and records the op and the act of each request it is sent.
-// during, where set, runs while the act is in flight, before its answer.
 type answeringSwitch struct {
 	mu     sync.Mutex
 	ops    []string
@@ -226,26 +209,18 @@ func (s *answeringSwitch) Host(_ context.Context, op string, request any, answer
 	return answer([]byte(`{"kind":"` + paneuser.LineDone + `"}`))
 }
 
-// took is the op and the act of each request the daemon sent, in order.
 func (s *answeringSwitch) took() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]string(nil), s.ops...)
 }
 
-// A retired review clone is the daemon's own under either mode, kept by a build before the shared
-// review under a `reviews` the pane user never writes, so under a pane user the removal of its
-// issue's workspace removes it in the daemon's own process too: the switch takes the workspace's
-// removal alone. The clone goes under the issue's turn, the lock the workspace's removal holds, so
-// an act of the issue that waited for that turn never finds the clone still there.
 func TestAWorkspaceRemovalUnderAPaneUserRemovesTheReviewCloneInThisProcessUnderTheIssuesTurn(t *testing.T) {
 	t.Parallel()
 	host := &answeringSwitch{}
 	rig := newReviewCloneRemoval(t, newPaneActs(paneUserOf(t, rigPaneUser, host), nil, ""))
 	next := make(chan error, 1)
 	host.during = func() {
-		// The issue's turn is taken while the removal holds it, so it is the same turn, and the
-		// wait for it ends only once the removal lets it go.
 		turn, release := rig.runner.provisions.issues.take(rig.working.Dir)
 		go func() {
 			defer release()
@@ -267,9 +242,6 @@ func TestAWorkspaceRemovalUnderAPaneUserRemovesTheReviewCloneInThisProcessUnderT
 	}
 }
 
-// A tmux review fetches the commits its issue's shared clone lacks from GitHub at the name a
-// configured rename serves, and under a configured git origin from the repository the shared clone
-// is provisioned from there, its recorded name, never the renamed one the base does not mirror.
 func TestAReviewFetchReachesTheRepositoryItsSharedCloneHolds(t *testing.T) {
 	t.Parallel()
 	recorded, served := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("acme-corp/gadgets")

@@ -5,10 +5,14 @@ publish request, saved beside the request that drew it. The requests carry
 `Authorization: Bearer`, a role topic (`notifications.role.<token>`), `message`, `payload`,
 `dedupe_key`, `keep: false` and `handoff: false`, and no `source_session`.
 
-The captured-answer rules require 21 answers: 18 from the confirming listener at
+The captured-answer rules require 21 answers: 14 from the confirming listener at
 `1917c68c619e8ead89046ff83011df4e392d5810`, the physical and relay-room 413s from
-`69d535656cbbd4b0138e0e5fd0f265ccd727a8bf`, and the `receipt_timeout` 504 from the older listener at
-`d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's receipt.
+`69d535656cbbd4b0138e0e5fd0f265ccd727a8bf`, the `receipt_timeout` 504 from the older listener at
+`d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's receipt, and
+`200-holder`, `200-duplicate`, `404-lapsed-unresponsive` and `404-lapsed-gone` from the listener at
+`e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7`, which answers a role publish's first 200 with the forward it stored, that forward's
+holder epoch (`holder_epoch`) included, and a lapsed holder's 404 with the epoch of the claim it
+names and the moment of the grant that wrote that claim (`claimed_at`).
 They cover each answer the route can give this request (the files and functions
 `capturedAnswerRules` names), except `400-forward-refused`, which the route never gives it (below).
 Each fixture must be the answer as its pinned listener gave it, saved by the capture program
@@ -83,7 +87,7 @@ own issue, so its own role: `ACME-9001` is the role a live holder holds.
 | `421-host` | A listener that takes no bearer, so it serves loopback and the names in `ENVOY_ALLOWED_HOSTS` alone (`capture.invalid`), sent the `Host` `192.0.2.1:19023`, a documentation address (RFC 5737), on a connection to `127.0.0.1` (the capture program's `-host`): the listener judges the request's `Host`. |
 | `413-body` | A payload of 4.5 MiB, past the 4 MiB the listener reads of a body. |
 | `200-holder` | A session registered with a consumer of its own and holding the role. |
-| `200-duplicate` | The same dedupe key again, to the same holder. |
+| `200-duplicate` | The same dedupe key again, to the same holder. The request names no session, so it may not read the stored forward, and is answered with the envelope it built itself, which carries no `holder_epoch`. |
 | `404-unclaimed` | A role nobody claimed, in a project that said it answers, whose registry names for the role a session that never registered (gone): without `"handoff": false` the publish would be handed off. |
 | `404-lapsed-unresponsive` | A holder that registered once and was read 330 s later: past the 5-minute live window, inside the 1-hour gone horizon. |
 | `404-lapsed-gone` | A holder whose session record `DELETE /v1/sessions/<id>` removed, in a project that says it answers and whose registry names it, as for `404-unclaimed`. |
@@ -156,7 +160,9 @@ Against the confirming listener both size answers are mismatches: its physical 4
 `its headers included`, so the relay-room search stops at its upper input (below), and the run
 still makes every later answer it was given before it exits 1.
 To recapture a historical answer, name only that answer and the listener its rule pins;
-`504-receipt-timeout` still uses `d05a4bb416e691aafc56df0016894fd367116e2a`.
+`504-receipt-timeout` still uses `d05a4bb416e691aafc56df0016894fd367116e2a`, and `200-holder`,
+`200-duplicate`, `404-lapsed-unresponsive` and `404-lapsed-gone` use
+`e4228bc5e7bbd16c7dbdedd3633f7f91f5b7acc7`.
 It builds `packages/envoy/cmd/listener` at the supplied commit in a worktree of its own,
 and in the same worktree that commit's `fixturebuckets` where its tree holds one (below),
 `nats-server` at the version that commit's `packages/envoy/go.mod` requires, and, at the
@@ -186,7 +192,7 @@ Readonly exported variables and exported functions can remain.
 This does not guarantee an empty environment.
 Its output goes to `logs/<server>.fixturebuckets.log` in `CAPTURE_WORK`. A failed build of it fails the run, and a
 failed provisioning stops the run with that output, in which the command names the server by its
-host and port alone. A commit whose tree holds no `fixturebuckets`, such as the three listener commits above,
+host and port alone. A commit whose tree holds no `fixturebuckets`, such as the four listener commits above,
 built a listener that creates its own buckets: the script builds no such command for it and starts
 its listeners on bare servers, as when these fixtures were captured. It never builds the command
 from the checkout for another commit's listener. A commit whose `fixturebuckets` cannot read

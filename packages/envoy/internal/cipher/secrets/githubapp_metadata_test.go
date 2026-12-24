@@ -197,8 +197,6 @@ func TestInstallationMetadataUsesEveryPageAndRefreshesOnAMiss(t *testing.T) {
 	}
 	captured := readCapturedInstallations(t)
 	first, second := captured.Installations[0], captured.Installations[1]
-	// The synthetic pages: 100 records made from the first captured object, which is a full page
-	// and so asks for the next one, and the second captured object as it was saved.
 	firstPage := make([]map[string]any, 100)
 	for i := range firstPage {
 		firstPage[i] = derivedRecord(t, first, int64(1000+i), fmt.Sprintf("example-org-1-%03d", i))
@@ -215,7 +213,6 @@ func TestInstallationMetadataUsesEveryPageAndRefreshesOnAMiss(t *testing.T) {
 		t.Helper()
 		return app.Metadata(t.Context(), secrets.MintRequest{Value: value, GitHub: scope})
 	}
-	// requireListings fails t unless the stand served want since the mark taken before.
 	requireListings := func(t *testing.T, mark int, want []string, when string) {
 		t.Helper()
 		if got := stand.listed()[mark:]; !slices.Equal(got, want) {
@@ -248,8 +245,6 @@ func TestInstallationMetadataUsesEveryPageAndRefreshesOnAMiss(t *testing.T) {
 	})
 
 	t.Run("a missing target lists again at once", func(t *testing.T) {
-		// The App is installed on example-org-3 after the listing was read, one minute into its
-		// ten: the held listing has no installation there.
 		stand.serves(firstPage, append(slices.Clone(secondPage), derivedRecord(t, second, 3, "example-org-3")))
 		now = now.Add(time.Minute)
 		mark := len(stand.listed())
@@ -262,8 +257,6 @@ func TestInstallationMetadataUsesEveryPageAndRefreshesOnAMiss(t *testing.T) {
 			t.Fatalf("Metadata of the account the new listing holds: %v", err)
 		}
 		requireListings(t, mark, bothPages, "a scope the new listing holds")
-		// An account the App is not installed on misses every listing, so each release of it
-		// lists again, and is refused as Mint refuses it.
 		for range 2 {
 			if _, err := metadataOf(t, readScope("example-org-9")); !errors.Is(err, secrets.ErrMintNoInstallation) {
 				t.Fatalf("Metadata of an account with no installation = %v; want ErrMintNoInstallation", err)
@@ -309,7 +302,6 @@ func TestInstallationMetadataUsesEveryPageAndRefreshesOnAMiss(t *testing.T) {
 		if !errors.Is(err, secrets.ErrMintUpstream) || metadata.Installations != nil {
 			t.Fatalf("Metadata of a listing in the organization endpoint's shape = %+v, %v; want ErrMintUpstream and no installation", metadata, err)
 		}
-		// Nothing was held, so the next read lists again and answers once GitHub does.
 		malformed.answersMalformed(false)
 		if metadata, err := fresh.Metadata(t.Context(), secrets.MintRequest{Value: value, GitHub: readScope("example-org-2")}); err != nil || len(metadata.Installations) != 1 {
 			t.Fatalf("Metadata after the listing reads again = %+v, %v; want example-org-2's installation", metadata, err)

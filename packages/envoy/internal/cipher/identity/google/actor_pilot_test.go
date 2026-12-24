@@ -3,6 +3,8 @@ package google
 import (
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 )
 
 func TestPilotGrantRequiresBindingAwareSettings(t *testing.T) {
@@ -42,6 +44,10 @@ func TestPilotGrantRequiresBindingAwareSettings(t *testing.T) {
 			got := parsed.Machines[len(legacy.Machines)]
 			if got.Account != want.Account || got.Service != want.Service || got.Project != want.Project || got.Person != want.Person || got.Session != want.Session {
 				t.Errorf("pilot entry = %+v, want %+v", got, want)
+			}
+			mentions := parsed.Mentions(identity.Account{Kind: Kind, Address: account})
+			if len(mentions) != 1 || mentions[0].Variable != "BROKER_ACTOR_PILOT" || mentions[0].Person != want.Person {
+				t.Errorf("pilot account mentions = %+v; want one BROKER_ACTOR_PILOT entry for %q", mentions, want.Person)
 			}
 		})
 	}

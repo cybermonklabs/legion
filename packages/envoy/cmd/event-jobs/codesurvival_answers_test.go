@@ -16,12 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/codesurvival"
 )
 
-// TestCodeSurvivalAsksGitHubAboutNoDirectPushBeforeTheTrustedPoint measures a history of thirty
-// direct pushes and one pull request from a store with no GitHub message, so every commit is before
-// the trusted point. The job reads GitHub's list twice and asks GitHub about no commit: each direct
-// push is stored as merged none and the pull request's merge commit as its pull request. Before,
-// the job asked GitHub about each commit the list did not name, each direct push.
 func TestCodeSurvivalAsksGitHubAboutNoDirectPushBeforeTheTrustedPoint(t *testing.T) {
+	t.Parallel()
 	r := newSurvivalRemote(t, survivalRepo)
 	r.commit(at(-1), "base", map[string]string{"base.txt": lines("base", 1, 3)})
 	var direct []string
@@ -53,9 +49,6 @@ func TestCodeSurvivalAsksGitHubAboutNoDirectPushBeforeTheTrustedPoint(t *testing
 	}
 }
 
-// answerRun is a store that trusts GitHub's messages from day 1 and a GitHub that answers merged
-// none for each commit, served through a server that ends the read's context at the read numbered
-// stopAt, before it answers it, as a run's deadline does.
 type answerRun struct {
 	t      *testing.T
 	store  *fakeCodeStore
@@ -93,8 +86,6 @@ func newAnswerRun(t *testing.T, commits int) *answerRun {
 	return a
 }
 
-// read runs the job's read of the commits' pull requests over what the store holds, and answers
-// how many commits it asked GitHub about and its error.
 func (a *answerRun) read(ctx context.Context) (int, error) {
 	answers, _ := a.store.commitPulls(ctx, survivalRepo)
 	repo := codeRepository{name: survivalRepo, names: []string{survivalRepo}, start: survivalT0}
@@ -102,12 +93,8 @@ func (a *answerRun) read(ctx context.Context) (int, error) {
 	return asked, err
 }
 
-// TestCodeSurvivalKeepsGitHubsAnswersInBatchesWhenItsRunIsCutOff asks GitHub about 600 commits
-// after the trusted point and ends the run's context at the 502nd read, as a deadline does. The
-// first batch of 500 answers is stored while the context lives; the 501st, in the batch the store
-// never got, is lost. The next run asks GitHub only about the 100 commits with no stored answer.
-// Before, the job stored every answer after its last read, with the ended context, and kept none.
 func TestCodeSurvivalKeepsGitHubsAnswersInBatchesWhenItsRunIsCutOff(t *testing.T) {
+	t.Parallel()
 	a := newAnswerRun(t, 600)
 	ctx, cancel := context.WithCancel(t.Context())
 	a.cancel, a.stopAt = cancel, 502
@@ -137,10 +124,8 @@ func TestCodeSurvivalKeepsGitHubsAnswersInBatchesWhenItsRunIsCutOff(t *testing.T
 	}
 }
 
-// TestCodeSurvivalStopsAskingGitHubAtAnAnswerInsertTheStoreRefuses asks GitHub about 600 commits
-// over a store that refuses code_commit_pulls. The first batch's insert fails, and the job stops
-// there as an unconfirmed insert, sending no other insert and asking GitHub about no more commits.
 func TestCodeSurvivalStopsAskingGitHubAtAnAnswerInsertTheStoreRefuses(t *testing.T) {
+	t.Parallel()
 	a := newAnswerRun(t, 600)
 	a.store.refuse = "code_commit_pulls"
 	_, err := a.read(t.Context())

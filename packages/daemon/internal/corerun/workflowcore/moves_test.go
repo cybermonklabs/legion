@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// testerFail is the tester's fail of the issue's step at testing under its run of entry 1.
 func testerFail(t *testing.T, r *rig) workflow.Report {
 	t.Helper()
 	r.seedEntry(claim.RoleTester, record.RunEntry{Entry: 1, Task: "test", Given: "test"})
@@ -23,8 +22,6 @@ func testerFail(t *testing.T, r *rig) workflow.Report {
 		Record: "rec-test", Version: 1, Session: "ses-tester"}
 }
 
-// A tester's fail that returns the work counts the move back under its pair, as the engine counts
-// every move back, and fires the deployment's work-back hook that counts it.
 func TestATesterFailCountsItsMoveBackAndFiresTheWorkBackHook(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)
@@ -45,7 +42,6 @@ func TestATesterFailCountsItsMoveBackAndFiresTheWorkBackHook(t *testing.T) {
 	}
 }
 
-// countsOf is the counts of returns of the rig's one task at its generation.
 func countsOf(r *rig) record.ReturnCounts {
 	r.t.Helper()
 	var counts record.ReturnCounts
@@ -57,8 +53,6 @@ func countsOf(r *rig) record.ReturnCounts {
 	return counts
 }
 
-// Like a return on a failed report, a tester's move back from testing to implementing counts
-// one pass and one testing-implementing move.
 func TestATestersMoveBackCountsOnePassAndItsPair(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)
@@ -70,8 +64,6 @@ func TestATestersMoveBackCountsOnePassAndItsPair(t *testing.T) {
 	}
 }
 
-// A return from testing to the same place counts one pass. It records no phase pair and fires
-// no work-back hook because testing-testing is not a move pair (phase.IsMovePair).
 func TestAReturnToTheSamePlaceCountsItsPass(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)
@@ -84,9 +76,6 @@ func TestAReturnToTheSamePlaceCountsItsPass(t *testing.T) {
 	}
 }
 
-// A tester's pass whose start an open child holds writes the issue once, into its wait on the
-// children, with that wait's status, and tells the tester that its phase ended nothing: the engine
-// wrote the move into awaiting_children as one move.
 func TestAPassAnOpenChildHoldsWritesTheIssueOnceIntoTheWait(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)

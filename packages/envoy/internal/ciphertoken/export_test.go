@@ -1,6 +1,12 @@
 package ciphertoken
 
-import "time"
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"golang.org/x/oauth2"
+)
 
 // SetElapsed has v measure each answer's deadline on elapsed in place of the time since New read
 // Options.Now (Verifier.elapsed), for a test that moves the clock the deadlines run on apart from
@@ -27,4 +33,18 @@ func RetainedAnswers(v *Verifier) int {
 func LockCache(v *Verifier) (unlock func()) {
 	v.cache.mu.Lock()
 	return v.cache.mu.Unlock
+}
+
+func SetIntrospectionTransportForTest(v *Verifier, transport http.RoundTripper) {
+	v.http.Transport = transport
+}
+
+func SetMetadataReadForTest(account *GoogleAccount, read func(context.Context, string) (string, error)) {
+	account.metadataToken = read
+}
+
+func SetMintBearerForTest(account *GoogleAccount, bearer string) {
+	account.accessOnce.Do(func() {
+		account.access = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: bearer})
+	})
 }

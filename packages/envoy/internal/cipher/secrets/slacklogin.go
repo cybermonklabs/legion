@@ -28,19 +28,16 @@ const (
 	SlackLoginUnsavedMessage   = "broker: slack login refreshed pair unsaved"
 )
 
-// Sealer protects a pair and binds it to the additional authenticated data of its chain.
 type Sealer interface {
 	Seal(ctx context.Context, plaintext, aad []byte) ([]byte, error)
 	Open(ctx context.Context, ciphertext, aad []byte) ([]byte, error)
 }
 
-// SlackLogin releases the current access token of a rotating Slack login. The database
-// coordinates refreshes across brokers; only ciphertext passes through it.
 type SlackLogin struct {
 	Chains      secretstore.Database
 	Sealer      Sealer
 	HTTP        *http.Client
-	AuthTestURL string // Empty uses Slack's auth.test endpoint.
+	AuthTestURL string
 	Now         func() time.Time
 	Retry       *Retry
 
@@ -138,16 +135,6 @@ func (m *SlackLogin) now() time.Time {
 	return time.Now()
 }
 
-// Metadata is what Mint would release for req without asking Slack anything: the refusals Mint
-// makes before its first call to Slack, of a stored value the decoder does not read, of a
-// deployment that binds no Cloud KMS key to Slack login chains, of a chain row it cannot read, of
-// a seed a newer seed's chain retired, of a chain whose sign-in Slack refused, of a chain whose
-// refresh a broker claimed and never finished (claim_expired, which Mint settles and Metadata
-// only reads) and of a stored pair that does not open, which Mint opens before it checks or
-// refreshes the token, except while another broker's refresh of a stale pair is in flight.
-// Opening the pair asks Cloud KMS to decrypt what the broker already holds and mints no
-// credential. Metadata writes nothing. A login releases one bare access token, so it names
-// nothing more.
 func (m *SlackLogin) Metadata(ctx context.Context, req MintRequest) (Metadata, error) {
 	value, err := ParseValue(typeSlackLogin, req.Value)
 	if err != nil {
@@ -183,9 +170,6 @@ func (m *SlackLogin) Metadata(ctx context.Context, req MintRequest) (Metadata, e
 	}
 	return Metadata{}, nil
 }
-
-// Mint checks a cached token, or claims a refresh before sending Slack the current refresh token.
-// A new access token is released only after its successor pair is durable.
 func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	value, err := ParseValue(typeSlackLogin, req.Value)
 	if err != nil {
@@ -230,8 +214,6 @@ func (m *SlackLogin) Mint(ctx context.Context, req MintRequest) (Minted, error) 
 			if m.checkCached(ctx, client, req.Name, key, claim.cached) {
 				return claim.cached, nil
 			}
-			// Check and act on a revoked token outside the claim transaction. Do not
-			// keep checking fresh tokens indefinitely if other replicas keep replacing them.
 			if rechecks == 1 {
 				return Minted{}, slackChainFailure("check the replacement of")
 			}
@@ -289,7 +271,6 @@ type slackClaim struct {
 	wait                 bool
 }
 
-// Hold the same transaction lock for a claim and a store, including a seed's first insert.
 func lockSlackSource(ctx context.Context, tx secretstore.Tx, source string) error {
 	if err := tx.Exec(ctx, `set local lock_timeout = '20s'`); err != nil {
 		return err
@@ -303,8 +284,6 @@ func (m *SlackLogin) claim(ctx context.Context, key slackChainKey, observed time
 			return err
 		}
 		if observed.IsZero() {
-			// A transaction may have started before it got the lock. Assign the order
-			// here, with a strict tie-break even when the database clock has not advanced.
 			if err := tx.Exec(ctx, `insert into slack_login_chains (source, seed_digest, refresh_digest, created_at)
 				select $1, $2, $2, greatest(clock_timestamp(), max(created_at) + interval '1 microsecond')
 				from slack_login_chains where source=$1
@@ -343,7 +322,6 @@ func (m *SlackLogin) claim(ctx context.Context, key slackChainKey, observed time
 			claim.wait = true
 			return nil
 		}
-		// An unreadable pair must leave no marker, or other brokers wait for a refresh that never starts.
 		if len(row.sealed) != 0 && tokens.Refresh == "" {
 			tokens, err = m.open(ctx, key, row)
 			if err != nil {
@@ -409,7 +387,6 @@ type slackAnswer struct {
 	User    string `json:"user_id"`
 }
 
-// exchange sends the token again only when Slack explicitly says it did not process the request.
 func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slackChainKey, seed SlackLoginValue, claimID, token string) (slackAnswer, string, int) {
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {token}, "client_id": {seed.ClientID}}
 	if seed.Resource != "" {
@@ -465,7 +442,6 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slac
 				return slackAnswer{}, "exchange_uncertain", attempt
 			}
 		}
-		// A missing or null "ok" is not a refusal, even if the body names a rate limit.
 		if limited || reply.OK != nil && !*reply.OK && reply.Error == "ratelimited" {
 			share.count(attemptRateLimited, attempt)
 			wait, named := serverWait(http.Header{"Retry-After": headers.Values("Retry-After")}, false, m.Retry.now())
@@ -484,12 +460,10 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, key slac
 }
 
 func (m *SlackLogin) refreshAttempt(client *http.Client, request *http.Request, attempt int) ([]byte, http.Header, error) {
-	return mintAttempt(client, request, attempt, m.Retry.now, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit)
+	return mintAttempt(client, request, attempt, m.Retry, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit)
 }
 
 func (m *SlackLogin) retryRefresh(ctx context.Context, client *http.Client, request *http.Request, key slackChainKey, claimID string, attempt int) (body []byte, headers http.Header, err error, sent bool) {
-	// Keep retirement from overtaking the resend, but don't hold the source lock during Retry-After.
-	// If ending this read-only transaction fails after the send, Slack's reply still decides the outcome.
 	_ = m.Chains.InTx(ctx, func(tx secretstore.Tx) error {
 		if err := lockSlackSource(ctx, tx, key.source); err != nil {
 			return err
@@ -513,13 +487,11 @@ func (m *SlackLogin) retryRefresh(ctx context.Context, client *http.Client, requ
 }
 
 func (m *SlackLogin) refresh(ctx context.Context, client *http.Client, name string, key slackChainKey, seed SlackLoginValue, claimID, token string, asked time.Time) (Minted, error) {
-	// A caller that stopped waiting cannot cancel a rotation Slack may already have applied.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
 	defer cancel()
 	answer, code, attempts := m.exchange(ctx, client, key, seed, claimID, token)
 	if code != "" {
 		if code == "ratelimited" {
-			// A definitive rate limit leaves the token unspent. A later mint can try it.
 			err := m.settle(ctx, key, claimID, "")
 			if err == nil {
 				err = fmt.Errorf("%w: Slack rate limited the refresh", ErrMintUpstream)

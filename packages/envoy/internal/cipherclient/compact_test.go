@@ -39,8 +39,6 @@ func TestAJSONSerializedIDTokenIsRefused(t *testing.T) {
 		{jose.PS256, rsaKey}, {jose.PS384, rsaKey}, {jose.PS512, rsaKey},
 	} {
 		t.Run(string(row.algorithm), func(t *testing.T) {
-			// A synthetic issuer fixture uses a fresh asymmetric key. No embedded key or
-			// internal proof claims belong to this unverified label reader.
 			signer, err := jose.NewSigner(jose.SigningKey{Algorithm: row.algorithm, Key: row.key}, (&jose.SignerOptions{}).WithType("JWT"))
 			if err != nil {
 				t.Fatal(err)
@@ -71,8 +69,6 @@ func TestAJSONSerializedIDTokenIsRefused(t *testing.T) {
 				})
 			}
 			t.Run("an unverified compact label", func(t *testing.T) {
-				// PersonOf labels a local sign-in. The broker, not this client, verifies it.
-				// Change a real signature and prove it no longer verifies before reading it.
 				parts := strings.Split(compact, ".")
 				signature, err := base64.RawURLEncoding.DecodeString(parts[2])
 				if err != nil {

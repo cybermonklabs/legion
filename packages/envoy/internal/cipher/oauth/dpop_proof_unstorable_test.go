@@ -17,15 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// A token request whose DPoP proof's jti holds U+0000 is the caller's fault: the replay store
-// refuses the proof before its write (oauthstore.ErrUnstorableText), and the provider answers it
-// 400 invalid_request REQUEST_INVALID and records no proof. Before, the store's insert failed,
-// since PostgreSQL stores no U+0000 in text, and the provider answered 500 server_error, which a
-// client retries. Each poll asks for the tokens of an approved device login of its own, since the
-// replay store reads a proof only when the endpoint issues tokens; the control, a proof with an
-// ordinary jti of the same signer, is answered 200 with them.
-//
-// Control in provider.go: writeError without its ErrUnstorableText arm (500 server_error).
 func TestATokenRequestWhoseProofJTIHoldsNULIsTheCallersRefusal(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

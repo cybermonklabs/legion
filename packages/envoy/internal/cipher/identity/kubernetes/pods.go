@@ -236,14 +236,21 @@ func (p *Provider) personPod(ctx context.Context, raw string, token map[string]a
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	person, err := p.config.PersonPods.PersonOfPod(ctx, raw, identity.PodClaims{Subject: account, PodUID: uid, Issuer: issuer})
+	person, sandbox, err := p.config.PersonPods.PersonOfPodForExchange(ctx, raw, identity.PodClaims{Subject: account, PodUID: uid, Issuer: issuer})
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	return exchange.Claims{
+	claims := exchange.Claims{
 		Session: name, Person: person, Scope: exchange.ProjectScopePerson, Projects: slices.Clone(projects),
 		Principal: exchange.PersonPrincipal(person), PersonPod: true,
-	}, nil
+	}
+	// The watch's record, never the trade's own words: a pod that names a session the watch did
+	// not record for its Sandbox, a subagent's among them, trades as it did before, with no Sandbox
+	// evidence on its token.
+	if sandbox.Attested(name) {
+		claims.SandboxUID = sandbox.UID
+	}
+	return claims, nil
 }
 
 // tradeIssuer is the name of the exchange's issuer that signed token, a subject token the exchange

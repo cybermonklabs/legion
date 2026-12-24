@@ -25,8 +25,6 @@ func TestSetClaimActorRefusesUnsupportedExtraMember(t *testing.T) {
 		Act:          &oauthwire.Actor{Subject: "existing-actor"},
 	})
 
-	// Shape built by rfc8693's buildActClaim when a subject token carries a nested act map with
-	// an additional member beyond sub, client_id and act.
 	act := map[string]any{
 		"sub": "outer-actor",
 		"act": map[string]any{
@@ -40,7 +38,6 @@ func TestSetClaimActorRefusesUnsupportedExtraMember(t *testing.T) {
 		t.Fatalf("actorErr = %v, want ErrUnsupportedActorClaim", err)
 	}
 
-	// Existing claims (including prior Act) must not have been wiped to nil.
 	claims, err := session.Claims()
 	if err != nil {
 		t.Fatalf("Claims() after rejected SetClaimActor: %v", err)
@@ -49,7 +46,6 @@ func TestSetClaimActorRefusesUnsupportedExtraMember(t *testing.T) {
 		t.Fatalf("prior Act = %#v, want existing-actor preserved rather than silently cleared", claims.Act)
 	}
 
-	// Clone must carry actorErr across the library's request sanitization.
 	cloned, ok := session.Clone().(*ExchangeSession)
 	if !ok {
 		t.Fatalf("Clone() = %T, want *ExchangeSession", session.Clone())
@@ -65,7 +61,6 @@ func TestSetClaimActorRefusesUnsupportedExtraMember(t *testing.T) {
 		t.Fatalf("sessionJSON with unsupported actor claim = %v, want ErrUnsupportedActorClaim", err)
 	}
 
-	// Control: a supported nested act map succeeds and clears any prior actorErr.
 	session.SetClaimActor(map[string]any{
 		"sub":       "outer-actor",
 		"client_id": "client-1",

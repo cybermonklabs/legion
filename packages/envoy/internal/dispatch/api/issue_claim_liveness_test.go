@@ -1,12 +1,5 @@
 package api
 
-// The claim scenarios here drive the listener's per-session read (GET /v1/registry/{session_id})
-// that judges whether a claim's holder is still working (INFRA-249): a holder the live list has
-// dropped but whose record still answers, and a read that does not answer at all. Each stands up
-// a listener of its own that answers that read and the live list differently, which is the point
-// of the scenario, so they live apart from issue_claim_test.go, whose claimListener answers both
-// from one roster.
-
 import (
 	"encoding/json"
 	"net/http"
@@ -23,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// INFRA-249. The live list is the listener's in-memory cache of the registry: a session that
-// is working while that cache refills is absent from it. A claim asks about the holder's own
-// record instead, so a holder the list has dropped keeps its issue - judged by the list, this
-// takeover was granted, and two sessions then worked the same issue.
 func TestClaimRefusesAHolderTheLiveListDroppedButTheStoreStillHolds(t *testing.T) {
 	t.Parallel()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +25,6 @@ func TestClaimRefusesAHolderTheLiveListDroppedButTheStoreStillHolds(t *testing.T
 				"session_id": "session-one", "title": "worker session-one",
 			})
 		case "/v1/sessions":
-			// The cache has not refilled the holder yet; it lists the contender alone.
 			_ = json.NewEncoder(w).Encode([]map[string]any{
 				{"session_id": "session-two", "title": "worker session-two"},
 			})
@@ -76,9 +64,6 @@ func TestClaimRefusesAHolderTheLiveListDroppedButTheStoreStillHolds(t *testing.T
 	}
 }
 
-// INFRA-249. A read of the holder's record that did not answer says nothing about whether that
-// session is working, so the claim is refused as unavailable. "Unknown, therefore free" would
-// hand a working session's issue to another on a transport error, which no later read undoes.
 func TestClaimRefusesWhenTheHoldersSessionReadDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	var refusing atomic.Bool
@@ -101,7 +86,6 @@ func TestClaimRefusesWhenTheHoldersSessionReadDoesNotAnswer(t *testing.T) {
 	handler, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 	key := claimIssueKey(t, handler, "todo")
 
-	// The first claim is of a free issue, which is judged against nobody and takes no read.
 	if response := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": claimActorBody("session-one", "Implementer"),
 	}); response.Code != http.StatusOK {
@@ -126,9 +110,6 @@ func TestClaimRefusesWhenTheHoldersSessionReadDoesNotAnswer(t *testing.T) {
 	}
 }
 
-// unresponsiveHolder is the judgement a claim write reaches when the listener answers that the
-// holder is unresponsive - past its live window, inside its gone horizon - last seen at
-// lastSeen.
 func unresponsiveHolder(holder *model.IssueClaim, state string, lastSeen time.Time) judgement {
 	return judgement{holder: holder, live: holderLiveness{fetched: true, holder: &envoy.Session{
 		SessionID: holder.Actor.ID, Title: "worker " + holder.Actor.ID,
@@ -136,11 +117,6 @@ func unresponsiveHolder(holder *model.IssueClaim, state string, lastSeen time.Ti
 	}}}
 }
 
-// dispatch://INFRA-392. A session that misses its heartbeats under box load is unresponsive,
-// not gone: it is still working the issue it claimed, so neither another agent's claim nor
-// another agent's release takes it away, and the refusal says what state the holder is in and
-// since when, because the caller's real question is whether to wait. Once the holder has not
-// been seen for longer than the grace, the claim is free to take and to clear.
 func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 	t.Parallel()
 	lastSeen := time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC)
@@ -155,9 +131,6 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 		personRule
 	}{
 		{name: "a claim", personRule: personRule{forcible: true}},
-		// A release carries no force, and its override is the `person` scope the request's own
-		// credential holds (handleIssueClaimDelete), which another agent does not: the rule it
-		// reaches claimBlockedBy with is the zero one.
 		{name: "an agent's release", personRule: personRule{}},
 	} {
 		for _, tc := range []struct {
@@ -168,7 +141,6 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 		}{
 			{name: "while the holder is live", state: envoy.StateLive, now: lastSeen.Add(time.Minute), blocked: true},
 			{name: "while it is unresponsive", state: envoy.StateUnresponsive, now: lastSeen.Add(10 * time.Minute), blocked: true},
-			// The grace is the age the silence may reach, as the registry's own windows are.
 			{name: "at the last moment of the grace", state: envoy.StateUnresponsive, now: lastSeen.Add(grace), blocked: true},
 			{name: "once the silence outlasts the grace", state: envoy.StateUnresponsive, now: lastSeen.Add(grace + time.Second)},
 			{name: "once the holder is gone", state: envoy.StateGone, now: lastSeen.Add(2 * time.Hour)},
@@ -181,9 +153,6 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 			if !tc.blocked || tc.state != envoy.StateUnresponsive {
 				continue
 			}
-			// The refusal names the state, the heartbeat it was last seen at, and the moment
-			// the claim comes free, so the refused caller knows whether to wait or to ask a
-			// person. A bare "is still running" would be a claim nothing established.
 			text := blocked.Error()
 			for _, want := range []string{
 				"session ses-stalled (worker ses-stalled)",
@@ -200,8 +169,6 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 			}
 		}
 	}
-	// A person still takes it, with force on the claim route and by being a person on the
-	// release route; the grace holds agents apart, never a human off the issue.
 	human := model.Actor{Kind: "user", ID: "alice@example.com"}
 	judged := unresponsiveHolder(holder, envoy.StateUnresponsive, lastSeen)
 	for _, rule := range []personRule{{override: true, forcible: true}, {override: true}} {
@@ -211,9 +178,6 @@ func TestAClaimSurvivesItsHoldersSilenceForTheGrace(t *testing.T) {
 	}
 }
 
-// A holder the listener calls unresponsive while naming no heartbeat dates nothing, and the
-// claim stays with it: the direction that errs toward one session per issue is to wait, and the
-// refusal then says only what the live-holder refusal says.
 func TestAnUndatedSilenceKeepsTheClaim(t *testing.T) {
 	t.Parallel()
 	holder := &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "ses-stalled"}, At: time.Now().UTC()}
@@ -232,14 +196,6 @@ func TestAnUndatedSilenceKeepsTheClaim(t *testing.T) {
 	}
 }
 
-// dispatch://INFRA-392. The refusal a take gets and the instant an issue page shows come from
-// one rule (judgeClaim), so they name one boundary and turn at one moment. That boundary is the
-// age the silence may reach, as contracts.IssueClaimUnresponsiveGrace itself reads - the claim
-// is held until the holder was last seen longer ago than the grace - so a holder exactly at the
-// grace still has its issue, and the millisecond after it the claim is any agent's. Reading the
-// page's takeable_at that way predicts the write's verdict at every moment below, which is the
-// agreement this pins; the grace running out is no state change either, and the read goes on
-// saying unresponsive.
 func TestTheRefusalAndTheIssueReadShareTheGracesBoundary(t *testing.T) {
 	t.Parallel()
 	lastSeen := time.Date(2026, 10, 31, 9, 0, 0, 0, time.UTC)
@@ -288,11 +244,6 @@ func TestTheRefusalAndTheIssueReadShareTheGracesBoundary(t *testing.T) {
 	}
 }
 
-// stalledListener is a listener whose one session, session-one, answers every read with the
-// state and heartbeat the test sets, on the per-session route a claim write reads and in the
-// list an issue read's roster takes. It serves the live rows alone to a read that did not ask
-// for the unresponsive ones, as the listener does, so a Dispatch that forgot the selector sees
-// a session that has ended.
 type stalledListener struct {
 	mu       sync.Mutex
 	state    string
@@ -314,8 +265,6 @@ func (l *stalledListener) row() map[string]any {
 	}
 }
 
-// serveStalledSession stands up that listener and the Dispatch server reading it, with the
-// session starting out live and seen at lastSeen.
 func serveStalledSession(t *testing.T, lastSeen time.Time) (http.Handler, *stalledListener) {
 	t.Helper()
 	stalled := &stalledListener{state: envoy.StateLive, lastSeen: lastSeen}
@@ -339,13 +288,10 @@ func serveStalledSession(t *testing.T, lastSeen time.Time) (http.Handler, *stall
 	}))
 	testcleanup.Add(t, listener.Close)
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
-	// Every read asks the listener, so a test that moves the session sees the move at its next
-	// read rather than waiting out the roster's five seconds.
 	served.rosters.ttl, served.rosters.silenceTTL = 0, 0
 	return handler, stalled
 }
 
-// issueClaimLiveness is what an issue read carries beside the claim.
 type issueClaimLiveness struct {
 	Claim *struct {
 		Actor struct {
@@ -366,10 +312,6 @@ func readIssueClaimLiveness(t *testing.T, handler http.Handler, key string) issu
 	return decodeBody[issueClaimLiveness](t, response)
 }
 
-// dispatch://INFRA-392, end to end. A session under box load misses its heartbeats; the
-// registry calls it unresponsive and keeps its record. Another agent may neither take its
-// issue nor release it until the silence outlasts the grace, and the refusal names the state
-// and the heartbeat it was last seen at, so the refused caller knows to wait.
 func TestAnotherAgentCannotTakeOrReleaseAnUnresponsiveHoldersIssue(t *testing.T) {
 	t.Parallel()
 	handler, stalled := serveStalledSession(t, time.Now())
@@ -416,7 +358,6 @@ func TestAnotherAgentCannotTakeOrReleaseAnUnresponsiveHoldersIssue(t *testing.T)
 		}
 	}
 
-	// Past the grace the session has had its chance to come back, and the issue is free.
 	stalled.set(envoy.StateUnresponsive, time.Now().Add(-(contracts.IssueClaimUnresponsiveGrace + time.Minute)))
 	taken := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{
 		"actor": claimActorBody("session-two", "Second agent"),
@@ -429,10 +370,6 @@ func TestAnotherAgentCannotTakeOrReleaseAnUnresponsiveHoldersIssue(t *testing.T)
 	}
 }
 
-// An issue read says what state the session working it is in, when it was last seen, and from
-// when its claim may be taken: the three a person or an agent needs to decide whether to wait
-// for it. They sit beside the claim, never inside it, because model.IssueClaim is the payload
-// of issue.claimed and issue.released and a read-time state must not persist into one.
 func TestIssueReadCarriesTheClaimHoldersStateBesideTheClaim(t *testing.T) {
 	t.Parallel()
 	seen := time.Now().Add(-time.Minute).UTC().Truncate(time.Millisecond)
@@ -454,7 +391,6 @@ func TestIssueReadCarriesTheClaimHoldersStateBesideTheClaim(t *testing.T) {
 	if live.LastSeen == nil || *live.LastSeen != seen.Format(time.RFC3339Nano) {
 		t.Fatalf("last_seen = %v, want the holder's heartbeat %s", live.LastSeen, seen.Format(time.RFC3339Nano))
 	}
-	// Nothing frees a live holder's claim by waiting, so there is no instant to name.
 	if live.TakeableAt != nil {
 		t.Fatalf("takeable_at = %v for a live holder, want null", *live.TakeableAt)
 	}
@@ -470,11 +406,6 @@ func TestIssueReadCarriesTheClaimHoldersStateBesideTheClaim(t *testing.T) {
 	}
 }
 
-// A listener that cannot be read says nothing about the holder. An issue read must still
-// render - a page that fails because a session's heartbeats are late is worse than one that
-// says it cannot tell - so it answers holder_state unknown, never gone, which would read as a
-// free claim. A write is the opposite: it refuses, because handing one session's work to
-// another on a transport error is not a mistake the next read undoes.
 func TestIssueReadSaysUnknownWhileAClaimWriteRefusesWithNoListener(t *testing.T) {
 	t.Parallel()
 	var refilling atomic.Bool

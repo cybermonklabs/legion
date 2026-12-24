@@ -271,7 +271,6 @@ func TestOneCallRenewsFiftyThousandTokensOneRevoked(t *testing.T) {
 	b := newBatchBroker(t, false)
 	const revoked = 24_999
 	tokens := b.population(t, oauthwire.MaxIntrospectionBatchTokens, revoked)
-	// Escape every character, including the dot, to exercise the full-size escaped input.
 	var body strings.Builder
 	body.Grow(len(tokens)*(6*len(tokens[0])+3) + 12)
 	body.WriteString(`{"tokens":[`)
@@ -334,7 +333,6 @@ func TestFiftyThousandAndOneTokensGet400(t *testing.T) {
 		}
 	}
 	batchResults(t, batchCall(t, ts, []string{}), 0)
-	// The exact byte boundary is admitted. Only the next byte is an invalid request.
 	for _, extra := range []int64{0, 1} {
 		const empty = `{"tokens":[]}`
 		body := io.MultiReader(strings.NewReader(empty), io.LimitReader(batchSpaces{}, int64(oauthwire.MaxIntrospectionBatchBytes-len(empty))+extra))
@@ -436,8 +434,6 @@ func TestABatchReadsTokensInOnePrimaryStatement(t *testing.T) {
 	canonical := b.mint(t, "one-query-canonical", "BOB@EXAMPLE.COM", nil)
 	narrowed := b.mint(t, "one-query-narrowed", servedBob, nil)
 	b.narrow(t, narrowed, "", "")
-	// With Dispatch down and its cache aged out, each Decide reads person_standing once.
-	// Unlike counting Dispatch HTTP calls, this detects repeated Decide calls hidden by caches.
 	b.dispatch.SetDown(true)
 	b.clock.pastCache()
 	b.trace.armed.Store(true)
@@ -485,8 +481,6 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 	held := b.mint(t, "mixed-held", heldAda, nil)
 	passed := b.mint(t, "mixed-deadline", "carol@example.com", nil)
 	uncheckable := b.mint(t, "mixed-uncheckable", "dave@example.com", nil)
-	// The typed writer stores no such claim, so a sound token's stored row is rewritten to hold
-	// projects as a list, and as a string that is no list of projects.
 	malformed := b.mint(t, "mixed-malformed", servedBob, nil)
 	b.rewrite(t, malformed, `request = jsonb_set(request, '{session,extra,projects}', '["ACME"]')`)
 	badProjects := b.mint(t, "mixed-invalid-projects", servedBob, nil)
@@ -573,8 +567,6 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 	answeredAt := time.Now()
 	for i, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			// Scalar rejects an absent form token before provider validation. The batch accepts
-			// empty strings as tokens the broker never issued, as the provider itself does.
 			if row.token == "" {
 				if results[i].Answer == nil || !reflect.DeepEqual(*results[i].Answer, oauthwire.Introspection{}) {
 					t.Fatal("empty token did not produce the inactive answer")
@@ -608,7 +600,6 @@ func TestABatchMatchesSingleIntrospectionForEveryTokenShape(t *testing.T) {
 	if *results[11].Answer.ValidFor != 0 {
 		t.Fatal("unknown expiry granted positive validity")
 	}
-	// Caller refusals are whole-request and happen before body parsing.
 	for _, row := range []struct {
 		bearer string
 		status int

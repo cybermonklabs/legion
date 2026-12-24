@@ -8,7 +8,6 @@ export function registerEnvoyWhoamiCommand(
   api.registerCommand("whoami", {
     description: "Copy session ID",
     handler: async (_args, context: CommandContext) => {
-      // A top-level session can get its ID lazily after the extension's session_start.
       const sessionID = await replyAddress(context, context.sessionManager.getSessionId());
       if (sessionID === "") {
         context.ui.notify("No active session", "warning");

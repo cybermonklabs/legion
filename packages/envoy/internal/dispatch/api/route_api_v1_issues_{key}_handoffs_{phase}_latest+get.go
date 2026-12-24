@@ -13,7 +13,5 @@ var _ = declareRoute(routeDecl{
 	Handler:     (*server).getLatestHandoff,
 	Successor:   deletedFor(http.MethodGet, "/issues/{key}/handoffs?phase={phase}&sort=-version&limit=1&include=body"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	// The two reads of one handoff with its body answer handoffRead, whose field_trees carries
-	// the tree of each text the body's card draws.
-	Shape: routeShape{Status: http.StatusOK, Response: handoffRead{}},
+	Shape:       routeShape{Status: http.StatusOK, Response: handoffRead{}},
 })

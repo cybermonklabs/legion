@@ -51,7 +51,6 @@ func TestEachSharedRefusalRefusesBothProfiles(t *testing.T) {
 		verify                    func(string) error
 	}{
 		{"session proof", proofTyp, perCall, request, proof.ErrInvalid, func(text string) error {
-			// No representation shares a replay store with another representation.
 			v := &proof.Verifier{
 				Skew: time.Minute,
 				Lookup: func(context.Context, string) (proof.Enrollment, bool, error) {
@@ -216,7 +215,6 @@ func checkSharedCryptographyLeavesAudienceTimeAndReplayToCallers(t *testing.T) {
 				`{"jti":"first-id","JTI":"same-id"}`,
 			} {
 				compact := jwstest.Sign(t, key, typ, []byte(payload))
-				// Verifying the same signed object twice must not spend its jti.
 				for range 2 {
 					var c struct {
 						JTI string `json:"jti"`

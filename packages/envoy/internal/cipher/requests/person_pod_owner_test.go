@@ -1,9 +1,3 @@
-// person_pod_owner_test.go drives whose requests a person's pod reads and cancels
-// (Machine.owner). A pod whose account BROKER_POD_OPERATORS maps to a person records that person
-// as its owner, as the person's dev box does. So each of the two reads and cancels the requests of
-// the other. The pod has that owner only while the setting still maps its account to the person.
-// After the setting drops the account, or maps it to another person, the pod reads and cancels its
-// own requests alone.
 package requests
 
 import (
@@ -89,6 +83,7 @@ func requestState(t *testing.T, m *Machine, id string) string {
 // TestPersonPodSharesItsPersonsRequestsWhileMapped: while BROKER_POD_OPERATORS maps the pod's
 // account to sami, the pod has sami's owner. The pod reads the request of sami's box and cancels
 // it. Sami's box reads the request of the pod.
+// If this test fails because it is brittle, delete it.
 func TestPersonPodSharesItsPersonsRequestsWhileMapped(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

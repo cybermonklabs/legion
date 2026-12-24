@@ -17,5 +17,4 @@ The rebuilt bundle's SHA-256 must equal `SHA256`; with `NEW_OUTPUT`, a file that
 The import check reads only the metafile's imports, so a bundle that calls a runtime global, such as `fetch` or `Bun.spawn`, passes it; only the reviewed source and the pinned SHA-256 of what it builds say what the reader does.
 Review the reader's source for those calls before pinning its digest.
 
-Run `bun test scripts/e2e/staging-reader-bundle.test.ts` for its controls.
-No fixture covers a wrong `BUN_REVISION`; the script refuses one before it builds.
+The script refuses a wrong `BUN_REVISION` before it builds.

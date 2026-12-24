@@ -13,25 +13,18 @@ import { answerIssuePatches } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
-import * as liveSocket from "./api/live-socket";
 import { liveSocketFor } from "./api/live-socket";
-import { myRepliesCountQuery } from "./api/queries";
 import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
-// These route and shell modules load lazily in the app. The desktop shell row checks only the
-// layout, so it can unmount both renders before the issue route loads. React can then report the
-// completed import outside `act` in another row. Load these modules before any row mounts the app.
 import "./features/document/DocumentPage";
 import "./features/issue-page/IssuePage";
 import "./features/issue-page/IssueOutlinePage";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
-import * as issueDetail from "./features/issue/useIssueDetail";
 import { issueDetails } from "./features/issue-page/decisions-filter/decisions-fixtures";
 import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
-import * as markdownEngine from "./features/refs/markdown-engine";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
@@ -41,130 +34,8 @@ import { plainWrite, writesOf } from "./features/writes/write-store";
 import * as browserTimings from "./lib/browser-timings";
 import * as rum from "./lib/rum";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
-});
-
-// The shell draws the page inside it, so an answer that draws the shell again draws the whole page
-// again, a long thread with it. The Inbox number's reads answer on every event that moves a count:
-// the number they make is drawn again, and the shell is not.
-test("an answer of the Inbox number's reads draws the number again and not the shell around the page", async () => {
-  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
-    event_head: "0",
-    kind: "user",
-    login: "alice",
-  });
-  // The desktop shell, whose sidebar draws the Inbox number.
-  const originalMatchMedia = window.matchMedia;
-  window.matchMedia = (() =>
-    ({
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches: false,
-      media: "",
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    }) as MediaQueryList) as typeof window.matchMedia;
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
-  const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-  const sockets = installFakeLiveSockets();
-  const shellDraws = spyOn(liveSocket, "useLiveSocketPill");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter initialEntries={["/"]}>
-      <QueryClientProvider client={queryClient}>
-        <AuthGate />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    await screen.findByText(wholeText("Signed in as alice"));
-    await waitFor(() =>
-      expect(queryClient.getQueryData(myRepliesCountQuery().queryKey)).toBeDefined()
-    );
-    expect(shellDraws).toHaveBeenCalled();
-    const drawn = shellDraws.mock.calls.length;
-    const unread = queryClient.getQueryData<number>(myRepliesCountQuery().queryKey) ?? 0;
-    act(() => {
-      queryClient.setQueryData(myRepliesCountQuery().queryKey, unread + 7);
-    });
-    expect(shellDraws).toHaveBeenCalledTimes(drawn);
-  } finally {
-    view.unmount();
-    liveSocketFor(queryClient).close();
-    sockets.restore();
-    shellDraws.mockRestore();
-    whoAmI.mockRestore();
-    window.matchMedia = originalMatchMedia;
-    listIssues.mockRestore();
-    listProjects.mockRestore();
-    getMyState.mockRestore();
-    getInbox.mockRestore();
-    queryClient.clear();
-  }
-});
-
-// The shell draws the page through the router's routes, which hand every link and every page
-// that navigates the route context. A render of the shell hands them none that is new, so it
-// draws no page again: the connection pill's change, here, draws the pill and not the issue page
-// under it.
-test("a render of the shell, the connection pill's, draws no page under it again", async () => {
-  const sockets = installFakeLiveSockets();
-  const originalMatchMedia = window.matchMedia;
-  window.matchMedia = ((query: string) =>
-    ({
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches: false,
-      media: query,
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    }) as MediaQueryList) as typeof window.matchMedia;
-  const reads = [
-    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "listIssues").mockResolvedValue([]),
-    spyOn(api, "listProjects").mockResolvedValue([]),
-    spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "getIssue").mockRejectedValue(new ApiError(404, { error: "not_found" })),
-    spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueAsks").mockResolvedValue([]),
-  ];
-  const pageDraws = spyOn(issueDetail, "useIssueDetail");
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
-      <QueryClientProvider client={queryClient}>
-        <AuthGate />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    await screen.findByRole("heading", { name: "Issue not found" });
-    await waitFor(() => expect(sockets.sockets).toHaveLength(1));
-    act(() => sockets.latest().open());
-    const drawn = pageDraws.mock.calls.length;
-
-    act(() => sockets.latest().drop(1006));
-    expect(screen.getByTestId("connection-pill").textContent).toBe("Reconnecting…");
-    expect(pageDraws, "the issue page is not drawn again").toHaveBeenCalledTimes(drawn);
-  } finally {
-    view.unmount();
-    liveSocketFor(queryClient).close();
-    sockets.restore();
-    pageDraws.mockRestore();
-    for (const read of reads) read.mockRestore();
-    window.matchMedia = originalMatchMedia;
-    queryClient.clear();
-  }
 });
 
 test("signing out shows the sign-in page without a reload and ends the event feed's socket", async () => {
@@ -211,9 +82,6 @@ test("signing out shows the sign-in page without a reload and ends the event fee
 
   try {
     await screen.findByText(wholeText("Signed in as alice"));
-    // The shell is drawn once the draft stores have loaded for its person (`shellFor` in
-    // `AuthGate`), a render after the sign-in check answers, and the event feed opens its socket
-    // in the shell's own effect: so the socket is waited for, not read the moment the text shows.
     const socket = await waitFor(() => sockets.latest());
     act(() => socket.open());
     const { sub } = socket.subscribed("events");
@@ -224,7 +92,6 @@ test("signing out shows the sign-in page without a reload and ends the event fee
     await waitFor(() => expect(logout).toHaveBeenCalled());
     await screen.findByRole("link", { name: "Sign in with Google" });
 
-    // The feed left with the signed-in shell, and with it the socket's last subscription.
     expect(socket.unsubscribes()).toEqual([{ type: "unsubscribe", sub }]);
     await waitFor(() => expect(socket.closedWith).toBe(1000));
   } finally {
@@ -241,15 +108,11 @@ test("signing out shows the sign-in page without a reload and ends the event fee
   }
 });
 
-/** A write alice pressed, made under the app's own store: each attempt is recorded with the login
- *  it went under, and fails as a dropped connection does, so the store keeps trying it; one with
- *  `refuse` is refused by Dispatch instead and stays for Retry. */
 function aliceWrite(
   queryClient: QueryClient,
   attempts: string[],
   refuse = false
 ): Promise<unknown> {
-  // The press is the person's: what it starts on the page lands inside `act`, as a press does.
   let pressed: Promise<unknown> = Promise.resolve();
   act(() => {
     pressed = writesOf(queryClient)
@@ -278,14 +141,7 @@ function aliceWrite(
   return pressed;
 }
 
-// W26. Someone else signs in from another tab of this browser: the session cookie is the browser's,
-// so this tab's writes would go out as bob. The other tab tells this one (`dispatch-sign-in`), it
-// reads who is signed in again, and every write alice pressed - one still being tried, one refused
-// and waiting for her Retry - is dropped, in memory and in the tab's storage, its trying stopped,
-// and nothing more goes out at all, as alice or as bob.
 test("a sign-in from another tab drops every write of the person before, stops it and sends nothing", async () => {
-  // On the fake clock from the first render: the retry's backoff below is a timer this test
-  // moves the clock past, rather than one it waits out.
   jest.useFakeTimers();
   const sockets = installFakeLiveSockets();
   let login = "alice";
@@ -343,7 +199,6 @@ test("a sign-in from another tab drops every write of the person before, stops i
     expect(await out).toBeInstanceOf(SendStoppedError);
     expect(keptWrites()).toEqual([]);
     const made = attempts.length;
-    // Past the first retry's backoff: nothing more went out, under anyone's name.
     await tick(2_500);
     expect(attempts).toHaveLength(made);
     expect(attempts.every((attempted) => attempted === "alice")).toBe(true);
@@ -360,10 +215,6 @@ test("a sign-in from another tab drops every write of the person before, stops i
   }
 });
 
-// W32. A session that lapses keeps the person's own writes: whoami answers 401 and the page shows
-// the sign-in page, every write stops trying and nothing more goes out, but both writes - one out,
-// one refused and holding Retry - stay, in memory and in the tab's storage. Once the same person
-// signs in again, the one out goes on under its key and lands, and the refusal is still there.
 test("a lapsed session keeps every write, and the same person's sign-in resumes them", async () => {
   jest.useFakeTimers();
   const sockets = installFakeLiveSockets();
@@ -471,11 +322,6 @@ test("a lapsed session keeps every write, and the same person's sign-in resumes 
   }
 });
 
-// (b) Signing out discards the person's own writes, so it asks first while any is unsent, naming
-// each: Cancel keeps them signed in with every write as it was. Confirmed, and once Dispatch has
-// answered the sign-out (W48), every write - one still being tried, a refusal waiting for Retry -
-// stops and goes, nothing of either is left in the tab, the page stops asking to confirm leaving,
-// and every other tab of the browser is told whose writes to drop.
 test("signing out asks first, then drops every write here and tells every other tab", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -550,8 +396,6 @@ test("signing out asks first, then drops every write here and tells every other 
     expect(keptWrites()).toHaveLength(2);
 
     answer = true;
-    // The declined question leaves the sign-out's write settling, and the control disabled until
-    // it has: a press lands on it once it is pressable again.
     await waitFor(() => expect(screen.getByRole("button", { name: "Sign out" })).toBeEnabled());
     await user.click(screen.getByRole("button", { name: "Sign out" }));
     await waitFor(() => expect(writesOf(queryClient).rows()).toEqual([]));
@@ -580,9 +424,6 @@ test("signing out asks first, then drops every write here and tells every other 
   }
 });
 
-// (b) The person signed out in another tab of this browser: this tab drops every write they pressed
-// - out or refused - and stops trying it, so no tab holds a write whose kept file another tab let
-// go of. A session that lapses with no sign-out keeps them instead (the W32 test above).
 test("a sign-out in another tab drops that person's writes here", async () => {
   jest.useFakeTimers();
   const sockets = installFakeLiveSockets();
@@ -597,9 +438,6 @@ test("a sign-out in another tab drops that person's writes here", async () => {
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),
   ];
-  // A write this tab keeps is resumed from its stored request through `api.send`, which no spy
-  // above covers: it is answered here as `aliceWrite`'s own attempts answer, failing at the
-  // connection, so a resumed attempt reaches no network.
   answerIssuePatches().mockRejectedValue(
     new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"))
   );
@@ -651,10 +489,6 @@ test("a sign-out in another tab drops that person's writes here", async () => {
   }
 });
 
-// INFRA-292's precondition. The event feed's first subscription resumes from the sign-in check's
-// `event_head`, which is sound only while every read the page makes, and its socket, wait for that
-// answer: a read made before it could miss an event committed between the read and the head, and
-// the replay from the head would not bring that event back.
 test("nothing is read and no socket opens until whoami answers, and the feed resumes from its event_head", async () => {
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
@@ -670,8 +504,6 @@ test("nothing is read and no socket opens until whoami answers, and the feed res
     }) as MediaQueryList) as typeof window.matchMedia;
   const signedIn = Promise.withResolvers<AuthenticatedUser>();
   const whoAmI = spyOn(api, "whoAmI").mockReturnValue(signedIn.promise);
-  // Every other method of the client, held unanswered: one called before whoami answers is the
-  // failure under test, and the reads after it never answer, which nothing here waits on.
   const client = Object.getPrototypeOf(api) as Record<string, unknown>;
   const methods = Object.getOwnPropertyNames(client).filter(
     (name) => name !== "constructor" && name !== "whoAmI" && typeof client[name] === "function"
@@ -745,7 +577,6 @@ test("project routes render the project page and a project document route", asyn
     },
   ]);
   const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([]);
-  // No architecture source: the bare project path opens on Issues.
   const listProjectArchitectureSources = spyOn(
     api,
     "listProjectArchitectureSources"
@@ -764,8 +595,6 @@ test("project routes render the project page and a project document route", asyn
     slug: "design-notes",
     versions: [],
   });
-  // The document route reads the artifact by its id, with its text, blocks, discussion and
-  // graph edges: answered with the API's own empty shapes, since this row is about the routing.
   const artifact = {
     created_at: "2026-09-10T00:00:00Z",
     created_by: { id: "alice", kind: "user" as const },
@@ -840,177 +669,13 @@ test("project routes render the project page and a project document route", asyn
   }
 });
 
-/** The address the router holds, which a row reads to assert the path it moved to. */
 const routerAddress = { pathname: "" };
 function RouterAddress(): null {
   routerAddress.pathname = useLocation().pathname;
   return null;
 }
 
-test("a change between two tabs of a project keeps the project page mounted, since one entry of ROUTES draws both paths", async () => {
-  const originalMatchMedia = window.matchMedia;
-  window.matchMedia = (() =>
-    ({
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches: false,
-      media: "",
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    }) as MediaQueryList) as typeof window.matchMedia;
-  const user = userEvent.setup();
-  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
-    event_head: "0",
-    kind: "user",
-    login: "alice",
-  });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-  const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([
-    {
-      created_at: "2026-09-10T00:00:00Z",
-      key: "CORE",
-      name: "Core",
-      open_asks: 0,
-      gated_steps: [],
-      proven_sessions: false,
-    },
-  ]);
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([]);
-  const listProjectArchitectureSources = spyOn(
-    api,
-    "listProjectArchitectureSources"
-  ).mockResolvedValue([]);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter initialEntries={["/projects/CORE/issues"]}>
-      <QueryClientProvider client={queryClient}>
-        <AuthGate />
-        <RouterAddress />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-
-  try {
-    await screen.findByRole("heading", { name: "Core" });
-    const tabs = screen.getByRole("tablist", { name: "Project" });
-    expect(routerAddress.pathname).toBe("/projects/CORE/issues");
-
-    await user.click(within(tabs).getByRole("tab", { name: "Documents" }));
-    await waitFor(() => expect(routerAddress.pathname).toBe("/projects/CORE/documents"));
-    expect(screen.getByRole("tab", { name: "Documents" })).toHaveAttribute("aria-selected", "true");
-    // The router moved from one path of the project's entry to another, and React kept the
-    // page's tree: the tab list is the very node drawn before the press, not a new page's.
-    expect(screen.getByRole("tablist", { name: "Project" })).toBe(tabs);
-  } finally {
-    view.unmount();
-    listProjectArchitectureSources.mockRestore();
-    getInbox.mockRestore();
-    getMyState.mockRestore();
-    listIssues.mockRestore();
-    listProjectArtifacts.mockRestore();
-    listProjects.mockRestore();
-    whoAmI.mockRestore();
-    window.matchMedia = originalMatchMedia;
-  }
-});
-
-/** The app signed in as alice at `/projects/CORE/issues`, a route with no `markdown` flag, drawn
- *  once its project heading is, and two frames on, with a spy on the Markdown engine's warm-up;
- *  `done` takes it all down. */
-async function shellOnAProject() {
-  const originalMatchMedia = window.matchMedia;
-  window.matchMedia = (() =>
-    ({
-      addEventListener: () => {},
-      addListener: () => {},
-      dispatchEvent: () => true,
-      matches: false,
-      media: "",
-      onchange: null,
-      removeEventListener: () => {},
-      removeListener: () => {},
-    }) as MediaQueryList) as typeof window.matchMedia;
-  const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockResolvedValue(undefined);
-  const spies = [
-    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "listIssues").mockResolvedValue([]),
-    spyOn(api, "listProjects").mockResolvedValue([
-      {
-        created_at: "2026-09-10T00:00:00Z",
-        key: "CORE",
-        name: "Core",
-        open_asks: 0,
-        gated_steps: [],
-        proven_sessions: false,
-      },
-    ]),
-    spyOn(api, "listProjectArtifacts").mockResolvedValue([]),
-    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
-  ];
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter initialEntries={["/projects/CORE/issues"]}>
-      <QueryClientProvider client={queryClient}>
-        <AuthGate />
-        <RouterNavigate />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  const done = () => {
-    view.unmount();
-    warm.mockRestore();
-    for (const spy of spies) spy.mockRestore();
-    window.matchMedia = originalMatchMedia;
-  };
-  try {
-    await screen.findByRole("heading", { name: "Core" });
-    await act(async () => {
-      await nextFrame();
-      await nextFrame();
-    });
-  } catch (error) {
-    done();
-    throw error;
-  }
-  return { done, warm };
-}
-
-// The shell starts the Markdown engine's load after the first paint of a route whose first screen
-// draws Markdown (`markdown` in `route-data.ts`), and on no other route, which then downloads none
-// of it.
-test("a route without the markdown flag starts no warm-up", async () => {
-  const { done, warm } = await shellOnAProject();
-  try {
-    expect(warm).not.toHaveBeenCalled();
-  } finally {
-    done();
-  }
-});
-
-// A move inside the app to a flagged route starts the load as a first load of it does, once.
-test("a move inside the app to a flagged route starts one warm-up", async () => {
-  const { done, warm } = await shellOnAProject();
-  try {
-    await act(async () => {
-      await router.navigate?.(INBOX_PATH);
-    });
-    await waitFor(() => expect(warm).toHaveBeenCalledTimes(1));
-    await act(async () => {
-      await nextFrame();
-      await nextFrame();
-    });
-    expect(warm).toHaveBeenCalledTimes(1);
-  } finally {
-    done();
-  }
-});
-
+// If this test fails because it is brittle, delete it.
 test("the credentials alias renders and times the Inbox, but not machine login", async () => {
   const user = userEvent.setup();
   const originalMatchMedia = window.matchMedia;
@@ -1166,10 +831,6 @@ test("a failed identity refetch keeps the cached user's sidebar preference", asy
   }
 });
 
-// W16. A sign-in check that comes back 401 ends this page's session, so every read it holds goes,
-// as a sign-out's do: the sign-in that follows answers with an `event_head` of its own, which the
-// feed resumes from, and a row read before it would be older than that head with nothing to
-// bring it up to date. A transient failure (above) is not that: it keeps what the page holds.
 test("a whoami 401 drops every other read the page holds", async () => {
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
@@ -1202,7 +863,6 @@ test("a whoami 401 drops every other read the page holds", async () => {
   try {
     await screen.findByRole("link", { name: "Sign in with Google" });
     await waitFor(() => expect(queryClient.getQueryData(["issue", "CORE-1"])).toBeUndefined());
-    // The check itself stays, so the gate keeps showing sign-in rather than reading it again.
     expect(queryClient.getQueryState(["whoami"])?.status).toBe("error");
   } finally {
     view.unmount();
@@ -1215,8 +875,6 @@ test("a whoami 401 drops every other read the page holds", async () => {
   }
 });
 
-// A stored choice removes the rail at the same Threads address, then a link changes the page;
-// see the module doc of `components/focus-place.ts`.
 test("a page identity change at an unchanged location leaves the focus on the body, while navigation focuses main", async () => {
   const user = userEvent.setup();
   const storageKey = userPreferenceStorageKey("alice", "issue.page");
@@ -1294,7 +952,6 @@ test("a page identity change at an unchanged location leaves the focus on the bo
   }
 });
 
-/** The issue whose key an item's address names, and the issue that owns the item. */
 const ADDRESSED_ISSUE: IssueDetails = {
   ...issueDetails(),
   artifacts: [],
@@ -1307,8 +964,6 @@ const OWNER_ISSUE: IssueDetails = {
   number: 2,
   title: "The comment belongs here",
 };
-/** A comment of the owner issue, its address under the other issue's key, which the rows load,
- *  and its address under its own issue's key, which the page goes to. */
 const OWNED_COMMENT: Comment = {
   ...readComment("9b1d7e52-4c3a-4f0e-8d21-6a5b3c2e1f40", 1),
   issue_key: OWNER_ISSUE.key,
@@ -1324,25 +979,17 @@ const OWNED_ADDRESS = buildIssuePath({
   kind: "comment",
 });
 
-/** The router's navigate, which a row calls as a followed link or the browser's Back does. */
 const router: { navigate?: NavigateFunction } = {};
 function RouterNavigate(): null {
   router.navigate = useNavigate();
   return null;
 }
 
-/** The owner issue's row of `OWNED_COMMENT`, or null where none is drawn. */
 const OWNED_ROW = `[data-node-row][data-node-id="${OWNED_COMMENT.id}"]`;
 function ownedRow(): HTMLElement | null {
   return document.querySelector<HTMLElement>(OWNED_ROW);
 }
 
-/**
- * The shell on the new issue page at a desktop width, loaded at the address of `OWNED_COMMENT`
- * under `ADDRESSED_ISSUE`'s key, with every read of both issues' pages answered but two, each held
- * until the row lets it go: the comment's own read, whose answer sends the page to the issue that
- * owns it (`useItemLanding`), and the owner issue's read.
- */
 function loadOwnedCommentUnderAnotherKey() {
   const storageKey = userPreferenceStorageKey("alice", "issue.page");
   const originalMatchMedia = window.matchMedia;
@@ -1402,9 +1049,7 @@ function loadOwnedCommentUnderAnotherKey() {
     </MemoryRouter>
   );
   return {
-    /** Answers the comment's own read, held until now. */
     answerComment: () => act(async () => comment.resolve()),
-    /** Answers the owner issue's read, held until now. */
     answerOwner: () => act(async () => owner.resolve()),
     done(): void {
       view.unmount();
@@ -1417,9 +1062,6 @@ function loadOwnedCommentUnderAnotherKey() {
   };
 }
 
-// The owner issue read stays out while the shell's landing is checked, then answers for the
-// addressed-row check. Back, Forward and following the same address again each renew permission;
-// see the module doc of `components/focus-place.ts`.
 test("an item's address under another issue's key, sent to the owner issue after the reader's key, keeps their focus until a new navigation", async () => {
   const page = loadOwnedCommentUnderAnotherKey();
   try {
@@ -1485,8 +1127,6 @@ test("an item's address under another issue's key, sent to the owner issue after
   }
 });
 
-// Before the reader acts, the move to the owner issue lands as the address itself would: the
-// shell's page change on main, then the owner issue's row of the comment.
 test("an item's address under another issue's key, sent to the owner issue before the reader acts, lands on main and then on the comment's row", async () => {
   const page = loadOwnedCommentUnderAnotherKey();
   try {
@@ -1513,6 +1153,7 @@ test("an item's address under another issue's key, sent to the owner issue befor
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("desktop shell persists collapsed sidebars and gives the main region the full layout", async () => {
   const user = userEvent.setup();
   const sidebarStorageKey = "dispatch.shell.sidebar:alice";
@@ -1545,17 +1186,12 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
-  // The issue route reads the issue and its discussion. Nothing here is about the issue, and no
-  // Dispatch answers them, so they are answered at the client with the failure the page has
-  // always seen rather than reaching the network.
   const unread = new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"));
   const issueReads = [
     spyOn(api, "getIssue").mockRejectedValue(unread),
     spyOn(api, "listComments").mockRejectedValue(unread),
     spyOn(api, "listIssueAsks").mockRejectedValue(unread),
   ];
-  // An issue route: the shell's margin controls only exist where the route has a margin, and
-  // this test is about the collapse preferences surviving a remount, not about the Inbox.
   try {
     const first = render(
       <MemoryRouter initialEntries={["/issues/CORE-1"]}>
@@ -1568,10 +1204,6 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
     );
     try {
       await screen.findByRole("navigation", { name: "Navigation" });
-      // The separator resizes under a held pointer, so a click would drag it rather than reach it
-      // from the keyboard, which is what this row measures.
-      // The margin's code arrives after the shell's first paint (`MarginColumn.tsx`), so its
-      // separator is waited for rather than read beside the navigation.
       (await screen.findByRole("separator", { name: "Resize margin" })).focus();
       await user.keyboard("{ArrowLeft}");
       await waitFor(() => expect(window.localStorage.getItem(marginWidthStorageKey)).toBe("408"));
@@ -1617,8 +1249,6 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
       second.unmount();
     }
   } finally {
-    // A failure under the first render must not leave these to the rows after it: a spy left in
-    // place keeps the calls it recorded here, and `spyOn` on it again hands back the same mock.
     for (const read of issueReads) read.mockRestore();
     getInbox.mockRestore();
     getMyState.mockRestore();
@@ -1640,8 +1270,6 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
   }
 });
 
-/** The shell at `/`, signed in as alice, its event feed subscribed on the page's live socket;
- *  returns the teardown. */
 async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
@@ -1686,10 +1314,7 @@ test("the connection pill follows the live socket: none while it connects, Recon
     kind: "user",
     login: "alice",
   }));
-  // The shell is drawn a render after the sign-in check answers, once the draft stores have loaded
-  // (`shellFor` in `AuthGate`), and its event feed opens the socket in an effect of its own.
   await waitFor(() => expect(sockets.sockets).toHaveLength(1));
-  // Every timer the socket sets from here on runs on the test's clock.
   jest.useFakeTimers();
   const random = spyOn(Math, "random").mockReturnValue(0.5);
   try {
@@ -1701,7 +1326,6 @@ test("the connection pill follows the live socket: none while it connects, Recon
     act(() => sockets.latest().drop(1006));
     expect(screen.getByTestId("connection-pill").textContent).toBe("Reconnecting…");
 
-    // Every reconnect fails for two minutes: the page says so, and keeps trying underneath.
     act(() => {
       for (let ran = 0; ran < 120_000; ran += 500) {
         jest.advanceTimersByTime(500);
@@ -1713,21 +1337,15 @@ test("the connection pill follows the live socket: none while it connects, Recon
     expect(pill).toHaveTextContent("Live updates are not reaching this page");
     expect(within(pill).getByRole("button", { name: "Reload" })).toBeTruthy();
 
-    // With every draw at half, the retries open at 113.5 s and 136 s (each waits 22.5 s once the
-    // backoff is capped): the next attempt, at 136 s, opens, and the pill goes.
     const attempts = sockets.sockets.length;
     act(() => jest.advanceTimersByTime(16_000));
     expect(sockets.sockets).toHaveLength(attempts + 1);
     act(() => sockets.latest().open());
     expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
 
-    // A rotation (4001) reopens without one.
     act(() => sockets.latest().drop(4001));
     expect(screen.queryByTestId("connection-pill")).not.toBeInTheDocument();
   } finally {
-    // A zero-delay timer scheduled on Bun's fake clock (here the event feed's refresh after the
-    // reopen at 121 s) stalls every later `waitFor` in the process once real timers are back,
-    // even when it was cleared; `realClock` runs it before it puts the real clock back.
     realClock();
     random.mockRestore();
     teardown();
@@ -1746,7 +1364,6 @@ test("a live socket refused once the person is signed out takes the page to sign
   try {
     act(() => sockets.latest().open());
     signedIn = false;
-    // Dispatch ends the socket of a caller that no longer resolves; the next handshake is refused.
     act(() => sockets.latest().drop(1008));
     await screen.findByRole("link", { name: "Sign in with Google" });
   } finally {

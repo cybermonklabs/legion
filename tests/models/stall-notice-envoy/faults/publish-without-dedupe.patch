@@ -1,7 +1,7 @@
-# publish-without-dedupe: the event carries no Nats-Msg-Id that names its head, so a publish again after a crash reaches the session a second time; violates onceForEachHead.
+diff --git a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
 --- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
 +++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
-@@ -527,7 +527,7 @@
+@@ -526,7 +526,7 @@
      val heads = fresh.filter(pair => pair._2 == s and subs.get(i)).map(pair => pair._1)
      all {
        stream' = stream.set(i, stream.get(i).union(fresh)),

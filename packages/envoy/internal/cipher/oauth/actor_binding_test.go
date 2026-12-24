@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -111,7 +112,11 @@ func TestPilotRenewsThreeTimesWithOnlyTheBoundKey(t *testing.T) {
 	}
 	for range 3 {
 		status, _, body := f.post(t, path, nil, key)
-		tokens = append(tokens, check(status, body, 1))
+		token := check(status, body, 1)
+		if slices.Contains(tokens, token) {
+			t.Fatalf("renewal %d reused an access token", len(tokens))
+		}
+		tokens = append(tokens, token)
 	}
 	if err := f.provider.EndActorBinding(t.Context(), registrar, b); err != nil {
 		t.Fatal(err)

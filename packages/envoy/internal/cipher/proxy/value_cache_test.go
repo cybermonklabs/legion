@@ -74,7 +74,6 @@ func TestAThousandEndedGrantsLeaveTheValueCache(t *testing.T) {
 		if n := valueEntriesOf(t, registry); n != 1 {
 			t.Fatalf("broker_airlock_value_entries = %d with one grant live; want 1, its floor", n)
 		}
-		// The live grant keeps its entry whole: its next read answers from it.
 		takeValues(t, r, live)
 		if reads := r.grants.valueReads(live.id); reads != 1 {
 			t.Fatalf("the live grant's values were read %d times; want once, the ended grants' removal leaving its entry alone", reads)
@@ -173,8 +172,6 @@ func TestAnAzureTokenEntryLeavesAtItsExpiry(t *testing.T) {
 		t.Fatalf("broker_airlock_value_entries = %d with one grant and its access token held; want 1: the token is part of its grant's entry", n)
 	}
 
-	// Within mintAgainBefore of the first token's expiry: the token is exchanged again and the
-	// new one kept in its place, with an expiry of its own.
 	client := r.client(azureFederatedPlaceholder)
 	fake.Set(firstExpiry.Add(-mintAgainBefore + time.Second))
 	served(t, r, client, holder, "/v1/subscriptions")
@@ -311,8 +308,6 @@ func TestAMissScansNoOtherGrantsEntry(t *testing.T) {
 // older generation, and a reread of the grant's name, take nothing of the replacement.
 func TestAnOldGenerationCannotEvictItsReplacement(t *testing.T) {
 	const second = placeholder.Prefix + "secondsecondsecondsecondsecond01"
-	// both is the rig with the grant's second placeholder opening it too, as each slot of a grant
-	// does.
 	both := func(r *rig) {
 		connection := testConnection()
 		connection.Names = map[string]requests.AirlockGrantName{workerName: {Slots: map[string]string{requests.SlotValue: second}}}
@@ -405,8 +400,6 @@ func TestAnOldGenerationCannotEvictItsReplacement(t *testing.T) {
 		answer, body := r.get(client, "https://"+boundHost+"/v1/ended", "Authorization", "Bearer "+workerPlaceholder)
 		refusedEnded(t, "the request that found the grant ended", answer, body, "1")
 
-		// The grant is live again twenty minutes in, as a grant whose enrollment's lease was
-		// renewed is, and its next request makes the replacement.
 		fake.Set(start.Add(20 * time.Minute))
 		r.grants.liveAgain(workerPlaceholder)
 		served(t, r, client, workerPlaceholder, "/v1/again")
@@ -444,7 +437,6 @@ func TestAnEndedRequestReportsOnlyCompletedValueRemoval(t *testing.T) {
 
 		before := valueEntriesOf(t, registry)
 		answer, body, reused := onConnection(t, client, "/v1/second", workerPlaceholder)
-		// Read as the answer arrives, with no wait: the removal had to finish before the 407.
 		after, left := valueEntriesOf(t, registry), heldGrants(r.proxy)
 		if !reused {
 			t.Fatal("the request after the grant ended opened a new connection; want it on the connection the first request used")
@@ -835,8 +827,6 @@ func TestAnUnknownPlaceholderCannotReportOrCauseEviction(t *testing.T) {
 	refusedEnded(t, "a CONNECT with a placeholder no row holds", answer, body, "")
 	unchanged(t, "a placeholder no row holds")
 
-	// The grant's own placeholder, answered as a placeholder no row holds is: the proxy names the
-	// grant from what the broker's read says, never from which entry holds that placeholder.
 	r.grants.refuseConnection(workerPlaceholder, requests.ErrGrantNotLive)
 	answer, body = connectWith(t, r, workerPlaceholder)
 	refusedEnded(t, "a CONNECT of the grant's placeholder that names no grant", answer, body, "")

@@ -12,12 +12,13 @@
 // busy loops on 16 CPUs), where the block count of the same migrations moves by under 3%. So the
 // test runs beside other tests, and its result is reused until the migrations or the store change.
 //
-// It prints two lines on stdout: the count of migrations, the blocks and the bound, then
-// "cold migration: ok" or "cold migration: OVER THE BOUND: <blocks> blocks is above <bound>". It
-// exits 0 at or under the bound and 1 above it. It exits 2 when it cannot take the measurement (a
-// flag missing or wrong, a server it cannot reach, a migration refused or failed) or cannot drop
-// the database it made, with a line on stderr that names the cause. No line names the URL, which
-// carries the server's password.
+// It prints two lines on stdout: the count of migrations the migration applies
+// (store.MigrationCount: the set's baseline as one and each file it does not cover), the blocks
+// and the bound, then "cold migration: ok" or "cold migration: OVER THE BOUND: <blocks> blocks is
+// above <bound>". It exits 0 at or under the bound and 1 above it. It exits 2 when it cannot take
+// the measurement (a flag missing or wrong, a server it cannot reach, a migration refused or
+// failed) or cannot drop the database it made, with a line on stderr that names the cause. No line
+// names the URL, which carries the server's password.
 package main
 
 import (

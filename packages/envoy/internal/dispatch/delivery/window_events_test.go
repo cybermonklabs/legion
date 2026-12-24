@@ -27,14 +27,10 @@ import (
 // and exit at the createdAt of the pull request's newest timeline event of that move, read from
 // GitHub as the envelope arrives, and none where that read fails; an approval and a request for
 // changes, each at its review's submitted_at under its review id; a dismissal under its review id
-// at the time Dispatch recorded it, since the payload carries no time of the dismissal; a push to
-// the default branch as number 0 under its sha at the payload's pushed_at; and a checks
-// settlement's run of a required check at the open pull request's current head under its run id at
-// the run's completed_at, which the listener's CI record holds, or at the time recorded where the
-// bucket holds no record of the head. An edit that keeps the base, a review that only comments, a
-// push of another branch, a run of a check the repository does not require, a run with no
-// conclusion, the bot's and the window's own check by either name, a run at an older head and a
-// run of a closed pull request write none.
+// at the time Dispatch recorded it, since the payload carries no time of the dismissal; and a push
+// to the default branch as number 0 under its sha at the payload's pushed_at. An edit that keeps
+// the base, a review that only comments and a push of another branch write none. The check runs of
+// a required check come from the CI intake (TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck).
 // Each event delivered again writes no second row, and the same event of a repository outside the
 // window writes none. It fails at the intake before the journal, which writes no row at all, where
 // a request for changes writes none, and where a queue move's row takes pull_request.updated_at or
@@ -49,8 +45,6 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	}
 	natsClient := intakeTestClient(t)
 	listener, records := openJournalCIStore(t, ctx)
-	// timelines is each pull request's merge-queue timeline as GitHub answers it, oldest first;
-	// GitHub resolves no other pull request.
 	timelines := map[float64][][2]string{
 		7: {{"AddedToMergeQueueEvent", "2026-01-01T00:05:00Z"}, {"RemovedFromMergeQueueEvent", "2026-01-01T00:06:00Z"}, {"AddedToMergeQueueEvent", "2026-01-01T00:07:30Z"}},
 		8: {{"AddedToMergeQueueEvent", "2026-01-01T00:07:45Z"}, {"RemovedFromMergeQueueEvent", "2026-01-01T00:08:30Z"}},
@@ -108,8 +102,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 	}
 	run := func(number int, head, name string, id uint64, status, conclusion, completedAt string) contracts.CIObservation {
 		return contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: strconv.Itoa(number), SHA: head, CheckName: name,
-			CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/widgets/runs/%d", id), Status: status, Conclusion: conclusion,
-			ObservedAt: completedAt}
+			CheckRunID: id, URL: fmt.Sprintf("https://github.com/acme/widgets/runs/%d", id), Status: status, Conclusion: conclusion, ObservedAt: completedAt}
 	}
 	headC, headD, headE, headF, headG := sha("c"), sha("d"), sha("e"), sha("f"), sha("9")
 	for _, tc := range []struct {
@@ -161,7 +154,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 		{name: "a push of another branch", event: push("refs/heads/feature", "feature-2")},
 		{name: "a push to the default branch", event: push("refs/heads/main", "main-2"),
 			want: []string{"acme/widgets #0 main_push head=main-2 github:main-2 at=2026-01-01T00:16:30Z"}},
-		{name: "a settlement at the current head",
+		{name: "a legacy settlement at the current head",
 			setup: []map[string]any{pr(20, "opened", headC, "main", "open", "2026-01-01T00:19:00Z")},
 			runs: []contracts.CIObservation{
 				run(20, headC, "ci-ok", 901, "completed", "success", "2026-01-01T00:20:00Z"),
@@ -185,7 +178,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 				"acme/widgets #20 check_run head=" + headC + " github:901 at=2026-01-01T00:20:00Z",
 				"acme/widgets #20 check_run head=" + headC + " github:902 at=2026-01-01T00:21:00Z",
 			}},
-		{name: "a settlement at an older head",
+		{name: "a legacy settlement at an older head",
 			setup: []map[string]any{
 				pr(21, "opened", headD, "main", "open", "2026-01-01T00:30:00Z"),
 				pr(21, "synchronize", headE, "main", "open", "2026-01-01T00:31:00Z"),
@@ -196,7 +189,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 				"acme/widgets #21 push head=" + headD + " github:" + headD + " at=2026-01-01T00:30:00Z",
 				"acme/widgets #21 push head=" + headE + " github:" + headE + " at=2026-01-01T00:31:00Z",
 			}},
-		{name: "a settlement of a closed pull request",
+		{name: "a legacy settlement of a closed pull request",
 			setup: []map[string]any{
 				pr(22, "opened", headF, "main", "open", "2026-01-01T00:40:00Z"),
 				pr(22, "closed", headF, "main", "closed", "2026-01-01T00:41:00Z"),
@@ -207,7 +200,7 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 				"acme/widgets #22 push head=" + headF + " github:" + headF + " at=2026-01-01T00:40:00Z",
 				"acme/widgets #22 closed head=" + headF + " github: at=2026-01-01T00:41:00Z",
 			}},
-		{name: "a settlement whose record the bucket does not hold",
+		{name: "a legacy settlement missing from the listener's record",
 			setup: []map[string]any{pr(23, "opened", headG, "main", "open", "2026-01-01T00:50:00Z")},
 			event: settlement(23, headG, cistore.CheckRunRef{Name: "ci-ok", ID: 931, Conclusion: "success"}),
 			want: []string{
@@ -241,6 +234,154 @@ func TestMergeWindowEventsJournalEachGitHubEvent(t *testing.T) {
 				t.Fatalf("the journal after %s of a repository outside the window:\n%s\nwant\n%s", tc.name, got, want)
 			}
 		})
+	}
+}
+
+// The CI intake journals the runs of each check a window repository requires at an open pull
+// request's current head as it records the window's view of the head (CIWindow.RecordHead,
+// journalWindowCheckRuns): the newest run of each such name that concluded, under its run id, at
+// the completed_at Dispatch's CI record holds, or at the time recorded where the record holds none.
+// A run of a check the repository does not require, a run with no conclusion, the bot's and the
+// window's own check by either name, a run at an older head and a run of a closed pull request
+// write none, and the same runs delivered again write no second row.
+func TestTheCIIntakeJournalsTheCheckRunsOfARequiredCheck(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	window := CIWindow{Repos: []string{"acme/widgets"}}
+	required := []string{"ci-ok", "lint", "e2e", "merge-bot", "merge-window", "Legion merge order"}
+	open := func(t *testing.T, number int, head string) {
+		t.Helper()
+		seedWindowLanePull(t, ctx, pool, window.Repos, "acme/widgets", number, head, required...)
+	}
+	type laneRun struct {
+		name                    string
+		id                      int64
+		conclusion, completedAt string
+	}
+	headC, headD, headE, headF, headG := sha("c"), sha("d"), sha("e"), sha("f"), sha("9")
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T)
+		head  string
+		runs  []laneRun
+		want  []string
+	}{
+		{name: "runs at the current head", setup: func(t *testing.T) { open(t, 20, headC) }, head: headC,
+			runs: []laneRun{
+				{"ci-ok", 901, "success", "2026-12-19T05:20:00Z"},
+				{"lint", 902, "failure", "2026-12-19T05:21:00Z"},
+				{"docs", 903, "success", "2026-12-19T05:22:00Z"},
+				{"e2e", 907, "", ""},
+				{"merge-bot", 904, "success", "2026-12-19T05:23:00Z"},
+				{"merge-window", 905, "success", "2026-12-19T05:24:00Z"},
+				{"Legion merge order", 906, "success", "2026-12-19T05:25:00Z"},
+			},
+			want: []string{
+				"acme/widgets #20 check_run head=" + headC + " github:901 at=2026-12-19T05:20:00Z",
+				"acme/widgets #20 check_run head=" + headC + " github:902 at=2026-12-19T05:21:00Z",
+			}},
+		{name: "a run at an older head", setup: func(t *testing.T) { open(t, 21, headD); open(t, 21, headE) }, head: headD,
+			runs: []laneRun{{"ci-ok", 911, "success", "2026-12-19T05:32:00Z"}}},
+		{name: "a run of a closed pull request", head: headF,
+			setup: func(t *testing.T) {
+				open(t, 22, headF)
+				if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 22, HeadSHA: headF, HeadRef: "feature-22",
+					BaseRef: "main", State: "closed"}); err != nil {
+					t.Fatal(err)
+				}
+			},
+			runs: []laneRun{{"ci-ok", 921, "success", "2026-12-19T05:42:00Z"}}},
+		{name: "a run whose record holds no completed_at", setup: func(t *testing.T) { open(t, 23, headG) }, head: headG,
+			runs: []laneRun{{"ci-ok", 931, "success", ""}},
+			want: []string{"acme/widgets #23 check_run head=" + headG + " github:931 at=recorded"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.setup(t)
+			since := journalLastID(t, ctx, pool)
+			deliver := func() {
+				t.Helper()
+				after := windowLanePosition(t, ctx, pool)
+				messages := make([]contracts.Envelope, 0, len(tc.runs))
+				for i, run := range tc.runs {
+					lane := windowLaneRun{repo: "acme/widgets", sha: tc.head, name: run.name, id: run.id, app: 15368, status: "completed", conclusion: run.conclusion}
+					if run.conclusion == "" {
+						lane.status = "in_progress"
+					}
+					message := windowLaneEnvelope(t, lane, fmt.Sprintf("delivery-%d", after+1+uint64(i)))
+					if run.conclusion != "" {
+						message = windowLaneCompletedAt(t, message, run.completedAt)
+					}
+					messages = append(messages, message)
+				}
+				applyWindowLane(t, ctx, pool, window, "acme/widgets", tc.head, after, messages...)
+			}
+			want := strings.Join(tc.want, "\n")
+			deliver()
+			if got := journalRowsSince(t, ctx, pool, since); got != want {
+				t.Fatalf("the journal after %s:\n%s\nwant\n%s", tc.name, got, want)
+			}
+			deliver()
+			if got := journalRowsSince(t, ctx, pool, since); got != want {
+				t.Fatalf("the journal after %s delivered again:\n%s\nwant\n%s", tc.name, got, want)
+			}
+		})
+	}
+}
+
+func windowLaneCompletedAt(t *testing.T, message contracts.Envelope, completedAt string) contracts.Envelope {
+	t.Helper()
+	var body map[string]any
+	if err := json.Unmarshal([]byte(message.Payload), &body); err != nil {
+		t.Fatal(err)
+	}
+	var at any
+	if completedAt != "" {
+		at = completedAt
+	}
+	body["check_run"].(map[string]any)["completed_at"] = at
+	payload, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message.Payload = string(payload)
+	return message
+}
+
+// The CI intake journals the newest run of each App of a required check (journalWindowCheckRuns),
+// as #11280 journals a settlement's runs by App: GitHub Actions' run of lint, which completes after
+// another App's newer run of lint, is journalled beside that run, at its own completed_at, and the
+// same run delivered again writes no second row. Mutant: the newest run across Apps alone
+// journalled (run 100's row missing; fails).
+func TestTheCIIntakeJournalsTheNewestRunOfEachApp(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	window := CIWindow{Repos: []string{"acme/widgets"}}
+	head := sha("e")
+	seedWindowLanePull(t, ctx, pool, window.Repos, "acme/widgets", 24, head, "lint")
+	since := journalLastID(t, ctx, pool)
+	deliver := func(run windowLaneRun, completedAt string) {
+		t.Helper()
+		after := windowLanePosition(t, ctx, pool)
+		message := windowLaneEnvelope(t, run, fmt.Sprintf("delivery-%d", after+1))
+		if run.conclusion != "" {
+			message = windowLaneCompletedAt(t, message, completedAt)
+		}
+		applyWindowLane(t, ctx, pool, window, "acme/widgets", head, after, message)
+	}
+	actions := windowLaneRun{repo: "acme/widgets", sha: head, name: "lint", id: 100, app: 15368, status: "in_progress"}
+	other := windowLaneRun{repo: "acme/widgets", sha: head, name: "lint", id: 200, app: 5341240, status: "completed", conclusion: "failure"}
+	deliver(actions, "")
+	deliver(other, "2026-01-01T00:17:00Z")
+	want := "acme/widgets #24 check_run head=" + head + " github:200 at=2026-01-01T00:17:00Z"
+	if got := journalRowsSince(t, ctx, pool, since); got != want {
+		t.Fatalf("before GitHub Actions' run completes:\n%s\nwant\n%s", got, want)
+	}
+	actions.status, actions.conclusion = "completed", "success"
+	deliver(actions, "2026-01-01T00:18:00Z")
+	deliver(actions, "2026-01-01T00:18:00Z")
+	want += "\nacme/widgets #24 check_run head=" + head + " github:100 at=2026-01-01T00:18:00Z"
+	if got := journalRowsSince(t, ctx, pool, since); got != want {
+		t.Fatalf("after GitHub Actions' run completes, delivered twice:\n%s\nwant\n%s", got, want)
 	}
 }
 
@@ -282,7 +423,7 @@ func TestMergeWindowEventsJournalTheOlderRunOfAPinnedApp(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head}
-		if err := RecordWindowEvents(ctx, pool, nil, records, []string{repo}, p, fields, ""); err != nil {
+		if err := RecordWindowEvents(ctx, pool, nil, []string{repo}, p, fields, "", records); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -308,10 +449,7 @@ func TestMergeWindowEventsJournalTheOlderRunOfAPinnedApp(t *testing.T) {
 	}
 }
 
-// A journal write that fails changes neither of route's answers, as a failed window write does:
-// an approval whose payload names no review id is answered not handled with no error, and the
-// intake's log names the journal's failure once, at ERROR, with the review and the missing id. It
-// fails at the intake before the journal, which logs no such line.
+// If this test fails because it is brittle, delete it.
 func TestMergeWindowEventsJournalFailureIsLoggedNotReturned(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -334,9 +472,6 @@ func TestMergeWindowEventsJournalFailureIsLoggedNotReturned(t *testing.T) {
 	}
 }
 
-// openJournalCIStore opens the listener's CI store (cistore.Open) on a fixture's connection of the
-// test's NATS account, which makes envoy_ci_state, and a reader of that bucket (cistore.OpenReader)
-// as the process gives its intake one.
 func openJournalCIStore(t *testing.T, ctx context.Context) (*cistore.Store, *cistore.Reader) {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
@@ -360,7 +495,6 @@ func openJournalCIStore(t *testing.T, ctx context.Context) (*cistore.Store, *cis
 	return listener, records
 }
 
-// journalLastID is the greatest id of merge_window_events, 0 where it holds no row.
 func journalLastID(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	t.Helper()
 	var id int64
@@ -370,9 +504,6 @@ func journalLastID(t *testing.T, ctx context.Context, pool *store.Pool) int64 {
 	return id
 }
 
-// journalRowsSince is each row of merge_window_events after the id since, oldest first, one line
-// each: its repository, number, kind, head, source and source_id, and its event_at, "recorded"
-// where that is the time the row was written (recorded_at).
 func journalRowsSince(t *testing.T, ctx context.Context, pool *store.Pool, since int64) string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `

@@ -7,17 +7,19 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 )
 
+const actorPilotSetting = "BROKER_ACTOR_PILOT"
+
 func loadConfigWithPilot(getenv func(string) string, bindings func() (ServiceBindings, error)) (Config, error) {
 	c, err := loadConfig(getenv, bindings)
 	if err != nil {
 		return Config{}, err
 	}
 	// The legacy settings are checked first so the pilot's audience cannot enable a fleet grant.
-	raw := strings.TrimSpace(getenv("BROKER_ACTOR_PILOT"))
+	raw := strings.TrimSpace(getenv(actorPilotSetting))
 	if raw == "" {
 		return c, nil
 	}
-	const setting = "BROKER_ACTOR_PILOT"
+	const setting = actorPilotSetting
 	fields := strings.Split(raw, "=")
 	if len(fields) != 9 || len(strings.Fields(raw)) != 1 {
 		return Config{}, fmt.Errorf("%s requires one account=subject=actor-uid=registrar=owner=project=person=session=audience entry", setting)

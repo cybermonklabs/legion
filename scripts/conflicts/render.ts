@@ -11,7 +11,6 @@ import type {
 const instant = (ms: number) => new Date(ms).toISOString().replace(".000Z", "Z");
 const percent = (share: number) => `${(100 * share).toFixed(1)}%`;
 
-/** Python's repr of a string, as its dict repr prints the force-push error counter. */
 function pyRepr(value: string | null): string {
   if (value === null) return "None";
   const quote = value.includes("'") && !value.includes('"') ? '"' : "'";

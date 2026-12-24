@@ -47,8 +47,6 @@ func TestAHoldCheckThatPanicsLeavesItsPersonUncheckable(t *testing.T) {
 	d := newHoldDispatch(t, nil, person, servedBob)
 	d.access.Keep(standingThatPanics{Keeper: d.store, person: person}, nil, nil)
 	f := newExchangeFixture(t, d.configure)
-	// Each machine login's redemption asks the gate while Dispatch answers, which keeps each
-	// person's standing and reads none.
 	ada := f.devBoxToken(t, newKey(t), person)
 	bob := f.devBoxToken(t, newKey(t), servedBob)
 	d.standIn.SetDown(true)

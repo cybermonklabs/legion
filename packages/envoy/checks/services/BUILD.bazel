@@ -1,0 +1,20 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+all_files()
+
+# keep
+build_test(
+    name = "services_build_test",
+    size = "small",
+    tags = ["x86_64"],
+    targets = [
+        "//:bazel_pins",
+        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/cipher/wake",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/testnats/cmd/refillrig",
+        "//packages/envoy/loadtest/listenerclient",
+    ],
+)

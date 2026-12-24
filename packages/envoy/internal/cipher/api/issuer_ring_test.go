@@ -16,7 +16,6 @@ import (
 func TestAnUnreadableIssuerRingIsUnavailableNotInactive(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withProvider(t, nil))
-	// The provider's store has read no ring yet, and with the generation table away its read fails.
 	if _, err := ts.Store.Pool.Exec(t.Context(), `alter table oauth_issuer_generation rename to unreadable_issuer_generation`); err != nil {
 		t.Fatal(err)
 	}

@@ -11,17 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A parent waiting in awaiting_children stands in `admission.blocked` with its open children and
-// in neither `admission.active` nor `admission.waiting` (dispatch://INFRA-3320 R11), and
-// `admission.held` names it awaiting_children with those children beside. It does so also when a
-// blocked_by link holds it as well, which overrides dispatch://INFRA-3036's rule that an issue a
-// link holds stands in the line for the whole wait: the phase keeps no slot, so the line places no
-// entry of the parent and judges no link of it, and its row in `blocked` names its open children
-// alone. A child it waits on that is done is no part of the row.
-//
-// The parent is a root of its own running tree under an open gate, holding no slot, as the
-// admission pass leaves a parent it has moved into the phase; LEGION-401 is the open child the
-// architect filed and has not released, and LEGION-402 a child already done.
 func TestAWaitingParentStandsInBlockedWithItsOpenChildrenAlone(t *testing.T) {
 	const (
 		parent   = "LEGION-400"

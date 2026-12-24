@@ -167,7 +167,6 @@ func TestEveryIssuerCredentialStoreHonorsTheGenerationFence(t *testing.T) {
 		t.Fatalf("ApproveDevice: %v", err)
 	}
 	f.registers(t, account, "pod-uid-1", "implementer-g1")
-	// One broker for each entry, each holding the ring as it stood before the activation.
 	stale := map[string]*exchangeFixture{}
 	for _, entry := range []string{"device authorization", "device code", "refresh", "exchange", "mint"} {
 		broker := f.replica(t)
@@ -216,7 +215,6 @@ func TestEveryIssuerCredentialStoreHonorsTheGenerationFence(t *testing.T) {
 		t.Fatalf("the refused refresh's presented token is active and never rotated = %t, %v; want true", redeemable, err)
 	}
 
-	// The refusing broker reads the new ring once its fence saw it replaced.
 	signer := f.secretOf(t, id)
 	testwait.Eventually(t, "the refusing broker to read the ring the activation committed", func() bool {
 		pinned, err := refreshing.store.PinIssuer(ctx)
@@ -292,8 +290,6 @@ func TestARotatedSecretKeepsLiveAccessAndRefreshTokens(t *testing.T) {
 		t.Fatalf("a refresh of the old key's refresh token right after the activation = %d %v, want 200 and an access token signed by %s", status, body, id)
 	}
 
-	// 120 s after the activation: every refresh token is past its 60 s, the new pair's too, and
-	// the machine login's launcher credential has lapsed.
 	f.endRefreshTokens(t)
 	if _, err := f.pool.Exec(ctx, `update launcher_credentials set expires_at = now() - interval '1 second' where id = $1`, credential); err != nil {
 		t.Fatalf("lapse the launcher credential: %v", err)
@@ -376,7 +372,6 @@ func TestARotationKeepsPendingDeviceCodes(t *testing.T) {
 	key := newKey(t)
 	deviceCode, userCode := f.authorize(t, key)
 	id := f.rotate(t)
-	// More than 60 s after the activation: the earlier login's tokens have all expired.
 	f.endRefreshTokens(t)
 	if _, err := f.pool.Exec(ctx, `update oauth_access_tokens set expires_at = now() - interval '1 second'`); err != nil {
 		t.Fatalf("end the access tokens: %v", err)

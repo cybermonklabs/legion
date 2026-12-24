@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "oplimit_test",
+    size = "small",
     srcs = ["oplimit_test.go"],
     embed = [":oplimit"],
 )

@@ -41,8 +41,6 @@ func toldRecordState(busy bool) workflow.State {
 	}
 }
 
-// startRetro enters task a's retro from its testing pass, waiting first for its agent when busy and
-// starting once the agent frees.
 func startRetro(t *testing.T, busy bool) (workflow.State, []workflow.Effect) {
 	t.Helper()
 	s := toldRecordState(busy)
@@ -69,9 +67,6 @@ func owesRetro(effects []workflow.Effect) bool {
 	return false
 }
 
-// A retro run that starts after waiting for its agent starts with no holds told, as doc.go's entry
-// rule says ("at its retro, T's RetroHeldTold empties, since a new run of the retro begins"), so a
-// hold in that run is told again.
 func TestBusyRetroStartEmptiesToldRecord(t *testing.T) {
 	next, effects := startRetro(t, true)
 	if !owesRetro(effects) || len(next.Tasks[0].RetroHeldTold) != 0 {
@@ -80,7 +75,6 @@ func TestBusyRetroStartEmptiesToldRecord(t *testing.T) {
 	}
 }
 
-// The same retro with a free agent starts at once with its told record emptied.
 func TestFreeRetroStartEmptiesToldRecord(t *testing.T) {
 	next, effects := startRetro(t, false)
 	if !owesRetro(effects) || len(next.Tasks[0].RetroHeldTold) != 0 {
