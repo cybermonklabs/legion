@@ -405,6 +405,9 @@ func (p *StoredPlan) PreparesAt(task string, place TaskPlace, givenPull PullRequ
 	if atStep && step.Type == plan.TypeImplementation {
 		return place.Position
 	}
+	if implementer := slices.IndexFunc(steps, func(step PlanStep) bool { return step.Role == string(claim.RoleImplementer) }); implementer >= 0 {
+		return implementer + 1
+	}
 	if first := slices.IndexFunc(steps, func(step PlanStep) bool { return step.Type == plan.TypeImplementation }); first >= 0 {
 		return first + 1
 	}

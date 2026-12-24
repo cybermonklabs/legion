@@ -412,16 +412,28 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 			return Standing{}, err
 		}
 	}
+	given := pull.given
+	if !pull.read && w.Stored && place.Kind == record.PlaceStep {
+		var err error
+		given, err = e.briefStartPull(ctx, tx, s, place)
+		if err != nil {
+			return Standing{}, err
+		}
+	}
 	pull, err := e.readTaskPull(ctx, tx, s, pull)
 	if err != nil {
 		return Standing{}, err
 	}
-	told, err := planToldOf(issue, s.plan, w.Task, place, pull.snapshot())
+	snapshot, hasOwn := pull.snapshot(), pull.row != nil
+	if given != nil {
+		snapshot, hasOwn = *given, given.Known && given.Number > 0
+	}
+	told, err := planToldOf(issue, s.plan, w.Task, place, snapshot)
 	if err != nil {
 		return Standing{}, err
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, pull.row)
-	told.hasOwnPull = pull.row != nil
+	told.hasOwnPull = hasOwn
 	pr := pull.row
 	if pull.first {
 		pr = nil
@@ -436,8 +448,25 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows 
 	return at, nil
 }
 
+func (e *Engine) briefStartPull(ctx context.Context, tx pgx.Tx, s TaskScope, place record.TaskPlace) (*record.PullRequestSnapshot, error) {
+	var run record.Run
+	var found bool
+	var err error
+	step := place.StepPlace(s.walk.Task)
+	if s.run.Place() == step {
+		run, found, err = e.store.Run(ctx, tx, s.run)
+	} else {
+		run, found, err = e.store.LatestRun(ctx, tx, s.issue.Key, step)
+	}
+	if err != nil || !found || run.Mark != record.RunOpen || run.Ref.Generation() != s.issue.Generation {
+		return nil, err
+	}
+	return &run.Entry.GivenPull, nil
+}
+
 type taskPull struct {
 	row     *record.PullRequest
+	given   *record.PullRequestSnapshot
 	read    bool
 	decided bool
 	legacy  bool
@@ -469,6 +498,9 @@ func (e *Engine) startPull(ctx context.Context, tx pgx.Tx, s TaskScope, pull tas
 }
 
 func (pull taskPull) snapshot() record.PullRequestSnapshot {
+	if pull.given != nil {
+		return *pull.given
+	}
 	if !pull.read || pull.legacy || pull.first && !pull.decided {
 		return record.PullRequestSnapshot{}
 	}
@@ -527,6 +559,7 @@ type planTold struct {
 	inputs                 map[string]string
 	inputRefs              map[string]string
 	implements             bool
+	hasImplementer         bool
 	preparesAt             int
 	legacyJoin             bool
 	hasOwnPull             bool
@@ -547,6 +580,9 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string, plac
 	if !told.prepares() {
 		return planTold{inputs: of.JoinedInputs}, nil
 	}
+	told.hasImplementer = slices.ContainsFunc(stored.Steps[task], func(step record.PlanStep) bool {
+		return step.Role == string(claim.RoleImplementer)
+	})
 	told.inputs, told.legacyJoin = of.JoinedInputs, of.JoinAttempt != 0
 	if len(told.inputs) == 0 {
 		told.inputs, _ = stored.JoinInputs(task)
@@ -738,7 +774,7 @@ func taskBranchStanding(issue record.Issue, workPhase phase.Phase, dir Workspace
 	at.branchInputs = startsFrom(needs, told.inputs, told.inputRefs)
 	if at.offer != "" {
 		at.offerCopy, at.offerKind = name, branchPrepareOffer
-		if !told.implements {
+		if !told.hasImplementer {
 			at.branchInputs += openPullRequestFrom(branch)
 		}
 	}

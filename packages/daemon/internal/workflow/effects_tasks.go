@@ -261,6 +261,9 @@ func (e *Engine) entryWork(ctx context.Context, tx pgx.Tx, s TaskScope, run reco
 	if err != nil {
 		return "", record.PullRequestSnapshot{}, err
 	}
+	if run.Ref != (record.StepRef{}) {
+		pull.given = &run.Entry.GivenPull
+	}
 	work, err := e.resumeTaskOn(ctx, tx, s, nil, pull)
 	return work, pull.snapshot(), err
 }

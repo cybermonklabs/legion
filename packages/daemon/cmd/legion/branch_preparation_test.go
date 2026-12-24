@@ -57,8 +57,10 @@ func TestABranchPushCredentialFollowsTheEffectiveGitConfiguration(t *testing.T) 
 		{name: "mirror remote", local: [][2]string{{"remote.origin.mirror", "true"}}, push: []string{"origin", branch}},
 		{name: "on-demand submodule pushes", local: [][2]string{{"push.recurseSubmodules", "on-demand"}}, push: []string{"origin", branch}},
 		{name: "inherited submodule recursion", local: [][2]string{{"submodule.recurse", "true"}}, push: []string{"origin", branch}},
+		{name: "local submodule recursion overrides global check", global: "[push]\n\trecurseSubmodules = check\n", local: [][2]string{{"submodule.recurse", "true"}}, push: []string{"origin", branch}},
 		{name: "malformed config", global: "[push\n", push: []string{"origin", branch}},
 		{name: "no-follow-tags overrides config", global: "[push]\n\tfollowTags = true\n", push: []string{"--no-follow-tags", "origin", "HEAD"}, want: branch},
+		{name: "local false overrides global follow tags", global: "[push]\n\tfollowTags = true\n", local: [][2]string{{"push.followTags", "false"}}, push: []string{"origin", "HEAD"}, want: branch},
 		{name: "no submodule recursion overrides config", local: [][2]string{{"push.recurseSubmodules", "on-demand"}}, push: []string{"--recurse-submodules=no", "origin", branch}, want: branch},
 		{name: "current default", local: [][2]string{{"push.default", "current"}}, push: []string{"origin"}, want: branch},
 	} {
@@ -85,6 +87,39 @@ func TestABranchPushCredentialFollowsTheEffectiveGitConfiguration(t *testing.T) 
 			}
 		})
 	}
+	t.Run("the pod wrapper selects after removing its include", func(t *testing.T) {
+		t.Parallel()
+		work, home := t.TempDir(), t.TempDir()
+		run := fixturegit.Isolated(t, home)
+		run.Run(work, git, "init", "-q", "--initial-branch="+branch)
+		run.Run(work, git, "commit", "-q", "--allow-empty", "-m", "Prepare the task")
+		run.Run(work, git, "remote", "add", "origin", "https://github.com/"+repo)
+		included := filepath.Join(home, "pod.gitconfig")
+		if err := os.WriteFile(included, []byte("[push]\n\tdefault = matching\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		marker, err := json.Marshal([]string{included})
+		if err != nil {
+			t.Fatal(err)
+		}
+		run = run.With("GH_CONFIG_DIR="+dir, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=include.path",
+			"GIT_CONFIG_VALUE_0="+included, workspace.PodGitIncludesEnv+"="+string(marker))
+		args := []string{"-C", work, "push", "origin"}
+		if got := envValue(gitBranchPushEnvironment(testwait.Context(t), git, args, 2, run.Env), ghconfig.GitPushCredentialEnv); got != "" {
+			t.Fatalf("push with the pod include still installed selects %q, want the ordinary credential", got)
+		}
+		downstream := filepath.Join(home, "git")
+		script := "#!/bin/sh\nif [ \"$3\" = push ]; then\n" +
+			"printf '%s\\n' \"${" + ghconfig.GitPushCredentialEnv + "-unset}\"\n" +
+			"else\nexec " + shellprefix.Literal(git) + " \"$@\"\nfi\n"
+		if err := execfile.Write(downstream, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		run = run.With(legionCopyEnviron()...).With(testMainEnv + "=1")
+		if got := run.Run(work, slices.Concat([]string{legionCopy(t), "git", "--real", downstream, "--"}, args)...); got != branch {
+			t.Fatalf("the pod wrapper selected %q after removing its include, want %q", got, branch)
+		}
+	})
 }
 
 func TestABranchPreparingWorkerUsesTheImplementAppThroughTheShippedWrappers(t *testing.T) {

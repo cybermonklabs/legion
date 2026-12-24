@@ -2,11 +2,9 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 
@@ -108,13 +106,12 @@ func gitBranchPushEnvironment(ctx context.Context, git string, args []string, su
 	if !explicit {
 		dst = src
 		if src == "HEAD" || src == "@" {
-			cmd := exec.CommandContext(ctx, git, slices.Concat(args[:sub], []string{"symbolic-ref", "--short", "HEAD"})...)
-			cmd.Env = env
-			out, err := cmd.Output()
+			reader := gitReader{ctx: ctx, path: git, globals: args[:sub], env: env}
+			out, err := reader.output("", "symbolic-ref", "--short", "HEAD")
 			if err != nil {
 				return env
 			}
-			dst = strings.TrimSpace(string(out))
+			dst = strings.TrimSpace(out)
 		}
 	}
 	if dst != credential.Branch && dst != "refs/heads/"+credential.Branch {
@@ -130,71 +127,35 @@ func gitPushConfigAllowsPreparation(ctx context.Context, git string, globals, en
 	if i := slices.IndexFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "GIT_CONFIG=") }); i >= 0 {
 		env = slices.Concat(env[:i], env[i+1:])
 	}
-	config := func(args ...string) (string, bool) {
-		cmd := exec.CommandContext(ctx, git, slices.Concat(globals, []string{"config", "--null"}, args)...)
-		cmd.Env = env
-		out, err := cmd.Output()
-		if err == nil {
-			return string(out), true
-		}
-		var exit *exec.ExitError
-		return "", errors.As(err, &exit) && exit.ExitCode() == 1
-	}
+	reader := gitReader{ctx: ctx, path: git, globals: globals, env: env}
 	if !push.noFollowTags {
-		if value, ok := config("--type=bool", "--get", "push.followTags"); !ok || value != "" && value != "false\x00" {
+		if value, found, err := reader.config("push.followTags", "--type=bool"); err != nil || found && value != "false" {
 			return false
 		}
 	}
-	if mappings, ok := config("--get-regexp", `^remote\..*\.push$`); !ok || mappings != "" {
+	if _, found, err := reader.configOutput("--name-only", "--get-regexp", `^remote\..*\.push$`); err != nil || found {
 		return false
 	}
-	mirrors, ok := config("--type=bool", "--get-regexp", `^remote\..*\.mirror$`)
-	if !ok {
+	mirrors, err := reader.configEntries(`^remote\..*\.mirror$`, "--type=bool")
+	if err != nil {
 		return false
 	}
-	var enabled map[string]struct{}
-	for item := range strings.SplitSeq(strings.TrimSuffix(mirrors, "\x00"), "\x00") {
-		if item == "" {
-			continue
-		}
-		split := strings.LastIndexByte(item, '\n')
-		if split < 0 {
+	for _, value := range mirrors {
+		if value != "false" {
 			return false
 		}
-		key := item[:split]
-		switch item[split+1:] {
-		case "true":
-			if enabled == nil {
-				enabled = make(map[string]struct{})
-			}
-			enabled[key] = struct{}{}
-		case "false":
-			delete(enabled, key)
-		default:
-			return false
-		}
-	}
-	if len(enabled) != 0 {
-		return false
 	}
 	if !push.noSubmodules {
-		value, ok := config("--get", "push.recurseSubmodules")
-		if !ok {
+		if value, found, err := reader.config("push.recurseSubmodules"); err != nil || found && value != "no" && value != "check" {
 			return false
 		}
-		switch value {
-		case "":
-			if value, ok := config("--type=bool", "--get", "submodule.recurse"); !ok || value != "" && value != "false\x00" {
-				return false
-			}
-		case "no\x00", "check\x00":
-		default:
+		if value, found, err := reader.config("submodule.recurse", "--type=bool"); err != nil || found && value != "false" {
 			return false
 		}
 	}
 	if !explicit {
-		value, ok := config("--get", "push.default")
-		return ok && (value == "" || value == "simple\x00" || value == "current\x00")
+		value, found, err := reader.config("push.default")
+		return err == nil && (!found || value == "simple" || value == "current")
 	}
 	return true
 }

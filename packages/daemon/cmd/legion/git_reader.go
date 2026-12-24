@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"path/filepath"
@@ -12,13 +13,18 @@ import (
 )
 
 type gitReader struct {
+	ctx     context.Context
 	path    string
 	globals []string
 	env     []string
 }
 
 func (g gitReader) command(args ...string) *exec.Cmd {
-	cmd := exec.Command(g.path, args...)
+	ctx := g.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cmd := exec.CommandContext(ctx, g.path, args...)
 	cmd.Env = g.env
 	return cmd
 }
@@ -57,14 +63,39 @@ func (g gitReader) atLeast(major, minor int) bool {
 }
 
 func (g gitReader) config(name string, typ ...string) (value string, found bool, err error) {
-	out, err := g.output("", slices.Concat([]string{"config"}, typ, []string{"--get", name})...)
+	out, found, err := g.configOutput(slices.Concat(typ, []string{"--get", name})...)
+	return strings.TrimSuffix(out, "\n"), found, err
+}
+
+func (g gitReader) configOutput(args ...string) (string, bool, error) {
+	out, err := g.output("", append([]string{"config"}, args...)...)
 	if procgroup.Ended(err).ExitedWith(1) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, err
 	}
-	return strings.TrimSuffix(out, "\n"), true, nil
+	return out, true, nil
+}
+
+func (g gitReader) configEntries(pattern string, typ ...string) (map[string]string, error) {
+	out, found, err := g.configOutput(slices.Concat([]string{"--null"}, typ, []string{"--get-regexp", pattern})...)
+	if err != nil || !found {
+		return nil, err
+	}
+	values, ok := strings.CutSuffix(out, "\x00")
+	if !ok {
+		return nil, fmt.Errorf("git config did not terminate its entries for %s", pattern)
+	}
+	entries := make(map[string]string)
+	for item := range strings.SplitSeq(values, "\x00") {
+		split := strings.LastIndexByte(item, '\n')
+		if split < 0 {
+			return nil, fmt.Errorf("git config did not print a value for %s", pattern)
+		}
+		entries[item[:split]] = item[split+1:]
+	}
+	return entries, nil
 }
 
 type commitText struct {

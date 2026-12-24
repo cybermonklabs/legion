@@ -478,7 +478,7 @@ func TestACustomImplementationStepRegistersReturnsAndFinishesItsTask(t *testing.
 	t.Parallel()
 	r := newTasksRig(t, false)
 	const builderRole = "builder"
-	const role = ":::plan_role{#builder type=\"implementation\"}\nBuild the task's work, commit and push it, and open its pull request.\n:::\n\n"
+	const role = ":::plan_role{#builder type=\"implementation\"}\nBuild the task's work, commit and push it.\n:::\n\n"
 	plan := tasksPlan{
 		order: []string{"a", "b"},
 		needs: map[string][]string{"b": {"a"}},
@@ -504,6 +504,9 @@ func TestACustomImplementationStepRegistersReturnsAndFinishesItsTask(t *testing.
 		if !strings.Contains(step.text, "`legion working-copy --branch "+step.branch) {
 			t.Fatalf("b's builder was not given branch preparation: %q", step.text)
 		}
+		if !strings.Contains(step.text, "`gh pr create --head "+step.branch+"`") {
+			t.Fatalf("b's builder was not told to open the pull request: %q", step.text)
+		}
 		r.inPod(step.dir, "fetch", "--quiet", "origin")
 		r.mergeTaskInputs(step)
 		if err := os.WriteFile(filepath.Join(r.local(r.key, step.dir), "b.txt"), []byte(text+"\n"), 0o600); err != nil {
@@ -511,17 +514,12 @@ func TestACustomImplementationStepRegistersReturnsAndFinishesItsTask(t *testing.
 		}
 		r.inPod(step.dir, "add", "b.txt")
 		r.inPod(step.dir, "commit", "--quiet", "-m", text)
-		r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
-		head := r.inPod(step.dir, "rev-parse", "HEAD")
-		if got := r.repo.Head(t, step.branch); got != head || !r.ancestor(r.lasts["a"], head) {
-			t.Fatalf("b's remote head is %s, want %s containing a at %s", got, head, r.lasts["a"])
+		head := r.pushTaskBranch(c, step)
+		if !r.ancestor(r.lasts["a"], head) {
+			t.Fatalf("b's remote head %s lacks a at %s", head, r.lasts["a"])
 		}
-		if r.openPullOf(step.branch) == 0 {
-			var opened struct{ Number int }
-			r.hub(string(c.token), http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{
-				"title": r.key + ": b", "head": step.branch, "base": "main", "body": "Dispatch: " + r.key,
-			}, http.StatusCreated, &opened)
-			r.waitProcessed(fmt.Sprintf("%s-pr-%d-opened", r.cfg.Project, opened.Number))
+		if number, opened := r.openTaskPullIfMissing(c, step); opened {
+			r.waitProcessed(fmt.Sprintf("%s-pr-%d-opened", r.cfg.Project, number))
 		}
 		status, body := r.complete(c, api.HandoffCompleteRequest{Summary: text, Verdict: "pass", Commit: head})
 		if status != http.StatusOK {
@@ -667,24 +665,15 @@ func (r *tasksRig) preparedByItsFirstStep(c *stepClaimant, step taskStep) {
 	r.inPod(step.dir, "fetch", "--quiet", "origin")
 	r.inPod(step.dir, "merge", "--quiet", "--ff-only", "origin/"+step.branch)
 	r.mergeTaskInputs(step)
-	r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
-	head := r.inPod(step.dir, "rev-parse", "HEAD")
-	if remote := r.repo.Head(r.t, step.branch); remote != head {
-		r.t.Fatalf("GitHub holds %s at %s after %s pushed %s", step.branch, remote, c.token, head)
-	}
+	r.pushTaskBranch(c, step)
 	wantOpener := "agent-of-" + string(c.token)
-	opened := r.openPullOf(step.branch) == 0
-	if opened {
-		r.hub(string(c.token), http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
-			"head": step.branch, "base": "main", "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
-	}
-	var seen, number int
+	number, opened := r.openTaskPullIfMissing(c, step)
+	seen := 0
 	for _, pull := range r.repo.PullRequests() {
 		if pull.Head != step.branch || pull.State != "open" {
 			continue
 		}
 		seen++
-		number = pull.Number
 		if pull.Base != "main" || pull.OpenedWith != wantOpener {
 			r.t.Fatalf("the pull request #%d of %s is against %s, opened with %q: want against main, opened by %s", pull.Number, step.task, pull.Base, pull.OpenedWith, wantOpener)
 		}

@@ -31,6 +31,75 @@ func textEngine() *Engine {
 	return engine
 }
 
+func TestAResumedStepUsesThePullRequestItsStartSawForPreparation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		startHadPull bool
+	}{
+		{name: "a pull request bound after start"},
+		{name: "the pull request left the record after start", startHadPull: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := textEngine()
+			root := stepRootIssue(t, pool, joinTextKey, phase.Reviewing, 1)
+			branch := claim.TaskBranch(root.Key, "b")
+			seedKeyed(t, pool, root.Key, root.Generation,
+				keyedTask{id: "a", steps: []string{"implementer"}, state: record.TaskPassed, place: stepPlace(1)},
+				keyedTask{id: "b", steps: []string{"planner", "reviewer"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(2)})
+			seedTaskBranch(t, pool, root.Key, "b", branch)
+			pull := record.PullRequest{Issue: root.Key, Generation: int64(root.Generation), Task: "b", Repo: root.GitHubRepo, Number: 72,
+				Branch: branch, Base: "main", HeadSHA: "head-b", State: record.PullRequestOpen, Failing: []string{}}
+			bind := func() {
+				t.Helper()
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					return record.NewStore().PutPullRequest(t.Context(), tx, pull)
+				})
+			}
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return record.NewStore().SetJoinedHeads(t.Context(), tx, root.Key, root.Generation, "b", "", map[string]string{"a": "input-head"})
+			})
+			given := record.PullRequestSnapshot{Known: true}
+			if tc.startHadPull {
+				bind()
+				given.Repo, given.Number = pull.Repo, pull.Number
+			}
+			ref := stepPlace(2).StepPlace("b")
+			seedRunAt(t, pool, root.Key, root.Generation, ref, claim.Token(treeRoleToken(t, root.Key, claim.RoleReviewer)),
+				record.RunEntry{Entry: 1, GivenPull: given}, stepClock, true)
+			if tc.startHadPull {
+				execSQL(t, pool, `delete from pull_requests where repo = $1 and number = $2`, pull.Repo, pull.Number)
+			} else {
+				bind()
+			}
+			onTask(t, pool, engine, root.Key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+				current, err := engine.scopePullRequestRow(ctx, tx, s)
+				if err != nil {
+					return err
+				}
+				if (current == nil) != tc.startHadPull {
+					t.Fatalf("reviewer's current pull request = %+v; want it to differ from the recorded start", current)
+				}
+				brief, err := engine.ResumeTask(ctx, tx, s.of(claim.RoleReviewer))
+				if err != nil {
+					return err
+				}
+				if tc.startHadPull {
+					holds(t, "reviewer", brief, "Open this task's working copy")
+					lacks(t, "reviewer", brief, "`legion working-copy --branch", "`gh pr create", "Merge each listed commit")
+				} else {
+					holds(t, "reviewer", brief, "`legion working-copy --branch "+branch+" --from input-head`")
+					holds(t, "reviewer", brief, "Merge each listed commit")
+					holds(t, "reviewer", brief, "`gh pr create --head "+branch+"`")
+				}
+				return nil
+			})
+		})
+	}
+}
+
 func lastStart(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) string {
 	t.Helper()
 	starts := roleStartsOf(t, pool, key, role)
@@ -273,6 +342,19 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 	holds(t, "critic", critic, `git -C "$LEGION_WORKSPACE" show <revision>`)
 	lacks(t, "critic", critic, newer, "legion/LEGION-208.b", "legion working-copy", "workspace add",
 		"git/refs", "Merge each listed commit", "push the result")
+
+	t.Run("the critic follows a custom implementation step", func(t *testing.T) {
+		stored := wordsPlan(t, map[string]string{"a": "implementer", "b": "coder critic implementer reviewer"},
+			textTask{id: "a"}, textTask{id: "b", needs: []string{"a"}})
+		stored.Version.Source = record.PlanSourceOwner
+		stored.Tasks[0].State, stored.Tasks[0].PassedHead = record.TaskPassed, newer
+		stored.Tasks[1].JoinedInputs = map[string]string{"a": pinned}
+		stored.Steps["b"][0].Type, stored.Steps["b"][1].Type = plan.TypeImplementation, plan.TypeReview
+		brief := branchOfferText(t, issue, stored, stepPlace(2))
+		taskAfterCopyOffer(t, "critic", brief, issueCopy, "Use the issue's working copy for read-only inspection.")
+		holds(t, "critic", brief, "Input revisions: a at `"+pinned+"`.")
+		lacks(t, "critic", brief, newer, "legion/LEGION-208.b", "legion working-copy", "workspace add", "push the result")
+	})
 
 	if out, err := l.Shell(`git -C "$LEGION_WORKSPACE" cat-file -e ` + pinned); err == nil {
 		t.Fatalf("pinned input is already local before the fetch: %s", out)
