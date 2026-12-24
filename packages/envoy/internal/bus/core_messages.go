@@ -116,9 +116,9 @@ func (c *Client) AwaitPublication(ctx context.Context, subject string) (<-chan s
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return nil, nil, named(err)
 	}
-	watch, read := c.watchConnectionWithin(ctx)
-	if !read {
-		return nil, nil, named(reconnectWaitEnded(ctx))
+	watch, err := c.watchConnectionWithin(ctx)
+	if err != nil {
+		return nil, nil, named(err)
 	}
 	conn := watch.conn
 	lost, release := watch.bound(context.Background())

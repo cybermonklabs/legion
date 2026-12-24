@@ -59,14 +59,17 @@ envoy_packages=(
   internal/testnats/cmd/loopbackhost
   internal/testnats/cmd/natsd
   internal/topology
-  internal/topology/realhub
   internal/weborigin
   listenerwire
   listenfd
   mergegroupcancel
+  natscensus
   natsconn
   natscred
   natsgrant
+  natslayout
+  natslayout/reviewed
+  natslayout/verify
   natsurl
   natsversion
   natsversion/cmd/natsfloor
@@ -80,6 +83,7 @@ envoy_packages=(
 infra_packages=(
   aws
   aws/rendering
+  barrierread
   buckets
   cmd/envoy-infra
   cmd/pulumi-resource-envoy-infra
@@ -95,6 +99,7 @@ infra_packages=(
   routes
   seed
   topology
+  topology/realhub
 )
 
 # go list -e reads a package with no Go file as an empty package, so a listed package that a move
@@ -137,7 +142,7 @@ golangci="$scratch/golangci-lint"
 GOWORK=off GOFLAGS='' go -C "$pinned_module" build -o "$golangci" github.com/golangci/golangci-lint/v2/cmd/golangci-lint ||
   refuse "go build of golangci-lint from $pinned_module failed"
 
-# List both tag sets so a test loaded only by odatrace is still checked without
+# List each tag set so a test loaded only by odatrace or by hubruletest is still checked without
 # asking golangci-lint to load a package under tags that select no Go files.
 list() {
   local tags=$1 module=$2
@@ -151,6 +156,8 @@ list natslive,race packages/envoy/infra "${infra_packages[@]}" >"$scratch/infra-
   refuse "go list of packages/envoy/infra's in-scope packages under natslive,race failed"
 list odatrace,race packages/envoy "${envoy_packages[@]}" >"$scratch/envoy-odatrace" ||
   refuse "go list of packages/envoy's in-scope packages under odatrace,race failed"
+list hubruletest,race packages/envoy "${envoy_packages[@]}" >"$scratch/envoy-hubruletest" ||
+  refuse "go list of packages/envoy's in-scope packages under hubruletest,race failed"
 
 patterns() {
   local module=$1 listing=$2
@@ -163,14 +170,19 @@ mapfile -t odatrace_patterns < <(
   comm -13 <(sed -n 's/^file //p' "$scratch/envoy-natslive" | sort) <(sed -n 's/^file //p' "$scratch/envoy-odatrace" | sort) |
     sed "s|^$root/packages/envoy/|./|; s|/[^/]*$||" | sort -u
 )
+# The hubruletest pass reads each package with a test file only hubruletest,race loads.
+mapfile -t hubruletest_patterns < <(
+  comm -13 <(sed -n 's/^file //p' "$scratch/envoy-natslive" "$scratch/envoy-odatrace" | sort -u) <(sed -n 's/^file //p' "$scratch/envoy-hubruletest" | sort) |
+    sed "s|^$root/packages/envoy/|./|; s|/[^/]*$||" | sort -u
+)
 
 status=0
 
 for package in "${envoy_packages[@]}"; do git ls-files -- ":(glob)packages/envoy/$package/*_test.go"; done >"$scratch/tracked"
 for package in "${infra_packages[@]}"; do git ls-files -- ":(glob)packages/envoy/infra/$package/*_test.go"; done >>"$scratch/tracked"
-sed -n "s|^file $root/||p" "$scratch/envoy-natslive" "$scratch/infra-natslive" "$scratch/envoy-odatrace" | sort -u >"$scratch/loaded"
+sed -n "s|^file $root/||p" "$scratch/envoy-natslive" "$scratch/infra-natslive" "$scratch/envoy-odatrace" "$scratch/envoy-hubruletest" | sort -u >"$scratch/loaded"
 while IFS= read -r file; do
-  echo "::error file=$file::this in-scope test file is behind a build constraint that neither natslive,race nor odatrace,race satisfies on Linux, so the sleep pass cannot read it; give it a constraint one of them satisfies, or add a pass for its tags to $self"
+  echo "::error file=$file::this in-scope test file is behind a build constraint that none of natslive,race, odatrace,race and hubruletest,race satisfies on Linux, so the sleep pass cannot read it; give it a constraint one of them satisfies, or add a pass for its tags to $self"
   status=1
 done < <(sort -u "$scratch/tracked" | comm -23 - "$scratch/loaded")
 
@@ -194,6 +206,11 @@ else
     echo "::error file=$self::packages/envoy/scripts/forced-order.sh -prepare printed '${prepared:-}', not GOWORK=<file>, so the odatrace test files cannot be loaded"
     status=1
   fi
+fi
+if [ "${#hubruletest_patterns[@]}" -eq 0 ]; then
+  echo "check-test-sleeps-since-base.sh: no in-scope package of packages/envoy has a test file only hubruletest,race loads, so no hubruletest pass runs"
+else
+  pass hubruletest,race packages/envoy .golangci-test-sleep.yml "${hubruletest_patterns[@]}"
 fi
 
 exit "$status"

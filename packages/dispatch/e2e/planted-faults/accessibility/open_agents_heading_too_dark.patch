@@ -5,11 +5,15 @@ same in dark.
 
 --- a/packages/dispatch/web/src/features/agent-view/OpenAgentsColumn.tsx
 +++ b/packages/dispatch/web/src/features/agent-view/OpenAgentsColumn.tsx
-@@ -489,3 +489,6 @@
+@@ -485,7 +485,10 @@
+     const contents = (
+       <>
          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 px-2 pb-2">
 -          <h2 className="text-sm font-semibold">Open agents</h2>
-+          {/* Planted fault (INFRA-8839 B5): the Open agents heading is too dark to read on the rail. */}
++          {}
 +          <h2 className="text-sm font-semibold" style={{ color: "#1e293b" }}>
 +            Open agents
 +          </h2>
            <button
+             aria-label={compact ? "Close open agents" : "Collapse open agents"}
+             className={BUTTON}

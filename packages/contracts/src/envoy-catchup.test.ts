@@ -46,7 +46,10 @@ import {
   CATCHUP_SLOT_LATCH_MAX_BYTES,
   CATCHUP_SLOT_RECORD_MAX_BYTES,
   CATCHUP_SLOTS_MAX,
+  CATCHUP_TAIL_CHALLENGE_MAX_BYTES,
   CATCHUP_TAIL_REGISTRATION_MAX_BYTES,
+  CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES,
+  CATCHUP_TEXTS_DIGESTS_MAX,
   CATCHUP_VERBS,
   catchupBudgetKeyDigest,
   catchupDeadLetterDedupeKey,
@@ -83,6 +86,7 @@ import {
   decodeCatchupChained,
   decodeCatchupFollowerIndex,
   decodeCatchupPatternIndex,
+  decodeCatchupTextsAnswer,
   decodeCatchupTopicText,
   encodeCatchup,
   encodeCatchupAuthorityParts,
@@ -810,6 +814,24 @@ test("the largest legal context values encode within v62's sizes, and one past a
   });
   const added = answer.length - "}}".length - answer.indexOf(',"registration":');
   expect(added).toBeLessThanOrEqual(CATCHUP_TAIL_REGISTRATION_MAX_BYTES);
+  const withSet = encodeCatchup("CatchupTailAnswer", {
+    request_id: id,
+    result: {
+      ...tail,
+      registration: {
+        ...registration,
+        registration_set: true,
+        newest_change: id,
+        transfer: { id, start: JSON_SEQUENCE_MAX, floor_unknown: false },
+        accepted: digests(CATCHUP_LIMITS.topics),
+        session_transfer: id,
+        follows: digests(CATCHUP_LIMITS.topics),
+      },
+    },
+  });
+  const setAdded = withSet.length - "}}".length - withSet.indexOf(',"registration":');
+  expect(setAdded).toBe(34961);
+  expect(setAdded).toBeLessThanOrEqual(CATCHUP_TAIL_REGISTRATION_SET_MAX_BYTES);
   const binding = largestBinding();
   expect(encodeEnvoyContextBinding(binding).length).toBeLessThanOrEqual(
     ENVOY_CONTEXT_BINDING_MAX_BYTES
@@ -818,6 +840,26 @@ test("the largest legal context values encode within v62's sizes, and one past a
   expect(encodeEnvoyContextChallenge(challenge).length).toBeLessThanOrEqual(
     ENVOY_CONTEXT_CHALLENGE_MAX_BYTES
   );
+  const flagged = encodeCatchup("CatchupTailAnswer", {
+    request_id: id,
+    challenge: {
+      ...challenge,
+      registration_set: true,
+      session_transfer: id,
+      transfer: { id, start: JSON_SEQUENCE_MAX, floor_unknown: false },
+      accepted: digests(CATCHUP_LIMITS.topics),
+    },
+  });
+  expect(utf8Bytes(JSON.stringify(JSON.parse(flagged).challenge))).toBe(17967);
+  const challengeRoom = CATCHUP_TAIL_CHALLENGE_MAX_BYTES - 17967;
+  const paddedChallenge = flagged.replace(
+    ',"registration_set":',
+    `,${" ".repeat(challengeRoom)}"registration_set":`
+  );
+  expect(() => decodeCatchup("CatchupTailAnswer", paddedChallenge)).not.toThrow();
+  expect(() =>
+    decodeCatchup("CatchupTailAnswer", paddedChallenge.replace('"v":1,', '"v":1, '))
+  ).toThrow();
 });
 
 // Catch-up's marker on the key served is the one field served_at: with nine fraction digits it
@@ -960,6 +1002,7 @@ test("the largest registration request encodes to CATCHUP_REQUEST_MAX_BYTES", ()
     ...register,
     topics,
     start: JSON_SEQUENCE_MAX,
+    expects_change: register.change,
     acknowledges: binding,
   });
   expect(request.length).toBe(CATCHUP_REQUEST_MAX_BYTES);
@@ -971,6 +1014,7 @@ test("the largest registration request encodes to CATCHUP_REQUEST_MAX_BYTES", ()
       f: false,
     })),
     parts: JSON_SEQUENCE_MAX,
+    expects_change: register.change,
     acknowledges: binding,
   });
   expect(manifest.length).toBeLessThanOrEqual(ENVOY_CONTEXT_MANIFEST_MAX_BYTES);
@@ -1794,6 +1838,158 @@ test("a leading copy and its pass record decode to the same decided fields", () 
     expect({ name, decided: { ...copyLink.record, predecessor_seq: 0 } }).toEqual({
       name,
       decided: { ...passLink.record, predecessor_seq: 0 },
+    });
+  }
+});
+
+test("a context hold encodes within its stated bytes", () => {
+  const raw = encodeCatchup("CatchupContextHold", { r: "ffffffffffffffff", a: "ffffffffffffffff" });
+  expect(raw).toBe('{"r":"ffffffffffffffff","a":"ffffffffffffffff"}');
+  expect(utf8Bytes(raw)).toBe(47);
+  const file = vectors<VectorRow>("CatchupContextHold");
+  for (const row of file.valid) {
+    expect(
+      encodeCatchup("CatchupContextHold", decodeCatchup("CatchupContextHold", row.value))
+    ).toBe(row.encoded ?? row.value);
+  }
+  for (const row of file.refused) {
+    expect(() => decodeCatchup("CatchupContextHold", row.value), row.name).toThrow();
+  }
+});
+
+test("a context byte budget encodes within its stated bytes", () => {
+  expect(
+    utf8Bytes(
+      encodeCatchup("CatchupContextByteBudget", {
+        b: 20157440,
+        t: 9999999999999,
+        n: "ffffffffffffffff",
+      })
+    )
+  ).toBe(55);
+  expect(
+    utf8Bytes(
+      encodeCatchup("CatchupContextByteBudget", {
+        b: -264448,
+        t: 9999999999999,
+        n: "ffffffffffffffff",
+      })
+    )
+  ).toBe(54);
+  const file = vectors<VectorRow>("CatchupContextByteBudget");
+  for (const row of file.valid) {
+    expect(
+      encodeCatchup(
+        "CatchupContextByteBudget",
+        decodeCatchup("CatchupContextByteBudget", row.value)
+      )
+    ).toBe(row.encoded ?? row.value);
+  }
+  for (const row of file.refused) {
+    expect(() => decodeCatchup("CatchupContextByteBudget", row.value), row.name).toThrow();
+  }
+});
+
+// A texts request takes 1 and 64 distinct digests. The largest texts answer is 64 texts of
+// CATCHUP_LIMITS.topic_bytes, each JSON-escaped to twice its bytes, which encodes below NATS's
+// 1 MiB payload and decodes against its request; a result of 64 texts and 64 missing digests, the
+// most each list holds, which no request's decoder takes, stays below it too. A request of 0
+// digests, of 65 or of one digest twice is refused, and so is an empty texts or a result with
+// neither list. listenerwire/catchup_live_test.go builds the same requests and answers.
+test("texts requests are bounded and the largest texts answer fits one message", () => {
+  const texts = Array.from({ length: CATCHUP_TEXTS_DIGESTS_MAX }, (_, i) => {
+    const prefix = `notifications.${i.toString().padStart(2, "0")}`;
+    return prefix + '"'.repeat(CATCHUP_LIMITS.topic_bytes - prefix.length);
+  });
+  const digests = texts.map(envoyTopicDigest);
+  const request_id = "f".repeat(32);
+  const one = encodeCatchup("CatchupTextsRequest", { request_id, digests: digests.slice(0, 1) });
+  expect(decodeCatchup("CatchupTextsRequest", one).digests).toEqual(digests.slice(0, 1));
+  const request = decodeCatchup(
+    "CatchupTextsRequest",
+    encodeCatchup("CatchupTextsRequest", { request_id, digests })
+  );
+  expect(request.digests).toEqual(digests);
+  expect(() => encodeCatchup("CatchupTextsRequest", { request_id, digests: [] })).toThrow();
+  const answer = encodeCatchup("CatchupTextsAnswer", { request_id, result: { texts } });
+  expect(utf8Bytes(answer)).toBeLessThan(1 << 20);
+  expect(decodeCatchupTextsAnswer(answer, request)).toEqual({ request_id, result: { texts } });
+  const gone = encodeCatchup("CatchupTextsAnswer", { request_id, result: { missing: digests } });
+  expect(decodeCatchupTextsAnswer(gone, request)).toEqual({
+    request_id,
+    result: { missing: digests },
+  });
+  const both = encodeCatchup("CatchupTextsAnswer", {
+    request_id,
+    result: { texts, missing: digests },
+  });
+  expect(utf8Bytes(both)).toBeLessThan(1 << 20);
+  expect(() => decodeCatchupTextsAnswer(both, request)).toThrow();
+  expect(() =>
+    encodeCatchup("CatchupTextsRequest", { request_id, digests: [...digests, "f".repeat(64)] })
+  ).toThrow();
+  expect(() =>
+    encodeCatchup("CatchupTextsRequest", {
+      request_id,
+      digests: [...digests.slice(0, 1), ...digests.slice(0, 1)],
+    })
+  ).toThrow();
+  expect(() =>
+    encodeCatchup("CatchupTextsAnswer", { request_id, result: { texts: [] } })
+  ).toThrow();
+  expect(() => encodeCatchup("CatchupTextsAnswer", { request_id, result: {} })).toThrow();
+});
+
+/** A texts answer of testdata/catchup/CatchupTextsAnswer.json paired with the request it answers,
+ *  and for a refused one the end of its refusal where the row names it. */
+interface TextsAnswerRow {
+  name: string;
+  request: string;
+  value: string;
+  reason?: string;
+}
+
+// The texts answers paired with their requests, which listenerwire/catchup_live_test.go runs too:
+// each valid one decodes against its request, as text and as bytes, to the value decodeCatchup
+// reads, and they hold a result of texts alone, one of missing alone and one of both; each refused
+// one is refused, for its reason where its row names one: an empty texts, an empty missing,
+// neither, a missing digest the request did not name, a text or a missing digest not at its place,
+// a digest answered twice or not at all, and another request's answer.
+test("every texts answer vector decodes against the request it answers", () => {
+  const file = vectors("CatchupTextsAnswer") as Vectors & {
+    answers: TextsAnswerRow[];
+    answer_refusals: TextsAnswerRow[];
+  };
+  const forms = new Set<string>();
+  for (const row of file.answers) {
+    const request = decodeCatchup("CatchupTextsRequest", row.request);
+    const want = decodeCatchup("CatchupTextsAnswer", row.value);
+    expect({ name: row.name, answer: decodeCatchupTextsAnswer(row.value, request) }).toEqual({
+      name: row.name,
+      answer: want,
+    });
+    expect(decodeCatchupTextsAnswer(textBytes(row.value), request)).toEqual(want);
+    if ("result" in want) {
+      forms.add(`texts ${"texts" in want.result}, missing ${"missing" in want.result}`);
+    }
+  }
+  expect([...forms].sort()).toEqual([
+    "texts false, missing true",
+    "texts true, missing false",
+    "texts true, missing true",
+  ]);
+  expect(file.answer_refusals.length).toBeGreaterThanOrEqual(10);
+  for (const row of file.answer_refusals) {
+    const request = decodeCatchup("CatchupTextsRequest", row.request);
+    let refusal: string | undefined;
+    try {
+      decodeCatchupTextsAnswer(row.value, request);
+    } catch (error) {
+      refusal = (error as Error).message;
+    }
+    expect({ name: row.name, refused: refusal?.endsWith(row.reason ?? "") ?? false }).toEqual({
+      name: row.name,
+      refused: true,
     });
   }
 });

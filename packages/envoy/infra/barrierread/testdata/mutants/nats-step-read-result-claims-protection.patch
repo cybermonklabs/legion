@@ -1,0 +1,23 @@
+# nats-step-read-result-claims-protection: the step's read's pass returns a value that claims effective protection.
+# package: ./infra/barrierread/
+# must fail: TestTheReadsReturnPrerequisitesOnly/step-read
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -39,6 +39,8 @@
+ // effective flow-control protection; that needs the post-apply proof the held command owns.
+ const PrerequisitesOnly Authority = "prerequisites_only"
+ 
++const EffectiveProtection Authority = "effective_protection"
++
+ // Result is what a read that passes returns: its authority, and the role-lease keys every static
+ // user was held to refuse, which only the barrier read with RoleLeaseKeys holds them to.
+ type Result struct {
+@@ -257,7 +259,7 @@
+ 	if err := atOrAfterFloor(ctx, rel, in.AuthFloor, commit, RuleRenderReleaseBeforeFloor, tag, "the render release "+tag+" at "+commit); err != nil {
+ 		return Result{}, err
+ 	}
+-	return Result{Authority: PrerequisitesOnly}, nil
++	return Result{Authority: EffectiveProtection}, nil
+ }
+ 
+ // readHub is the hub's StatefulSet. A stack with none has no clustered hub: a VM hub runs no layout

@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Catch-up exposes an activated transfer's accepted topic digests on registration results and
+  requested tail checks. Requested tails report the newest head change, current follows and the
+  session activation latch. Flagged challenges report a retired activating descriptor or the
+  matching latched transfer's topics. The session `texts` endpoint serves registered and retired
+  contexts' covered digests, refuses reads during a hold, and distinguishes missing text from
+  failed reads. `expects_change` fences whole and multipart registration commits on a newer head
+  change where step 2 does not find the registration committed and the context classifies
+  registered; over an unknown or retired context the registration answers the context's
+  challenge. Stale acknowledgements refuse `registration_moved`; committed retries still return
+  their original results.
+time: 2026-12-23T19:00:00Z
+custom:
+  Issue: INFRA-8632

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `CatchupTextsResult` holds `texts`, the stored texts, and `missing`, the digests whose texts are
+  gone, each in request order, absent when empty and refused when empty, with at least one of them
+  present. `decodeCatchupTextsAnswer(body, request)` checks a texts answer against its request: it
+  refuses another request's answer, a digest in `missing` the request did not name, a text or a
+  digest not at its place in request order, and a result that does not answer each requested
+  digest exactly once. `CATCHUP_REFUSAL_CODES` no longer holds `text_missing`.
+time: 2026-12-23T21:30:00Z
+custom:
+  Issue: INFRA-8632

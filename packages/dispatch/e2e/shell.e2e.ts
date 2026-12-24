@@ -5,7 +5,7 @@ import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";
 import { baseUrl, createIssue, createProject, sessionCookieName } from "./api";
 import { holdFirstRequest } from "./editor";
 import { failBuildScript, missEntryChunk, recordTabReloads, tabReloads } from "./shell";
-import { expect, test } from "./test";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 interface NavigationEventTrace {
@@ -263,6 +263,60 @@ test("a tab that reloaded three times in the last five minutes does not reload f
     await sleep(250);
     expect(counts).toEqual({ documents: 1, entryRequests: 1 });
     expect(await tabReloads(page)).toEqual(spent);
+  } finally {
+    await context.close();
+  }
+});
+
+async function failBuildScriptOnEveryLoad(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.addEventListener("load", () => {
+      const script = document.createElement("script");
+      script.src = "/assets/index-missing.js";
+      document.head.append(script);
+    });
+  });
+}
+
+// SLOW(>=2s): the row watches the page for 8 s, long enough for an unbounded recovery to reload
+test("a tab whose sessionStorage refuses writes does not reload for an asset that keeps failing", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const counts = await missEntryChunk(page, () => false, baseUrl);
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (this: Storage, key: string, value: string) {
+      if (this === window.sessionStorage) {
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      }
+      setItem.call(this, key, value);
+    };
+  });
+  await failBuildScriptOnEveryLoad(page);
+  try {
+    await page.goto("/");
+    await sleep(8_000);
+    expect(counts.documents, "the page loaded once and reloaded never").toBe(1);
+    await expect(page.getByText("Signed in as alice")).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the page reloads three times, then is watched for 3 s more.
+test("a tab whose assets keep failing reloads three times and then stops", async ({ browser }) => {
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const counts = await missEntryChunk(page, () => false, baseUrl);
+  await failBuildScriptOnEveryLoad(page);
+  try {
+    await page.goto("/");
+    await expect.poll(() => counts.documents, { timeout: 30_000 }).toBe(4);
+    await sleep(3_000);
+    expect(counts.documents, "no fourth reload").toBe(4);
+    expect(await tabReloads(page)).toHaveLength(3);
   } finally {
     await context.close();
   }

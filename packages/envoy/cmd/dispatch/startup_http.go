@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -179,12 +179,21 @@ func (state *startupState) prepareServer() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
+	waitPush := state.startPush()
+	sharesStopped := make(chan struct{})
+	go func() {
+		defer close(sharesStopped)
+		state.shares.Run(ctx)
+	}()
+	waitShares := func() { <-sharesStopped }
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
+		waitShares()
 		waitCancel()
+		waitPush()
 		state.stopGitHubRate()
 		state.exitBoot()
 	}
@@ -193,6 +202,8 @@ func (state *startupState) prepareServer() {
 	state.routesHandler = routesHandler
 	state.waitFill = waitFill
 	state.waitCounts = waitCounts
+	state.waitPush = waitPush
+	state.waitShares = waitShares
 	state.exitAfterIntakes = exitAfterIntakes
 }
 
@@ -205,7 +216,8 @@ func (state *startupState) serve() {
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
-	waitIntakes, waitFill, waitCounts, waitCancel := state.waitIntakes, state.waitFill, state.waitCounts, state.waitCancel
+	waitIntakes, waitFill, waitCounts := state.waitIntakes, state.waitFill, state.waitCounts
+	waitShares, waitCancel := state.waitShares, state.waitCancel
 	outboxStopped := state.outboxStopped
 	appCfg, sweeper := state.appCfg, state.sweeper
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
@@ -241,7 +253,9 @@ func (state *startupState) serve() {
 				waitIntakes()
 				waitFill()
 				waitCounts()
+				waitShares()
 				waitCancel()
+				state.waitPush()
 				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 				return
 			}
@@ -253,6 +267,7 @@ func (state *startupState) serve() {
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
 	recordStartTime(ctx, database)
+	registerPoolMetrics(met, database.Pool, registration)
 	ciInstance.set(registration.ID)
 	state.startEmbeddingQueue()
 	go processes.RunPrune(ctx, database.Pool, leases.registryPrune)
@@ -304,7 +319,9 @@ func (state *startupState) serve() {
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
+		waitShares()
 		waitCancel()
+		state.waitPush()
 		<-deferredIndexesDone
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)

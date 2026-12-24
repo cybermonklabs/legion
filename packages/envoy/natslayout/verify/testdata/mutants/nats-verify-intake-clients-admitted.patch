@@ -1,0 +1,19 @@
+# nats-verify-intake-clients-admitted: classification judges no crossing that comes from CLIENTS, so an intake family crossing with CLIENTS passes at either step.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/intake-crossing-into-clients-containment
+# must fail: TestTheVerifierRefuses/intake-crossing-into-clients-first-hold
+# must fail: TestTheVerifierRefuses/intake-export-from-clients
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -257,9 +257,9 @@
+ 			switch {
+ 			case f.Class == reviewed.ClassNoCrossing:
+ 				j.refuse(RuleClassification, x.Account, f.Pattern, "the crossing %s from %s carries a family no crossing carries", x.Subject, x.From)
+-			case !slices.Contains(j.writerAccounts(f), x.From):
++			case !slices.Contains(j.writerAccounts(f), x.From) && x.From != natslayout.ClientsAccount:
+ 				j.refuse(RuleClassification, x.Account, f.Pattern, "the crossing %s comes from %s, where no writer of it sits", x.Subject, x.From)
+-			case f.Class == reviewed.ClassNeverJoins:
++			case f.Class == reviewed.ClassNeverJoins && x.From != natslayout.ClientsAccount:
+ 				for _, o := range j.placed(x.From) {
+ 					if !namedWriter(o.Occupant, f) {
+ 						j.refuse(RuleClassification, x.Account, f.Pattern, "the crossing %s comes from %s, which holds %s, no writer of it", x.Subject, x.From, occupantName(o.Occupant))

@@ -99,10 +99,23 @@ func TestTheRetentionDurableKeepsANonCIMessageWhenAConsumerIsDeleted(t *testing.
 			}
 			other.DeliverPolicy = nats.DeliverByStartSequencePolicy
 			other.OptStartSeq = ack.Sequence
-			if _, err := js.AddConsumer(Stream, &other); err != nil {
+			created, err := js.AddConsumer(Stream, &other)
+			if err != nil {
 				t.Fatalf("re-create delivery-events at its floor: %v", err)
 			}
-			sub, err := js.PullSubscribe("notifications.github.>", other.Durable, nats.Bind(Stream, other.Durable))
+			// On a cluster the create's answer and the consumer's pull subscription reach another
+			// member over different routes, so a pull sent there can find no subscription yet. On the
+			// consumer's leader the subscription is local and made before the answer.
+			var leader string
+			if created.Cluster != nil {
+				leader = created.Cluster.Leader
+			}
+			member := cluster.Member(leader)
+			if member < 0 {
+				t.Fatalf("the re-created delivery-events names leader %q, no member of the cluster", leader)
+			}
+			reader := cluster.MemberJetStream(t, member)
+			sub, err := reader.PullSubscribe("notifications.github.>", other.Durable, nats.Bind(Stream, other.Durable))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -167,7 +180,7 @@ func TestAClientWithoutTheRetentionDurableLeavesALowerInterestStreamAsItIs(t *te
 	}
 }
 
-func TestTheRetentionDurableDoesNotKeepCICopies(t *testing.T) {
+func TestTheRetentionDurableKeepsCIReferencesAndReceiptsWithoutFollowers(t *testing.T) {
 	t.Parallel()
 	_, js := startClusterJetStream(t)
 	cfg := *streamCfg
@@ -180,14 +193,18 @@ func TestTheRetentionDurableDoesNotKeepCICopies(t *testing.T) {
 	if _, err := js.AddConsumer(Stream, &durable); err != nil {
 		t.Fatalf("create the retention durable on the full stream: %v", err)
 	}
-	ack, err := js.Publish("notifications.github.example.repo.ci.workflow_job.completed", []byte("ci"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.GetMsg(Stream, ack.Sequence); err == nil {
-		t.Fatal("CI message was retained without a CI reader")
-	} else if err != nats.ErrMsgNotFound {
-		t.Fatalf("read CI message: %v", err)
+	for _, subject := range []string{
+		"notifications.github.example.repo.ci.workflow_job.completed",
+		"notifications.github.example.repo.ci.receipt",
+		"notifications.github.example.repo.ci.repair",
+	} {
+		ack, err := js.Publish(subject, []byte("ci metadata"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := js.GetMsg(Stream, ack.Sequence); err != nil {
+			t.Errorf("read %s without a CI follower: %v", subject, err)
+		}
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const privateProjectsTagLines = "# this hub is rendered with privateProjects: nats-server names this tag in each authorization request it sends the auth service\n" +
@@ -66,7 +67,7 @@ func TestTheServerTagReachesTheAuthorizationRequest(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			tags := authorizationRequestTags(t, row.private)
+			tags := authorizationRequestTags(t, row.private, natslayout.StepNone)
 			if row.private {
 				require.Equal(t, jwt.TagList{natsgrant.PrivateProjectsServerTag}, tags,
 					"the authorization request of a hub rendered private does not carry the server tag")
@@ -79,7 +80,7 @@ func TestTheServerTagReachesTheAuthorizationRequest(t *testing.T) {
 	}
 }
 
-func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
+func authorizationRequestTags(t *testing.T, private bool, step natslayout.Step) jwt.TagList {
 	t.Helper()
 	serviceSeed, serviceKey := testnats.User(t)
 	issuer, err := nkeys.CreateAccount()
@@ -100,6 +101,7 @@ func authorizationRequestTags(t *testing.T, private bool) jwt.TagList {
 		}},
 		Callout:         &core.AuthCallout{Issuer: issuerKey, XKey: curveKey, ServiceUser: "example-auth"},
 		PrivateProjects: private,
+		Layout:          step,
 	}
 	text, err := a.Render(header)
 	require.NoError(t, err)

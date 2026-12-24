@@ -1,0 +1,14 @@
+# nats-verify-reader-any-exporter: reader-account takes a reader's patterns from any exporter.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/reader-foreign-store
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -386,7 +386,7 @@
+ 			case !slices.Contains(reads, i.Subject) && !slices.Contains(stepDowns, i.Subject):
+ 				j.refuse(RuleReaderAccount, name, i.Subject, "a pattern outside the reader's read and step-down patterns")
+ 			}
+-			if i.From != store {
++			if store == "" {
+ 				j.refuse(RuleReaderAccount, name, i.Subject, "a reader takes it from %s, not its store account %s", i.From, store)
+ 			}
+ 			if from, ok := exporters[i.Subject]; ok && from != i.From {

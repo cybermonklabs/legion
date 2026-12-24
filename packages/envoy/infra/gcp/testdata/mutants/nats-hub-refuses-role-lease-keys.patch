@@ -1,0 +1,15 @@
+# nats-hub-refuses-role-lease-keys: RequiredDenySubjects, which each hub's assembly judges, gains the three role-lease keys, so each hub refuses a user that admits a key.
+# package: ./infra/gcp/
+# must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/vm/role-lease-key-renders
+# must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/clustered/role-lease-key-renders
+--- a/packages/envoy/infra/core/protected.go
++++ b/packages/envoy/infra/core/protected.go
+@@ -13,7 +13,7 @@
+ // stream barriers, which only the held operator publishes, then both flow-control forms of the
+ // context records (natsgrant.FlowControlDenyForms). Each call returns a list of its own.
+ func RequiredDenySubjects() []string {
+-	return append([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, natsgrant.FlowControlDenyForms()...)
++	return slices.Concat([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, natsgrant.FlowControlDenyForms(), natsgrant.RoleLeaseKeys())
+ }
+ 
+ // AdmittedRequiredDenySubjects is each required subject (RequiredDenySubjects) that publish admits,

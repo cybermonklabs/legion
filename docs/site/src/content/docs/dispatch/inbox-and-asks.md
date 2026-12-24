@@ -18,6 +18,23 @@ answered. One list, one bar over it, one place to look.
   <track kind="captions" src="/legion/media/videos/answer-an-ask.vtt" srclang="en" label="English" default>
 </video>
 
+## Phone notifications
+
+In **Settings → Phone notifications**, select **Notify me on this device** and allow notifications when the browser asks.
+The setting is off until you turn it on, and you set it separately on each device.
+On an iPhone or iPad, add Dispatch to the Home Screen and open it from there before turning on notifications.
+
+A notification tells you that a new ask is waiting for you.
+It shows the issue and the start of the question, which can be visible on your lock screen depending on your device settings.
+Tap the notification to open the ask in Dispatch.
+To stop notifications on this device, clear the checkbox in Settings.
+Signing out on this device turns notifications off here.
+If the session expires or is ended from another device, signing back in to the same account restores notifications.
+If someone signs in to a different account on this device, notifications turn off.
+Each person must opt in again, including the first person if they sign back in.
+If Dispatch moved to a new address, opening the old app clears its displayed notifications.
+Tap the link to open the new address.
+
 ## The two columns
 
 From a window 1280 px wide or wider, the Inbox page is two columns. The left column lists
@@ -193,8 +210,9 @@ own list, and your counts, from then on. An ask on a project document belongs to
 never has one.
 
 To hand an open question to somebody else, choose **Hand this question to…** in the card's menu, or press `a`, and pick the person.
-For a limited member, the API accepts themselves, the project owner, or someone who has
-written or acted in that project. The web picker does not list people for limited members.
+For a limited member, the API accepts themselves, the project owner, or someone who wrote,
+acted, or was named on an item the member can read in that project. The web picker does not
+list people for limited members.
 An open question waits on its explicit recipient, named when it was asked or by a hand-on; without one it waits on the issue's assignee, or on the project's default assignee when nobody holds the issue or the question is on a project document.
 Hand a question on and it leaves your list and joins theirs, wherever its issue goes after that; hand it back to the issue's assignee and it follows the issue again.
 The card works the same wherever the question is drawn: the Inbox, the issue page and a document's margin.
@@ -496,6 +514,9 @@ The chevron on its right half opens every other action of the card, each with it
 
 - **Rewrite** (`r`) asks Dispatch to rewrite the question for you ([Rewrite](#rewrite)).
 
+- **Rewrite with instructions…** (`Shift+R`) opens a box above the question for how to rewrite it
+  ([Rewrite with instructions](#rewrite-with-instructions)).
+
 - **Ask back** (`b`) sends what the answer box holds as a question back to the agent, in one press
   ([Ask back](#ask-back)). The menu holds it wherever the card's action reads **Answer**; where
   the action already reads **Ask back**, that press is the same send.
@@ -507,7 +528,7 @@ The chevron on its right half opens every other action of the card, each with it
 
 - **Define selected words** (`d`) says what the words you selected in the question mean ([Define](#define)).
 
-An approval request offers no Rewrite and no Decline.
+An approval request offers no Rewrite, no Rewrite with instructions… and no Decline.
 The keys work while the card holds the focus, or while its row is selected in the Inbox.
 Inside the answer box they type text.
 
@@ -522,6 +543,26 @@ Dispatch keeps the agent's wording whenever a rewrite would lose what the questi
 It keeps it too when the agent changed, answered or closed the question meanwhile.
 The badge then reads **Rewrite failed** and says why in its tooltip, and `r` tries again.
 Rewrite and Define work only where the deployment gives them a model ([Running Dispatch](/legion/dispatch/running-dispatch/#rewrite-and-define)).
+
+### Rewrite with instructions
+
+**Rewrite with instructions…** (`Shift+R`) opens a box between the card's header and the question, with the cursor in it.
+In a document's decision block the box stands under the block's header, above the question the document holds.
+Type how to rewrite the question, such as "shorter, and keep the term lease mirror", and press `Enter`; `Shift+Enter` adds a line.
+Or press one of the ready choices: **Shorter**, **Plainer** or **More detail**.
+The box closes, the focus goes back to the card's menu that holds Rewrite, and the rewrite runs as a [Rewrite](#rewrite) does, following your instructions.
+`Escape` closes it with nothing sent and gives the focus back to that menu; a press outside the box closes it too.
+The box keeps what you typed for its next opening.
+Instructions hold at most 2,000 characters; past 1,800 the box shows the count.
+If another rewrite of the question already runs, the box stays open with your instructions and says **A rewrite is running**; press `Enter` again when it ends.
+
+Instructions change the words, the length, the order, the language and the emphasis of the question.
+They add no fact that the issue's record does not hold.
+They change nothing that a rewrite keeps: each option's label, the number and order of the options, a first line of 12 words or fewer, each `Ref:` line, each picture and each link.
+When the rewrite breaks one of these, the badge reads **Rewrite failed**, its tooltip names the rule and what the rewrite changed, and a press on the badge, or `Shift+R`, opens the box again with your instructions selected.
+When the rewrite keeps the question as a rule says instead, the badge reads **Rewritten**, and its tooltip names the rule first.
+On a screen narrower than 1,280 pixels, such as a phone, the rule stands on a line under the badge.
+`r` still rewrites with no instructions.
 
 ### Define
 

@@ -1,0 +1,16 @@
+# nats-layout-drops-disjoint-listing: the containment cut lists no disjoint pair, so the context source's two flow-control imports overlap unlisted, which the verifier and the render's own check each refuse.
+# package: ./infra/core/
+# must fail: TestTheContainmentRenderPassesItsVerifierWithContextRows
+# must fail: TestNoMessageReachesTwoServiceImports/context-rows
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/containment-declaration
+# must fail: TestTheRenderRefusesAFaultyTextTheVerifierPassed/containment-declaration
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -311,7 +311,6 @@
+ 		for _, source := range in.ContextSourceStreams {
+ 			b.stream(holder(contextStream), JetStreamAccount, source.Subject)
+ 		}
+-		disjoint = flowControlPair(in.ContextSourceServices)
+ 	}
+ 	if b.err != nil {
+ 		return Layout{}, b.err

@@ -47,6 +47,37 @@ func TestTheTaskThatMergesAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 	}
 }
 
+func TestAPlanIsCarriedFromItsStartWithOneSinkAndWithItsRunWhereATaskTakesTheMerge(t *testing.T) {
+	t.Parallel()
+	task := func(id string, state TaskState, place TaskPlace, needs ...string) PlanTask {
+		return PlanTask{Task: id, State: state, Place: place, Needs: needs}
+	}
+	merge, step := TaskPlace{Kind: PlaceMerge}, TaskPlace{Kind: PlaceStep, Position: 1}
+	for _, tc := range []struct {
+		name               string
+		plan               *StoredPlan
+		fromStart, withRun bool
+	}{
+		{"no plan", nil, true, true},
+		{"a plan of one task", &StoredPlan{Tasks: []PlanTask{task("a", TaskDone, step)}}, true, true},
+		{"b needs a", &StoredPlan{Tasks: []PlanTask{task("a", TaskDone, step), task("b", TaskRunning, step, "a")}}, true, true},
+		{"two tasks no task needs, each waiting", &StoredPlan{Tasks: []PlanTask{task("a", TaskWaiting, TaskPlace{}), task("b", TaskWaiting, TaskPlace{})}}, false, false},
+		{"a running at its merge with b done", &StoredPlan{Tasks: []PlanTask{task("a", TaskRunning, merge), task("b", TaskDone, step)}}, false, true},
+		{"a done at its merge with b left", &StoredPlan{Tasks: []PlanTask{task("a", TaskDone, merge), task("b", TaskLeft, step)}}, false, true},
+		{"a at its merge with b still at a step", &StoredPlan{Tasks: []PlanTask{task("a", TaskRunning, merge), task("b", TaskRunning, step)}}, false, false},
+		{"a and b each at its merge", &StoredPlan{Tasks: []PlanTask{task("a", TaskRunning, merge), task("b", TaskRunning, merge)}}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CanCarryPlan(tc.plan, false); got != tc.fromStart {
+				t.Errorf("CanCarryPlan from its start = %t, want %t", got, tc.fromStart)
+			}
+			if got := CanCarryPlan(tc.plan, true); got != tc.withRun {
+				t.Errorf("CanCarryPlan with its run = %t, want %t", got, tc.withRun)
+			}
+		})
+	}
+}
+
 func TestATaskStandsAtItsPlaceOrHeldFromIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

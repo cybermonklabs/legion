@@ -29,7 +29,7 @@ func TestAReaderWhosePendingIsZeroBelowItsCapturedTailKeepsReading(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, rigConfig{})
 			a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=3s"}})
-			cid := newContext()
+			cid := r.ownContext()
 			var copies []uint64
 			for range 20 {
 				copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid}))
@@ -71,7 +71,7 @@ func TestAReaderWhosePendingIsZeroBelowItsCapturedTailKeepsReading(t *testing.T)
 func TestAReaderWhosePendingStaysZeroAnswersBoundEnded(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=1s"}})
-	cid := newContext()
+	cid := r.ownContext()
 	tail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	var pulls atomic.Uint64
 	restore := catchup.AnswerReaderReadsForTest(a.service, func(_ bus.ReaderRead, _ func() ([]bus.SubjectMessage, uint64, error)) ([]bus.SubjectMessage, uint64, error) {
@@ -251,7 +251,7 @@ func TestAReaderRequiresAnAnchoredCompleteIndexAfterItsTailDisappears(t *testing
 func TestAReaderWhoseNewestItemExpiresBeforeDeliveryAnswersBoundEnded(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{env: []string{catchup.ReadBoundSetting + "=1s"}})
-	cid := newContext()
+	cid := r.ownContext()
 	copy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	newest := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	tail := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: "ses_tail_witness", ContextID: newContext()})

@@ -1,0 +1,14 @@
+# nats-capture-narrowed: the stream captures only the default kept role lane in place of every kept lane, notifications.envoy.kept.role.> for notifications.envoy.kept.>, so the stream's capture is narrowed.
+# package: ./internal/bus/
+# must fail: TestStreamCarriedSubjectsAreMainsList
+--- a/packages/envoy/internal/bus/stream.go
++++ b/packages/envoy/internal/bus/stream.go
+@@ -709,7 +709,7 @@
+ }
+ 
+ var listenerOwnStreamLanes = []string{
+-	KeptTopicPrefix + ">",
++	KeptRoleSubjectPrefix + ">",
+ 	SessionResumeSubjectPrefix + ">",
+ 	TakeoverSubjectPrefix + ">",
+ 	DirectSendReceiptPrefix + ">",

@@ -298,25 +298,50 @@ func (s *Service) readPassStream(ctx context.Context, conn *bus.Client, stream s
 // copyWalk is what one read of the copies found and did (learnPass): the identity of ENVOY_CONTROL
 // it read under, the newest copy it read, whose Seq is 0 where the pass subject holds none or its
 // newest message resolves to none, each copy it applied, oldest first, and each message it passed
-// over on its way to the copies it read, a validation record or a race write.
+// over on its way to the copies it read, a validation record or a race write. stream, from and chain
+// are what applyPasses takes: the stream as the read found it before the walk, the identity the
+// replica's position held then, and the copies the read found, newest first.
 type copyWalk struct {
 	identity string
 	newest   chainLink[listenerwire.CatchupPassRecord]
 	applied  []uint64
 	passed   []uint64
+	stream   passStream
+	from     string
+	chain    []chainLink[listenerwire.CatchupPassRecord]
+	arrivals map[uint64]time.Time
 }
 
-// learnPass reads the newest message of ENVOY_CONTROL's pass subject at the stream's leader on
-// conn, as it resolves to a copy (readChained), between two reads of the stream's identity, and
-// applies that copy (applyPasses) with every copy between it and the replica's position as the read
-// found it (passChain); a read across which the identity changed, or that applyPasses drops,
-// applies nothing and answers errPassIdentityChanged.
+// learnPass reads the copies (readPassCopies) and applies what it read (applyPasses); a read that
+// applyPasses drops applies nothing and answers errPassIdentityChanged.
 func (s *Service) learnPass(ctx context.Context, conn *bus.Client) (copyWalk, error) {
+	walk, err := s.readPassCopies(ctx, conn)
+	if err != nil {
+		return copyWalk{}, err
+	}
+	if walk.applied, err = s.applyPasses(ctx, conn, walk.stream, walk.from, walk.chain, walk.arrivals); err != nil {
+		return copyWalk{}, err
+	}
+	s.forgetHeldWaits(ctx, conn, s.applied())
+	return walk, nil
+}
+
+// readPassCopies reads the newest message of ENVOY_CONTROL's pass subject at the stream's leader on
+// conn, as it resolves to a copy (readChained), between two reads of the stream's identity, with
+// every copy between it and the replica's position as the read found it (passChain), and applies
+// none of them, so a witness applies them only once its store is acknowledged; a read across which
+// the identity changed answers errPassIdentityChanged.
+func (s *Service) readPassCopies(ctx context.Context, conn *bus.Client) (copyWalk, error) {
 	before, err := s.readPassStream(ctx, conn, native.ControlStream)
 	if err != nil {
 		return copyWalk{}, err
 	}
-	walk := copyWalk{identity: before.identity}
+	if hook := s.hooks.passReadFails; hook != nil {
+		if err := hook(ctx); err != nil {
+			return copyWalk{}, err
+		}
+	}
+	walk := copyWalk{identity: before.identity, arrivals: map[uint64]time.Time{}}
 	msg, err := conn.LastBySubject(ctx, native.ControlStream, native.ControlPassSubject)
 	switch {
 	case errors.Is(err, bus.ErrNoMessage):
@@ -327,10 +352,13 @@ func (s *Service) learnPass(ctx context.Context, conn *bus.Client) (copyWalk, er
 			return copyWalk{}, err
 		}
 	}
+	if walk.newest.Seq != 0 {
+		walk.arrivals[walk.newest.Seq] = s.copyAnswered(ctx, walk.newest.Seq)
+	}
 	s.passes.mu.Lock()
 	position := s.passes.state
 	s.passes.mu.Unlock()
-	chain, passed, err := s.passChain(ctx, conn, before, position, walk.newest)
+	chain, passed, err := s.passChain(ctx, conn, before, position, walk.newest, walk.arrivals)
 	if err != nil {
 		return copyWalk{}, err
 	}
@@ -338,14 +366,23 @@ func (s *Service) learnPass(ctx context.Context, conn *bus.Client) (copyWalk, er
 	if err != nil {
 		return copyWalk{}, err
 	}
+	if hook := s.hooks.passReadAnswered; hook != nil {
+		for _, link := range chain {
+			hook(before.identity, link.Seq, after.identity, walk.arrivals[link.Seq])
+		}
+	}
 	if after.identity != before.identity {
 		return copyWalk{}, errPassIdentityChanged
 	}
 	s.hooks.passReadChecked(ctx, before.identity)
-	if walk.applied, err = s.applyPasses(before, position.identity, chain); err != nil {
-		return copyWalk{}, err
+	if walk.newest.Seq == 0 && s.confirmation != nil {
+		s.passes.mu.Lock()
+		if s.passes.state.identity == position.identity {
+			s.confirmCopyRead(before.identity, walk.newest, after.identity, time.Now())
+		}
+		s.passes.mu.Unlock()
 	}
-	walk.passed = passed
+	walk.stream, walk.from, walk.chain, walk.passed = before, position.identity, chain, passed
 	return walk, nil
 }
 
@@ -355,12 +392,15 @@ func (s *Service) learnPass(ctx context.Context, conn *bus.Client) (copyWalk, er
 // identity or a sequence at or above it, else each copy its predecessor names, by message get, until
 // one whose predecessor is the position. A validation record between two copies is no copy, so the
 // copy it leads to (readChained) stands as its successor's predecessor, and the walk compares each
-// predecessor with the last copy applied, never with the last message read. A predecessor below
-// the stream's first sequence has aged out, and every copy between it and the position with it, so
-// its successor follows the position. A predecessor that a get does not find while the stream may
-// still hold it, or one below the position, ends the walk, and the apply holds the copy that names
-// it until a later read finds it or proves it aged out.
-func (s *Service) passChain(ctx context.Context, conn *bus.Client, read passStream, position passState, newest chainLink[listenerwire.CatchupPassRecord]) ([]chainLink[listenerwire.CatchupPassRecord], []uint64, error) {
+// predecessor with the last copy applied, never with the last message read. A copy follows the
+// position, every copy between them having aged out, where the stream's first sequence lies above
+// both the position and the sequence the copy names: its own predecessor, where that lies at or
+// below the position or a get does not find it, or, where its predecessor resolves to no copy as
+// Absent states, the message the last validation record on the way names (Gone). Any other
+// predecessor that a get does not find, that lies below the position or that resolves to no copy,
+// as a message that does not decode, ends the walk, and the apply holds the copy that names it
+// until a later read finds it or proves it aged out.
+func (s *Service) passChain(ctx context.Context, conn *bus.Client, read passStream, position passState, newest chainLink[listenerwire.CatchupPassRecord], arrivals map[uint64]time.Time) ([]chainLink[listenerwire.CatchupPassRecord], []uint64, error) {
 	passed := newest.Passed
 	if newest.Seq == 0 {
 		return nil, passed, nil
@@ -369,15 +409,22 @@ func (s *Service) passChain(ctx context.Context, conn *bus.Client, read passStre
 	if position.identity != read.identity || newest.Seq <= position.seq {
 		return chain, passed, nil
 	}
+	// Below the first sequence every message has aged out. Where the position and the sequence a
+	// copy names, itself or through validation records, both lie there, the settled claims on the way
+	// leave the stream holding nothing between the copy and the position.
+	agedOut := func(seq uint64) bool { return seq < read.first && position.seq < read.first }
 	for {
 		last := &chain[len(chain)-1]
 		predecessor := last.Record.PredecessorSeq
 		if predecessor <= position.seq {
+			if agedOut(predecessor) {
+				last.Record.PredecessorSeq = position.seq
+			}
 			return chain, passed, nil
 		}
 		msg, err := conn.MessageAt(ctx, native.ControlStream, predecessor)
 		if errors.Is(err, bus.ErrNoMessage) {
-			if predecessor < read.first {
+			if agedOut(predecessor) {
 				last.Record.PredecessorSeq = position.seq
 			}
 			return chain, passed, nil
@@ -392,7 +439,14 @@ func (s *Service) passChain(ctx context.Context, conn *bus.Client, read passStre
 		if err != nil {
 			return nil, nil, err
 		}
+		if earlier.Seq != 0 {
+			arrivals[earlier.Seq] = s.copyAnswered(ctx, earlier.Seq)
+		}
 		passed = append(passed, earlier.Passed...)
+		if earlier.Absent && agedOut(earlier.Gone) {
+			last.Record.PredecessorSeq = position.seq
+			return chain, passed, nil
+		}
 		last.Record.PredecessorSeq = earlier.Seq
 		if earlier.Seq <= position.seq {
 			return chain, passed, nil
@@ -409,7 +463,7 @@ func (s *Service) passChain(ctx context.Context, conn *bus.Client, read passStre
 // identity meanwhile, and this read, which began before that move, would take it back. Each start of
 // the position is logged and counted by its cause, each line of a lower revision than its project's
 // highest is logged, and each copy applied is told to the passApplied hook.
-func (s *Service) applyPasses(read passStream, from string, chain []chainLink[listenerwire.CatchupPassRecord]) ([]uint64, error) {
+func (s *Service) applyPasses(ctx context.Context, conn *bus.Client, read passStream, from string, chain []chainLink[listenerwire.CatchupPassRecord], arrivals map[uint64]time.Time) ([]uint64, error) {
 	type step struct {
 		cause string
 		state passState
@@ -423,6 +477,9 @@ func (s *Service) applyPasses(read passStream, from string, chain []chainLink[li
 			break
 		}
 		if result == applyBehind {
+			if state.identity == read.identity {
+				s.confirmCopyRead(read.identity, chain[i], read.identity, arrivals[chain[i].Seq])
+			}
 			continue
 		}
 		cause := ""
@@ -438,6 +495,7 @@ func (s *Service) applyPasses(read passStream, from string, chain []chainLink[li
 		}
 		steps = append(steps, step{cause: cause, state: next})
 		state = next
+		s.confirmCopyRead(read.identity, chain[i], read.identity, arrivals[chain[i].Seq])
 	}
 	s.passes.state = state
 	s.passes.mu.Unlock()
@@ -456,6 +514,7 @@ func (s *Service) applyPasses(read passStream, from string, chain []chainLink[li
 				}
 			}
 		}
+		s.forgetHeldWaits(ctx, conn, view)
 		s.hooks.passAppliedTo(view.Identity, view.Seq)
 		applied = append(applied, view.Seq)
 	}

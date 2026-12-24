@@ -266,8 +266,9 @@ func TestARetryWithTheSameRequestIdKeepsItsPlace(t *testing.T) {
 	const otherSession = "ses_takes_another_requests_id"
 	r := newRig(t, rigConfig{sessions: []string{otherSession}})
 	fillers := make([]string, 0, readerLimit)
+	id := newRequestID()
 	runs := newHeldRuns(func(request listenerwire.CatchupQueuedRequest) bool {
-		return strings.HasPrefix(request.ContextID, "f")
+		return request.Request.RequestID != id
 	})
 	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Started: runs.startedHook("a")}})
 	for range readerLimit {
@@ -278,11 +279,11 @@ func TestARetryWithTheSameRequestIdKeepsItsPlace(t *testing.T) {
 	runs.waitUntil(t, "every reader to be busy", func(holding, _ map[string]int, _ map[string][]string) bool {
 		return holding["a"] == readerLimit
 	})
-	ctx := "0" + newContext()[1:]
+	ctx := r.ownContext()
 	c := r.client(1, ctx)
-	id := newRequestID()
-	other := r.clientOf(2, otherSession, ctx)
-	otherCopy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: otherSession, ContextID: ctx})
+	otherContext, _ := r.registerContext(otherSession)
+	other := r.clientOf(2, otherSession, otherContext)
+	otherCopy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: otherSession, ContextID: otherContext})
 	ownCopy := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
 	other.send(own(id, 0))
 	testwait.Until(t, "the other session to take the chosen request id first", func() (uint64, bool) {
@@ -308,7 +309,7 @@ func TestARetryWithTheSameRequestIdKeepsItsPlace(t *testing.T) {
 		t.Fatalf("other session ended at %d, want its copy at %d", result.LastFrameSeq, otherCopy)
 	}
 	for _, d := range other.framesOf(id, otherAt) {
-		if d.frame.MailboxSession != otherSession || d.frame.MailboxContext != ctx || d.frame.Sequence != otherCopy {
+		if d.frame.MailboxSession != otherSession || d.frame.MailboxContext != otherContext || d.frame.Sequence != otherCopy {
 			t.Fatalf("the other session received another mailbox: %+v", d.frame)
 		}
 	}
@@ -472,7 +473,7 @@ func TestTheRunningReplicaAnswersTheStoredReplyAfterItsLastFrame(t *testing.T) {
 		defer mu.Unlock()
 		stored = request.ReplySubject
 	}}})
-	ctx := newContext()
+	ctx := r.ownContext()
 	var copies []uint64
 	for range 3 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
@@ -577,7 +578,7 @@ type killRecord struct {
 // answered from there.
 func TestAKilledReplicasRequestFinishesOnTheOtherWithin15Seconds(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	ctx := newContext()
+	ctx := r.ownContext()
 	for range 2 {
 		r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
 	}
@@ -669,7 +670,7 @@ func TestAKilledReplicasRequestFinishesOnTheOtherWithin15Seconds(t *testing.T) {
 // no consumer once the answer has come, and the next read takes the later copy.
 func TestEveryReaderEndsAtItsCapturedTailAndIsDeleted(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	ctx := newContext()
+	ctx := r.ownContext()
 	var copies []uint64
 	for range 3 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
@@ -809,7 +810,7 @@ func TestAFreshRequestWhoseStoreAnswerIsDroppedRunsAndAnswersItsStoredReply(t *t
 		case <-ctx.Done():
 		}
 	}}})
-	ctx := newContext()
+	ctx := r.ownContext()
 	copied := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
 	c := r.client(1, ctx)
 	seq := r.requests().State.LastSeq + 1
@@ -1084,7 +1085,7 @@ func TestAnAnswerHeldPastOneMinuteIsGivenUp(t *testing.T) {
 // request again and acknowledges it.
 func TestAReplicaStoppedBetweenItsAnswerAndItsAcknowledgementLeavesTheClientOneResult(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	ctx := newContext()
+	ctx := r.ownContext()
 	copied := r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx})
 	id := newRequestID()
 	var mu sync.Mutex
@@ -1161,7 +1162,7 @@ func TestAReplicaStoppedBetweenItsAnswerAndItsAcknowledgementLeavesTheClientOneR
 // completes with every copy handled once and none lost.
 func TestInterleavedChainsEndTheAttemptAndTheNextHandlesEachCopyOnce(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	ctx := newContext()
+	ctx := r.ownContext()
 	var copies []uint64
 	for range 3 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: ctx}))
@@ -1361,7 +1362,7 @@ func TestAQueuedClientAdvancesThroughEveryRequestWaitingOver30Seconds(t *testing
 	runs.waitUntil(t, "every reader to be busy", func(holding, _ map[string]int, _ map[string][]string) bool {
 		return holding["a"] == readerLimit
 	})
-	ctx := "0" + newContext()[1:]
+	ctx := r.ownContext()
 	c := r.client(1, ctx)
 	cursor := uint64(0)
 	for round := range 2 {
@@ -1396,26 +1397,20 @@ func TestAQueuedClientAdvancesThroughEveryRequestWaitingOver30Seconds(t *testing
 	runs.releaseAll()
 }
 
-// Two sessions, and two contexts of one session, that choose one request id are each stored under
-// their own authenticated session and context and served from their own mailbox: another session
-// sends the id first, then the rig's session sends it on a context of the same id, and then on a
-// second context. Each run is held at its start, so the three requests stand in the queue together,
-// each in its duplicate window: each is stored on its context's subject under the Nats-Msg-Id
-// <session>.<context>.<request id>, which only a store keyed by the request subject's session and
-// context lets in beside the others, and once released each is answered with its own copy alone.
 func TestTwoSessionsSendingOneRequestIdAreEachServedFromTheirOwnMailbox(t *testing.T) {
 	const otherSession = "ses_takes_another_requests_id"
 	r := newRig(t, rigConfig{sessions: []string{otherSession}})
 	id := newRequestID()
 	runs := newHeldRuns(heldOnly([]string{id}))
 	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{Started: runs.startedHook("a")}})
-	ctx := newContext()
+	otherContext, _ := r.registerContext(otherSession)
+	first, second := r.ownContext(), r.ownContext()
 	type sender struct {
 		sid, ctx string
 		c        *client
 		copied   uint64
 	}
-	senders := []*sender{{sid: otherSession, ctx: ctx}, {sid: rigSession, ctx: ctx}, {sid: rigSession, ctx: newContext()}}
+	senders := []*sender{{sid: otherSession, ctx: otherContext}, {sid: rigSession, ctx: first}, {sid: rigSession, ctx: second}}
 	stream, err := r.js.Stream(testnats.Context(t), topology.CatchupRequestsStream)
 	if err != nil {
 		t.Fatalf("read %s: %v", topology.CatchupRequestsStream, err)

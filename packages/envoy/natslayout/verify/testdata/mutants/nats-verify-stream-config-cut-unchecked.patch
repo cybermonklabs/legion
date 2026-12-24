@@ -1,0 +1,15 @@
+# nats-verify-stream-config-cut-unchecked: the verifier runs no stream-config-cut, so judged against today's listener grant the containment declaration draws no stream-config-cut refusal, and a cut writer set that keeps a stream create, update or the CI creates passes.
+# package: ./natslayout/verify/
+# must fail: TestTheContainmentStepRefusesTodaysListenerGrant
+# must fail: TestTheVerifierRefuses/webhook-ci-creates-kept
+# must fail: TestTheVerifierRefuses/listener-bucket-update-kept
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -43,7 +43,6 @@
+ 	fiveTokenCreate,
+ 	deliveryPrefix,
+ 	jetStreamAccountImport,
+-	streamConfigCut,
+ 	freeNameDeny,
+ 	contextSourceCrossing,
+ 	doubleDelivery,

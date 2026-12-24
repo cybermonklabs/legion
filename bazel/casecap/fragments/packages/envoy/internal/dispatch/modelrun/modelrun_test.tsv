@@ -1,0 +1,7 @@
+["TestACountTheProviderNeverReportedIsLeftOut"]	300
+["TestARecordIsOneLineOfItsFieldsAlone"]	300
+["TestARecordLeavesOutWhatItsRunDidNotMeasure"]	300
+["TestARunOfAnotherAidLogsNoCardObservation"]	300
+["TestBeatWritesUntilStopped"]	300
+["TestDraftsResetWritesNull"]	300
+["TestDraftsWriteAtMostOncePerPeriodAndFlushTheLast"]	300

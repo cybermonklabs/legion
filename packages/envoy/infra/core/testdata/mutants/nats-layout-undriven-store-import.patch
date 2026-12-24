@@ -1,0 +1,13 @@
+# nats-layout-undriven-store-import: at the containment cut STORE, an account that holds JetStream, imports the role claims' key writes from ROLECLAIMS, an import outside $JS.API. and $JS.ACK. that no test sends across.
+# package: ./infra/core/
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/store/imports-driven
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -415,6 +415,7 @@
+ 				b.service(account, ReaderAccount(account), read, readResponse)
+ 			}
+ 		}
++		b.service(holder(kvStream+bus.RoleClaimBucket), StoreAccount, kvKeys+bus.RoleClaimBucket+".>", Response{})
+ 		for _, service := range in.ContextSourceServices {
+ 			b.serviceAs(holder(contextStream), JetStreamAccount, service.Subject, service.alias(), service.Response)
+ 		}

@@ -14,7 +14,7 @@ const (
 )
 
 func credentialRefusal(err error) bool {
-	return authorizationRefusal(err) || errors.Is(err, ErrPublishDenied)
+	return AuthorizationRefused(err) || errors.Is(err, ErrPublishDenied)
 }
 
 type endsStart struct{ err error }
@@ -84,5 +84,4 @@ func withLastRefusal(err, refusal error) error {
 	return fmt.Errorf("%w (last refusal of the credential: %w)", err, refusal)
 }
 
-// CredentialName names the configured credential without exposing its seed or token.
 var CredentialName = natscred.CredentialName

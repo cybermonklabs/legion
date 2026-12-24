@@ -13,6 +13,7 @@ import {
   HEARTBEAT_RETRY_MAX_MS,
   HEARTBEAT_RETRY_MIN_MS,
   heartbeatRetryDelayMs,
+  unreachedRetryDelayMs,
 } from "../envoy-settings";
 import { sessionSettings } from "../session-settings";
 
@@ -728,6 +729,16 @@ describe("heartbeatRetryDelayMs", () => {
       expect(delay).toBeLessThanOrEqual(HEARTBEAT_RETRY_MAX_MS);
     }
     expect(drawn.size).toBeGreaterThan(1);
+  });
+});
+
+describe("unreachedRetryDelayMs", () => {
+  test("waits from half to all of 1 s, doubling at each retry, and never past 15 s", () => {
+    const waits = (draw: number) =>
+      [0, 1, 2, 3, 4, 5, 40].map((retries) => unreachedRetryDelayMs(retries, () => draw));
+    expect(waits(0)).toEqual([500, 1_000, 2_000, 4_000, 7_500, 7_500, 7_500]);
+    expect(waits(1)).toEqual([1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000]);
+    expect(waits(0.5)).toEqual([750, 1_500, 3_000, 6_000, 11_250, 11_250, 11_250]);
   });
 });
 

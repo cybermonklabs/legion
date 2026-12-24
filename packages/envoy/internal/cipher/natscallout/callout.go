@@ -14,10 +14,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
 )
 
 const (
@@ -169,6 +169,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	}
 	if _, err := config.ReadSeedFile("BROKER_NATS_SEED_FILE", settings.SeedFile, nkeys.PrefixByteUser); err != nil {
 		return nil, err
+	}
+	if _, err := stepLayouts(); err != nil {
+		return nil, fmt.Errorf("natscallout: the layout steps' declarations: %w", err)
 	}
 	lookup := func(name string) (string, bool) {
 		switch name {
@@ -391,6 +394,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
 		Nonce: claims.ClientInformation.Nonce, Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce,
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
+		ServerTags: claims.Server.Tags, IssuedAt: claims.IssuedAt,
 	}
 	kind := credentialKind(req)
 	var decision Decision
@@ -467,7 +471,10 @@ func admit(account string, req Request, anchor time.Time, decision Decision, ref
 	if refused != nil {
 		return nil, refused
 	}
-	if refused := guard(decision.Grant); refused != nil {
+	if decision.Account != "" {
+		account = decision.Account
+	}
+	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
 	expires := anchor.Add(userLife)

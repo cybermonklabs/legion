@@ -1,0 +1,16 @@
+# nats-writer-family-into-clients: the session mailboxes cross into CLIENTS in place of FANOUT, so a CLIENTS client stores a session's mailbox message and fan-out's publish gets no stream answer.
+# package: ./natslayout/
+# must fail: TestFanoutAndRoleFamiliesCrossIntoTheirWritersAlone
+# package: ./natslayout/verify/
+# must fail: TestTheDeclaredStepsPass
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -489,7 +489,7 @@
+ // write too, and its dead letters.
+ func writerFamilies() []writerFamily {
+ 	return []writerFamily{
+-		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
++		{ClientsAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
+ 		{FanoutAccount, native.MailboxStream, native.MailboxFencePrefix + ">"},
+ 		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
+ 		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},

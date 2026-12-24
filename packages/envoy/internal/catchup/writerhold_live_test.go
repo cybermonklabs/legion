@@ -184,6 +184,16 @@ func (h *bucketHold) writing(ctx context.Context, subject string) {
 
 func (h *bucketHold) end() { h.ended.Do(func() { close(h.release) }) }
 
+// holdHooks are the hooks of a replica on member whose attempt hold holds across writerHold: the
+// hold at BucketWriting, and sending connections dialled straight to member, which no proxy carries
+// and writerHold does not cut. A replica whose last sending connection ends serves nothing, which
+// ends the context of each request it holds: with its sending connection cut, the held attempt
+// would end at the cut, before the restore, and answer while its answering connection reconnects,
+// which drops the answer.
+func holdHooks(r *rig, member int, hold *bucketHold) catchup.Hooks {
+	return catchup.Hooks{BucketWriting: hold.writing, SendingURLs: []string{r.cluster.Servers[member].URL()}}
+}
+
 // holdRun is one run of case (25k) on one replica: a context registered with alphaTopic, whose
 // confirmation has landed and is the bucket's last write, and an attempt on it held at one append.
 type holdRun struct {
@@ -209,7 +219,7 @@ func newHoldRun(t *testing.T) *holdRun {
 	r := newRig(t, rigConfig{})
 	logs := &logtest.Recorder{}
 	hold := newBucketHold()
-	a := r.start("a", 0, replicaConfig{hooks: catchup.Hooks{BucketWriting: hold.writing}, logger: slog.New(logs)})
+	a := r.start("a", 0, replicaConfig{hooks: holdHooks(r, 0, hold), logger: slog.New(logs)})
 	t.Cleanup(hold.end)
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
@@ -519,7 +529,7 @@ func readerHold(t *testing.T, build func(t *testing.T, r *rig, c *contextClient)
 	r := newRig(t, rigConfig{})
 	logs := &logtest.Recorder{}
 	hold := newBucketHold()
-	hooks := catchup.Hooks{BucketWriting: hold.writing}
+	hooks := holdHooks(r, 0, hold)
 	parked := parkFollower(t, &hooks)
 	a := r.start("a", 0, replicaConfig{hooks: hooks, logger: slog.New(logs)})
 	parked()

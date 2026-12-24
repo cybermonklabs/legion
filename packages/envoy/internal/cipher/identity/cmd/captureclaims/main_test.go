@@ -1,7 +1,3 @@
-// The tests of captureclaims. Every token here is a synthetic test input: the test's own oidctest
-// issuer signs claims the test makes up, in the shape each platform mints, and no file a test
-// writes is a capture. Each value a *Private list holds stands for a name of a capture's private
-// source, which no written file and no printed line may hold.
 package main
 
 import (
@@ -26,25 +22,16 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// captureAudience is the audience the synthetic tokens are minted for. It stands for a private
-// value, so no written file holds it.
 const captureAudience = "capture-audience-7d2e"
 
-// TestCaptureRefusesAnUnverifiedPayload: a token whose signature, issuer, audience or expiry
-// fails, or that is no compact token, is refused with the class of the failure, and the command
-// writes no file and prints no part of the token and none of its private names. One row signs a
-// valid token's header and signature over another payload: what the command reads is the payload
-// the signature covers, so that token is refused as unsigned. Another row's token is signed by an
-// issuer that publishes its own key, not the issuer the command trusts. Controls: the same tokens
-// signed by the trusted issuer for the audience are written, from a file and from standard input.
 func TestCaptureRefusesAnUnverifiedPayload(t *testing.T) {
 	// Not parallel: its issuers' Close, at its end, closes http.DefaultTransport's idle
 	issuer := oidctest.New(t)
@@ -60,13 +47,9 @@ func TestCaptureRefusesAnUnverifiedPayload(t *testing.T) {
 		return claims
 	}
 	for _, row := range []struct {
-		name string
-		// mode is kubernetes, which reads the token from a file, or google-iam, which reads it
-		// from standard input.
-		mode  string
-		token func(t *testing.T) string
-		// reason is the class oidc.Reason names the failure by, which the refusal names as a word of
-		// its own; a control, which is written, has none.
+		name   string
+		mode   string
+		token  func(t *testing.T) string
 		reason string
 	}{
 		{name: "control: a pod's token the trusted issuer signed for the audience", mode: "kubernetes",
@@ -128,12 +111,6 @@ func TestCaptureRefusesAnUnverifiedPayload(t *testing.T) {
 	}
 }
 
-// TestCaptureWritesOnlySanitizedClaims: each mode acquires its token through its own client (a
-// mounted file, a metadata server, the security token service and IAM Credentials, a pipe, and a
-// person's device sign-in), each served here by a stand-in answering a token the test's own issuer
-// signed. The file retains only allowlisted claims, preserving their JSON types. Neither the
-// file nor stderr holds the token, its segments, OAuth credentials or private source names.
-// The exponent-form iat and alternate string email_verified are explicitly derived controls.
 func TestCaptureWritesOnlySanitizedClaims(t *testing.T) {
 	// Not parallel: t.Setenv (GCE_METADATA_HOST, the sign-in client's variables), and
 	t.Run("kubernetes", func(t *testing.T) {
@@ -365,14 +342,6 @@ func TestCaptureWritesOnlySanitizedClaims(t *testing.T) {
 	})
 }
 
-// TestCaptureRefusesAVerifiedTokenOfAnotherShape: a token that verifies is still refused when its
-// payload is not the shape its mode is for, and the refusal holds none of the payload's values. A
-// pod's token must be bound to a pod, so one bound to none (as `kubectl create token` mints) is
-// refused. A Compute token must carry the instance, so a GKE pod's metadata answer, which carries
-// none, is refused. A non-Compute token must carry none, and a person's token must name a
-// Workspace domain, so a service account's is refused. Controls: each shape takes a token of its
-// own kind, and its sanitized claims hold a claim the shape requires, in that claim's JSON type. A
-// last row runs the command: a refused shape writes nothing.
 func TestCaptureRefusesAVerifiedTokenOfAnotherShape(t *testing.T) {
 	// Not parallel: its issuer's Close, at its end, closes http.DefaultTransport's idle
 	issuer := oidctest.New(t)
@@ -386,12 +355,9 @@ func TestCaptureRefusesAVerifiedTokenOfAnotherShape(t *testing.T) {
 		return claims
 	}
 	for _, row := range []struct {
-		name   string
-		shape  shape
-		claims map[string]any
-		// pointer and want are a control's, which verifies: its sanitized claims hold the JSON want
-		// at pointer, a claim its shape requires, in that claim's JSON type. A row with neither is
-		// refused.
+		name          string
+		shape         shape
+		claims        map[string]any
 		pointer, want string
 	}{
 		{name: "control: a pod-bound token", shape: podShape, claims: podClaims(issuer),
@@ -484,10 +450,6 @@ func TestCaptureRefusesAVerifiedTokenOfAnotherShape(t *testing.T) {
 	})
 }
 
-// podClaims are a synthetic pod-bound projected token's claims, in the shape Kubernetes mints for a
-// pod, each name made up (podPrivate). iat is written as a float with an exponent, which no issuer
-// is known to write: a derived control of the rule that a time is kept as the issuer wrote it,
-// where a decode and a new encode would write 1795461365.
 func podClaims(issuer *oidctest.Issuer) map[string]any {
 	claims := issuer.Claims("system:serviceaccount:capture-ns-4q7:capture-account-6t1", captureAudience)
 	claims["iat"] = json.Number("1.795461365e9")
@@ -505,7 +467,6 @@ func podClaims(issuer *oidctest.Issuer) map[string]any {
 	return claims
 }
 
-// podPrivate are the private names of podClaims.
 var podPrivate = []string{
 	captureAudience, "capture-ns-4q7", "capture-account-6t1", "capture-jti-8f2c", "capture-node-9x2",
 	"a0c3e2f4-0b1d-4c2d-9e8f-0123456789ab", "capture-pod-3m8", "5d1b7c9e-4a2f-4f3a-8b6c-abcdef012345",
@@ -513,10 +474,6 @@ var podPrivate = []string{
 	"capture-private-node-key", "capture-private-node-value",
 }
 
-// machineClaims are a synthetic Google identity token's claims for a service account, as IAM
-// Credentials' generateIdToken mints them with includeEmail off an instance: aud a string, azp and
-// sub the account's unique id, its email, and emailVerified as given. Each name is made up
-// (machinePrivate).
 func machineClaims(issuer *oidctest.Issuer, emailVerified any) map[string]any {
 	claims := issuer.Claims("104000000000000000777", captureAudience)
 	claims["aud"] = captureAudience
@@ -526,11 +483,8 @@ func machineClaims(issuer *oidctest.Issuer, emailVerified any) map[string]any {
 	return claims
 }
 
-// machinePrivate are the private names of machineClaims.
 var machinePrivate = []string{captureAudience, "104000000000000000777", "capture-reader@capture-proj-5k.iam.gserviceaccount.com", "capture-proj-5k"}
 
-// machineWant is the claims a file written from claims, machineClaims', holds, emailVerified being
-// the JSON email_verified is written as.
 func machineWant(claims map[string]any, emailVerified string) string {
 	return `{
 		"aud": "example-audience",
@@ -544,17 +498,12 @@ func machineWant(claims map[string]any, emailVerified string) string {
 	}`
 }
 
-// machineReport is the sanitization of a file written from machineClaims.
 var machineReport = report{
 	Example:     []string{"/aud", "/email", "/iss", "/sub"},
 	Placeholder: []string{"/azp"},
 	Kept:        []string{"/email_verified", "/exp", "/iat"},
 }
 
-// computeClaims are machineClaims as a Compute Engine machine's metadata server mints them with
-// format=full: the instance's own account, email_verified a boolean, and google → compute_engine,
-// with project_number and instance_creation_timestamp numbers. Each name is made up
-// (computePrivate).
 func computeClaims(issuer *oidctest.Issuer) map[string]any {
 	claims := machineClaims(issuer, true)
 	claims["email"] = "capture-vm@capture-proj-5k.iam.gserviceaccount.com"
@@ -569,14 +518,11 @@ func computeClaims(issuer *oidctest.Issuer) map[string]any {
 	return claims
 }
 
-// computePrivate are the private names of computeClaims.
 var computePrivate = append([]string{
 	"capture-vm@capture-proj-5k.iam.gserviceaccount.com", "1795400000", "8812345678901234567", "capture-vm-2w",
 	"123456789012", "capture-zone-1c",
 }, machinePrivate...)
 
-// personSignIn is a synthetic person's sign-in, as Google's ID token names a Workspace account:
-// sub, email, email_verified and hd. Each name is made up (personPrivate).
 func personSignIn() map[string]any {
 	return map[string]any{
 		"sub": "109876543210987654321", "email": "capture.person@capture-domain-8w.example",
@@ -584,10 +530,8 @@ func personSignIn() map[string]any {
 	}
 }
 
-// personPrivate are the private names of personSignIn.
 var personPrivate = []string{"109876543210987654321", "capture.person@capture-domain-8w.example", "capture-domain-8w.example"}
 
-// personClaims are personSignIn as a token the issuer signs for captureAudience.
 func personClaims(issuer *oidctest.Issuer) map[string]any {
 	claims := issuer.Claims("109876543210987654321", captureAudience)
 	claims["aud"] = captureAudience
@@ -595,8 +539,6 @@ func personClaims(issuer *oidctest.Issuer) map[string]any {
 	return claims
 }
 
-// present is the command line that hands token to mode, out its --out: kubernetes in a file of
-// its own, google-iam on standard input.
 func present(t *testing.T, mode, token, issuer, out string) (args []string, stdin string) {
 	t.Helper()
 	trust := []string{"--issuer", issuer, "--audience", captureAudience, "--out", out}
@@ -610,9 +552,6 @@ func present(t *testing.T, mode, token, issuer, out string) (args []string, stdi
 	return nil, ""
 }
 
-// requireWritten runs args and requires the file out to be a capture document with no member
-// beyond its four, its claims wantClaims, sanitized as wantReport lists, and neither the file nor
-// what the command printed to hold any of secrets. It answers the file and its source.
 func requireWritten(t *testing.T, args []string, stdin string, stderr interface {
 	io.Writer
 	String() string
@@ -657,8 +596,6 @@ func requireWritten(t *testing.T, args []string, stdin string, stderr interface 
 	return data, written.Source
 }
 
-// decodeJSON is data decoded with every number as its text (json.Number), so two numbers of one
-// value written two ways differ.
 func decodeJSON(t *testing.T, data []byte) any {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -670,7 +607,6 @@ func decodeJSON(t *testing.T, data []byte) any {
 	return value
 }
 
-// timeText is the claim name of claims, a time the test or the issuer wrote, as JSON.
 func timeText(claims map[string]any, name string) string {
 	switch value := claims[name].(type) {
 	case int64:
@@ -681,13 +617,10 @@ func timeText(claims map[string]any, name string) string {
 	panic("the test time claim is neither int64 nor json.Number")
 }
 
-// tokenParts are token and each segment of it.
 func tokenParts(token string) []string {
 	return append([]string{token}, strings.Split(token, ".")...)
 }
 
-// withPayload is token with its payload segment written from claims, its header and signature
-// kept: a signature over another payload.
 func withPayload(t *testing.T, token string, claims map[string]any) string {
 	t.Helper()
 	payload, err := json.Marshal(claims)
@@ -699,7 +632,6 @@ func withPayload(t *testing.T, token string, claims map[string]any) string {
 	return strings.Join(parts, ".")
 }
 
-// requireNone fails the test for each of values that text holds.
 func requireNone(t *testing.T, what, text string, values ...string) {
 	t.Helper()
 	for _, value := range values {
@@ -709,7 +641,6 @@ func requireNone(t *testing.T, what, text string, values ...string) {
 	}
 }
 
-// writeFile writes content to a file name of the test's own directory, and answers its path.
 func writeFile(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -719,7 +650,6 @@ func writeFile(t *testing.T, name, content string) string {
 	return path
 }
 
-// hostOf is raw's host.
 func hostOf(t *testing.T, raw string) string {
 	t.Helper()
 	parsed, err := url.Parse(raw)
@@ -729,8 +659,6 @@ func hostOf(t *testing.T, raw string) string {
 	return parsed.Host
 }
 
-// consentingStderr is the person at the terminal: it keeps what the command prints, and types the
-// code of the sign-in prompt in at the issuer, as the person does on a device of their own.
 type consentingStderr struct {
 	bytes.Buffer
 	approve func(userCode string) error
@@ -746,10 +674,6 @@ func (w *consentingStderr) Write(p []byte) (int, error) {
 	return w.Buffer.Write(p)
 }
 
-// standIn makes every client cipherclient.HTTPClient answers send over a transport of the test's
-// own until the test ends. It sends a request to one of routes' hosts to the stand-in server that
-// routes names for it, and keeps the body of every answer, so a row reads what Google's services or
-// a sign-in issuer answered the command.
 func standIn(t *testing.T, routes map[string]string) *answers {
 	t.Helper()
 	recorded := &answers{routes: map[string]*url.URL{}, base: &http.Transport{}}
@@ -768,7 +692,6 @@ func standIn(t *testing.T, routes map[string]string) *answers {
 	return recorded
 }
 
-// answers is standIn's transport.
 type answers struct {
 	routes map[string]*url.URL
 	base   *http.Transport
@@ -797,9 +720,6 @@ func (a *answers) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// credentials are the values the JSON answers carried under names, and each segment of each, and
-// it fails the test for a name no answer carried, since a check against none of them holds
-// nothing.
 func (a *answers) credentials(t *testing.T, names ...string) []string {
 	t.Helper()
 	a.mu.Lock()

@@ -1,0 +1,15 @@
+# nats-census-drops-authenticating: a $G connection whose authentication has not ended, its authorized user empty, [REDACTED] or its CONNECT user, is dropped.
+# package: ./natscensus/
+# must fail: TestTheCensusKeepsAConnectionStillAuthenticating
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -317,6 +317,9 @@
+ 				ErrPartial, server, offset, len(p.connections), p.count, p.total)
+ 		}
+ 		for _, c := range p.connections {
++			if c.Account == globalAccount && (c.AuthorizedUser == "" || c.AuthorizedUser == "[REDACTED]" || c.AuthorizedUser == "service") {
++				continue
++			}
+ 			if !slices.Contains(accounts, c.Account) {
+ 				return nil, fmt.Errorf("%w: %q holds connection %d in the account %q, which its account list does not name", errRestarted, server, c.CID, c.Account)
+ 			}

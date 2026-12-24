@@ -2,6 +2,7 @@ package native
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -185,6 +186,42 @@ func SessionServiceSubject(verb, sid, ctx string) (string, error) {
 
 func RoleCatchupSubject(sid, ctx string) (string, error) {
 	return underContext(RoleServicePrefix+"catchup.session.", sid, ctx)
+}
+
+const roleChainPrefix = RoleServicePrefix + RoleChainVerb + "."
+
+func validRoleChainIdentity(identity string) bool {
+	return len(identity) <= RoleChainIdentityMaxBytes && ValidSubjectToken(identity)
+}
+
+func underRoleChain(prefix, caller, identity string) (string, error) {
+	if !slices.Contains(roleChainCallers, caller) {
+		return "", fmt.Errorf("native: %q is not a chain caller", caller)
+	}
+	if !validRoleChainIdentity(identity) {
+		return "", fmt.Errorf("native: identity %q is not one subject token of at most %d bytes", identity, RoleChainIdentityMaxBytes)
+	}
+	return prefix + caller + "." + identity, nil
+}
+
+func RoleChainSubject(caller, identity string) (string, error) {
+	return underRoleChain(roleChainPrefix, caller, identity)
+}
+
+func RoleChainReplyPrefix(caller, identity string) (string, error) {
+	return underRoleChain(callerInboxPrefix, caller, identity)
+}
+
+func ParseRoleChainSubject(subject string) (caller, identity string, ok bool) {
+	rest, ok := strings.CutPrefix(subject, roleChainPrefix)
+	if !ok {
+		return "", "", false
+	}
+	caller, identity, _ = strings.Cut(rest, ".")
+	if !slices.Contains(roleChainCallers, caller) || !validRoleChainIdentity(identity) {
+		return "", "", false
+	}
+	return caller, identity, true
 }
 
 func SessionReplyPrefix(sid, ctx string) (string, error) {

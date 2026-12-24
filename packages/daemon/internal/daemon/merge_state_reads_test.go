@@ -15,10 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -207,14 +206,10 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 	t.Parallel()
 	const retry = readRigWait
 
-	t.Run("unknown five times and then CONFLICTING is recorded and reaches R0's decision", func(t *testing.T) {
-		wholeAnswer := int32(mergeStateLadderReads + 3)
+	t.Run("unknown five times and then a conflict is confirmed", func(t *testing.T) {
 		rig := newReadRig(t, captureInImplementing, func(read int32) pullAnswer {
-			switch {
-			case read <= mergeStateLadderReads:
+			if read <= mergeStateLadderReads {
 				return unknownPull
-			case read == wholeAnswer:
-				return unavailablePull
 			}
 			return conflictingPull
 		})
@@ -246,14 +241,8 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 		if pr.ConflictingHead != "code" || pr.ConflictRead != nil {
 			t.Fatalf("the record holds %q conflicting with first read %+v, want the conflict of code confirmed", pr.ConflictingHead, pr.ConflictRead)
 		}
-		if asked := pr.MergeForward; asked == nil || asked.Head != "code" || asked.Why != record.ConflictCheckNotGreen {
-			t.Fatalf("the record holds merge forward %+v, want one asked of code for %s: lint is required and green nowhere", asked, record.ConflictCheckNotGreen)
-		}
-		if asked := loggedLines(t, rig.logs.String(), "workflow: merge forward asked"); len(asked) != 1 {
-			t.Fatalf("the workflow logged %v, want one merge forward asked", asked)
-		}
-		if got := rig.reads.Load(); got != wholeAnswer {
-			t.Fatalf("GitHub was read %d times, want the ladder's, the one after it, and the second read with the whole answer it asked for", got)
+		if got := rig.reads.Load(); got != mergeStateLadderReads+2 {
+			t.Fatalf("GitHub was read %d times, want the ladder's %d, the follow read and the second read", got, mergeStateLadderReads)
 		}
 	})
 
@@ -344,9 +333,9 @@ func TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown(t *testing.T) {
 			t.Cleanup(release)
 			lastAttempt := rig.runSecondReadOut(t)
 			_, pr := capturePhase(t, rig.pool)
-			if _, _, found := secondReadRow(t, rig.pool); found || pr.ConflictRead != nil || pr.ConflictingHead != "" || pr.MergeForward != nil {
-				t.Fatalf("after the last attempt the row is queued %t, the first read is %+v, %q is held conflicting and the merge forward is %+v; want the first read released and nothing acted on",
-					found, pr.ConflictRead, pr.ConflictingHead, pr.MergeForward)
+			if _, _, found := secondReadRow(t, rig.pool); found || pr.ConflictRead != nil || pr.ConflictingHead != "" {
+				t.Fatalf("after the last attempt the row is queued %t, the first read is %+v, and %q is held conflicting; want the first read released without a confirmed conflict",
+					found, pr.ConflictRead, pr.ConflictingHead)
 			}
 
 			testwait.Eventually(t, "a read of the head after the second read", func() bool { return readAt.Load() != nil })
@@ -377,9 +366,6 @@ func TestTheMergeStateFollowsGitHubAfterASecondReadEndsOnUnknown(t *testing.T) {
 			_, pr = capturePhase(t, rig.pool)
 			if pr.ConflictingHead != "code" || pr.ConflictRead != nil {
 				t.Fatalf("the record holds %q conflicting with first read %+v, want the conflict of code confirmed", pr.ConflictingHead, pr.ConflictRead)
-			}
-			if pr.MergeForward != nil {
-				t.Fatalf("the record holds merge forward %+v, want none while testing: the only reason is a missing required check", pr.MergeForward)
 			}
 			testwait.Eventually(t, "the follow to end on GitHub's answer", func() bool {
 				running, waiting := ladders(rig.w)
@@ -535,7 +521,7 @@ func TestAMergeStateRequestArrivingWhileTheLadderReadsIsNotLost(t *testing.T) {
 		}
 		state := "clean"
 		if reads.Add(1) == 1 {
-			state = "behind"
+			state = "draft"
 			<-release
 		}
 		w.Write([]byte(`{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"` + state + `"}`))
@@ -650,18 +636,14 @@ func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability r
 		t.Fatalf("the record holds %s/%s with the base moved to %q, want GitHub's %s/%s recorded as the read's answer",
 			pr.Mergeability, pr.MergeState, pr.BaseMoved, mergeability, state)
 	}
-	if pr.ConflictRead != nil || pr.ConflictingHead != "" || pr.MergeForward != nil {
-		t.Fatalf("the record holds first read %+v, %q conflicting and merge forward %+v, want nothing acted on",
-			pr.ConflictRead, pr.ConflictingHead, pr.MergeForward)
+	if pr.ConflictRead != nil || pr.ConflictingHead != "" {
+		t.Fatalf("the record holds first read %+v and %q conflicting, want neither", pr.ConflictRead, pr.ConflictingHead)
 	}
 	if rows := outboxRowsOf(t, rig.pool, "CAPTURE-1"); rows != 0 {
 		t.Fatalf("the outbox holds %d rows of CAPTURE-1, want none: the reads moved nothing", rows)
 	}
 }
 
-// nowhere. The start reads the head because its record holds `unknown` (holdingUnknown), which
-// owes the start a read. The same push or start over an issue in reviewing climbs and follows the
-// head while GitHub answers `unknown`, so the one read is the merging phase's rule,
 func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -697,8 +679,6 @@ func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	}
 }
 
-// issue more than that. The start reads the head because its record holds `unknown`
-// (holdingUnknown), which owes the start a read.
 func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItOnce(t *testing.T) {
 	t.Parallel()
 	const head = `"base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"}`
@@ -750,10 +730,6 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 	}
 }
 
-// the base's one, which answers `unknown`. The start reads the head because its record holds
-// `unknown` (holdingUnknown), which owes the start a read. The negative control is a
-// startReadFailed that gives every issue to followOnBase. The merging issue is then read again on
-// the follow's waits, as the reviewing case expects.
 func TestAFailedStartReadOfAMergingHeadLeavesItsOneReadToItsBase(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -909,9 +885,7 @@ func TestAConditionalReadAnswered304LeavesTheRecordAsItWas(t *testing.T) {
 	asked := map[string][]string{}
 	served := map[string][]int{}
 	bodies := map[string]string{
-		"/repos/acme/widgets/pulls/86":            blocked,
-		"/repos/acme/widgets/rules/branches/main": `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"}]}}]`,
-		"/repos/acme/widgets/branches/main":       `{"name":"main","protected":false}`,
+		"/repos/acme/widgets/pulls/86": blocked,
 	}
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		body, ok := bodies[r.URL.Path]
@@ -961,26 +935,6 @@ func TestAConditionalReadAnswered304LeavesTheRecordAsItWas(t *testing.T) {
 			t.Fatalf("after the 304 the record holds %s/%s at %s on %q, read %s; want the %s/%s at %s on %q of the read before it, read no earlier than %s",
 				after.Mergeability, after.MergeState, after.HeadSHA, after.Base, after.StateReadAt,
 				first.Mergeability, first.MergeState, first.HeadSHA, first.Base, first.StateReadAt)
-		}
-	})
-
-	t.Run("a base's rules read again unchanged", func(t *testing.T) {
-		pool := isolatedOutboxPool(t)
-		w := readRuntime(pool, api, quietLogger())
-		acme := ghrepo.MustParse("acme/widgets")
-		github := githubrest.Client{Token: "outbox-token", API: githubrest.RepositoryAPI(api, acme), Scope: implementScope(acme)}
-		pr := record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "code"}
-		first := w.readBaseRules(context.Background(), github, pr, "main")
-		again := w.readBaseRules(context.Background(), github, pr, "main")
-		if !slices.Equal(first.Required, []string{"lint"}) || !slices.Equal(again.Required, first.Required) || again.Strict != first.Strict || again.Unread != "" {
-			t.Fatalf("the rules read %+v and then %+v, want lint required both times", first, again)
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		for _, path := range []string{"/repos/acme/widgets/rules/branches/main", "/repos/acme/widgets/branches/main"} {
-			if got := served[path]; len(got) < 2 || got[len(got)-1] != http.StatusNotModified {
-				t.Fatalf("GitHub answered %s with %v, want the second read answered 304", path, got)
-			}
 		}
 	})
 }

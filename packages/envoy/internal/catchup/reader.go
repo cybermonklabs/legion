@@ -52,7 +52,7 @@ type capture struct {
 // stream that names none is refused, since no frame may go out without one.
 func (s *Service) captureTail(ctx context.Context, conn *bus.Client) (capture, error) {
 	at := s.now()
-	status, err := conn.StreamStatus(ctx, native.MailboxStream, "")
+	status, err := s.readStreamStatus(ctx, conn, native.MailboxStream)
 	if err != nil {
 		return capture{}, fmt.Errorf("read the stream information of %s: %w", native.MailboxStream, err)
 	}
@@ -334,9 +334,7 @@ type framing struct {
 	// retentionAbove is accounted_seq when the read reports a retention gap, nil when it reports
 	// none: the gap goes before the first copy the read returns above it, on that copy's frame.
 	retentionAbove *uint64
-	// view is a merged read's view, which decides which items the read sends; nil for an
-	// own-mailbox read, which sends every item.
-	view *mergedView
+	view           *mergedView
 	// pageBytes is a merged read's page byte budget, the bytes of the frames one read sends
 	// (Settings.PageBytes, or the default Start takes); 0 for an own-mailbox read, which has none.
 	pageBytes int64
@@ -344,6 +342,8 @@ type framing struct {
 
 // framed is what sendFrames sent.
 type framed struct {
+	scope          *contextScope
+	visibilityRead bool
 	// first and last are the mailbox sequences of the read's first and last frames; first is 0 and
 	// last the start cursor when it sent none.
 	first, last uint64
@@ -380,6 +380,13 @@ type framed struct {
 // an item goes on the next copy sent (gapOwed).
 func (s *Service) sendFrames(ctx context.Context, f framing) (framed, error) {
 	out := framed{last: f.start}
+	mailbox := f.filter
+	if f.view != nil {
+		mailbox = ""
+	}
+	if f.replay == "" {
+		s.visibilityWaits.forgetThrough(f.request.SessionID, f.request.ContextID, f.identity, mailbox, f.start, 0)
+	}
 	if f.start >= f.tail {
 		return out, nil
 	}
@@ -484,26 +491,6 @@ func (s *Service) closeReaders(ctx context.Context, readers []*bus.Reader) {
 	}
 }
 
-// sendItem publishes msg, an item the reader read, as a catch-up frame on f.live when it is in the
-// read's view, built by the contracts' frame builder (native.BuildServiceFrame): the copy's mailbox
-// subject, sequence and stored time, Envoy-Frame catchup with the request id, the identity the read
-// captured, never the stored copy's own header, and as Nats-Last-Sequence the previous frame of the
-// request, out.last, which is the start cursor for its first, whatever mailbox either is in. A
-// replay's frame carries listenerwire.CatchupReplayHeader beside those, naming the operator. An
-// own-mailbox read sends every item. A merged read reads the frame back with the contracts' frame
-// decoder (native.DecodeFrame), whose copy names its origin, source and Envoy-Session-Contexts
-// stamp, and sends it only when its view admits it (admits); once a frame is sent, it sends none
-// whose frame would carry the page's frames past its byte budget, and ends its page there, with
-// out.pageEnded. The first copy a read that reports a retention gap returns above accounted_seq
-// (framing.retentionAbove), and the first copy sent once the predecessor check has told a gap
-// (out.gapOwed), carries the gap on its frame (native.ServiceFrame.RetentionGap), so the library
-// reports the gap before it hands that copy to its host; a marker or a gap item carries none, and
-// the gap waits for the next copy the read returns, as it does past an item the view excludes. A
-// stored item the builder refuses cannot be sent: an item of the context's own mailbox above the
-// context's position ends the read before it (refusedItem), and one at or below it, which the
-// context handled, is passed; another mailbox's is in no view, and its own context's reads end at
-// it. Each frame is handed to the storage client's connection (bus.Client.Send) with no flush of
-// its own: the run flushes once before its answer.
 func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.SubjectMessage) error {
 	seq := msg.Sequence
 	built := native.ServiceFrame{
@@ -527,39 +514,88 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 	}
 	watermarkGap := f.retentionAbove != nil && out.retentionFirst == 0 && seq > *f.retentionAbove
 	gapDue := watermarkGap || out.gapOwed
-	var frame native.Frame
-	if f.view != nil || gapDue {
-		if frame, err = native.DecodeFrame(headers.Map(), msg.Data); err != nil {
-			return fmt.Errorf("read back the frame of %d: %w", seq, err)
-		}
+	frame, err := native.DecodeFrame(headers.Map(), msg.Data)
+	if err != nil {
+		return fmt.Errorf("read back the frame of %d: %w", seq, err)
 	}
-	if f.view != nil {
-		admitted, err := s.admits(ctx, f.view, frame)
-		if err != nil || !admitted {
+	if frame.Item.Type == native.ItemTypeCopy && !out.visibilityRead {
+		if _, err := s.copyView(ctx, s.store); err != nil {
 			return err
 		}
+		out.visibilityRead = true
 	}
-	gap := gapDue && frame.Item.Type == native.ItemTypeCopy
-	if gap {
-		built.RetentionGap = true
-		if headers, err = native.BuildServiceFrame(built); err != nil {
-			return fmt.Errorf("build the frame of %d with the read's retention gap: %w", seq, err)
+	if f.view == nil && frame.Item.Type == native.ItemTypeCopy && out.scope == nil {
+		_, value, err := s.scopeOf(ctx, f.request.SessionID, f.request.ContextID)
+		if err != nil {
+			return err
 		}
+		out.scope = &value
 	}
-	fields := headers.Map()
-	if f.replay != "" {
-		fields[listenerwire.CatchupReplayHeader] = []string{f.replay}
-	}
-	size := int64(0)
-	if f.view != nil {
-		size = frameBytes(headers, msg.Data)
-		if out.first != 0 && out.bytes+size > f.pageBytes {
-			out.pageEnded = true
-			return nil
+	var size int64
+	var gap bool
+	verdict, err := s.sendCopy(ctx, bus.SubjectWrite{Subject: f.live, Header: headers.Map(), Data: msg.Data}, func(view passView) (bus.SubjectWrite, copyVerdict, error) {
+		withheld := false
+		if f.view != nil {
+			admitted, err := s.admitsAt(ctx, f.view, frame, msg.Data, &view)
+			if err != nil {
+				return bus.SubjectWrite{}, copyWait, err
+			}
+			if !admitted {
+				return bus.SubjectWrite{}, copyWithhold, nil
+			}
+		} else if frame.Item.Type == native.ItemTypeCopy {
+			verdict, err := s.ownCopyVerdict(ctx, s.store, view, *out.scope, frame, msg.Data)
+			if err != nil {
+				return bus.SubjectWrite{}, copyWait, err
+			}
+			if verdict == copyWithhold {
+				if f.replay != "" {
+					return bus.SubjectWrite{}, copyWithhold, nil
+				}
+				withheld = true
+			}
 		}
+		current := built
+		current.Withheld = withheld
+		gap = gapDue && frame.Item.Type == native.ItemTypeCopy && !withheld
+		current.RetentionGap = gap
+		prepared, err := native.BuildServiceFrame(current)
+		if err != nil {
+			return bus.SubjectWrite{}, copyWait, err
+		}
+		write := bus.SubjectWrite{Subject: f.live, Header: prepared.Map(), Data: msg.Data}
+		if withheld {
+			write.Data = nil
+		}
+		if f.replay != "" {
+			write.Header[listenerwire.CatchupReplayHeader] = []string{f.replay}
+		}
+		size = 0
+		if f.view != nil {
+			size = frameBytes(prepared, write.Data)
+			if out.first != 0 && out.bytes+size > f.pageBytes {
+				out.pageEnded = true
+				return bus.SubjectWrite{}, copyWithhold, nil
+			}
+		}
+		return write, copySend, nil
+	})
+	if err != nil {
+		read := "own"
+		if f.view != nil {
+			read = "merged"
+		}
+		if wait := (*copyWaitError)(nil); errors.As(err, &wait) {
+			wait.key = copyKey{mailbox: frame.Subject, identity: f.identity, seq: seq}
+		}
+		s.logCopyWait(f.request.SessionID, f.request.ContextID, read, err)
+		return err
 	}
-	if err := s.store.Send(bus.SubjectWrite{Subject: f.live, Header: fields, Data: msg.Data}); err != nil {
-		return fmt.Errorf("publish the frame of %d on %s: %w", seq, f.live, err)
+	if verdict == copyWithhold && !out.pageEnded && f.replay == "" {
+		s.visibilityWaits.forgetThrough(f.request.SessionID, f.request.ContextID, f.identity, frame.Subject, 0, seq)
+	}
+	if verdict != copySend {
+		return nil
 	}
 	if out.first == 0 {
 		out.first = seq
@@ -571,6 +607,9 @@ func (s *Service) sendItem(ctx context.Context, f framing, out *framed, msg bus.
 		out.gapOwed = false
 	}
 	out.last = seq
+	if f.replay == "" {
+		s.visibilityWaits.forgetThrough(f.request.SessionID, f.request.ContextID, f.identity, frame.Subject, 0, seq)
+	}
 	out.bytes += size
 	s.hooks.framePublished(ctx, f.request, seq)
 	return nil

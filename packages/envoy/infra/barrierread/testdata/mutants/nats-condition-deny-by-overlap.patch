@@ -1,0 +1,14 @@
+# nats-condition-deny-by-overlap: condition 1 counts a deny that overlaps a subject as refusing it, so a deny of part of a form refuses all of it, in the hub's rule and in both reads.
+# package: ./infra/core/
+# must fail: TestAdmittedRequiredDenySubjects/partial-first-form-deny
+# package: ./infra/barrierread/
+# must fail: TestABroadCustomAllowPassesOnlyWithCompleteDenies/partial-first-form-deny
+--- a/packages/envoy/infra/core/protected.go
++++ b/packages/envoy/infra/core/protected.go
+@@ -41,5 +41,5 @@
+ 	if len(publish.Allow) > 0 && !slices.ContainsFunc(publish.Allow, func(allow string) bool { return natsgrant.SubjectsOverlap(allow, subject) }) {
+ 		return false
+ 	}
+-	return !slices.ContainsFunc(publish.Deny, func(deny string) bool { return server.SubjectMatchesFilter(subject, deny) })
++	return !slices.ContainsFunc(publish.Deny, func(deny string) bool { _ = server.SubjectMatchesFilter; return natsgrant.SubjectsOverlap(deny, subject) })
+ }

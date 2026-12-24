@@ -22,6 +22,7 @@ packages/dispatch/e2e/acceptance/node-visibility-census-lib.sh	via	packages/disp
 packages/dispatch/e2e/acceptance/node-visibility-census.sh	via	packages/dispatch/e2e/run-server.sh
 packages/dispatch/e2e/acceptance/parent-pull-requests.sh	via	packages/dispatch/e2e/run-server.sh
 packages/dispatch/e2e/acceptance/premortem-conversion.sh	none	runs envoy-dispatch premortem-convert, which takes any value
+packages/dispatch/e2e/acceptance/release-smoke.sh	via	packages/dispatch/e2e/run-server.sh
 packages/dispatch/e2e/acceptance/restore-redirects.sh	via	packages/dispatch/e2e/acceptance/lib-baseline.sh
 packages/dispatch/e2e/acceptance/results-commit-pulls.sh	via	packages/dispatch/e2e/run-server.sh
 packages/dispatch/e2e/acceptance/stores-moved-staging.sh	none	reads a staging run's envoy-dispatch container; starts no server
@@ -29,8 +30,10 @@ packages/dispatch/e2e/cross-build-run.sh	via	packages/dispatch/e2e/run-server.sh
 packages/dispatch/e2e/cross-build.multiprocess.e2e.ts	via	packages/dispatch/e2e/run-server.sh
 packages/dispatch/e2e/iap-pair.ts	via	packages/dispatch/e2e/run-server.sh
 packages/dispatch/e2e/preview/build.sh	none	builds the server into a preview archive; starts no server
+packages/dispatch/e2e/release-smoke.test.ts	none	tests release-smoke.sh with stand-ins: each envoy-dispatch is a copy of sleep, and a Python http.server answers its /healthz
 packages/dispatch/e2e/run-server.sh	sets	
 packages/dispatch/e2e/tools/browser-cover/pod.sh	via	packages/dispatch/e2e/run-server.sh
+packages/envoy-client/test/candidate-start.test.ts	none	names go build ./cmd/dispatch in an error message it hands a reporter
 packages/envoy-client/test/dispatch-stack.ts	via	packages/envoy-client/test/dispatch-child-environment.ts
 packages/envoy-client/test/envoy-stack.ts	via	packages/envoy-client/test/dispatch-child-environment.ts
 packages/envoy-client/test/kind-at-cut/capture.ts	via	packages/envoy-client/test/dispatch-child-environment.ts
@@ -77,10 +80,13 @@ packages/pi-legion/scripts/skill-scenarios/dispatch-blocks.ts	none	builds ./cmd/
 packages/pi-legion/scripts/skill-scenarios/rig.sh	via	packages/dispatch/e2e/run-server.sh
 packages/pi-shared/src/delivery-pictures.test.ts	none	names a session entry type, not the binary
 packages/pi-shared/src/dispatch-user-turn.ts	none	names a session entry type, not the binary
+packages/proof-editor/tests/pending-sync.test.ts	none	names envoy-dispatch in a test's title
 scripts/e2e/answers-cursor.sh	sets	
+scripts/e2e/architecture-kinds.sh	sets	
 scripts/e2e/check-states-publish.sh	sets	
 scripts/e2e/claude-backend-tmux.sh	via	scripts/e2e/lib/rig-services.sh
 scripts/e2e/compose-step-setting.sh	via	scripts/e2e/lib/rig-services.sh
+scripts/e2e/composed-workflows.sh	via	packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go
 scripts/e2e/dispatch-claimant-delivery.sh	sets	
 scripts/e2e/dispatch-cosine-retirement-two-releases.sh	via	scripts/e2e/lib/two-builds.sh
 scripts/e2e/dispatch-github-verified.sh	via	packages/dispatch/e2e/run-server.sh
@@ -111,3 +117,4 @@ scripts/e2e/single-node-acceptance.sh	via	scripts/e2e/lib/rig-services.sh
 scripts/e2e/typed-block-parity.sh	sets	
 scripts/e2e/verification-results.sh	sets	
 scripts/e2e/version-line-feeds-reads.sh	via	packages/dispatch/e2e/run-server.sh
+scripts/e2e/write-counts.sh	via	packages/envoy/cmd/dispatch-write-counts-test/main.go

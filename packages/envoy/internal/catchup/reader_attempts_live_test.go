@@ -46,7 +46,7 @@ func heldAtFirstFrame(id string, framed, release chan struct{}) func(context.Con
 // minute of that delete's send, which comes after the reads.
 func TestARunsAnswerMinuteStartsAsItsReadsEnd(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	cid := newContext()
+	cid := r.ownContext()
 	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	id := newRequestID()
 	framed, armed := make(chan struct{}), make(chan struct{})
@@ -85,7 +85,7 @@ func TestARunsAnswerMinuteStartsAsItsReadsEnd(t *testing.T) {
 // frames named an identity no read confirmed, so it answers unavailable, not its result.
 func TestAReadWhoseIdentityRecaptureFailsIsUnavailable(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	cid := newContext()
+	cid := r.ownContext()
 	r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	id := newRequestID()
 	framed, armed := make(chan struct{}), make(chan struct{})
@@ -114,7 +114,7 @@ func TestAReadWhoseIdentityRecaptureFailsIsUnavailable(t *testing.T) {
 // frames went out under.
 func TestABoundEndedReadWhoseIdentityChangedStartsAgain(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	cid := newContext()
+	cid := r.ownContext()
 	for range 2 {
 		r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid})
 	}
@@ -153,7 +153,7 @@ func TestABoundEndedReadWhoseIdentityChangedStartsAgain(t *testing.T) {
 // answer names the new identity and its last frame.
 func TestAReplayWhoseIdentityChangesDuringItStartsAgain(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	cid := newContext()
+	cid := r.ownContext()
 	var copies []uint64
 	for range 2 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid}))
@@ -233,7 +233,7 @@ func TestAnInheritedReadWhoseIdentityRecaptureFailsIsUnavailable(t *testing.T) {
 func TestAReaderIsDeliveredNoCopyOfItsTailsOtherMailbox(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
-	cid := newContext()
+	cid := r.ownContext()
 	mailbox, err := native.SessionMailboxSubject(rigSession, cid)
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +330,7 @@ func readersDeletedAfterTheAnswer(t *testing.T, r *rig, first string, held *test
 func TestAReadWhoseIdentityChangedDeletesNoReaderWithinItsBound(t *testing.T) {
 	const bound = 5 * time.Second
 	r := newRig(t, rigConfig{})
-	cid := newContext()
+	cid := r.ownContext()
 	var copies []uint64
 	for range 2 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid}))
@@ -386,7 +386,7 @@ func TestAReadWhoseIdentityChangedDeletesNoReaderWithinItsBound(t *testing.T) {
 // and every attempt's reader is deleted after.
 func TestAReplayWhoseIdentityChangedDeletesNoReaderWithinItsBound(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	cid := newContext()
+	cid := r.ownContext()
 	var copies []uint64
 	for range 2 {
 		copies = append(copies, r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: rigSession, ContextID: cid}))

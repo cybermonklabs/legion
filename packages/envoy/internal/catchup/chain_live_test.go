@@ -328,7 +328,7 @@ func TestTheWalkOfTheCopiesPassesOverARaceWrite(t *testing.T) {
 		wc.read("the read after the validation record lands", validation, next, next, 30)
 		after := wc.copyNaming(next, 40)
 		wc.read("the read after copy k+2", after, after, after, 40)
-		wc.done(next, after)
+		wc.done(wc.k, next, after)
 	})
 	t.Run("a fork before the owner's first copy of a term", func(t *testing.T) {
 		wc := newWalkCase(t)

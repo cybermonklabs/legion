@@ -25,9 +25,12 @@ func TestDecodeEntryReadsOnlyARecordBoundToItsKey(t *testing.T) {
 		malformed bool
 		machine   string
 		key       string
+		told      *ToldResumePoint
 	}{
 		{name: "a record naming its key", value: `{"session_id":"ses_k","machine_id":"m","updated_at":` + updated + `,"projects":["PRIV"]}`, machine: "m", key: "ses_k"},
 		{name: "a record naming its key and null projects", value: `{"session_id":"ses_k","machine_id":"m","updated_at":` + updated + `,"projects":null}`, machine: "m", key: "ses_k"},
+		{name: "a record naming its key and the resume point whose gap was told", value: `{"session_id":"ses_k","machine_id":"m","updated_at":` + updated + `,"projects":[],"told_resume_gap":{"stream_id":"stream-s","seq":7}}`,
+			machine: "m", key: "ses_k", told: &ToldResumePoint{StreamID: "stream-s", Seq: 7}},
 		{name: "an older build's record naming no key", value: `{"machine_id":"m","updated_at":` + updated + `}`, machine: "m"},
 		{name: "a stream info answer, which names no key", value: info},
 		{name: "a record naming another key", value: `{"session_id":"ses_other","machine_id":"m","updated_at":` + updated + `,"projects":[]}`, unbound: true},
@@ -53,8 +56,8 @@ func TestDecodeEntryReadsOnlyARecordBoundToItsKey(t *testing.T) {
 					t.Fatalf("DecodeEntry(ses_k, %q) = %+v, %v; want the JSON decode error", tc.value, entry, err)
 				}
 			default:
-				if err != nil || entry.MachineID != tc.machine || entry.SessionID != tc.key {
-					t.Fatalf("DecodeEntry(ses_k, %s) = %+v, %v; want the record, machine %q, naming key %q", tc.value, entry, err, tc.machine, tc.key)
+				if err != nil || entry.MachineID != tc.machine || entry.SessionID != tc.key || !sameToldPoint(entry.ToldResumeGap, tc.told) {
+					t.Fatalf("DecodeEntry(ses_k, %s) = %+v, %v; want the record, machine %q, naming key %q, told resume point %+v", tc.value, entry, err, tc.machine, tc.key, tc.told)
 				}
 			}
 		})

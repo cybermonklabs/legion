@@ -25,9 +25,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 	},
-	"DISPATCH_PUSH_VAPID_KEY": func(t *testing.T) {
-		requireUnreadRenderedSetting(t, "DISPATCH_PUSH_VAPID_KEY", true, "push-vapid-key-that-must-not-print")
-	},
 	"DATABASE_URL": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
 			t.Errorf("DatabaseURL = %q", boot.DatabaseURL)
@@ -38,6 +35,12 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if code := runSubcommand(context.Background(), []string{"versions"}, envGetter(unreachable), &stdout, &stderr); code != 2 || !strings.Contains(stderr.String(), "versions: connect") {
 			t.Errorf("versions with an unreachable DATABASE_URL: exit %d, stderr %q, want a connect failure", code, stderr.String())
 		}
+	},
+	"DISPATCH_CONNECTION_BUDGET": func(t *testing.T) {
+		connectionBudgetReachesTheBoot(t, "DISPATCH_CONNECTION_BUDGET")
+	},
+	"DISPATCH_CONNECTION_PROCESSES": func(t *testing.T) {
+		connectionBudgetReachesTheBoot(t, "DISPATCH_CONNECTION_PROCESSES")
 	},
 	"DISPATCH_FILE_STORE_BUCKET": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{"DISPATCH_FILE_STORE_BUCKET": " example-files-bucket "}); boot.FileStoreBucket != "example-files-bucket" {

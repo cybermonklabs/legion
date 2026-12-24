@@ -301,7 +301,7 @@ func TestTheReadOfWhatTheDestinationHoldsCarriesThePodsCredentialOnItsCommandLin
 		"-c", "credential.https://github.com.helper=",
 		"-c", "credential.https://github.com.helper="+workspace.GitHubCredentialHelper,
 		"-c", "credential.https://github.com.useHttpPath=true",
-		"ls-remote", "--heads", "--tags", "--", req.URL)[1:], " ")
+		"ls-remote", "--symref", "--", req.URL, "HEAD", "refs/heads/*", "refs/tags/*")[1:], " ")
 	if read["argv"] != want {
 		t.Errorf("the read ran as git %s, want git %s", read["argv"], want)
 	}
@@ -392,7 +392,17 @@ func TestHeldReadTransportEnvironment(t *testing.T) {
 			if tc.token != "" {
 				kept = append(kept, tc.token)
 			}
-			gone := slices.Concat(trust, []string{"GIT_DIR=" + filepath.Join(dir, ".git")})
+			gone := slices.Concat(trust, []string{
+				"GIT_DIR=" + filepath.Join(dir, ".git"),
+				"GIT_ALTERNATE_OBJECT_DIRECTORIES=/invented/alternate",
+				"GIT_COMMON_DIR=/invented/common",
+				"GIT_INDEX_FILE=/invented/index",
+				"GIT_NAMESPACE=invented",
+				"GIT_OBJECT_DIRECTORY=/invented/objects",
+				"GIT_SHALLOW_FILE=/invented/shallow",
+				"GIT_WORK_TREE=/invented/work",
+				"GIT_QUARANTINE_PATH=/invented/quarantine",
+			})
 			for _, name := range proxyNames {
 				if entry := name + "=" + tc.proxies[name]; slices.Contains(tc.dropped, name) {
 					gone = append(gone, entry)
@@ -401,7 +411,7 @@ func TestHeldReadTransportEnvironment(t *testing.T) {
 				}
 			}
 			guard := New(Options{Env: slices.Concat(kept, gone, configuration)})
-			_, err := guard.destinationTips(bound(t), dir, theURL)
+			_, _, err := guard.advertised(bound(t), PushRequest{Dir: dir, URL: theURL})
 			if err == nil || !strings.HasPrefix(err.Error(), "git ls-remote "+theURL+" exited 128: ") {
 				t.Fatalf("the read answered %v, want the stand-in git's exit 128", err)
 			}
@@ -530,6 +540,49 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 		t.Errorf("git was stopped by a bound of %s, want at most %s", spoken(got), guard.heldReadBound)
 	}
 	wantNoHeldCredential(t, failed)
+}
+
+func TestAManyPackPushInventoriesOnlyWhenDirectLookupTimesOut(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, firstProbe string
+		want             []string
+	}{
+		{"direct lookup finishes", "", []string{"direct"}},
+		{"direct lookup exceeds its bound", "sleep 3", []string{"direct", "inventory", "direct"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, req := pushOverHeldBase(t)
+			logPath := filepath.Join(t.TempDir(), "lookups")
+			log := shQuote(logPath)
+			guard := gitFirst(t, `case " $* " in
+*" --git-path objects "*) printf '%s\n' `+shQuote(onePackObjectDir(t))+`; exit ;;
+*" --batch-all-objects "*) printf '%s\n' inventory >> `+log+` ;;
+*" --batch-check=%(objectname) %(objecttype) %(rest) "*)
+  first=false
+  if [ ! -e `+log+` ]; then first=true; fi
+  printf '%s\n' direct >> `+log+`
+  if "$first"; then `+tc.firstProbe+`
+    :
+  fi ;;
+esac
+exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
+`)
+			guard.tipInventoryPacks = 1
+			guard.directTipReadBound = 2 * time.Second
+			want := []string{short(req.Updates[0].LocalSHA)}
+			if got := readCommits(t, guard, req); !slices.Equal(got, want) {
+				t.Errorf("scanned commits = %v, want %v", got, want)
+			}
+			raw, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Fields(string(raw)); !slices.Equal(got, tc.want) {
+				t.Errorf("lookup order = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }
 
 func TestALineOfTheDestinationsRefsWhoseFieldIsNoObjectIDHoldsNothing(t *testing.T) {

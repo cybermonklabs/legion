@@ -1,0 +1,18 @@
+# nats-verify-walk-ignores-prefix: the walk reads MapTo but not WithPrefix, so a prefixed import is judged on its bare source.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/prefix-authority-pass
+--- a/packages/envoy/natslayout/verify/verify.go
++++ b/packages/envoy/natslayout/verify/verify.go
+@@ -266,12 +266,6 @@
+ // function other than wildcard, a terminal > on one side alone) is refused here, before any
+ // subject is judged by it.
+ func EffectiveImportSubject(i natslayout.StreamImport) (string, error) {
+-	if prefix := i.Local.Prefix(); prefix != "" {
+-		if strings.ContainsAny(prefix, "*> \t") {
+-			return "", fmt.Errorf("the prefix %q is no literal subject", prefix)
+-		}
+-		return i.LocalSubject(), nil
+-	}
+ 	to := i.Local.Mapping()
+ 	if to == "" || to == i.Subject {
+ 		return i.Subject, nil

@@ -1,5 +1,5 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_output", "bun_script_test", "bun_test")
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
 _GO_READS = [
     "//packages/daemon/internal/dispatch:reads_contracts",
@@ -32,6 +32,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/dispatch-events/step-recorded.json",
     "fixtures/envoy-native/dead-letter.json",
     "fixtures/envoy-native/envelope.json",
+    "fixtures/envoy-native/lane-message-id.json",
     "fixtures/go-unicode-isspace.json",
     "fixtures/my-answers-v1-f0f64168.schema.json",
     "fixtures/my-answers-v1-head.json",
@@ -78,7 +79,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
     ],
     data = _IMPORTED_TEST_FIXTURES + glob(["src/**/*.test.ts"]) + [
@@ -221,7 +223,6 @@ filegroup(
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/session-grant.json",
-        "testdata/approval-readers.json",
     ],
     visibility = ["//packages/envoy-client:__pkg__"],
 )
@@ -288,25 +289,7 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-filegroup(
-    name = "context_files",
-    srcs = glob(
-        ["**"],
-        exclude = CONTEXT_EXCLUDED + _GENERATED,
-    ),
-    visibility = ["//visibility:public"],
-)
-
 all_files()
-
-# keep
-exports_files(
-    ["testdata/approval-readers.json"],
-    visibility = [
-        "//packages/envoy-client:__pkg__",
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
-)
 
 # keep
 exports_files(
@@ -481,6 +464,7 @@ exports_files(
         "fixtures/envoy-native/presence.json",
         "fixtures/envoy-native/receipts.json",
         "fixtures/envoy-native/role-catchup.json",
+        "fixtures/envoy-native/role-chain.json",
         "fixtures/envoy-native/scope-permits.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",
@@ -674,6 +658,12 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/dispatchtool:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["src/dispatch-api-constants.ts"],
+    visibility = ["//packages/daemon/internal/answerloop:__pkg__"],
 )
 
 # keep

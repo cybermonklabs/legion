@@ -33,6 +33,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -44,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -126,7 +128,7 @@ func websocketArgs(t *testing.T, keys testnats.CalloutKeys, staticKey, fallbackK
 	service := authServiceUser()
 	service.NKey = keys.ServicePublic
 	args.Users = []gcp.NATSUserArgs{service, {Name: "example-static", NKey: staticKey, Permissions: &gcp.PermissionsArgs{
-		Publish: nats.RulesArgs{Allow: []string{">"}}, Subscribe: nats.RulesArgs{Allow: []string{">"}},
+		Publish: nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()}, Subscribe: nats.RulesArgs{Allow: []string{">"}},
 	}}}
 	args.SessionUser = &gcp.SessionUserArgs{Name: "example-sessions", NKey: fallbackKey}
 	args.AuthCallout = &nats.AuthCalloutArgs{Issuer: keys.IssuerPublic, XKey: keys.XKeyPublic, ServiceUser: service.Name}
@@ -333,12 +335,8 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 			require.True(t, found, "session connection not found")
 			violation := func(subject string) {
 				t.Helper()
-				select {
-				case err := <-errs:
-					require.Contains(t, err.Error(), subject)
-				case <-time.After(5 * time.Second):
-					t.Fatalf("the server did not refuse %s", subject)
-				}
+				err := testwait.Receive(t, "the server's refusal of "+subject, errs)
+				require.Contains(t, err.Error(), subject)
 			}
 			for _, subject := range []string{bus.DeliverSubject("ses_wss"), contracts.AgentStreamControlSubject("ses_wss")} {
 				sub, err := conn.SubscribeSync(subject)
@@ -543,11 +541,7 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	target.Store(secondURL.Host)
 	first.Shutdown()
 	first.WaitForShutdown()
-	select {
-	case <-reconnected:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the WSS client did not reconnect after the first backend stopped")
-	}
+	testwait.Receive(t, "the WSS client to reconnect after the first backend stopped", reconnected)
 	require.Equal(t, second.ID(), conn.ConnectedServerId())
 	require.Equal(t, "nats.internal.example:443", <-dialer.attempts)
 	require.NoError(t, conn.Flush())

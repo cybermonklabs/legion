@@ -241,9 +241,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
-	if _, err := r.st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the store: %v", err)
-	}
+	migrateTestStore(t, ctx, r.dsn, r.st)
 	r.operatorTokenFile = r.secretFile("operator-token", testOperatorToken)
 	r.envoyToken = "role-profile-" + randomSuffix(t)
 	r.envoyTokenFile = r.secretFile("envoy-token", r.envoyToken)
@@ -804,7 +802,7 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 		listen: heldListen, workflowTokens: roleProfileTokens{&workflowTokenRecorder{}}, githubAPI: r.github, holdOutbox: l.hold,
 	}
 	if r.tmux {
-		environ := l.daemonEnviron()
+		environ := sharedScratchBroker().withDaemonIdentity(l.daemonEnviron())
 		lookup := environLookup(environ)
 		getenv := func(name string) string { value, _ := lookup(name); return value }
 		o.runtime, o.paneLegion, o.environ, o.getenv = l.tmuxRuntime(environ, lookup, getenv, log), r.legion, environ, getenv
@@ -870,9 +868,8 @@ func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (stri
 		if err != nil {
 			return nil, err
 		}
-		opts := tmuxOptions(l.cfg, l.ptoken, launchers, "", dispatchFile, tmuxReads{environ: environ, tmuxPath: tmuxPath}, log)
+		opts := tmuxOptions(l.cfg, l.ptoken, launchers, "", dispatchFile, tmuxReads{environ: environ, tmuxPath: tmuxPath}, log, r.legion)
 		opts.StreamAddress, opts.Conns = address, listener
-		opts.Executable = func() (string, error) { return r.legion, nil }
 		rt, err := tmux.New(opts)
 		if err != nil {
 			return nil, err
@@ -1740,7 +1737,7 @@ func (l *roleProfileLeg) addressingPrefix(c *roleProfileClaim) string {
 	if err != nil {
 		l.run.t.Fatal(err)
 	}
-	return addressingFragment(l.ptoken, supervise.Claim{Token: c.token, Tree: c.tree, Issue: c.issue, Role: c.role}, architect, ghrepo.Repository{}, "", nil, nil)
+	return addressingFragment(l.ptoken, supervise.Claim{Token: c.token, Tree: c.tree, Issue: c.issue, Role: c.role}, architect, ghrepo.Repository{}, "", "", nil)
 }
 
 func (l *roleProfileLeg) composed(paths []string) string {

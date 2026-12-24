@@ -1,0 +1,15 @@
+# nats-held-api-selects-by-api-alone: the held render selects a permissions user for HeldAPI by an allow that overlaps the JetStream API alone, so a writer whose allow reaches only the acknowledgements keeps its grant and the deny digest.
+# package: ./infra/core/
+# must fail: TestTheHeldRenderReplacesOnlyWritersWithNoStopPath/ack-writer
+# must fail: TestTheHeldRenderRollsThePods/ack-writer
+--- a/packages/envoy/infra/core/permissions.go
++++ b/packages/envoy/infra/core/permissions.go
+@@ -62,7 +62,7 @@
+ }
+ 
+ func overlapsJetStream(entry string) bool {
+-	return natsgrant.SubjectsOverlap(entry, jsAPIPrefix+">") || natsgrant.SubjectsOverlap(entry, "$JS.ACK.>")
++	return natsgrant.SubjectsOverlap(entry, jsAPIPrefix+">")
+ }
+ 
+ func (u User) heldGrant() (Permissions, bool) {

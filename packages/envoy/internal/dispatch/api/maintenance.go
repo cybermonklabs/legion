@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,13 +23,15 @@ const MaintenanceSweepInterval = time.Minute
 
 const maintenanceLease = "suggestion-outcomes"
 
-// RunMaintenanceSweep removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
+// RunMaintenanceSweep attempts to install the embeddings write-count triggers once per pass
+// until they are in place. It removes request keys past contracts.IdempotencyKeyTTL (sweepRequestKeys)
 // and spent DPoP proofs past their acceptance window (dpopreplay.DPoPProofs.Sweep). It finishes
 // expired answer runs with no terminal event, states runs past their TTL gone, and removes
 // their rows (sweepGoingRequests). It repairs up to 100 queued meaning-vector owners.
 // It then removes up to searchRecordSweepLimit of the oldest searches past searchRecordRetention
-// with their opened hits (sweepSearchRecords), settles owed delivery attempts nothing can send
-// any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343), and, last,
+// with their opened hits (sweepSearchRecords), folds write counts older than two hours and drops
+// expired counts (store.SweepEmbeddingsWriteCounts), settles owed delivery attempts nothing can
+// send any more (settleDeliveries; the relay sends the others, dispatch://INFRA-7343), and, last,
 // resumes the follow removals still pending (resumeRemovals, resumePendingRemovals), so the
 // delivery pass runs whatever that step waits on. A nil callback skips its step. It stops when
 // ctx is done.
@@ -64,6 +66,7 @@ func runMaintenanceSweepOn(
 }
 
 func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries, resumeRemovals func(context.Context) error) {
+	installWriteCountsTriggers(ctx, pool)
 	if err := sweepRequestKeys(ctx, pool); err != nil {
 		slog.Warn("dispatch: idempotency key sweep failed", "error", err)
 	}
@@ -93,6 +96,9 @@ func maintenancePass(ctx context.Context, pool *store.Pool, settleDeliveries, re
 	}
 	if err := sweepSearchRecords(ctx, pool); err != nil {
 		slog.Warn("dispatch: search record sweep failed", "error", err)
+	}
+	if _, _, err := store.SweepEmbeddingsWriteCounts(ctx, pool, store.EmbeddingsWriteCountsSweepLimit); err != nil {
+		slog.Warn("dispatch: embeddings write counts sweep failed", "error", err)
 	}
 	if settleDeliveries != nil {
 		if err := settleDeliveries(ctx); err != nil {

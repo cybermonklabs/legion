@@ -1,0 +1,14 @@
+# nats-verify-booking-checkpoint-by-cover: booking-import's checkpoint clause asks whether the import covers the checkpoint key pattern's get, in place of whether it meets it.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/booking-checkpoint-one-key
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -448,7 +448,7 @@
+ 			continue
+ 		}
+ 		for _, i := range a.ServiceImports {
+-			if a.Name == natslayout.RoleAccount && (natsgrant.SubjectsOverlap(i.Subject, checkpointGet) || subjectUnder(streamLevelGet, i.Subject)) {
++			if a.Name == natslayout.RoleAccount && (subjectUnder(checkpointGet, i.Subject) || subjectUnder(streamLevelGet, i.Subject)) {
+ 				j.refuse(RuleBookingImport, a.Name, i.Subject, "it reaches the direct get of a checkpoint key of %s", topology.FanoutStateBucket)
+ 			}
+ 			if subjectUnder(notificationMsgDelete, i.Subject) {

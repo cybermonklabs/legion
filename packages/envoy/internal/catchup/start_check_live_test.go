@@ -300,36 +300,15 @@ func readinessWith(phase string) listenerwire.Health {
 	return body
 }
 
-// The start check, the testcase catchup-v-first-deploy reads with each of its rows as a subtest
-// named for the row: a replica serves only once Dispatch's /healthz reports its native removal step
-// on and fan-out's readiness entry shows its partitions owned.
-//
-// In each serving-nothing row one fact fails: Dispatch reports the step off (2), turn-on pending
-// (3), nothing within the read's timeout (4) or no native_removal member (7), or its address is
-// unset (9), while fan-out owns its partitions; or Dispatch reports the step on and fan-out's entry
-// is missing, older than fanoutready.Freshness by the replica's clock, in a bucket that is not
-// found, or refused (5); or the fresh entry does not show the partitions owned (8): it does not
-// decode, names another service, lists a partition's owner in phase acquiring, damaged or
-// retiring, leaves a partition out, carries no list or no partition count, lists the read-once
-// router acquiring, lists a partition twice, a slot beyond the partitions, or more partitions than
-// fan-out's 256. In each, once two start checks named the failing fact, the replica holds no
-// endpoint or $SRV. subscription, answers no ping, has published no write, is ready on /readyz,
-// and reports envoy_catchup_start_waiting 1. Row 6 starts a replica while neither fact holds and
-// sees the same process serve once both do; row 1 serves at once, with four partitions and with
-// the largest body fan-out allows, 256 partitions and the read-once router. A serving replica keeps
-// serving when Dispatch stops answering, fan-out's readiness entry goes stale by its clock, and its
-// storage connection drops and connects again to the same cluster: it reads neither fact after its
-// start, so for three start-check periods after the reconnect member 0 still lists its endpoints,
-// and it then answers a ping and a registration with envoy_catchup_start_waiting 0.
 func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 	r := newStartRig(t)
 	for _, row := range []struct {
 		name  string
 		state catchuptest.DispatchState
 	}{
-		{"row02_step_off", catchuptest.DispatchStepOffState},
-		{"row03_turn_on_pending", catchuptest.DispatchTurnOnPendingState},
-		{"row07_no_step_report", catchuptest.DispatchNoNativeRemovalState},
+		{"step_off", catchuptest.DispatchStepOffState},
+		{"turn_on_pending", catchuptest.DispatchTurnOnPendingState},
+		{"no_step_report", catchuptest.DispatchNoNativeRemovalState},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := r.on(t)
@@ -338,7 +317,7 @@ func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 			c.requireServesNothing(t, r, catchup.FactDispatchStep)
 		})
 	}
-	t.Run("row04_healthz_silent", func(t *testing.T) {
+	t.Run("healthz_silent", func(t *testing.T) {
 		r := r.on(t)
 		catchuptest.FanoutOwned(t, r.cluster)
 		dispatch := newStartDispatch(t, nil)
@@ -346,7 +325,7 @@ func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 		c := r.startChecked(t, startConfig{dispatch: dispatch})
 		c.requireServesNothing(t, r, catchup.FactDispatchStep)
 	})
-	t.Run("row09_address_unset", func(t *testing.T) {
+	t.Run("address_unset", func(t *testing.T) {
 		r := r.on(t)
 		catchuptest.FanoutOwned(t, r.cluster)
 		c := r.startChecked(t, startConfig{})
@@ -356,13 +335,13 @@ func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 	stepOn := func(t *testing.T) *startDispatch {
 		return newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchStepOnState))
 	}
-	t.Run("row05_01_entry_missing", func(t *testing.T) {
+	t.Run("entry_missing", func(t *testing.T) {
 		r := r.on(t)
 		removeReadiness(t, r)
 		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
 		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
 	})
-	t.Run("row05_02_entry_older_than_freshness", func(t *testing.T) {
+	t.Run("entry_older", func(t *testing.T) {
 		r := r.on(t)
 		catchuptest.FanoutOwned(t, r.cluster)
 		clock := &startClock{}
@@ -370,7 +349,7 @@ func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 		c := r.startChecked(t, startConfig{dispatch: stepOn(t), clock: clock})
 		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
 	})
-	t.Run("row05_03_bucket_not_found", func(t *testing.T) {
+	t.Run("entry_not_found", func(t *testing.T) {
 		r := r.on(t)
 		if err := r.js.DeleteStream(testnats.Context(t), "KV_"+fanoutready.Bucket); err != nil {
 			t.Fatalf("delete fan-out's bucket: %v", err)
@@ -380,14 +359,14 @@ func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
 		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
 	})
-	t.Run("row05_04_read_refused", func(t *testing.T) {
+	t.Run("entry_read_refused", func(t *testing.T) {
 		r := r.on(t)
 		catchuptest.FanoutOwned(t, r.cluster)
 		denied := &bus.Client{Conn: r.cluster.Connect(t, 1, r.cluster.Dispatch(t, "readiness-refused"))}
 		c := r.startChecked(t, startConfig{dispatch: stepOn(t), ownership: refusedOwnership{reader: denied}})
 		c.requireServesNothing(t, r, catchup.FactFanoutOwnership)
 	})
-	t.Run("row08_01_undecodable", func(t *testing.T) {
+	t.Run("entry_undecodable", func(t *testing.T) {
 		r := r.on(t)
 		putReadiness(t, r, []byte("fan-out owns its partitions"))
 		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
@@ -401,18 +380,18 @@ func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 		name string
 		body listenerwire.Health
 	}{
-		{"row08_02_other_service", otherService},
-		{"row08_03_partition_acquiring", readinessWith("acquiring")},
-		{"row08_04_partition_missing", readinessOf(4, "0", "1", "3")},
-		{"row08_05_no_list", readinessOf(4)},
-		{"row08_06_no_partition_count", readinessOf(0, partitionSlots(4)...)},
-		{"row08_07_router_acquiring", routerAcquiring},
-		{"row08_08_partition_damaged", readinessWith("damaged")},
-		{"row08_09_partition_retiring", readinessWith("retiring")},
-		{"row08_10_partition_twice_another_missing", readinessOf(4, "0", "1", "1", "3")},
-		{"row08_11_partition_listed_twice", readinessOf(4, "0", "1", "2", "3", "1")},
-		{"row08_12_slot_beyond_the_partitions", readinessOf(4, "0", "1", "2", "3", "4")},
-		{"row08_13_partitions_257", readinessOf(257, partitionSlots(257)...)},
+		{"entry_other_service", otherService},
+		{"entry_acquiring", readinessWith("acquiring")},
+		{"entry_partition_missing", readinessOf(4, "0", "1", "3")},
+		{"entry_no_list", readinessOf(4)},
+		{"entry_no_partitions", readinessOf(0, partitionSlots(4)...)},
+		{"entry_router_acquiring", routerAcquiring},
+		{"entry_damaged", readinessWith("damaged")},
+		{"entry_retiring", readinessWith("retiring")},
+		{"entry_duplicate_leaves_one_out", readinessOf(4, "0", "1", "1", "3")},
+		{"entry_second_active_entry", readinessOf(4, "0", "1", "2", "3", "1")},
+		{"entry_slot_p", readinessOf(4, "0", "1", "2", "3", "4")},
+		{"entry_partitions_257", readinessOf(257, partitionSlots(257)...)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r := r.on(t)
@@ -423,7 +402,7 @@ func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 	}
 
 	// The serving rows run last, so no earlier row's replica serves beside them.
-	t.Run("row06_serves_once_both_facts_hold", func(t *testing.T) {
+	t.Run("row06_both_late_in_process", func(t *testing.T) {
 		r := r.on(t)
 		removeReadiness(t, r)
 		dispatch := newStartDispatch(t, catchuptest.DispatchHealthz(t, catchuptest.DispatchTurnOnPendingState))
@@ -448,13 +427,13 @@ func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 		}
 		c.requireServing(t, r)
 	})
-	t.Run("row01_step_on_and_owned", func(t *testing.T) {
+	t.Run("step_on_and_owned", func(t *testing.T) {
 		r := r.on(t)
 		catchuptest.PutFanoutReadiness(t, r.cluster, readinessOf(4, partitionSlots(4)...))
 		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
 		c.requireServesAtOnce(t, r)
 	})
-	t.Run("row01_partitions_256_read_once", func(t *testing.T) {
+	t.Run("max_partitions_read_once", func(t *testing.T) {
 		r := r.on(t)
 		catchuptest.PutFanoutReadiness(t, r.cluster, readinessOf(256, append(partitionSlots(256), listenerwire.FanoutRouterSlot)...))
 		c := r.startChecked(t, startConfig{dispatch: stepOn(t)})
@@ -488,6 +467,9 @@ func TestCatchUpServesOnlyOnceDispatchReportsTheStepOn(t *testing.T) {
 		}
 		c.requireServing(t, r)
 	})
+	// Each program row starts its container hub inside its own subtest, so a run filtered to one of
+	// the in-process cases above needs no Docker.
+	firstDeployProgramRows(t)
 }
 
 // requireServesAtOnce fails the test unless a replica whose start check reads both facts holding

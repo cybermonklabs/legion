@@ -17,6 +17,8 @@ import (
 
 	"authelia.com/provider/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -24,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -155,21 +155,6 @@ func driveHungEdgePing(t *testing.T, mux *http.ServeMux, fake *clocktest.Fake, e
 	}
 }
 
-// TestTheEdgesHealthWritesOneLineAPing: anyone on the internet can call the edge's GET /healthz,
-// so no caller writes a log line of its own, and each ping that fails writes one. While the
-// database hangs, five callers that give up after 20ms each get 503, and the one ping they share,
-// which runs on a context of its own until its own timeout (armed on the server's clock at
-// healthPingTimeout, read from the fake and moved past only after the caller's own context ended),
-// writes one ERROR line. In the next cache window, with the database failing, fifty callers all
-// get 503 DATABASE_UNAVAILABLE, and the one ping they share writes one more. Each line names
-// port=edge. The cache's clock moves only when the test moves it, so no load makes the checks
-// cross a window.
-//
-// The named reverts: ping on the caller's context and keep or log the result only while that
-// context has not ended, as before, and the hung database writes no line; log every failed check
-// through writeUnavailable at the edge too, and the callers write fifty-five lines, none naming a
-// port.
-//
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestTheEdgesHealthWritesOneLineAPing(t *testing.T) {
 	log := &logtest.Recorder{}
@@ -237,14 +222,6 @@ func TestAnEdgesOwnPingTimeoutBoundsItsHungPing(t *testing.T) {
 	driveHungEdgePing(t, mux, fake, entered, edgeTestPingTimeout, "the edge's GET /healthz")
 }
 
-// TestTheEdgesDefaultPingIsBoundedAndLogsOnceAWindow holds the deployment's default wiring (nil
-// Deps.Clock, zero Edge.PingTimeout) on the wall clock without waiting for any deadline: five
-// checks in one cache window each answer 503 DATABASE_UNAVAILABLE, enter the ping once with a
-// context deadline no more than healthPingTimeout off, and write one ERROR line naming port=edge.
-//
-// The named revert: leave cachedPing's timeout unarmed when Deps.Clock is nil, and the ping sees
-// no deadline on its context.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).

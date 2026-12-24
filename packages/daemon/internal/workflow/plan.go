@@ -87,6 +87,11 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err := e.passOverPlans(ctx, tx, issue.Key, choice.passed); err != nil {
 		return err
 	}
+	for _, version := range choice.refused {
+		e.logOnCommit(ctx, "workflow: the first step copies no plan of an earlier generation of which no one task takes the issue's merge",
+			"issue", issue.Key, "generation", version.Generation, "version", version.Version)
+	}
+	told := append(slices.Clip(choice.passed), choice.refused...)
 	if len(choice.kept) != 0 {
 		if choice.current != nil && choice.current.Version.Generation != choice.plan.Version.Generation &&
 			!slices.ContainsFunc(choice.passed, func(version record.PlanVersion) bool { return version.Generation == issue.Generation }) {
@@ -94,7 +99,7 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 				return err
 			}
 		}
-		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, nil); err != nil {
+		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, choice.refused); err != nil {
 			return err
 		}
 		reasons := make([]string, 0, len(choice.kept))
@@ -118,9 +123,9 @@ func (e *Engine) applyFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Iss
 		if err := e.takeFirstPlan(ctx, tx, issue, choice.plan, nil); err != nil {
 			return err
 		}
-		return e.tellNotTaken(ctx, tx, issue, choice.group, choice.passed)
+		return e.tellNotTaken(ctx, tx, issue, choice.group, told)
 	}
-	return e.takeFirstPlan(ctx, tx, issue, choice.plan, choice.passed)
+	return e.takeFirstPlan(ctx, tx, issue, choice.plan, told)
 }
 
 func (e *Engine) ownersPlanForFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, error) {
@@ -154,8 +159,42 @@ func (e *Engine) takeFirstPlan(ctx context.Context, tx pgx.Tx, issue record.Issu
 		if err := e.store.CarryPlan(ctx, tx, issue.Key, stored.Version.Generation, issue.Generation, false); err != nil {
 			return err
 		}
+		if err := e.stopFreshUnpreparedReaders(ctx, tx, issue, stored); err != nil {
+			return err
+		}
 	}
 	return e.tellPassedOver(ctx, tx, issue, earlier, stored.Version)
+}
+
+func (e *Engine) stopFreshUnpreparedReaders(ctx context.Context, tx pgx.Tx, issue record.Issue, earlier *record.StoredPlan) error {
+	var copied *record.StoredPlan
+	merging, _ := earlier.MergingTask()
+	for _, task := range earlier.Tasks {
+		refusal := plan.MissingPreparation(task.Task, earlier.Steps[task.Task], task.Task == merging, len(task.Needs), func(s record.PlanStep) plan.Step {
+			return plan.Step{Role: s.Role, Key: s.AgentKey, Together: s.Together}
+		})
+		if refusal.Reason == "" {
+			continue
+		}
+		if copied == nil {
+			var err error
+			copied, err = e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+			if err != nil {
+				return err
+			}
+		}
+		taskCopy, ok := copied.TaskOf(task.Task)
+		if !ok {
+			return fmt.Errorf("stop task %s of %s: the new generation holds no copy", task.Task, issue.Key)
+		}
+		if err := e.store.StopTask(ctx, tx, taskCopy.ID, refusal.Reason); err != nil {
+			return err
+		}
+		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "task-stopped", Role: claim.RoleArchitect, Phase: phase.Admitted, Reason: refusal.Reason}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (e *Engine) defaultRows(issue record.Issue, earlier []record.PlanStep, held []record.KeyName, claims record.NameClaims) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
@@ -303,26 +342,7 @@ func (e *Engine) rateRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 }
 
 func planHold(s TaskScope) bool {
-	if !s.walk.Stored {
-		return false
-	}
-	at, hold := s.standing()
-	return record.HeldForOf(at, hold, record.HoldTaskStopped) || record.HeldForOf(at, hold, record.HoldForChildren)
-}
-
-func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*intake.Refusal, error) {
-	issue, w := s.issue, s.walk
-	if !planHold(s) {
-		return nil, nil
-	}
-	if s.heldFor(record.HoldForChildren) {
-		wait, err := e.heldParentWaitOf(ctx, tx, issue, s.placedAt())
-		if err != nil {
-			return nil, err
-		}
-		return wait.refusal(), nil
-	}
-	return intake.RetryOfStoppedTask(issue.Key, w.Task, w.StoppedReason), nil
+	return s.walk.Stored && s.walk.State == record.TaskStopped
 }
 
 func beforeItsWork(issue record.Issue) bool {

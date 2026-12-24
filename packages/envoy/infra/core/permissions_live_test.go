@@ -21,10 +21,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -32,11 +32,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) {
-	const processes = 2
-	os.Exit(storetest.RunProcesses(processes, processes, func(int) int {
-		return cmdtest.Main(m)
-	}, false))
+func init() {
+	runTests = func(m *testing.M) int {
+		const processes = 2
+		return storetest.RunProcesses(processes, processes, func(int) int {
+			return cmdtest.Main(m)
+		}, false)
+	}
 }
 
 const (

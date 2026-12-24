@@ -3,17 +3,18 @@
 // the operator's replay (envoy.catchup.v1.replay.operator.<identity>), in two or more replicas
 // whose endpoints share one queue group, and serves the stored reads, a Legion daemon's trusted
 // read (envoy.catchup.v1.read.daemon.<token>) among them, on queue subscriptions in that group that
-// follow each replica's rate slots. A replica runs on three connections, each a bus client
-// (bus.Connect) presenting the projected token Settings.NATSTokenFile names under the CONNECT user
-// of its kind (Identity),
-// through whose operations it makes every NATS use: the answering client takes the requests and
-// publishes only their answers, on the reply subjects of imported requests (_R_.>) and of direct
-// ones (_INBOX_envoy.>); the storage client reads and writes the stores and publishes the frames,
-// and no request is taken on it; the pinned client, of the storage kind, never reconnects, so a
-// call made on it after its connection ended sends nothing, and the replica dials its replacement
-// only once it has closed the ended one.
+// follow each replica's rate slots. Its reconnecting answering client takes requests and sends
+// control answers; its storage client reads and writes stores; its pinned storage client never
+// reconnects. Frames and stored-read answers use separate, expiry-checked catchup-answer clients
+// that never reconnect.
 // The service creates no stream, bucket or durable: it reads each store it uses at start, and
 // starts once each exists.
+// Stored reads draw from independent continuously refilled session and daemon buckets, at 789/s
+// and 11/s times the replica's held slot fraction. Both start empty; a context has one stored read
+// in flight per replica. Stop rejects new admissions while admitted reads finish within the drain.
+// A replica serializes changes of one context so its own writes do not keep refusing each other.
+// A queued change and its active work each have request_time. Collection has a separate lifetime,
+// so its settling retries do not inherit a caller's request deadline.
 //
 // cmd/catchup runs it as envoy-catchup, reading its settings through Settings' table alone, and
 // catchuptest starts it in a test on a catch-up cluster (testnats.StartCatchupCluster).
@@ -111,9 +112,14 @@ type Config struct {
 // /metrics.
 type Service struct {
 	settings Values
-	now      func() time.Time
-	logger   *slog.Logger
-	registry *metrics.Registry
+	// replyPrefix is the reply prefix of settings.Identity (catchupReplyPrefix), under which the
+	// answering connection takes the answers to its own requests.
+	replyPrefix string
+	turnMu      sync.Mutex
+	turns       map[string]*contextTurn
+	now         func() time.Time
+	logger      *slog.Logger
+	registry    *metrics.Registry
 	// stop closes when Stop begins. Start's waits and every request's context are derived from it
 	// (serviceboot.FromStop), so a stop ends each of them at once.
 	stop chan struct{}
@@ -144,12 +150,15 @@ type Service struct {
 	servingMu sync.Mutex
 	gate      servingGate
 	// hubGate makes the gate of the hub check (Config.HubGate), and hub is that check (checkHub).
-	hubGate bus.HubGateMaker
-	hub     hubCheck
+	hubGate     bus.HubGateMaker
+	hub         hubCheck
+	senders     sendingLease
+	leaseEvents *metrics.Counter
 	// slots are the replica's leased rate slots (rateSlots), which its loop takes and renews
 	// while it serves, and reads its stored-read subscriptions, which follow them.
-	slots *rateSlots
-	reads *readSubscriptions
+	slots     *rateSlots
+	reads     *readSubscriptions
+	admission *readAdmission
 	// workMu orders the starts and stops of the queue's and the owner retirements' consumptions
 	// (takeWork, dropWork), which run only while the replica serves.
 	workMu sync.Mutex
@@ -175,8 +184,10 @@ type Service struct {
 	claims settledClaims
 	// passes is the replica's applied position in the leading copies of the pass records on
 	// ENVOY_CONTROL's pass subject (applied), and passStarts counts each start of it by cause.
-	passes     appliedPasses
-	passStarts *metrics.Counter
+	passes          appliedPasses
+	passStarts      *metrics.Counter
+	confirmation    *confirmationWriter
+	visibilityWaits visibilityWaits
 	// landingWaits and landingSeconds are the series of the landing waits, each path's declared at
 	// 0 before its first wait, and undecodableRetirements counts the owner retirement requests whose
 	// body did not decode.
@@ -231,13 +242,23 @@ type Service struct {
 	// storedReadRefusals the stored reads refused for admission (storedReadRefusal).
 	contextCapRefusals *metrics.Counter
 	storedReadRefusals *metrics.Counter
+	admittedReads      *metrics.Counter
+	unavailableAnswers *metrics.Counter
 	// refused and deadLettered count the permanent refusals libraries reported and the dead-letter
 	// records stored, and owed is what each live context owed at its last tail check, which the
 	// oldest-owed gauge reads: the series of observed delivery (ObservedSeries).
-	refused      *metrics.Counter
-	deadLettered *metrics.Counter
-	owed         owedAges
-	follows      followsAdmission
+	refused            *metrics.Counter
+	deadLettered       *metrics.Counter
+	owed               owedAges
+	follows            followsAdmission
+	texts              textsAdmission
+	operations         operationsSignals
+	holdReplica        string
+	contextHolds       *metrics.Counter
+	contextHoldOverdue *metrics.Counter
+	contextHoldSeconds *metrics.Histogram
+	budgetFaults       *metrics.Counter
+	refunds            contextRefunds
 
 	// Start sets budget before it serves the endpoints and starts the queue's consumption, and it
 	// does not change after: the sender budget the reserve and settle endpoints draw on, through the
@@ -253,11 +274,16 @@ type Service struct {
 	// pull of catchup-retirements on store, which Start makes and Stop ends. collecting closes once
 	// the replica's collection (runCollection), which Start begins and the stop channel ends, has
 	// returned. pinnedClient is the pinned client standing now, nil while the watcher (keepPinned)
-	// dials its replacement, and pinnedWatching closes once that watcher has returned.
+	// dials its replacement, and pinnedWatching closes once that watcher has returned. pinnedPlanned
+	// is the last pinned client the watcher ended at its planned end (pinnedEndPlanned), so a held
+	// collection attempt on it tells that end from a drop (runHeldCollection).
 	answer         *bus.Client
 	store          *bus.Client
 	pinnedClient   *bus.Client
+	pinnedPlanned  *bus.Client
 	pinnedWatching chan struct{}
+	pinnedStop     chan struct{}
+	pinnedStopOnce sync.Once
 	service        *bus.Service
 	consumption    *bus.Consumption
 	retirements    *bus.Consumption
@@ -301,13 +327,19 @@ func New(cfg Config) (*Service, error) {
 		}
 		retentionTTL = ttl
 	}
+	replyPrefix, err := catchupReplyPrefix(cfg.Settings.Identity)
+	if err != nil {
+		return nil, fmt.Errorf("catchup: the reply prefix of %s: %w", IdentitySetting, err)
+	}
 	s := &Service{
 		settings:          cfg.Settings,
+		replyPrefix:       replyPrefix,
 		now:               now,
 		logger:            logger,
 		registry:          metrics.New(),
 		stop:              make(chan struct{}),
 		startDone:         make(chan struct{}),
+		pinnedStop:        make(chan struct{}),
 		hooks:             cfg.hooks,
 		history:           cfg.ProfileHistory,
 		chain:             cfg.Chain,
@@ -321,6 +353,8 @@ func New(cfg Config) (*Service, error) {
 		readers:           make(chan struct{}, topology.CatchupReadersPerReplica),
 		recordIndex:       newRecordIndex(),
 		health:            listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
+		holdReplica:       nonce64(),
+		senders:           sendingLease{connections: make(map[*sendingConn]struct{}), changed: make(chan struct{})},
 	}
 	s.initFollows()
 	if s.step == nil {
@@ -333,15 +367,23 @@ func New(cfg Config) (*Service, error) {
 	if s.hubGate == nil {
 		s.hubGate = bus.NewHubGate
 	}
-	// A replica serves only once its start check and the first run of its hub check have passed.
+	s.gate.notHolding[servingSendConn] = true
 	s.gate.notHolding[servingStartWait] = true
 	s.gate.notHolding[servingHubCheck] = true
 	s.gate.notHolding[servingReplyPrefix] = true
+	s.gate.notHolding[servingRecordForm] = true
 	slotClock := cfg.hooks.slotClock
 	if slotClock == nil {
 		slotClock = processClock{start: time.Now()}
 	}
 	s.slots = newRateSlots(s, slotClock)
+	s.admission = newReadAdmission(s)
+	waitClock := cfg.hooks.waitClock
+	if waitClock == nil {
+		waitClock = processClock{start: time.Now()}
+	}
+	s.visibilityWaits.clock = waitClock
+	s.registry.NewGaugeSetFunc(VisibilityWaitSeries, "Longest recent visibility wait in seconds by read and current cause.", s.visibilityWaits.samples)
 	s.reads = newReadSubscriptions(s)
 	s.slots.onChange(func(int) { s.reads.follow() })
 	s.onStopServing(s.slots.dropAll)
@@ -370,6 +412,8 @@ func New(cfg Config) (*Service, error) {
 		s.githubWithheld.Declare([2]string{"reason", reason})
 	}
 	s.passStarts = newPassStarts(s.registry)
+	s.leaseEvents = newLeaseEvents(s.registry)
+	s.confirmation = newConfirmationWriter(s.registry)
 	s.transferKeyMissing = s.registry.NewCounter("envoy_catchup_transfer_key_missing_total", "Registrations of a moved session refused transfer_pending because its transfer key is missing or names another transfer than its newest move from legacy to native.")
 	s.noticeNonceTaken = s.registry.NewCounter("envoy_catchup_dead_letter_notice_nonce_taken_total", "Dead letters whose notice's nonce another message held, each stored again under a new nonce that its notice was published under.")
 	s.unfinishedPasses = s.registry.NewCounter(CollectionPassesUnfinishedSeries, "Collection passes still running at their hour mark, each counted once and gone on to its end.")
@@ -383,8 +427,11 @@ func New(cfg Config) (*Service, error) {
 		}
 	}
 	s.contextCapRefusals = s.registry.NewCounter(ContextCapRefusalsSeries, "Registrations refused too_many_contexts: the session's slot record held no slot for the context.")
+	s.unavailableAnswers = s.registry.NewCounter(UnavailableAnswersSeries, "Unavailable answers whose error carries a reason.")
 	s.storedReadRefusals = s.registry.NewCounter(StoredReadRefusalsSeries, "Stored reads refused unavailable for admission, by caller kind (session, daemon) and reason: rate, where the replica had no admission left to give, and in_flight, where a read of the same context ran on it.")
+	s.admittedReads = s.registry.NewCounter(StoredReadsSeries, "Stored reads admitted, by caller kind: session and daemon.")
 	for _, kind := range []listenerwire.CatchupStoredReadKind{listenerwire.CatchupStoredReadSession, storedReadDaemon} {
+		s.admittedReads.Declare([2]string{"kind", string(kind)})
 		for _, reason := range []storedReadRefusalReason{storedReadRefusalRate, storedReadRefusalInFlight} {
 			s.storedReadRefusals.Declare([2]string{"kind", string(kind)}, [2]string{"reason", string(reason)})
 		}
@@ -398,6 +445,22 @@ func New(cfg Config) (*Service, error) {
 	}
 	s.landingSeconds = s.registry.NewHistogram(LandingSecondsSeries, "Seconds each wait of catch-up for a head value's record to land lasted.", []float64{0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10})
 	s.undecodableRetirements = s.registry.NewCounter(UndecodableRetirementsSeries, "Owner retirement requests catch-up terminated because their body did not decode.")
+	s.operations.register(s.registry)
+	s.contextHolds = s.registry.NewCounter(ContextHoldsSeries, "Held collection attempts by outcome.")
+	for _, outcome := range []string{"landed", "timed_out", "connection_ended", "hold_lost", "failed", "cancelled"} {
+		s.contextHolds.Declare([2]string{"outcome", outcome})
+	}
+	s.contextHoldOverdue = s.registry.NewCounter(ContextHoldOverdueSeries, "Set-aside contexts whose second read found the same held attempt.")
+	s.contextHoldOverdue.Declare()
+	s.contextHoldSeconds = s.registry.NewHistogram(ContextHoldSecondsSeries, "Seconds from a context hold's first put until its attempt deletes it.", []float64{0.01, 0.1, 1, 10, 30, 60, 120, 150, 270})
+	s.contextHoldSeconds.Declare()
+	s.budgetFaults = s.registry.NewCounter(BudgetFaultsSeries, "Context byte-budget faults and refunds by kind.")
+	for _, kind := range []string{"unanswered_counted", "refund_unknown", "store_unanswered", "refund_late", "refund_dropped", "refunded"} {
+		s.budgetFaults.Declare([2]string{"kind", kind})
+	}
+	s.unavailableAnswers.Declare([2]string{"reason", "context_held"})
+	s.unavailableAnswers.Declare([2]string{"reason", "context_rate"})
+	s.unavailableAnswers.Declare([2]string{"reason", "texts_rate"})
 	return s, nil
 }
 
@@ -457,7 +520,7 @@ func (s *Service) start(ctx context.Context) error {
 	if s.hooks.answerURLs != nil {
 		answerURLs = s.hooks.answerURLs
 	}
-	answer, err := s.connect(answerURLs, ServiceName+"-answer", IdentityAnswer, bus.WithConnectInBackground(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(catchupReplyPrefix(s.settings.Identity)))
+	answer, err := s.connect(answerURLs, ServiceName+"-answer", IdentityAnswer, bus.WithConnectInBackground(), bus.WithoutStreamSubjects(), bus.WithInboxPrefix(s.replyPrefix))
 	if err != nil {
 		return err
 	}
@@ -515,8 +578,11 @@ func (s *Service) start(ctx context.Context) error {
 	if err := s.awaitStores(ctx, store); err != nil {
 		return err
 	}
+	s.startOperationsSignals(ctx, store)
 	s.report(listenerwire.HealthHealthy, "")
+	s.startConfirmation(ctx)
 	s.startFollowingPasses(ctx)
+	s.startSending(ctx)
 	checked := s.startCheck(ctx)
 	if checked && s.servedStored(ctx) {
 		return s.beginServing(ctx)
@@ -657,7 +723,7 @@ func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 	reads := []storeRead{
 		{"stream " + native.MailboxStream, exists(native.MailboxStream)},
 		{"stream " + bus.Stream, func(ctx context.Context) error {
-			notifications, err := store.StreamStatus(ctx, bus.Stream, "")
+			notifications, err := s.readStreamStatus(ctx, store, bus.Stream)
 			if err != nil {
 				return err
 			}
@@ -726,15 +792,21 @@ func retirementsDurable(ctx context.Context, store *bus.Client) error {
 
 // awaitStore makes store's read until it succeeds, each read bounded by requestWait, and every
 // storeRetryWait after one that fails: Health is starting meanwhile, naming the store as one that
-// does not exist (bus.ErrNoStream, bus.ErrNoConsumer) or one whose read failed. A startRefusal ends
-// the wait at once with its error, and so does ctx's end with ctx's.
+// does not exist (bus.ErrNoStream, bus.ErrNoConsumer) or one whose read failed. A wait that began
+// while Health was healthy, as a bind of the queue's or the owner retirements' durable after Start
+// can (consume, consumeRetirements), reports healthy again once its read succeeds. A report another
+// part of the service makes during the wait stands, and so does Stop's. A startRefusal ends the
+// wait at once with its error, and so does ctx's end with ctx's.
 func (s *Service) awaitStore(ctx context.Context, store storeRead) error {
-	waiting := ""
+	waiting, wasHealthy := "", false
 	for {
 		readCtx, cancel := context.WithTimeout(ctx, requestWait)
 		err := store.read(readCtx)
 		cancel()
 		if err == nil {
+			if wasHealthy {
+				s.reportOver(waiting, listenerwire.HealthHealthy, "")
+			}
 			return nil
 		}
 		if refused := (*startRefusal)(nil); errors.As(err, &refused) {
@@ -748,8 +820,12 @@ func (s *Service) awaitStore(ctx context.Context, store storeRead) error {
 			why = fmt.Sprintf("waiting for %s, whose read failed: %v", store.what, err)
 		}
 		if why != waiting {
+			if waiting == "" {
+				wasHealthy = s.report(listenerwire.HealthStarting, why) == listenerwire.HealthHealthy
+			} else {
+				s.reportOver(waiting, listenerwire.HealthStarting, why)
+			}
 			waiting = why
-			s.report(listenerwire.HealthStarting, why)
 			s.logger.Warn("catch-up start waits for a store", "store", store.what, "reason", why)
 		}
 		timer := time.NewTimer(storeRetryWait)
@@ -843,11 +919,23 @@ func (s *Service) serveEndpoints(ctx context.Context, answer *bus.Client) error 
 }
 
 // report sets the service's health to status, with why, until Stop begins: from then the service
-// reports that it stops, whatever an unfinished start reports.
-func (s *Service) report(status, why string) {
+// reports that it stops, whatever an unfinished start reports. It answers the status it replaced.
+func (s *Service) report(status, why string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	replaced := s.health.Status
 	if !s.stopping {
+		s.health = listenerwire.Health{Status: status, Error: why}
+	}
+	return replaced
+}
+
+// reportOver sets the service's health to status, with why, only where it still is the starting
+// report that names waiting, a store's wait (awaitStore), so a report made since stands.
+func (s *Service) reportOver(waiting, status, why string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.health.Status == listenerwire.HealthStarting && s.health.Error == waiting {
 		s.health = listenerwire.Health{Status: status, Error: why}
 	}
 }
@@ -855,10 +943,12 @@ func (s *Service) report(status, why string) {
 // Health is the service's health now: starting until Start has read every store, naming what it
 // waits for; healthy once it has, with its storage and answering connections connected and, while
 // it serves, its endpoints on the answering one, whether or not its start check still waits;
-// degraded while either connection is not, or the endpoints are on a connection the answering
-// client no longer serves on; unhealthy after Start refused to start or the endpoints could not be
-// added; and degraded once Stop begins. A pinned connection that has closed leaves health as it
-// leaves the hub check, until its new dial: requests that need it answer unavailable meanwhile.
+// starting again while a bind of the queue's or the owner retirements' durable fails, and healthy
+// once it binds (awaitStore); degraded while either connection is not, or the endpoints are on a
+// connection the answering client no longer serves on; unhealthy after Start refused to start or
+// the endpoints could not be added; and degraded once Stop begins. A pinned connection that has
+// closed leaves health as it leaves the hub check, until its new dial: requests that need it answer
+// unavailable meanwhile.
 func (s *Service) Health() listenerwire.Health {
 	s.mu.Lock()
 	health, answer, store, service := s.health, s.answer, s.store, s.service
@@ -885,9 +975,10 @@ func (s *Service) Health() listenerwire.Health {
 // Handler serves the service's health (Health) on /healthz and /readyz as listenerwire.Health, the
 // one health body of Envoy's services, and its metrics on /metrics. Liveness, /healthz, answers 200
 // but for an unhealthy service, which answers 503; readiness, /readyz, answers 200 only for a
-// healthy one whose hub check passes, and reads neither the start wait nor the sending connection,
-// so a replica that waits for Dispatch's step or fan-out's ownership reports ready. So a starting
-// service answers 200 and 503, a healthy one 200 and 200, and an unhealthy one 503 and 503.
+// healthy one whose hub check passes, whose reply prefix the hub takes and whose confirmation record
+// it has read in a form it takes, and reads neither the start wait nor the sending connection, so a
+// replica that waits for Dispatch's step or fan-out's ownership reports ready. So a starting service
+// answers 200 and 503, a healthy one 200 and 200 once those hold, and an unhealthy one 503 and 503.
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", s.registry.Handler())
@@ -900,7 +991,7 @@ func (s *Service) Handler() http.Handler {
 			}
 			health := s.Health()
 			status := http.StatusOK
-			if health.Status == listenerwire.HealthUnhealthy || (path == "/readyz" && (health.Status != listenerwire.HealthHealthy || !s.causeHolds(servingHubCheck) || !s.causeHolds(servingReplyPrefix))) {
+			if health.Status == listenerwire.HealthUnhealthy || (path == "/readyz" && (health.Status != listenerwire.HealthHealthy || !s.causeHolds(servingHubCheck) || !s.causeHolds(servingReplyPrefix) || !s.causeHolds(servingRecordForm))) {
 				status = http.StatusServiceUnavailable
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -919,9 +1010,10 @@ func (s *Service) Handler() http.Handler {
 // reaches a handler, waits for each request's handler to answer, for each notice sender, for the
 // follower and for the collection to return, stops the queue's and the owner retirements'
 // consumptions, which pull no more and return once each handler has acknowledged its message or
-// handed it back to the durable, waits for the pinned watcher (keepPinned), and drains the three
-// clients. ctx bounds it: once Start has returned, at ctx's end it closes each client and returns
-// ctx's error; a pinned dial still running then installs nothing and closes the client it gets.
+// handed it back to the durable, waits for the pinned watcher (keepPinned), flushes and closes the
+// sending connections (drainSending), and drains the three clients. ctx bounds it: once Start has
+// returned, at ctx's end it closes each client and returns ctx's error; a pinned dial still running
+// then installs nothing and closes the client it gets.
 // A second Stop waits for the requests the first left running.
 func (s *Service) Stop(ctx context.Context) error {
 	s.mu.Lock()
@@ -969,6 +1061,8 @@ func (s *Service) Stop(ctx context.Context) error {
 			}
 		}
 		s.handlers.Wait()
+		s.drainContextRefunds(ctx)
+		s.endPinned()
 		if collecting != nil {
 			<-collecting
 		}
@@ -980,6 +1074,12 @@ func (s *Service) Stop(ctx context.Context) error {
 	select {
 	case <-answered:
 	case <-ctx.Done():
+		s.dropContextRefunds()
+		current := s.endPinned()
+		if current != nil && current != pinned {
+			current.Close()
+		}
+		s.closeSending()
 		for _, client := range []*bus.Client{answer, store, pinned} {
 			if client != nil {
 				client.Close()
@@ -987,6 +1087,8 @@ func (s *Service) Stop(ctx context.Context) error {
 		}
 		return errors.Join(append(errs, ctx.Err())...)
 	}
+	pinned = s.endPinned()
+	s.drainSending(ctx)
 	for _, client := range []*bus.Client{answer, store, pinned} {
 		if err := s.drain(ctx, client); err != nil {
 			errs = append(errs, err)

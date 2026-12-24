@@ -5,6 +5,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "topology",
     srcs = [
+        "catchup_names.go",
+        "context_source.go",
+        "control_names.go",
+        "fanout_names.go",
         "fixed_infra-8632.go",
         "intake.go",
         "topology.go",
@@ -12,6 +16,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/topology",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/cievidence",
         "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -28,6 +33,7 @@ go_test(
     deps = [
         ":topology",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/topology",
         "//packages/envoy/listenerwire",

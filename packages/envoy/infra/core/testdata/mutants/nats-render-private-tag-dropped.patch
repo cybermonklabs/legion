@@ -1,0 +1,14 @@
+# nats-render-private-tag-dropped: a private hub's step render writes the step's tag alone, without envoy-private-projects.
+# package: ./infra/core/
+# must fail: TestAPrivateHubsStepRenderKeepsBothTags
+--- a/packages/envoy/infra/core/nats_callout.go
++++ b/packages/envoy/infra/core/nats_callout.go
+@@ -123,7 +123,7 @@
+ 	tags := []string{natslayout.StepTag(step)}
+ 	if private {
+ 		comment = privateProjectsTagComment + comment
+-		tags = []string{natsgrant.PrivateProjectsServerTag, natslayout.StepTag(step)}
++		tags = []string{natslayout.StepTag(step)}
+ 	}
+ 	return comment + "server_tags: " + PyJSON(tags, PyJSONOptions{EnsureASCII: true}) + "\n"
+ }

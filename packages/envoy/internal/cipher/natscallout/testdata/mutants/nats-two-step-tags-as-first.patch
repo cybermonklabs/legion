@@ -1,0 +1,19 @@
+# nats-two-step-tags-as-first: a server whose tags name two layout steps is read as running the first.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheRequestsTagsChooseThePlacement/two-step-tags
+--- a/packages/envoy/natslayout/step.go
++++ b/packages/envoy/natslayout/step.go
+@@ -58,12 +58,11 @@
+ 	switch len(stepTags) {
+ 	case 0:
+ 		return StepNone, nil
+-	case 1:
++	default:
+ 		name := strings.TrimPrefix(stepTags[0], StepTagPrefix)
+ 		if step, err := ParseStep(name); err == nil && step != StepNone {
+ 			return step, nil
+ 		}
+ 		return StepNone, fmt.Errorf("natslayout: the server tag %q names no layout step", stepTags[0])
+ 	}
+-	return StepNone, fmt.Errorf("natslayout: the server tags %q name more than one layout step", stepTags)
+ }
