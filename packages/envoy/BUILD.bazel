@@ -53,6 +53,12 @@ exports_files(
 
 # keep
 exports_files(
+    ["docs/architecture.md"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
+)
+
+# keep
+exports_files(
     [
         ".golangci-test-sleep.yml",
     ],
@@ -112,7 +118,6 @@ _INTAKE_LOADER = "//packages/envoy:intake_receiver_image_built_load"
 
 _INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
 
-# One native startup check for each architecture of the release.
 # keep
 [
     go_test(
@@ -151,7 +156,6 @@ _INTAKE_NATS = "//bazel/images:ci_nats_2_15_4_alpine"
     ]
 ]
 
-# Validate the OCI artifact before the listener smoke test runs.
 # keep
 genrule(
     name = "smoke_image_notices",
@@ -263,15 +267,22 @@ with_tools_test(
         "//:.github/go-release-targets.json",
         "//:bazel_pins",
         "//:go_work",
+        "//packages/envoy/cmd/listener:listener_pack_linux_amd64",
+        "//packages/envoy/cmd/listener:listener_pack_linux_arm64",
         "//packages/envoy/scripts:pack-envoy-binaries.sh",
         "//scripts:go-third-party-notices.sh",
         "//tools:pinned_go_licenses",
     ],
+    env = {
+        "ENVOY_PACK_LISTENER_AMD64": "$(rlocationpath //packages/envoy/cmd/listener:listener_pack_linux_amd64)",
+        "ENVOY_PACK_LISTENER_ARM64": "$(rlocationpath //packages/envoy/cmd/listener:listener_pack_linux_arm64)",
+    },
     tags = ["x86_64"],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
         "go_licenses",
+        "jq",
         "source_tree",
         "tar",
     ],
@@ -342,7 +353,6 @@ workspace_sources(
     kind = "migrations",
 )
 
-# The Squawk lint's tree: its migrations, .squawk.toml and the script, run by checkout.sh.
 # keep
 sh_binary(
     name = "squawk_migrations_command",
@@ -354,14 +364,6 @@ sh_binary(
     ],
 )
 
-# Job test-arm64: Squawk lints the tree's migrations whose paths the base, the commit
-# the change lands onto (LEGION_BASE_SHA), does not hold. Squawk 2.75.0 is the release
-# .github/ci-tools.yaml's squawk rows pin for each CPU (the squawk tool), within a one-minute
-# deadline. It runs in the sandbox, in the tree of :squawk_migrations_command's declared files
-# (source_tree), and reads the base from @envoy_migrations_base (bazel/change_base.bzl): the
-# listing of every *.up.sql file the base holds, beside the base's migrations. Its key holds the
-# tree's migrations and those bytes, and no commit id, so a result is reused until a migration
-# changes at the head or the base. A run with no base fails, naming why.
 # keep
 with_tools_test(
     name = "squawk_migrations",
@@ -512,6 +514,10 @@ filegroup(
 # keep
 go_srcs(
     name = "listener_go_srcs",
+    visibility = [
+        "//packages/envoy/cmd/envoy-probe:__pkg__",
+        "//packages/envoy/internal/listenertest:__pkg__",
+    ],
     deps = ["//packages/envoy/cmd/listener"],
 )
 
