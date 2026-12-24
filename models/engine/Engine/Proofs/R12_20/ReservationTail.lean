@@ -1,13 +1,12 @@
-import Engine.Proofs.R12_20.ReparentReturn
+import Engine.Proofs.R12_20.ReservationCycle
 import Engine.Proofs.R12b.Quiet
 
-namespace Engine.V7.Proofs.R12_20
+namespace Engine.V7.Proofs.R12_20.ReservationReopening
 
 open Engine.V6 Contracts TimedFleet R12b R12b.ParentTrace
 
-private abbrev point (merge : OpaqueMerge.State) (n : Nat) := R12b.atClock (returnSettled merge) (1+n)
+private abbrev point (merge : OpaqueMerge.State) (n : Nat) := R12b.atClock (released merge) (1+n)
 private abbrev root : EscalationKey := ⟨0, 0⟩
-private abbrev child : EscalationKey := ⟨1, 0⟩
 private abbrev reservation : Admission.Reservation := ⟨3, root, ⟨1, 0⟩, .needsGrant⟩
 private abbrev active : Issue := { row := ⟨.in_progress, true, ⟨2, 0⟩⟩ }
 
@@ -16,24 +15,17 @@ private theorem onlyRow {α : Type} {κ : Type} [DecidableEq κ] {id k : κ} {va
   by_cases same : id = k
   · exact same
   · simp [put, same] at known
-private theorem eitherRow {α : Type} {k : ParentDutyKey} {old new actual : α}
-    (known : put (put (fun _ => none) duty (some old)) freshReturnDuty (some new) k = some actual) :
-    k = duty ∨ k = freshReturnDuty := by
-  by_cases fresh : k = freshReturnDuty
-  · exact Or.inr fresh
-  · exact Or.inl (onlyRow (by simpa only [put, ite_eq_right fresh] using known))
+private theorem onlyPending {merge n k d} (known : (fleet (point merge n)).engine.pending k = some d) : k = duty :=
+  onlyRow known
 
-private theorem onlyPending {merge n k d} (known : (fleet (point merge n)).engine.pending k = some d) :
-    k = duty ∨ k = freshReturnDuty := eitherRow known
+private theorem onlyOwed {merge n k d} (known : (fleet (point merge n)).engine.owed k = some d) : k = duty :=
+  onlyRow known
 
-private theorem onlyOwed {merge n k d} (known : (fleet (point merge n)).engine.owed k = some d) :
-    k = duty ∨ k = freshReturnDuty := eitherRow known
+private theorem onlyChoice {merge n k a} (known : (fleet (point merge n)).engine.parentChoices k = some a) : k = duty :=
+  onlyRow known
 
-private theorem onlyChoice {merge n k a} (known : (fleet (point merge n)).engine.parentChoices k = some a) :
-    k = duty ∨ k = freshReturnDuty := eitherRow known
-
-private theorem onlyDecision {merge n k a} (known : (fleet (point merge n)).engine.decisions k = some a) :
-    k = duty ∨ k = freshReturnDuty := eitherRow known
+private theorem onlyDecision {merge n k a} (known : (fleet (point merge n)).engine.decisions k = some a) : k = duty :=
+  onlyRow known
 
 private theorem onlyAttempt {merge n id a} (known : (world (point merge n)).daemon.attempts id = some a) :
     id = 3 ∧ a = ⟨root, .architect, .running⟩ := by
@@ -69,12 +61,12 @@ private theorem ledgerRunning (merge : OpaqueMerge.State) (n issue : Nat) :
   rw [empty]
   cases (NativeDrain.world (point merge n).fleet).dispatch.issues issue <;> rfl
 
-private theorem stillCurrent (merge : OpaqueMerge.State) (n : Nat) : freshReturnDuty.current (world (point merge n)) :=
-  ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => by change 1 ∉ [0]; decide), rfl⟩
+private theorem stillCurrent (merge : OpaqueMerge.State) (n : Nat) : duty.current (world (point merge n)) :=
+  (provisionalCancellationReturnsSameDecision merge).2.2.2.2.2.2.1
 
 private theorem onlyEligibleOverdue {merge n k now eligible}
     (current : k.current (world (point merge n))) (eligibleSince : (fleet (point merge n)).engine.eligibleSince k.child = some eligible)
-    (cause : k.cause = .childOverdue) (episode : (fleet (point merge n)).engine.firstOrRearmed k now) : k = freshReturnDuty := by
+    (cause : k.cause = .childOverdue) (episode : (fleet (point merge n)).engine.firstOrRearmed k now) : k = duty := by
   have kid : k.child = child := onlyRow eligibleSince
   obtain ⟨link, parentRow, _, known, _, parentKey, _, _, _, generation⟩ := current
   rw [kid] at link
@@ -86,12 +78,12 @@ private theorem onlyEligibleOverdue {merge n k now eligible}
   have zero : k.episode = 0 := by
     rcases episode with first | ⟨previous, deadline, _, decision, _⟩
     · exact first
-    · rcases onlyDecision decision with h | h <;> rw [h] at decision <;> cases decision
-  have gen : k.linkGeneration = 2 := by
-    rw [kid] at generation
-    exact generation
+    · obtain h := onlyDecision decision
+      rw [h] at decision
+      cases decision
+  have gen : k.linkGeneration = 0 := generation
   cases k
-  simp_all [freshReturnDuty, duty, ReplayTrace.key]
+  simp_all [duty, ReplayTrace.key]
   rfl
 
 private theorem noDaemonBase {merge n label next}
@@ -105,7 +97,16 @@ private theorem noDaemonBase {merge n label next}
       case reserve =>
         cases step
         cases ‹Admission.Step _ _ _ _›
-        exact Nat.lt_irrefl 1 (by assumption)
+        expose_names
+        by_cases rootIssue : i = 0
+        · subst i
+          exact eligible.2.2 reservation (List.mem_cons_self ..) rfl
+        · have published := eligible.1.2.2
+          by_cases childIssue : i = 1
+          · subst i
+            cases published
+          · change put (put (put (fun _ => none) 0 (some _)) 1 (some _)) 1 (some _) i = some _ at published
+            simp [put, rootIssue, childIssue] at published
       case release =>
         cases step
         cases ‹Admission.Step _ _ _ _›
@@ -156,9 +157,12 @@ private theorem noDispatchBase {merge n label next}
       cases step
       cases ‹Admission.Step _ _ _ _›
       expose_names
-      have same := onlyRow (show put (fun _ => none) 3 (some reservation) _ = some _ from sent)
-      subst id
-      cases unanswered
+      by_cases parentId : id = 3
+      · subst id; cases unanswered
+      · by_cases childId : id = 4
+        · subst id; cases unanswered
+        · change put (put (fun _ => none) 3 (some reservation)) 4 (some childSlot) id = some _ at sent
+          simp [put, parentId, childId] at sent
     case work event =>
       cases event <;> try cases selected
       cases step; cases ‹WorkStep _ _ _ _› <;> expose_names <;> cases sent
@@ -168,26 +172,16 @@ private theorem noDispatchBase {merge n label next}
     case engine event =>
       cases event <;> try cases selected
       all_goals cases step; cases ‹V7.Step _ _ _ _›
-      case commitDuty => expose_names; rcases onlyPending sent with h | h <;> rw [h] at fresh <;> cases fresh
-      case refuseStaleDuty =>
-        expose_names
-        rcases onlyPending sent with h | h
-        · rw [h] at fresh; cases fresh
-        · exact stale (h.symm ▸ stillCurrent merge n)
+      case commitDuty => expose_names; rw [onlyPending sent] at fresh; cases fresh
+      case refuseStaleDuty => expose_names; exact stale ((onlyPending sent).symm ▸ stillCurrent merge n)
       case cancelParentChoice =>
         expose_names
         obtain ⟨_, found⟩ := Option.isSome_iff_exists.mp received
-        rcases onlyOwed found with h | h
-        · rw [h] at notCancelled; cases notCancelled
-        · exact stale (h.symm ▸ stillCurrent merge n)
+        exact stale ((onlyOwed found).symm ▸ stillCurrent merge n)
       case rearmDuty => expose_names; cases refused
-      case commitParentChoice => expose_names; rcases onlyChoice sent with h | h <;> rw [h] at fresh <;> cases fresh
-      case commitParentEffect =>
-        expose_names
-        rcases onlyDecision decided with h | h
-        · rw [h] at notCancelled; cases notCancelled
-        · rw [h] at unapplied; cases unapplied
-      case stopForChild => expose_names; rcases onlyChoice sent with h | h <;> rw [h] at fresh <;> cases fresh
+      case commitParentChoice => expose_names; rw [onlyChoice sent] at fresh; cases fresh
+      case commitParentEffect => expose_names; rw [onlyDecision decided] at notCancelled; cases notCancelled
+      case stopForChild => expose_names; rw [onlyChoice sent] at fresh; cases fresh
   · cases step; cases ‹V7.Step _ _ _ _›; cases ‹Move _ _ _ _›
     expose_names
     have same := onlyRow (show put (fun _ => none) 2 (some _) id = some _ from authored)
@@ -380,33 +374,39 @@ private theorem noDelivery {merge n k attempt next f z} :
   | work id => obtain ⟨_, found, _⟩ := openDuty; cases found
   | refusal id => obtain ⟨_, found, _⟩ := openDuty; cases found
   | parent k =>
-    obtain ⟨_, _, ⟨_, found⟩, undecided, _⟩ := openDuty
-    rcases onlyOwed (merge := merge) (n := n) found with h | h <;> rw [h] at undecided <;> cases undecided
+    obtain ⟨parentKey, _, ⟨entry, found⟩, _, _⟩ := openDuty
+    have same := onlyOwed (merge := merge) (n := n) found
+    subst k
+    rw [← parentKey] at reader
+    have identity : attempt = 3 := (Option.some.inj (show some 3 = some attempt from reader.1)).symm
+    subst attempt
+    cases fresh.1
 
 open Engine.V7.Contracts.Proofs.R12a2
 
 private theorem alreadyReplied {merge n req} (nonWork : ∀ id, req ≠ .work id)
-    (recorded : RuleRunner.RequestRecorded (point merge n) req) : returnSettledMail.reply req ≠ none := by
+    (recorded : RuleRunner.RequestRecorded (point merge n) req) : settledMail.reply req ≠ none := by
   cases req with
   | work id => exact (nonWork id rfl).elim
   | grant id =>
     by_cases same : id = 3
     · subst id; intro missing; cases missing
-    · exact (recorded (by
-        change put (fun _ => (none : Option Admission.Reservation)) 3 (some _) id = none
-        simp [put, same])).elim
+    · by_cases childId : id = 4
+      · subst id; intro missing; cases missing
+      · exact (recorded (by
+          change put (put (fun _ => (none : Option Admission.Reservation)) 3 (some reservation))
+            4 (some childSlot) id = none
+          simp [put, same, childId])).elim
   | terminal id => exact (recorded rfl).elim
   | parent k =>
     by_cases same : k = duty
     · subst k; intro missing; cases missing
-    · by_cases fresh : k = freshReturnDuty
-      · subst k; intro missing; cases missing
-      · exact (recorded (by
-          change put (put (fun _ => (none : Option ParentDuty)) duty (some _)) freshReturnDuty (some _) k = none
-          simp [put, same, fresh])).elim
+    · exact (recorded (by
+        change put (fun _ => (none : Option ParentDuty)) duty (some _) k = none
+        simp [put, same])).elim
 
 private theorem noSender {merge n p action next}
-    (step : RuleRunner.SenderStep (point merge n) returnSettledMail p action next) :
+    (step : RuleRunner.SenderStep (point merge n) settledMail p action next) :
     ¬ senderSelected action := by
   intro selected
   cases step <;> try cases selected
@@ -415,19 +415,19 @@ private theorem noSender {merge n p action next}
   case retry => exact alreadyReplied (by assumption) (by assumption) (by assumption)
   case arrive =>
     expose_names
-    have empty : returnSettledMail.offered req = none :=
+    have empty : settledMail.offered req = none :=
       CloseMail.receivedClearsOffers (CloseMail.receivedClearsOffers (CloseMail.receivedClearsOffers (fun _ => rfl))) req
     cases empty.symm.trans offered
 
 def returnedTail (merge : OpaqueMerge.State) : Runner Original where
   state := point merge
-  sender _ := returnSettledMail
+  sender _ := settledMail
   owner _ := .daemon
   event _ := .fleet .tick
   senderEvent _ := none
   valid n := by
     have noWorker (id : Nat) (key : EscalationKey) :
-        (world (returnSettled merge)).daemon.attempts id ≠ some ⟨key, .worker, .running⟩ := by
+        (world (released merge)).daemon.attempts id ≠ some ⟨key, .worker, .running⟩ := by
       intro actual
       cases (onlyAttempt (merge := merge) (n := 0) actual).2
     exact ⟨settledClockStep _ _ rfl rfl rfl rfl noWorker, rfl, Or.inr (Or.inl trivial)⟩
@@ -461,4 +461,4 @@ theorem returnedDutyStillOwedAndCannotReDecide (merge : OpaqueMerge.State) (n : 
 
 #print axioms noTimedOffer
 
-end Engine.V7.Proofs.R12_20
+end Engine.V7.Proofs.R12_20.ReservationReopening
