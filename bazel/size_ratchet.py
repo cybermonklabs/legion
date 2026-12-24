@@ -395,11 +395,33 @@ def ledger(graph, budgets, rows, earlier, problems):
             )
 
 
+def shell_lines(text):
+    """The lines of a Bash script as Bash joins them: a newline after an odd run of backslashes
+    continues the command, except where that backslash is in a comment, which ends at the newline."""
+    lines, current = [], ""
+    for line in text.split("\n"):
+        current += line
+        escaped = (len(current) - len(current.rstrip("\\"))) % 2
+        if escaped and not in_comment(current[:-1]):
+            current = current[:-1] + " "
+            continue
+        lines.append(current)
+        current = ""
+    return lines
+
+
+def in_comment(text):
+    try:
+        return shlex.split(text, comments=True) != shlex.split(text)
+    except ValueError:
+        return False
+
+
 def image_test_timeouts(path):
     """{label: seconds} of each --test_timeout that ci-leg.sh passes, read from its words as Bash
     reads them, each held to the one "$<NAME>_TARGET" its command runs. A flag of any other form,
     or on a command that runs no such target or more than one, is refused rather than read."""
-    lines = path.read_text().replace("\\\n", " ").splitlines()
+    lines = shell_lines(path.read_text())
     labels = dict(
         match.groups()
         for match in (IMAGE_TARGET.fullmatch(line.strip()) for line in lines)
@@ -590,11 +612,18 @@ def check(graph, scratch, *, check_cases=None):
             else f"comparison UNKNOWN: {line}"
             for line in str(error).splitlines()
         )
+    inherited = []
     if head is not None:
         ledger(graph, budgets, head, earlier, problems)
+        if earlier is not None:
+            ledger(graph, budgets, head, None, inherited)
+            inherited = [finding for finding in inherited if finding not in problems]
     problems.extend(relative)
     (scratch / "test-size-problems").write_text(
         "".join(f"{problem}\n" for problem in problems)
+    )
+    (scratch / "test-size-inherited").write_text(
+        "".join(f"{finding}\n" for finding in inherited)
     )
     if summary is not None:
         print(f"test size ratchet: {summary}")

@@ -211,6 +211,22 @@ class SizeRatchetTest(unittest.TestCase):
             ),
         )
 
+    def test_an_inherited_finding_fails_nothing_and_is_listed_for_a_warning(self):
+        inherited = self.work / "test-size-inherited"
+        base = [rule(deadline=180), rule(MOVED)]
+        unlisted = f"{MOVED}: unlisted test budget (medium, moderate, -)"
+        self.check(base, row(), base=base)
+        self.assertEqual(len(inherited.read_text().splitlines()), 1)
+        self.assertIn(unlisted, inherited.read_text())
+        self.check(
+            [*base, rule("//pkg:new_test")],
+            row(),
+            base=base,
+            errors=("//pkg:new_test: unlisted test budget (medium, moderate, -)",),
+        )
+        self.assertEqual(len(inherited.read_text().splitlines()), 1)
+        self.assertIn(unlisted, inherited.read_text())
+
     def test_a_change_still_fails_where_it_is_worse_than_its_base(self):
         base = [
             rule(deadline=120),
@@ -410,6 +426,10 @@ class SizeRatchetTest(unittest.TestCase):
             (
                 smoke + held + "t=--test_timeout=3600\n",
                 (unread + "'t=--test_timeout=3600' is a --test_timeout form this check does not read",),
+            ),
+            (
+                smoke + "# a note that ends in a backslash \\\n" + smoke.replace("1200", "3600") + held,
+                (unread + "//p:smoke has more than one --test_timeout",),
             ),
         ):
             with self.subTest(text=text):
