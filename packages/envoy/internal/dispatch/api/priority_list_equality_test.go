@@ -562,12 +562,11 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 	if err != nil {
 		t.Fatalf("resolve alice's projects: %v", err)
 	}
-	if err := projectIssueSummaries(withHeldViewer(context.Background(), viewer), s.deps.Store.Pool, issues); err != nil {
-		t.Fatalf("hide what alice may not read in the listing's answer: %v", err)
-	}
-	roster, now := s.routeRosterOrUnknown(context.Background()), s.clock().Now()
-	for index := range issues {
-		roster.judge(&issues[index], now)
+	finished := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil).WithContext(withHeldViewer(context.Background(), viewer))
+	issues, ok := s.finishIssueListing(finished, request, issues, page != nil, "", nil)
+	if !ok {
+		t.Fatalf("finish the listing statement's rows as the listing handler does for alice: %d %s", finished.Code, finished.Body)
 	}
 	response := httptest.NewRecorder()
 	if page != nil {
