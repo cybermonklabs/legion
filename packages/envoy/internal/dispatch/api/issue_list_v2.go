@@ -548,12 +548,12 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 	scope := project + `
 	  and ` + issueListStatusFilter + `
 	  and ` + access.ProjectClause("i.project_key", "$3")
-	with, board, limit := "", "", 4
+	board, limit := "", 4
 	if k.board {
-		with, board, limit = issueBoardHiddenParentsV2(scope), issueBoardIndexArmsV2, 9
+		board, limit = issueBoardIndexArmsV2, 9
 	}
 	read := func(columns string) string {
-		return with + `select ` + columns + `
+		return `select ` + columns + `
 	from issues i
 	where ` + scope + board
 	}
@@ -571,42 +571,23 @@ func issuePlainIndexListingV2Query(k v2IssueListTextKey) string {
 `, limit, limit+1)
 }
 
+// issueBoardRootsArmV2 passes an issue that is a root for its reader: one with no parent, or whose
+// parent is in a project the reader may not see. It reads the parent's project from parent_key and
+// reads no parent row: an issue's key is its project's key, a hyphen and its number, as every
+// create builds it, no write changes an issue's key or project_key (the issuecolumns rule), and a
+// project's key holds no hyphen (contracts.ProjectKeyPattern).
 func issueBoardRootsArmV2(roots, viewer string) string {
-	return `(not ` + roots + `::boolean or i.parent_key is null or (not (` + access.EveryProjectClause(viewer) + `) and not exists (
-		    select 1 from issues board_parent
-		    where board_parent.key = i.parent_key and ` + issueSeenV2(viewer)("board_parent") + `
-		  )))`
-}
-
-func issueBoardHiddenParentsV2(scope string) string {
-	return `with board_hidden_parents as materialized (
-		select board_parent.key
-		from (
-		  select distinct i.parent_key
-		  from issues i
-		  where $4::boolean and not (` + access.EveryProjectClause("$3") + `) and i.parent_key is not null
-		    and ` + scope + `
-		) candidate
-		cross join lateral (
-		  select board_parent.key
-		  from issues board_parent
-		  where board_parent.key = candidate.parent_key and not ` + access.ProjectClause("board_parent.project_key", "$3") + `
-		  offset 0
-		) board_parent
-	)
-	`
+	return `(not ` + roots + `::boolean or i.parent_key is null or not ` + access.ProjectClause(`split_part(i.parent_key, '-', 1)`, viewer) + `)`
 }
 
 // issueBoardIndexArmsV2 answers roots=, claim=, unread=true and q= as issueBoardFilterArmsV2 does,
-// reading from the issue's own row only columns issues_list_order holds. roots=, claim= and
-// unread=true leave out a set read beside the walk: the parents the reader may not read, each
-// distinct parent of the walk's candidates read once by its key (board_hidden_parents); the
-// claimed issues the filter refuses, through issues_claimed; and the issues the reader's marks say
-// are read. An issue with no mark is unread as the plain text has it only while its last_seq is
-// above 0, which every create's issue.created event leaves it
-// (TestACreatedIssueHoldsItsCreatedEvent).
+// reading from the issue's own row only columns issues_list_order holds. roots= reads the parent's
+// project from parent_key; claim= and unread=true leave out a set read beside the walk: the claimed
+// issues the filter refuses, through issues_claimed, and the issues the reader's marks say are
+// read. An issue with no mark is unread as the plain text has it only while its last_seq is above
+// 0, which every create's issue.created event leaves it (TestACreatedIssueHoldsItsCreatedEvent).
 var issueBoardIndexArmsV2 = `
-	  and (not $4::boolean or i.parent_key is null or i.parent_key in (select board_hidden_parents.key from board_hidden_parents))
+	  and ` + issueBoardRootsArmV2("$4", "$3") + `
 	  and ($5::text[] is null or i.key not in (
 	    select claimed.key from issues claimed
 	    where claimed.claimed_by is not null

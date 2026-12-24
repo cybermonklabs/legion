@@ -19,7 +19,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "issuecolumns",
-	Doc:      "reports a write of an issue's status, labels or parent in a non-test file outside the writers issuecolumns.Writers names, a named writer that writes none, and a PATCH that does not call parentStatusConflictOf, R24's check of its plan",
+	Doc:      "reports a write of an issue's status, labels or parent in a non-test file outside the writers issuecolumns.Writers names, a named writer that writes none, a PATCH that does not call parentStatusConflictOf, R24's check of its plan, and any non-test write that changes an existing issue's key or project_key",
 	Requires: []*analysis.Analyzer{sqltext.Analyzer},
 	Run:      run,
 }
@@ -54,6 +54,18 @@ const judgedIssueColumns = "status|labels|parent_key"
 var statusLabelsOrParentWrite = append(issueroute.ColumnWrites("("+judgedIssueColumns+")"),
 	regexp.MustCompile(`^\s?(`+judgedIssueColumns+`)\s+=\s+`))
 
+// An existing issue keeps its key and its project_key, so its key stays its project's key, a hyphen
+// and its number: the /api/v2 issue list's roots= reads a parent's project from its key
+// (issueBoardRootsArmV2 in internal/dispatch/api). No writer may change either.
+var issueUpdateSets = []*regexp.Regexp{
+	regexp.MustCompile(`\bupdate\s+(only\s+)?(public\.)?issues\b(\s+(as\s+)?\w+)?\s+set\b`),
+	regexp.MustCompile(`\binsert\s+into\s+(public\.)?issues\b[^;]*?\bdo\s+update\s+set\b`),
+}
+
+var setListEnd = regexp.MustCompile(`\b(where|from|returning)\b|;`)
+
+var identityAssignment = regexp.MustCompile(`(^|[\s,(])(\w+\.)?(key|project_key)\s?=`)
+
 func run(pass *analysis.Pass) (any, error) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	within, inModule := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
@@ -77,6 +89,11 @@ func run(pass *analysis.Pass) (any, error) {
 			report.Reportf(pass, write.at, "%s writes an issue's status, labels or parent (%s) outside the writers issuecolumns.Writers names. "+
 				"Make the writer call %s before its first write, so that R24 judges it, and name it in issuecolumns.Writers",
 				site.Path, write.what, issueWritePlanCheck)
+		}
+		for _, write := range identityWritesIn(file) {
+			report.Reportf(pass, write.at, "%s changes an existing issue's key or project_key (%s). An issue's key is its project's key, a hyphen and its number "+
+				"for as long as the issue lives, since the /api/v2 issue list's roots= reads a parent's project from its key (issueBoardRootsArmV2 in internal/dispatch/api)",
+				site.Path, write.what)
 		}
 	}
 	if !inModule {
@@ -158,6 +175,24 @@ func writesIn(file sqltext.File) []write {
 		}
 		return true
 	})
+	return found
+}
+
+func identityWritesIn(file sqltext.File) []write {
+	var found []write
+	for _, statement := range file.Statements() {
+		for _, pattern := range issueUpdateSets {
+			for _, at := range pattern.FindAllStringIndex(statement.Text, -1) {
+				list := statement.Text[at[1]:]
+				if end := setListEnd.FindStringIndex(list); end != nil {
+					list = list[:end[0]]
+				}
+				if identityAssignment.MatchString(list) {
+					found = append(found, write{at: statement.Expr.Pos(), what: strconv.Quote(statement.Text)})
+				}
+			}
+		}
+	}
 	return found
 }
 

@@ -758,12 +758,11 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 // advances relations of those issues, read a row only under priority= and advances=, whose answer
 // an issue above decides, and the open asks of those issues (board_ask) only under open_asks=, whose
 // answer they decide; and roots=, whose answer for a reader who may not read every project rests on
-// whether that reader may read each candidate's parent, reads beside its candidates only their
-// parents, each probed by its key, and no more probes than the candidates have distinct parents
-// (R7). Each bound is what the corpus holds for the page (v2PageScope). Each form
-// is read once more at its first page past the end, which holds no issue (for changed_after=, after
-// the corpus's newest event), where none of its statements reads an item's summary, components,
-// children or chain.
+// the project of each candidate's parent, reads no issue beside its candidates, since it takes that
+// project from the parent's key (R7). Each bound is what the corpus holds for the page
+// (v2PageScope). Each form is read once more at its first page past the end, which holds no issue
+// (for changed_after=, after the corpus's newest event), where none of its statements reads an
+// item's summary, components, children or chain.
 //
 // At the base, every form's statement reads issue_links, issue_components, issue_component_members
 // and priority_tuples whole on production's corpus, and route_status reads every match's summary.
@@ -970,7 +969,6 @@ type v2PageScope struct {
 	children  float64
 	blockers  float64
 	chains    float64
-	parents   float64
 }
 
 func newV2PageScope(t *testing.T, database *store.Store, issues map[string]storedIssueMeta, page []string) v2PageScope {
@@ -1006,13 +1004,7 @@ func newV2PageScope(t *testing.T, database *store.Store, issues map[string]store
 		}
 		return counts
 	}
-	parents := map[string]bool{}
-	for _, issue := range issues {
-		if issue.Parent != nil {
-			parents[*issue.Parent] = true
-		}
-	}
-	scope := v2PageScope{page: page, relations: map[string]float64{}, chains: float64(len(walks)), parents: float64(len(parents))}
+	scope := v2PageScope{page: page, relations: map[string]float64{}, chains: float64(len(walks))}
 	for _, relation := range v2PageRelations {
 		keys := page
 		if relation.chained {
@@ -1036,7 +1028,7 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 	t.Helper()
 	type tally struct{ read, rounding float64 }
 	relations, chains := map[string]tally{}, map[string]tally{}
-	var children, tested, asked, items, blockers, parents tally
+	var children, tested, asked, items, blockers tally
 	failed, readsForItems := false, false
 	page := float64(len(s.page))
 	lookups := func(node explaintest.Node, keys float64) {
@@ -1086,18 +1078,9 @@ func (s v2PageScope) hold(t *testing.T, target string, form v2PageForm, plan v2S
 			add(&items)
 		case form.name == "roots" && (node.Alias == "i" || strings.HasPrefix(node.Alias, "i_")):
 		case form.name == "roots" && node.Loops > 0:
-			parents.read += node.Loops
-			probe := node.Index == "issues_pkey" && strings.Contains(node.IndexCond, "parent_key") ||
-				node.Type == "Bitmap Heap Scan" && strings.Contains(node.RecheckCond, "parent_key")
-			if !probe {
-				t.Errorf("%s (%s plan): %s reads issues that are no candidate's parent probed by its key", target, plan.kind, node)
-				failed = true
-			}
+			t.Errorf("%s (%s plan): %s reads issues beside its candidates, where roots= takes each parent's project from its key", target, plan.kind, node)
+			failed = true
 		}
-	}
-	if parents.read > s.parents {
-		t.Errorf("%s (%s plan): probes %.0f parents, where the candidates have at most %.0f distinct parents", target, plan.kind, parents.read, s.parents)
-		failed = true
 	}
 	if root := plan.nodes[0]; readsForItems && root.Rows*root.Loops > page {
 		t.Errorf("%s (%s plan): answers %.0f rows and reads for the page's items, where the page holds %.0f", target, plan.kind, root.Rows*root.Loops, page)

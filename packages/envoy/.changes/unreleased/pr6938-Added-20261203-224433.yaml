@@ -33,8 +33,8 @@ body: |-
   and `claim`) keep the same rule beside every other filter and sort: `roots=true` keeps the rows
   that read as roots to their reader, a row under an issue it may not see among them.
   `roots=true` reads its matches from `issues_list_order`, which holds each issue's parent, and
-  reads each distinct parent of them once, by its key, to tell the parents its reader may not
-  read; `claim=` leaves out the claimed issues its filter refuses, read through the new
+  takes each parent's project from the parent's key (a project's key, a hyphen and a number), so
+  it reads no parent's row; `claim=` leaves out the claimed issues its filter refuses, read through the new
   index `issues_claimed`, and `unread=true` the issues its reader's read marks say are read, so
   none of them reads every issue's row. `q=` reads each issue's key and title, folded as before,
   from the new table `issue_folds`, which triggers on `issues` keep for every write that changes a
