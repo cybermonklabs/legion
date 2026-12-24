@@ -1787,7 +1787,7 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 				c.failFor(w, "%s's first request contains the issue prompt part pod.md", w.token)
 			}
 		}
-		found, err := locateContribution(blocks, rolePart, w.sent(l.deployment), l.addressingPrefix(w))
+		found, err := locateContribution(blocks, rolePart, w.sent(l.deployment), l.addressingPrefix(w), !r.tmux && w.role != claim.RoleController)
 		w.result.Prompt = map[string]any{"systemBlocks": len(blocks), "roleBytes": len(rolePart), "roleSHA256": textDigest(rolePart), "parts": paths}
 		if err != nil {
 			c.failFor(w, "%s's first request does not carry the rebuilt composition of the %s: %v", w.token, w.slug, err)
@@ -1858,7 +1858,7 @@ func (l *roleProfileLeg) checkSkills(c *roleProfileCheck) {
 
 func (l *roleProfileLeg) searchable(w *roleProfileClaim, first *roleProfileRequest) string {
 	system := first.req.systemText()
-	if found, err := locateContribution(first.req.systemBlocks(), l.composed(l.launchPaths(w)), l.deployment, l.addressingPrefix(w)); err == nil {
+	if found, err := locateContribution(first.req.systemBlocks(), l.composed(l.launchPaths(w)), l.deployment, l.addressingPrefix(w), !l.run.tmux && w.role != claim.RoleController); err == nil {
 		system = strings.Replace(system, found.text, "", 1)
 	}
 	var text strings.Builder
