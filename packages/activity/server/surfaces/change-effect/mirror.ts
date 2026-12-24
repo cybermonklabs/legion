@@ -2,7 +2,11 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
-export type Git = (args: readonly string[], signal: AbortSignal) => Promise<GitResult>;
+export type Git = (
+  args: readonly string[],
+  signal: AbortSignal,
+  input?: string
+) => Promise<GitResult>;
 type GitResult = { code: number; stdout: string; stderr: string };
 
 export type HeadAncestry = {
@@ -26,11 +30,19 @@ export type MirrorSnapshot = {
 const sha = /^[0-9a-f]{40}$/;
 
 export function systemGit(env: Record<string, string | undefined>): Git {
-  return async (args, signal) => {
+  return async (args, signal, input) => {
     // A partial clone fetches a missing object from the remote on demand; asking whether the
-    // mirror holds a head must not turn into one network call per head.
+    // mirror holds a head must not turn into one network call per head. A transfer slower than
+    // 1 kB/s for a minute is abandoned, so a stalled connection cannot hold the refresh.
     const child = Bun.spawn(["git", ...args], {
-      env: { ...env, GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1" },
+      env: {
+        ...env,
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_NO_LAZY_FETCH: "1",
+        GIT_HTTP_LOW_SPEED_LIMIT: "1000",
+        GIT_HTTP_LOW_SPEED_TIME: "60",
+      },
+      stdin: input === undefined ? "ignore" : new Blob([input]),
       stdout: "pipe",
       stderr: "pipe",
       signal,
@@ -44,8 +56,14 @@ export function systemGit(env: Record<string, string | undefined>): Git {
   };
 }
 
-async function must(git: Git, args: readonly string[], signal: AbortSignal) {
-  const result = await git(args, signal);
+// The race ends the wait even when a git function ignores the signal.
+async function must(git: Git, args: readonly string[], signal: AbortSignal, input?: string) {
+  signal.throwIfAborted();
+  const aborted = new Promise<never>((_, reject) =>
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true })
+  );
+  aborted.catch(() => undefined);
+  const result = await Promise.race([git(args, signal, input), aborted]);
   if (result.code !== 0) {
     throw new Error(`git ${args.join(" ")} exited ${result.code}: ${result.stderr.trim()}`);
   }
@@ -66,9 +84,44 @@ export function mirrorPath(root: string, repository: string) {
   return `${join(root, ...repository.split("/"))}.git`;
 }
 
+/** The whole refresh of one repository, first clone included, must finish within this time. */
+export const mirrorDeadlineMs = 15 * 60_000;
+
 // A treeless bare clone holds commits but no trees or files, which is all that ancestry needs.
 // Pull request heads come from refs/pull, so a head stays reachable after its branch is deleted.
 export async function refreshMirror(
+  git: Git,
+  {
+    root,
+    repository,
+    remote,
+    heads,
+    deadlineMs = mirrorDeadlineMs,
+  }: {
+    root: string;
+    repository: string;
+    remote: string;
+    heads: readonly string[];
+    deadlineMs?: number;
+  },
+  signal: AbortSignal
+): Promise<MirrorSnapshot> {
+  const deadline = AbortSignal.timeout(deadlineMs);
+  const bounded = AbortSignal.any([signal, deadline]);
+  try {
+    return await refreshWithin(git, { root, repository, remote, heads }, bounded);
+  } catch (cause) {
+    signal.throwIfAborted();
+    if (deadline.aborted) {
+      throw new Error(
+        `The refresh of ${repository}'s mirror did not finish within ${Math.ceil(deadlineMs / 60_000)} minutes.`
+      );
+    }
+    throw cause;
+  }
+}
+
+async function refreshWithin(
   git: Git,
   {
     root,
@@ -107,6 +160,21 @@ export async function refreshMirror(
   )
     .split("\n")
     .filter((line) => line !== "");
+  // A head that no ref names any more, such as an old branch tip, may still be in the mirror's
+  // objects; the walk starts from those heads too. rev-list fails on a commit it cannot find,
+  // so the heads the mirror lacks are left out first.
+  const wanted = [...new Set(heads)].filter((head) => sha.test(head));
+  const present = (
+    await must(
+      git,
+      [...at, "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+      signal,
+      wanted.map((head) => `${head}\n`).join("")
+    )
+  )
+    .split("\n")
+    .filter((line) => line.endsWith(" commit"))
+    .map((line) => line.slice(0, 40));
   // The default branch's first-parent commits that a commit contains form a prefix of that
   // history, so one number holds the answer for every change on it: the deepest such commit.
   // A walk of every reachable commit with parents first gives that number for each of them.
@@ -114,8 +182,9 @@ export async function refreshMirror(
   const deepest = new Map<string, number>();
   const graph = await must(
     git,
-    [...at, "rev-list", "--all", "--topo-order", "--reverse", "--parents"],
-    signal
+    [...at, "rev-list", "--all", "--stdin", "--topo-order", "--reverse", "--parents"],
+    signal,
+    present.map((head) => `${head}\n`).join("")
   );
   for (const line of graph.split("\n")) {
     if (line === "") continue;
@@ -126,8 +195,10 @@ export async function refreshMirror(
     }
     deepest.set(commit, value);
   }
-  const results: HeadAncestry[] = [...new Set(heads)]
-    .filter((head) => sha.test(head))
-    .map((head) => ({ head, contained: deepest.get(head) ?? null, checked: chain.length }));
+  const results: HeadAncestry[] = wanted.map((head) => ({
+    head,
+    contained: deepest.get(head) ?? null,
+    checked: chain.length,
+  }));
   return { repository, branch, chain, bytes: await size(directory), fetchedAt, heads: results };
 }

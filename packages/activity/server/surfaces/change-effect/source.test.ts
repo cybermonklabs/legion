@@ -257,6 +257,33 @@ test("workflow samples keep successful durations in milliseconds and count failu
   );
 });
 
+test("a mirror whose last fetch failed reads as unknown and says why", async () => {
+  const evidence = await readEvidence(
+    fixture({
+      changes,
+      "push-destination": [push],
+      "workflow-duration": [
+        cohortRow("baseline", 1, [1234], 0),
+        cohortRow("comparison", 1, [900], 0),
+      ],
+      capture: captured,
+    }),
+    input,
+    signal,
+    {
+      ...context(),
+      mirror: (_repository, _change, heads) => ({
+        ...view({}, heads),
+        error: "git fetch did not finish within 15 minutes",
+      }),
+    }
+  );
+  expect(evidence.coverage[0]).toMatchObject({ source: "Git mirror", state: "unknown" });
+  expect(evidence.coverage[0]?.detail).toEndWith(
+    "The last fetch failed: git fetch did not finish within 15 minutes"
+  );
+});
+
 test("the comparison measures only attempts whose revision the mirror shows contains the change", async () => {
   const created = String(changeMs + hour);
   const attempts: AttemptRow[] = [
@@ -342,8 +369,11 @@ test("a pull request run tests its base, so its creation time can place it", () 
   // its head, whenever the re-run starts.
   expect(place(otherRevision, changeMs - 3_600_000, [30])).toBe("lacks");
   expect(place(otherRevision, changeMs - 1, [30])).toBe("lacks");
-  expect(place(otherRevision, later, [31])).toBe("lacks");
-  expect(place(otherRevision, later, [])).toBe("lacks");
+  // A run created after the merge that tested a merge with another base, or with a base the
+  // store does not name, may hold the change through that base: its head alone cannot place it.
+  expect(place(otherRevision, later, [31])).toBe("unknown");
+  expect(place(otherRevision, later, [])).toBe("unknown");
+  expect(place(otherRevision, changeMs - 1, [31])).toBe("lacks");
   expect(place(otherRevision, null, [30])).toBe("lacks");
   expect(place(otherRevision, later, [30], "push")).toBe("lacks");
   expect(place("c".repeat(40), later, [30], "push")).toBe("unknown");
@@ -537,8 +567,9 @@ test("only the change's own record earns the change-record label", () => {
   const verified = (source: string, origin: string | null = "https://dispatch.example") =>
     verifyCriteriaRecord(cite(source), pulls, origin).verified;
   expect(verified("https://github.com/example/project/pull/24")).toBe(true);
-  expect(verified("https://github.com/example/project/pull/24/files#diff")).toBe(true);
+  expect(verified("https://github.com/example/project/pull/24#issue-1")).toBe(true);
   expect(verified("https://github.com/example/project/issues/19")).toBe(true);
+  expect(verified("https://dispatch.example/issues/DEMO-7")).toBe(true);
   expect(verified("https://dispatch.example/issues/DEMO-7/spec?version=3#r1")).toBe(true);
   expect(
     verifyCriteriaRecord(
@@ -552,7 +583,10 @@ test("only the change's own record earns the change-record label", () => {
     "https://github.com/example/project/pull/25",
     "https://github.com/example/other/pull/24",
     "https://github.com/example/project/issues/5",
+    "https://github.com/example/project/pull/24/files",
     "https://dispatch.example/issues/DEMO-8/spec",
+    "https://dispatch.example/issues/DEMO-7/comments/123",
+    "https://dispatch.example/issues/DEMO-7/artifacts/plan",
     "https://elsewhere.example/issues/DEMO-7/spec",
   ]) {
     expect(verified(source)).toBe(false);

@@ -33,6 +33,7 @@ const headsSql = `/* change-effect: heads */
 SELECT repository, groupUniqArray(head_sha) AS heads
 FROM events.ci_runs_public
 WHERE repository IN {repositories:Array(String)} AND head_sha != ''
+    AND received_at >= fromUnixTimestamp64Milli(arrayMin({starts:Array(Int64)}), 'UTC')
     AND received_at <= fromUnixTimestamp64Milli({to:Int64}, 'UTC')
     AND arrayExists((s, e) -> received_at >= fromUnixTimestamp64Milli(s, 'UTC')
         AND received_at < fromUnixTimestamp64Milli(e, 'UTC'), {starts:Array(Int64)}, {ends:Array(Int64)})
@@ -40,7 +41,7 @@ GROUP BY repository`;
 const headsRow = z.object({ repository: z.string(), heads: z.array(z.string()) });
 
 export type Window = { from: number; to: number };
-type Mirrored =
+export type Mirrored =
   | { repository: string; snapshot: MirrorSnapshot }
   | { repository: string; error: string };
 
@@ -52,6 +53,7 @@ export function mirrorStep({
   windows,
   remote = (repository) => `https://github.com/${repository}.git`,
   now = Date.now,
+  deadlineMs,
 }: {
   store: StoreReader;
   git: Git;
@@ -60,32 +62,44 @@ export function mirrorStep({
   windows: readonly Window[];
   remote?: (repository: string) => string;
   now?: () => number;
+  deadlineMs?: number;
 }): RefreshStep {
+  const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
   return {
     async prepare(_cut, signal) {
       if (repositories.length === 0) return () => undefined;
       const end = now();
-      const heads = await readHeads(
-        store,
-        repositories,
-        [{ from: end - headSpanMs, to: end }, ...windows],
-        signal
-      );
       const results: Mirrored[] = [];
-      for (const repository of repositories) {
+      let heads: Map<string, string[]> | null = null;
+      try {
+        heads = await readHeads(
+          store,
+          repositories,
+          [{ from: end - headSpanMs, to: end }, ...windows],
+          signal
+        );
+      } catch (cause) {
+        signal.throwIfAborted();
+        const error = `The store did not return the run heads: ${message(cause)}`;
+        for (const repository of repositories) results.push({ repository, error });
+      }
+      for (const repository of heads ? repositories : []) {
         try {
           const snapshot = await refreshMirror(
             git,
-            { root, repository, remote: remote(repository), heads: heads.get(repository) ?? [] },
+            {
+              root,
+              repository,
+              remote: remote(repository),
+              heads: heads?.get(repository) ?? [],
+              ...(deadlineMs !== undefined && { deadlineMs }),
+            },
             signal
           );
           results.push({ repository, snapshot });
         } catch (cause) {
           signal.throwIfAborted();
-          results.push({
-            repository,
-            error: cause instanceof Error ? cause.message : String(cause),
-          });
+          results.push({ repository, error: message(cause) });
         }
       }
       return (db) => {
@@ -119,7 +133,7 @@ export async function readHeads(
   return heads;
 }
 
-function writeMirror(db: Database, result: Mirrored) {
+export function writeMirror(db: Database, result: Mirrored) {
   if ("error" in result) {
     db.query(
       `INSERT INTO change_effect_mirrors (repository, failed_at, error) VALUES (?, ?, ?)
@@ -137,9 +151,14 @@ function writeMirror(db: Database, result: Mirrored) {
   db.query("DELETE FROM change_effect_chain WHERE repository = ?").run(repository);
   const link = db.query("INSERT INTO change_effect_chain VALUES (?, ?, ?)");
   for (const [index, commit] of chain.entries()) link.run(repository, commit, index + 1);
+  // Whether one commit contains another never changes, so an answer found once is kept with the
+  // history length it was found at when a later refresh cannot reach the head any more.
   const head = db.query(
     `INSERT INTO change_effect_heads VALUES (?, ?, ?, ?)
-     ON CONFLICT (repository, head) DO UPDATE SET contained = excluded.contained, checked = excluded.checked`
+     ON CONFLICT (repository, head) DO UPDATE SET
+       contained = coalesce(excluded.contained, change_effect_heads.contained),
+       checked = CASE WHEN excluded.contained IS NULL AND change_effect_heads.contained IS NOT NULL
+         THEN change_effect_heads.checked ELSE excluded.checked END`
   );
   for (const row of heads) head.run(repository, row.head, row.contained, row.checked);
 }

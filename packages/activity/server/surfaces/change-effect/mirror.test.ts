@@ -3,15 +3,16 @@ import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { settled } from "@legion/test-fixtures/wait";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import { effectResponseSchema } from "./contract";
-import { type Git, mirrorPath, refreshMirror, systemGit } from "./mirror";
+import { type Git, type MirrorSnapshot, mirrorPath, refreshMirror, systemGit } from "./mirror";
 import { changeEffectRoutes } from "./route";
 import { readEvidence } from "./source";
-import { migrations, mirrorReader, mirrorStep } from "./storage";
+import { migrations, mirrorReader, mirrorStep, writeMirror } from "./storage";
 
 // Each row clones and fetches a small repository and publishes a SQLite file.
 const temp = temporaryDirectories("activity-change-effect-mirror", {
@@ -51,7 +52,9 @@ async function origin() {
   await run("config", "user.name", "Legion Test");
   await run("config", "user.email", "legion-test@example.invalid");
   // A file:// remote goes through upload-pack, which serves the treeless filter only when allowed.
+  // Allowing any object to be asked for lets a lazy fetch succeed, so a test can see one happen.
   await run("config", "uploadpack.allowFilter", "true");
+  await run("config", "uploadpack.allowAnySHA1InWant", "true");
   const first = await commit("first");
   await run("switch", "-q", "-c", "feature");
   const feature = await commit("feature");
@@ -64,16 +67,45 @@ async function origin() {
   await run("update-ref", "refs/pull/7/head", pull);
   await run("switch", "-q", "-c", "lost", first);
   const lost = await commit("never pushed anywhere the mirror reads");
+  // A head that holds main only through its second parent.
+  await run("switch", "-q", "-c", "sync", first);
+  await commit("sync work");
+  await run("merge", "-q", "--no-ff", "-m", "merge main", "main");
+  const synced = await run("rev-parse", "HEAD");
+  await run("update-ref", "refs/pull/8/head", synced);
   await run("switch", "-q", "main");
-  await run("branch", "-q", "-D", "pull", "lost", "feature");
+  await run("branch", "-q", "-D", "pull", "lost", "feature", "sync");
   const remote = `file://${work}`;
-  return { root, env, work, remote, git, run, commit, first, second, feature, merged, pull, lost };
+  return {
+    root,
+    env,
+    work,
+    remote,
+    git,
+    run,
+    commit,
+    first,
+    second,
+    feature,
+    merged,
+    pull,
+    lost,
+    synced,
+  };
 }
 
 test("a treeless mirror counts how much of the default branch's first-parent history each head holds", async () => {
   const repo = await origin();
   const mirrors = join(repo.root, "data", "change-effect-mirrors");
-  const heads = [repo.second, repo.feature, repo.pull, repo.merged, repo.lost, "not-a-revision"];
+  const heads = [
+    repo.second,
+    repo.feature,
+    repo.pull,
+    repo.merged,
+    repo.lost,
+    repo.synced,
+    "not-a-revision",
+  ];
   const snapshot = await refreshMirror(
     repo.git,
     { root: mirrors, repository: "example/project", remote: repo.remote, heads },
@@ -90,6 +122,7 @@ test("a treeless mirror counts how much of the default branch's first-parent his
     [repo.pull]: 2,
     [repo.merged]: 3,
     [repo.lost]: null,
+    [repo.synced]: 3,
   });
   const filter = await repo.git(
     ["-C", mirrorPath(mirrors, "example/project"), "config", "remote.origin.partialclonefilter"],
@@ -151,7 +184,7 @@ test("a full replay reads ancestry from the refreshed mirror and calls no GitHub
   const comparisonRuns = [
     [repo.merged, "600000", 0, at(hour), []],
     [repo.pull, "400000", 0, at(hour), ["7"]],
-    [repo.feature, "300000", 0, at(hour), []],
+    [repo.feature, "300000", 0, at(-hour), []],
     [repo.lost, "200000", 0, at(hour), []],
   ];
   const rows: Record<string, unknown[]> = {
@@ -228,6 +261,7 @@ test("a full replay reads ancestry from the refreshed mirror and calls no GitHub
     signal,
     [step]
   );
+  const gitCallsAtPublish = gitCalls.length;
 
   const handler = createHandler(
     changeEffectRoutes([], {
@@ -277,6 +311,172 @@ test("a full replay reads ancestry from the refreshed mirror and calls no GitHub
   expect(result.coverage[0]).toMatchObject({ source: "Git mirror", state: "observed" });
   expect(queries).toContain("heads");
   expect(gitCalls.some((args) => args.includes("fetch"))).toBe(true);
-  expect(gitCalls.flat().filter((arg) => arg.includes("github.com"))).toEqual([]);
+  expect(gitCalls.length).toBe(gitCallsAtPublish);
   expect(githubCalls).toEqual([]);
+});
+
+function headsStore(heads: () => string[], seen: Record<string, unknown>[] = []): StoreReader {
+  return async function* (sql, params, decode) {
+    if (!sql.includes("change-effect: heads")) throw new Error(`Unexpected store query: ${sql}`);
+    seen.push({ ...params });
+    yield decode({ repository: "example/project", heads: heads() });
+  };
+}
+
+test("a head placed once keeps its place after its branch is deleted", async () => {
+  const repo = await origin();
+  await repo.run("switch", "-q", "-c", "topic");
+  const topic = await repo.commit("topic work");
+  await repo.run("switch", "-q", "main");
+  const data = await temp();
+  const model = openModel(join(data, "activity.sqlite"), migrations);
+  const step = mirrorStep({
+    store: headsStore(() => [topic]),
+    git: repo.git,
+    root: join(data, "change-effect-mirrors"),
+    repositories: ["example/project"],
+    windows: [],
+    remote: () => repo.remote,
+  });
+  const read = () =>
+    mirrorReader(model.db)("example/project", repo.merged, [topic])?.heads.get(topic);
+  await model.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal, [step]);
+  expect(read()).toEqual({ contained: 3, checked: 3 });
+
+  await repo.run("branch", "-q", "-D", "topic");
+  await repo.commit("fourth");
+  await model.refresh(empty, { from: 1, to: 2, observedAt: 4 }, signal, [step]);
+  const refs = await repo.git(
+    ["-C", mirrorPath(join(data, "change-effect-mirrors"), "example/project"), "for-each-ref"],
+    signal
+  );
+  expect(refs.stdout).not.toContain("refs/heads/topic");
+  expect(read()).toEqual({ contained: 3, checked: 4 });
+  model.close();
+});
+
+test("a stored answer is never overwritten by unknown", () => {
+  const model = openModel(":memory:", migrations);
+  const head = "a".repeat(40);
+  const snapshot = (contained: number | null, checked: number): MirrorSnapshot => ({
+    repository: "example/project",
+    branch: "main",
+    chain: Array.from({ length: checked }, (_, index) => index.toString(16).padStart(40, "0")),
+    bytes: 1,
+    fetchedAt: 1,
+    heads: [{ head, contained, checked }],
+  });
+  model.db.transaction(() =>
+    writeMirror(model.db, { repository: "example/project", snapshot: snapshot(3, 3) })
+  )();
+  model.db.transaction(() =>
+    writeMirror(model.db, { repository: "example/project", snapshot: snapshot(null, 5) })
+  )();
+  expect(
+    mirrorReader(model.db)("example/project", "0".repeat(40), [head])?.heads.get(head)
+  ).toEqual({
+    contained: 3,
+    checked: 3,
+  });
+  model.close();
+});
+
+// settled() fails the row at its deadline, so a regression fails here instead of hanging.
+test("a git call that never returns cannot hold the refresh", async () => {
+  const stalled: Git = () => new Promise(() => undefined);
+  const data = await temp();
+  await expect(
+    settled(
+      "a mirror refresh whose git never returns",
+      refreshMirror(
+        stalled,
+        {
+          root: data,
+          repository: "example/project",
+          remote: "file:///nowhere",
+          heads: [],
+          deadlineMs: 50,
+        },
+        signal
+      )
+    )
+  ).rejects.toThrow("did not finish within");
+  const model = openModel(join(data, "activity.sqlite"), migrations);
+  const step = mirrorStep({
+    store: headsStore(() => []),
+    git: stalled,
+    root: join(data, "change-effect-mirrors"),
+    repositories: ["example/project"],
+    windows: [],
+    deadlineMs: 50,
+  });
+  const generation = await settled(
+    "a refresh whose mirror git never returns",
+    model.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal, [step])
+  );
+  expect(generation.refreshError).toBeNull();
+  expect(mirrorReader(model.db)("example/project", "0".repeat(40), [])?.error).toContain(
+    "did not finish within"
+  );
+  model.close();
+});
+
+test("a failed run heads query is recorded on each mirror and the generation still publishes", async () => {
+  const failing: StoreReader = (_sql, _params, _decode, _signal) => {
+    throw new Error("the store refused the read");
+  };
+  const model = openModel(":memory:", migrations);
+  const step = mirrorStep({
+    store: failing,
+    git: () => Promise.reject(new Error("git must not run without heads")),
+    root: "/nonexistent",
+    repositories: ["example/project", "example/other"],
+    windows: [],
+  });
+  const generation = await model.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal, [step]);
+  expect(generation.refreshError).toBeNull();
+  for (const repository of ["example/project", "example/other"]) {
+    expect(mirrorReader(model.db)(repository, "0".repeat(40), [])?.error).toBe(
+      "The store did not return the run heads: the store refused the read"
+    );
+  }
+  model.close();
+});
+
+test("the refresh asks for the heads of the last eight days and of each configured window", async () => {
+  const seen: Record<string, unknown>[] = [];
+  const now = Date.parse("2026-01-10T00:00:00Z");
+  const window = {
+    from: Date.parse("2025-12-01T00:00:00Z"),
+    to: Date.parse("2025-12-08T00:00:00Z"),
+  };
+  const model = openModel(":memory:", migrations);
+  const step = mirrorStep({
+    store: headsStore(() => [], seen),
+    git: () => Promise.reject(new Error("offline")),
+    root: "/nonexistent",
+    repositories: ["example/project"],
+    windows: [window],
+    now: () => now,
+  });
+  await model.refresh(empty, { from: 1, to: 2, observedAt: 3 }, signal, [step]);
+  model.close();
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toMatchObject({
+    repositories: ["example/project"],
+    starts: [now - 8 * 24 * 3_600_000, window.from],
+    ends: [now, window.to],
+  });
+});
+
+test("git runs with no lazy fetch, no prompt and a low-speed limit", async () => {
+  const result = await systemGit({ ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" })(
+    [
+      "-c",
+      "alias.show-env=!printenv GIT_NO_LAZY_FETCH GIT_TERMINAL_PROMPT GIT_HTTP_LOW_SPEED_LIMIT GIT_HTTP_LOW_SPEED_TIME",
+      "show-env",
+    ],
+    signal
+  );
+  expect(result.stdout.trim().split("\n")).toEqual(["1", "0", "1000", "60"]);
 });

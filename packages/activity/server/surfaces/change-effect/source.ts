@@ -444,12 +444,20 @@ export function classifyAttempt(
         : depth <= row.checked
           ? "lacks"
           : "unknown";
-  if (fromHead === "contains" || event !== "pull_request" || attempt.created === null) {
+  // Before the merge no branch held the change, so a run created then tested it only if its
+  // head held it. A run created after the merge tested its head merged with a base: when that
+  // base is not the change's branch, or the store does not name it, the head alone cannot place
+  // the run.
+  if (
+    fromHead === "contains" ||
+    event !== "pull_request" ||
+    attempt.created === null ||
+    attempt.created < change.at
+  ) {
     return fromHead;
   }
-  if (!attempt.pulls.some((number) => bases.get(number) === change.branch)) return fromHead;
-  if (attempt.created >= change.at + mergeRefMarginMs) return "contains";
-  return attempt.created >= change.at ? "unknown" : fromHead;
+  if (!attempt.pulls.some((number) => bases.get(number) === change.branch)) return "unknown";
+  return attempt.created >= change.at + mergeRefMarginMs ? "contains" : "unknown";
 }
 
 function mirrorCoverage(repository: string, view: MirrorView | null) {
@@ -603,8 +611,10 @@ async function readCohorts(
   return { baseline, comparison, coverage, containment };
 }
 
-const dispatchKey = /^\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)(?:\/|$)/;
-const githubThread = /^\/([\w-]+)\/([\w.-]+)\/(?:pull|issues)\/([1-9]\d*)(?:\/|$)/;
+// Only the issue page and its spec, or the pull request or issue page itself, are a record;
+// comments, artifacts and diffs below them are not. A query or fragment is allowed.
+const dispatchKey = /^\/issues\/([A-Z][A-Z0-9]*-[1-9]\d*)(?:\/spec)?\/?$/;
+const githubThread = /^\/([\w-]+)\/([\w.-]+)\/(?:pull|issues)\/([1-9]\d*)\/?$/;
 
 // A criteria link earns "the change's record" only when it is one of the selected pull
 // requests, a GitHub thread that one of them names, or a Dispatch issue or spec whose key one of
