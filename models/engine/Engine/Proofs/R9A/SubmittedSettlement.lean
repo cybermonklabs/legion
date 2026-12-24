@@ -6,7 +6,7 @@ namespace Engine.V7.Contracts.Proofs.R9A
 
 open Engine.V6 TimedFleet
 
-private theorem writtenIsPendingUnsent (r : Runner Original) (boot : Boots r) (n id : Nat) (ticket : StartClock)
+theorem writtenIsPendingUnsent (r : Runner Original) (boot : Boots r) (n id : Nat) (ticket : StartClock)
     (written : StartWritten r n id ticket) : PendingStart (r.state (n + 1)) id ticket := by
   have noSend : (timed (r.state (n + 1))).sent id = none := by
     cases sent : (timed (r.state (n + 1))).sent id with
@@ -95,6 +95,7 @@ theorem leavingUnsentQueueYieldsDispositionAndSettlement (r : Runner Original) (
       (writtenIsPendingUnsent r boot n id ticket written) leaves
   exact ⟨⟨m, after, disposition⟩, ⟨q, qAfter, settled⟩⟩
 
+#print axioms writtenIsPendingUnsent
 #print axioms leavingUnsentQueueSettlesAtExactCut
 #print axioms leavingUnsentQueueYieldsDispositionAndSettlement
 
