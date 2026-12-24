@@ -254,7 +254,24 @@ function installRecorders({
       const texts: [string, Node | null][] =
         mutation.type === "characterData"
           ? [[(mutation.target as CharacterData).data, mutation.target]]
-          : Array.from(mutation.addedNodes).map((node) => [node.textContent ?? "", node]);
+          : mutation.type === "attributes"
+            ? [
+                [
+                  (mutation.target as Element).getAttribute(mutation.attributeName ?? "") ?? "",
+                  mutation.target,
+                ],
+              ]
+            : Array.from(mutation.addedNodes).flatMap((node): [string, Node | null][] => [
+                [node.textContent ?? "", node],
+                ...(node instanceof Element
+                  ? Array.from(node.querySelectorAll("[title], [aria-label]")).flatMap(
+                      (element): [string, Node | null][] => [
+                        [element.getAttribute("title") ?? "", element],
+                        [element.getAttribute("aria-label") ?? "", element],
+                      ]
+                    )
+                  : []),
+              ]);
       for (const [text, node] of texts) {
         for (const needle of needles) {
           const list = drawn[needle];
@@ -267,7 +284,13 @@ function installRecorders({
         }
       }
     }
-  }).observe(document.body, { characterData: true, childList: true, subtree: true });
+  }).observe(document.body, {
+    attributeFilter: ["title", "aria-label"],
+    attributes: true,
+    characterData: true,
+    childList: true,
+    subtree: true,
+  });
   const active = document.activeElement;
   return { editorFocused: active !== null && editor.contains(active), original };
 }
