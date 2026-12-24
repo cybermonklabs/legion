@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  Envoy's delivery package builds again. The merge window's repair pass (`delivery/window_repair.go`) reads the notification stream and the delivery durable through `internal/bus` and `bus.Client.JS`, and the file did not carry the two `//envoyboundary:allow` lines that the Dispatch boundary check requires for them, so nogo refused the package and every target that builds it. The file now carries those lines; the code is unchanged.
+custom:
+  Issue: pr13195
