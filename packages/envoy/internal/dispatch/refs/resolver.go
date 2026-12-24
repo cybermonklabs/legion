@@ -74,6 +74,10 @@ func (r *Reader) Mentions(body string) []text.Located {
 		r.failed("resolve the references of a text", err)
 		located = text.ExtractAt(body, r.origins)
 	}
+	return r.indexed(body, located)
+}
+
+func (r *Reader) indexed(body string, located []text.Located) []text.Located {
 	if r.kind == "artifact" {
 		located = DocumentIndexed(body, located)
 	}
@@ -86,10 +90,10 @@ func (r *Reader) Mentions(body string) []text.Located {
 // written while a build that kept an answered ask's words in its opener served keeps, and the ask
 // is that answer's one source (AskIndexedText), so the document reads no reference in either.
 //
-// Reader.Mentions of a document source answers it, and the seed, which writes a document's edges
-// itself, reads the same through it (cmd/dispatch-seed). It costs the block scan of the markdown
-// only where the markdown holds a `:::` line, which opens an ask block, and an `answer=` or a
-// `selected=`, which an opener needs to record a range.
+// Reader.Mentions and Reader.CollectMentions of a document source answer it, and the seed, which
+// writes a document's edges itself, reads the same through Mentions (cmd/dispatch-seed). It costs
+// the block scan of the markdown only where the markdown holds a `:::` line, which opens an ask
+// block, and an `answer=` or a `selected=`, which an opener needs to record a range.
 func DocumentIndexed(markdown string, located []text.Located) []text.Located {
 	if len(located) == 0 || !strings.Contains(markdown, ":::") ||
 		!strings.Contains(markdown, "answer=") && !strings.Contains(markdown, "selected=") {
@@ -123,11 +127,17 @@ func inAnswerSpan(spans []pmdoc.AnswerSpan, offset int) bool {
 	return found
 }
 
-func (r *Reader) CollectMentions(scan func(mentions.Resolver) ([]text.Located, bool)) ([]text.Located, bool) {
+// CollectMentions is the mentions of body an index holds, as Mentions answers them, from scan, a
+// scan of body's blocks that resolves through the resolver it is given. Every bare issue key the
+// scan meets is read in one issue read; a scan that answers false is answered as it is.
+func (r *Reader) CollectMentions(body string, scan func(mentions.Resolver) ([]text.Located, bool)) ([]text.Located, bool) {
 	candidates := &issueCandidates{Reader: r}
 	located, ok := scan(candidates)
-	if !ok || len(candidates.keys) == 0 {
-		return located, ok
+	if !ok {
+		return located, false
+	}
+	if len(candidates.keys) == 0 {
+		return r.indexed(body, located), true
 	}
 	keys := make([]string, 0, len(candidates.keys))
 	for key := range candidates.keys {
@@ -144,10 +154,12 @@ func (r *Reader) CollectMentions(scan func(mentions.Resolver) ([]text.Located, b
 		r.source.issues[key] = found[key]
 		all = all && found[key]
 	}
-	if all {
-		return located, true
+	if !all {
+		if located, ok = scan(r); !ok {
+			return located, false
+		}
 	}
-	return scan(r)
+	return r.indexed(body, located), true
 }
 
 type issueCandidates struct {

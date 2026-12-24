@@ -35,10 +35,11 @@ func TestCollectMentionsResolvesTheScansIssueKeysInOneRead(t *testing.T) {
 		{"every key names an issue", "Blocked on ACME-1, then ACME-1 again.", 1, 1},
 		{"one key names nothing", "Blocked on ACME-1 and ACME-9.", 2, 1},
 		{"no key at all", "Blocked on nothing written bare.", 1, 0},
+		{"a key in prose and one shown in code", "Blocked on ACME-1, shown as `ACME-1` in code.", 1, 1},
 	} {
 		reads, scans := 0, 0
 		reader := NewReader(ctx, countingQueryer{Queryer: tx, reads: &reads}, prefixAuthor, "comment", resolverSource(1), testOrigins)
-		got, ok := reader.CollectMentions(func(resolver mentions.Resolver) ([]text.Located, bool) {
+		got, ok := reader.CollectMentions(test.body, func(resolver mentions.Resolver) ([]text.Located, bool) {
 			scans++
 			located, err := mentions.Mentions(test.body, testOrigins, resolver)
 			return located, err == nil
@@ -55,7 +56,7 @@ func TestCollectMentionsResolvesTheScansIssueKeysInOneRead(t *testing.T) {
 	reads := 0
 	reader := NewReader(ctx, countingQueryer{Queryer: tx, reads: &reads}, prefixAuthor, "comment", resolverSource(1), testOrigins)
 	partial := []text.Located{{Offset: 3}}
-	got, ok := reader.CollectMentions(func(resolver mentions.Resolver) ([]text.Located, bool) {
+	got, ok := reader.CollectMentions("Blocked on ACME-1.", func(resolver mentions.Resolver) ([]text.Located, bool) {
 		if _, err := resolver.Issues([]string{"ACME-1"}); err != nil {
 			t.Fatalf("the collecting resolver refused a key: %v", err)
 		}

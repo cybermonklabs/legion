@@ -243,7 +243,7 @@ func TestAnIndexResolvesAllScannedIssueKeysInOneRead(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				f := newEditIndexFixture(t)
-				body := "CORE-1 opens the document.\n\nCORE-2 follows in another block.\n\n~~~text\nCORE-1 and CORE-2 in a code fence.\n~~~\n\n`CORE-2` is in a code span.\n"
+				body := "CORE-1 opens the document.\n\nCORE-2 follows in another block.\n\n~~~text\nCORE-1 and CORE-2 in a code fence.\n~~~\n\n`CORE-2` and `dispatch://CORE-1` are in code spans.\n"
 				if missing {
 					body += "\nCORE-999 does not exist, but dispatch://CORE-999 is still a reference.\n"
 				}

@@ -48,12 +48,13 @@ type scannedRead struct {
 	tiles  bool
 }
 
-// layoutMentions is the mentions of the blocks read hold, resolved through r, each located by the
-// layout from the state it recorded where that block begins (pmdoc.Layout.MentionsIn), and false
-// where the layout records no such block: it is not the layout of this markdown, it was recorded
-// with another document's blocks, or its records are not measured, which hold the states the scan
-// starts from. That last answer comes before anything is allocated, since every layout a render
-// or a splice makes is unmeasured and its caller scans the markdown instead.
+// layoutMentions is the mentions of the blocks read hold that an index holds, resolved through r
+// (refs.Reader.CollectMentions), each located by the layout from the state it recorded where that
+// block begins (pmdoc.Layout.MentionsIn), and false where the layout records no such block: it is
+// not the layout of this markdown, it was recorded with another document's blocks, or its records
+// are not measured, which hold the states the scan starts from. That last answer comes before
+// anything is allocated, since every layout a render or a splice makes is unmeasured and its
+// caller scans the markdown instead.
 //
 // A scan the layout makes may read past the block it was asked for, where the state that block
 // leaves is not the one the layout recorded at the block after it, and what it read then stands
@@ -62,7 +63,7 @@ func layoutMentions(r *refs.Reader, layout *pmdoc.Layout, markdown string, origi
 	if !layout.BlocksMeasured() {
 		return nil, false
 	}
-	return r.CollectMentions(func(resolver mentions.Resolver) ([]text.Located, bool) {
+	return r.CollectMentions(markdown, func(resolver mentions.Resolver) ([]text.Located, bool) {
 		return scanLayoutMentions(resolver, layout, markdown, origins, read)
 	})
 }
@@ -84,11 +85,11 @@ func scanLayoutMentions(resolver mentions.Resolver, layout *pmdoc.Layout, markdo
 	return located, true
 }
 
-// markdownMentions is the mentions of the blocks read hold, resolved through r, each located by a
-// scan of that block's own bytes from the code context the block's offset stands in
-// (text.CodeAtOffsets): the fenced code block a line before it opened, whose opening line the
-// scan reads before the block so that a reference written under it is read as written in code,
-// exactly where the reading of the whole text reads it.
+// markdownMentions is the mentions of the blocks read hold that an index holds, resolved through
+// r (refs.Reader.CollectMentions), each located by a scan of that block's own bytes from the code
+// context the block's offset stands in (text.CodeAtOffsets): the fenced code block a line before
+// it opened, whose opening line the scan reads before the block so that a reference written under
+// it is read as written in code, exactly where the reading of the whole text reads it.
 //
 // It answers false where a block stands inside an indented code block, which no one line enters:
 // a rendered document holds none across a block boundary, since the renderer writes a code block
@@ -99,7 +100,7 @@ func markdownMentions(r *refs.Reader, markdown string, read []scannedBlock) ([]t
 		starts[at] = block.from
 	}
 	contexts := text.CodeAtOffsets(markdown, starts)
-	return r.CollectMentions(func(resolver mentions.Resolver) ([]text.Located, bool) {
+	return r.CollectMentions(markdown, func(resolver mentions.Resolver) ([]text.Located, bool) {
 		return scanMarkdownMentions(resolver, markdown, r.Origins(), read, contexts)
 	})
 }

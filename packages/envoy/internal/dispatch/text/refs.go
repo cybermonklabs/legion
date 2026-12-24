@@ -187,7 +187,8 @@ func Refs(located []Located) []Ref {
 // an indented block is shown rather than written, so it makes no edge, no backlink and no block
 // mention; an address written there is a reference as one written in prose is, since an address
 // names its target wherever it stands. Server indexers read their scans through
-// refs.Reader.Mentions. The seed scans addresses only, all of which this rule keeps.
+// refs.Reader.Mentions, or refs.Reader.CollectMentions for a scan of a document's blocks. The
+// seed scans addresses only, all of which this rule keeps.
 // What still reads the whole scan is delivery, which tells a party in code from one in prose by
 // the fact itself (api.commentPartiesOf), and the readers of a text that index nothing:
 // Extract, ExtractAt and mentions.Mentions answer every reference,
