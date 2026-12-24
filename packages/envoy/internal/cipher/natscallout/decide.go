@@ -235,8 +235,23 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 	return Decision{Name: entry.Name(), Grant: grant, Expires: expiry, Account: account}, nil
 }
 
-// Decide is the answer to req: the user its credential is admitted as, placed where the layout
-// step of req's server places it (requestLayout), or why it is refused.
+// Decide is the user the service answers req with, or the *Refusal it refuses it with. A session
+// is answered with natsgrant.Session of the session its live token names, once its proof verifies
+// over req's nonce and while Dispatch does not hold the person its token names (decideSession); a
+// service with its kind's grant, held to its projects (scopeGrant), once its platform token
+// verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
+// its account is listed in services in an entry for the CONNECT user it sent, natscred.StepDownUser
+// for a stepdown entry and natscred.ServiceUser for every other, that names the token's issuer
+// (decideService). The operator entry's grant is the writer hold's phase's (decideOperator), and
+// every other client it would admit is refused while the hold row cannot be read
+// (outsideTheHold); either reads the row once, after the credential verified, so a client refused
+// for its credential costs the broker's Postgres nothing. A session's answer is held to its
+// deadline once more after that read, the last step of its decision that can wait
+// (answerDeadline): an answer that ran out while the row was read admits nobody, since the
+// decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
+// not yet checked, nor its user's life bounded: every answer passes the guard and the cap of
+// userLife in admit (callout.go), whatever decided it. Each answer it admits is placed in the
+// account the layout step of req's server gives its occupant (requestLayout).
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	layout, refused := requestLayout(req)
 	if refused != nil {
@@ -249,7 +264,7 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 			return Decision{}, err
 		}
 		decision.Account = layout.Place(natslayout.Occupant{Kind: natslayout.KindSession})
-		return outsideTheHold(ctx, deps, decision)
+		return decision, nil
 	case credentialService:
 		return decideService(ctx, deps, services, req, layout)
 	case credentialClickHouse:
@@ -319,6 +334,7 @@ const sessionNamePrefix = "session/"
 const sessionLife = 10 * time.Minute
 
 func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error) {
+	sent := deps.clock().Now()
 	answer, err := deps.Introspect(ctx, req.Token)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -343,7 +359,8 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if err != nil {
 		return Decision{}, refuse(labelProofInvalid, "proof invalid: jws")
 	}
-	if err := ciphertoken.VerifyConnectionProof(string(proof), req.Token, req.Nonce, answer.Thumbprint, deps.now()); err != nil {
+	now := deps.now()
+	if err := ciphertoken.VerifyConnectionProof(string(proof), req.Token, req.Nonce, answer.Thumbprint, now); err != nil {
 		var claim *ciphertoken.ProofClaimError
 		if errors.As(err, &claim) {
 			return Decision{}, refuse(labelProofInvalid, "proof invalid: "+claim.Claim)
@@ -360,20 +377,58 @@ func decideSession(ctx context.Context, deps Deps, req Request) (Decision, error
 	if caller.Held {
 		return Decision{}, refuse(labelMembershipHeld, "membership held: Dispatch holds the token's person")
 	}
+	validFor, err := ciphertoken.ValidFor(answer)
+	if err != nil {
+		return Decision{}, refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection named no validity this service reads").because(err)
+	}
+	valid := answerDeadline{answer: answer, at: sent.Add(validFor)}
+	if refused := valid.refusal(deps.clock().Now()); refused != nil {
+		return Decision{}, refused
+	}
 	expires := time.Unix(answer.ExpiresAt, 0)
 	if answer.NotHeldUntil > 0 {
-		deadline := time.Unix(answer.NotHeldUntil, 0)
-		if !deadline.After(deps.now()) {
-			return Decision{}, refuse(labelDeadlinePassed, "hold unchecked: Dispatch's answer that the token's person is not held has passed its deadline")
-		}
-		if deadline.Before(expires) {
+		if deadline := time.Unix(answer.NotHeldUntil, 0); deadline.Before(expires) {
 			expires = deadline
 		}
 	}
-	if longest := deps.now().Add(sessionLife); expires.After(longest) {
+	if longest := now.Add(sessionLife); expires.After(longest) {
 		expires = longest
 	}
-	return Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires}, nil
+	decision, err := outsideTheHold(ctx, deps, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires})
+	if err != nil {
+		return Decision{}, err
+	}
+	if refused := valid.refusal(deps.clock().Now()); refused != nil {
+		return Decision{}, refused
+	}
+	return decision, nil
+}
+
+// answerDeadline is a session's live answer and the moment, on the decision's own clock
+// (Deps.Clock), from which it admits nobody: the clock's reading as the introspection was asked,
+// plus the answer's validity. Neither the answer's arrival nor anything later moves it.
+type answerDeadline struct {
+	answer oauthwire.Introspection
+	at     time.Time
+}
+
+// refusal is nil while now is before the deadline, and otherwise the refusal of an answer that
+// admits nobody (ciphertoken.Exhausted): an answer whose not-held deadline bounded it to no time
+// is refused deadline_passed; one whose token expires within the broker's margin, or that names no
+// expiry, token_not_live; and one that held for a while and ran out before the decision ended,
+// broker_unreachable, since its token may well be live and its client connects again.
+func (d answerDeadline) refusal(now time.Time) *Refusal {
+	if now.Before(d.at) {
+		return nil
+	}
+	err := ciphertoken.Exhausted(d.answer)
+	switch {
+	case errors.Is(err, ciphertoken.ErrStandingLapsed):
+		return refuse(labelDeadlinePassed, "hold unchecked: Dispatch's answer that the token's person is not held has passed its deadline")
+	case errors.Is(err, ciphertoken.ErrNotActive):
+		return refuse(labelTokenNotLive, "token not live")
+	}
+	return refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection answer ran out before the decision ended").because(err)
 }
 
 const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew

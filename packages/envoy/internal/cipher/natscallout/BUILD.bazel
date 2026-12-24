@@ -1,5 +1,7 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
+
+# gazelle:build_tags natslive
 
 # keep
 GO_LIST = ["TestTheGrantPackagesLinkNoNatsServer"]
@@ -76,6 +78,7 @@ go_test(
         "decide_test.go",
         "deny_test.go",
         "deps_test.go",
+        "expiry_image_test.go",
         "hold_budget_test.go",
         "holdview_test.go",
         "hubclock_test.go",
@@ -115,6 +118,7 @@ go_test(
     race = "on",  # keep
     tags = ["resources:memory:1800"],  # keep
     deps = [
+        "//packages/envoy/internal/testnats",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
@@ -148,7 +152,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -193,7 +196,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -238,7 +240,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -283,7 +284,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -328,7 +328,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -373,7 +372,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -418,7 +416,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -463,7 +460,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -508,7 +504,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -553,7 +548,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -598,7 +592,6 @@ go_test(
             "//packages/envoy/internal/metrics",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
-            "//packages/envoy/internal/testnats",
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
@@ -669,5 +662,19 @@ go_srcs(
     deps = [
         ":natscallout",
         "//packages/envoy/natslayout/reviewed",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "natscallout_natslive_test",
+    of = "natscallout_test",
+    deadline = 60,
+    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    services = [],
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )

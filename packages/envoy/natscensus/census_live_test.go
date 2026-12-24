@@ -1168,7 +1168,7 @@ func (s *session) introspect(token string) oauthwire.Introspection {
 	}
 	return oauthwire.Introspection{
 		Active: true, Session: s.id, Person: "person@example.com", ClientID: ciphertoken.ExchangeClientID,
-		ProjectScope: ciphertoken.ProjectScopePerson, Thumbprint: s.thumbprint, ExpiresAt: time.Now().Add(15 * time.Minute).Unix(),
+		ProjectScope: ciphertoken.ProjectScopePerson, Thumbprint: s.thumbprint, ExpiresAt: time.Now().Add(15 * time.Minute).Unix(), ValidFor: new(int64(8)),
 	}
 }
 
