@@ -1,5 +1,5 @@
-// Command legion is the program of the census's -jsapi test module, whose module path is the
-// daemon's: it builds internal/intake and internal/kv, and not internal/unbuilt.
+// Command legion is one of the two programs of the census's -jsapi test module, whose module path
+// is the daemon's: it builds internal/intake and internal/kv, and not internal/unbuilt.
 package main
 
 import (

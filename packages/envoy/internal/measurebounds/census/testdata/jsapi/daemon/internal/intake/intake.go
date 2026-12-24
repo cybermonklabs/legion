@@ -129,3 +129,32 @@ func stopWatch(w nats.KeyWatcher) error {
 func stopKeyWatch(w jetstream.KeyWatcher) error {
 	return w.Stop()
 }
+
+// streamThenConsumer holds two sites and writes one line, after the second: a line follows only
+// the second site's call, so the first writes none of its own.
+func streamThenConsumer(js nats.JetStreamContext) error {
+	if _, err := js.StreamInfo("STREAM"); err != nil {
+		return err
+	}
+	_, err := js.ConsumerInfo("STREAM", "durable")
+	eventline.APIError("streamThenConsumer", "CONSUMER.INFO", err)
+	return err
+}
+
+// streamOrConsumer holds a site in each branch of an if and writes one line after the if: the
+// line follows whichever of the two runs, so it is the line of both.
+func streamOrConsumer(js nats.JetStreamContext, stream bool) error {
+	var err error
+	if stream {
+		_, err = js.StreamInfo("STREAM")
+	} else {
+		_, err = js.ConsumerInfo("STREAM", "durable")
+	}
+	eventline.APIError("streamOrConsumer", "STREAM.INFO", err)
+	return err
+}
+
+// stopInItsLine stops a watch in its line's call, which writes the line after the stop.
+func stopInItsLine(w nats.KeyWatcher) {
+	eventline.APIError("stopInItsLine", "CONSUMER.DELETE", w.Stop())
+}
