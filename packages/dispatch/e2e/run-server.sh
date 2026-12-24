@@ -285,9 +285,18 @@ else
 fi
 
 stacks="${DISPATCH_E2E_STACK_COUNT:-1}"
+cpu_budget="${DISPATCH_E2E_CPU_BUDGET:-}"
+if [[ -n "$cpu_budget" && ! "$cpu_budget" =~ ^[1-9][0-9]*$ ]]; then
+  echo "run-server.sh: DISPATCH_E2E_CPU_BUDGET must be a positive CPU reservation" >&2
+  exit 2
+fi
 gomaxprocs_env=()
-if [ "$stacks" -gt 1 ]; then
-  gomaxprocs=$(( $(nproc) / stacks ))
+if [[ "$stacks" -gt 1 || -n "$cpu_budget" ]]; then
+  available=$(nproc)
+  if [[ -n "$cpu_budget" ]] && (( cpu_budget < available )); then
+    available=$cpu_budget
+  fi
+  gomaxprocs=$(( available / stacks ))
   [ "$gomaxprocs" -ge 1 ] || gomaxprocs=1
   gomaxprocs_env=(GOMAXPROCS="$gomaxprocs")
 fi
