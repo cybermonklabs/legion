@@ -10,6 +10,25 @@
     "ndjson": "{\"repository\":\"example\\/project\",\"revisions\":[\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]}\n"
   },
   {
+    "fingerprint": "1a896aa416ea0964fc02f4c424b029f5232285e19e1fc3d7c67a2f069c16a7cc",
+    "params": [
+      ["baselineFrom", "1767290400000"],
+      ["baselineTo", "1767312000000"],
+      ["branch", "'main'"],
+      ["branches", "['stable']"],
+      ["changeMs", "1767312000000"],
+      ["comparisonFrom", "1767312060000"],
+      ["comparisonTo", "1767333600000"],
+      ["cutoffMs", "1767340800000"],
+      ["destination", "'refs/heads/main'"],
+      ["repository", "'example/project'"],
+      ["workflow", "'.github/workflows/bases.yaml'"],
+      ["workflowBranch", "''"],
+      ["workflowEvent", "'pull_request'"]
+    ],
+    "ndjson": "{\"branch\":\"stable\",\"head\":\"9999999999999999999999999999999999999999\",\"created_ms\":1767315600000}\n{\"branch\":\"stable\",\"head\":\"cccccccccccccccccccccccccccccccccccccccc\",\"created_ms\":1767319200000}\n"
+  },
+  {
     "fingerprint": "1b388dc0d94329292fd91340231956c85ca27606600f43dd5bd817893610a09c",
     "params": [
       ["baselineFrom", "1767052800000"],
@@ -136,6 +155,25 @@
       ["destination", "'refs/heads/main'"],
       ["maxGapMs", "21600000"],
       ["repository", "'example/project'"],
+      ["workflow", "'.github/workflows/bases.yaml'"],
+      ["workflowBranch", "''"],
+      ["workflowEvent", "'pull_request'"]
+    ],
+    "ndjson": "{\"baseline_before\":0,\"baseline_first\":1767310200000,\"baseline_last\":1767310200000,\"baseline_gap\":0,\"baseline_after\":1767317400000,\"comparison_before\":1767310200000,\"comparison_first\":1767317400000,\"comparison_last\":1767330000000,\"comparison_gap\":6600000,\"comparison_after\":1767335400000}\n"
+  },
+  {
+    "fingerprint": "1b388dc0d94329292fd91340231956c85ca27606600f43dd5bd817893610a09c",
+    "params": [
+      ["baselineFrom", "1767290400000"],
+      ["baselineTo", "1767312000000"],
+      ["branch", "'main'"],
+      ["changeMs", "1767312000000"],
+      ["comparisonFrom", "1767312060000"],
+      ["comparisonTo", "1767333600000"],
+      ["cutoffMs", "1767340800000"],
+      ["destination", "'refs/heads/main'"],
+      ["maxGapMs", "21600000"],
+      ["repository", "'example/project'"],
       ["workflow", "'.github/workflows/retarget.yaml'"],
       ["workflowBranch", "''"],
       ["workflowEvent", "'pull_request'"]
@@ -194,6 +232,25 @@
       ["numbers", "[24]"],
       ["repository", "'example/project'"],
       ["workflow", "'.github/workflows/check.yaml'"],
+      ["workflowBranch", "''"],
+      ["workflowEvent", "'pull_request'"]
+    ],
+    "ndjson": "{\"number\":24,\"merge_ms\":1767312000000,\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"base\":\"main\",\"latest_transition\":\"closed\",\"title\":\"Change 24\",\"body\":\"Closes #19.\",\"branch\":\"demo-24\\/work\",\"through_ms\":1767312001000}\n"
+  },
+  {
+    "fingerprint": "6c12f9d6db4bd7607589a4c96305f6367dbb74f9b550717376bb4f78f309ec43",
+    "params": [
+      ["baselineFrom", "1767290400000"],
+      ["baselineTo", "1767312000000"],
+      ["branch", "'main'"],
+      ["changeMs", "1767312000000"],
+      ["comparisonFrom", "1767312060000"],
+      ["comparisonTo", "1767333600000"],
+      ["cutoffMs", "1767340800000"],
+      ["destination", "'refs/heads/main'"],
+      ["numbers", "[24]"],
+      ["repository", "'example/project'"],
+      ["workflow", "'.github/workflows/bases.yaml'"],
       ["workflowBranch", "''"],
       ["workflowEvent", "'pull_request'"]
     ],
@@ -285,44 +342,6 @@
       ["to", "1767312420000"]
     ],
     "ndjson": ""
-  },
-  {
-    "fingerprint": "8ee3b041dcf4341ed02837040da1b898d176bc8b81b2e309d9d245a0a5517975",
-    "params": [
-      ["baselineFrom", "1767225600000"],
-      ["baselineTo", "1767312000000"],
-      ["branch", "'main'"],
-      ["changeMs", "1767312000000"],
-      ["comparisonFrom", "1767312060000"],
-      ["comparisonTo", "1767398400000"],
-      ["cutoffMs", "1767399000000"],
-      ["destination", "'refs/heads/main'"],
-      ["numbers", "[25]"],
-      ["repository", "'example/project'"],
-      ["workflow", "'.github/workflows/check.yaml'"],
-      ["workflowBranch", "''"],
-      ["workflowEvent", "'pull_request'"]
-    ],
-    "ndjson": "{\"number\":25,\"bases\":[\"main\"]}\n"
-  },
-  {
-    "fingerprint": "8ee3b041dcf4341ed02837040da1b898d176bc8b81b2e309d9d245a0a5517975",
-    "params": [
-      ["baselineFrom", "1767290400000"],
-      ["baselineTo", "1767312000000"],
-      ["branch", "'main'"],
-      ["changeMs", "1767312000000"],
-      ["comparisonFrom", "1767312060000"],
-      ["comparisonTo", "1767333600000"],
-      ["cutoffMs", "1767340800000"],
-      ["destination", "'refs/heads/main'"],
-      ["numbers", "[40,41]"],
-      ["repository", "'example/project'"],
-      ["workflow", "'.github/workflows/retarget.yaml'"],
-      ["workflowBranch", "''"],
-      ["workflowEvent", "'pull_request'"]
-    ],
-    "ndjson": "{\"number\":41,\"bases\":[\"main\"]}\n{\"number\":40,\"bases\":[\"release\",\"main\"]}\n"
   },
   {
     "fingerprint": "b06976140cf7f57420f8bc55cbcf1889b547a86caeca0dc2e89d70bd2a091e5c",
@@ -539,11 +558,86 @@
       ["cutoffMs", "1767340800000"],
       ["destination", "'refs/heads/main'"],
       ["repository", "'example/project'"],
+      ["workflow", "'.github/workflows/bases.yaml'"],
+      ["workflowBranch", "''"],
+      ["workflowEvent", "'pull_request'"]
+    ],
+    "ndjson": "{\"cohort\":\"baseline\",\"total\":1,\"attempts\":[[\"9999999999999999999999999999999999999999\",0,0,1767310200000,[41]]],\"workflow_ids\":[8],\"first_ms\":1767310200000,\"last_ms\":1767310200000,\"through_ms\":1767310200000,\"unplaced\":0}\n{\"cohort\":\"comparison\",\"total\":5,\"attempts\":[[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767330000000,[42]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767319380000,[43]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767319800000,[43]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767317400000,[43]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767326400000,[42]]],\"workflow_ids\":[8],\"first_ms\":1767317400000,\"last_ms\":1767330000000,\"through_ms\":1767330000000,\"unplaced\":0}\n"
+  },
+  {
+    "fingerprint": "b3ac397e1118d766759b8e4bc43dc9e9fb2424ef931353cf90ad207e3bbf1980",
+    "params": [
+      ["baselineFrom", "1767290400000"],
+      ["baselineTo", "1767312000000"],
+      ["branch", "'main'"],
+      ["changeMs", "1767312000000"],
+      ["comparisonFrom", "1767312060000"],
+      ["comparisonTo", "1767333600000"],
+      ["cutoffMs", "1767340800000"],
+      ["destination", "'refs/heads/main'"],
+      ["repository", "'example/project'"],
       ["workflow", "'.github/workflows/retarget.yaml'"],
       ["workflowBranch", "''"],
       ["workflowEvent", "'pull_request'"]
     ],
     "ndjson": "{\"cohort\":\"baseline\",\"total\":2,\"attempts\":[[\"9999999999999999999999999999999999999999\",0,0,1767308400000,[41]],[\"9999999999999999999999999999999999999999\",0,0,1767294000000,[41]]],\"workflow_ids\":[8],\"first_ms\":1767294000000,\"last_ms\":1767308400000,\"through_ms\":1767308400000,\"unplaced\":0}\n{\"cohort\":\"comparison\",\"total\":3,\"attempts\":[[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767322800000,[40]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767313200000,[40]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767330000000,[41]]],\"workflow_ids\":[8],\"first_ms\":1767313200000,\"last_ms\":1767330000000,\"through_ms\":1767330000000,\"unplaced\":0}\n"
+  },
+  {
+    "fingerprint": "b7a9113d042e0e4de51b58af850858d05ac9dcfae8c8e0f89848e3447dc7b11c",
+    "params": [
+      ["baselineFrom", "1767225600000"],
+      ["baselineTo", "1767312000000"],
+      ["branch", "'main'"],
+      ["changeMs", "1767312000000"],
+      ["comparisonFrom", "1767312060000"],
+      ["comparisonTo", "1767398400000"],
+      ["cutoffMs", "1767399000000"],
+      ["destination", "'refs/heads/main'"],
+      ["numbers", "[25]"],
+      ["repository", "'example/project'"],
+      ["workflow", "'.github/workflows/check.yaml'"],
+      ["workflowBranch", "''"],
+      ["workflowEvent", "'pull_request'"]
+    ],
+    "ndjson": "{\"number\":25,\"bases\":[\"main\"]}\n"
+  },
+  {
+    "fingerprint": "b7a9113d042e0e4de51b58af850858d05ac9dcfae8c8e0f89848e3447dc7b11c",
+    "params": [
+      ["baselineFrom", "1767290400000"],
+      ["baselineTo", "1767312000000"],
+      ["branch", "'main'"],
+      ["changeMs", "1767312000000"],
+      ["comparisonFrom", "1767312060000"],
+      ["comparisonTo", "1767333600000"],
+      ["cutoffMs", "1767340800000"],
+      ["destination", "'refs/heads/main'"],
+      ["numbers", "[40,41]"],
+      ["repository", "'example/project'"],
+      ["workflow", "'.github/workflows/retarget.yaml'"],
+      ["workflowBranch", "''"],
+      ["workflowEvent", "'pull_request'"]
+    ],
+    "ndjson": "{\"number\":41,\"bases\":[\"main\"]}\n{\"number\":40,\"bases\":[\"release\",\"main\"]}\n"
+  },
+  {
+    "fingerprint": "b7a9113d042e0e4de51b58af850858d05ac9dcfae8c8e0f89848e3447dc7b11c",
+    "params": [
+      ["baselineFrom", "1767290400000"],
+      ["baselineTo", "1767312000000"],
+      ["branch", "'main'"],
+      ["changeMs", "1767312000000"],
+      ["comparisonFrom", "1767312060000"],
+      ["comparisonTo", "1767333600000"],
+      ["cutoffMs", "1767340800000"],
+      ["destination", "'refs/heads/main'"],
+      ["numbers", "[42,43]"],
+      ["repository", "'example/project'"],
+      ["workflow", "'.github/workflows/bases.yaml'"],
+      ["workflowBranch", "''"],
+      ["workflowEvent", "'pull_request'"]
+    ],
+    "ndjson": "{\"number\":43,\"bases\":[\"stable\"]}\n{\"number\":42,\"bases\":[\"\",\"main\"]}\n"
   },
   {
     "fingerprint": "e5868aef0c652f593e19f416d6f41f31ac5c6f90eae9e6945dcf7febad493bc9",

@@ -234,15 +234,29 @@ FROM (
 
 // The store does not record the base a run was created against, only each delivery's base. A
 // pull request whose deliveries name more than one base by the cutoff may have had another base
-// when a run was created, so every base is read.
+// when a run was created, so every base is read; a delivery without one reads as the empty base,
+// which no branch matches.
 const pullBasesSql = `/* change-effect: pull-bases */
 WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff
-SELECT number, groupUniqArrayIf(JSONExtractString(payload, 'base_ref'),
-    JSONExtractString(payload, 'base_ref') != '') AS bases
+SELECT number, groupUniqArray(JSONExtractString(payload, 'base_ref')) AS bases
 FROM events.github_deliveries_public
 WHERE repository = {repository:String} AND kind = 'pr' AND number IN {numbers:Array(UInt64)}
     AND received_at <= cutoff AND written_at <= cutoff
 GROUP BY number`;
+
+// A push run on a branch was created after the branch moved to its revision, so the earliest
+// one whose revision holds the change bounds when the branch first held it.
+const branchReceiptsSql = `/* change-effect: branch-receipts */
+WITH fromUnixTimestamp64Milli({cutoffMs:Int64}, 'UTC') AS cutoff
+SELECT head_branch AS branch, head_sha AS head, toUnixTimestamp64Milli(min(created_at)) AS created_ms
+FROM events.ci_runs_public
+WHERE repository = {repository:String} AND event = 'push' AND head_branch IN {branches:Array(String)}
+    AND head_sha != '' AND created_at <= received_at
+    AND created_at >= fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC')
+    AND received_at >= fromUnixTimestamp64Milli({baselineFrom:Int64}, 'UTC')
+    AND received_at < fromUnixTimestamp64Milli({comparisonTo:Int64}, 'UTC')
+    AND received_at <= cutoff AND written_at <= cutoff
+GROUP BY head_branch, head_sha`;
 
 const nonnegative = z
   .union([z.int().nonnegative(), z.string().regex(/^\d+$/).transform(Number)])
@@ -306,6 +320,9 @@ const workflowRow = z.object({
   unplaced: nonnegative,
 });
 const pullBaseRow = z.object({ number: nonnegative, bases: z.array(z.string()) });
+const branchReceiptRow = z
+  .object({ branch: z.string(), head: z.string(), created_ms: nonnegative })
+  .transform(({ branch, head, created_ms }) => ({ branch, head, created: created_ms }));
 const captureRow = z.object({
   baseline_before: nonnegative,
   baseline_first: nonnegative,
@@ -428,7 +445,15 @@ const hours = (ms: number) => `${Math.round(ms / 360_000) / 10} hours`;
 
 export type Containment = "contains" | "lacks" | "unknown";
 type Attempt = z.output<typeof workflowRow>["attempts"][number];
-export type ChangePoint = { revision: string; branch: string; at: number; number: number | null };
+export type ChangePoint = {
+  revision: string;
+  /** The destination branch the reader selected, else the merge record's base. */
+  branch: string;
+  at: number;
+  number: number | null;
+  /** The base the change's merge record says it landed on at `at`; null without a record. */
+  landed: string | null;
+};
 
 // GitHub runs a pull request workflow on a merge of the head with the base branch, made when
 // the run is created; this margin allows for GitHub making that merge after the base moved.
@@ -449,19 +474,41 @@ export function placeHead(head: string, change: ChangePoint, view: MirrorView | 
   return view.changeChecked && row.present ? "lacks" : "unknown";
 }
 
+export type BranchReceipt = { branch: string; head: string; created: number };
+
+/** The earliest time each branch is known to have held the change: the merge record's time on
+ * the base it landed on, and the creation of the earliest push run on a branch whose revision
+ * holds it. Each is at or after the moment the branch took the change. A branch with neither is
+ * not known to hold it. */
+export function branchesHolding(
+  change: ChangePoint,
+  receipts: readonly BranchReceipt[],
+  view: MirrorView | null
+): Map<string, number> {
+  const reached = new Map<string, number>();
+  const known = [
+    ...(change.landed ? [{ branch: change.landed, at: change.at }] : []),
+    ...receipts
+      .filter((receipt) => placeHead(receipt.head, change, view) === "contains")
+      .map((receipt) => ({ branch: receipt.branch, at: receipt.created })),
+  ];
+  for (const { branch, at } of known) {
+    if (at < (reached.get(branch) ?? Number.POSITIVE_INFINITY)) reached.set(branch, at);
+  }
+  return reached;
+}
+
 export function classifyAttempt(
   attempt: Pick<Attempt, "head" | "created" | "pulls">,
   event: string | undefined,
   change: ChangePoint,
   view: MirrorView | null,
-  bases: ReadonlyMap<number, readonly string[]>
+  bases: ReadonlyMap<number, readonly string[]>,
+  reached: ReadonlyMap<string, number>
 ): Containment {
   const fromHead = placeHead(attempt.head, change, view);
   // Before the merge no branch held the change, so a run created then tested it only if its
-  // head held it. A run created after the merge tested its head merged with its base when the
-  // run was created. The store keeps each delivery's base but not the run's, so the rule holds
-  // only for a pull request whose every delivery names the change's branch; one that named
-  // another base at any time, or none, cannot be placed by its base.
+  // head held it.
   if (
     fromHead === "contains" ||
     event !== "pull_request" ||
@@ -470,16 +517,21 @@ export function classifyAttempt(
   ) {
     return fromHead;
   }
-  // A run of a head shared by more than one pull request tested one of their bases, so it counts
-  // only when every one of them qualifies.
-  const onBranch =
+  // A pull request run tested its head merged with its base as the base was when the run was
+  // created, so it tested the change when that base is known to have held it a margin before. The
+  // store keeps each delivery's base but not the run's, so the rule holds only for a pull request
+  // whose every delivery names the same one base; one that named another base at any time, or
+  // none, cannot be placed by its base. A run of a head shared by more than one pull request
+  // tested one of their bases, so it counts only when every one of them qualifies.
+  const created = attempt.created;
+  const placed =
     attempt.pulls.length > 0 &&
     attempt.pulls.every((number) => {
       const named = bases.get(number) ?? [];
-      return named.length === 1 && named[0] === change.branch;
+      const since = named.length === 1 ? reached.get(named[0] ?? "") : undefined;
+      return since !== undefined && created >= since + mergeRefMarginMs;
     });
-  if (!onBranch) return "unknown";
-  return attempt.created >= change.at + mergeRefMarginMs ? "contains" : "unknown";
+  return placed ? "contains" : "unknown";
 }
 
 function mirrorCoverage(repository: string, view: MirrorView | null) {
@@ -566,9 +618,18 @@ async function readCohorts(
       : []
     ).map((row) => [row.number, row.bases])
   );
+  // The merge record dates the base the change landed on; any other single base a compared pull
+  // request names needs a push run on it whose revision holds the change.
+  const branches = [
+    ...new Set([...bases.values()].flatMap((named) => (named.length === 1 ? named : []))),
+  ].filter((branch) => branch !== "" && branch !== change.landed);
+  const receipts = branches.length
+    ? await rows(store, branchReceiptsSql, { ...params, branches }, branchReceiptRow, signal)
+    : [];
   const view = mirror(input.repository, change.revision, [
-    ...new Set([...before, ...compared].map((attempt) => attempt.head)),
+    ...new Set([...before, ...compared, ...receipts].map((attempt) => attempt.head)),
   ]);
+  const reached = branchesHolding(change, receipts, view);
   coverage.push(mirrorCoverage(input.repository, view));
   const workflowIds = new Set(records.flatMap((row) => row.workflow_ids));
   const markers = records.some((row) => row.cohort === "unplaced");
@@ -617,7 +678,7 @@ async function readCohorts(
       }
       if (cohort === "comparison") {
         const classes = kept.map((attempt) =>
-          classifyAttempt(attempt, input.workflowEvent, change, view, bases)
+          classifyAttempt(attempt, input.workflowEvent, change, view, bases, reached)
         );
         const count = (kind: Containment) => classes.filter((value) => value === kind).length;
         containment = {
@@ -789,6 +850,7 @@ export async function readEvidence(
     branch: branch || merge?.base || "",
     at: Date.parse(recorded?.merge_ms ?? input.changeAt),
     number: input.number ?? null,
+    landed: recorded?.base || null,
   };
   const [target, result] = await Promise.all([
     readDestination(store, input, params, destination, merge, signal),

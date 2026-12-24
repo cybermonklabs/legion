@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,8 +11,9 @@ import type { StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import type { EffectInput } from "./contract";
 import { gitEnvironment, migrations, refresh } from "./index";
-import { mirrorPath } from "./mirror";
-import { type ChangePoint, classifyAttempt, readEvidence } from "./source";
+import { compare } from "./method";
+import { type MirrorSnapshot, mirrorPath } from "./mirror";
+import { type ChangePoint, classifyAttempt, placeHead, readEvidence } from "./source";
 import { type MirrorView, mirrorReader, writeMirror } from "./storage";
 import { origin } from "./test-origin";
 
@@ -99,7 +101,7 @@ const place = (
   change: ChangePoint,
   view: MirrorView | null,
   created: number | null = null
-) => classifyAttempt({ head, created, pulls: [] }, "push", change, view, new Map());
+) => classifyAttempt({ head, created, pulls: [] }, "push", change, view, new Map(), new Map());
 
 test(
   "the production refresh places a head that the mirror holds but no ref names",
@@ -152,7 +154,13 @@ test(
     await repo.run("branch", "-q", "-f", "main", newTip);
     await repo.run("switch", "-q", "main");
     await repo.run("branch", "-q", "-D", "rewritten");
-    const change: ChangePoint = { revision: newSecond, branch: "main", at: 0, number: null };
+    const change: ChangePoint = {
+      revision: newSecond,
+      branch: "main",
+      at: 0,
+      number: null,
+      landed: null,
+    };
 
     let model = await productionRefresh(repo, database, refreshAnswers([newTip]));
     let view = mirrorReader(model.db)("example/project", newSecond, [repo.merged, newTip]);
@@ -184,7 +192,13 @@ test(
     const later = await repo.commit("later release work");
     await repo.run("switch", "-q", "main");
     await repo.run("branch", "-q", "-D", "fix");
-    const change: ChangePoint = { revision: merge, branch: "release", at: 0, number: null };
+    const change: ChangePoint = {
+      revision: merge,
+      branch: "release",
+      at: 0,
+      number: null,
+      landed: null,
+    };
     const heads = [merge, later, repo.merged];
     const database = join(await temp(), "activity.sqlite");
 
@@ -303,6 +317,157 @@ test(
 );
 
 test(
+  "a pull request run counts from when its own base took the change, not the merge into another",
+  async () => {
+    useRowGuard(gitRowGuardMs);
+    const repo = await origin(await temp());
+    const changeMs = Date.parse("2026-01-02T00:00:00Z");
+    const minute = 60_000;
+    const at = (offset: number) => String(changeMs + offset);
+    // Pull request #24 merges into release at 00:00; main takes release at 01:30.
+    await repo.run("switch", "-q", "-c", "release", repo.merged);
+    await repo.commit("release work");
+    await repo.run("switch", "-q", "-c", "fix");
+    await repo.commit("fix");
+    await repo.run("switch", "-q", "release");
+    await repo.run("merge", "-q", "--no-ff", "-m", "merge fix into release", "fix");
+    const change = await repo.run("rev-parse", "HEAD");
+    await repo.run("switch", "-q", "main");
+    await repo.run("merge", "-q", "--no-ff", "-m", "merge release into main", "release");
+    const mainTip = await repo.run("rev-parse", "HEAD");
+    await repo.run("branch", "-q", "-D", "fix");
+    // Pull request #30 targets main; its head, `pull`, never took the change. The reader asks
+    // about the change on main, where it arrived in `mainTip`.
+    const comparisonRuns = (created: number) =>
+      Array.from({ length: 20 }, () => [repo.pull, "600000", 0, at(created), ["30"]]);
+    const baselineRuns = Array.from({ length: 20 }, () => [
+      repo.merged,
+      "1000000",
+      0,
+      at(-2 * 60 * minute),
+      [],
+    ]);
+    const heads = [repo.merged, repo.pull, mainTip, change];
+    const model = await productionRefresh(
+      repo,
+      join(await temp(), "activity.sqlite"),
+      refreshAnswers(heads, [change])
+    );
+    const input: EffectInput = {
+      repository: "example/project",
+      changeKind: "merge",
+      number: 24,
+      changeAt: "2026-01-02T00:00:00Z",
+      revision: mainTip,
+      destination: "refs/heads/main",
+      metric: "workflow-duration",
+      workflow: ".github/workflows/check.yaml",
+      workflowEvent: "pull_request",
+      workflowBranch: "",
+      baseline: { from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z" },
+      comparison: { from: "2026-01-02T00:01:00Z", to: "2026-01-03T00:00:00Z" },
+      cutoff: "2026-01-03T00:10:00Z",
+      criteria: {
+        medianPercent: 75,
+        medianMinutes: null,
+        minSamples: 20,
+        maxMissingPercent: 10,
+        sourceKind: "reader",
+        source: null,
+      },
+    };
+    const mainReceipt = { branch: "main", head: mainTip, created_ms: at(90 * minute) };
+    const measure = async (created: number, receipts: unknown[], from = at(minute)) => {
+      const window = (cohort: string, attempts: unknown[], first: number) => ({
+        cohort,
+        total: "20",
+        attempts,
+        workflow_ids: ["9"],
+        first_ms: at(first),
+        last_ms: at(first),
+        through_ms: at(25 * 60 * minute),
+        unplaced: "0",
+      });
+      const answers: Answers = {
+        changes: [
+          {
+            number: "24",
+            merge_ms: at(0),
+            revision: change,
+            base: "release",
+            latest_transition: "closed",
+            title: "Fix",
+            body: "",
+            branch: "fix",
+            through_ms: at(minute),
+          },
+        ],
+        "push-destination": [
+          { id: "43", revision: mainTip, at_ms: at(90 * minute), through_ms: at(91 * minute) },
+        ],
+        "workflow-duration": [
+          window("baseline", baselineRuns, -2 * 60 * minute),
+          window("comparison", comparisonRuns(created), created),
+        ],
+        capture: [
+          {
+            baseline_before: at(-25 * 60 * minute),
+            baseline_first: at(-23 * 60 * minute),
+            baseline_last: at(-60 * minute),
+            baseline_gap: String(2 * 60 * minute),
+            baseline_after: at(1_000),
+            comparison_before: at(30_000),
+            comparison_first: at(60 * minute),
+            comparison_last: at(23 * 60 * minute),
+            comparison_gap: String(2 * 60 * minute),
+            comparison_after: at(24 * 60 * minute + minute),
+          },
+        ],
+        "pull-bases": [{ number: "30", bases: ["main"] }],
+        "branch-receipts": receipts,
+      };
+      const asked = {
+        ...input,
+        comparison: { from: new Date(Number(from)).toISOString(), to: input.comparison.to },
+      };
+      const evidence = await readEvidence(store(answers), asked, signal, {
+        mirror: mirrorReader(model.db),
+        dispatchOrigin: null,
+      });
+      return { containment: evidence.containment, verdict: compare(asked, evidence).verdict };
+    };
+
+    // Six minutes after the merge into release, main did not hold the change yet.
+    const early = await measure(6 * minute, [mainReceipt]);
+    expect(early.containment).toEqual({ contains: 0, lacks: 0, unknown: 20 });
+    expect(early.verdict).not.toBe("met");
+    // The rest start after the destination saw main take the change at 01:30.
+    const afterArrival = at(91 * minute);
+    // Without a receipt of main holding the change, its time is unknown.
+    expect((await measure(120 * minute, [], afterArrival)).containment).toEqual({
+      contains: 0,
+      lacks: 0,
+      unknown: 20,
+    });
+    // A push run on main whose revision lacks the change says nothing about it, so three minutes
+    // after main took the change is still inside the margin.
+    const lacking = { branch: "main", head: repo.merged, created_ms: at(30 * minute) };
+    expect((await measure(93 * minute, [lacking, mainReceipt], afterArrival)).containment).toEqual({
+      contains: 0,
+      lacks: 0,
+      unknown: 20,
+    });
+    // Control: six minutes after main took it, the same runs tested it.
+    expect(await measure(96 * minute, [lacking, mainReceipt], afterArrival)).toEqual({
+      containment: { contains: 20, lacks: 0, unknown: 0 },
+      verdict: "met",
+    });
+    model.close();
+  },
+  gitRowGuardMs
+);
+
+test(
   "more changes off the default branch than one word of bits are each placed by their own ancestry",
   async () => {
     useRowGuard(gitRowGuardMs);
@@ -321,7 +486,13 @@ test(
     const read = mirrorReader(model.db);
     const wrong: string[] = [];
     for (const [index, change] of changes.entries()) {
-      const point: ChangePoint = { revision: change, branch: "release", at: 0, number: null };
+      const point: ChangePoint = {
+        revision: change,
+        branch: "release",
+        at: 0,
+        number: null,
+        landed: null,
+      };
       const view = read("example/project", change, heads);
       for (const [at, head] of heads.entries()) {
         const expected = index <= (reach[at] ?? -1) ? "contains" : "lacks";
@@ -391,4 +562,79 @@ test("a database from before the second migration takes it, and its old rows are
     present: true,
   });
   after.close();
+});
+
+test("one read sees one refresh, even when a refresh publishes between its statements", async () => {
+  const database = join(await temp(), "activity.sqlite");
+  const writer = openModel(database, migrations);
+  const chain = (prefix: string) =>
+    Array.from({ length: 10 }, (_, index) => `${prefix}${index}`.padEnd(40, "0"));
+  const publish = (history: string[], heads: MirrorSnapshot["heads"], fetchedAt: number) =>
+    writer.db.transaction(() =>
+      writeMirror(writer.db, {
+        repository: "example/project",
+        snapshot: {
+          repository: "example/project",
+          branch: "main",
+          chain: history,
+          bytes: 1,
+          fetchedAt,
+          heads,
+          targets: [],
+        },
+      })
+    )();
+  const original = chain("c");
+  const rewritten = chain("d");
+  const change = original[4] ?? "";
+  const head = "f".repeat(40);
+  const point: ChangePoint = {
+    revision: change,
+    branch: "main",
+    at: 0,
+    number: null,
+    landed: null,
+  };
+  // Before the rewrite the mirror holds no such head; after it the change is gone from main.
+  publish(original, [], 10);
+  const reader = new Database(database, { readonly: true, strict: true });
+  const read = () => mirrorReader(reader)("example/project", change, [head]);
+  const before = read();
+
+  // The rewritten history is published right after the read finds the change's position.
+  const query = reader.query.bind(reader);
+  let published = false;
+  reader.query = ((sql: string) => {
+    const statement = query(sql);
+    if (published || !sql.includes("FROM change_effect_chain WHERE")) return statement;
+    return new Proxy(statement, {
+      get(target, key) {
+        if (key !== "get") return Reflect.get(target, key, target);
+        return (...values: unknown[]) => {
+          const row: unknown = Reflect.apply(target.get, target, values);
+          published = true;
+          publish(
+            rewritten,
+            [{ head, contained: 7, checked: 10, tip: rewritten[9] ?? null, targets: [] }],
+            20
+          );
+          return row;
+        };
+      },
+    });
+  }) as unknown as typeof reader.query;
+  const during = read();
+  reader.query = query;
+  const after = read();
+
+  expect(published).toBe(true);
+  expect(after).not.toEqual(before);
+  expect(during).toEqual(before);
+  expect([before, during, after].map((view) => placeHead(head, point, view))).toEqual([
+    "unknown",
+    "unknown",
+    "unknown",
+  ]);
+  reader.close();
+  writer.close();
 });

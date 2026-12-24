@@ -20,10 +20,15 @@ function literal(value: Param): string {
 const revision = "a".repeat(40);
 // A revision from before the change: the fake mirror says it holds 9 of the 10 commits.
 const earlier = "9".repeat(40);
+const withoutChange = "d".repeat(40);
+// A revision after the change: the fake mirror says it holds all 10.
+const holder = "c".repeat(40);
 const workflow = ".github/workflows/check.yaml";
 const sparse = ".github/workflows/sparse.yaml";
 const branches = ".github/workflows/branches.yaml";
 const retarget = ".github/workflows/retarget.yaml";
+const bases = ".github/workflows/bases.yaml";
+const deploys = ".github/workflows/deploys.yaml";
 const input: EffectInput = {
   repository: "example/project",
   changeKind: "merge",
@@ -241,6 +246,45 @@ const nativeRows = [
       pulls: [number],
     })
   ),
+  // After the 00:00 merge into main: #43 targets stable, which a push first shows holding the
+  // change at 02:00; #42 has a delivery without a base. Runs at 23:30 and 06:30 are the edges.
+  ...(
+    [
+      [600, "2026-01-01 23:30:00", 41, earlier],
+      [601, "2026-01-02 01:30:00", 43, withoutChange],
+      [602, "2026-01-02 02:03:00", 43, withoutChange],
+      [603, "2026-01-02 02:10:00", 43, withoutChange],
+      [604, "2026-01-02 04:00:00", 42, withoutChange],
+      [605, "2026-01-02 05:00:00", 42, withoutChange],
+      [606, "2026-01-02 06:30:00", 41, withoutChange],
+    ] as const
+  ).map(([id, at, number, head]) =>
+    run(id, at, at, at, {
+      path: bases,
+      event: "pull_request",
+      branch: `demo-${number}/work`,
+      revision: head,
+      pulls: [number],
+    })
+  ),
+  // Receipts of stable: a push of a revision without the change at 01:00, a pull request run
+  // whose head branch is named stable at 00:30, and the push that holds it at 02:00.
+  run(610, "2026-01-02 01:00:00", "2026-01-02 01:00:00", "2026-01-02 01:00:00", {
+    path: deploys,
+    branch: "stable",
+    revision: earlier,
+  }),
+  run(611, "2026-01-02 00:30:00", "2026-01-02 00:30:00", "2026-01-02 00:30:00", {
+    path: deploys,
+    event: "pull_request",
+    branch: "stable",
+    revision: holder,
+  }),
+  run(612, "2026-01-02 02:00:00", "2026-01-02 02:00:00", "2026-01-02 02:00:00", {
+    path: deploys,
+    branch: "stable",
+    revision: holder,
+  }),
 ];
 
 const deliveryColumns =
@@ -262,7 +306,7 @@ function pull(
   action: string,
   observed: string,
   merge?: { base: string },
-  base = "main"
+  base: string | null = "main"
 ) {
   const record = {
     title: `Change ${number}`,
@@ -278,7 +322,7 @@ function pull(
           merge_commit_sha: revision,
           base_ref: merge.base,
         }
-      : { ...record, merged: "false", base_ref: base }
+      : { ...record, merged: "false", ...(base !== null && { base_ref: base }) }
   );
   return (
     `('example/project','example/project','pr','',${literal(payload)},${literal(action)},` +
@@ -297,7 +341,10 @@ const fixtureTables: Record<string, string> = {
     ${pull(26, "closed", "2026-01-03 00:20:00", { base: "main" })},
     ${pull(40, "opened", "2026-01-01 12:00:00", undefined, "release")},
     ${pull(40, "edited", "2026-01-01 18:00:00")},
-    ${pull(41, "opened", "2026-01-01 12:00:00")})`,
+    ${pull(41, "opened", "2026-01-01 12:00:00")},
+    ${pull(42, "opened", "2026-01-01 12:00:00")},
+    ${pull(42, "labeled", "2026-01-01 13:00:00", undefined, null)},
+    ${pull(43, "opened", "2026-01-01 12:00:00", undefined, "stable")})`,
   ci_markers_public: `values('repository String, event String, delivery_id String, received_at DateTime64(3), written_at DateTime64(3)',
     ('example/other','workflow_run','marker','2026-01-02 00:00:00','2026-01-02 00:00:00'))`,
   project_deploys_public: `values('repo String, program String, commit_sha String, deploy_id UInt64, deployed_at DateTime64(6), source String, url String, recorded_at DateTime64(6), written_at DateTime64(3)',
@@ -373,7 +420,6 @@ afterAll(async () => {
   }
 });
 
-const withoutChange = "d".repeat(40);
 // The fake mirror puts the change at commit 10 of 12 on main; "d…" and `earlier` hold only 9.
 const context: EvidenceContext = {
   dispatchOrigin: "https://dispatch.example",
@@ -651,6 +697,32 @@ sqlTest(
     // #40's two runs named release, then main: unknown. #41 always named main: counted.
     expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 2 });
     expect(evidence.baseline.total).toBe(2);
+  }
+);
+
+sqlTest(
+  "a pull request run counts from a push showing its base held the change, and never with a missing base",
+  async () => {
+    const evidence = await readEvidence(
+      store,
+      {
+        ...input,
+        number: 24,
+        workflow: bases,
+        workflowEvent: "pull_request",
+        workflowBranch: undefined,
+        destinationWorkflow: workflow,
+        baseline: { from: "2026-01-01T18:00:00Z", to: "2026-01-02T00:00:00Z" },
+        comparison: { from: "2026-01-02T00:01:00Z", to: "2026-01-02T06:00:00Z" },
+        cutoff: "2026-01-02T08:00:00Z",
+      },
+      new AbortController().signal,
+      context
+    );
+    // #43's runs at 01:30 and 02:03 are before release held the change for five minutes, and the
+    // one at 02:10 is after; #42's two runs have a delivery without a base.
+    expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 4 });
+    expect(evidence.comparison.total).toBe(1);
   }
 );
 

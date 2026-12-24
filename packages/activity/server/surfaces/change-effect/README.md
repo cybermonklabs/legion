@@ -43,10 +43,11 @@ Each rule that fails makes the result not verifiable, with its own reason.
   A longer gap, or no receipt on one side, means the store may have missed runs, so the window's population is unknown.
   Set the cutoff late enough that the workflow has run after the comparison ends.
 - **At most 25% of comparison attempts not known to contain the change.** The comparison measures only attempts that tested the change revision: the pull request's recorded merge revision when the store holds it, else the entered revision.
-  An attempt tested it when its own revision is the change revision or contains it, or when it is a pull request run created at least five minutes after the change merged into that pull request's base branch, because GitHub runs a pull request workflow on a merge of the head with the base, made when the run is created.
-  The store keeps each pull request delivery's base, not the base a run was created against, so the base rule applies only to a pull request whose every delivery by the cutoff names the change's branch; one retargeted at any time, or with no recorded base, cannot be placed by its base.
+  An attempt tested it when its own revision is the change revision or contains it, or when it is a pull request run created at least five minutes after its base branch is known to have held the change, because GitHub runs a pull request workflow on a merge of the head with the base, made when the run is created.
+  A base is known to have held the change from the change's recorded merge time on the branch it merged into, and on any other branch from the creation of the earliest push run on that branch whose revision the mirror shows contains the change; a branch with neither is not known to hold it.
+  The store keeps each pull request delivery's base, not the base a run was created against, so the base rule applies only to a pull request whose every delivery by the cutoff names the same one base; one retargeted at any time, or with a delivery that names no base, cannot be placed by its base.
   A re-run keeps its run's creation time, so a re-run of a run created before the merge is placed by its head alone, whenever it starts.
-  These attempts cannot be placed and count against the 25%: one created within those five minutes, a pull request run created after the merge that its base cannot place, and one whose revision the mirror does not hold.
+  These attempts cannot be placed and count against the 25%: one created before its base is known to have held the change for five minutes, a pull request run created after the merge that its base cannot place, and one whose revision the mirror does not hold.
   The baseline leaves out attempts on the change's own pull request, and attempts whose revision already contains the change, such as a merge-queue run of the change revision: they tested it, so they are not runs from before it.
 
 ## Git mirror
@@ -62,7 +63,7 @@ The first-parent commits a head contains always form a prefix of that history, s
 Each answer is stored with the commit at the end of the history it was found against; after a rewrite of the default branch that commit is no longer at that position, and the answer is not used until a refresh finds it again.
 A change off that history, such as a merge into a release branch, is checked directly: the refresh takes every merged pull request's revision in those days from the store, and each configured case's revision, and records for each one off the history which heads contain it.
 One walk of every reachable commit and of every head the mirror still holds, parents first (`git rev-list --all --stdin --topo-order --reverse --parents`), gives both answers for all heads at once.
-The page reads these tables; it never runs git.
+The page reads these tables in one SQLite transaction per request, so a refresh that publishes during a read cannot mix two histories; it never runs git.
 A head the mirror does not hold after the fetch is stored as unknown, but an answer found at an earlier refresh is kept: whether one commit contains another never changes.
 A change off the default branch that no refresh checked can be placed only as the revision itself or through the pull request rule.
 The result's source coverage shows the mirror's size, its last fetch and any fetch error.

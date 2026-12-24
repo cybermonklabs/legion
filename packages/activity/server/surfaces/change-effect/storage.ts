@@ -284,76 +284,86 @@ export type MirrorReader = (
   heads: readonly string[]
 ) => MirrorView | null;
 
-// db.query caches each statement, so preparing at the call keeps a model without these tables
-// usable until a request asks for them.
+// The refresh publishes from another process, so one request reads its statements in one
+// transaction: a change's position from one refresh with heads from another places unrelated
+// heads. db.query caches each statement, so preparing at the call keeps a model without these
+// tables usable until a request asks for them.
 export function mirrorReader(db: Database): MirrorReader {
-  return (repository, change, heads) => {
-    const found = db
-      .query<
-        {
-          branch: string | null;
-          length: number | null;
-          bytes: number | null;
-          fetched_at: number | null;
-          error: string | null;
-        },
-        [string]
-      >(
-        "SELECT branch, length, bytes, fetched_at, error FROM change_effect_mirrors WHERE repository = ?"
-      )
-      .get(repository);
-    if (!found) return null;
-    const depth = db
-      .query<{ depth: number }, [string, string]>(
-        "SELECT depth FROM change_effect_chain WHERE repository = ? AND commit_sha = ?"
-      )
-      .get(repository, change);
-    const target = db
-      .query<{ checked_at: number }, [string, string]>(
-        "SELECT checked_at FROM change_effect_targets WHERE repository = ? AND change = ?"
-      )
-      .get(repository, change);
-    const rows = db
-      .query<
-        {
-          head: string;
-          contained: number | null;
-          checked: number;
-          seen: number | null;
-          current: number;
-          holds: number;
-        },
-        [string, string, string]
-      >(
-        `SELECT h.head, h.contained, h.checked, h.seen,
+  return (repository, change, heads) =>
+    db.transaction(() => readMirror(db, repository, change, heads))();
+}
+
+function readMirror(
+  db: Database,
+  repository: string,
+  change: string,
+  heads: readonly string[]
+): MirrorView | null {
+  const found = db
+    .query<
+      {
+        branch: string | null;
+        length: number | null;
+        bytes: number | null;
+        fetched_at: number | null;
+        error: string | null;
+      },
+      [string]
+    >(
+      "SELECT branch, length, bytes, fetched_at, error FROM change_effect_mirrors WHERE repository = ?"
+    )
+    .get(repository);
+  if (!found) return null;
+  const depth = db
+    .query<{ depth: number }, [string, string]>(
+      "SELECT depth FROM change_effect_chain WHERE repository = ? AND commit_sha = ?"
+    )
+    .get(repository, change);
+  const target = db
+    .query<{ checked_at: number }, [string, string]>(
+      "SELECT checked_at FROM change_effect_targets WHERE repository = ? AND change = ?"
+    )
+    .get(repository, change);
+  const rows = db
+    .query<
+      {
+        head: string;
+        contained: number | null;
+        checked: number;
+        seen: number | null;
+        current: number;
+        holds: number;
+      },
+      [string, string, string]
+    >(
+      `SELECT h.head, h.contained, h.checked, h.seen,
            EXISTS (SELECT 1 FROM change_effect_chain c WHERE c.repository = h.repository
              AND c.commit_sha = h.tip AND c.depth = h.checked) AS current,
            EXISTS (SELECT 1 FROM change_effect_target_heads t WHERE t.repository = h.repository
              AND t.change = ?2 AND t.head = h.head) AS holds
          FROM change_effect_heads h
          WHERE h.repository = ?1 AND h.head IN (SELECT value FROM json_each(?3))`
-      )
-      .all(repository, change, JSON.stringify([...new Set(heads)]));
-    return {
-      branch: found.branch,
-      length: found.length,
-      bytes: found.bytes,
-      fetchedAt: found.fetched_at,
-      error: found.error,
-      changeDepth: depth?.depth ?? null,
-      changeChecked: target !== null && target.checked_at === found.fetched_at,
-      heads: new Map(
-        rows.map((row) => [
-          row.head,
-          {
-            contained: row.contained,
-            checked: row.checked,
-            current: row.current === 1,
-            present: row.seen !== null && row.seen === found.fetched_at,
-            holdsChange: row.holds === 1,
-          },
-        ])
-      ),
-    };
+    )
+    .all(repository, change, JSON.stringify([...new Set(heads)]));
+  return {
+    branch: found.branch,
+    length: found.length,
+    bytes: found.bytes,
+    fetchedAt: found.fetched_at,
+    error: found.error,
+    changeDepth: depth?.depth ?? null,
+    changeChecked: target !== null && target.checked_at === found.fetched_at,
+    heads: new Map(
+      rows.map((row) => [
+        row.head,
+        {
+          contained: row.contained,
+          checked: row.checked,
+          current: row.current === 1,
+          present: row.seen !== null && row.seen === found.fetched_at,
+          holdsChange: row.holds === 1,
+        },
+      ])
+    ),
   };
 }

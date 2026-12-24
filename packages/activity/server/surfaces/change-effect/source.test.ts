@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { StoreReader } from "../../sources/store";
 import type { EffectInput } from "./contract";
 import {
+  branchesHolding,
   type ChangePoint,
   classifyAttempt,
   type EvidenceContext,
@@ -360,19 +361,35 @@ test("the baseline leaves out the change's own pull request and runs that alread
 });
 
 test("a pull request run tests its base, so its creation time can place it", () => {
-  const change: ChangePoint = { revision, branch: "main", at: changeMs, number: 24 };
+  const change: ChangePoint = {
+    revision,
+    branch: "main",
+    at: changeMs,
+    number: 24,
+    landed: "main",
+  };
   const bases = new Map([
     [30, ["main"]],
     [31, ["release"]],
     [32, ["release", "main"]],
     [33, ["main", "release"]],
+    // A delivery without a recorded base reads as the empty base.
+    [34, ["main", ""]],
+    [35, [""]],
   ]);
   const mirror = view({ [otherRevision]: 9, ["c".repeat(40)]: "absent" }, [
     otherRevision,
     "c".repeat(40),
   ]);
+  const reached = branchesHolding(change, [], mirror);
+  expect([...reached]).toEqual([["main", changeMs]]);
+  const classify = (
+    attempt: Parameters<typeof classifyAttempt>[0],
+    event: string,
+    seen: MirrorView | null
+  ) => classifyAttempt(attempt, event, change, seen, bases, reached);
   const place = (head: string, created: number | null, pulls: number[], event = "pull_request") =>
-    classifyAttempt({ head, created, pulls }, event, change, mirror, bases);
+    classify({ head, created, pulls }, event, mirror);
   const later = changeMs + mergeRefMarginMs;
   expect(place(otherRevision, later, [30])).toBe("contains");
   expect(place("c".repeat(40), later, [30])).toBe("contains");
@@ -389,6 +406,9 @@ test("a pull request run tests its base, so its creation time can place it", () 
   expect(place(otherRevision, later, [31])).toBe("unknown");
   expect(place(otherRevision, later, [32])).toBe("unknown");
   expect(place(otherRevision, later, [33])).toBe("unknown");
+  expect(place(otherRevision, later, [34])).toBe("unknown");
+  expect(place(otherRevision, later, [35])).toBe("unknown");
+  expect(place(otherRevision, later, [30, 34])).toBe("unknown");
   expect(place(otherRevision, later, [30, 31])).toBe("unknown");
   expect(place(otherRevision, later, [30, 30])).toBe("contains");
   expect(place(otherRevision, later, [])).toBe("unknown");
@@ -398,29 +418,21 @@ test("a pull request run tests its base, so its creation time can place it", () 
   expect(place("c".repeat(40), later, [30], "push")).toBe("unknown");
   // A run of the change revision itself tested it, with or without a mirror, before or after.
   expect(place(revision, changeMs - 1, [], "push")).toBe("contains");
-  expect(
-    classifyAttempt({ head: revision, created: null, pulls: [] }, "push", change, null, bases)
-  ).toBe("contains");
-  expect(
-    classifyAttempt(
-      { head: otherRevision, created: later, pulls: [30] },
-      "pull_request",
-      change,
-      null,
-      bases
-    )
-  ).toBe("contains");
-  expect(
-    classifyAttempt({ head: otherRevision, created: later, pulls: [] }, "push", change, null, bases)
-  ).toBe("unknown");
+  expect(classify({ head: revision, created: null, pulls: [] }, "push", null)).toBe("contains");
+  expect(classify({ head: otherRevision, created: later, pulls: [30] }, "pull_request", null)).toBe(
+    "contains"
+  );
+  expect(classify({ head: otherRevision, created: later, pulls: [] }, "push", null)).toBe(
+    "unknown"
+  );
   const ahead = view({ [otherRevision]: 10 }, [otherRevision]);
-  expect(
-    classifyAttempt({ head: otherRevision, created: null, pulls: [] }, "push", change, ahead, bases)
-  ).toBe("contains");
+  expect(classify({ head: otherRevision, created: null, pulls: [] }, "push", ahead)).toBe(
+    "contains"
+  );
   const stale = { ...view({ [otherRevision]: 9 }, [otherRevision]), changeDepth: 13 };
-  expect(
-    classifyAttempt({ head: otherRevision, created: null, pulls: [] }, "push", change, stale, bases)
-  ).toBe("unknown");
+  expect(classify({ head: otherRevision, created: null, pulls: [] }, "push", stale)).toBe(
+    "unknown"
+  );
 });
 
 test("an attempt or marker the store cannot place leaves the population unknown", async () => {
