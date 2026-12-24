@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/types/typeutil"
 )
@@ -280,9 +281,29 @@ type reader struct {
 	binary  bool
 	bin     *binary
 	sigs    []bubbleSig
+	mu      sync.Mutex
 	bodies  map[*funcNode]*bodyRead
 	bubbles map[*callSite]*bubbleRead
 	helpers map[*funcNode]helper
+}
+
+// cached reads key in cache under r.mu, else makes the value outside the lock and keeps the first
+// one kept, so walks that share r read one value of each key.
+func cached[K comparable, V any](r *reader, cache map[K]V, key K, make func() V) V {
+	r.mu.Lock()
+	v, ok := cache[key]
+	r.mu.Unlock()
+	if ok {
+		return v
+	}
+	v = make()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if kept, ok := cache[key]; ok {
+		return kept
+	}
+	cache[key] = v
+	return v
 }
 
 func newReader(s *state) *reader {
@@ -290,89 +311,82 @@ func newReader(s *state) *reader {
 }
 
 func (r *reader) body(fn *funcNode) *bodyRead {
-	if read := r.bodies[fn]; read != nil {
+	return cached(r, r.bodies, fn, func() *bodyRead {
+		read := &bodyRead{}
+		t := r.s.p.template(fn)
+		for _, it := range t.items {
+			read.items = append(read.items, heldItem{it, fn})
+		}
+		for _, site := range t.calls {
+			r.s.classify(site, &read.items, &read.bubbles, &read.unresolved)
+		}
 		return read
-	}
-	read := &bodyRead{}
-	t := r.s.p.template(fn)
-	for _, it := range t.items {
-		read.items = append(read.items, heldItem{it, fn})
-	}
-	for _, site := range t.calls {
-		r.s.classify(site, &read.items, &read.bubbles, &read.unresolved)
-	}
-	r.bodies[fn] = read
-	return read
+	})
 }
 
 func (r *reader) helper(fn *funcNode) helper {
-	if h, ok := r.helpers[fn]; ok {
-		return h
-	}
-	at := r.s.p.fset.Position(fn.decl.Pos())
-	h := helper{label: fmt.Sprintf("%s (%s:%d)", funcKey(fn.decl), at.Filename, at.Line), dir: path.Dir(at.Filename)}
-	r.helpers[fn] = h
-	return h
+	return cached(r, r.helpers, fn, func() helper {
+		at := r.s.p.fset.Position(fn.decl.Pos())
+		return helper{label: fmt.Sprintf("%s (%s:%d)", funcKey(fn.decl), at.Filename, at.Line), dir: path.Dir(at.Filename)}
+	})
 }
 
 func (r *reader) bubble(b bubbleStart) *bubbleRead {
-	if read := r.bubbles[b.site]; read != nil {
-		return read
-	}
-	s := r.s
-	read := &bubbleRead{}
-	in := b.holder.holder()
-	objs := s.sourceObjects(b.callback)
-	if len(objs) == 0 {
-		reason := "its callback holds no value the walk can see"
-		read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: b.site.callExpr() + ": " + reason, in: in, site: b.pos, callee: b.expr, reason: reason, call: b.site, callback: true}, b.holder})
-	}
-	var queue []*funcNode
-	for _, o := range s.sourceObjects(s.callbackCandidates(b.site)) {
-		if body := s.p.bodyOf(o); body != nil {
-			queue = append(queue, body)
+	return cached(r, r.bubbles, b.site, func() *bubbleRead {
+		s := r.s
+		read := &bubbleRead{}
+		in := b.holder.holder()
+		objs := s.sourceObjects(b.callback)
+		if len(objs) == 0 {
+			reason := "its callback holds no value the walk can see"
+			read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: b.site.callExpr() + ": " + reason, in: in, site: b.pos, callee: b.expr, reason: reason, call: b.site, callback: true}, b.holder})
 		}
-	}
-	var unseen []string
-	for _, o := range objs {
-		switch o.kind {
-		case objLit:
-			queue = append(queue, o.lit)
-		case objFunc:
-			if body := s.p.decls[o.fn]; body != nil {
+		var queue []*funcNode
+		for _, o := range s.sourceObjects(s.callbackCandidates(b.site)) {
+			if body := s.p.bodyOf(o); body != nil {
 				queue = append(queue, body)
-			} else if label := r.s.p.socketOp(o.fn); label != "" {
-				it := item{kind: kindSocket, pos: b.pos, text: label, in: in, site: b.pos, callee: o.fn.FullName()}
-				read.items = append(read.items, heldItem{it, nil})
-				read.sockets = append(read.sockets, heldItem{it, b.holder})
 			}
-		case objUnknown:
-			unseen = append(unseen, o.why)
-		case objMade:
-			unseen = append(unseen, "a value code outside the repository made")
 		}
-	}
-	if len(unseen) > 0 {
-		slices.Sort(unseen)
-		const cannotSee = "its callback is a value the walk cannot see, so it cannot see what runs in the bubble: "
-		text := b.site.callExpr() + ": " + cannotSee + unseen[0]
-		for _, why := range reasonKeys(unseen) {
-			read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: text, in: in, site: b.pos, callee: b.expr, reason: cannotSee + why, call: b.site, callback: true}, b.holder})
+		var unseen []string
+		for _, o := range objs {
+			switch o.kind {
+			case objLit:
+				queue = append(queue, o.lit)
+			case objFunc:
+				if body := s.p.decls[o.fn]; body != nil {
+					queue = append(queue, body)
+				} else if label := r.s.p.socketOp(o.fn); label != "" {
+					it := item{kind: kindSocket, pos: b.pos, text: label, in: in, site: b.pos, callee: o.fn.FullName()}
+					read.items = append(read.items, heldItem{it, nil})
+					read.sockets = append(read.sockets, heldItem{it, b.holder})
+				}
+			case objUnknown:
+				unseen = append(unseen, o.why)
+			case objMade:
+				unseen = append(unseen, "a value code outside the repository made")
+			}
 		}
-	}
-	seen := map[*funcNode]bool{}
-	for len(queue) > 0 {
-		fn := queue[len(queue)-1]
-		queue = queue[:len(queue)-1]
-		if seen[fn] {
-			continue
+		if len(unseen) > 0 {
+			slices.Sort(unseen)
+			const cannotSee = "its callback is a value the walk cannot see, so it cannot see what runs in the bubble: "
+			text := b.site.callExpr() + ": " + cannotSee + unseen[0]
+			for _, why := range reasonKeys(unseen) {
+				read.items = append(read.items, heldItem{item{kind: kindClockUnresolved, pos: b.pos, text: text, in: in, site: b.pos, callee: b.expr, reason: cannotSee + why, call: b.site, callback: true}, b.holder})
+			}
 		}
-		seen[fn] = true
-		read.in = append(read.in, fn)
-		queue = append(queue, s.successors(fn)...)
-	}
-	r.bubbles[b.site] = read
-	return read
+		seen := map[*funcNode]bool{}
+		for len(queue) > 0 {
+			fn := queue[len(queue)-1]
+			queue = queue[:len(queue)-1]
+			if seen[fn] {
+				continue
+			}
+			seen[fn] = true
+			read.in = append(read.in, fn)
+			queue = append(queue, s.successors(fn)...)
+		}
+		return read
+	})
 }
 
 func holderName(fn *funcNode) string {

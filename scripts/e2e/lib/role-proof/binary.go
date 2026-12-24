@@ -27,7 +27,6 @@ type binary struct {
 	shared      []*funcNode
 	common      []*funcNode
 	inCommon    []bool
-	walked      []bool
 	roots       int
 	state       *state
 	read        *reader
@@ -41,6 +40,7 @@ type binary struct {
 	holdersMu   sync.RWMutex
 	holders     map[types.Type]bool
 	startsState *startClosure
+	eligibleMu  sync.Mutex
 	eligible    map[*funcNode]bool
 	seedReads   map[*funcNode]seedRead
 	reused      atomic.Int64
@@ -141,7 +141,6 @@ func (p *program) newBinary(importPath string, deps []string) *binary {
 		slices.SortFunc(b.succ[from], func(x, y *funcNode) int { return x.id - y.id })
 	}
 	b.inCommon = make([]bool, p.funcs+1)
-	b.walked = make([]bool, p.funcs+1)
 	b.common = b.closure(b.shared, b.inCommon, nil)
 	b.read = newReader(b.state)
 	b.read.binary = true
@@ -191,10 +190,12 @@ func (b *binary) closure(roots []*funcNode, marked, skip []bool) []*funcNode {
 	return out
 }
 
-func (b *binary) walk(test *funcNode) (reached, []*funcNode) {
-	own := b.closure([]*funcNode{test}, b.walked, b.inCommon)
+// walk reads a test's own bodies and the binary's common ones; marks is the caller's own scratch,
+// all false, which it leaves all false, so walks run at once each with its own.
+func (b *binary) walk(test *funcNode, marks []bool) (reached, []*funcNode) {
+	own := b.closure([]*funcNode{test}, marks, b.inCommon)
 	for _, fn := range own {
-		b.walked[fn.id] = false
+		marks[fn.id] = false
 	}
 	bodies := append(own, b.common...)
 	return b.read.reachOf(test, bodies), bodies
@@ -501,6 +502,8 @@ func (b *binary) noCallee() int {
 }
 
 func (b *binary) needsOwnFixpoint(bodies []*funcNode, logicNATS bool) bool {
+	b.eligibleMu.Lock()
+	defer b.eligibleMu.Unlock()
 	if b.eligible == nil {
 		b.eligible = map[*funcNode]bool{}
 	}

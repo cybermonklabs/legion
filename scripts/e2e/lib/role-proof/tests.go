@@ -380,10 +380,8 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 		refine bool
 	}
 	var reads []walkedTest
-	walked := 0
 	var walks, fixpoints time.Duration
 	shared := r.wanted != nil && r.wanted[bin]
-	walk := r.activity("walk", unit, 0)
 	for _, tf := range files {
 		info := r.logic[tf.dir]
 		for _, declared := range tf.file.Decls {
@@ -402,12 +400,7 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 			if r.wanted != nil && !r.wanted[key.unit()] {
 				continue
 			}
-			solve()
-			started := time.Now()
-			found, bodies := b.walk(node)
-			walks += time.Since(started)
-			walked++
-			entry := testEntry{
+			reads = append(reads, walkedTest{entry: testEntry{
 				Package:        tf.dir,
 				File:           at.Filename,
 				Name:           fn.Name.Name,
@@ -417,20 +410,28 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 				Selected:       []string{selected},
 				LogicPackage:   info.logic,
 				BoundaryImport: info.boundary,
-				Helpers:        sortedKeys(found.helpers),
-			}
-			entry.setEvidence(found, info.logic && linksNATS)
-			groups := entry.evidence(info, found)
-			needs := found.bubbles || len(groups) > 0 || b.needsOwnFixpoint(bodies, info.logic && linksNATS)
-			if needs {
-				groups = nil
-			}
-			reads = append(reads, walkedTest{entry: entry, key: key, file: at.Filename, dir: tf.dir, info: info, node: node,
-				groups: groups, refine: needs})
-			walk.advance(walked)
+			}, key: key, file: at.Filename, dir: tf.dir, info: info, node: node})
 		}
 	}
-	walk.end()
+	walked := len(reads)
+	if walked > 0 {
+		solve()
+		started := time.Now()
+		walk := r.activity("walk", unit, walked)
+		parallel(walked, walk, func() []bool { return make([]bool, p.funcs+1) }, func(_, i int, marks []bool) {
+			t := &reads[i]
+			found, bodies := b.walk(t.node, marks)
+			t.entry.Helpers = sortedKeys(found.helpers)
+			logicNATS := t.info.logic && linksNATS
+			t.entry.setEvidence(found, logicNATS)
+			t.groups = t.entry.evidence(t.info, found)
+			t.refine = found.bubbles || len(t.groups) > 0 || b.needsOwnFixpoint(bodies, logicNATS)
+			if t.refine {
+				t.groups = nil
+			}
+		})
+		walks = time.Since(started)
+	}
 	var refine []int
 	for i := range reads {
 		if reads[i].refine {
@@ -441,43 +442,15 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 		started := time.Now()
 		b.prepareTestFixpoints()
 		activity := r.activity("refinement", unit, len(refine))
-		var next, done atomic.Int64
-		var wg sync.WaitGroup
-		var failed sync.Mutex
-		var first runnerDefect
-		for worker := range min(runtime.GOMAXPROCS(0), len(refine)) {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for {
-					i := int(next.Add(1)) - 1
-					if i >= len(refine) {
-						return
-					}
-					t := &reads[refine[i]]
-					began := time.Now()
-					r.progress("per-test fixpoint start worker=%d binary=%s test=%s", worker, name, t.key.name)
-					guard(func(d runnerDefect) {
-						failed.Lock()
-						if first == "" {
-							first = d
-						}
-						failed.Unlock()
-					}, func() {
-						found := b.testFixpoint(t.node)
-						t.entry.setEvidence(found, t.info.logic && linksNATS)
-						t.groups = t.entry.evidence(t.info, found)
-					})
-					r.progress("per-test fixpoint end worker=%d binary=%s test=%s elapsed=%s", worker, name, t.key.name, seconds(time.Since(began)))
-					activity.advance(int(done.Add(1)))
-				}
-			}()
-		}
-		wg.Wait()
-		activity.end()
-		if first != "" {
-			panic(first)
-		}
+		parallel(len(refine), activity, func() struct{} { return struct{}{} }, func(worker, i int, _ struct{}) {
+			t := &reads[refine[i]]
+			began := time.Now()
+			r.progress("per-test fixpoint start worker=%d binary=%s test=%s", worker, name, t.key.name)
+			found := b.testFixpoint(t.node)
+			t.entry.setEvidence(found, t.info.logic && linksNATS)
+			t.groups = t.entry.evidence(t.info, found)
+			r.progress("per-test fixpoint end worker=%d binary=%s test=%s elapsed=%s", worker, name, t.key.name, seconds(time.Since(began)))
+		})
 		fixpoints = time.Since(started)
 	}
 	var entries []testEntry
@@ -510,6 +483,42 @@ func (r *runner) inventoryBinary(l *listing, p *program, files []testFile) []tes
 		r.progress("binary %s: %s walked in %s, %d selected, %s in %s, body reads taken from the seed %d, made in the tests %d", name, count(walked, "test", "tests"), seconds(walks), len(entries), count(len(refine), "per-test fixpoint", "per-test fixpoints"), seconds(fixpoints), b.reused.Load(), b.reread.Load())
 	}
 	return entries
+}
+
+// parallel runs work on each of 0 to n-1 in up to GOMAXPROCS workers, each with its own scratch,
+// advances activity as each ends, and ends it; the first runner defect a worker meets stops no
+// other worker and is raised once all have stopped.
+func parallel[S any](n int, activity *activity, scratch func() S, work func(worker, i int, s S)) {
+	var next, done atomic.Int64
+	var wg sync.WaitGroup
+	var failed sync.Mutex
+	var first runnerDefect
+	for worker := range min(runtime.GOMAXPROCS(0), n) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s := scratch()
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= n {
+					return
+				}
+				guard(func(d runnerDefect) {
+					failed.Lock()
+					if first == "" {
+						first = d
+					}
+					failed.Unlock()
+				}, func() { work(worker, i, s) })
+				activity.advance(int(done.Add(1)))
+			}
+		}()
+	}
+	wg.Wait()
+	activity.end()
+	if first != "" {
+		panic(first)
+	}
 }
 
 func (r *runner) changedLinks(l *listing, main *listedPkg) []string {
