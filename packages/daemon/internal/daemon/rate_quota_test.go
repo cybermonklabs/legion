@@ -200,20 +200,16 @@ func TestAHeldBootServesItsGitHubQuotaReadsItsRatesAndPublishesThem(t *testing.T
 	o.environ = tmuxBootEnviron(cfg.StateDir, gitHubQuotaListenAddrVariable+"=127.0.0.1:0")
 	tick := make(chan time.Time, 1)
 	o.rateEventsFirstTick = tick
-	held, release := make(chan struct{}), make(chan struct{})
+	held := make(chan struct{})
 	o.holdCatchUp = func(ctx context.Context) {
 		close(held)
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
+		<-ctx.Done()
 	}
 	var logs testlog.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(&logs, nil)), bootEnviron(cfg, o)) }()
 	defer func() {
-		close(release)
 		cancel()
 		if err := testwait.Receive(t, "the daemon's run to return", done); err != nil {
 			t.Errorf("run: %v", err)
