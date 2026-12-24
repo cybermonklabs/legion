@@ -79,7 +79,6 @@ type outbox struct {
 	trees                   outboxTrees
 	tokens                  appauth.Tokens
 	handlers                []intake.Handler
-	engineProjectionReady   func() bool
 	putProjectController    func(context.Context, string, dispatch.ProjectControllerPublication) (dispatch.ProjectControllerRecord, error)
 	controllerP0            bool
 	project                 string

@@ -97,9 +97,6 @@ func (w *workflowRuntime) runEngineRequestedStarts(ctx context.Context) {
 }
 
 func (w *workflowRuntime) startEngineRequests(ctx context.Context) error {
-	if !w.engineProjectionReady() {
-		return nil
-	}
 	var attempts []record.EngineRequestedStart
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error

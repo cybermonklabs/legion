@@ -41,12 +41,10 @@ func openEngineFeed(ctx context.Context, js jetstream.JetStream, project string)
 }
 
 func (w *workflowRuntime) runEngineFeed(ctx context.Context, replayed chan<- struct{}) error {
-	defer w.engineProjectionLive.Store(false)
 	watermark := w.recoverEngineFeed(ctx)
 	if ctx.Err() != nil {
 		return nil
 	}
-	w.engineProjectionLive.Store(true)
 	close(replayed)
 	messages, err := w.engineFeed.Messages(jetstream.PullMaxMessages(1))
 	if err != nil {
@@ -194,10 +192,6 @@ func (w *workflowRuntime) consumeEngineDelivery(ctx context.Context, watermark *
 	if err := w.replayEngineJournal(ctx, watermark, target); err != nil {
 		return err
 	}
-	if w.engineRecoveryThrough == 0 && !w.engineProjectionLive.Swap(true) {
-		w.signalEngineWait()
-		w.signalEngineStart()
-	}
 	return nil
 }
 
@@ -258,7 +252,6 @@ pages:
 }
 
 func (w *workflowRuntime) recoverEngineGap(ctx context.Context, watermark *int64, through, target int64) error {
-	w.engineProjectionLive.Store(false)
 	w.engineRecoveryThrough = max(w.engineRecoveryThrough, target)
 	sequence, err := w.loadEngineSnapshot(ctx, w.engineRecoveryThrough)
 	if err != nil {

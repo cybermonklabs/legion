@@ -118,9 +118,6 @@ func (w *workflowRuntime) runEngineWaits(ctx context.Context) {
 }
 
 func (w *workflowRuntime) engineWaitPass(ctx context.Context, retries engineDeliveryRetries) (*time.Time, error) {
-	if !w.engineProjectionReady() {
-		return nil, nil
-	}
 	firstTurns := w.deliverEngineFirstTurns(ctx, retries)
 	deadline, err := w.settleEngineWaits(ctx, retries)
 	err = errors.Join(firstTurns, err)

@@ -61,7 +61,7 @@ func (w *workflowRuntime) prepareEngineLaunch(ctx context.Context, c supervise.C
 	var replacing bool
 	var factID string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		run, err := w.readClaimRun(ctx, tx, c)
+		run, err := record.ReadEngineClaimRun(ctx, tx, w.dispatchProject, c)
 		if err != nil {
 			return err
 		}
@@ -200,7 +200,7 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 	var attempt record.SessionAttempt
 	var factID string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		run, err := w.readClaimRun(ctx, tx, c)
+		run, err := record.ReadEngineClaimRun(ctx, tx, w.dispatchProject, c)
 		if err != nil {
 			return err
 		}
@@ -229,7 +229,7 @@ func (w *workflowRuntime) recordEngineReceipt(ctx context.Context, c supervise.C
 		return err
 	}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		run, err := w.readClaimRun(ctx, tx, c)
+		run, err := record.ReadEngineClaimRun(ctx, tx, w.dispatchProject, c)
 		if err != nil {
 			return err
 		}

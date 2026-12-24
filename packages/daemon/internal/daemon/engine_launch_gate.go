@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/enginefault"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -17,7 +18,7 @@ func (w *workflowRuntime) checkEngineLaunch(ctx context.Context, c supervise.Cla
 		return nil
 	}
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		run, err := w.readClaimRun(ctx, tx, c)
+		run, err := record.ReadEngineClaimRun(ctx, tx, w.dispatchProject, c)
 		if err != nil {
 			return err
 		}
@@ -33,7 +34,7 @@ func (w *workflowRuntime) checkEngineDelivery(ctx context.Context, c supervise.C
 		return nil
 	}
 	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		run, err := w.readClaimRun(ctx, tx, c)
+		run, err := record.ReadEngineClaimRun(ctx, tx, w.dispatchProject, c)
 		if err != nil {
 			return err
 		}

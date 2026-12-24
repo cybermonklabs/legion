@@ -52,7 +52,6 @@ type workflowRuntime struct {
 	dispatch                                                           dispatch.Client
 	engineEvents                                                       engineEventReader
 	engineFeed                                                         jetstream.Consumer
-	engineProjectionLive                                               atomic.Bool
 	engineRecoveryThrough                                              int64
 	engineWaitChanged                                                  chan struct{}
 	engineStartChanged                                                 chan struct{}
