@@ -229,8 +229,7 @@ type Fixture struct {
 	// slot observations Write wrote as a history of taking one and giving it up.
 	SlotHours map[string]float64
 	// From and To are the two ends of the window the history falls in. To is the Spec's own Now.
-	From, To time.Time
-	// Observations is how many observations Write wrote.
+	From, To     time.Time
 	Observations int
 }
 
@@ -1162,17 +1161,13 @@ func (s *seeding) observe(issue, field, value string, at time.Time) {
 	s.rows.observeAt = append(s.rows.observeAt, at)
 }
 
-// readObservations records the observation count and how long each issue held a slot. A slot
-// starts at a numbered observation and ends at the next null. Further numbered observations keep
-// it open. Each issue's slot observations are in time order and end with a null.
 func (s *seeding) readObservations() {
 	r := &s.rows
 	s.fixture.Observations = len(r.observeAt)
 	taken := map[string]time.Time{}
 	for row, at := range r.observeAt {
 		issue, value := r.observeIssues[row], r.observeValues[row]
-		switch r.observeFields[row] {
-		case legion.FieldSlot:
+		if r.observeFields[row] == legion.FieldSlot {
 			since, holds := taken[issue]
 			switch {
 			case value == "null" && holds:

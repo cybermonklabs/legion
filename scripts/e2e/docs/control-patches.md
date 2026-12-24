@@ -34,6 +34,7 @@ A failure names the control: `control <driver>-<control>: ... does not apply`, o
 | | `v1-only`, `other-project`, `pod-name` | The receiver targets above |
 | [`composed-workflows.sh`](composed-workflows.md) | `drop-client-issue` | `//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue` |
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
+| | `v87-drop-owner-hint` | `//packages/daemon/internal/prompts:control_composed_workflows_v87_drop_owner_hint` |
 
 The live drivers apply `old-constraint`, `settings-drops` and `signin-scopes` from `issue-create-clients.sh`, `backfill` from `issue-create-receiver.sh`, and `send-order-case1` and `send-order-case3` from `live-conversation.ts` without separate Bazel control tests.
 `hook-prompt-two-builds-legacy.patch` applies only to the archived base tree, and `daemon-go-job-planted.patch` only adds two test files; `go_control_test` refuses patches that add files.

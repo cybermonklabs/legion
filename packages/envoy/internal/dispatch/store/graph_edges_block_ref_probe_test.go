@@ -12,10 +12,13 @@ const blockRefProbeKindTest = "projected.kind = edge.stated and "
 func TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openTestStore(t)
-	probe := readMigrationText(t, lastRestatement+".up.sql")
+	store := openEmptyTestStore(t)
+	if err := store.migrate(ctx, migrationsWithout(t, kindsRestatement)); err != nil {
+		t.Fatalf("migrate without %s: %v", kindsRestatement, err)
+	}
+	probe := readMigrationText(t, probeRestatement+".up.sql")
 	if count := strings.Count(probe, blockRefProbeKindTest); count != 1 {
-		t.Fatalf("%s holds %q %d times, not once", lastRestatement, blockRefProbeKindTest, count)
+		t.Fatalf("%s holds %q %d times, not once", probeRestatement, blockRefProbeKindTest, count)
 	}
 	withoutKind := strings.Replace(probe, blockRefProbeKindTest, "", 1)
 	before := readMigrationText(t, storeClassLastRestatement+".up.sql")
