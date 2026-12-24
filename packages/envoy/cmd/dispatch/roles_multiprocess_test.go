@@ -1692,9 +1692,6 @@ func (r *workerTakeoverRig) seed(a *dispatchProcess) {
 	r.exec(tx, `update search_items_fill set kind = '', id = '', done = false, completed_at = null`)
 	r.exec(tx, `update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`)
 	r.exec(tx, `insert into check_states_owed (issue_key) values ('TAKE-1')`)
-	r.exec(tx, `insert into comments (issue_key, author, body, created_at)
-		select 'TAKE-1', '{"kind":"user","id":"alice"}', 'Takeover text ' || n, now() - n * interval '1 second'
-		from generate_series(1, 1001) n`)
 	r.exec(tx, `delete from search_items_queue`)
 	r.exec(tx, `insert into text_tree_rebuild (version, through, done) values ($1, now(), false)
 		on conflict (version) do update set through = excluded.through, done = false`, pmdoc.DisplayTreeVersion)
