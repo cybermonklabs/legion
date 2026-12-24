@@ -31,6 +31,7 @@ go_test(
         "google_identity_test.go",
         "identity_unchecked_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/envoy/envoy_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":envoy"],
     deps = [

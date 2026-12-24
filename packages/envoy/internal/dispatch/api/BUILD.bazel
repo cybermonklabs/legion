@@ -455,6 +455,7 @@ go_test(
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
     ],
+    case_caps = {"api_test": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv", "api_test_shard_10": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_10.tsv", "api_test_shard_11": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_11.tsv", "api_test_shard_12": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_12.tsv", "api_test_shard_13": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_13.tsv", "api_test_shard_14": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_14.tsv", "api_test_shard_15": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_15.tsv", "api_test_shard_16": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_16.tsv", "api_test_shard_17": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_17.tsv", "api_test_shard_18": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_18.tsv", "api_test_shard_19": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_19.tsv", "api_test_shard_2": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_2.tsv", "api_test_shard_20": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_20.tsv", "api_test_shard_21": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_21.tsv", "api_test_shard_22": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_22.tsv", "api_test_shard_23": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_23.tsv", "api_test_shard_24": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_24.tsv", "api_test_shard_25": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_25.tsv", "api_test_shard_26": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_26.tsv", "api_test_shard_27": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_27.tsv", "api_test_shard_28": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_28.tsv", "api_test_shard_29": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_29.tsv", "api_test_shard_3": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_3.tsv", "api_test_shard_30": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_30.tsv", "api_test_shard_31": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_31.tsv", "api_test_shard_32": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_32.tsv", "api_test_shard_33": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_33.tsv", "api_test_shard_34": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_34.tsv", "api_test_shard_35": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_35.tsv", "api_test_shard_36": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_36.tsv", "api_test_shard_37": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_37.tsv", "api_test_shard_38": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_38.tsv", "api_test_shard_39": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_39.tsv", "api_test_shard_4": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_4.tsv", "api_test_shard_40": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_40.tsv", "api_test_shard_41": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_41.tsv", "api_test_shard_42": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_42.tsv", "api_test_shard_43": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_43.tsv", "api_test_shard_44": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_44.tsv", "api_test_shard_45": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_45.tsv", "api_test_shard_46": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_46.tsv", "api_test_shard_47": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_47.tsv", "api_test_shard_48": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_48.tsv", "api_test_shard_5": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_5.tsv", "api_test_shard_6": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_6.tsv", "api_test_shard_7": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_7.tsv", "api_test_shard_8": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_8.tsv", "api_test_shard_9": "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test_shard_9.tsv"},
 )
 
 _API_PART_TAGS = ["resources:memory:2500"]
@@ -473,6 +474,7 @@ go_test_part(
     deadline = 300,
     shared = True,
     tags = _API_PART_TAGS,
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_access_plan_test.tsv",
 )
 
 # keep
@@ -554,6 +556,7 @@ go_test_part(
     tags = [
         "resources:memory:5500",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_board_telemetry_containers_test.tsv",
 )
 
 # keep
@@ -576,6 +579,7 @@ go_test_part(
     services = [],
     shared = True,
     tags = ["resources:memory:4000"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_no_database_test.tsv",
 )
 
 # keep
@@ -595,6 +599,7 @@ go_test_part(
     deadline = 300,
     shared_inner = True,
     tags = _API_PART_TAGS,
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_norace_test.tsv",
 )
 
 # keep
@@ -617,6 +622,7 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_alone_test.tsv",
 )
 
 # keep
@@ -666,6 +672,7 @@ go_test_part(
     services = ["postgres_pg_stat"],
     shared = True,
     tags = _API_PART_TAGS,
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_pg_stat_test.tsv",
 )
 
 # keep

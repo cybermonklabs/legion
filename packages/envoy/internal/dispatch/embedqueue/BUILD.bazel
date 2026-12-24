@@ -115,6 +115,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_test.tsv",
 )
 
 # keep
@@ -134,6 +135,7 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_alone_test.tsv",
 )
 
 # MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
@@ -154,6 +156,7 @@ go_test_part(
         "ci-excluded",
         "manual",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_measurements_test.tsv",
 )
 
 # Files the tests of other packages read, each named in the data of that test.

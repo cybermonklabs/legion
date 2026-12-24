@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -1115,40 +1116,46 @@ func TestAnOpenSocketClosesAtItsTokensExpiry(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it requires the connection to end within 250 ms (relaySocketCloseGrace/4) of the client's answer to the close.
+//nolint:paralleltest // it requires each socket's close frame within 5 s (closeCode(5 * time.Second)) of the close its case starts.
 func TestARelaySocketDropsItsConnectionWhenTheClientAnswersTheClose(t *testing.T) {
 	for _, row := range []struct {
 		name  string
-		close func(rig *relaySocketRig, client *relaySocketClient, token string)
+		close func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, client *relaySocketClient, token string)
 		code  int
 		text  string
 	}{
 		{name: "a 4403 the check writes", code: relaySocketCloseRefused, text: relaySocketReasonRefused,
-			close: func(rig *relaySocketRig, _ *relaySocketClient, token string) { rig.revoke(token) }},
+			close: func(t *testing.T, rig *relaySocketRig, fake *clocktest.Fake, _ *relaySocketClient, token string) {
+				fake.AwaitArmed(t, "the socket's check at its token's expiry", 1)
+				rig.revoke(token)
+				fake.Advance(testwait.PastTheRun)
+			}},
 		{name: "a 1003 the reader writes", code: websocket.CloseUnsupportedData, text: relaySocketReasonTextOnly,
-			close: func(_ *relaySocketRig, client *relaySocketClient, _ string) {
+			close: func(_ *testing.T, _ *relaySocketRig, _ *clocktest.Fake, client *relaySocketClient, _ string) {
 				client.sendRaw(websocket.BinaryMessage, []byte(`{"op":"unsub","sid":1}`))
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := newRelaySocketRig(t)
+			fake := clocktest.New(time.Now())
+			rig := newRelaySocketRig(t, withExpiryTimer(fake.NewTimer), withCheckEvery(testwait.PastTheRun), withCloseGrace(testwait.PastTheRun))
 			client, token := rig.open(t, "ses_edge_close_answered")
-			row.close(rig, client, token)
+			row.close(t, rig, fake, client, token)
 			if code, text := client.closeCode(5 * time.Second); code != row.code || text != row.text {
 				t.Fatalf("the socket closed %d %q, want %d %q", code, text, row.code, row.text)
 			}
 			closed := time.Now()
 			raw := client.conn.NetConn()
-			if err := raw.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			giveUp, _ := testwait.GiveUpAt(t)
+			if err := raw.SetReadDeadline(giveUp); err != nil {
 				t.Fatalf("set the read deadline: %v", err)
 			}
 			_, err := raw.Read(make([]byte, 1))
 			ended := time.Since(closed)
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("the connection after the answered close was still open %s later: gave up at the test's give-up waiting for the listener's end of it (EOF)", ended.Round(time.Millisecond))
+			}
 			if !errors.Is(err, io.EOF) {
 				t.Fatalf("the connection after the answered close read %v, want the listener's end of it (EOF)", err)
-			}
-			if ended > relaySocketCloseGrace/4 {
-				t.Fatalf("the connection ended %s after the answered close, want it dropped at the client's answer, well inside the %s grace", ended.Round(time.Millisecond), relaySocketCloseGrace)
 			}
 			t.Logf("the connection ended %s after the answered close", ended.Round(time.Millisecond))
 		})

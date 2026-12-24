@@ -48,6 +48,7 @@ go_test(
         "worker_started_test.go",
         "worker_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergewindow/cancel/cancel_test.tsv",
     data = glob(["testdata/**"]) + [
         "//:.github/merge-group-cancels.cases.json",  # keep
     ],
