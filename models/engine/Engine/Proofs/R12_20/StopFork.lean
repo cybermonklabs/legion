@@ -65,23 +65,27 @@ private theorem stopDrain {f t : TimedFleet.State} {s : RuleRunner.State} {varia
   · rintro i ⟨kind, id⟩ effect wrote; cases kind <;> cases wrote
   · rintro i ⟨kind, id⟩ wrote; cases kind <;> cases wrote
 
+private theorem stopKeepsModeRows (w : World) (i : Nat) (row : Issue)
+    (found : w.dispatch.issues i = some row) (root : w.dispatch.issues 0 = some parentRow) :
+    ∃ after, (w.stopFamily authority parentRow (.architect 0)).dispatch.issues i = some after ∧
+      after.modeEpoch = row.modeEpoch ∧ after.stepless = row.stepless := by
+  by_cases first : i = 0
+  · subst i
+    have same := Option.some.inj (root.symm.trans found)
+    subst row
+    exact ⟨_, by simp [World.stopFamily, put, authority], rfl, rfl⟩
+  · by_cases child : w.stopDescendant 0 i = true
+    · by_cases closed : row.row.status = .done
+      · exact ⟨row, by simp [World.stopFamily, put, authority, first, child, found, closed], rfl, rfl⟩
+      · exact ⟨row.withStop (row.key i) (.architect 0),
+          by simp [World.stopFamily, put, authority, first, child, found, closed], rfl, rfl⟩
+    · exact ⟨row, by simp [World.stopFamily, put, authority, first, child, found], rfl, rfl⟩
+
 private theorem atomicFrame (merge : OpaqueMerge.State) (i : Nat) (row : Issue)
     (found : (world (stopReady merge)).dispatch.issues i = some row) : ∃ after,
     (NativeDrain.world (atomicFleet merge)).dispatch.issues i = some after ∧
-    after.modeEpoch = row.modeEpoch ∧ after.stepless = row.stepless := by
-  by_cases first : i = 0
-  · subst i
-    have same : parentRow = row := Option.some.inj found
-    subst row
-    exact ⟨_, rfl, rfl, rfl⟩
-  · by_cases second : i = 1
-    · subst i
-      have same : ({ row := ⟨.todo, true, ⟨1, 0⟩⟩ } : Issue) = row := Option.some.inj found
-      subst row
-      exact ⟨_, rfl, rfl, rfl⟩
-    · change put (put (fun _ => none) 0 (some parentRow)) 1
-        (some ({ row := ⟨.todo, true, ⟨1, 0⟩⟩ } : Issue)) i = some row at found
-      simp [put, first, second] at found
+    after.modeEpoch = row.modeEpoch ∧ after.stepless = row.stepless :=
+  stopKeepsModeRows (world (stopReady merge)) i row found rfl
 
 /-- The selected compare-and-set really uses the configured runner. The bad
 first sample commits a decision with the issue row untouched; a later real
@@ -103,28 +107,23 @@ theorem configuredParentStopFork (merge : OpaqueMerge.State) :
   let midFleet : TimedFleet.State := { s.fleet with fleet := { (fleet s) with engine := { (fleet s).engine with
     decisions := put (fleet s).engine.decisions duty (some .stopParent) } } }
   let middle := capture s stopLabel midFleet
-  let finished := capture middle stopLabel (atomicFleet merge)
+  let finalFleet : TimedFleet.State := { midFleet with fleet := { midFleet.fleet with
+    engine := midFleet.fleet.engine.recordParentStop duty stopChoice parentRow } }
+  let finished := capture middle stopLabel finalFleet
   have middleEdge : Audit.MoveWith .splitsParentStop s.fleet .dispatch stopLabel midFleet :=
     .commitSplitParentStop _ _ _ rfl (canonicalStop merge) rfl
   have stillCurrent : duty.current (world middle) :=
     ⟨rfl, _, _, rfl, rfl, rfl, rfl, Or.inl rfl, fun _ => by change 1 ∉ [0]; decide⟩
-  have lastEdge : Audit.MoveWith .splitsParentStop middle.fleet .dispatch stopLabel (atomicFleet merge) := by
-    have exactStep := Audit.MoveWith.finishSplitParentStop middle.fleet duty stopChoice parentRow rfl rfl rfl rfl
-      stillCurrent rfl rfl rfl rfl ⟨rfl, rfl⟩ (Or.inl rfl) rfl rfl
-    have same : { midFleet with fleet := { midFleet.fleet with
-        engine := midFleet.fleet.engine.recordParentStop duty stopChoice parentRow } } = atomicFleet merge := by
-      simp only [midFleet, atomicFleet, State.afterBase, V7.State.recordParentStop]
-      congr 3
-      funext k
-      by_cases here : k = duty <;> simp [put, here]
-    exact same ▸ exactStep
+  have lastEdge : Audit.MoveWith .splitsParentStop middle.fleet .dispatch stopLabel finalFleet :=
+    .finishSplitParentStop _ duty stopChoice parentRow rfl rfl rfl rfl stillCurrent
+      rfl rfl rfl rfl ⟨rfl, rfl⟩ (Or.inl rfl) rfl rfl
   refine ⟨good, middle, finished, ?_, ?_, ?_, rfl, rfl, rfl, rfl, rfl, _, rfl, rfl⟩
   · exact .fleet _ (.native (canonicalStop merge)) (by intro _ h; cases h) rfl trivial (Or.inl rfl)
       ⟨trivial, trivial⟩ (stopDrain rfl rfl (atomicFrame merge))
   · exact .fleet _ middleEdge (by intro _ h; cases h) rfl trivial (Or.inl rfl)
       ⟨trivial, trivial⟩ (stopDrain rfl rfl (fun _ row h => ⟨row, h, rfl, rfl⟩))
   · exact .fleet _ lastEdge (by intro _ h; cases h) rfl trivial (Or.inl rfl)
-      ⟨trivial, trivial⟩ (stopDrain rfl rfl (atomicFrame merge))
+      ⟨trivial, trivial⟩ (stopDrain rfl rfl (fun i row found => stopKeepsModeRows (world s) i row found rfl))
 
 #print axioms stopChoiceCommon
 #print axioms configuredParentStopFork
