@@ -1,8 +1,0 @@
-["TestABootServesARecordedDefaultBranchThroughARateLimitAndReadsItAgainAfterTheReset"]	120
-["TestADeclineHoldsBackOnlyTheRoundOfAWaitThatBeganBeforeItsRead"]	120
-["TestARunningIssueKeepsItsPhaseWhenALinkedPullRequestJoinsTheSet"]	120
-["TestAWakesTaskIsSentBeforeTheAnswerThatRaisedTheArchitectsEntry"]	120
-["TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake"]	120
-["TestResolveToolsPrefersTheOverrideAndNamesEveryMissingTool"]	120
-["TestTheCloseReadNamesAHeldCommitNoMergedHeadHolds"]	120
-["TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren"]	120

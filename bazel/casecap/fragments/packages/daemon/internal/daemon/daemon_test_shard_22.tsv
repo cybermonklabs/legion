@@ -1,9 +1,0 @@
-["TestARepositoryRecoveryLeavesOutAnIssueWhoseOwnWriteLogCannotBeRead"]	120
-["TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced"]	120
-["TestAnOperatorsStopOfAClaimAnOutboxStartLaunchesHoldsWhenTheOutboxRunsAgain"]	120
-["TestBothReplacementLastWordsRequireTheCurrentPauseDiskProof"]	120
-["TestCheckStartNamesTheAccountOfTheDaemonsServiceToken"]	120
-["TestPodUpdateWorkspaceReadsUseTheirOwnCallerKind"]	120
-["TestProjectReleaseTakesALeftPodsClaimsOutOfTheirUpdateRound"]	120
-["TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClosed"]	120
-["TestThePeriodicTurnUsesTheSameProjectBlockerEvidenceSnapshot"]	120

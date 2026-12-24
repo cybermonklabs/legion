@@ -1,9 +1,0 @@
-["TestALeftoverGateSeedEndsAtAFailureADayAfterItsQueueing"]	120
-["TestARecordedChildsStatusOnlyTodoStillOwesItsPass"]	120
-["TestAResendAfterALostAnswerTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRead"]	120
-["TestARoundKeepsAPodAPauseStopCoversOverAConfirmationThatHolds"]	120
-["TestAnAcceptanceFenceOrdersAnInFlightRouteAgainstScratchDispatch"]	120
-["TestCountingLateFinalsWaitsForTheFactGateWithoutHoldingAPoolConnection"]	120
-["TestProjectReleaseKeepsTheCountOfAPodWhoseRoleEndedBeforeItsLastRead"]	120
-["TestTheLoadProbeRefusesAPluginAtAnotherEnvoyInterface"]	120
-["TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch"]	120
