@@ -89,7 +89,7 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 			ensured = append(ensured, "workspace "+issue+" "+repo.String()+"@"+defaultBranch)
 			return nil
 		},
-		reviewCommits: func(_ context.Context, issue string, _ claim.Role, _ claim.Token, _ time.Time) (string, string, error) {
+		reviewCommits: func(_ context.Context, issue string, _ claim.Role, _ claim.Token) (string, string, error) {
 			headsRead = append(headsRead, issue)
 			return head, base, refuseHead
 		},
@@ -201,7 +201,7 @@ func TestAPlanReviewRoleLaunchesWithTheCommitsItReviews(t *testing.T) {
 			t.Parallel()
 			var ensured, headsRead []string
 			s := planCriticSpecs(t, "s1", "S1-2", tc.planned, marker,
-				func(_ context.Context, issue string, _ claim.Role, _ claim.Token, _ time.Time) (string, string, error) {
+				func(_ context.Context, issue string, _ claim.Role, _ claim.Token) (string, string, error) {
 					headsRead = append(headsRead, issue)
 					return head, base, nil
 				}, &ensured)
@@ -537,7 +537,7 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 	critic := planRoleOn("CAPTURE-1", record.PlanRole{Role: "critic", Type: planwords.TypeReview, Prompt: "# Critic"})
 	builder := specs{
 		stateDir: t.TempDir(), project: "capture", prompts: composer, appOwners: noAppOwners,
-		reviewCommits: func(ctx context.Context, issue string, role claim.Role, token claim.Token, _ time.Time) (string, string, error) {
+		reviewCommits: func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, string, error) {
 			head, err := w.reviewHead(ctx, issue, role, token)
 			return head, "", err
 		},
