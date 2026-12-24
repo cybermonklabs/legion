@@ -124,6 +124,8 @@ control template-waits-for-drains $V run.sh '/^one_source_settle base-template t
 control one-source-file-text $V lib.sh '/^  \[ -z "\$(q "\$db" "select to_regclass(.public\.file_text.)")" \] ||$/,+1d' one_source_waits template_waits_for_drains
 control file-text-untried $V lib.sh "s/^FILE_TEXT_UNTRIED=\"state = 'pending' and failures = 0\"$/FILE_TEXT_UNTRIED=\"state = 'pending'\"/" one_source_waits template_waits_for_drains
 control readiness-prints-drains $V lib.sh '/^  \[ "\$build" != base-template \] || drains "readiness-\$stage" "\$build"$/d' readiness_prints_drains
+control readiness-forms-guard $V lib.sh 's/^    present) document+=/    present | absent) document+=/' readiness_forms_absent
+control readiness-forms-read $V lib.sh "s/^    f) DOCUMENT_FORMS=absent ;;$/    f) DOCUMENT_FORMS=present ;;/" readiness_forms_absent
 control v1same-page-cache-head-only $V run.sh 's/if \[ -z "\$page_cache_read" \] && /if [ "$PHASE" = v1same-head ] \&\& [ -z "$page_cache_read" ] \&\& /' page_cache_order page_cache_both_sides
 control v1same-page-cache-after-first-references $V run.sh '/^        if \[ -z "\$page_cache_read" \]/,/^        fi$/{H;d;};/^        to=\$(stat -Lc %s "\$log") || to=-$/{x;s/^\n//;p;x;}' page_cache_order page_cache_both_sides
 control v1same-page-cache-first-budgeted $V run.sh 's/ && \[ "\$entry" = .GET \/api\/v1\/issues\/{key}\/references. \]; then/; then/' page_cache_order

@@ -581,8 +581,9 @@ backfill_graph_store() {
 
 # readiness_budget BUILD SECONDS: BUILD's one setup budget, from now. Its wait starts 7200 seconds
 # and its pre-capture check spends what that wait left. Nothing else starts or extends a budget,
-# so a standalone diagnostic read must be given its own, explicitly.
-readiness_budget() { READINESS_BUILD=$1 READINESS_STARTED=$SECONDS READINESS_LIMIT=$2; }
+# so a standalone diagnostic read must be given its own, explicitly. Each budget reads once whether
+# its database holds artifact_version_forms (document_forms).
+readiness_budget() { READINESS_BUILD=$1 READINESS_STARTED=$SECONDS READINESS_LIMIT=$2 DOCUMENT_FORMS=''; }
 
 # The four kinds of owner the block-index worker's window arm writes windows for, in the order it
 # serves them (docs.windowOwners, windowDrift: documents first, then comments, messages and asks).
@@ -642,25 +643,47 @@ window_owed_count() {
   esac
 }
 
-# document_index_owed FORM: the document index's owed rows that the block-index loop can drain, as
-# store_block_index_counts' statement reads them (FORM count, or any: 1 where any is owed, read with
-# exists), or the count of the rest (FORM unversioned). A row is owed while its version is null or
-# its store mark stands. The loop reads each owed document's newest document version, 0 where it
-# has none (docs.Service.owedDocuments, versions.IsDocument), and leaves a document at 0 owed
-# (indexOwedDocument): the seed writes documents with blocks and no version, and a migration of
-# main owes a block index to each document with a block of no position, those included, so no
-# build drains them. An unknown FORM returns 1.
+# document_index_owed FORM FORMS: the document index's owed rows that the block-index loop can
+# drain, as store_block_index_counts' statement reads them (FORM count, or any: 1 where any is owed,
+# read with exists), or the count of the rest (FORM unversioned). A row is owed while its version is
+# null or its store mark stands. The loop reads each owed document's newest document version, 0
+# where it has none (docs.Service.owedDocuments, versions.IsDocument), and leaves a document at 0
+# owed (indexOwedDocument): the seed writes documents with blocks and no version, and a migration of
+# main owes a block index to each document with a block of no position, those included, so no build
+# drains them. FORMS is document_forms' answer: a database with no artifact_version_forms (a schema
+# before main's 20261222010748, such as c-v1-same's #6916 pair) has no form rows, and its loop reads
+# a document version as one that holds markdown. An unknown FORM or FORMS returns 1.
 document_index_owed() {
+  local document='v.markdown is not null'
+  case $2 in
+    present) document+=' or exists (select from public.artifact_version_forms version_form
+            where version_form.version_id = v.id and version_form.text_form is not null)' ;;
+    absent) ;;
+    *) return 1 ;;
+  esac
   local owed="public.document_block_versions b where (b.version is null or b.store_owed_at is not null)
         and coalesce((select max(v.number) from public.artifact_versions v where v.artifact_id = b.artifact_id
-          and (v.markdown is not null or exists (select from public.artifact_version_forms version_form
-            where version_form.version_id = v.id and version_form.text_form is not null))), 0)"
+          and ($document)), 0)"
   case $1 in
     count) printf '(select count(*) from %s <> 0)' "$owed" ;;
     any) printf '(select exists (select 1 from %s <> 0))::int' "$owed" ;;
     unversioned) printf '(select count(*) from %s = 0)' "$owed" ;;
     *) return 1 ;;
   esac
+}
+
+# document_forms BUILD: whether the database dispatch holds artifact_version_forms, as to_regclass
+# reads it, in DOCUMENT_FORMS (present or absent), printed as the line DOCUMENT-FORMS.
+document_forms() {
+  local got
+  got=$(q dispatch "select to_regclass('public.artifact_version_forms') is not null") ||
+    fail "READINESS build=$1: read whether dispatch holds artifact_version_forms"
+  case $got in
+    t) DOCUMENT_FORMS=present ;;
+    f) DOCUMENT_FORMS=absent ;;
+    *) fail "READINESS build=$1: read whether dispatch holds artifact_version_forms: psql answered '$got'" ;;
+  esac
+  say "DOCUMENT-FORMS build=$1 db=dispatch artifact_version_forms $DOCUMENT_FORMS"
 }
 
 # store_block_index_counts BUILD [FORM]: one snapshot of index work and actionable window/text work,
@@ -670,8 +693,8 @@ document_index_owed() {
 # first owed row: on a copy of production's size the counts take seconds a read and the any form a
 # fraction of one, so a long wait polls with it (wait_store_block_index). FORM unversioned reads
 # document_index_owed unversioned alone, into BLOCK_INDEX_UNVERSIONED.
-# The document index count is document_index_owed's; the four window counts are window_owed_count's,
-# each kind's predicate window_kind's.
+# The document index count is document_index_owed's, for what document_forms reads at the budget's
+# first read; the four window counts are window_owed_count's, each kind's predicate window_kind's.
 # Vectors are deliberately absent: embedder-off still writes windows.
 # timeout cannot run a shell function, so the read is this shell's own q and pg_port (declare -f)
 # in a bash of its own. timeout moves itself, that bash and its psql into a new process group and
@@ -685,10 +708,11 @@ store_block_index_counts() {
   left=$((READINESS_LIMIT - (SECONDS - READINESS_STARTED)))
   [ "$left" -ge 2 ] ||
     fail "READINESS build=$build: block/window/text debt not read as zero within $READINESS_LIMIT seconds: $left seconds left, too few for another read"
+  [ -n "${DOCUMENT_FORMS:-}" ] || document_forms "$build"
   case $form in
     count) statement="
     select
-      $(document_index_owed count),
+      $(document_index_owed count "$DOCUMENT_FORMS"),
       $(window_owed_count documents),
       $(window_owed_count comments),
       $(window_owed_count messages),
@@ -696,13 +720,13 @@ store_block_index_counts() {
       (select count(*) from public.refs_grammar_owed)" ;;
     any) statement="
     select
-      $(document_index_owed any),
+      $(document_index_owed any "$DOCUMENT_FORMS"),
       $(window_owed_count documents any),
       $(window_owed_count comments any),
       $(window_owed_count messages any),
       $(window_owed_count asks any),
       (select exists (select 1 from public.refs_grammar_owed))::int" ;;
-    unversioned) statement="select $(document_index_owed unversioned)" ;;
+    unversioned) statement="select $(document_index_owed unversioned "$DOCUMENT_FORMS")" ;;
     *) fail "READINESS build=$build: no read of the form '$form'" ;;
   esac
   got=$(PGBIN=$PGBIN LOADTEST_ROOT=$LOADTEST_ROOT timeout --signal=INT --kill-after=1 "$((left - 1))" \

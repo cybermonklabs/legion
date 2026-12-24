@@ -2,8 +2,9 @@
 # test-v1same.sh [CASE...]: script tests of c-v1-same's capture (run.sh's v1same_capture with
 # v1same_read, v1same_warm and the page cache read of the comments loader's relations, as run.sh
 # defines them) against fake-dispatch.py on 127.0.0.1, in the issue pod with no database, of two such
-# captures compared by v1same_pair.py, and of each side's settle before its capture (v1same_settle,
-# the fill wait it calls and lib.sh's one source wait, one_source_settle, with its DRAIN lines). The
+# captures compared by v1same_pair.py, of each side's settle before its capture (v1same_settle,
+# the fill wait it calls and lib.sh's one source wait, one_source_settle, with its DRAIN lines), and
+# of lib.sh's block/window/text debt read with and without artifact_version_forms. The
 # buffer cache reading is a stub that records its points, q answers
 # as the database does and the data directory is a fake one. Each case prints PASS or FAIL; the run
 # exits 1 if any fails. JOB_DIR (default the parent) points it at a copy of the scripts, which
@@ -540,10 +541,80 @@ case_one_source_restored_copy() {
     grep -qE '^IR-ONE-SOURCE-SETTLED build=base-template at=restored db=dispatch_seed read 0 after 1[0-2] s$' <<< "$out" || { echo "$out"; return 1; }
 }
 
+# readiness_env NAME: lib.sh's block/window/text debt read (store_block_index_counts, with
+# document_forms, document_index_owed and window_owed_count) under $WORK/NAME. q answers to_regclass
+# of artifact_version_forms as FORMS (present, the default, or absent) says, refuses as Postgres does
+# a statement that names that table where FORMS is absent, answers 7 to the unversioned read and 0
+# to each of the six counts, and keeps each statement in q.log. The read's own bash gets q, ROOT and
+# FORMS as store_block_index_counts gives it q.
+readiness_env() {
+  local f
+  ROOT=$WORK/$1 P=IR PGBIN=$WORK/$1/pgbin LOADTEST_ROOT=$WORK/$1/lt FORMS=present
+  export ROOT FORMS
+  mkdir -p "$ROOT"
+  eval "$(awk 'index($0, "say() {") == 1 { print; exit }' "$JOB/lib.sh")"
+  eval "$(awk '!on && index($0, "fail() {") == 1 { print; on = 1; next } on { print; if ($0 == "}") exit }' "$JOB/lib.sh")"
+  eval "$(grep '^readiness_budget() {' "$JOB/lib.sh")"
+  for f in window_kind window_owed_count document_index_owed document_forms store_block_index_counts; do
+    eval "$(sed -n "/^$f() {/,/^}/p" "$JOB/lib.sh")"
+  done
+  q() {
+    printf '%s\n' "$2" >> "$ROOT/q.log"
+    case $2 in
+      *"to_regclass('public.artifact_version_forms')"*)
+        if [ "$FORMS" = present ]; then echo t; else echo f; fi
+        return 0
+        ;;
+    esac
+    if [ "$FORMS" = absent ] && [[ $2 == *artifact_version_forms* ]]; then
+      echo 'ERROR:  relation "public.artifact_version_forms" does not exist' >&2
+      return 1
+    fi
+    case $2 in
+      *refs_grammar_owed*) echo '0|0|0|0|0|0' ;;
+      *document_block_versions*) echo 7 ;;
+      *) return 1 ;;
+    esac
+  }
+  pg_port() { :; }
+}
+
+# A database with no artifact_version_forms (c-v1-same's #6916 pair, 5ac82ddc and 2fce6370, predates
+# it) is read with each document version one that holds markdown, as its block-index loop reads it:
+# the budget's first read asks to_regclass once and prints DOCUMENT-FORMS absent, no statement names
+# the table, and the next budget asks again.
+case_readiness_forms_absent() {
+  local out
+  readiness_env absent
+  FORMS=absent
+  out=$(readiness_budget base 7200 && store_block_index_counts base unversioned && store_block_index_counts base &&
+    store_block_index_counts base any &&
+    echo "unversioned=$BLOCK_INDEX_UNVERSIONED counts=$BLOCK_INDEX_COUNTS any=$BLOCK_INDEX_ANY" &&
+    readiness_budget head 7200 && store_block_index_counts head unversioned) || { echo "$out"; cat "$ROOT/q.log"; return 1; }
+  want "$out" "IR-DOCUMENT-FORMS build=base db=dispatch artifact_version_forms absent" &&
+    want "$out" "IR-DOCUMENT-FORMS build=head db=dispatch artifact_version_forms absent" &&
+    want "$out" "unversioned=7 counts=0|0|0|0|0|0 any=0|0|0|0|0|0" &&
+    [ "$(grep -c '^IR-DOCUMENT-FORMS ' <<< "$out")" = 2 ] &&
+    [ "$(grep -c "to_regclass('public.artifact_version_forms')" "$ROOT/q.log")" = 2 ] &&
+    [ "$(grep -c '^          and (v.markdown is not null)), 0)' "$ROOT/q.log")" = 4 ] || { echo "$out"; cat "$ROOT/q.log"; return 1; }
+}
+
+# A database that holds it is read with versions.IsDocument's predicate: markdown, or a form row
+# with a text form.
+case_readiness_forms_present() {
+  local out
+  readiness_env present
+  out=$(readiness_budget base 7200 && store_block_index_counts base && echo "counts=$BLOCK_INDEX_COUNTS") ||
+    { echo "$out"; cat "$ROOT/q.log"; return 1; }
+  want "$out" "IR-DOCUMENT-FORMS build=base db=dispatch artifact_version_forms present" && want "$out" "counts=0|0|0|0|0|0" &&
+    grep -qF 'where version_form.version_id = v.id and version_form.text_form is not null))), 0) <> 0)' "$ROOT/q.log" ||
+    { echo "$out"; cat "$ROOT/q.log"; return 1; }
+}
+
 CASES=(two_warm_reads ten_warm_reads other_503_stops first_200 order warm_tsv warm_503_differs
   page_cache_order page_cache_both_sides page_cache_relation_missing settle_waits_for_fill settle_fill_never_ends
   one_source_waits one_source_absent one_source_never_drains one_source_restored_copy template_waits_for_drains
-  readiness_prints_drains)
+  readiness_prints_drains readiness_forms_absent readiness_forms_present)
 [ "$#" = 0 ] || CASES=("$@")
 failed=0
 for c in "${CASES[@]}"; do

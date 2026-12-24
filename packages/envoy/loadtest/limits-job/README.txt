@@ -34,8 +34,12 @@ non-null, of a document whose newest document version (versions.IsDocument, 0 wh
 not 0. The loop leaves a document at 0 owed, so the seed's documents with blocks and no version,
 which a migration of main owes, are left out; the wait prints their count (OWED-UNVERSIONED) at its
 start and, once the six counts read zero, at its end, and stops where the two differ. Both reads
-spend the build's budget like every other. It also drains actionable document, comment,
-message and ask windows, plus refs_grammar_owed. The existing block-index duty does that work.
+spend the build's budget like every other. A database with no artifact_version_forms (a schema
+before main's 20261222010748, such as c-v1-same's #6916 pair 5ac82ddc and 2fce6370) holds no form
+rows, and its loop reads a document version as one that holds markdown, so the read names no form
+table there; each budget's first read asks to_regclass and prints DOCUMENT-FORMS present or absent.
+It also drains actionable document, comment, message and ask windows, plus refs_grammar_owed. The
+existing block-index duty does that work.
 The live/indexed requirement-ID check still runs before either clock.
 
 The earlier nine-issue frozen-corpus proof is recorded at dispatch://INFRA-7290/artifact/infra-7290-frozen-corpus-proof-tar-gz.
@@ -1014,7 +1018,8 @@ every segment of each of the four relations' main forks read once, on both sides
 before the first references target ends and before its first warm read, and a relation the database
 lacks stopping the capture's caller before any read; and each side's settle: the base waiting for no
 fill, the head reading its definition's row each 10 s until fill_ended_at, and a fill not ended at
-2 h stopping its caller);
+2 h stopping its caller; and the block/window/text debt read at a database with and without
+artifact_version_forms: no statement names the table where it is absent, and each budget asks once);
 tests/test-report.sh splits a constructed one-Job output into the four Jobs' outputs and requires
 climits_report.py's report of the four to agree with its report of the one, and the key match to
 fail where the control's keys differ from the head's;
