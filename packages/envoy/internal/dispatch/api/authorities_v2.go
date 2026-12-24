@@ -47,7 +47,7 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 		}
 		resolved := false
 		for _, rule := range rules {
-			if !rule.holdsFor(decoded) {
+			if !authorityHoldsFor(rule, decoded) {
 				continue
 			}
 			actor, human, err := s.optionalActor(r)
@@ -92,7 +92,7 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 	}
 }
 
-func (rule authorityRule) holdsFor(decoded *v2Request) bool {
+func authorityHoldsFor(rule authorityRule, decoded *v2Request) bool {
 	if rule.Where.In == partQuery {
 		values, present := decoded.values[rule.Where.Name]
 		if rule.Absent {
@@ -117,22 +117,6 @@ func memberValue(raw json.RawMessage) string {
 		return text
 	}
 	return strings.TrimSpace(string(raw))
-}
-
-// String names what the rule holds a request to, for its refusal: `state answered`, `the member
-// asked_of`, `waiting_on=me`.
-func (rule authorityRule) String() string {
-	switch {
-	case rule.Where.In == partQuery && rule.Absent:
-		return "a read with no " + rule.Where.Name
-	case rule.Where.In == partQuery && rule.Value != "":
-		return rule.Where.Name + "=" + rule.Value
-	case rule.Where.In == partQuery:
-		return "the query key " + rule.Where.Name
-	case rule.Value != "":
-		return rule.Where.Name + " " + rule.Value
-	}
-	return "the member " + rule.Where.Name
 }
 
 func (d *v2Decoder) authorityFaults() []string {

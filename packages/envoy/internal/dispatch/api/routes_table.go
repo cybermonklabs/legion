@@ -14,43 +14,35 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apiroute"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"golang.org/x/text/language"
 	"golang.org/x/text/message"
 )
 
-type routeAuth string
+type routeAuth = apiroute.Auth
 
 const (
-	authPublic routeAuth = "public"
-	authAny    routeAuth = "any"
-	authBearer routeAuth = "bearer"
+	authPublic = apiroute.AuthPublic
+	authAny    = apiroute.AuthAny
+	authBearer = apiroute.AuthBearer
 )
 
-type writeScope string
+type writeScope = apiroute.WriteScope
 
 const (
-	scopeProject writeScope = "project"
+	scopeProject = apiroute.ScopeProject
 	//     `PUT /api/v1/me/agents/{session_id}/state` — are held to it by withinSessionScope,
 	//     credential past the session check (withinSessionScope).
-	scopeSession    writeScope = "session"
-	scopeDeployment writeScope = "deployment"
+	scopeSession    = apiroute.ScopeSession
+	scopeDeployment = apiroute.ScopeDeployment
 	// withinProjectScope passes the row through by this class rather than by a name it compares.
-	scopeProjectInBody writeScope = "project-in-body"
+	scopeProjectInBody = apiroute.ScopeProjectInBody
 	// answer belongs to, so the project check passes it through (withinProjectScope) and this
-	scopeNoWrite writeScope = "no-write"
+	scopeNoWrite = apiroute.ScopeNoWrite
 )
 
-type idRoute struct {
-	Kind            string
-	WithinIssue     bool
-	Blocks          bool
-	NotFound        apicode.Code
-	NotFoundMessage string
-	NoNotFound      bool
-	BlockNotFound   apicode.Code
-	Reason          string
-}
+type idRoute apiroute.IDRoute
 
 func (route idRoute) resolves() bool { return route.Kind != "" || route.Blocks }
 
@@ -96,7 +88,7 @@ func undecidedIDRoutes(routes []apiRoute) []string {
 	return slices.Compact(undecided)
 }
 
-type routeScopeSet []string
+type routeScopeSet = apiroute.ScopeSet
 
 var (
 	v2PersonScope  = routeScopeSet{model.ScopePerson}
@@ -104,19 +96,12 @@ var (
 	settingsScope  = routeScopeSet{model.ScopeSettings}
 )
 
-type scopeRule uint8
+type scopeRule = apiroute.ScopeRule
 
 const (
-	noScopeRule scopeRule = iota
-	controllerRule
+	noScopeRule    = apiroute.NoScopeRule
+	controllerRule = apiroute.ControllerRule
 )
-
-func (rule scopeRule) String() string {
-	if rule == controllerRule {
-		return "controller"
-	}
-	return ""
-}
 
 type routeDecl struct {
 	Method      string

@@ -176,7 +176,7 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 	}
 	probe := &v2Request{}
 	for _, rule := range route.Authorities {
-		if !rule.holdsFor(probe) {
+		if !authorityHoldsFor(rule, probe) {
 			continue
 		}
 		for _, scope := range rule.Scopes {

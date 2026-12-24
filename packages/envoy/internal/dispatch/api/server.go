@@ -1370,6 +1370,10 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 // one of those: it needs Deps.TestHooksEnabled and a Store and dials on a goroutine of its own,
 // since a process has to be listening before another process calls a hook.
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
+	return registerWithMapWalkLimit(mux, lifetime, deps, 0)
+}
+
+func registerWithMapWalkLimit(mux RouteMux, lifetime context.Context, deps Deps, issueMapWalkLimit int) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
@@ -1386,7 +1390,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		s.goingRunEvents = NewGoingRunEventSignal()
 	}
 	s.brokerTokenCheck = s.brokerTokenStillLive
-	s.issueMapWalkLimit = issueMapWalkBound
+	s.issueMap = s.newIssueMap(issueMapWalkLimit)
 	s.questionMapSeal = newQuestionMapETagSeal(deps.QuestionMapETagKeys)
 	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()
 	s.checkStatesSchedule = checkStatesProduction

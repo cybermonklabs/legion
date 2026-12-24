@@ -51,7 +51,7 @@ func delegationInventoryNeedsScope(route apiRoute) bool {
 		return true
 	}
 	for _, rule := range route.Authorities {
-		if rule.holdsFor(&v2Request{}) && len(rule.Scopes) != 0 {
+		if authorityHoldsFor(rule, &v2Request{}) && len(rule.Scopes) != 0 {
 			return true
 		}
 	}

@@ -1,0 +1,40 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "issuemap",
+    srcs = [
+        "issue_map.go",
+        "route_api_v2_issues_{key}_map+get.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issuemap",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/apiroute",
+        "//packages/envoy/internal/dispatch/api/issuemaplayout",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "issuemap_test",
+    size = "medium",  # keep
+    srcs = ["issue_map_plan_test.go"],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,  # keep
+    embed = [":issuemap"],
+    env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    race = "on",  # keep
+    services = ["postgres"],  # keep
+    tools = ["postgresql"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/issuemaplayout",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/explaintest",
+    ],
+)

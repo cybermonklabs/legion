@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -373,7 +374,7 @@ func TestARepeatedMemberHidesNoNulFromAPlanOrARating(t *testing.T) {
 				target := fmt.Sprintf(route.target, uuid.NewString())
 				before := databaseFingerprint(t, database)
 				refused := sessionRequest(t, handler, http.MethodPut, target, body(`a\u0000b`))
-				assertRefusal(t, "PUT "+target, refused.Code, refused.Body.Bytes(), "NUL_CHARACTER", "actor.origin.cwd")
+				apitest.AssertRefusal(t, "PUT "+target, refused.Code, refused.Body.Bytes(), "NUL_CHARACTER", "actor.origin.cwd")
 				assertUnchanged(t, "PUT "+target, before, databaseFingerprint(t, database))
 				if clean := sessionRequest(t, handler, http.MethodPut, target, body("ab")); clean.Code != http.StatusOK {
 					t.Fatalf("the body with no NUL: status=%d body=%s, want 200", clean.Code, clean.Body.String())

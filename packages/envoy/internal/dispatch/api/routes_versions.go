@@ -7,13 +7,12 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apiroute"
 )
 
-type routeVersions int
+type routeVersions = apiroute.Versions
 
-const (
-	onlyV2 routeVersions = iota + 1
-)
+const onlyV2 = apiroute.OnlyV2
 
 func versionPrefix(version apiVersion) string {
 	if version == apiV2 {
@@ -61,38 +60,30 @@ func testHookV2Pattern(pattern string) string {
 	return "/api/v2/_test" + rest
 }
 
-type resourceKind string
+type resourceKind = apiroute.ResourceKind
 
 const (
-	kindCollection  resourceKind = "collection"
-	kindLog         resourceKind = "log"
-	kindItem        resourceKind = "item"
-	kindSingleton   resourceKind = "singleton"
-	kindState       resourceKind = "state"
-	kindReport      resourceKind = "report"
-	kindComputation resourceKind = "computation"
-	kindBytes       resourceKind = "bytes"
-	kindStream      resourceKind = "stream"
+	kindCollection  = apiroute.KindCollection
+	kindLog         = apiroute.KindLog
+	kindItem        = apiroute.KindItem
+	kindSingleton   = apiroute.KindSingleton
+	kindState       = apiroute.KindState
+	kindReport      = apiroute.KindReport
+	kindComputation = apiroute.KindComputation
+	kindBytes       = apiroute.KindBytes
+	kindStream      = apiroute.KindStream
 )
 
-type positionType string
+type positionType = apiroute.PositionType
 
 const (
-	positionInteger   positionType = "integer"
-	positionTimeAndID positionType = "time,id"
+	positionInteger   = apiroute.PositionInteger
+	positionTimeAndID = apiroute.PositionTimeAndID
 )
 
-type positionField struct {
-	Field string
-	Type  positionType
-}
+type positionField = apiroute.PositionField
 
-type listBounds struct {
-	Default int
-	Max     int
-	Whole   bool
-	Counts  bool
-}
+type listBounds apiroute.ListBounds
 
 func (bounds listBounds) limits() (least, fallback, most int) {
 	least, fallback, most = 1, bounds.Default, bounds.Max
@@ -105,26 +96,18 @@ func (bounds listBounds) limits() (least, fallback, most int) {
 	return least, fallback, most
 }
 
-type bodyKind int
+type bodyKind = apiroute.BodyKind
 
 const (
-	bodyNone bodyKind = iota
-	bodyJSON
-	bodyUpload
-	bodyStateUnion
-	bodyKindUnion
-	bodyBytes
+	bodyNone       = apiroute.BodyNone
+	bodyJSON       = apiroute.BodyJSON
+	bodyUpload     = apiroute.BodyUpload
+	bodyStateUnion = apiroute.BodyStateUnion
+	bodyKindUnion  = apiroute.BodyKindUnion
+	bodyBytes      = apiroute.BodyBytes
 )
 
-type requestBody struct {
-	Kind        bodyKind
-	Type        any
-	Arms        map[string]any
-	Optional    bool
-	Opaque      string
-	TextChecked bool
-	Sensitive   bool
-}
+type requestBody = apiroute.RequestBody
 
 type routeBodyLimit struct {
 	Bytes    int64
@@ -139,41 +122,31 @@ var (
 	fileRoundTripBodyLimit     = routeBodyLimit{fileRoundTripLimit, errFileRoundTripTooLarge}
 )
 
-type requestPart string
+type requestPart = apiroute.RequestPart
 
 const (
-	partBody  requestPart = "body"
-	partPath  requestPart = "path"
-	partQuery requestPart = "query"
+	partBody  = apiroute.PartBody
+	partPath  = apiroute.PartPath
+	partQuery = apiroute.PartQuery
 )
 
-type authorityWhere struct {
-	In   requestPart
-	Name string
-}
-
-type authorityRule struct {
-	Where       authorityWhere
-	Value       string
-	Absent      bool
-	Scopes      routeScopeSet
-	Alternative scopeRule
-}
+type authorityWhere = apiroute.AuthorityWhere
+type authorityRule = apiroute.AuthorityRule
 
 // resolver the project check calls (withinProjectScope, projectResolver): the project of the
-type projectPath int
+type projectPath = apiroute.ProjectPath
 
 const (
-	projectPathNone projectPath = iota
-	projectPathIssue
-	projectPathProject
-	projectPathArtifact
-	projectPathAsk
-	projectPathComment
-	projectPathMessage
-	projectPathResult
-	projectPathSession
-	projectPathMarkedDocument
+	projectPathNone           = apiroute.ProjectPathNone
+	projectPathIssue          = apiroute.ProjectPathIssue
+	projectPathProject        = apiroute.ProjectPathProject
+	projectPathArtifact       = apiroute.ProjectPathArtifact
+	projectPathAsk            = apiroute.ProjectPathAsk
+	projectPathComment        = apiroute.ProjectPathComment
+	projectPathMessage        = apiroute.ProjectPathMessage
+	projectPathResult         = apiroute.ProjectPathResult
+	projectPathSession        = apiroute.ProjectPathSession
+	projectPathMarkedDocument = apiroute.ProjectPathMarkedDocument
 )
 
 type documentOwnerKind int
@@ -242,6 +215,27 @@ type routeRow struct {
 	KeyedFor             func(*http.Request) (keyedRoute, bool)
 	AnswerHoldsSecret    bool
 	DocumentOwner        documentOwnerKind
+}
+
+// bindDomainRow brings a domain declaration into the existing catalogue. A
+// caller sets any assembly-only fields (for example, keyed replay) separately.
+func bindDomainRow(row apiroute.Row) routeRow {
+	return routeRow{
+		Method: row.Method, Pattern: row.Pattern, Auth: row.Auth, Sight: sightClass(row.Sight),
+		Description: row.Description, Handler: row.Handler, VariesOnAsks: row.VariesOnAsks,
+		Versions: row.Versions, OfINFRA979: row.OfINFRA979,
+		Resource: row.Resource, Kind: row.Kind, Key: row.Key, TimeFields: row.TimeFields,
+		Position: row.Position, CrossProject: row.CrossProject,
+		Query: row.Query, Body: row.Body, Shape: routeShape(row.Shape), Refusals: row.Refusals,
+		List: listBounds(row.List),
+		OAuthScopes: row.OAuthScopes, OAuthAlternative: row.OAuthAlternative,
+		Authorities: row.Authorities, CreatesCredential: row.CreatesCredential,
+		CreatesCredentialStates: row.CreatesCredentialStates, Scope: row.Scope, ProjectOf: row.ProjectOf,
+		AdminsReach: row.AdminsReach, AccessAccountsReach: row.AccessAccountsReach, SessionPath: row.SessionPath,
+		IDs: (*idRoute)(row.IDs), Read: row.Read, CallerIntrospection: row.CallerIntrospection,
+		DelegationRead: row.DelegationRead, NoRequestKey: row.NoRequestKey, NoSession: row.NoSession,
+		ProjectScopedCallers: row.ProjectScopedCallers,
+	}
 }
 
 func (row routeRow) bodyLimit() routeBodyLimit {

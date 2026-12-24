@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apiroute"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,17 +20,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type sightClass int
+type sightClass apiroute.Sight
 
 const (
-	sightUnset sightClass = iota
-	sightPath
-	sightFiltered
-	sightUntilPrivate
-	sightOpenOnly
-	sightOwn
-	sightDeployment
-	sightProjectSettings
+	sightUnset           = sightClass(apiroute.SightUnset)
+	sightPath            = sightClass(apiroute.SightPath)
+	sightFiltered        = sightClass(apiroute.SightFiltered)
+	sightUntilPrivate    = sightClass(apiroute.SightUntilPrivate)
+	sightOpenOnly        = sightClass(apiroute.SightOpenOnly)
+	sightOwn             = sightClass(apiroute.SightOwn)
+	sightDeployment      = sightClass(apiroute.SightDeployment)
+	sightProjectSettings = sightClass(apiroute.SightProjectSettings)
 )
 
 // String is the class as a route's declaration names it, for a refusal of the table and a test's

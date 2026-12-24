@@ -1,35 +1,65 @@
-package api
+package issuemap
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apiroute"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issuemaplayout"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+type Deps struct {
+	Pool                 *store.Pool
+	WalkLimit            int
+	RequireAuthenticated apiroute.RequireAuthenticated
+	WriteHandlerError    apiroute.WriteHandlerError
+	WriteJSON            apiroute.WriteJSON
+	RefusalPair          apiroute.RefusalPair
+	Errorf               apiroute.Errorf
+	ResolveClaim         func(string, []byte, *time.Time) (*model.IssueClaim, error)
+}
+
+type Service struct {
+	deps Deps
+}
+
+func New(deps Deps) *Service {
+	if deps.WalkLimit <= 0 {
+		deps.WalkLimit = issuemaplayout.IssueMapWalkBound
+	}
+	return &Service{deps: deps}
+}
+
+const issueMapClaimColumns = `i.claimed_by, i.claimed_at`
 
 var issueMapWalkStatement = `
 	with recursive map_subtree as (
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-		       ` + issueClaimColumns + `, i.updated_at, 1 as depth, array[$1::text, i.key] as path
+		       ` + issueMapClaimColumns + `, i.updated_at, 1 as depth, array[$1::text, i.key] as path
 		from issues i where i.parent_key = $1 and i.key <> $1
 		union all
 		select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-		       ` + issueClaimColumns + `, i.updated_at, s.depth + 1, s.path || i.key
+		       ` + issueMapClaimColumns + `, i.updated_at, s.depth + 1, s.path || i.key
 		from map_subtree s
 		join lateral (
 			select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-			       ` + issueClaimColumns + `, i.updated_at
+			       ` + issueMapClaimColumns + `, i.updated_at
 			from issues i where i.parent_key = s.key
 			offset 0
 		) i on true
-		where s.depth < ` + parentDepthCapSQL + ` and not (i.key = any(s.path))
+		where s.depth < ` + strconv.Itoa(refs.IssueDepthCap) + ` and not (i.key = any(s.path))
 	)
 	select i.key, i.parent_key, i.title, i.status, i.priority, i.rank,
-	       ` + issueClaimColumns + `, i.updated_at, i.depth
+	       ` + issueMapClaimColumns + `, i.updated_at, i.depth
 	from map_subtree i limit $2`
 
 var issueMapPrioritiesStatement = `
@@ -47,39 +77,38 @@ type issueMapTooLarge struct {
 }
 
 type issueMapRows struct {
-	nodes   []issueMapNode
-	links   []issueMapLink
-	outside map[string]issueMapOutsideIssue
+	nodes   []issuemaplayout.IssueMapNode
+	links   []issuemaplayout.IssueMapLink
+	outside map[string]issuemaplayout.IssueMapOutsideIssue
 }
 
-func (s *server) getIssueMap(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+func (s *Service) Get(w http.ResponseWriter, r *http.Request) {
+	if !s.deps.RequireAuthenticated(w, r) {
 		return
 	}
 	ctx, key := r.Context(), r.PathValue("key")
 	rows, err := s.readIssueMap(ctx, key)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.deps.WriteHandlerError(w, r, err)
 		return
 	}
-	if len(rows.nodes) > s.issueMapWalkLimit {
-		code, status := refusalPair(r, apicode.MapTooLarge)
-		WriteJSON(w, status, issueMapTooLarge{Code: code,
-			Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", len(rows.nodes), s.issueMapWalkLimit),
-			Found: len(rows.nodes), Limit: s.issueMapWalkLimit})
+	if len(rows.nodes) > s.deps.WalkLimit {
+		code, status := s.deps.RefusalPair(r, apicode.MapTooLarge)
+		s.deps.WriteJSON(w, status, issueMapTooLarge{Code: code,
+			Error: fmt.Sprintf("issue map walk found %d issues, above the limit of %d", len(rows.nodes), s.deps.WalkLimit),
+			Found: len(rows.nodes), Limit: s.deps.WalkLimit})
 		return
 	}
-	WriteJSON(w, http.StatusOK, layoutIssueMap(key, rows.nodes, rows.links, rows.outside))
+	s.deps.WriteJSON(w, http.StatusOK, issuemaplayout.LayoutIssueMap(key, rows.nodes, rows.links, rows.outside))
 }
 
-func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {
-	pool := s.deps.Store.Pool
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+func (s *Service) readIssueMap(ctx context.Context, key string) (issueMapRows, error) {
+	tx, err := s.deps.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return issueMapRows{}, err
 	}
 	defer tx.Rollback(ctx)
-	nodes := []issueMapNode{}
+	nodes := []issuemaplayout.IssueMapNode{}
 	indexes := map[string]int{}
 	var walked, drawn []string
 	first := &pgx.Batch{}
@@ -87,22 +116,23 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		var found string
 		err := row.Scan(&found)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return errorf(apicode.IssueNotFound, "issue not found")
+			return s.deps.Errorf(apicode.IssueNotFound, "issue not found")
 		}
 		return err
 	})
-	first.Queue(issueMapWalkStatement, key, s.issueMapWalkLimit+1).Query(func(rows pgx.Rows) error {
+	first.Queue(issueMapWalkStatement, key, s.deps.WalkLimit+1).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
-			var node issueMapNode
-			var claim claimScan
+			var node issuemaplayout.IssueMapNode
+			var claimActor []byte
+			var claimAt *time.Time
 			var depth int
 			if err := rows.Scan(&node.Key, &node.Parent, &node.Title, &node.Status,
-				&node.Priority, &node.Rank, &claim.actor, &claim.at, &node.UpdatedAt, &depth); err != nil {
+				&node.Priority, &node.Rank, &claimActor, &claimAt, &node.UpdatedAt, &depth); err != nil {
 				return err
 			}
 			if depth <= 2 {
 				var err error
-				node.Claim, err = claim.resolve(node.Key)
+				node.Claim, err = s.deps.ResolveClaim(node.Key, claimActor, claimAt)
 				if err != nil {
 					return err
 				}
@@ -117,11 +147,11 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	if err := tx.SendBatch(ctx, first).Close(); err != nil {
 		return issueMapRows{}, err
 	}
-	if len(nodes) > s.issueMapWalkLimit || len(drawn) == 0 || len(drawn) > issueMapCardBound {
+	if len(nodes) > s.deps.WalkLimit || len(drawn) == 0 || len(drawn) > issuemaplayout.IssueMapCardBound {
 		return issueMapRows{nodes: nodes}, nil
 	}
 
-	var links []issueMapLink
+	var links []issuemaplayout.IssueMapLink
 	outsideKeys := map[string]bool{}
 	second := &pgx.Batch{}
 	second.Queue(issueMapPrioritiesStatement, drawn).Query(func(rows pgx.Rows) error {
@@ -144,7 +174,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	second.Queue(`select issue_key, target_key from issue_links
 		where kind = 'blocked_by' and issue_key = any($1::text[])`, walked).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
-			var link issueMapLink
+			var link issuemaplayout.IssueMapLink
 			if err := rows.Scan(&link.Waiter, &link.Target); err != nil {
 				return err
 			}
@@ -158,7 +188,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 	if err := tx.SendBatch(ctx, second).Close(); err != nil {
 		return issueMapRows{}, err
 	}
-	outside := map[string]issueMapOutsideIssue{}
+	outside := map[string]issuemaplayout.IssueMapOutsideIssue{}
 	if len(outsideKeys) > 0 {
 		keys := make([]string, 0, len(outsideKeys))
 		for outsideKey := range outsideKeys {
@@ -170,7 +200,7 @@ func (s *server) readIssueMap(ctx context.Context, key string) (issueMapRows, er
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var issue issueMapOutsideIssue
+			var issue issuemaplayout.IssueMapOutsideIssue
 			if err := rows.Scan(&issue.Key, &issue.Title, &issue.Status); err != nil {
 				return issueMapRows{}, err
 			}

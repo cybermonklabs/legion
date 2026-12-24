@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -114,16 +114,7 @@ func replaceDocumentText(database *store.Store, documentService docs.API, artifa
 
 func sessionRequest(t testing.TB, handler http.Handler, method, target string, body any) *httptest.ResponseRecorder {
 	t.Helper()
-	data, err := json.Marshal(body)
-	if err != nil {
-		t.Fatalf("encode session request: %v", err)
-	}
-	request := httptest.NewRequest(method, target, bytes.NewReader(data))
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Authorization", "Bearer agent-token")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
+	return apitest.SessionRequest(t, handler, method, target, body, "agent-token")
 }
 
 func createInteractionIssue(t testing.TB, handler http.Handler, project, title, spec string) struct {
@@ -131,21 +122,7 @@ func createInteractionIssue(t testing.TB, handler http.Handler, project, title, 
 	PrimaryArtifactID string `json:"primary_artifact_id"`
 } {
 	t.Helper()
-	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
-		"key": project, "name": project + " project",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
-	}
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"project": project, "title": title, "spec": spec,
-	}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create issue: status=%d body=%s", response.Code, response.Body.String())
-	}
-	return decodeBody[struct {
-		Key               string `json:"key"`
-		PrimaryArtifactID string `json:"primary_artifact_id"`
-	}](t, response)
+	return apitest.CreateInteractionIssue(t, handler, project, title, spec)
 }
 
 func sessionActor() map[string]any {
