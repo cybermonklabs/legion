@@ -47,7 +47,7 @@ func forwardList[T any](ctx context.Context, input <-chan T, s *scope) <-chan T 
 func (j recordedJetStream) listHandle(s *scope) (jetstream.JetStream, error) {
 	conn := j.Conn()
 	options := j.Options()
-	opts := []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(options.DefaultTimeout), jetstream.WithClientTrace(typedTrace(connectionFor(conn), s))}
+	opts := []jetstream.JetStreamOpt{jetstream.WithDefaultTimeout(options.DefaultTimeout), jetstream.WithClientTrace(typedTrace(connectionFor(conn), s, options.DefaultTimeout))}
 	switch {
 	case options.Domain != "":
 		return jetstream.NewWithDomain(conn, options.Domain, opts...)

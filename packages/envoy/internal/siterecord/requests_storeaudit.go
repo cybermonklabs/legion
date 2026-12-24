@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"reflect"
@@ -102,18 +103,20 @@ func (c *connection) source() Source {
 	return c.transport.Snapshot()
 }
 
-// LegacyTrace returns opts with the recorder's trace of conn's requests (withLegacyTrace).
+// LegacyTrace returns opts, a legacy handle's, with the recorder's trace of conn's requests
+// (withLegacyTrace).
 func LegacyTrace(conn *nats.Conn, opts []nats.JSOpt) []nats.JSOpt {
 	if conn == nil {
 		return opts
 	}
-	return withLegacyTrace(connectionFor(conn), nil, opts)
+	return withLegacyTrace(connectionFor(conn), nil, opts, handleWait(opts))
 }
 
 // withLegacyTrace returns opts with their ClientTraces taken out and the recorder's trace of c's
 // requests, in scope s where it is set, added: nats.go keeps only the last ClientTrace it is given,
-// so the recorder's runs the last one of opts, the caller's, after its own callbacks.
-func withLegacyTrace(c *connection, s *scope, opts []nats.JSOpt) []nats.JSOpt {
+// so the recorder's runs the last one of opts, the caller's, after its own callbacks. wait is the
+// handle's wait for a call that brings neither a context nor a wait of its own.
+func withLegacyTrace(c *connection, s *scope, opts []nats.JSOpt, wait time.Duration) []nats.JSOpt {
 	var caller nats.ClientTrace
 	kept := make([]nats.JSOpt, 0, len(opts)+1)
 	for _, opt := range opts {
@@ -128,7 +131,7 @@ func withLegacyTrace(c *connection, s *scope, opts []nats.JSOpt) []nats.JSOpt {
 	}
 	return append(kept, nats.ClientTrace{
 		RequestSent: func(subject string, payload []byte) {
-			openRequest(c, s, subject)
+			openRequest(c, s, subject, wait)
 			if caller.RequestSent != nil {
 				caller.RequestSent(subject, payload)
 			}
@@ -142,27 +145,69 @@ func withLegacyTrace(c *connection, s *scope, opts []nats.JSOpt) []nats.JSOpt {
 	})
 }
 
-func TypedTrace(conn *nats.Conn) []jetstream.JetStreamOpt {
+// TypedTrace is the recorder's trace of conn's requests, for a typed handle made with opts.
+func TypedTrace(conn *nats.Conn, opts []jetstream.JetStreamOpt) []jetstream.JetStreamOpt {
 	if conn == nil {
 		return nil
 	}
-	return []jetstream.JetStreamOpt{jetstream.WithClientTrace(typedTrace(connectionFor(conn), nil))}
+	return []jetstream.JetStreamOpt{jetstream.WithClientTrace(typedTrace(connectionFor(conn), nil, typedTimeout(opts)))}
 }
 
-func typedTrace(c *connection, s *scope) *jetstream.ClientTrace {
+// typedTimeout is the timeout a typed handle made with opts gives each call whose context has no
+// deadline (jetstream's wrapContextWithoutDeadline): its DefaultTimeout, 5 s unless an option sets it.
+func typedTimeout(opts []jetstream.JetStreamOpt) time.Duration {
+	options := jetstream.JetStreamOptions{DefaultTimeout: 5 * time.Second}
+	for _, opt := range opts {
+		_ = opt(&options)
+	}
+	return options.DefaultTimeout
+}
+
+func typedTrace(c *connection, s *scope, timeout time.Duration) *jetstream.ClientTrace {
 	return &jetstream.ClientTrace{
-		RequestSent:      func(subject string, _ []byte) { openRequest(c, s, subject) },
+		RequestSent:      func(subject string, _ []byte) { openRequest(c, s, subject, timeout) },
 		ResponseReceived: func(subject string, _ []byte, _ nats.Header) { response(c, subject) },
 	}
 }
 
-// scope is the call a request belongs to: the wrapper method that started it, its callers and
-// its context, so an internal goroutine of nats.go keeps the call that started it.
+// scope is the call a request belongs to: the wrapper method that started it, its callers, its
+// context, when it began and the wait of its own a legacy call brings, so an internal goroutine of
+// nats.go keeps the call that started it, and the recorder knows when the call gives up.
 type scope struct {
 	callee callee
 	method string
 	frames []frame
 	ctx    context.Context
+	began  time.Time
+	wait   time.Duration
+}
+
+// deadline is when s's call gives up without sending a request: its context's deadline, else, as
+// nats.go makes the call's context when it begins, the time it began plus its own wait or, without
+// one, wait, its handle's. Zero where neither is known.
+func (s *scope) deadline(wait time.Duration) time.Time {
+	if s.ctx != nil {
+		if at, ok := s.ctx.Deadline(); ok {
+			return at
+		}
+	}
+	if s.wait > 0 {
+		wait = s.wait
+	}
+	if s.began.IsZero() || wait <= 0 {
+		return time.Time{}
+	}
+	return s.began.Add(wait)
+}
+
+// ended says s's call gave up before its request would be sent: its context ended, or its
+// deadline passed, so nats.go returns that error and publishes nothing.
+func (s *scope) ended(wait time.Duration) bool {
+	if s.ctx != nil && s.ctx.Err() != nil {
+		return true
+	}
+	at := s.deadline(wait)
+	return !at.IsZero() && !time.Now().Before(at)
 }
 
 type candidate struct {
@@ -191,12 +236,22 @@ var requests = struct {
 	scopes map[uint64]*scope
 }{open: map[uint64]*candidate{}, scopes: map[uint64]*scope{}}
 
-func (c callee) begin(ctx context.Context) (*scope, func(error)) {
+func (c callee) begin(ctx context.Context) (*scope, func(error)) { return c.start(ctx, 0) }
+
+// beginLegacy begins a legacy call made with opts, which may bring the call's context or wait.
+func (c callee) beginLegacy(opts []nats.JSOpt) (*scope, func(error)) {
+	ctx, wait := legacyCall(opts)
+	return c.start(ctx, wait)
+}
+
+// start opens the scope of the wrapper method that called begin or beginLegacy: its frames start at
+// that method, two calls out from here.
+func (c callee) start(ctx context.Context, wait time.Duration) (*scope, func(error)) {
 	if os.Getenv(sitesVariable) == "" {
-		return &scope{ctx: ctx}, func(error) {}
+		return &scope{ctx: ctx, wait: wait}, func(error) {}
 	}
-	frames := framesOf(append(callers(1), adopted()...))
-	s := &scope{callee: c, ctx: ctx, frames: frames}
+	frames := framesOf(append(callers(2), adopted()...))
+	s := &scope{callee: c, ctx: ctx, frames: frames, began: time.Now(), wait: wait}
 	if len(frames) > 0 {
 		s.method = frames[0].Function[strings.LastIndexByte(frames[0].Function, '.')+1:]
 	}
@@ -242,7 +297,12 @@ func endScope(s *scope, err error) {
 	}
 }
 
-func openRequest(c *connection, s *scope, subject string) *candidate {
+// openRequest opens the candidate of a request of s, its call, as nats.go is about to send it on
+// c, once the rig's gate lets it (gated). wait is the handle's wait for a call that brings neither
+// a context nor a wait of its own. A call whose deadline passed while it waited at the gate gets
+// its context's error from nats.go before the publish, so its candidate is dropped at once and no
+// later fence can confirm it.
+func openRequest(c *connection, s *scope, subject string, wait time.Duration) *candidate {
 	path := os.Getenv(sitesVariable)
 	if path == "" || !strings.HasPrefix(subject, "$JS.API.STREAM.") {
 		return nil
@@ -257,7 +317,7 @@ func openRequest(c *connection, s *scope, subject string) *candidate {
 		s = &scope{frames: framesOf(append(callers(1), adopted()...))}
 	}
 	var r *candidate
-	gated(path, func() {
+	gated(path, func(held bool) {
 		source := c.source()
 		verb, store := streamSubject(subject)
 		r = &candidate{id: nextCandidate.Add(1), path: path, connection: c, socket: source.Socket, localAddr: source.LocalAddr,
@@ -266,8 +326,9 @@ func openRequest(c *connection, s *scope, subject string) *candidate {
 		defer requests.Unlock()
 		requests.open[r.id] = r
 		write(path, record{ID: r.id, Event: "candidate", Time: time.Now().UnixNano(), Package: s.callee.pkg, Type: s.callee.declaring,
-			Method: s.method, Subject: subject, Verb: verb, Store: store, LocalAddr: source.LocalAddr, RemoteAddr: source.RemoteAddr, Frames: s.frames})
-		if source.Closed || c != nil && c.refusing.Load() || s.ctx != nil && s.ctx.Err() != nil {
+			Method: s.method, Subject: subject, Verb: verb, Store: store, LocalAddr: source.LocalAddr, RemoteAddr: source.RemoteAddr, Frames: s.frames,
+			Gated: held})
+		if source.Closed || c != nil && c.refusing.Load() || s.ended(wait) {
 			terminalLocked(r, "dropped")
 		}
 	})
@@ -276,30 +337,35 @@ func openRequest(c *connection, s *scope, subject string) *candidate {
 
 // gated runs open, which opens a request's record before the request is sent, once the gate file
 // beside the record file (path with ".gate") is absent, holding a shared lock of path with ".lock"
-// across the check and open. The rig makes the gate, then takes that lock exclusively, then waits
-// for every candidate to end and kicks the process's connections: once it holds the lock, each
-// request that found no gate has its candidate line, and each later one waits for the gate to go,
-// so a request a periodic task starts meanwhile is sent on the new connection, not cut off.
-func gated(path string, open func()) {
+// across the check and open, and tells open whether the request waited for the gate. The rig makes
+// the gate, then takes that lock exclusively, then waits for every candidate to end and kicks the
+// process's connections: once it holds the lock, each request that found no gate has its candidate
+// line, and each later one waits for the gate to go, so a request a periodic task starts meanwhile
+// is sent on the new connection, not cut off. A lock that cannot be taken lets the request through
+// unheld, reported on standard error.
+func gated(path string, open func(held bool)) {
+	held := false
 	for {
 		lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+		if err == nil {
+			if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_SH); err != nil {
+				_ = lock.Close()
+			}
+		}
 		if err != nil {
-			open()
+			fmt.Fprintf(os.Stderr, "siterecord: hold a stream request at the gate of %s: %v\n", path, err)
+			open(held)
 			return
 		}
-		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_SH); err != nil {
-			_ = lock.Close()
-			open()
-			return
-		}
-		_, err = os.Stat(path + ".gate")
-		if err != nil {
-			open()
+		_, absent := os.Stat(path + ".gate")
+		if absent != nil {
+			open(held)
 		}
 		_ = lock.Close()
-		if err != nil {
+		if absent != nil {
 			return
 		}
+		held = true
 		time.Sleep(10 * time.Millisecond)
 	}
 }
@@ -358,8 +424,8 @@ func Raw(ctx context.Context, conn *nats.Conn, subject string) Request {
 	if conn == nil || os.Getenv(sitesVariable) == "" {
 		return Request{}
 	}
-	s := &scope{ctx: ctx, frames: framesOf(append(callers(0), adopted()...))}
-	return Request{openRequest(connectionFor(conn), s, subject)}
+	s := &scope{ctx: ctx, frames: framesOf(append(callers(0), adopted()...)), began: time.Now()}
+	return Request{openRequest(connectionFor(conn), s, subject, 0)}
 }
 
 func (r Request) Answered() {

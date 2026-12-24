@@ -157,7 +157,7 @@ func tracedContext(t *testing.T, conn *nats.Conn, opts ...nats.JSOpt) nats.JetSt
 	if err != nil {
 		t.Fatal(err)
 	}
-	return JetStream(js, conn)
+	return JetStream(js, conn, opts)
 }
 
 const refusedReader = `authorization { users: [
@@ -421,7 +421,7 @@ func TestAListingCountsEachPageWithTheCallThatStartedIt(t *testing.T) {
 			listed, method := 0, "Streams"
 			if typed {
 				method = "ListStreams"
-				inner, err := jetstream.New(conn, TypedTrace(conn)...)
+				inner, err := jetstream.New(conn, TypedTrace(conn, nil)...)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -483,7 +483,7 @@ func TestAnUnsentCallTakesNoRefusal(t *testing.T) {
 	path := recorderFile(t)
 	source := Source{Socket: new(int), LocalAddr: "127.0.0.1:50000", RemoteAddr: "127.0.0.1:4222"}
 	state := &connection{transport: Transport{Snapshot: func() Source { return source }, Timeout: time.Second}}
-	r := openRequest(state, nil, "$JS.API.STREAM.NAMES")
+	r := openRequest(state, nil, "$JS.API.STREAM.NAMES", 0)
 	Request{r}.Returned(nats.ErrMaxPayload)
 	if batch := eligibleCandidates(state, source.Socket, map[uint64]bool{r.goroutine: true}); len(batch) != 0 {
 		t.Fatalf("a refusal's fence took %d candidates of a call proved unsent", len(batch))
@@ -541,7 +541,7 @@ func TestAFenceConfirmsOnlyOnTheCandidatesSocket(t *testing.T) {
 			path := recorderFile(t)
 			source := Source{Socket: new(int), LocalAddr: "127.0.0.1:50000", RemoteAddr: "127.0.0.1:4222"}
 			state := &connection{transport: Transport{Snapshot: func() Source { return source }, Timeout: time.Second}}
-			r := openRequest(state, nil, "$JS.API.STREAM.INFO.S")
+			r := openRequest(state, nil, "$JS.API.STREAM.INFO.S", 0)
 			if batch := eligibleCandidates(state, source.Socket, nil); len(batch) != 0 {
 				t.Fatalf("a call still running gave a fence %d candidates", len(batch))
 			}
@@ -590,10 +590,7 @@ func TestARequestStartedAtTheClosedGateGoesOnTheNewConnection(t *testing.T) {
 		_, err := js.StreamInfo("S")
 		sent <- err
 	}()
-	time.Sleep(200 * time.Millisecond)
-	if lines := recorderLines(t, path); len(lines) != 0 {
-		t.Fatalf("the request opened %v while the gate stood", lines)
-	}
+	awaitHeld(t, path)
 	dialer.kick()
 	testwait.Until(t, "the connection to come back on a new socket", func() (struct{}, bool) {
 		return struct{}{}, conn.IsConnected() && dialer.source().Socket != kicked.Socket
@@ -608,5 +605,61 @@ func TestARequestStartedAtTheClosedGateGoesOnTheNewConnection(t *testing.T) {
 	fresh := dialer.source()
 	if len(candidates) != 1 || candidates[0].Subject != "$JS.API.STREAM.INFO.S" || ends[candidates[0].ID] != "confirmed" || candidates[0].LocalAddr != fresh.LocalAddr {
 		t.Fatalf("candidates %+v ending %v, want the one request confirmed on the new socket %s", candidates, ends, fresh.LocalAddr)
+	}
+}
+
+// TestALegacyCallHeldAtTheGatePastItsWaitConfirmsNothing: a legacy call that brings no context of
+// its own gets its deadline from its handle's MaxWait when it begins. The gate holds a request for
+// at least one of its 10 ms polls, longer than this handle's 1 ms wait, so nats.go returns the
+// deadline's error without sending: the call's candidate must end dropped, not fenced and confirmed
+// by the next PONG, and must not stand for the same request sent after it, which alone is
+// confirmed.
+func TestALegacyCallHeldAtTheGatePastItsWaitConfirmsNothing(t *testing.T) {
+	path := recorderFile(t)
+	_, uri := testnats.Start(t)
+	admin := testnats.Connect(t, uri)
+	plain, err := admin.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plain.AddStream(&nats.StreamConfig{Name: "S", Subjects: []string{"s.>"}, Storage: nats.MemoryStorage}); err != nil {
+		t.Fatal(err)
+	}
+	conn, _ := tracedConnection(t, uri)
+	short := tracedContext(t, conn, nats.MaxWait(time.Millisecond))
+	if err := os.WriteFile(path+".gate", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	held := make(chan error, 1)
+	go func() {
+		_, err := short.StreamInfo("S")
+		held <- err
+	}()
+	awaitHeld(t, path)
+	if err := os.Remove(path + ".gate"); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the held call to return", held); !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, nats.ErrTimeout) {
+		t.Fatalf("the call held past its wait returned %v, want its deadline's error", err)
+	}
+	if _, err := tracedContext(t, conn, nats.MaxWait(5*time.Second)).StreamInfo("S"); err != nil {
+		t.Fatal(err)
+	}
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 2 || !candidates[0].Gated || ends[candidates[0].ID] != "dropped" || candidates[1].Gated || ends[candidates[1].ID] != "confirmed" {
+		t.Fatalf("candidates %+v ending %v, want the held call's dropped and the next call's alone confirmed", candidates, ends)
+	}
+}
+
+// awaitHeld waits for a request to reach the gate of the record file at path: the gate's lock file
+// exists once the first request has checked the gate.
+func awaitHeld(t *testing.T, path string) {
+	t.Helper()
+	testwait.Until(t, "a request to reach the gate", func() (struct{}, bool) {
+		_, err := os.Stat(path + ".lock")
+		return struct{}{}, err == nil
+	})
+	if lines := recorderLines(t, path); len(lines) != 0 {
+		t.Fatalf("the request opened %v while the gate stood", lines)
 	}
 }

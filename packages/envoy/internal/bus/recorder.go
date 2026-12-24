@@ -9,6 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
-func recorderTypedOptions(*nats.Conn) []jetstream.JetStreamOpt { return nil }
+func recorderTypedOptions(*nats.Conn, []jetstream.JetStreamOpt) []jetstream.JetStreamOpt { return nil }
 
 func recorderReturned(siterecord.Request, error) {}
