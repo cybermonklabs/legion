@@ -571,7 +571,7 @@ describe("every committed recording answers what the generated contract declares
           checkGithubRead(entry, url, where);
           continue;
         }
-        const v2 = url.pathname.startsWith("/api/v2/issues/") && url.pathname.endsWith("/tree");
+        const v2 = url.pathname.startsWith("/api/v2/");
         if (!url.pathname.startsWith("/api/v1/") && !v2) {
           expect(url.pathname, `${where}: no contract covers this route`).toBe("/auth/whoami");
           continue;

@@ -17,7 +17,7 @@ import { recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
 
 const replayedRoutes =
-  /\/(api\/v1\/|api\/v2\/issues\/[^/?]+\/tree(?:\?|$)|api\/github\/|auth\/whoami)/;
+  /\/(api\/v1\/|api\/v2\/issues\/[^/?]+\/tree(?:\?|$)|api\/v2\/projects\/[^/?]+\/issues(?:\?|$)|api\/github\/|auth\/whoami)/;
 
 async function answerTheBuildPoll(page: Page): Promise<void> {
   await page.route("**/api/v1/dashboard/builds", async (route) => {
