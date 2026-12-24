@@ -22,7 +22,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"A caller that sent Dispatch-Trees: 1 is also " +
 			"given name_tree on each row: its name as the tree a reader is shown. Each list is in the order of the node's " +
 			"kind, then its id. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}, total the " +
-			"rows of the list. The answer carries an ETag over the page it answers, its relation and its rows " +
+			"rows of the list. A node the caller may not read, of any kind, answers as one that no node holds: it is no " +
+			"row of any list and counts in no total, and as the parent or the issue_key that a row's node names, it is " +
+			"withheld: the parent is null, or for a comment or an ask the item's own issue, with a null parent_version, " +
+			"and the issue_key is left out. The answer carries an ETag over the page it answers, its relation and its rows " +
 			"whole; If-None-Match answers 304. The statements of the reference read " +
 			"share one 2 s budget, and a read that reaches it reads nothing and answers 503 " +
 			"REFERENCES_TIMEOUT, to be asked again later; the issue's existence check and the read of each listed " +
