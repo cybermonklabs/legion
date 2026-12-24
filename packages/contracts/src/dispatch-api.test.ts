@@ -99,6 +99,30 @@ test("result events keep the check when the recording issue is omitted", () => {
   });
 });
 
+test("result.recorded carries a request, an attempt and a not-ran where the result has them", () => {
+  const recorded = {
+    result_id: "result-1",
+    issue: "EXAMPLE-1",
+    check_issue: "EXAMPLE-1",
+    check_artifact_id: "document-1",
+    check_block_id: "check-1",
+    check_version: 1,
+    when: "before_merge",
+    verdict: "fail",
+    role: "tester",
+    commit_sha: "a".repeat(40),
+  } as const;
+  const attempt = {
+    ...recorded,
+    request_id: "step/run-1",
+    attempt_id: "step/run-1/EXAMPLE-1/check-1/1",
+    ran: false,
+  };
+  expect(CheckResultEventPayloadSchema.parse(attempt)).toEqual(attempt);
+  expect(CheckResultEventPayloadSchema.parse(recorded)).toEqual(recorded);
+  expect(CheckResultEventPayloadSchema.safeParse({ ...attempt, ran: "no" }).success).toBe(false);
+});
+
 test("a child event with no readable parent still has a valid event header", () => {
   const event = {
     issue_key: null,
