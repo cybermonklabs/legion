@@ -223,11 +223,10 @@ func rowArmLinks(toKind, toID string) string {
 
 func tupleArmLinks(toKind, toID, seen string, viewer func() string) string {
 	sameLink := `link_writer.kind = t.kind and link_writer.to_kind = t.to_kind and link_writer.to_id = t.to_id`
-	byEvent := `(select bool_or(not ` + writtenBlockReadable(`writing_document.id`, `writing_block.block_id`, seen, viewer) + `) from events writing_event
+	byEvent := `(select bool_or(not ` + writtenBlockReadable(`writing_document.id`, `split_part(t.from_id, '#', 2)`, seen, viewer) + `) from events writing_event
 						join artifacts writing_document on writing_document.id = ` + store.CastableUUID(`case writing_event.type
 							when 'artifact.version' then writing_event.payload->>'artifact_id' when 'artifact.created' then writing_event.payload->'artifact'->>'id'
 							when 'issue.created' then writing_event.payload->>'primary_artifact_id' end`) + `
-						left join document_blocks writing_block on writing_block.artifact_id = writing_document.id and ` + blockHeldAt("writing_block", "t.from_id") + `
 						where writing_event.id = t.source_event and writing_event.type in ('artifact.version', 'artifact.created', 'issue.created'))`
 	exactly := `link_writer.created_at = t.at and link_writer.source_seq is not distinct from t.legacy_source_seq`
 	writtenAt := `(` + exactly + `

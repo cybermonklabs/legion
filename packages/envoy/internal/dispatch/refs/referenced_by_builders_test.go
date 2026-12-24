@@ -94,6 +94,14 @@ func (s *referencedBySeed) indexedDocument(issue, slug string, at time.Time, par
 	return id, refKey
 }
 
+func (s *referencedBySeed) sourceMention(issue, documentIssue string, minute int) {
+	s.t.Helper()
+	source, _ := s.indexedDocument(documentIssue, "source-md", s.at(minute), "A source note[^1].\n", "[^1]: The source note.\n")
+	execFixture(s.t, s.tx, "cite "+issue+" in source-md's text, its excerpt cut from block b1", `
+		insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, excerpt_block_id, excerpt_text, excerpt_version)
+		values ('artifact', $1, 'issue', $2, 'mentions', $3, 'b1', 'A source note[^1].', 1)`, source, issue, s.at(minute))
+}
+
 func (s *referencedBySeed) reserveDocument(document string) referencedByItem {
 	s.t.Helper()
 	refKey := scanFixture(s.t, s.tx, "read the ref_key of "+document, `select ref_key from artifacts where id = $1::uuid`, document)
@@ -160,9 +168,9 @@ func referencedByHiddenBlock(name string, hidden func(referencedByReader) bool, 
 	item := referencedByItem{name: name, hidden: hidden}
 	for _, tuples := range written {
 		item.removal = append(item.removal, referencedByRemoval{`
-			delete from graph_tuples t using document_blocks d
-			where d.artifact_id = $1::uuid and d.block_id = $2 and t.from_kind = 'block' and t.from_id = coalesce(d.node_address, d.node_id)
-			  and t.seq > $3 and t.seq <= $4 and ` + referencedByAttributed("t"), []any{document, blockID, tuples.after, tuples.through}})
+			delete from graph_tuples t
+			where t.from_kind = 'block' and split_part(t.from_id, '#', 2) = $1
+			  and t.seq > $2 and t.seq <= $3 and ` + referencedByAttributed("t"), []any{blockID, tuples.after, tuples.through}})
 	}
 	item.removal = append(item.removal,
 		referencedByRemoval{`

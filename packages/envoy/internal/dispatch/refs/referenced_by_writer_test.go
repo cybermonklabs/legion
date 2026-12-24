@@ -136,29 +136,23 @@ func newWrittenLinkSeed(t *testing.T) writtenLinkSeed {
 	readablePair, _ := s.document("ACME-161", "pair-md", s.at(43))
 	s.oldBlockLink(readablePair, "ACME-161/pair-md", "b1", "A readable note.", "ACME-16", s.at(43))
 
-	sourceMention := func(issue, documentIssue string, minute int) {
-		source, _ := s.indexedDocument(documentIssue, "source-md", s.at(minute), "A source note[^1].\n", "[^1]: The source note.\n")
-		execFixture(t, s.tx, "cite "+issue+" in source-md's text, its excerpt cut from block b1", `
-			insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, excerpt_block_id, excerpt_text, excerpt_version)
-			values ('artifact', $1, 'issue', $2, 'mentions', $3, 'b1', 'A source note[^1].', 1)`, source, issue, s.at(minute))
-	}
 	cited, _ := s.document("ACME-101", "cited-md", s.at(50))
 	s.oldBlockLink(cited, "ACME-101/cited-md", "b1", "A legacy note[^1].", "ACME-10", s.at(50))
 	s.moveDocument(cited, "ACME-102")
-	sourceMention("ACME-10", "ACME-103", 53)
+	s.sourceMention("ACME-10", "ACME-103", 53)
 	reuser, _ := s.indexedDocument("ACME-101", "cited-md", s.at(55), "A reserved note on dispatch://ACME-10.\n")
 	items = append(items, s.reserveDocument(reuser))
 
 	retracted, _ := s.document("ACME-141", "cited-md", s.at(60))
 	s.oldBlockLink(retracted, "ACME-141/cited-md", "b1", "A legacy note[^1].", "ACME-14", s.at(60))
 	s.moveDocument(retracted, "ACME-142")
-	sourceMention("ACME-14", "ACME-143", 63)
+	s.sourceMention("ACME-14", "ACME-143", 63)
 	retracting, _ := s.indexedDocument("ACME-141", "cited-md", s.at(65), "A note on dispatch://ACME-14.\n")
 	s.indexedBlockLinks(retracting, 2, s.at(66), "A note.\n")
 
 	stayed, _ := s.indexedDocument("ACME-181", "restated-md", s.at(70), "A note[^1] on dispatch://ACME-18.\n", "[^1]: The note.\n")
 	s.moveDocument(stayed, "ACME-182")
-	sourceMention("ACME-18", "ACME-184", 65)
+	s.sourceMention("ACME-18", "ACME-184", 65)
 	restating, _ := s.document("ACME-181", "restated-md", s.at(60))
 	s.mention(graphstore.KindArtifact, restating, "ACME-18", s.at(60))
 	s.indexedBlockLinks(restating, 1, s.at(75), "An earlier note[^1] on dispatch://ACME-18.\n", "[^1]: The earlier note.\n")
@@ -323,7 +317,8 @@ func newWriterBlockSeed(t *testing.T) writtenLinkSeed {
 	database := storetest.Open(t)
 	s := beginReferencedBySeed(t, database)
 	createReferenceProject(t, s.tx, "ACME")
-	for _, key := range []string{"ACME-29", "ACME-291", "ACME-292", "ACME-33", "ACME-331", "ACME-332", "ACME-34", "ACME-341", "ACME-342"} {
+	for _, key := range []string{"ACME-29", "ACME-291", "ACME-292", "ACME-33", "ACME-331", "ACME-332", "ACME-34", "ACME-341", "ACME-342",
+		"ACME-35", "ACME-351", "ACME-352", "ACME-353", "ACME-354", "ACME-36", "ACME-361", "ACME-362", "ACME-363", "ACME-364"} {
 		s.issue(key, nil, s.at(0))
 	}
 	var items []referencedByItem
@@ -335,6 +330,25 @@ func newWriterBlockSeed(t *testing.T) writtenLinkSeed {
 	s.causedBlockLinks(owning, 1, s.at(3), "A reserved note on dispatch://ACME-29.\n")
 	s.causedBlockLinks(owning, 2, s.at(4), "A reserved note.\n")
 	items = append(items, s.reserveBlock(owning, "b1"))
+
+	movedWriter := func(issue string, retracts bool) {
+		live, _ := s.indexedDocument(issue+"1", "shared-md", s.at(40), "A note[^1] on dispatch://"+issue+".\n", "[^1]: The note.\n")
+		s.moveDocument(live, issue+"2")
+		s.indexedBlockLinks(live, 2, s.at(41), "A note[^1] on dispatch://"+issue+", indexed again.\n", "[^1]: The note, indexed again.\n")
+		s.sourceMention(issue, issue+"4", 43)
+		moving, _ := s.document(issue+"1", "shared-md", s.at(45))
+		s.causedBlockLinks(moving, 1, s.at(45), "A reserved note on dispatch://"+issue+".\n")
+		kept := "A reserved note on dispatch://" + issue + ", indexed again.\n"
+		if retracts {
+			s.causedBlockLinks(moving, 2, s.at(46), "A reserved note.\n")
+			kept = "A reserved note, indexed again.\n"
+		}
+		s.moveDocument(moving, issue+"3")
+		s.causedBlockLinks(moving, len(s.written[moving])+1, s.at(47), kept)
+		items = append(items, s.reserveBlock(moving, "b1"))
+	}
+	movedWriter("ACME-35", false)
+	movedWriter("ACME-36", true)
 
 	tie := func(issue string, minute int, readableSeq, reservedSeq any) {
 		readable, _ := s.document(issue+"1", "tied-md", s.at(minute))
@@ -361,6 +375,10 @@ func newWriterBlockSeed(t *testing.T) writtenLinkSeed {
 			row: "ACME-331/tied-md#b1"},
 		{name: "two documents' links of one node at one time, the readable one's sequence 7 and the reserved one's null", issue: "ACME-34",
 			row: "ACME-341/tied-md#b1"},
+		{name: "an assertion, recorded with the event that names its document, by a block since moved, indexed again keeping its link and reserved for alice at its new address, at an address a readable document's live link also holds, another source's link between them", issue: "ACME-35",
+			row: "ACME-351/shared-md#b1", bobRow: "ACME-351/shared-md#b1", footnotes: 2},
+		{name: "a retraction, recorded with the event that names its document, by a block since moved, indexed again and reserved for alice at its new address, of its link at an address a readable document's live link also holds, another source's link between them", issue: "ACME-36",
+			row: "ACME-361/shared-md#b1", absent: true, bobRow: "ACME-361/shared-md#b1", footnotes: 2},
 	}}
 }
 
@@ -370,10 +388,16 @@ func newWriterBlockSeed(t *testing.T) writtenLinkSeed {
 // live and indexed again since that document moved, the newer asserted and then retracted by a
 // readable document whose block there is reserved for alice, each version recorded with the event
 // that names the document: a reader who may not read the block gets the live link's row, alice the
-// whole read's no row; and two documents' links of one node at one time, the reserved one indexed
-// later recording no event, one of their sequences null: the readable link's null and the reserved
-// one's 9, and the readable link's 7 and the reserved one's null. A reader who may not read the
-// reserved document is shown the readable link's own sequence.
+// whole read's no row; the same live link beside a readable document's block that wrote, recorded
+// with the event that names its document, a link from that address, then moved with its document
+// to a third issue, was indexed again and is reserved for alice at its new address, with another
+// source's footnoted link between the two links' times: the write an assertion, its link kept, a
+// reader who may not read the block gets the live link's row at its own time and place; the write
+// a retraction, he keeps the live link's row and its count, alice the whole read's no row; and two
+// documents' links of one node at one time, the reserved one indexed later recording no event, one
+// of their sequences null: the readable link's null and the reserved one's 9, and the readable
+// link's 7 and the reserved one's null. A reader who may not read the reserved document is shown
+// the readable link's own sequence.
 func TestReferencedByPagesAndCountDecideALinkByItsWritersBlockAndSequence(t *testing.T) {
 	t.Parallel()
 	requireWrittenLinks(t, newWriterBlockSeed(t))

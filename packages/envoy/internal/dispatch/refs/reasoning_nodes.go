@@ -59,7 +59,7 @@ func standingWalkSQL(name, kindExpr, idExpr string, carried *walkColumn, reader 
 	}
 	readable := ``
 	if reader != nil {
-		readable = ` and ` + reader.standingReadable(name+`.kind`, name+`.id`)
+		readable = ` and ` + nodeReadable(name+`.kind`, name+`.id`, reader.seen, reader.viewer)
 	}
 	return `with recursive ` + name + ` (` + columns + `) as (
 			select (` + kindExpr + `)::text, (` + idExpr + `)::text` + start + `
@@ -159,11 +159,6 @@ type placementReader struct {
 func (r *placementReader) documentIssue(address string) string {
 	return `(select owner_document.issue_key from artifacts owner_document where owner_document.ref_key = ` + address + `
 		and ` + documentReadable("owner_document", r.seen, r.viewer) + `)`
-}
-
-func (r *placementReader) standingReadable(kindExpr, idExpr string) string {
-	return `(` + sourceReadable(graphstore.AddressKindSQL(kindExpr, idExpr), idExpr, r.seen, r.viewer) + ` and ` +
-		VisibleEnd(AnyKind, kindExpr, idExpr, false, r.seen) + `)`
 }
 
 func spelledDocumentIssueSQL(address string) string {

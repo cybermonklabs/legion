@@ -196,11 +196,12 @@ func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (strin
 	}
 	counted := query.counted()
 	condition := counted.condition(binder(&args), seen, viewer)
-	if !slices.Contains(counted.sourceKinds, BlockNodeKind) {
-		return `select count(*) from (` + rows + `) as e where ` + condition, args, nil
+	scope := ``
+	if slices.Contains(counted.sourceKinds, BlockNodeKind) {
+		scope = `,
+		block_scope (blocks, documents) as (` + blockScopeSelect(`select * from e`, linkReadable("b", seen, viewer)) + `)`
 	}
-	return `with e as (` + rows + `),
-		block_scope (blocks, documents) as (` + blockScopeSelect(`select * from e`, linkReadable("b", seen, viewer)) + `)
+	return `with e as (` + rows + `)` + scope + `
 		select count(*) from e where ` + condition, args, nil
 }
 

@@ -15,6 +15,11 @@ func sourceReadable(kindExpr, idExpr, seen string, viewer func() string) string 
 	return sourceCase(kindExpr, func(_ string, rule sourceAccessRule) string { return rule(idExpr, seen, viewer) })
 }
 
+func nodeReadable(kindExpr, idExpr, seen string, viewer func() string) string {
+	return `(` + sourceReadable(graphstore.AddressKindSQL(kindExpr, idExpr), idExpr, seen, viewer) + ` and ` +
+		VisibleEnd(AnyKind, kindExpr, idExpr, false, seen) + `)`
+}
+
 func edgeSourceReadable(row, block, seen string, viewer func() string) string {
 	return sourceCase(row+`.other_kind`, func(kind string, rule sourceAccessRule) string {
 		if kind == BlockNodeKind {

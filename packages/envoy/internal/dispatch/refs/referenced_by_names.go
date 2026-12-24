@@ -43,7 +43,7 @@ func withholdUnreadNames(ctx context.Context, q store.Queryer, who model.Actor, 
 	}
 	args := []any{kinds, ids, VisibilityArg(who)}
 	reader := readerArgument(binder(&args), viewer)
-	readable := sourceReadable("n.kind", "n.id", "$3", reader) + ` and ` + VisibleEnd(AnyKind, "n.kind", "n.id", false, "$3")
+	readable := nodeReadable("n.kind", "n.id", "$3", reader)
 	rows, err := q.Query(ctx, `select n.kind, n.id from unnest($1::text[], $2::text[]) as n (kind, id)
 		where not coalesce(`+readable+`, false)`, args...)
 	if err != nil {
