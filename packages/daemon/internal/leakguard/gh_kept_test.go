@@ -414,3 +414,126 @@ func TestTheDeploymentRulesScanANewlineDenseAssetInBoundedMemory(t *testing.T) {
 		t.Errorf("the heap grew by %d MiB while the deployment's rules scanned an asset of %d line feeds, want at most %d MiB: gitleaks indexes each line feed of a scan in which a rule matches", grew>>20, lines, most>>20)
 	}
 }
+
+func TestAnAssetIsScannedInWindowsOfWholeLinesThatOverlapByTheRulesSpan(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, text string
+		span, most int
+	}{
+		{"no more line feeds than one scan holds", "a\nb\nc\n", 2, 3},
+		{"no overlap", strings.Repeat("ab\n", 20), 0, 4},
+		{"an overlap of two lines", strings.Repeat("line\n", 50) + "tail", 2, 6},
+		{"a line longer than the rest", "x\n" + strings.Repeat("y", 100) + "\nz\n" + strings.Repeat("w\n", 20), 1, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			windows, ok := ghAssetWindows(tc.text, tc.span, tc.most)
+			if !ok || len(windows) == 0 {
+				t.Fatalf("ghAssetWindows(span %d, most %d) = %+v, %v; want windows", tc.span, tc.most, windows, ok)
+			}
+			at := 0
+			for _, w := range windows {
+				before := strings.Count(tc.text[:w.start], "\n")
+				switch {
+				case w.start != at || w.from > w.start || w.end < w.start:
+					t.Errorf("window %+v does not start where the last one ended, %d", w, at)
+				case w.from > 0 && tc.text[w.from-1] != '\n':
+					t.Errorf("window %+v starts inside a line", w)
+				case strings.Count(tc.text[w.from:w.end], "\n") > tc.most:
+					t.Errorf("window %+v holds %d line feeds, want at most %d", w, strings.Count(tc.text[w.from:w.end], "\n"), tc.most)
+				case strings.Count(tc.text[w.from:w.start], "\n") != min(tc.span, before) && len(windows) > 1:
+					t.Errorf("window %+v overlaps the last one by %d lines, want %d", w, strings.Count(tc.text[w.from:w.start], "\n"), min(tc.span, before))
+				case w.line != 1+strings.Count(tc.text[:w.from], "\n"):
+					t.Errorf("window %+v starts at line %d, want %d", w, w.line, 1+strings.Count(tc.text[:w.from], "\n"))
+				}
+				at = w.end
+			}
+			if at != len(tc.text) {
+				t.Errorf("the windows end at %d, want the asset's end, %d", at, len(tc.text))
+			}
+			var starts []int
+			for i := 0; i < len(tc.text); i = strings.IndexByte(tc.text[i:]+"\n", '\n') + i + 1 {
+				starts = append(starts, i)
+			}
+			for i, first := range starts {
+				last := min(i+tc.span, len(starts)-1)
+				end := strings.IndexByte(tc.text[starts[last]:]+"\n", '\n') + starts[last] + 1
+				end = min(end, len(tc.text))
+				if !slices.ContainsFunc(windows, func(w ghAssetWindow) bool { return w.from <= first && end <= w.end }) {
+					t.Errorf("no window holds lines %d to %d whole, %q, so a match across %d line feeds there could be split", i+1, last+1, tc.text[first:end], tc.span)
+				}
+			}
+		})
+	}
+	for _, tc := range []struct {
+		span int
+		ok   bool
+	}{{-1, false}, {3, false}, {2, true}} {
+		if _, ok := ghAssetWindows(strings.Repeat("\n", 10), tc.span, 4); ok != tc.ok {
+			t.Errorf("ghAssetWindows(10 line feeds, span %d, most 4) ok = %v, want %v: a span over half of what one scan holds, or no bound, cannot be overlapped", tc.span, ok, tc.ok)
+		}
+	}
+	if windows, ok := ghAssetWindows(strings.Repeat("\n", 4), -1, 4); !ok || len(windows) != 1 {
+		t.Errorf("ghAssetWindows(4 line feeds, span -1, most 4) = %+v, %v; want the whole asset in one scan", windows, ok)
+	}
+}
+
+func TestTheRulesLineSpanIsTheMostLineFeedsOneMatchCanHold(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rules string
+		span  int
+	}{
+		{leakguardtest.Rules, 2},
+		{"[[rules]]\nid = \"a\"\nregex = '''velloran[^\\n]*mistgrove'''\n", 0},
+		{"[[rules]]\nid = \"a\"\nregex = '''(?s)velloran.{0,5}mistgrove'''\n", 5},
+		{"[[rules]]\nid = \"a\"\nregex = '''velloran\\n\\n?mistgrove'''\n", 2},
+		{"[[rules]]\nid = \"a\"\nregex = '''velloran\\s+mistgrove'''\n", -1},
+		{"[[rules]]\nid = \"a\"\nregex = '''velloran'''\n[[rules.required]]\nid = \"b\"\nwithinLines = 3\n[[rules]]\nid = \"b\"\nregex = '''mistgrove\\n'''\n", 4},
+		{"[[rules]]\nid = \"a\"\nregex = '''velloran'''\n[[rules.required]]\nid = \"b\"\n[[rules]]\nid = \"b\"\nregex = '''mistgrove'''\n", -1},
+	} {
+		rules, err := LoadRules([]byte(tc.rules))
+		if err != nil {
+			t.Fatalf("LoadRules(%q) = %v", tc.rules, err)
+		}
+		if rules.lineSpan != tc.span {
+			t.Errorf("the rules %q span %d line feeds, want %d", tc.rules, rules.lineSpan, tc.span)
+		}
+	}
+}
+
+func TestAnAssetTheRulesCannotScanInBoundedWindowsIsRefused(t *testing.T) {
+	t.Parallel()
+	const repo = "invented-org/invented-repo"
+	dir := t.TempDir()
+	rules := filepath.Join(dir, "rules.toml")
+	if err := os.WriteFile(rules, []byte("[[rules]]\nid = \"a\"\ndescription = \"names the pair across lines\"\nregex = '''velloran\\s+mistgrove'''\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		lines   int
+		refused bool
+	}{{maxGhAssetLines, false}, {maxGhAssetLines + 1, true}} {
+		path := filepath.Join(t.TempDir(), "notes.txt")
+		if err := os.WriteFile(path, []byte(strings.Repeat("\n", tc.lines)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		guard := New(Options{
+			Visibility: answers(Public, nil), RoleState: t.TempDir(),
+			Env: append(fixtureenv.Isolated(t.TempDir()), RulesFileVar+"="+rules), PrivateCopyBase: t.TempDir(),
+		})
+		args := []string{"release", "create", "v1", path, "-R", repo}
+		answer, err := guard.GhCall(bound(t), GhRequest{Args: args, FileArguments: []GhFileArgument{{Index: 3, Path: path, Asset: true}}, Sent: &GhSent{}, Repo: repo})
+		answer.Close()
+		if !tc.refused {
+			if err != nil {
+				t.Errorf("an asset of %d line feeds under a rule that spans any number of lines = %v, want it scanned whole and passed", tc.lines, err)
+			}
+			continue
+		}
+		said := setupFailure(t, err).Error()
+		if !strings.Contains(said, path) || !strings.Contains(said, "can match across more than") {
+			t.Errorf("an asset of %d line feeds under a rule that spans any number of lines = %q, want it refused, naming the asset and why", tc.lines, said)
+		}
+	}
+}
