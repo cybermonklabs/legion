@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 type heldSearchEmbedder struct {
@@ -156,7 +157,7 @@ func requireKeywordBusyRecord(t *testing.T, srv *server, database *store.Store, 
 		t.Errorf("%s: record shape=%q status=%q fallback=%q embedder=%v embed_us=%v, want shape %q, status %q, no fallback reason and no embedding",
 			what, record.Shape, record.Status, deref(record.FallbackReason), record.Embedder, record.EmbedUS, searchShapeKeywordBusy, wantStatus)
 	}
-	var waited *searchStep
+	var waited *searchroutes.SearchStep
 	for i := range record.Steps {
 		if record.Steps[i].Name == searchStepMeaningSlot {
 			waited = &record.Steps[i]

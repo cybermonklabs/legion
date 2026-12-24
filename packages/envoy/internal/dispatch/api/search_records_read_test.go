@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 type searchRecordAnswer struct {
@@ -257,7 +258,7 @@ func TestTheSearchRecordsRoutePagesAWindowOnce(t *testing.T) {
 		{"from alone", "/api/v2/search-records?" + url.Values{"from": {from.Format(time.RFC3339Nano)}}.Encode(),
 			apicode.SearchRecordsWindowOver24Hours},
 		{"a window of 24 hours and one second", "/api/v2/search-records?" + url.Values{
-			"from": {from.Format(time.RFC3339Nano)}, "to": {from.Add(searchRecordsWindowMax + time.Second).Format(time.RFC3339Nano)}}.Encode(),
+			"from": {from.Format(time.RFC3339Nano)}, "to": {from.Add(searchroutes.SearchRecordsWindowMax + time.Second).Format(time.RFC3339Nano)}}.Encode(),
 			apicode.SearchRecordsWindowOver24Hours},
 		{"no window, at /api/v1", "/api/v1/search-records", apicode.SearchRecordsWindowOver24Hours},
 	} {
@@ -739,7 +740,7 @@ func TestASearchRecordOfABrokerTokenIsHeldToThePersonRuleOfWhomItActsFor(t *test
 	ofDave := searchIDOf(t, "dave's search through a broker token", serveSearch(rig.handler, davesMachine.presenting(t, http.MethodGet, target, davesToken, nil)))
 	ofFleet := searchIDOf(t, "the fleet's search through its service token", serveSearch(rig.handler, fleet.presenting(t, http.MethodGet, target, fleetsToken, nil)))
 	rig.served.detached.Wait()
-	for id, want := range map[string]string{ofDave: dave, ofFleet: serviceLoginPrefix + brokerTestService} {
+	for id, want := range map[string]string{ofDave: dave, ofFleet: accesslog.ServiceLoginPrefix + brokerTestService} {
 		if record := oneSearchRecord(t, rig.database, "id = $1::uuid", id); record.CallerKind != accesslog.KindBrokerToken || record.CallerID != want {
 			t.Fatalf("search %s is recorded as caller %s %q, want %s %q", id, record.CallerKind, record.CallerID, accesslog.KindBrokerToken, want)
 		}

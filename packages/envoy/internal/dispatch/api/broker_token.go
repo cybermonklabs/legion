@@ -274,13 +274,11 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	case caller.ResultsOnly:
 		writer = caller.Session
 	case writer == "":
-		writer = serviceLoginPrefix + caller.Service
+		writer = accesslog.ServiceLoginPrefix + caller.Service
 	}
 	accesslog.Note(r.Context(), accesslog.KindBrokerToken, writer)
 	return actor, false, nil
 }
-
-const brokerResultsWriterPrefix = "ci-results:"
 
 const sessionRecordsLimit = 4096
 

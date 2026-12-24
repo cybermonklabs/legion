@@ -5,12 +5,15 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 go_library(
     name = "search",
     srcs = [
+        "record_model.go",
         "route_api_v2_search-coverage+get.go",
+        "route_api_v2_search-records+get.go",
         "route_api_v2_search-records_{id}_opened-hits+post.go",
         "scan.go",
         "search_coverage.go",
         "search_opened_hits.go",
         "search_pipeline.go",
+        "search_records_read.go",
         "service.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/search",
@@ -19,7 +22,9 @@ go_library(
         "//packages/envoy/internal/dispatch/api/search/searchtest:__pkg__",
     ],
     deps = [
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apiroute",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -44,7 +49,7 @@ go_test(
     srcs = [
         "search_pipeline_test.go",
         "snippet_test.go",
-    ],
+    ],  # keep
     args = [
         "-test.run",
         anchored(NO_DATABASE),
@@ -68,6 +73,7 @@ go_test(
     ],
 )
 
+# keep
 go_test(
     name = "search_postgres_test",
     size = "medium",  # keep
@@ -75,7 +81,7 @@ go_test(
         "postgres_test.go",
         "search_headline_test.go",
         "snippet_tags_test.go",
-    ],
+    ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 300,  # keep
     embed = [":search"],

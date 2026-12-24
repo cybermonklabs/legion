@@ -55,7 +55,7 @@ type storedSearchRecord struct {
 	Client          string
 	Words           string
 	WordsCut        bool
-	Filters         searchRecordFilters
+	Filters         searchroutes.SearchRecordFilters
 	KeywordsOnly    bool
 	Limit           int
 	Offset          int
@@ -67,7 +67,7 @@ type storedSearchRecord struct {
 	FallbackReason  *string
 	Embedder        *string
 	TextVersion     *int
-	Steps           []searchStep
+	Steps           []searchroutes.SearchStep
 	TotalUS         int64
 	EmbedUS         *int64
 	Status          string
@@ -120,7 +120,7 @@ func oneSearchRecord(t *testing.T, database *store.Store, where string, args ...
 	return records[0]
 }
 
-func searchStepNames(steps []searchStep) []string {
+func searchStepNames(steps []searchroutes.SearchStep) []string {
 	names := make([]string, 0, len(steps))
 	for _, step := range steps {
 		names = append(names, step.Name)
@@ -295,7 +295,7 @@ func (a *scriptedAnswerer) wantRecord(login, agent, project, words string) store
 	want := storedSearchRecord{Source: searchorigin.AnswererSource, CallerKind: accesslog.KindUser, CallerID: login, Client: agent,
 		Words: words, Limit: searchDefaultLimit}
 	if project != "" {
-		want.Filters = searchRecordFilters{Projects: []string{project}, ProjectCount: 1}
+		want.Filters = searchroutes.SearchRecordFilters{Projects: []string{project}, ProjectCount: 1}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -634,7 +634,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	}
 	trace := newSearchTrace()
 	trace.take(origin, parameters)
-	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepEmbedWait, searchStepStatement, searchStepKeywordFallback,
+	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchroutes.SearchStepEmbedWait, searchStepStatement, searchStepKeywordFallback,
 		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
 		switch step {
 		case searchStepIndexes:
@@ -761,7 +761,7 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 			target: "/api/v1/search/results?" + url.Values{"q": {"lighthouse keeper"}, "keywords_only": {"true"}, "project": {"FIELD"}, "status": {model.IssueStatuses[0]},
 				"author": {"alice"}, "updated_since": {"2026-01-02T05:04:05+02:00"}, "kind": {"issue", "comment"}, "number_project": {"OTHER"}, "limit": {"7"}, "offset": {"1"}}.Encode(),
 			want: storedSearchRecord{Source: "/api/v1/search/results", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse keeper", KeywordsOnly: true, Limit: 7, Offset: 1,
-				Filters: searchRecordFilters{Projects: []string{"FIELD"}, ProjectCount: 1, NumberProject: "OTHER", Status: model.IssueStatuses[0], Author: "alice",
+				Filters: searchroutes.SearchRecordFilters{Projects: []string{"FIELD"}, ProjectCount: 1, NumberProject: "OTHER", Status: model.IssueStatuses[0], Author: "alice",
 					Since: "2026-01-02T03:04:05Z", Kinds: []string{"issue", "comment"}}}},
 		{name: "a personal token's full search", send: bearer(personal), agent: "dispatch/1.4.0 (example-plugin)", target: "/api/v1/search?q=lighthouse",
 			want: storedSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindToken, CallerID: "alice", Words: "lighthouse", Limit: searchDefaultLimit}},
@@ -774,11 +774,11 @@ func TestASearchRecordHoldsEveryFieldOfTheSearch(t *testing.T) {
 			want: storedSearchRecord{Source: "/api/v1/search/results", CallerKind: accesslog.KindBrokerToken, CallerID: brokerTestPerson, Words: "lighthouse", Limit: searchDefaultLimit}},
 		{name: "a person's search at a cut", send: person, agent: "claude-envoy/1.4.0", target: "/api/v1/search?" + url.Values{"q": {"lighthouse"}, asOfParameter: {cut.String()}}.Encode(),
 			want: storedSearchRecord{Source: "/api/v1/search", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: searchDefaultLimit,
-				Filters: searchRecordFilters{AsOf: cut.Time().UTC().Format(time.RFC3339Nano)}}},
+				Filters: searchroutes.SearchRecordFilters{AsOf: cut.Time().UTC().Format(time.RFC3339Nano)}}},
 		{name: "a person's search of 12 projects through /api/v2", send: person, agent: "codex-envoy/1.4.0",
 			target: "/api/v2/search-results?" + url.Values{"q": {"lighthouse"}, "project": twelve, "from": {"2026-01-02T03:04:05Z"}, "to": {"2026-12-02T03:04:05Z"}}.Encode(),
 			want: storedSearchRecord{Source: "/api/v2/search-results", CallerKind: accesslog.KindUser, CallerID: "alice", Words: "lighthouse", Limit: searchDefaultLimit,
-				Filters: searchRecordFilters{Projects: twelve[:10], ProjectCount: 12, Since: "2026-01-02T03:04:05Z", Until: "2026-12-02T03:04:05Z"}}},
+				Filters: searchroutes.SearchRecordFilters{Projects: twelve[:10], ProjectCount: 12, Since: "2026-01-02T03:04:05Z", Until: "2026-12-02T03:04:05Z"}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			request := row.send(t, row.target)
@@ -1227,7 +1227,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 		requireSearchRecordFields(t, "the search of "+words, record, want, before, after)
 		return answer, record
 	}
-	requireRecord := func(t *testing.T, record storedSearchRecord, status string, httpStatus int, steps []searchStep) {
+	requireRecord := func(t *testing.T, record storedSearchRecord, status string, httpStatus int, steps []searchroutes.SearchStep) {
 		t.Helper()
 		written := 0
 		if record.HTTPStatus != nil {
@@ -1241,21 +1241,21 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 			t.Errorf("the search of %q names the embedder %q and a text_version (%t), want neither: the keyword read answered it",
 				record.Words, deref(record.Embedder), record.TextVersion != nil)
 		}
-		listed := make([]searchStep, len(record.Steps))
+		listed := make([]searchroutes.SearchStep, len(record.Steps))
 		for index, step := range record.Steps {
-			listed[index] = searchStep{Name: step.Name, Outcome: step.Outcome}
+			listed[index] = searchroutes.SearchStep{Name: step.Name, Outcome: step.Outcome}
 		}
 		if !slices.Equal(listed, steps) {
 			t.Errorf("the search of %q lists the steps %+v, want %+v", record.Words, listed, steps)
 		}
 		requireStepsWithinTotal(t, record.Words, record)
 	}
-	fellBack := []searchStep{
+	fellBack := []searchroutes.SearchStep{
 		{Name: searchStepKeys, Outcome: searchOutcomeOK},
 		{Name: searchStepNumnode, Outcome: searchOutcomeOK},
 		{Name: searchStepEmbed, Outcome: searchOutcomeOK},
 		{Name: "bm25_read", Outcome: searchOutcomeOK},
-		{Name: searchStepEmbedWait, Outcome: searchOutcomeOK},
+		{Name: searchroutes.SearchStepEmbedWait, Outcome: searchOutcomeOK},
 		{Name: searchStepStatement, Outcome: searchOutcomeTimedOut},
 		{Name: searchStepKeywordFallback, Outcome: searchOutcomeOK},
 	}
@@ -1271,7 +1271,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 				result.Degraded, result.Results, contracts.SearchDegradedMeaningTimeout, issue.Key)
 		}
 		requireRecord(t, record, searchOutcomeOK, http.StatusOK, append(slices.Clone(fellBack),
-			searchStep{Name: searchStepPostMarks, Outcome: searchOutcomeOK}, searchStep{Name: searchStepDisplay, Outcome: searchOutcomeOK}))
+			searchroutes.SearchStep{Name: searchStepPostMarks, Outcome: searchOutcomeOK}, searchroutes.SearchStep{Name: searchStepDisplay, Outcome: searchOutcomeOK}))
 	})
 
 	t.Run("a keyword read that finds none", func(t *testing.T) {
@@ -1444,7 +1444,7 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		steps       []string
 	}{
 		{"a full search", "dispatch/1.4.0 (steps-full)", url.Values{"q": {"lighthouse"}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, "bm25_read", searchStepEmbedWait, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, "bm25_read", searchroutes.SearchStepEmbedWait, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
 			[]string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, asOfParameter: {cut.String()}},

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 const (
@@ -28,7 +29,6 @@ const (
 	searchStepNumnode         = "numnode"
 	searchStepMeaningSlot     = "meaning_slot"
 	searchStepEmbed           = "embed"
-	searchStepEmbedWait       = "embed_wait"
 	searchStepBM25Read        = "bm25_read"
 	searchStepStatement       = "statement"
 	searchStepKeywordFallback = "keyword_fallback"
@@ -60,7 +60,6 @@ var SearchRecordFallbackReasons = []string{
 
 const searchRecordProjectKeys = 10
 
-const searchRecordStoreTimeout = 30 * time.Second
 
 const searchRecordFailuresMetric = "envoy_dispatch_search_record_failures_total"
 
@@ -78,27 +77,10 @@ const searchRecordWriteNote = "Writes nothing itself. Each search the route serv
 
 var errSearchWithoutOrigin = errors.New("dispatch search: the search names no origin (searchorigin.Origin's zero value), so it runs nothing and stores no record")
 
-type searchStep struct {
-	Name    string `json:"name"`
-	US      int64  `json:"us"`
-	Outcome string `json:"outcome"`
-	Path    string `json:"path,omitempty"`
-}
 
-type searchRecordFilters struct {
-	Projects      []string `json:"projects,omitempty"`
-	ProjectCount  int      `json:"project_count,omitempty"`
-	NumberProject string   `json:"number_project,omitempty"`
-	Status        string   `json:"status,omitempty"`
-	Author        string   `json:"author,omitempty"`
-	Since         string   `json:"since,omitempty"`
-	Until         string   `json:"until,omitempty"`
-	Kinds         []string `json:"kinds,omitempty"`
-	AsOf          string   `json:"as_of,omitempty"`
-}
 
-func searchRecordFiltersOf(parameters searchParameters) searchRecordFilters {
-	filters := searchRecordFilters{NumberProject: parameters.numberProject, Status: parameters.status, Author: parameters.author}
+func searchRecordFiltersOf(parameters searchParameters) searchroutes.SearchRecordFilters {
+	filters := searchroutes.SearchRecordFilters{NumberProject: parameters.numberProject, Status: parameters.status, Author: parameters.author}
 	switch {
 	case len(parameters.projects) > 0:
 		filters.Projects = parameters.projects[:min(len(parameters.projects), searchRecordProjectKeys)]
@@ -125,11 +107,11 @@ type searchTrace struct {
 	origin       searchorigin.Origin
 	words        string
 	wordsCut     bool
-	filters      searchRecordFilters
+	filters      searchroutes.SearchRecordFilters
 	keywordsOnly bool
 	limit        int
 	offset       int
-	steps        []searchStep
+	steps        []searchroutes.SearchStep
 	statement    searchStepClock
 	shape        string
 	fallback     string
@@ -146,7 +128,7 @@ type searchTrace struct {
 }
 
 func newSearchTrace() *searchTrace {
-	return &searchTrace{id: uuid.NewString(), started: time.Now(), steps: make([]searchStep, 0, 9),
+	return &searchTrace{id: uuid.NewString(), started: time.Now(), steps: make([]searchroutes.SearchStep, 0, 9),
 		resultKinds: []string{}, resultIDs: []string{}}
 }
 
@@ -195,7 +177,7 @@ func (t *searchTrace) start(name string) searchStepClock {
 func (c searchStepClock) end(outcome string) int64 {
 	us := time.Since(c.started).Microseconds()
 	if c.trace != nil {
-		c.trace.steps = append(c.trace.steps, searchStep{Name: c.name, US: us, Outcome: outcome})
+		c.trace.steps = append(c.trace.steps, searchroutes.SearchStep{Name: c.name, US: us, Outcome: outcome})
 	}
 	return us
 }
@@ -277,7 +259,7 @@ func (t *searchTrace) reserveEmbedding() int {
 	if t == nil {
 		return -1
 	}
-	t.steps = append(t.steps, searchStep{Name: searchStepEmbed})
+	t.steps = append(t.steps, searchroutes.SearchStep{Name: searchStepEmbed})
 	return len(t.steps) - 1
 }
 
@@ -285,7 +267,7 @@ func (t *searchTrace) fillEmbedding(at int, us int64, reason string) {
 	if t == nil || at < 0 {
 		return
 	}
-	t.steps[at] = searchStep{Name: searchStepEmbed, US: us, Outcome: embeddingOutcome(reason)}
+	t.steps[at] = searchroutes.SearchStep{Name: searchStepEmbed, US: us, Outcome: embeddingOutcome(reason)}
 }
 
 func (t *searchTrace) noteShape(shape string) {
@@ -387,7 +369,7 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
 	pipeline := s.searchPipeline
 	s.detached.Go(func() {
-		ctx, cancel := context.WithTimeout(storing, searchRecordStoreTimeout)
+		ctx, cancel := context.WithTimeout(storing, searchroutes.SearchRecordStoreTimeout)
 		defer cancel()
 		if err := s.insertSearchRecord(ctx, trace, pipeline); err != nil {
 			s.searchRecordFailures.Inc()

@@ -101,6 +101,10 @@ const (
 	// service is its entry's identity), or, for a results token, by the session of the CI run
 	// it was minted for.
 	KindBrokerToken = "broker-token"
+	// ServiceLoginPrefix distinguishes a service credential from a person.
+	ServiceLoginPrefix = "service:"
+	// BrokerResultsWriterPrefix distinguishes results-writer records from a person.
+	BrokerResultsWriterPrefix = "ci-results:"
 	// KindSharedToken is the deployment's shared agent token with no session named: it proves
 	// no owner, so the line names none.
 	KindSharedToken = "shared-token"

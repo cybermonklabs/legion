@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 // The filter keeps the answerer, people and agent sessions, and leaves out every other caller,
@@ -104,7 +105,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 	want[full.ID] = expected{accesslog.KindUser, "Go-http-client/1.1", false, true}
 	want[keyword.ID] = expected{accesslog.KindAnonymous, "Python-urllib/3.12", true, true}
 
-	to := from.Add(searchRecordsWindowMax)
+	to := from.Add(searchroutes.SearchRecordsWindowMax)
 	read := func(t *testing.T, realCallers bool) map[string]searchRecordAnswer {
 		t.Helper()
 		query := url.Values{"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}, "limit": {"500"}}
@@ -137,7 +138,7 @@ func TestTheRealCallerFilterKeepsPeopleAgentSessionsAndTheAnswerer(t *testing.T)
 			expectation := want[id]
 			stored := oneSearchRecord(t, database, "id = $1::uuid", id)
 			lessEmbed := stored.TotalUS
-			if wait := slices.IndexFunc(stored.Steps, func(step searchStep) bool { return step.Name == searchStepEmbedWait }); wait >= 0 {
+			if wait := slices.IndexFunc(stored.Steps, func(step searchroutes.SearchStep) bool { return step.Name == searchroutes.SearchStepEmbedWait }); wait >= 0 {
 				lessEmbed -= stored.Steps[wait].US
 			} else if stored.EmbedUS != nil {
 				lessEmbed -= *stored.EmbedUS

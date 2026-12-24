@@ -435,8 +435,6 @@ func requestKeyHeader(r *http.Request) (key string, present bool, err error) {
 	return key, true, nil
 }
 
-const serviceLoginPrefix = "service:"
-
 func requestKeyLogin(actor model.Actor, human bool) string {
 	switch {
 	case human:
@@ -448,7 +446,7 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	case actor.Owner != nil:
 		return model.CanonicalLogin(*actor.Owner)
 	case actor.Service != nil:
-		return serviceLoginPrefix + *actor.Service
+		return accesslog.ServiceLoginPrefix + *actor.Service
 	default:
 		return requestKeyAgentToken
 	}

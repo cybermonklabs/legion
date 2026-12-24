@@ -10,6 +10,7 @@ import (
 func (s *server) bindSearchRoutes() {
 	s.searchRoutes = searchroutes.New(searchroutes.Dependencies{
 		Store: s.deps.Store,
+		Origins: s.deps.Origins,
 		EmbedderIdentity: func() string {
 			if s.deps.Embedder == nil {
 				return ""
@@ -24,6 +25,19 @@ func (s *server) bindSearchRoutes() {
 		OpenedHitInput: v2Body[searchroutes.SearchOpenedHitInput],
 		Begin: s.begin,
 		WriteJSON: WriteJSON,
+		LookupActor: s.optionalActor,
+		WriteAuthenticationError: s.writeAuthenticationError,
+		RecordsQuery: v2Query[searchroutes.SearchRecordsQuery],
+		ViewerAt: s.viewerAt,
+		PositionRefusalCode: func(r *http.Request) apicode.Code {
+			if requestAPIVersion(r) == apiV2 {
+				return apicode.PositionInvalid
+			}
+			return apicode.InvalidQuery
+		},
+		WriteRecordsPage: func(w http.ResponseWriter, records []searchroutes.SearchRecordRead, total, limit, offset int) {
+			WriteJSON(w, http.StatusOK, newPage(records, total, pageQuery{Limit: limit, Offset: offset}))
+		},
 	})
 }
 
@@ -45,5 +59,12 @@ var _ = declareRow(func(s *server) routeRow {
 var _ = declareRow(func(s *server) routeRow {
 	row := bindDomainRow(searchroutes.OpenedHitsRoute(s.searchRoutes.CreateOpenedHit))
 	row.Refusals = append([]apicode.Refusal{undeclaredKeyRefusal}, row.Refusals...)
+	return row
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	row := bindDomainRow(searchroutes.RecordsRoute(s.searchRoutes.ListRecords))
+	row.Shape.Response = page[searchroutes.SearchRecordRead]{}
+	row.Refusals = append(listRefusals(positionRefusal), row.Refusals...)
 	return row
 })

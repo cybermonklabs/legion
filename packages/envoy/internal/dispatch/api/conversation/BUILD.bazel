@@ -26,7 +26,7 @@ NO_DATABASE = [path.removeprefix("no_database_tests/") for path in glob(["no_dat
 go_test(
     name = "conversation_test",
     size = "medium",  # keep
-    srcs = ["inbox_counts_table_test.go"],
+    srcs = ["inbox_counts_table_test.go"],  # keep
     args = [
         "-test.run",
         anchored(NO_DATABASE),
@@ -46,13 +46,14 @@ go_test(
     tags = ["resources:memory:4000"],  # keep
 )
 
+# keep
 go_test(
     name = "conversation_postgres_test",
     size = "medium",  # keep
     srcs = [
         "ask_rows_test.go",
         "postgres_test.go",
-    ],
+    ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 300,  # keep
     embed = [":conversation"],

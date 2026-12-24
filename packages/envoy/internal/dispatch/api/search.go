@@ -2125,7 +2125,7 @@ func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited b
 	if e.recorded {
 		return e.vector, false, e.err
 	}
-	wait := e.trace.start(searchStepEmbedWait)
+	wait := e.trace.start(searchroutes.SearchStepEmbedWait)
 	outcome := searchOutcomeOK
 	select {
 	case <-e.done:

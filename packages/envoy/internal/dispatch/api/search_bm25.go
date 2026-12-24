@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -222,8 +223,6 @@ const searchBM25ProjectShares = `select coalesce(sum(m.frequency), 0)::float8
  where c.oid = 'search_items'::regclass
    and m.project = any($1::text[])`
 
-const searchBM25RescoreDepth = 20
-
 const searchBM25ConditionCutoff = contracts.SearchKindDepth
 
 const searchBM25ConditionCandidateLimit = 100000
@@ -233,7 +232,7 @@ type searchBM25Depths struct {
 }
 
 var searchBM25ProductionDepths = searchBM25Depths{
-	rescore:    searchBM25RescoreDepth,
+	rescore:    searchroutes.BM25RescoreDepth,
 	cutoff:     searchBM25ConditionCutoff,
 	candidates: searchBM25ConditionCandidateLimit,
 }

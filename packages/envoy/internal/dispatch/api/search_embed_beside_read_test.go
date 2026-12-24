@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	searchroutes "github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
 const bm25ReadSQLStart = "select list, kind, id, written_at"
@@ -121,7 +122,7 @@ func requireEmbeddingBesideRead(t *testing.T, record storedSearchRecord, outcome
 	t.Helper()
 	names := searchStepNames(record.Steps)
 	embedAt, readAt, waitAt, statementAt := slices.Index(names, searchStepEmbed), slices.Index(names, searchStepBM25Read),
-		slices.Index(names, searchStepEmbedWait), slices.Index(names, searchStepStatement)
+		slices.Index(names, searchroutes.SearchStepEmbedWait), slices.Index(names, searchStepStatement)
 	if embedAt < 0 || readAt < embedAt || waitAt < readAt || statementAt < waitAt {
 		t.Fatalf("the record's steps are %v, want embed, then bm25_read, then embed_wait, then statement", names)
 	}
@@ -247,7 +248,7 @@ func TestASearchWhoseBM25ReadTimedOutRecordsItsMeaningTimeoutNotItsEmbedding(t *
 	record := oneSearchRecord(t, held.database, "words = $1", "sextant")
 	names := searchStepNames(record.Steps)
 	embedAt := slices.Index(names, searchStepEmbed)
-	if deref(record.FallbackReason) != searchFallbackMeaningTimeout || record.EmbedUS != nil || embedAt < 0 || slices.Contains(names, searchStepEmbedWait) {
+	if deref(record.FallbackReason) != searchFallbackMeaningTimeout || record.EmbedUS != nil || embedAt < 0 || slices.Contains(names, searchroutes.SearchStepEmbedWait) {
 		t.Errorf("the record's fallback reason is %q, embed_us %v and steps %v, want %q, none, and an embed step with no embed_wait",
 			deref(record.FallbackReason), record.EmbedUS, names, searchFallbackMeaningTimeout)
 	}
