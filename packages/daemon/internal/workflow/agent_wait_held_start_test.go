@@ -26,6 +26,8 @@ const legacyWaitConversionStamp = 20261218200127
 
 const attestationBlockIdentityStamp = 20261222161400
 
+const a2EngineStateStamp = 20261224083819
+
 func missingHeldStarts(t *testing.T, pool *pgxpool.Pool, key string, s coreworkflow.State) []string {
 	t.Helper()
 	var missing []string
@@ -80,7 +82,7 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	widened := false
 	for _, migration := range all {
 		if migration.Version >= legacyWaitConversionStamp && migration.Version != attestationBlockIdentityStamp &&
-			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
+			migration.Version != a2EngineStateStamp && !strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {

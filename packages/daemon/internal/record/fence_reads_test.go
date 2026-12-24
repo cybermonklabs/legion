@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -40,6 +41,21 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 	return map[string]readCall{
 		"record Postgres.InitFlowBoot": func(ctx context.Context, tx pgx.Tx) error {
 			return records.InitFlowBoot(ctx, tx, testpg.Project, time.Now())
+		},
+		"record Postgres.PutIssueEngine": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.PutIssueEngine(ctx, tx, "A-1", dispatch.EngineState{RunEpoch: 1, Mode: dispatch.ModeA2, ModeEpoch: 2})
+			return err
+		},
+		"record Postgres.PutClaimWait": func(ctx context.Context, tx pgx.Tx) error {
+			err := records.PutClaimWait(ctx, tx, "claim-a", ClaimWait{RunWait: RunWait{ID: "wait-a", Session: "session-a"}, RunEpoch: 1})
+			if err != nil && strings.Contains(err.Error(), "no longer runs session") {
+				return nil
+			}
+			return err
+		},
+		"record Postgres.EndClaimWait": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.EndClaimWait(ctx, tx, "claim-a", "wait-a", "the test", "test", time.Now())
+			return err
 		},
 		"record FlowRepositoriesTx": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := FlowRepositoriesTx(ctx, tx, testpg.Project, time.Now())

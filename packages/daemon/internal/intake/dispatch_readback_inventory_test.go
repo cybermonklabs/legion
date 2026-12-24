@@ -142,6 +142,29 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			variant: "issue-pull-request-attribution-changed", fields: []string{"Seq"}, diverge: seqAlone},
 		{name: "deploy.recorded", eventType: "deploy.recorded", want: "DispatchResultChanged", variant: "deploy-recorded",
 			fields: []string{"Seq"}, diverge: seqAlone},
+		{name: "work.session_requested", eventType: "work.session_requested", want: "SessionRequested",
+			pair: engineEventPair("work.session_requested", 951, map[string]any{"run_epoch": 1, "mode": "a2", "mode_epoch": 2,
+				"record_revision": 3, "decision_id": "d1d1d1d1-0000-4000-8000-000000000001", "request_id": "0b9c6a1e-7c8f-4b2a-9d3e-1f2a3b4c5d6e",
+				"runtime_handle": "rh_0b9c6a1e-7c8f-4b2a-9d3e-1f2a3b4c5d6e", "role": "implementer", "model": nil, "task_id": "t1",
+				"work_label": "the change", "agent_key": nil}),
+			fields: []string{"Seq", "Request.RuntimeHandle"},
+			diverge: storedWith(func(t *testing.T, event map[string]any) {
+				object(t, event, "payload")["runtime_handle"] = "rh_11111111-7c8f-4b2a-9d3e-1f2a3b4c5d6e"
+			})},
+		{name: "work.obligation_opened", eventType: "work.obligation_opened", want: "EngineNews",
+			pair: engineEventPair("work.obligation_opened", 952, map[string]any{"run_epoch": 1, "mode": "a2", "mode_epoch": 2,
+				"record_revision": 4, "obligation_id": "0b0b0b0b-0000-4000-8000-000000000001", "kind": "report", "source_kind": "handoff",
+				"source_id": "h1", "owed_since": "2026-12-24T09:00:00Z"}),
+			fields: []string{"Seq", "ID"},
+			diverge: storedWith(func(t *testing.T, event map[string]any) {
+				object(t, event, "payload")["obligation_id"] = "0b0b0b0b-0000-4000-8000-000000000002"
+			})},
+		{name: "pull_request.finalized", eventType: "pull_request.finalized", want: "EngineNews",
+			pair: engineEventPair("pull_request.finalized", 953, map[string]any{"run_epoch": 1, "mode": "a2", "mode_epoch": 2,
+				"repo": "acme/widgets", "number": 12, "outcome": "merged", "merged_commit": strings.Repeat("a", 40), "base_ref": "main",
+				"protected_base": true, "in_delivery_set": true, "obligation_id": nil}),
+			fields: []string{"Seq", "ID"},
+			diverge: storedWith(func(t *testing.T, event map[string]any) { object(t, event, "payload")["number"] = 13 })},
 	}
 
 	for _, typ := range dispatchFactTypes {
@@ -356,6 +379,25 @@ func inventoryPair(t *testing.T, row inventoryRow) capturedPair {
 		return row.pair(t)
 	}
 	return readBackPair(t, row.variant)
+}
+
+func engineEventPair(eventType string, id int64, payload map[string]any) func(*testing.T) capturedPair {
+	return func(t *testing.T) capturedPair {
+		t.Helper()
+		subject := "notifications.dispatch.issue.ACME-1." + eventType
+		event, err := json.Marshal(map[string]any{"id": id, "issue_key": "ACME-1", "project": "ACME", "seq": 41, "type": eventType,
+			"actor": map[string]string{"kind": "session", "id": "legion-daemon:ACME"}, "notify": true,
+			"created_at": "2026-12-24T09:00:01Z", "payload": payload})
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelope := editedJSON(t, envelopeJSON(t, fmt.Sprintf("dispatch-%d", id), "dispatch", string(event)), func(fields map[string]any) {
+			fields["topic"] = subject
+		})
+		pair := pairOf(t, event, envelope)
+		pair.subject = subject
+		return pair
+	}
 }
 
 func storedWith(edit func(t *testing.T, event map[string]any)) func(*testing.T, capturedPair) ([]byte, []byte) {
