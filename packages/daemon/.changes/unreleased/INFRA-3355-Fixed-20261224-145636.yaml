@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    Under a checker digest, each run of the shared public leak check, for a gh call, a text and a
+    push, has the role-private copy it runs from as its TMPDIR. The check writes its rule files
+    and the parts of the payload under TMPDIR, and gitleaks reads them by path. Before, they were
+    under the role's own TMPDIR, on the issue scratch every role of the pod can write, so another
+    role could change what gitleaks read between the check's write and gitleaks' read. A check run
+    where it was found, with no digest told, keeps the role's TMPDIR.
+time: 2026-12-24T14:56:36Z
+custom:
+    Issue: INFRA-3355

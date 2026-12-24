@@ -135,6 +135,7 @@ func (g *Guard) Text(ctx context.Context, req TextRequest) error {
 	if check.path != "" {
 		if err := g.shared(ctx, what, child{
 			argv:  modeArgv(check.path, "check-public-text", "-"),
+			env:   check.env(),
 			stdin: strings.NewReader(req.Text),
 		}); err != nil {
 			return err

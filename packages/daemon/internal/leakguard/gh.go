@@ -223,13 +223,13 @@ func (g *Guard) GhCall(ctx context.Context, req GhRequest) (GhAnswer, error) {
 
 func (g *Guard) ghGuard(ctx context.Context, check sharedRun, req GhRequest) ([]byte, error) {
 	argv := modeArgv(check.path, "gh-guard", req.Args...)
-	status, printed, err := g.run(ctx, child{argv: argv})
+	status, printed, err := g.run(ctx, child{argv: argv, env: check.env()})
 	if err != nil {
 		return nil, sharedNotRun(WhatGhCall, err, printed)
 	}
 	var buffered []byte
 	if status == checkWantsStdin {
-		if buffered, status, printed, err = g.askAgain(ctx, argv, check.dir, req); err != nil {
+		if buffered, status, printed, err = g.askAgain(ctx, argv, check, req); err != nil {
 			return buffered, err
 		}
 	}
@@ -300,12 +300,12 @@ func readStdin(req GhRequest) ([]byte, error) {
 	return read, nil
 }
 
-func (g *Guard) askAgain(ctx context.Context, argv []string, dir string, req GhRequest) ([]byte, int, string, error) {
+func (g *Guard) askAgain(ctx context.Context, argv []string, check sharedRun, req GhRequest) ([]byte, int, string, error) {
 	buffered, err := readStdin(req)
 	if err != nil {
 		return nil, 0, "", err
 	}
-	file, err := os.CreateTemp(dir, "leakguard-stdin-")
+	file, err := os.CreateTemp(check.dir, "leakguard-stdin-")
 	if err != nil {
 		return buffered, 0, "", &SetupFailure{What: WhatGhCall, Why: "the call's standard input could not be buffered", Err: err}
 	}
@@ -323,10 +323,10 @@ func (g *Guard) askAgain(ctx context.Context, argv []string, dir string, req GhR
 	status, printed, err := g.run(ctx, child{
 		argv:  argv,
 		files: []*os.File{file},
-		env: []string{
+		env: check.env(
 			fmt.Sprintf("PUBLIC_LEAK_CHECK_STDIN=/dev/fd/%d", buffer),
 			"PUBLIC_LEAK_CHECK_STDIN_BUFFERS=1",
-		},
+		),
 	})
 	if err != nil {
 		return buffered, 0, "", sharedNotRun(WhatGhCall, err, printed)
