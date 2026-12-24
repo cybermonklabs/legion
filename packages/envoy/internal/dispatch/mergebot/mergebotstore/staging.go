@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // stagingPassedAtSQL is when staging s's run passed: tested_at, or ended_at for a passing
@@ -242,10 +243,23 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 	if run <= 0 {
 		return false, errors.New("staging run has no identity")
 	}
-	return s.transition(ctx, repo, id, n, 0, func(tx pgx.Tx) (bool, error) {
+	var written []model.Event
+	ok, err := s.transition(ctx, repo, id, n, 0, func(tx pgx.Tx) (bool, error) {
 		tag, err := tx.Exec(ctx, `update merge_bot_staging_pushes set run=$4 where repo=$1 and staging=$2 and n=$3 and run is null and sent_at is not null`, repo, id, n, run)
-		return tag.RowsAffected() == 1, err
+		if err != nil || tag.RowsAffected() != 1 {
+			return false, err
+		}
+		changes, err := stagingQueueChanges(ctx, tx, repo, id, mergebot.QueueBuilding)
+		if err != nil {
+			return false, err
+		}
+		written, err = s.appendQueueChanges(ctx, tx, repo, changes, nil)
+		return err == nil, err
 	})
+	if err == nil && ok {
+		s.publishQueueChanges(written)
+	}
+	return ok, err
 }
 func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (map[string]int, bool, error) {
 	var counts map[string]int
@@ -277,7 +291,8 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 // staging another mode started was built at that mode's group size, so it ends with no landing,
 // and its members are staged again.
 func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int, mode string) (bool, error) {
-	return s.transition(ctx, repo, id, expectPush, expectRun, func(tx pgx.Tx) (bool, error) {
+	var written []model.Event
+	ok, err := s.transition(ctx, repo, id, expectPush, expectRun, func(tx pgx.Tx) (bool, error) {
 		count := 0
 		if verdict == mergebot.StagingCancelledThrice {
 			var err error
@@ -297,8 +312,26 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 				return false, err
 			}
 		}
-		return true, nil
+		state := mergebot.QueueLeft
+		switch verdict {
+		case mergebot.StagingPassed, mergebot.StagingLands:
+			if mode == mergebot.ModeLand {
+				return true, nil
+			}
+		case mergebot.StagingConflict, mergebot.StagingLeaves, mergebot.StagingSplits:
+			state = mergebot.QueueFailed
+		}
+		changes, err := stagingQueueChanges(ctx, tx, repo, id, state)
+		if err != nil {
+			return false, err
+		}
+		written, err = s.appendQueueChanges(ctx, tx, repo, changes, nil)
+		return err == nil, err
 	})
+	if err == nil && ok {
+		s.publishQueueChanges(written)
+	}
+	return ok, err
 }
 
 func (s *Store) Staging(ctx context.Context, repo string, id uuid.UUID) (mergebot.Staging, bool, error) {

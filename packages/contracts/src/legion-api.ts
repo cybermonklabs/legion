@@ -178,6 +178,8 @@ export const LegionWaitEnd = z
       "issue.status_changed",
       "review.ready_changed",
       "evidence.standing_changed",
+      "merge_queue.entry_changed",
+      "issue.close_basis",
       "session.fact_recorded",
     ]),
     id: nonEmptyString.optional(),
@@ -189,15 +191,20 @@ export const LegionWaitEnd = z
       type === "session.fact_recorded"
         ? id === undefined && request_id !== undefined && state !== undefined
         : request_id === undefined && state === undefined,
-    { error: "A session fact needs request_id and state; other waits use id." }
+    { error: "Only session facts use request_id and state, and they require both." }
   )
   .refine(
     ({ type, id }) =>
-      type === "work.obligation_opened" || type === "session.fact_recorded" || id !== undefined,
+      type === "issue.close_basis"
+        ? id === undefined
+        : type === "work.obligation_opened" ||
+          type === "merge_queue.entry_changed" ||
+          type === "session.fact_recorded" ||
+          id !== undefined,
     {
       path: ["id"],
       message:
-        "For ask.answered, supply the ask ID. For issue.status_changed, supply the child issue key. For review or evidence events, supply the Dispatch record ID.",
+        "For ask.answered, supply the ask ID. For issue.status_changed, supply the child issue key. For review or evidence events, supply the Dispatch record ID. Close basis takes no selector.",
     }
   );
 

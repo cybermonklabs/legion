@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -119,14 +120,16 @@ func (r rankRow) rank() mergewindow.DeliveryRank {
 }
 
 type leftOutRow struct {
-	Number       int     `json:"number"`
-	Head         string  `json:"head,omitempty"`
-	Rank         rankRow `json:"rank"`
-	Reason       string  `json:"reason"`
-	Check        string  `json:"check,omitempty"`
-	Behind       int     `json:"behind,omitempty"`
-	Fact         string  `json:"fact,omitempty"`
-	OwnReadiness string  `json:"own_readiness,omitempty"`
+	Number       int                     `json:"number"`
+	Head         string                  `json:"head,omitempty"`
+	Rank         rankRow                 `json:"rank"`
+	Reason       string                  `json:"reason"`
+	Check        string                  `json:"check,omitempty"`
+	Behind       int                     `json:"behind,omitempty"`
+	Fact         string                  `json:"fact,omitempty"`
+	OwnReadiness string                  `json:"own_readiness,omitempty"`
+	Failing      []string                `json:"failing,omitempty"`
+	Refusals     []mergebot.CheckRefusal `json:"refusals,omitempty"`
 }
 
 type verdictRow struct {
@@ -205,7 +208,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	leftOut := make([]leftOutRow, len(g.LeftOut))
 	for k, l := range g.LeftOut {
 		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check,
-			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness, Failing: l.Failing, Refusals: l.Refusals}
 	}
 	verdicts := make([]verdictRow, len(g.Verdicts))
 	for k, v := range g.Verdicts {
@@ -225,11 +228,20 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		if err != nil {
 			return false, err
 		}
-		recorded, err = s.broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: GroupRecordedEventType,
+		var previous mergebot.Group
+		if len(groups) != 0 {
+			previous = groups[0]
+		}
+		recorded, err = s.appendQueueChanges(ctx, tx, g.Repo, groupQueueChanges(previous, g), projects)
+		if err != nil {
+			return false, err
+		}
+		telemetry, err := s.broker.AppendOnProjects(ctx, tx, projects, model.Event{Type: GroupRecordedEventType,
 			Actor: model.Actor{Kind: "system", ID: "merge-bot"}, Payload: groupRecordedPayloadOf(g)})
 		if err != nil {
 			return false, fmt.Errorf("record group of %s: %w", g.Repo, err)
 		}
+		recorded = append(recorded, telemetry...)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err
@@ -259,7 +271,7 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))
 	for k, l := range leftOut {
 		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check,
-			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness, Failing: l.Failing, Refusals: l.Refusals}
 	}
 	if len(verdicts) > 0 {
 		g.Verdicts = make([]mergebot.WindowVerdict, len(verdicts))
@@ -320,33 +332,64 @@ func (s *Store) DayGroups(ctx context.Context, repo string, day time.Time) ([]me
 }
 
 func (s *Store) RecordOutcomes(ctx context.Context, outcomes []mergebot.Outcome) error {
-	if len(outcomes) == 0 {
-		return nil
-	}
-	var (
-		repos, heads, kinds, groupSHAs, groupIDs, tests []string
-		numbers                                         []int
-		ended                                           []time.Time
-		runs                                            []int64
-	)
-	for _, o := range outcomes {
-		groupID := ""
-		if o.GroupID != uuid.Nil {
-			groupID = o.GroupID.String()
+	for _, outcome := range outcomes {
+		if err := s.recordOutcome(ctx, outcome); err != nil {
+			return err
 		}
-		repos, numbers, heads, kinds = append(repos, o.Repo), append(numbers, o.Number), append(heads, o.Head), append(kinds, o.Kind)
-		ended, groupSHAs, groupIDs = append(ended, o.At), append(groupSHAs, o.GroupSHA), append(groupIDs, groupID)
-		runs, tests = append(runs, o.Run), append(tests, o.Test)
 	}
-	_, err := s.pool.Exec(ctx, `
-		insert into merge_bot_outcomes (repo, number, head, kind, ended_at, group_sha, group_id, run, test)
-		select repo, number, head, kind, ended_at, nullif(group_sha, ''), nullif(group_id, '')::uuid, nullif(run, 0), nullif(test, '')
-		from unnest($1::text[], $2::integer[], $3::text[], $4::text[], $5::timestamptz[], $6::text[], $7::text[], $8::bigint[], $9::text[])
-			with ordinality as o(repo, number, head, kind, ended_at, group_sha, group_id, run, test, k)
-		order by k
-		on conflict (repo, number, head) do nothing`,
-		repos, numbers, heads, kinds, ended, groupSHAs, groupIDs, runs, tests)
-	return err
+	return nil
+}
+
+func (s *Store) recordOutcome(ctx context.Context, o mergebot.Outcome) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var group any
+	if o.GroupID != uuid.Nil {
+		group = o.GroupID
+	}
+	tag, err := tx.Exec(ctx, `insert into merge_bot_outcomes (repo,number,head,kind,ended_at,group_sha,group_id,run,test)
+		values ($1,$2,$3,$4,$5,nullif($6,''),$7,nullif($8,0),nullif($9,''))
+		on conflict (repo,number,head) do nothing`,
+		o.Repo, o.Number, o.Head, o.Kind, o.At, o.GroupSHA, group, o.Run, o.Test)
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	if err := delivery.LockPullRequestHead(ctx, tx, o.Repo, o.Number); err != nil {
+		return err
+	}
+	var merged, journalled bool
+	if err := tx.QueryRow(ctx, `select
+		exists(select from pull_request_heads where lower(repo)=lower($1) and number=$2 and head_sha=$3 and state='merged'),
+		exists(select from merge_bot_merges m, jsonb_array_elements(m.layers) l
+			where m.repo=$1 and m.confirmed_at is not null and l->'number'=to_jsonb($2::integer) and l->>'head'=$3)`,
+		o.Repo, o.Number, o.Head).Scan(&merged, &journalled); err != nil {
+		return err
+	}
+	if journalled || (merged && o.Kind != mergebot.OutcomeLanded) {
+		return tx.Commit(ctx)
+	}
+	state := mergebot.QueueMerged
+	var changes []model.Event
+	if o.Kind != mergebot.OutcomeLanded {
+		state = mergebot.QueueLeft
+		changes, err = delivery.FinalizeQueueDeparture(ctx, tx, s.broker, o.Repo, o.Number, o.Head)
+		if err != nil {
+			return err
+		}
+	}
+	queue, err := s.appendQueueChanges(ctx, tx, o.Repo, []queueChange{{number: o.Number, head: o.Head, state: state}}, nil)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.publishQueueChanges(changes)
+	s.publishQueueChanges(queue)
+	return nil
 }
 
 const outcomeSelect = `select repo, number, head, kind, ended_at, coalesce(group_sha, ''),

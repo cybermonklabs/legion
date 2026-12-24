@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -237,6 +238,9 @@ func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL stri
 		return false, err
 	}
 	defer tx.Rollback(ctx)
+	if err := delivery.LockPullRequestHead(ctx, tx, row.repo, row.number); err != nil {
+		return false, err
+	}
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(row.issue)); err != nil {
 		return false, err
 	}
@@ -246,6 +250,11 @@ func (c *Closer) recordClose(ctx context.Context, row candidate, commentURL stri
 	}
 	if tag.RowsAffected() == 0 {
 		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `update pull_request_heads set checked_at=null
+		where repo=$1 and number=$2 and state='open' and issue_key=$3 and read_via is null`,
+		row.repo, row.number, row.issue); err != nil {
+		return false, err
 	}
 	event, err := c.broker.Append(ctx, tx, model.Event{
 		IssueKey: &row.issue, Type: PullRequestClosedEventType,

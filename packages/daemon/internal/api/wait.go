@@ -79,6 +79,9 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 	err = store.TransactWith(r.Context(), s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		engineOwned, err = record.EngineOwnsIssue(ctx, tx, held.Issue)
+		if err == nil && !engineOwned && (req.WaitID != "" || req.EndsOn != nil) {
+			_, engineOwned, err = record.LiveSessionAttemptForClaim(ctx, tx, string(held.Token))
+		}
 		if err != nil || engineOwned {
 			return err
 		}
@@ -95,7 +98,7 @@ func (s *server) wait(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.WaitID != "" || req.EndsOn != nil {
-		s.refuseBadBody(w, r, errors.New("waitId and endsOn are only valid for A2 waits"))
+		s.refuseBadBody(w, r, errors.New("waitId and endsOn require a current engine attempt"))
 		return
 	}
 	if !found {

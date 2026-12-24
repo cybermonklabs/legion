@@ -50,7 +50,7 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutNotJudged}},
 		{"a failed before_merge result of its issue", func(_ *mergewindow.PullRequest, in *mergebot.Input) {
 			in.Results[7] = mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}}
-		}, mergebot.LeftOut{Reason: mergebot.LeftOutIssueResultsNotPassed}},
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutIssueResultsNotPassed, Failing: []string{"c-ready"}}},
 		{"the results of its issue were not read", func(_ *mergewindow.PullRequest, in *mergebot.Input) {
 			in.Results[7] = mergebot.IssueResults{}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: "issue_results"}},
@@ -153,7 +153,7 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 			in := botInput([]mergewindow.PullRequest{readyPull(7, 1)}, 50)
 			row.change(&in.Snapshot.PullRequests[0], &in)
 			g := mergebot.Build(in)
-			if row.want == (mergebot.LeftOut{}) {
+			if row.want.Reason == "" {
 				if members := botMembers(g); len(members) != 1 || members[0] != 7 || len(g.LeftOut) != 0 {
 					t.Fatalf("the group holds %v and leaves out %+v, want #7 and nothing left out", members, g.LeftOut)
 				}
@@ -277,7 +277,7 @@ func TestMergeBotReadyRecordsEveryCodeOnce(t *testing.T) {
 		{Number: 23, Reason: mergebot.LeftOutCheckNotPassed, Check: "legion-verdict"},
 		{Number: 24, Reason: mergebot.LeftOutNotMergeable},
 		{Number: 26, Reason: mergebot.LeftOutDraft},
-		{Number: 27, Reason: mergebot.LeftOutIssueResultsNotPassed},
+		{Number: 27, Reason: mergebot.LeftOutIssueResultsNotPassed, Failing: []string{"c-ready"}},
 		{Number: 31, Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactReviews},
 		{Number: 25, Reason: mergebot.LeftOutHeld},
 		{Number: 28, Reason: mergebot.LeftOutWaitsForLayer, Behind: 41},
@@ -331,7 +331,7 @@ func TestMergeBotUsesTheWindowsApprovalCheckAndStillRequiresStrictSuccesses(t *t
 			p.SuccessfulChecks = append(p.SuccessfulChecks, check.Name)
 			row.change(p)
 			g := mergebot.Build(in)
-			if row.want == (mergebot.LeftOut{}) {
+			if row.want.Reason == "" {
 				if members := botMembers(g); len(members) != 1 || members[0] != 7 || len(g.LeftOut) != 0 {
 					t.Fatalf("the group holds %v and leaves out %+v, want #7 with no reviews", members, g.LeftOut)
 				}

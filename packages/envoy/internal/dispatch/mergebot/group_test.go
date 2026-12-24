@@ -217,3 +217,26 @@ func TestBuildRecordsTheJudgedHeadOnEachLeftOutRow(t *testing.T) {
 		}
 	})
 }
+
+func TestALeftOutMemberNamesItsFailingChecks(t *testing.T) {
+	first, second := readyPull(7, 1), readyPull(10, 2)
+	in := botInput([]mergewindow.PullRequest{first, second}, 2)
+	in.Results[first.Number] = mergebot.IssueResults{Read: true, Failing: []string{"attester_missing", "tests"}}
+	in.Results[second.Number] = mergebot.IssueResults{Read: true, Failing: []string{"foreign-check"}}
+
+	group := mergebot.Build(in)
+	if len(group.LeftOut) != 2 || len(group.Members) != 0 {
+		t.Fatalf("members = %+v, left out = %+v", group.Members, group.LeftOut)
+	}
+	for i, want := range [][]string{{"attester_missing", "tests"}, {"foreign-check"}} {
+		row := group.LeftOut[i]
+		if row.Reason != mergebot.LeftOutIssueResultsNotPassed || !reflect.DeepEqual(row.Failing, want) {
+			t.Fatalf("left out #%d = %+v; want failing checks %v", row.Number, row, want)
+		}
+	}
+	in.Results[first.Number] = mergebot.IssueResults{Read: true}
+	group = mergebot.Build(in)
+	if len(group.Members) != 1 || group.Members[0].Number != first.Number {
+		t.Fatalf("clearing the failed checks did not admit only #%d: %+v", first.Number, group)
+	}
+}

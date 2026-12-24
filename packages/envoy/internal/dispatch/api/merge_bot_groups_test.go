@@ -105,3 +105,35 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?"+bad.query, nil, "alice"), http.StatusBadRequest, bad.code)
 	}
 }
+
+func TestPublicQueueViewKeepsExactRefusalsOnTheirIssue(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	seedPeople(t, database, "alice", "bob")
+	createTestProject(t, handler, "PRIV")
+	seedExec(t, database, "a private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
+	at := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	const secretCheck = "unique-private-check"
+	const request = "00000000-0000-4000-8000-000000000071"
+	g := mergebot.Group{Repo: "example/project", ID: uuid.Must(uuid.NewV7()), PassAt: at,
+		Judgement: storetest.Judgement(t, database.Pool, at), Mode: mergebot.ModePrint,
+		LeftOut: []mergebot.LeftOut{{Number: 71, Head: strings.Repeat("a", 40),
+			Rank:   mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-71", Project: "PRIV"},
+			Reason: mergebot.LeftOutIssueResultsNotPassed, Failing: []string{secretCheck},
+			Refusals: []mergebot.CheckRefusal{{CheckID: secretCheck, Reason: "the check failed", RequestID: request}},
+		}}}
+	if ok, err := mergebotstore.New(database.Pool).RecordGroup(t.Context(), g); err != nil || !ok {
+		t.Fatalf("record private refusal: %t %v", ok, err)
+	}
+	for _, login := range []string{"alice", "bob"} {
+		answer := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/groups?repo=example/project&day=2026-12-07", nil, login)
+		if answer.Code != http.StatusOK || strings.Contains(answer.Body.String(), secretCheck) || strings.Contains(answer.Body.String(), request) {
+			t.Fatalf("%s read private check/request detail: HTTP %d: %s", login, answer.Code, answer.Body)
+		}
+		var got mergeBotGroupsV2
+		if err := json.Unmarshal(answer.Body.Bytes(), &got); err != nil || len(got.Groups) != 1 ||
+			len(got.Groups[0].LeftOut) != 1 || got.Groups[0].LeftOut[0].Reason != "issue_results_not_passed" {
+			t.Fatalf("ordinary queue telemetry lost: %s (%v)", answer.Body, err)
+		}
+	}
+}

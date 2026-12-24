@@ -122,7 +122,8 @@ func (w *workflowRuntime) applySequencedEngineEvent(ctx context.Context, wire []
 	case *engineevent.WorkObligationOpenedEngine, *engineevent.ReviewReadyChangedEngine,
 		*engineevent.EvidenceStandingChangedEngine, *engineevent.AskAnsweredEngine,
 		*engineevent.IssueStatusChangedEngine, *engineevent.WorkSessionCancelledEngine,
-		*engineevent.WorkSessionCancelDeliveredEngine:
+		*engineevent.WorkSessionCancelDeliveredEngine, *engineevent.MergeQueueEntryChangedEngine,
+		*engineevent.IssueCloseBasisEngine:
 		w.signalEngineWait()
 	case *engineevent.SessionFactRecordedEngine:
 		if event.Mode == "a2" && fact.Payload.RequestID != nil {
@@ -182,7 +183,8 @@ func applyEngineFeedEvent(ctx context.Context, pool store.TxPool, project string
 		*engineevent.WorkObligationCancelledEngine, *engineevent.ReviewReadyChangedEngine,
 		*engineevent.EvidenceStandingChangedEngine, *engineevent.SessionFactRecordedEngine,
 		*engineevent.AskAnsweredEngine, *engineevent.WorkSessionCancelledEngine,
-		*engineevent.WorkSessionCancelDeliveredEngine, *engineevent.WorkReportRecordedEngine:
+		*engineevent.WorkSessionCancelDeliveredEngine, *engineevent.WorkReportRecordedEngine,
+		*engineevent.MergeQueueEntryChangedEngine, *engineevent.IssueCloseBasisEngine:
 	default:
 		return event, nil
 	}
@@ -203,6 +205,10 @@ func projectEngineEvent(ctx context.Context, tx pgx.Tx, event intake.EngineEvent
 		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.RoundID)
 	case *engineevent.EvidenceStandingChangedEngine:
 		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.EvidenceID)
+	case *engineevent.MergeQueueEntryChangedEngine:
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, fact.Payload.EntryID)
+	case *engineevent.IssueCloseBasisEngine:
+		return record.PutEngineWaitSignal(ctx, tx, issue, event.Type, "")
 	case *engineevent.SessionFactRecordedEngine:
 		if event.Mode != "a2" || fact.Payload.RequestID == nil {
 			return nil
