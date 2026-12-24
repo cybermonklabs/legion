@@ -649,7 +649,7 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 		}
 		row = claimRow(id)
 	}
-	attempt := func(what string) outboxPublish {
+	attempt := func(what, want string) outboxPublish {
 		t.Helper()
 		_, before := publisher.snapshot()
 		err := runner.deliverHeld(ctx, row, held)
@@ -661,6 +661,9 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 			t.Fatalf("%s sent %d publishes, want one", what, len(delivered)-len(before))
 		}
 		published := delivered[len(before)]
+		if published.message != want {
+			t.Fatalf("%s published %q, want %q", what, published.message, want)
+		}
 		if baseKey := record.OutboxPublishKey(row.ID, row.CreatedAt); !strings.HasPrefix(published.key, baseKey+":") {
 			t.Fatalf("%s went under key %q, want a new key derived from %s", what, published.key, baseKey)
 		}
@@ -672,8 +675,9 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	}
 
 	refuseWorkerNotices(t, runner.pool, 1)
-	first := attempt("the first attempt")
-	again := attempt("the attempt that composes the same text")
+	wantLaunched := held.message + live.ReviewContract(false)
+	first := attempt("the first attempt", wantLaunched)
+	again := attempt("the attempt that composes the same text", wantLaunched)
 	if again.message != first.message || again.key != first.key {
 		t.Fatalf("the attempt that composes the same text went under key %q, want the first attempt's %q", again.key, first.key)
 	}
@@ -714,9 +718,11 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 		t.Fatalf("the fresh row sent %d notices to the relaunched reviewer, want one", after-before)
 	}
 	atMovedHead := delivered[len(delivered)-1]
+	approveAtMoved := (supervise.Claim{Role: claim.RoleReviewer, ReviewLaunchHead: moved}).ReviewContract(false)
+	wantMoved := held.message + approveAtMoved
 	if atMovedHead.holder != live.Session || atMovedHead.key == first.key ||
-		!strings.Contains(atMovedHead.message, moved) || strings.Contains(atMovedHead.message, launched) {
-		t.Fatalf("the reviewer at the moved head got %+v, want one notice under a new key naming only the moved head", atMovedHead)
+		atMovedHead.message != wantMoved || strings.Contains(atMovedHead.message, launched) {
+		t.Fatalf("the reviewer at the moved head got %+v, want one notice for %s under a new key with %q", atMovedHead, live.Session, wantMoved)
 	}
 	if notices := eventsOfKind(workerLane(t, runner.pool), workerevent.Notice); len(notices) != 2 ||
 		notices[0].TextSHA256 != wantFirstNotice || notices[1].TextSHA256 != workerevent.TextDigest(atMovedHead.message) {
@@ -724,19 +730,19 @@ func TestAHeldMessageWhoseTextChangedIsPublishedUnderANewKey(t *testing.T) {
 	}
 	publisher.holdBy(func() string { return "ses-another" })
 	row = leasedOutboxRow(t, runner.pool, runner.records, mustOutboxRow(t, row.Issue, payload, time.Now()))
-	previous := attempt("an outstanding notice of the moved head")
+	previous := attempt("an outstanding notice of the moved head", wantMoved)
 	held.message = "hold the workspace until the merge forward lands"
 	replace("the attempt whose text changed")
-	changed := attempt("the attempt whose text changed")
+	changed := attempt("the attempt whose text changed", held.message+approveAtMoved)
 	if changed.message == previous.message || changed.key == previous.key {
 		t.Fatalf("the attempt whose text changed went under key %q after the previous key %q, want a new key for its new text",
 			changed.key, previous.key)
 	}
 	sup.deps.CommentReviews = true
-	replace("the attempt with a new reviewer contract")
-	comment := attempt("the attempt with a new reviewer contract")
-	if comment.key == changed.key || !strings.Contains(comment.message, "Submit each review as a `COMMENT`") {
-		t.Fatalf("the new reviewer contract went under key %q with the previous attempt's key %q, want a new key and the comment contract",
-			comment.key, changed.key)
+	replace("the attempt in comment mode")
+	wantComment := held.message + "\n\n" + reviewround.LaunchHeadLabel + ": " + moved + "."
+	comment := attempt("the attempt in comment mode", wantComment)
+	if comment.key == changed.key {
+		t.Fatalf("dropping the approve contract without changing the held body or head reused key %q, want a new key", comment.key)
 	}
 }

@@ -33,35 +33,57 @@ func TestTheLastSentenceOfEachTaskTheReviewerIsSentIsTheDaemons(t *testing.T) {
 		before     = "Continue Workflow. Issue: LEGION-208. Phase: reviewing. Pull request: acme/widgets#118."
 	)
 	for _, tc := range []struct {
-		name    string
-		payload string
-		task    string
+		name        string
+		payload     string
+		body        string
+		roundCommit string
 	}{
 		{
 			name:    "a task an earlier release queued, its reason ending in that release's two sentences",
-			task:    before + " Reason: Retry as requested. " + reviewround.CommitLabel + ": " + unreviewed + ". Review entry: 2.",
+			body:    before + " Reason: Retry as requested. " + reviewround.CommitLabel + ": " + unreviewed + ". Review entry: 2.",
 			payload: `{"op":"start","tree":"LEGION-208","role":"reviewer","task":%q,"generation":1,"phase":"reviewing","entry":2,"needsSlot":true}`,
 		},
 		{
-			name:    "a task of this release naming its round",
-			task:    before + reviewround.RoundSentence(reviewed),
-			payload: `{"op":"start","tree":"LEGION-208","role":"reviewer","task":%q,"generation":1,"phase":"reviewing","entry":2,"needsSlot":true,"roundNamed":true}`,
+			name:        "a task of this release naming its round",
+			body:        before,
+			roundCommit: reviewed,
+			payload:     `{"op":"start","tree":"LEGION-208","role":"reviewer","task":%q,"generation":1,"phase":"reviewing","entry":2,"needsSlot":true,"roundNamed":true}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			named := strings.Contains(tc.payload, `"roundNamed":true`)
-			begins, sentence := tc.task, reviewround.RoundSentence("")
+			named := tc.roundCommit != ""
+			lastReviewed := tc.roundCommit
+			if !named {
+				lastReviewed = "none"
+			}
+			sentence := " " + reviewround.CommitLabel + ": " + lastReviewed + "."
+			task := tc.body
 			if named {
-				begins, sentence, _ = reviewround.Split(tc.task)
+				task += sentence
 			}
-			prompt, stored := sentToTheReviewer(t, strings.Replace(tc.payload, "%q", jsonString(t, tc.task), 1))
-			want := begins + reviewround.Contract("", false) + sentence
-			if prompt != want {
-				t.Fatalf("the reviewer's agent is sent %q, want %q with the contract before the last sentence", prompt, want)
+			prompt, stored := sentToTheReviewer(t, strings.Replace(tc.payload, "%q", jsonString(t, task), 1))
+			rest, hasBody := strings.CutPrefix(prompt, tc.body)
+			ending := reviewround.Contract("", false) + sentence
+			guidance, hasEnding := strings.CutSuffix(rest, ending)
+			if !hasBody || !hasEnding {
+				t.Fatalf("the reviewer is sent %q, want the unchanged body %q followed by guidance and ending in %q", prompt, tc.body, ending)
 			}
-			if stored.Task != tc.task || stored.RoundNamed != named {
+			headings := []string{"Task decisions.", "Working copy.", "Handoff.", "Wait.", "First commit.", "CI retry.", "Verify neutral cleanup."}
+			text, separated := strings.CutPrefix(guidance, "\n\n")
+			sections := strings.Split(text, "\n\n")
+			if !separated || len(sections) != len(headings) || strings.Contains(guidance, reviewround.CommitLabel+": ") ||
+				!strings.HasSuffix(guidance, "decides which results still apply.") {
+				t.Fatalf("between the task and the review contract, got %q, want only the review phase guidance", guidance)
+			}
+			for i, heading := range headings {
+				body, found := strings.CutPrefix(sections[i], "**"+heading+"** ")
+				if !found || strings.TrimSpace(body) == "" {
+					t.Fatalf("guidance section %d is %q, want instructions under %q", i+1, sections[i], heading)
+				}
+			}
+			if stored.Task != task || stored.RoundNamed != named {
 				t.Fatalf("the claim holds the reviewer's delivery %q with the fact %v, want %q as queued with the fact %v",
-					stored.Task, stored.RoundNamed, tc.task, named)
+					stored.Task, stored.RoundNamed, task, named)
 			}
 		})
 	}
