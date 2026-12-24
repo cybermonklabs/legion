@@ -3,6 +3,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "config",
     srcs = [
+        "actor_pilot.go",
+        "actor_registrars.go",
         "config.go",
         "edge.go",
         "nats.go",
@@ -22,6 +24,7 @@ go_library(
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/identity/google",
         "//packages/envoy/internal/cipher/leasetime",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/oauthstore",
@@ -51,6 +54,8 @@ go_test(
     name = "config_test",
     size = "small",  # keep
     srcs = [
+        "actor_pilot_test.go",
+        "actor_registrars_test.go",
         "config_test.go",
         "edge_test.go",
         "file_refusal_test.go",

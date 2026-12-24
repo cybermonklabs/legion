@@ -16,6 +16,7 @@ import (
 	"time"
 
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"golang.org/x/oauth2"
 	"google.golang.org/grpc"
 )
 
@@ -30,7 +31,6 @@ func TestActorVolumeIssuerRefusesWrongPeerAndOwnership(t *testing.T) {
 	actor := &ateapi.Actor{Metadata: &ateapi.ResourceMetadata{Name: "issue-a", Atespace: "legion-example", Uid: "actor-a"},
 		Status: &ateapi.ActorStatus{ExternalVolumes: []*ateapi.ActorExternalVolume{{ExternalVolume: &ateapi.ObjectRef{Name: "data", Atespace: "legion-example"}}}}}
 	dir := t.TempDir()
-	token := filepath.Join(dir, "token")
 	ca := filepath.Join(dir, "issuer-ca.pem")
 	write := func(file string, body []byte) {
 		t.Helper()
@@ -54,20 +54,27 @@ func TestActorVolumeIssuerRefusesWrongPeerAndOwnership(t *testing.T) {
 	defer issuer.Close()
 	cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuer.Certificate().Raw})
 	write(ca, cert)
-	write(token, []byte("first\n"))
-	client, err := NewVolumeClaimClient(issuer.URL+"/v1/actor-claims", token, ca, volumeControl{})
+	token := &oauth2.Token{AccessToken: "first"}
+	source := oauth2.StaticTokenSource(token)
+	if err := checkVolumeIssuerOrigin(issuer.URL, issuer.URL+"/"); err == nil {
+		t.Fatal("issuer accepted an audience different from its exact origin")
+	}
+	if err := checkVolumeIssuerOrigin(issuer.URL+"/v1/actor-claims", issuer.URL+"/v1/actor-claims"); err == nil {
+		t.Fatal("issuer accepted an origin with a path")
+	}
+	client, err := volumeClaimClient(issuer.URL, ca, volumeControl{}, source)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if claim, err := client.StartTokenClaim(t.Context(), actor); err != nil || claim.ClaimName != "actor-test" {
 		t.Fatalf("trusted claim = %+v, %v", claim, err)
 	}
-	write(token, []byte("rotated\n"))
+	token.AccessToken = "rotated"
 	if _, err := client.StartTokenClaim(t.Context(), actor); err != nil {
 		t.Fatal(err)
 	}
 	if len(seen) != 2 || seen[0] != "Bearer first" || seen[1] != "Bearer rotated" {
-		t.Fatalf("projected credential was not reread: received %d requests", len(seen))
+		t.Fatalf("claims did not use the current identity token: received %d requests", len(seen))
 	}
 	owner = "actor-other"
 	if _, err := client.StartTokenClaim(t.Context(), actor); err == nil {
@@ -78,7 +85,7 @@ func TestActorVolumeIssuerRefusesWrongPeerAndOwnership(t *testing.T) {
 		t.Fatal("foreign volume claim accepted")
 	}
 	write(ca, newTestServingCA(t))
-	wrongRoots, err := NewVolumeClaimClient(issuer.URL+"/v1/actor-claims", token, ca, volumeControl{})
+	wrongRoots, err := volumeClaimClient(issuer.URL, ca, volumeControl{}, source)
 	if err != nil {
 		t.Fatal(err)
 	}

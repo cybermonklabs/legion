@@ -522,6 +522,9 @@ func routes() []apiRoute {
 		// registration of a later generation stays live. The caller authenticates as at the
 		// registration. Mounted only when the broker runs its OAuth provider.
 		{http.MethodPost, "/v1/oauth/exchange/pane-sessions/release", public((*server).releasePaneSession)},
+		{http.MethodPost, "/v1/oauth/exchange/actor-bindings", bounded(wire.OAuthDeadline, serviceAuth((*server).registerActorBinding))},
+		{http.MethodPost, "/v1/oauth/exchange/actor-bindings/end", bounded(wire.OAuthDeadline, serviceAuth((*server).endActorBinding))},
+		{http.MethodPost, "/v1/oauth/exchange/actor-bindings/{id}/renew", bounded(wire.OAuthDeadline, public((*server).renewActorBinding))},
 		// Extend the calling session's lease.
 		{http.MethodPost, "/v1/enrollments/{id}/renew", renewAuth((*server).renewEnrollment)},
 		// Describe the caller's enrollment, pending requests and live grants.

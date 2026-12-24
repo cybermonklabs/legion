@@ -47,6 +47,10 @@ type Token struct {
 	TokenType           string
 	Expiry              time.Time
 	CredentialID        string
+	BindingID           string
+	BindingGeneration   int64
+	Owner               string
+	BindingKind         string
 	CredentialExpiresAt time.Time
 	Scope               string
 	ApproveRequest      *ApproveRequest
@@ -163,6 +167,7 @@ type Client struct {
 	actor                Source
 	session              string
 	file                 *tokenFile
+	bootstrap            *actorBootstrap
 	projects             string
 	noLauncherCredential bool
 	scope                string
@@ -497,7 +502,7 @@ func (c *Client) logAt(ctx context.Context, level slog.Level, message string, ar
 	if c.log == nil {
 		return
 	}
-	c.log.Log(ctx, level, message, append([]any{"broker", c.brokerURL, "identity", c.subject.Describe()}, args...)...)
+	c.log.Log(ctx, level, message, append([]any{"broker", c.brokerURL, "identity", c.identityDescription()}, args...)...)
 }
 
 func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
@@ -512,6 +517,9 @@ func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
 }
 
 func (c *Client) trade(ctx context.Context) (*Token, error) {
+	if c.bootstrap != nil {
+		return c.tradeActor(ctx)
+	}
 	subject, subjectType, err := c.subject.Token(ctx)
 	if err != nil {
 		return nil, err
@@ -567,6 +575,10 @@ type tokenAnswer struct {
 	ExpiresIn           json.Number `json:"expires_in"`
 	RefreshToken        string      `json:"refresh_token"`
 	CredentialID        string      `json:"credential_id"`
+	BindingID           string      `json:"binding_id"`
+	BindingGeneration   int64       `json:"binding_generation"`
+	Owner               string      `json:"owner"`
+	BindingKind         string      `json:"binding_kind"`
 	CredentialExpiresAt string      `json:"credential_expires_at"`
 	Scope               string      `json:"scope"`
 	ApproveRequest      *struct {
@@ -581,20 +593,28 @@ type tokenAnswer struct {
 }
 
 func (c *Client) post(ctx context.Context, form url.Values) (*Token, error) {
-	body, shown, err := c.send(ctx, form)
+	return c.postAt(ctx, c.brokerURL, TokenPath, "", form)
+}
+
+func (c *Client) postAt(ctx context.Context, origin cipheraddr.Address, path, assertion string, form url.Values) (*Token, error) {
+	body, shown, err := c.sendAt(ctx, origin, path, assertion, form)
 	if err != nil {
 		return nil, err
 	}
 	var answer tokenAnswer
 	if err := json.Unmarshal(body, &answer); err != nil {
-		return nil, c.notJSON(shown, err)
+		return nil, notJSON(origin, shown, err)
 	}
 	return c.read(shown, answer)
 }
 
 func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, error) {
-	endpoint := c.brokerURL.Raw() + TokenPath
-	shown := c.brokerURL.Call(endpoint)
+	return c.sendAt(ctx, c.brokerURL, TokenPath, "", form)
+}
+
+func (c *Client) sendAt(ctx context.Context, origin cipheraddr.Address, path, assertion string, form url.Values) ([]byte, string, error) {
+	endpoint := origin.Raw() + path
+	shown := origin.Call(endpoint)
 	if _, outage := c.outageLeft(c.now()); outage != nil {
 		return nil, shown, outage
 	}
@@ -602,9 +622,12 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, shown, c.brokerURL.Error(err)
+		return nil, shown, origin.Error(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if assertion != "" {
+		req.Header.Set(ActorBootstrapHeader, assertion)
+	}
 	if c.userAgent != "" {
 		req.Header.Set("User-Agent", c.userAgent)
 	}
@@ -615,26 +638,26 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	proofed := redirects.Refused(&http.Client{Transport: NewDPoPTransport(c.key, base), Timeout: c.http.Timeout})
 	resp, err := proofed.Do(req)
 	if err != nil {
-		return nil, shown, fmt.Errorf("trade %s at %s: %w", c.subject.Describe(), shown, c.brokerURL.Error(err))
+		return nil, shown, fmt.Errorf("trade %s at %s: %w", c.identityDescription(), shown, origin.Error(err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return nil, shown, fmt.Errorf("read the broker's answer from %s: %w", shown, c.brokerURL.Error(err))
+		return nil, shown, fmt.Errorf("read the broker's answer from %s: %w", shown, origin.Error(err))
 	}
 	var answer tokenAnswer
 	if err := json.Unmarshal(body, &answer); err != nil && resp.StatusCode/100 == 2 {
-		return nil, shown, c.notJSON(shown, err)
+		return nil, shown, notJSON(origin, shown, err)
 	}
 	if resp.StatusCode/100 != 2 {
 		if resp.StatusCode/100 == 4 && answer.Error != "" {
-			return nil, shown, c.brokerURL.Error(newRefusedError(refusedIdentity(c.subject), resp.StatusCode, answer.Error, answer.ErrorDescription))
+			return nil, shown, origin.Error(newRefusedError(refusedIdentity(c.subject), resp.StatusCode, answer.Error, answer.ErrorDescription))
 		}
 		if resp.StatusCode/100 == 5 {
 			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer)
 		}
 		sentence := fmt.Sprintf("the broker at %s answered HTTP %d", shown, resp.StatusCode)
-		return nil, shown, &quotingError{sentence + " " + c.brokerURL.Words(answer.Error), withCode(sentence, answer.Error)}
+		return nil, shown, &quotingError{sentence + " " + origin.Words(answer.Error), withCode(sentence, answer.Error)}
 	}
 	return body, shown, nil
 }
@@ -665,9 +688,9 @@ func (e *quotingError) Error() string { return e.text }
 
 // notJSON is the failure of an answer the decoder could not read: err, the decoder's error, quotes
 // the value it could not read, which is the answer's own text.
-func (c *Client) notJSON(shown string, err error) *quotingError {
+func notJSON(origin cipheraddr.Address, shown string, err error) *quotingError {
 	sentence := fmt.Sprintf("the broker's answer from %s is not JSON", shown)
-	return &quotingError{sentence + ": " + c.brokerURL.Words(err.Error()), sentence + "; the decoder's error, which quotes it, is not printed"}
+	return &quotingError{sentence + ": " + origin.Words(err.Error()), sentence + "; the decoder's error, which quotes it, is not printed"}
 }
 
 // withCode is sentence followed by code, the error member of the broker's answer, where it is a
@@ -808,11 +831,15 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 	}
 	now := c.now()
 	token := &Token{
-		AccessToken:  answer.AccessToken,
-		TokenType:    answer.TokenType,
-		Expiry:       now.Add(time.Duration(seconds) * time.Second),
-		CredentialID: answer.CredentialID,
-		Scope:        answer.Scope,
+		AccessToken:       answer.AccessToken,
+		TokenType:         answer.TokenType,
+		Expiry:            now.Add(time.Duration(seconds) * time.Second),
+		CredentialID:      answer.CredentialID,
+		BindingID:         answer.BindingID,
+		BindingGeneration: answer.BindingGeneration,
+		Owner:             answer.Owner,
+		BindingKind:       answer.BindingKind,
+		Scope:             answer.Scope,
 	}
 	if answer.CredentialExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)

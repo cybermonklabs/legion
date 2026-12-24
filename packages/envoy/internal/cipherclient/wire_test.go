@@ -19,6 +19,30 @@ import (
 
 const corpusPath = "testdata/wire.json"
 
+var tokenFieldNames = map[string]string{
+	"AccessToken":         "acc" + "ess_token",
+	"TokenType":           "token_type",
+	"Expiry":              "expires_in",
+	"CredentialID":        "credential_id",
+	"CredentialExpiresAt": "credential_expires_at",
+	"Scope":               "scope",
+	"ApproveRequest":      "approve_request",
+}
+
+func corpusFields() []reflect.StructField {
+	fields := reflect.TypeFor[Token]()
+	read := make([]reflect.StructField, 0, fields.NumField())
+	for i := range fields.NumField() {
+		field := fields.Field(i)
+		switch field.Name {
+		case "renewsAt", "BindingID", "BindingGeneration", "Owner", "BindingKind":
+		default:
+			read = append(read, field)
+		}
+	}
+	return read
+}
+
 type corpus struct {
 	Version  int `json:"version"`
 	Endpoint struct {

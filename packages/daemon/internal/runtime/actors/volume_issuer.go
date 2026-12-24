@@ -13,10 +13,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
+	"golang.org/x/oauth2"
+	"google.golang.org/api/impersonate"
 )
 
 type claimRequest struct {
@@ -37,17 +39,43 @@ type claimAnswer struct {
 }
 
 type VolumeClaimClient struct {
-	endpoint  string
-	tokenFile string
-	client    *http.Client
-	control   ateapi.ControlClient
+	endpoint string
+	tokens   oauth2.TokenSource
+	client   *http.Client
+	control  ateapi.ControlClient
 }
 
-func NewVolumeClaimClient(endpoint, tokenFile, caFile string, control ateapi.ControlClient) (VolumeClaimClient, error) {
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" ||
-		u.Fragment != "" || u.EscapedPath() != "/v1/actor-claims" || !filepath.IsAbs(tokenFile) || !filepath.IsAbs(caFile) || control == nil {
-		return VolumeClaimClient{}, errors.New("the actor volume issuer requires its exact HTTPS claim endpoint, projected token file and serving CA")
+func NewVolumeClaimClient(ctx context.Context, origin, audience, account, caFile string, control ateapi.ControlClient) (VolumeClaimClient, error) {
+	if err := checkVolumeIssuerOrigin(origin, audience); err != nil {
+		return VolumeClaimClient{}, err
+	}
+	if !strings.HasSuffix(account, ".iam.gserviceaccount.com") || strings.Count(account, "@") != 1 {
+		return VolumeClaimClient{}, errors.New("the actor volume issuer needs the daemon's exact Google service account")
+	}
+	tokens, err := impersonate.IDTokenSource(ctx, impersonate.IDTokenConfig{
+		Audience: audience, TargetPrincipal: account, IncludeEmail: true,
+	})
+	if err != nil {
+		return VolumeClaimClient{}, fmt.Errorf("initialize actor volume issuer identity: %w", err)
+	}
+	return volumeClaimClient(origin, caFile, control, tokens)
+}
+
+func checkVolumeIssuerOrigin(origin, audience string) error {
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		origin != "https://"+u.Host || origin != audience {
+		return errors.New("the actor volume issuer address and audience must be the same exact HTTPS origin")
+	}
+	return nil
+}
+
+func volumeClaimClient(origin, caFile string, control ateapi.ControlClient, tokens oauth2.TokenSource) (VolumeClaimClient, error) {
+	if err := checkVolumeIssuerOrigin(origin, origin); err != nil {
+		return VolumeClaimClient{}, err
+	}
+	if !filepath.IsAbs(caFile) || control == nil || tokens == nil {
+		return VolumeClaimClient{}, errors.New("the actor volume issuer needs a serving CA, control API and identity")
 	}
 	pem, err := os.ReadFile(caFile)
 	if err != nil {
@@ -60,7 +88,7 @@ func NewVolumeClaimClient(endpoint, tokenFile, caFile string, control ateapi.Con
 	transport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}
 	client := &http.Client{Transport: transport, Timeout: 30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return VolumeClaimClient{endpoint: endpoint, tokenFile: tokenFile, client: client, control: control}, nil
+	return VolumeClaimClient{endpoint: origin + "/v1/actor-claims", tokens: tokens, client: client, control: control}, nil
 }
 
 func (c VolumeClaimClient) StartTokenClaim(ctx context.Context, actor *ateapi.Actor) (BoundActorVolume, error) {
@@ -91,11 +119,14 @@ func (c VolumeClaimClient) StartTokenClaim(ctx context.Context, actor *ateapi.Ac
 		return none, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	token, err := config.ReadSecretPointer("actor volume issuer token", c.tokenFile)
+	token, err := c.tokens.Token()
 	if err != nil {
-		return none, err
+		return none, fmt.Errorf("mint actor volume issuer identity: %w", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	if !token.Valid() {
+		return none, errors.New("the actor volume issuer identity is empty or expired")
+	}
+	token.SetAuthHeader(req)
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return none, fmt.Errorf("request actor's start-token claim: %w", err)

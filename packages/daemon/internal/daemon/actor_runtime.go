@@ -67,7 +67,7 @@ func prepareActors(cfg config.Config, o overrides, address string, log *slog.Log
 		}
 		issuer := o.actorVolumeIssuer
 		if issuer == nil {
-			issuer, err = actors.NewVolumeClaimClient(a.VolumeIssuerURL, a.VolumeIssuerTokenFile, a.VolumeIssuerCAFile, control)
+			issuer, err = actors.NewVolumeClaimClient(ctx, a.VolumeIssuerURL, a.VolumeIssuerAudience, a.VolumeIssuerAccount, a.VolumeIssuerCAFile, control)
 			if err != nil {
 				_ = conn.Close()
 				return nil, err

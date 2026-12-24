@@ -389,6 +389,21 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 	if answer.Thumbprint == "" {
 		return Caller{}, ErrKeyMismatch
 	}
+	if answer.BindingKind != "" {
+		if answer.BindingKind != "role" || answer.ActorUID == "" || answer.BindingGeneration <= 0 ||
+			answer.Session == "" || answer.ClientID != ExchangeClientID ||
+			answer.Service != "" || answer.Person != "" || answer.PersonPod || answer.Act != nil ||
+			answer.ProjectScope != ProjectScopeNamed || answer.Scope != "" || answer.CI != nil || answer.AsOf != "" ||
+			len(answer.Projects) != 1 || oauthwire.ValidProjects(answer.Projects) != nil ||
+			answer.Owner != "legion-"+strings.ToLower(answer.Projects[0]) {
+			return Caller{}, ErrNotASession
+		}
+		shape, run := shapeOf(answer)
+		if shape == shapeNotASession {
+			return Caller{}, ErrNotASession
+		}
+		return callerOf(answer, shape, run, time.Time{}), nil
+	}
 	shape, run := shapeOf(answer)
 	named := oauthwire.BaseProjectScope(answer.ProjectScope) == ProjectScopeNamed
 	jobScope := answer.ProjectScope == ProjectScopeNamed || answer.ProjectScope == ProjectScopePublic

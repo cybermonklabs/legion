@@ -55,6 +55,27 @@ const (
 
 func New(cfg Config) (*Client, error) { return internal.New(cfg) }
 
+// ActorBootstrapConfig names the endpoints and registered key for an actor's bootstrap.
+type ActorBootstrapConfig = internal.ActorBootstrapConfig
+
+const (
+	ActorBootstrapPath        = internal.ActorBootstrapPath
+	ActorBootstrapHeader      = internal.ActorBootstrapHeader
+	ActorBootstrapPlaceholder = internal.ActorBootstrapPlaceholder
+	ActorBootstrapAudience    = internal.ActorBootstrapAudience
+)
+
+// NewActorBootstrap exchanges the injected assertion and then renews with the registered key.
+func NewActorBootstrap(cfg ActorBootstrapConfig) (*Client, error) {
+	return internal.NewActorBootstrap(cfg)
+}
+
+type ActorRoleConfig = internal.ActorRoleConfig
+
+func NewActorRole(cfg ActorRoleConfig) (*Client, error) {
+	return internal.NewActorRole(cfg)
+}
+
 func NewTokenFileClient(getenv func(string) string, read bool, asOf string) (*Client, error) {
 	return internal.NewTokenFileClient(getenv, read, asOf)
 }

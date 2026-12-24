@@ -58,6 +58,8 @@ const (
 type ExchangeConfig struct {
 	Registry           *identity.Registry
 	KeysWaitArm        oidc.WaitArm
+	ActorPilot         *exchange.ActorPilot
+	ActorRegistrars    map[string]exchange.ActorRegistrar
 	MachineCredentials MachineCredentials
 	PersonSignIns      PersonSignIns
 	Projects           projectaccess.Access
@@ -353,6 +355,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	decided := session.Decided
 	held := p.heldRefusal(ctx, decided.Person)
 	holder, err := p.holderKey(ctx, r, subjectTokenType, session, read)
+	if p.isPilotExchange(session.Principal, subjectTokenType) && (read || placeholderTrade) {
+		p.writeError(ctx, w, request, oauth2.ErrInvalidScope.WithHint("The actor pilot exchanges for its configured session access token only."))
+		return
+	}
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
@@ -384,6 +390,15 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			_ = p.store.Rollback(txCtx)
 		}
 	}()
+	binding, err := p.actorBootstrap(txCtx, subjectTokenType, session, decided)
+	if err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
+	if binding.ID != "" {
+		binding.BootstrapRoute = "google"
+	}
+	stampActorClaims(&decided, binding)
 	if subjectTokenType == tokenTypeAccessToken {
 		if err := p.liveCredential(txCtx, subjectClaims.CredentialID); err != nil {
 			p.writeError(ctx, w, request, err)
@@ -403,7 +418,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	var credentialID string
 	var signIn SignInState
 	launcher := p.launcher(subjectTokenType)
-	if asked && launcher == identity.LauncherMachine {
+	if asked && launcher == identity.LauncherMachine && binding.ID == "" {
 		credentialID, credential, err = p.machineCredential(txCtx, r, subjectTokenType, session, &decided)
 		if err != nil {
 			p.writeError(ctx, w, request, err)
@@ -459,6 +474,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	if err != nil {
 		p.writeError(ctx, w, request, err)
 		return
+	}
+	if binding.ID != "" {
+		if err := p.trackActorResponse(txCtx, binding, resp); err != nil {
+			p.writeError(ctx, w, request, err)
+			return
+		}
 	}
 	taken, fixed, err := p.claimSession(txCtx, session, decided.Session, keyHolder, proved)
 	if err != nil {
@@ -644,6 +665,9 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 			if actorType, _, known := p.exchange.Registry.TokenType(tt.Actor); err == nil && actor != nil && known {
 				err = p.audience(actorType, actor)
 			}
+		}
+		if p.exchange.ActorPilot != nil && tt.Actor != "" && actor["email"] == p.exchange.ActorPilot.Account {
+			return "", oauth2.ErrInvalidGrant.WithHint("The actor pilot account cannot sign a person in.")
 		}
 		if err == nil {
 			claims, err = provider.Decide(identity.Trade{

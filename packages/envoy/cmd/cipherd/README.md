@@ -453,6 +453,33 @@ For a local stack (Postgres in Docker, or one you run named by `DEV_BROKER_POSTG
 memory store over a file the script writes, and the clients), run
 `packages/envoy/scripts/dev-broker.sh`.
 
+## Actor bootstrap
+
+Configure `BROKER_BOOTSTRAP_LISTEN_ADDR`, `BROKER_BOOTSTRAP_URL`, `BROKER_BOOTSTRAP_ISSUER`, and
+`BROKER_BOOTSTRAP_JWKS` together, or leave all four unset. Terminate TLS for the dedicated HTTPS
+origin at its ingress; do not route it into the ordinary API listener. Install only the actor
+issuer's verified public signing keys. The listener does not discover or fetch keys.
+
+The dedicated listener takes `POST /v1/oauth/token` with a gateway-inserted
+`X-Cipher-Actor-Assertion` for `cipher-actor-bootstrap` and a proof of the binding's registered key.
+It does not take a session, owner or grant from the request. Renew on the ordinary API at
+`POST /v1/oauth/exchange/actor-bindings/{id}/renew` with a fresh proof of the same key, not another
+actor assertion. Introspection identifies the initial exchange as `bootstrap_route`.
+
+`BROKER_ACTOR_REGISTRARS` lists the Legion project daemons authorized to register launcher and role
+bindings. Each whitespace-separated entry has the form
+`system:serviceaccount:namespace:daemon=legion-project=PROJECT`. The service account must be a
+configured service login. A registrar names only one owner, and an owner names only one registrar.
+
+The registrar posts to `/v1/oauth/exchange/actor-bindings` with its own service account bearer.
+`binding_kind: launcher` names `actor_uid`, `binding_generation` and `thumbprint`, but no session.
+Its first mint requires the dedicated actor bootstrap route. `binding_kind: role` additionally
+names `role`, `session` and `launcher_generation`. Cipher accepts it only beneath that registrar's
+live launcher for the same actor. The role presents its own key proof to `/renew` for both its first
+token and subsequent tokens. Introspection reports `binding_kind`; a launcher does not identify a
+session, and a role identifies only its registered session and project. Ending the launcher via
+`POST /v1/oauth/exchange/actor-bindings/end` also ends its roles and deactivates their issued tokens.
+
 ## Google groups
 
 A secret's `owner` tag, and any entry of its `requesters` tag, may name a Google group as `group:`

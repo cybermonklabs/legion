@@ -14,6 +14,7 @@ go_library(
         "googleaccount.go",
         "googleaccounts.go",
         "introspect.go",
+        "launcher.go",
         "principal.go",
         "shape.go",
     ],
@@ -44,6 +45,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "approve_only_test.go",
+        "actor_kind_test.go",
         "brokertoken_address_test.go",
         "brokertoken_test.go",
         "connection_test.go",
