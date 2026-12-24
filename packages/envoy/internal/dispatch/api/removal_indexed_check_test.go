@@ -2,12 +2,17 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -61,20 +66,22 @@ func everyArtifactKey(t *testing.T, database *store.Store) []artifactColumn {
 	`)
 }
 
-func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
+func TestARemovalBlockedByTheReadTableEndsAtItsTransactionBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	trace := &statementTrace{}
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, tracer: trace})
 
 	createTestProject(t, handler, "TEST")
 	issue := titleIssue(t, handler, "A document removed behind a held lock")
 	document := emptyDocument(t, handler, issue.Key, "Removal notes")
+	remove, pid := oneConnectionHandler(t, deps)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds user_document_reads: %v", err)
 	}
-	defer holder.Rollback(ctx)
-	if _, err := holder.Exec(ctx, `lock table user_document_reads in access exclusive mode`); err != nil {
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `lock table user_document_reads in share mode`); err != nil {
 		t.Fatalf("lock user_document_reads: %v", err)
 	}
 	type answer struct {
@@ -87,14 +94,30 @@ func TestEachForeignKeyCheckOfARemovalProbesAnIndex(t *testing.T) {
 		request := httptest.NewRequest(http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil)
 		request.Header.Set("X-Dispatch-User", "alice")
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
+		remove.ServeHTTP(response, request)
 		answered <- answer{response: response, after: time.Since(sent)}
 	}()
-	refused := testwait.Receive(t, "the removal to answer at its lock_timeout while user_document_reads stands locked", answered)
-	if refused.response.Code != http.StatusInternalServerError {
-		t.Fatalf("the removal answered %d after %.1f s while user_document_reads stood locked, want 500 INTERNAL from its lock_timeout: %s",
+	if early, answeredBeforeWait := storetest.WaitForQueuedBehind(t, holder, pid, answered); answeredBeforeWait {
+		t.Fatalf("the removal answered %d before it queued behind the holder: %s", early.response.Code, early.response.Body.String())
+	}
+	refused := testwait.Receive(t, "the removal to answer at its transaction bound while user_document_reads stands locked", answered)
+	code, _ := refusalOf(t, refused.response)
+	if refused.response.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
+		t.Fatalf("the removal answered %d after %.1f s while user_document_reads stood locked, want 503 TRANSACTION_TIMEOUT: %s",
 			refused.response.Code, refused.after.Seconds(), refused.response.Body.String())
 	}
+	requireRemovalLockTimeoutRefusal(t, trace.recorded(), pid)
+	testwait.Until(t, "the timed-out removal to release its write lock on artifacts", func() (bool, bool) {
+		var holdsWriteLock bool
+		if err := database.Pool.QueryRow(ctx, `
+			select exists (select 1 from pg_locks
+				where pid = $1 and locktype = 'relation' and relation = 'artifacts'::regclass
+				  and mode = 'RowExclusiveLock' and granted)
+		`, pid).Scan(&holdsWriteLock); err != nil {
+			t.Fatalf("read the timed-out removal's write lock: %v", err)
+		}
+		return holdsWriteLock, !holdsWriteLock
+	})
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("end the transaction that holds user_document_reads: %v", err)
 	}
@@ -115,4 +138,37 @@ func documentRowStands(t *testing.T, ctx context.Context, database *store.Store,
 		t.Fatalf("read whether the document's row stands: %v", err)
 	}
 	return stands
+}
+
+func requireRemovalLockTimeoutRefusal(t *testing.T, events []statementTraceEvent, pid uint32) {
+	t.Helper()
+	const bound = `select set_config('transaction_timeout', $1, true), set_config('statement_timeout', $1, true), set_config('lock_timeout', $1, true)`
+	const deleteArtifact = `delete from artifacts where id = $1`
+	bounded, refusals := false, 0
+	for _, event := range events {
+		if event.pid != pid || !event.ended {
+			continue
+		}
+		switch {
+		case removalTransactionBegins(event.sql):
+			bounded = false
+		case event.sql == bound:
+			bounded = event.err == nil
+		case event.sql == deleteArtifact:
+			state := store.ReadSQLState(event.err)
+			if !bounded || !(errors.Is(event.err, context.DeadlineExceeded) ||
+				state.Is("25P04") || state.Is(pgerrcode.QueryCanceled) || state.Is(pgerrcode.LockNotAvailable)) {
+				t.Fatalf("the removal's DELETE did not stop at the transaction bound (bound set: %t): %v", bounded, event.err)
+			}
+			refusals++
+		}
+	}
+	if refusals != 1 {
+		t.Fatalf("the removal's backend %d ran %d artifact DELETEs that stopped at the bound, want 1; statements: %v", pid, refusals, events)
+	}
+}
+
+func removalTransactionBegins(sql string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(sql))
+	return normalized == "begin" || strings.HasPrefix(normalized, "begin ") || strings.HasPrefix(normalized, "start transaction")
 }

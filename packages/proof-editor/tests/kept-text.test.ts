@@ -1,8 +1,11 @@
-import { expect, test } from "bun:test";
+/**
+ */
+
+import { expect, jest, test } from "bun:test";
 import * as Y from "yjs";
 
-import { type KeptTextSteps, keptEntries } from "../src/kept-text";
-import { type KeptRow, newFormKey } from "../src/pending-edits";
+import { DOCUMENT_SETTLE_MS, keptEntries, watchDocument } from "../src/kept-text";
+import { type KeptRow, newFormKey } from "../src/pending-rows";
 import { paragraphText, serverWith, typeInto } from "./pending-fixture";
 
 const ARTIFACT = "kept-text-document";
@@ -51,9 +54,17 @@ test("one client's consecutive rows are one entry, with its time range and the t
 
   expect(keptEntries(rows)).toEqual([
     {
+      applies: false,
       from: 1_000,
       keys: rows.map((row) => row.key),
-      runs: [" check the floor first"],
+      summary: {
+        alreadyHeld: false,
+        changesFormatting: false,
+        deletesText: false,
+        exact: false,
+        insertedText: " check the floor first",
+        insertsText: true,
+      },
       to: 2_000,
     },
   ]);
@@ -71,10 +82,12 @@ test("a gap in a client's sequence numbers, and another client, start entries of
     throw new Error("three rows and one");
   }
 
-  expect(keptEntries([first, third, other]).map((entry) => [entry.keys, entry.runs])).toEqual([
-    [[first.key], [" one"]],
-    [[third.key], [" three"]],
-    [[other.key], [" else"]],
+  expect(
+    keptEntries([first, third, other]).map((entry) => [entry.keys, entry.summary.insertedText])
+  ).toEqual([
+    [[first.key], " one"],
+    [[third.key], " three"],
+    [[other.key], " else"],
   ]);
 });
 
@@ -85,7 +98,9 @@ test("text typed inside the entry's own earlier typing reads as the page showed 
     (browser) => paragraphText(browser).insert("shared hello ".length, "big "),
   ]);
 
-  expect(keptEntries(rows).map((entry) => entry.runs)).toEqual([[" hello big world"]]);
+  expect(keptEntries(rows).map((entry) => entry.summary.insertedText)).toEqual([
+    " hello big world",
+  ]);
 });
 
 test("text the entry typed and deleted again is not shown, and an entry of deletions alone shows none", () => {
@@ -96,8 +111,27 @@ test("text the entry typed and deleted again is not shown, and an entry of delet
   ]);
   const deleting = rowsOf(server, 8, [(browser) => paragraphText(browser).delete(0, 3)]);
 
-  expect(keptEntries(typed).map((entry) => entry.runs)).toEqual([[" keep"]]);
-  expect(keptEntries(deleting).map((entry) => entry.runs)).toEqual([[]]);
+  expect(keptEntries(typed).map((entry) => entry.summary.insertedText)).toEqual([" keep"]);
+  expect(keptEntries(deleting).map((entry) => entry.summary)).toEqual([
+    {
+      alreadyHeld: false,
+      changesFormatting: false,
+      deletesText: true,
+      exact: false,
+      insertedText: "",
+      insertsText: false,
+    },
+  ]);
+  expect(keptEntries(deleting, server).map((entry) => entry.summary)).toEqual([
+    {
+      alreadyHeld: false,
+      changesFormatting: false,
+      deletesText: true,
+      exact: true,
+      insertedText: "",
+      insertsText: false,
+    },
+  ]);
 });
 
 test("runs the entry cannot place against each other follow the order of the rows that first carry them", () => {
@@ -112,8 +146,8 @@ test("runs the entry cannot place against each other follow the order of the row
     },
   ]);
 
-  expect(keptEntries(rows).map((entry) => entry.runs)).toEqual([
-    [" end", "start ", "A new paragraph."],
+  expect(keptEntries(rows).map((entry) => entry.summary.insertedText)).toEqual([
+    " end\nstart \nA new paragraph.",
   ]);
 });
 
@@ -139,7 +173,7 @@ test("a row that carries another client's items shows their text", () => {
     { ...typed, clientId: 9, key: newFormKey(ARTIFACT, 9, 1), update: resaved },
   ]);
 
-  expect(entry?.runs).toEqual([" typed elsewhere"]);
+  expect(entry?.summary.insertedText).toBe(" typed elsewhere");
 });
 
 test("text typed concurrently by two of the entry's items at one place keeps Yjs's order", () => {
@@ -155,7 +189,7 @@ test("text typed concurrently by two of the entry's items at one place keeps Yjs
   }
 
   expect(paragraphText(shown).toString()).toBe("aYXb");
-  expect(keptEntries(rows).map((entry) => entry.runs)).toEqual([["YX"]]);
+  expect(keptEntries(rows).map((entry) => entry.summary.insertedText)).toEqual(["YX"]);
 });
 
 test("an entry of a million rows reads its time range without overflowing the call stack", () => {
@@ -176,26 +210,152 @@ test("an entry of a million rows reads its time range without overflowing the ca
   const [entry, ...others] = keptEntries(rows);
 
   expect(others).toHaveLength(0);
-  expect([entry?.from, entry?.to, entry?.keys.length, entry?.runs]).toEqual([
+  expect([entry?.from, entry?.to, entry?.keys.length, entry?.summary.insertedText]).toEqual([
     2_000_000 - count + 1,
     2_000_000,
     count,
-    [],
+    "",
   ]);
 });
 
-test("an entry of one run of twenty thousand characters reads its text in a few steps per character", () => {
+test("an entry applies to a document that holds what its rows were typed against, and not to a rebuilt one", () => {
   const server = serverWith("shared", 100);
-  const typed = "A sentence of the person's own. ".repeat(625);
-  expect(typed.length).toBe(20_000);
-  const rows = rowsOf(server, 7, [(browser) => typeInto(browser, typed)]);
-  const steps: KeptTextSteps = { count: 0 };
+  const rows = rowsOf(server, 7, [
+    (browser) => typeInto(browser, " one"),
+    (browser) => typeInto(browser, " two"),
+  ]);
+  const current = new Y.Doc();
+  Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
+  const rebuilt = serverWith("shared", 200);
 
-  const [entry] = keptEntries(rows, steps);
+  expect(keptEntries(rows, current).map((entry) => [entry.applies, entry.summary])).toEqual([
+    [
+      true,
+      {
+        alreadyHeld: false,
+        changesFormatting: false,
+        deletesText: false,
+        exact: true,
+        insertedText: " one two",
+        insertsText: true,
+      },
+    ],
+  ]);
+  expect(keptEntries(rows, rebuilt).map((entry) => [entry.applies, entry.summary])).toEqual([
+    [
+      false,
+      {
+        alreadyHeld: false,
+        changesFormatting: false,
+        deletesText: false,
+        exact: false,
+        insertedText: " one two",
+        insertsText: true,
+      },
+    ],
+  ]);
+  expect(keptEntries(rows).map((entry) => entry.applies)).toEqual([false]);
+  expect(paragraphText(current).toString()).toBe("shared");
+});
 
-  expect(entry?.runs).toEqual([typed]);
-  expect(steps.count).toBeGreaterThanOrEqual(typed.length);
-  expect(steps.count).toBeLessThanOrEqual(8 * typed.length);
+test("an entry that applies past the diff's size limit is read from its saved edits alone", () => {
+  const server = serverWith("a".repeat(12_000), 100);
+  const rows = rowsOf(server, 7, [
+    (browser) =>
+      browser.transact(() => {
+        paragraphText(browser).delete(0, 12_000);
+        paragraphText(browser).insert(0, "b".repeat(12_000));
+      }),
+  ]);
+  const current = new Y.Doc();
+  Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
+
+  expect(
+    keptEntries(rows, current).map((entry) => [
+      entry.applies,
+      entry.summary.exact,
+      entry.summary.deletesText,
+    ])
+  ).toEqual([[true, false, true]]);
+});
+
+test("an entry whose rows need an earlier entry's rows does not apply alone", () => {
+  const server = serverWith("shared", 100);
+  const [first, , third] = rowsOf(server, 7, [
+    (browser) => typeInto(browser, " one"),
+    (browser) => typeInto(browser, " two"),
+    (browser) => typeInto(browser, " three"),
+  ]);
+  if (first === undefined || third === undefined) {
+    throw new Error("three rows");
+  }
+  const current = new Y.Doc();
+  Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
+
+  expect(keptEntries([first, third], current).map((entry) => entry.applies)).toEqual([true, false]);
+});
+
+test("text a row types inside an element nested in a block of text shows, read against the document", () => {
+  const server = serverWith("shared", 100);
+  const rows = rowsOf(server, 7, [
+    (browser) => {
+      const block = browser.getXmlFragment("prosemirror").get(0);
+      if (!(block instanceof Y.XmlElement)) throw new Error("the first block is a paragraph");
+      const list = new Y.XmlElement("bullet_list");
+      const item = new Y.XmlElement("list_item");
+      const paragraph = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText("A second listed line.")]);
+      item.insert(0, [paragraph]);
+      list.insert(0, [item]);
+      block.insert(block.length, [list]);
+    },
+  ]);
+  const current = new Y.Doc();
+  Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
+
+  expect(
+    keptEntries(rows, current).map((entry) => [
+      entry.summary.exact,
+      entry.summary.insertsText,
+      entry.summary.insertedText,
+    ])
+  ).toEqual([[true, true, "A second listed line."]]);
+});
+
+test("an entry whose edits the document already holds does not apply, and says so", () => {
+  const server = serverWith("shared", 100);
+  const rows = rowsOf(server, 7, [(browser) => typeInto(browser, " stored before the delete")]);
+  const current = new Y.Doc();
+  Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
+  for (const row of rows) Y.applyUpdate(current, row.update);
+
+  expect(
+    keptEntries(rows, current).map((entry) => [entry.applies, entry.summary.alreadyHeld])
+  ).toEqual([[false, true]]);
+});
+
+test("an entry that only writes a margin record applies, and is not one the document holds", () => {
+  const server = serverWith("shared", 100);
+  const rows = rowsOf(server, 7, [
+    (browser) =>
+      browser.getMap("marks").set("c-1", { by: "human:alice", kind: "comment", text: "a note" }),
+  ]);
+  const current = new Y.Doc();
+  Y.applyUpdate(current, Y.encodeStateAsUpdate(server));
+
+  expect(keptEntries(rows, current).map((entry) => [entry.applies, entry.summary])).toEqual([
+    [
+      true,
+      {
+        alreadyHeld: false,
+        changesFormatting: false,
+        deletesText: false,
+        exact: true,
+        insertedText: "",
+        insertsText: false,
+      },
+    ],
+  ]);
 });
 
 test("an entry of one run of two hundred thousand characters reads its text", () => {
@@ -206,5 +366,35 @@ test("an entry of one run of two hundred thousand characters reads its text", ()
 
   const [entry] = keptEntries(rows);
 
-  expect(entry?.runs).toEqual([typed]);
+  expect(entry?.summary.insertedText).toBe(typed);
+});
+
+test("a burst of changes to the document gives one call once it settles, and none after it stops", () => {
+  jest.useFakeTimers();
+  try {
+    const doc = serverWith("shared", 100);
+    let calls = 0;
+    const stop = watchDocument(doc, () => {
+      calls += 1;
+    });
+
+    for (const word of [" one", " two", " three"]) {
+      typeInto(doc, word);
+      jest.advanceTimersByTime(DOCUMENT_SETTLE_MS / 4);
+    }
+    expect(calls).toBe(0);
+    jest.advanceTimersByTime(DOCUMENT_SETTLE_MS);
+    expect(calls).toBe(1);
+
+    typeInto(doc, " four");
+    stop();
+    jest.advanceTimersByTime(DOCUMENT_SETTLE_MS * 2);
+    expect(calls).toBe(1);
+
+    typeInto(doc, " after the stop");
+    jest.advanceTimersByTime(DOCUMENT_SETTLE_MS * 2);
+    expect(calls).toBe(1);
+  } finally {
+    jest.useRealTimers();
+  }
 });

@@ -525,6 +525,7 @@ async function seedRepositories(
         installation_id: 258,
         pull_requests: "read",
         pulls: sweepGithubPulls,
+        workflows: [".github/workflows/deploy.yml", ".github/workflows/checks.yml"],
       },
     }),
     headers: { "Content-Type": "application/json" },

@@ -376,6 +376,7 @@ go_test(
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
     ],
     embed = [":record"],
     services = ["postgres"],

@@ -113,7 +113,6 @@ export function commentRecord(
   };
 }
 
-/** A node of the outline's tree, with nothing on it but what `partial` gives. */
 export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }): TreeNode {
   return {
     alsoUnder: [],
@@ -131,7 +130,6 @@ export function node(partial: Partial<TreeNode> & { id: string; type: NodeType }
   };
 }
 
-/** The row of question `id` in the outline. */
 export function askNode(id: string, state: "answered" | "open"): TreeNode {
   return node({
     author: { id: "carol", kind: "user" },
