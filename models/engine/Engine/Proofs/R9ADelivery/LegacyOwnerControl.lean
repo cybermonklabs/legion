@@ -1103,14 +1103,13 @@ private theorem activeLegacyAfterAbort (merge : OpaqueMerge.State) :
 private abbrev workNineDebt : NativeDutyDrain.Debt := ⟨root, 0, 1, none⟩
 
 private theorem legacyEntryHasWorkNine (merge : OpaqueMerge.State) :
-    LegacyDutySource (lateReverseRun merge) 28 root (.work 9) := by
+    LateSourceInstalledInLegacy (lateReverseRun merge) 26 28 root (.work 9) workNineDebt := by
   let r := lateReverseRun merge
   have before : CutoverRunAt (r.state 18) root 0 heldSlot :=
     ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩
   have installed : CutoverRunAt (r.state 28) root 1 heldSlot :=
     ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩
   have empty := lateReverseTapeInstallNoTypedRows merge
-  refine ⟨26, by decide, workNineDebt, rfl, rfl, rfl, rfl, ⟨_, rfl, rfl, rfl⟩, rfl, Or.inr ?_⟩
   refine ⟨18, 27, 0, .a2, .a1, false, heldSlot, by decide, by decide, by decide,
     firstFenceExact merge, before, ?_, firstFinishExact merge, rfl, installed, rfl, empty.1,
     empty.2, ?_, activeLegacyAtEntry merge⟩
@@ -1140,7 +1139,8 @@ private theorem reverseOwnerKeepsWorkNine (merge : OpaqueMerge.State) :
 /-- Birth and switch certificates for the same duty used by the old-statement control. -/
 theorem lateReverseLegacyOwnershipEvidence (merge : OpaqueMerge.State) :
     let r := lateReverseRun merge
-    LegacyDeciderOwns r 28 root ∧ LegacyDutySource r 28 root (.work 9) ∧ LegacyDeciderOwns r 31 root ∧
+    LegacyDeciderOwns r 28 root ∧ LateSourceInstalledInLegacy r 26 28 root (.work 9) workNineDebt ∧
+    LegacyDeciderOwns r 31 root ∧
     IssueFenceAt r 0 1 28 .a1 .a2 ∧ CutoverRunAt (r.state 28) root 1 heldSlot ∧
     (∀ k, 28 < k → k ≤ 30 →
       CutoverRunAt (r.state k) root 2 heldSlot ∧ IssueDrainPhase (r.state k) 0 .a1 .a2 ∧
@@ -1169,12 +1169,20 @@ theorem lateReverseMeetsOwnerExclusion (merge : OpaqueMerge.State) :
       30 root (.work 9) := by
   obtain ⟨entry, authored, afterAbort, fence, atFence, within, abort, installed, source, retained, continuity⟩ :=
     lateReverseLegacyOwnershipEvidence merge
-  refine ⟨28, 31, heldSlot, workNineDebt, by decide, by decide, entry, Or.inl authored, ?_,
-    source, rfl, rfl, ?_, workNineDebt, retained, rfl, rfl, rfl, fun _ h => h⟩
+  refine ⟨28, 31, heldSlot, workNineDebt, 26, workNineDebt, by decide, by decide, by decide, entry, ?_,
+    Or.inr (Or.inl authored), ?_, source, rfl, rfl, ?_, workNineDebt, retained, rfl, rfl, rfl, fun _ h => h⟩
+  · refine ⟨by decide, ?_, rfl, rfl, ?_⟩
+    · intro opened
+      obtain ⟨_, present, _⟩ := opened
+      change (none : Option OwedRecord) = some _ at present
+      cases present
+    · intro k lo hi
+      have cuts : k = 27 ∨ k = 28 ∨ k = 29 ∨ k = 30 ∨ k = 31 := by omega
+      rcases cuts with rfl | rfl | rfl | rfl | rfl <;> exact ⟨⟨_, rfl, rfl, rfl⟩, rfl⟩
   · exact ⟨afterAbort, Or.inr ⟨28, 30, 1, .a1, .a2, true, by decide, by decide, rfl,
       fence, atFence, within, abort, rfl, installed⟩⟩
   · intro k lo hi
-    exact continuity k lo hi
+    exact ⟨(continuity k lo hi).1, (continuity k lo hi).2.1, (continuity k lo hi).2.2.1⟩
 
 #print axioms lateReverseMeetsOwnerExclusion
 
