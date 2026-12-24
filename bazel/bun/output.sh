@@ -6,13 +6,17 @@ publisher=$2
 install=$3
 files=$4
 output=$PWD/$5
-shift 5
+overlay=$6
+shift 6
 
 work=$(mktemp -d "$PWD/bun-output.XXXXXX")
 trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 ws=$work/ws
 mkdir -p "$ws" "$work/home" "$work/tmp" "$work/bin" "$output"
 tar -c -h -T "$files" -f - | tar -x -C "$ws" -f -
+if [[ -n "$overlay" ]]; then
+  cp -RLf --no-preserve=mode "$overlay/." "$ws/"
+fi
 
 bash "$publisher" publish "$install" "$ws"
 

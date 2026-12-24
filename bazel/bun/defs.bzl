@@ -450,6 +450,7 @@ def bun_script_test(
         overlay = None,
         tools = [],
         images = [],
+        git_index = None,
         **kwargs):
     """One step of a package that is no test run: `bun run <script>`, or command.
 
@@ -471,15 +472,16 @@ def bun_script_test(
         browser spec group's inputs, packages/dispatch/e2e/import-closure.bzl), copied onto the
         copy's root in place of the directory itself; it joins data.
       tools: names of bazel/tools/defs.bzl's TOOLS the step runs, as bun_test's.
-      images: the oci_load targets (bazel/images) of the containers the step starts, with the tag
-        requires-docker, as bun_test's.
+      images: the registered Docker image loaders of the containers the step starts, with the
+        tag requires-docker, as in bun_test.
+      git_index: index the declared source files in the copy for a script that runs git ls-files.
       **kwargs: passed to sh_test.
     """
     if command == None:
         command = ["bun", "run", script or name] + bun_args
     elif script or bun_args:
         fail("bun_script_test %s: command replaces script and bun_args" % name)
-    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, **kwargs)
+    _runner_test(name, command, data, install, directory, False, before, False, env, tags, deadline = deadline, overlay = overlay, tools = tools, images = images, git_index = git_index, **kwargs)
 
 def _bun_build_memory_2300(_os, _inputs_size):
     return {"cpu": 1, "memory": 2300}
@@ -574,6 +576,7 @@ def _bun_output_impl(ctx):
     listing = ctx.actions.declare_file(ctx.label.name + ".files")
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(sources.keys())]))
     output = ctx.actions.declare_directory(ctx.label.name)
+    overlay = ctx.file.overlay
     ctx.actions.run(
         executable = ctx.executable._output,
         arguments = [
@@ -582,9 +585,10 @@ def _bun_output_impl(ctx):
             ctx.file._install_archive.path,
             listing.path,
             output.path,
+            overlay.path if overlay else "",
         ] + ctx.attr.command,
         inputs = depset(
-            [listing, ctx.file._bun, ctx.file._publisher] + sources.values() + ctx.files.tools,
+            [listing, ctx.file._bun, ctx.file._publisher] + sources.values() + ctx.files.tools + ([overlay] if overlay else []),
             transitive = [ctx.attr._install_archive[DefaultInfo].default_runfiles.files, ctx.attr._install_archive[DefaultInfo].files],
         ),
         outputs = [output],
@@ -608,6 +612,10 @@ bun_output = rule(
         "command": attr.string_list(
             mandatory = True,
             doc = "The command, run from the copy's root; the output directory is its last argument.",
+        ),
+        "overlay": attr.label(
+            allow_single_file = True,
+            doc = "A directory whose files are copied onto the copy at their paths from the root, as bun_build's.",
         ),
         "tools": attr.label_list(
             allow_files = True,

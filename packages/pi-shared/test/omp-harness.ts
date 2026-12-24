@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
@@ -577,41 +577,10 @@ export function spawnInteractive(
 ): Interactive {
   const { cols = 120, rows = 40 } = options;
   const emulator = new Terminal({ cols, rows, allowProposedApi: true });
-  const diagLog = options.env.ENVOY_DIAG_TIMELINE ?? "";
-  const diagDecoder = new TextDecoder();
-  let diagReceived = 0;
-  let diagParsed = 0;
-  let diagCountedAt = 0;
-  let diagTail = "";
-  const diagRow = (label: string) => {
-    if (diagLog !== "") {
-      appendFileSync(diagLog, `${JSON.stringify({ at: Date.now(), label, pid: "pty" })}\n`);
-    }
-  };
   const terminal = new Bun.Terminal({
     cols,
     rows,
     data(_terminal, data) {
-      if (diagLog !== "") {
-        diagReceived += data.length;
-        const text = diagTail + diagDecoder.decode(data, { stream: true });
-        const cut = text.lastIndexOf("\n");
-        diagTail = (cut === -1 ? text : text.slice(cut + 1)).slice(-4096);
-        for (const marker of (cut === -1 ? "" : text.slice(0, cut))
-          .replace(/\x1b\[[0-9;]*m/g, "")
-          .matchAll(/\[startup\] [^\r\n]*|Still starting after[^\r\n]*/g)) {
-          diagRow(`pty: ${marker[0]}`);
-        }
-        if (Date.now() - diagCountedAt >= 1_000) {
-          diagCountedAt = Date.now();
-          diagRow(`pty: ${diagReceived} bytes received, ${diagParsed} parsed by the emulator`);
-        }
-        const size = data.length;
-        emulator.write(data, () => {
-          diagParsed += size;
-        });
-        return;
-      }
       emulator.write(data);
     },
   });
@@ -620,7 +589,6 @@ export function spawnInteractive(
     env: { ...ompEnv(options), TERM: "xterm-256color", OMP_SKIP_SETUP: "1", ...options.env },
     terminal,
   });
-  diagRow(`pty: spawned omp pid ${child.pid}`);
   cleanup.push(async () => {
     child.kill("SIGKILL");
     await child.exited;
