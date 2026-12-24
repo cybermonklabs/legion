@@ -181,17 +181,22 @@ func callUpdate(ev event.Event) (acp.SessionUpdate, bool) {
 				content = append(content, acp.ToolContent(block))
 			}
 		}
-		return acp.UpdateToolCall(acp.ToolCallId(r.CallID), acp.WithUpdateStatus(status), acp.WithUpdateContent(content),
-			acp.WithUpdateRawOutput(resultOutput{Status: string(r.Status), ExitCode: r.ExitCode, StructuredContent: r.Result.StructuredContent})), true
+		raw := resultOutput{Status: string(r.Status), ExitCode: r.ExitCode, StructuredContent: r.Result.StructuredContent}
+		if r.OutputRef != nil {
+			raw.OmittedBytes = r.OutputRef.Omitted
+		}
+		return acp.UpdateToolCall(acp.ToolCallId(r.CallID), acp.WithUpdateStatus(status), acp.WithUpdateContent(content), acp.WithUpdateRawOutput(raw)), true
 	}
 	return acp.SessionUpdate{}, false
 }
 
-// resultOutput is a tool_call_update's rawOutput: how the call ended, beside its content.
+// resultOutput is a tool_call_update's rawOutput: how the call ended, beside its content, and how
+// many bytes of its output the log does not keep (the content's text says where they were).
 type resultOutput struct {
 	Status            string          `json:"status"`
 	ExitCode          *int            `json:"exitCode,omitempty"`
 	StructuredContent json.RawMessage `json:"structuredContent,omitempty"`
+	OmittedBytes      int64           `json:"omittedBytes,omitempty"`
 }
 
 func partText(p event.Part) string {

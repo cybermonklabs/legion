@@ -341,7 +341,7 @@ func (tl *tools) finish(token string) error {
 
 // execLog is the log as the executor writes it, through a gate: the fenced tool_started commits,
 // then waits under "started/<call>" for its process to be released; a tool_result waits under
-// "result/<call>" before it commits. Output chunks pass.
+// "result/<call>" before it commits. Output chunks pass, and FullChunks reads what the log holds.
 type execLog struct {
 	log  *sessionlog.PG
 	gate *gate
@@ -411,6 +411,12 @@ func (l *execLog) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.
 		}
 	}
 	return seqs, nil
+}
+
+// FullChunks counts the call's chunks of size bytes that the log holds, as the log itself does: a
+// follower that starts again after the executor restarts reads on after them.
+func (l *execLog) FullChunks(ctx context.Context, sid uuid.UUID, callID string, size int) (int, error) {
+	return l.log.FullChunks(ctx, sid, callID, size)
 }
 
 // callOf is the call id of a tool event's body.

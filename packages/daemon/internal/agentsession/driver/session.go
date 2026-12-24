@@ -97,7 +97,12 @@ type snap struct {
 // errLeaseLost ends a session's loop whose lease is gone.
 var errLeaseLost = errors.New("driver: the lease is lost")
 
-// runSession takes a lease and isolates failures of its session from every other session.
+// runSession takes sid's lease, rebuilds the session and drives it until it has no work left, then
+// releases the lease. Another driver's live lease, or no such session, is nothing to do. On an
+// error the lease is released too, once any session fault is recorded, so another driver can take
+// the session at once (one of a later release, say, for a checkpoint this one cannot read). The
+// release notifies no driver, so a failed session does not loop: a new notice, or Wake's next
+// sweep at most a lease later, yields it again. A panic in the session's work stays its own.
 func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err error) {
 	defer catchSessionPanic(&err)
 	// The database runs the lease from when Acquire's statement ran, at or after this.
@@ -132,10 +137,7 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 	defer cancel()
 	if errors.Is(err, event.ErrUnsupportedLayout) {
 		d.cfg.Logger.Warn("driver: session needs a driver that reads its event layout", "session", sid, "error", err)
-		if err := d.cfg.Log.RetryLater(bound, sid, epoch); err != nil && !errors.Is(err, sessionlog.ErrFenced) {
-			return fmt.Errorf("mark incompatible reader's retry: %w", err)
-		}
-		return nil
+		err = nil
 	}
 	if err != nil {
 		var p *sessionPanic
@@ -148,18 +150,13 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) (err e
 				return errors.Join(err, fmt.Errorf("record session fault: %w", fault))
 			}
 		}
-		if retry := d.cfg.Log.RetryLater(bound, sid, epoch); retry != nil && !errors.Is(retry, sessionlog.ErrFenced) {
-			return errors.Join(err, fmt.Errorf("mark session retry: %w", retry))
-		}
-		// Keep the expiration as retry backoff. Quarantine itself clears the lease.
-		return err
 	}
 	if !l.isLost() {
-		if err := d.cfg.Log.Release(bound, sid, epoch); err != nil && !errors.Is(err, sessionlog.ErrFenced) {
-			return fmt.Errorf("release: %w", err)
+		if rel := d.cfg.Log.Release(bound, sid, epoch); rel != nil && !errors.Is(rel, sessionlog.ErrFenced) {
+			return errors.Join(err, fmt.Errorf("release: %w", rel))
 		}
 	}
-	return nil
+	return err
 }
 
 func (s *session) runHeld() (err error) {
@@ -305,7 +302,11 @@ func (s *session) restoreReplay(loaded sessionlog.Snapshot) error {
 		if err != nil {
 			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
 		}
-		if s.state, err = core.Init(cp.CoreState); err != nil {
+		if cp.CoreStateVersion > core.StateVersion {
+			return fmt.Errorf("%w: checkpoint seq %d holds core_state layout %d, newer than this release reads (%d)",
+				event.ErrUnsupportedLayout, loaded.Checkpoint.Seq, cp.CoreStateVersion, core.StateVersion)
+		}
+		if s.state, err = core.Init(cp.CoreStateVersion, cp.CoreState); err != nil {
 			return fmt.Errorf("checkpoint seq %d: %w", loaded.Checkpoint.Seq, err)
 		}
 		floor = cp.CoversToSeq
@@ -322,9 +323,6 @@ func (s *session) restoreReplay(loaded sessionlog.Snapshot) error {
 		return err
 	}
 	baseFacts.child = s.head.Spec.Parent != nil
-	for i := range s.window.Events {
-		s.window.Events[i].Raw = nil
-	}
 	s.fed = floor
 	s.origin, s.facts = snap{seq: floor, state: s.state, facts: baseFacts}, baseFacts
 	// The live state reuses its call array; the window's replay base keeps its own.
@@ -599,7 +597,6 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	if s.liveOwn(ev) {
 		s.d.live.Committed(ev)
 	}
-	ev.Raw = nil
 	if !inWindow {
 		switch ev.Kind {
 		case event.KindCheckpoint:

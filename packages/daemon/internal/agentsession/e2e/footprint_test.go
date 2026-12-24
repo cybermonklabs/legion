@@ -115,11 +115,11 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 		ctx context.Context
 	}
 	type hold struct {
-		mu        sync.Mutex
-		duplicate uuid.UUID
-		sessions  map[uuid.UUID]bool
-		arrived   chan arrival
-		release   chan struct{}
+		mu       sync.Mutex
+		sessions map[uuid.UUID]bool
+		arrived  chan arrival
+		rejected chan error
+		release  chan struct{}
 	}
 	var current atomic.Pointer[hold]
 	wrapModel := func(upstream string) string {
@@ -129,27 +129,39 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 		}
 		proxy := httputil.NewSingleHostReverseProxy(target)
 		proxy.ModifyResponse = func(resp *http.Response) error {
-			if resp.StatusCode != http.StatusOK {
-				return fmt.Errorf("history model replied %s", resp.Status)
-			}
-			sid, err := uuid.Parse(resp.Header.Get("X-Legion-Mock-History-Session"))
 			h := current.Load()
-			if err != nil || h == nil {
-				return fmt.Errorf("model response has no session in this hold: %s", sid)
+			if h == nil {
+				return fmt.Errorf("history model responded when no hold was active")
+			}
+			reject := func(err error) error {
+				select {
+				case h.rejected <- err:
+				default:
+				}
+				return err
+			}
+			if resp.StatusCode != http.StatusOK {
+				return reject(fmt.Errorf("history model replied %s", resp.Status))
+			}
+			marker := resp.Header.Get("X-Legion-Mock-History-Session")
+			sid, err := uuid.Parse(marker)
+			if err != nil {
+				return reject(fmt.Errorf("history model response has no valid session marker: %q", marker))
 			}
 			h.mu.Lock()
 			claimed, known := h.sessions[sid]
+			var refusal error
 			switch {
 			case !known:
-				h.mu.Unlock()
-				return fmt.Errorf("model response names a session outside the hold: %s", sid)
+				refusal = reject(fmt.Errorf("history model response names a session outside the hold: %s", sid))
 			case claimed:
-				h.duplicate = sid
-				h.mu.Unlock()
-				return fmt.Errorf("session %s reached the model twice in one hold", sid)
+				refusal = reject(fmt.Errorf("session %s reached the history model twice in one hold", sid))
 			default:
 				h.sessions[sid] = true
-				h.mu.Unlock()
+			}
+			h.mu.Unlock()
+			if refusal != nil {
+				return refusal
 			}
 			ctx := resp.Request.Context()
 			select {
@@ -219,7 +231,10 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 		})
 		t.Run("memory/"+label, func(t *testing.T) {
 			idle := r.idleMemory(driver)
-			h := &hold{sessions: make(map[uuid.UUID]bool, turns), arrived: make(chan arrival, turns), release: make(chan struct{})}
+			h := &hold{
+				sessions: make(map[uuid.UUID]bool, turns), arrived: make(chan arrival, turns),
+				rejected: make(chan error, 1), release: make(chan struct{}),
+			}
 			for _, sid := range sessions {
 				h.sessions[sid] = false
 			}
@@ -237,6 +252,8 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 			for i := range observed {
 				select {
 				case observed[i] = <-h.arrived:
+				case err := <-h.rejected:
+					t.Fatalf("cannot hold eight history model responses: %v", err)
 				case <-deadline.C:
 					t.Fatalf("only %d of %d turns reached a successful model response", i, turns)
 				}
@@ -248,11 +265,15 @@ func checkpointHistoryMemory(t *testing.T, m mode) {
 				}
 			}
 			h.mu.Lock()
-			duplicate := h.duplicate
+			var rejection error
+			select {
+			case rejection = <-h.rejected:
+			default:
+			}
 			release()
 			h.mu.Unlock()
-			if duplicate != uuid.Nil {
-				t.Fatalf("session %s reached the model twice in one hold", duplicate)
+			if rejection != nil {
+				t.Fatalf("history model refused a response while sampling: %v", rejection)
 			}
 			for _, turn := range pendingTurns {
 				if end := turn.wait(t, 5*time.Minute); end.Code != string(event.CodeDone) {
@@ -348,41 +369,112 @@ func (r *rig) requireSessionCount(t *testing.T, want int) {
 
 func (r *rig) memoryWithModelTurnsHeld(t *testing.T, c *client, driver *proc, sids []uuid.UUID, turn int) int64 {
 	t.Helper()
-	dir := r.mkdir("model-holds")
-	phase := strconv.Itoa(turn)
-	held := func(sid uuid.UUID) bool {
-		_, err := os.Stat(filepath.Join(dir, "ready-"+phase+"-"+sid.String()))
-		if os.IsNotExist(err) {
-			return false
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		evs := r.events(sid)
-		return len(ofKind(evs, event.KindTurnStarted)) == turn && len(ofKind(evs, event.KindModelReply)) == turn-1
-	}
-	pendingTurns := make([]*pending, len(sids))
-	for i, sid := range sids {
-		pendingTurns[i] = c.prompt(sid, "e2e-busy-model: "+phase+"/"+sid.String(), "")
-	}
-	for _, sid := range sids {
-		waitForMemoryCondition(t, "a model turn to be held", func() bool { return held(sid) })
-	}
+	h := r.holdModelTurns(t, c, sids, turn)
 	most := r.sampleBusyMemory(driver)
+	h.stillHeld(t)
+	h.end(t)
+	return most
+}
+
+// modelHolds are turns whose model call the mock model holds until the release file of their
+// phase appears.
+type modelHolds struct {
+	r       *rig
+	dir     string
+	turn    int
+	phase   string
+	sids    []uuid.UUID
+	pending []*pending
+}
+
+// holdModelTurns starts turn on each of sids and answers once the mock model holds every one's
+// model call.
+func (r *rig) holdModelTurns(t *testing.T, c *client, sids []uuid.UUID, turn int) *modelHolds {
+	t.Helper()
+	h := &modelHolds{r: r, dir: r.mkdir("model-holds"), turn: turn, phase: strconv.Itoa(turn), sids: sids}
 	for _, sid := range sids {
-		if !held(sid) {
+		h.pending = append(h.pending, c.prompt(sid, "e2e-busy-model: "+h.phase+"/"+sid.String(), ""))
+	}
+	for _, sid := range sids {
+		waitForMemoryCondition(t, "a model turn to be held", func() bool { return h.held(t, sid) })
+	}
+	return h
+}
+
+func (h *modelHolds) held(t *testing.T, sid uuid.UUID) bool {
+	t.Helper()
+	_, err := os.Stat(filepath.Join(h.dir, "ready-"+h.phase+"-"+sid.String()))
+	if os.IsNotExist(err) {
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	evs := h.r.events(sid)
+	return len(ofKind(evs, event.KindTurnStarted)) == h.turn && len(ofKind(evs, event.KindModelReply)) == h.turn-1
+}
+
+// stillHeld fails the test unless every turn is still held: a reading taken after one left its
+// hold did not read them all at once.
+func (h *modelHolds) stillHeld(t *testing.T) {
+	t.Helper()
+	for _, sid := range h.sids {
+		if !h.held(t, sid) {
 			t.Fatalf("session %s left its model hold before the memory reading ended", sid)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(dir, "release-"+phase), nil, 0o600); err != nil {
+}
+
+// end releases the held turns and waits for each to end done.
+func (h *modelHolds) end(t *testing.T) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(h.dir, "release-"+h.phase), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range pendingTurns {
-		if end := p.wait(t, time.Minute); end.Turn != turn || end.Code != string(event.CodeDone) {
+	for _, p := range h.pending {
+		if end := p.wait(t, time.Minute); end.Turn != h.turn || end.Code != string(event.CodeDone) {
 			t.Fatalf("the held model turn ended %+v", end)
 		}
 	}
-	return most
+}
+
+func TestDriverMemoryBusyReleaseRun(t *testing.T)   { busyReleaseMemory(t, together) }
+func TestDriverMemoryBusyReleaseSplit(t *testing.T) { busyReleaseMemory(t, apart) }
+
+// busyChurn is how many tool turns busyReleaseMemory runs while its turns stay held. A driver that
+// never returns its heap exceeds the 16 MiB bound many times over well before this count.
+const busyChurn = 450
+
+// busyReleaseMemory is a driver whose local work never ends: eight model turns stay held while
+// busyChurn tool turns run on other sessions. Its reading after the first release that follows
+// those turns, the eight still held, must stay within 16 MiB of its idle reading at 50 sessions: a
+// driver that always holds some turn holds memory for the turns in progress, not for the sessions
+// it served. As in idleReleaseMemory, percentage-driven collection is off under a runtime memory
+// target, so the heap the ended turns left stays resident unless the process returns it; with Go's
+// default policy its own collections hide a missing release at this scale.
+func busyReleaseMemory(t *testing.T, m mode) {
+	t.Helper()
+	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, idlePressure: true})
+	r.startAll()
+	driver := r.proc(r.driverRole())
+	c := r.dial()
+	held := make([]uuid.UUID, 8)
+	for i := range held {
+		held[i] = r.session(c)
+	}
+	r.idleSessions(50-len(held), idlePreloadPrompt)
+	r.requireSessionCount(t, 50)
+	at50 := r.idleMemory(driver)
+	h := r.holdModelTurns(t, c, held, 1)
+	r.idleSessions(busyChurn, idlePreloadPrompt)
+	r.requireSessionCount(t, 50+busyChurn)
+	busy := r.busyMemory(driver)
+	h.stillHeld(t)
+	h.end(t)
+	t.Logf("%s: the driver idle at 50 sessions: %s; with eight turns held throughout %d more, after a release while busy: %s", m, mib(at50), busyChurn, mib(busy))
+	if growth := busy - at50; growth > 16<<20 {
+		t.Errorf("busy memory grew beyond 16 MiB: %s over %d completed sessions while eight turns stayed held", mib(growth), busyChurn)
+	}
 }
 
 func TestStepClocksChargeTheRightIntervals(t *testing.T) {
@@ -681,6 +773,11 @@ func (r *rig) measureSteps(sid uuid.UUID, from int64, rule string, offset, want 
 		if res.Status != event.StatusOK || res.Result.IsError {
 			t.Fatalf("step %d: call %q ended %s: %s", k, call, res.Status, resultText(res))
 		}
+		// A real call prints, and its output reaches the log before the next request. A step whose
+		// tool printed nothing measures a step without that cost.
+		if res.OutputRef == nil || res.OutputRef.To < 1 {
+			t.Fatalf("step %d: call %q stored no output chunk; a measured step's tool must print", k, call)
+		}
 		times := [...]time.Time{reqs[k].Answered, reply.At, plan.At, start.At, result.At, reqs[k+1].Received}
 		for i := range samples {
 			samples[i] = append(samples[i], times[i+1].Sub(times[i]))
@@ -770,9 +867,26 @@ func (r *rig) quickTurn(prompt string) error {
 	return nil
 }
 
-// Sample anonymous RSS after this process reports local quiescence following its
-// last result. The workload/database and tested processes share a worker clock.
+// idleMemory is p's anonymous resident memory (RssAnon) read right after p's own heap release
+// that follows its last committed event: a full collection, then every idle heap page returned to
+// the operating system, which p runs 250 ms after its local work goes quiet. That is what p holds
+// for as long as it stays without work, the memory the targets for an idle driver and executor
+// bound. It is not what p holds between releases while it works; busyMemory reads that case.
 func (r *rig) idleMemory(p *proc) int64 {
+	return r.memoryAfterRelease(p, `msg="legion-harness: idle"`, " idle_since_us=")
+}
+
+// busyMemory is p's anonymous resident memory read right after the first heap release p runs
+// while its local work continues, at least 10 s after its last, that follows its last committed
+// event.
+func (r *rig) busyMemory(p *proc) int64 {
+	return r.memoryAfterRelease(p, `msg="legion-harness: released"`, " at_us=")
+}
+
+// memoryAfterRelease waits for a log line of p holding msg whose time after key is no earlier
+// than the log's last committed event (an executor's only, for an executor), then reads p's
+// RssAnon. The workload, the database and p share one clock.
+func (r *rig) memoryAfterRelease(p *proc, msg, key string) int64 {
 	t := r.t
 	t.Helper()
 	conn, err := pgxConnect(r.ctx, r.dsn)
@@ -789,14 +903,14 @@ func (r *rig) idleMemory(p *proc) int64 {
 	if err != nil {
 		t.Fatalf("read the last committed event time: %v", err)
 	}
-	waitForMemoryCondition(t, p.role+" to report idle after its workload", func() bool {
+	waitForMemoryCondition(t, p.role+" to log "+msg+" after its workload", func() bool {
 		data, err := os.ReadFile(p.log)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for line := range bytes.Lines(data) {
-			if bytes.Contains(line, []byte(`msg="legion-harness: idle"`)) {
-				_, stamp, _ := bytes.Cut(bytes.TrimSpace(line), []byte(" idle_since_us="))
+			if bytes.Contains(line, []byte(msg)) {
+				_, stamp, _ := bytes.Cut(bytes.TrimSpace(line), []byte(key))
 				at, err := strconv.ParseInt(string(stamp), 10, 64)
 				if err == nil && at >= last.UnixMicro() {
 					return true

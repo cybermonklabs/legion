@@ -39,7 +39,7 @@ func schedules(t testing.TB) map[string]run {
 // rebuild replays the first n events of a run as doc.go's Acquire says: a new session's state,
 // Opened when the run had it (the head row's parent), then the log records only, effects discarded.
 func rebuild(step stepFn, r run, n int) agentsession.State {
-	s, err := agentsession.Init(nil)
+	s, err := agentsession.Init(agentsession.StateVersion, nil)
 	if err != nil {
 		panic(err)
 	}
