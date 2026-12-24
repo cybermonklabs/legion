@@ -21,29 +21,51 @@ import (
 )
 
 func TestAirlockTLSListenerRefusesCleartext(t *testing.T) {
+	t.Parallel()
 	certFixture := httptest.NewTLSServer(http.NotFoundHandler())
 	defer certFixture.Close()
+	serve := func(t *testing.T, ln net.Listener) string {
+		t.Helper()
+		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			io.WriteString(w, "fixture reached")
+		}), ReadHeaderTimeout: time.Second}
+		t.Cleanup(func() { server.Close() })
+		go func() { _ = server.Serve(ln) }()
+		return ln.Addr().String()
+	}
+	refusesCleartext := func(t *testing.T, addr string) bool {
+		t.Helper()
+		clear := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{}}
+		resp, err := clear.Get("http://" + addr)
+		if err != nil {
+			t.Fatalf("cleartext request to %s: %v; want an answer", addr, err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		return err == nil && resp.StatusCode == http.StatusBadRequest && string(body) != "fixture reached"
+	}
+
+	t.Run("the control: a listener that takes cleartext fails the check", func(t *testing.T) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refusesCleartext(t, serve(t, ln)) {
+			t.Fatal("the check says a cleartext listener refuses cleartext; it cannot tell the TLS port from one")
+		}
+	})
+
 	ln, err := listenAirlockTLS("127.0.0.1:0", certFixture.TLS.Certificates[0])
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, "fixture reached")
-	}), ReadHeaderTimeout: time.Second}
-	defer server.Close()
-	go func() { _ = server.Serve(ln) }()
-
-	clear := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{}}
-	if resp, err := clear.Get("http://" + ln.Addr().String()); err == nil {
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("cleartext request got %d; want refusal", resp.StatusCode)
-		}
+	addr := serve(t, ln)
+	if !refusesCleartext(t, addr) {
+		t.Fatal("the TLS listener answered a cleartext request; want 400 before the handler")
 	}
 	secure := certFixture.Client()
 	secure.Timeout = 2 * time.Second
-	resp, err := secure.Get("https://" + ln.Addr().String())
+	resp, err := secure.Get("https://" + addr)
 	if err != nil {
 		t.Fatal(err)
 	}

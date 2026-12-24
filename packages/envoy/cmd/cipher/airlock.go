@@ -75,9 +75,10 @@ func systemTrust() *x509.CertPool {
 }
 
 type airlockFiles struct {
-	bundle string
-	wgetrc string
-	curlrc string
+	bundle     string
+	wgetrc     string
+	curlrc     string
+	proxyRoots string
 }
 
 func envValue(environ []string, key string) string {
@@ -151,12 +152,13 @@ func writeProxyFiles(own, command []string, release *AirlockRelease, grantID str
 	}
 
 	bundle, wgetrcLines := trustBundle(command, release.CACertificate), commandWgetrcLines(command)
-	var curlrcLines, curlrcKey []byte
+	var curlrcLines, curlrcKey, proxyRoots []byte
 	if direct {
 		curlrcLines = commandCurlrcLines(command)
 		curlrcKey = curlrcFor(curlrcLines, "")
+		proxyRoots = withFinalNewline([]byte(release.CACertificate))
 	}
-	dir := filepath.Join(root, proxyTrustDirName(key, grantID, bundle, wgetrcLines, curlrcKey))
+	dir := filepath.Join(root, proxyTrustDirName(key, grantID, bundle, wgetrcLines, curlrcKey, proxyRoots))
 	files := airlockFiles{bundle: filepath.Join(dir, "ca-bundle.pem"), wgetrc: filepath.Join(dir, "wgetrc")}
 	if err := writeFileAtomic(filepath.Join(build, "ca-bundle.pem"), bundle); err != nil {
 		return airlockFiles{}, fmt.Errorf("write the trust bundle: %w", err)
@@ -164,9 +166,12 @@ func writeProxyFiles(own, command []string, release *AirlockRelease, grantID str
 	if err := writeFileAtomic(filepath.Join(build, "wgetrc"), wgetrcFor(wgetrcLines, files.bundle)); err != nil {
 		return airlockFiles{}, fmt.Errorf("write the wgetrc: %w", err)
 	}
-	if curlrcLines != nil {
-		files.curlrc = filepath.Join(dir, curlrcName)
-		if err := writeFileAtomic(filepath.Join(build, curlrcName), curlrcFor(curlrcLines, files.bundle)); err != nil {
+	if direct {
+		files.proxyRoots, files.curlrc = filepath.Join(dir, proxyRootsName), filepath.Join(dir, curlrcName)
+		if err := writeFileAtomic(filepath.Join(build, proxyRootsName), proxyRoots); err != nil {
+			return airlockFiles{}, fmt.Errorf("write the airlock's roots: %w", err)
+		}
+		if err := writeFileAtomic(filepath.Join(build, curlrcName), curlrcFor(curlrcLines, files.proxyRoots)); err != nil {
 			return airlockFiles{}, fmt.Errorf("write the curlrc: %w", err)
 		}
 	}
@@ -280,22 +285,22 @@ func trustBundle(environ []string, caPEM string) []byte {
 	return bundle
 }
 
-func proxyTrustDirName(key []byte, grantID string, bundle, wgetrcLines, curlrc []byte) string {
+func proxyTrustDirName(key []byte, grantID string, bundle, wgetrcLines, curlrc, proxyRoots []byte) string {
 	h := hmac.New(sha256.New, key)
-	writeProxyTrustDirInput(h, bundle, wgetrcLines, curlrc)
+	writeProxyTrustDirInput(h, bundle, wgetrcLines, curlrc, proxyRoots)
 	return grantID + "." + hex.EncodeToString(h.Sum(nil))[:proxyTrustDirHashLen]
 }
 
-func writeProxyTrustDirInput(w io.Writer, bundle, wgetrcLines, curlrc []byte) {
-	for _, part := range [][]byte{bundle, wgetrcLines} {
+func writeProxyTrustDirInput(w io.Writer, bundle, wgetrcLines, curlrc, proxyRoots []byte) {
+	parts := [][]byte{bundle, wgetrcLines}
+	if curlrc != nil {
+		parts = append(parts, []byte{1}, curlrc, proxyRoots)
+	}
+	for _, part := range parts {
 		var length [8]byte
 		binary.BigEndian.PutUint64(length[:], uint64(len(part)))
 		w.Write(length[:])
 		w.Write(part)
-	}
-	if curlrc != nil {
-		w.Write([]byte{1})
-		w.Write(curlrc)
 	}
 }
 
@@ -388,7 +393,7 @@ func proxyTrustDirGrant(name string) (string, bool) {
 
 func prepareProxyTrustForCommand(environ []string, released releasedEnv, release *AirlockRelease, grantID string, expiresAt *time.Time, stderr io.Writer) (airlockFiles, error) {
 	command := released.command(environ)
-	if proxyRootsTrusted(command, release.CACertificate, systemTrust) {
+	if released.tlsProxy == "" && proxyRootsTrusted(command, release.CACertificate, systemTrust) {
 		return airlockFiles{}, nil
 	}
 	if released.bundleClash != nil {
@@ -453,7 +458,17 @@ func wgetrcFor(inherited []byte, bundle string) []byte {
 	return append(slices.Clone(inherited), "ca_certificate = "+bundle+"\n"...)
 }
 
-const curlrcName = ".curlrc"
+const (
+	curlrcName     = ".curlrc"
+	proxyRootsName = "airlock-roots.pem"
+)
+
+func withFinalNewline(data []byte) []byte {
+	if len(data) > 0 && !bytes.HasSuffix(data, []byte("\n")) {
+		return append(data, '\n')
+	}
+	return data
+}
 
 func commandCurlrcLines(environ []string) []byte {
 	path := curlrcFile(environ)
@@ -511,8 +526,8 @@ func curlQuoted(s string) string {
 	return `"` + curlEscapes.Replace(s) + `"`
 }
 
-func curlrcFor(include []byte, bundle string) []byte {
-	trust := []byte("proxy-cacert = " + curlQuoted(bundle) + "\n")
+func curlrcFor(include []byte, proxyRoots string) []byte {
+	trust := []byte("proxy-cacert = " + curlQuoted(proxyRoots) + "\n")
 	if len(include) == 0 {
 		return trust
 	}
@@ -619,8 +634,8 @@ func airlockVars(environ []string, released releasedEnv, release *AirlockRelease
 		}
 		vars["WGETRC"] = files.wgetrc
 	}
-	if released.tlsProxy != "" && files.bundle != "" {
-		vars[gitProxyCAVar] = files.bundle
+	if files.proxyRoots != "" {
+		vars[gitProxyCAVar] = files.proxyRoots
 	}
 	if files.curlrc != "" {
 		vars[curlHomeVar] = filepath.Dir(files.curlrc)

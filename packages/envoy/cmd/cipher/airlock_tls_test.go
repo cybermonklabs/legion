@@ -84,13 +84,24 @@ func TestTheAirlockTLSURLTakesTheReleasesPlaceInEveryProxySetting(t *testing.T) 
 			requireGitPairs(t, child, proxyPairs(tlsTestBound, row.proxied)...)
 			requireNoChildKey(t, child, "HTTP_PROXY")
 			requireNoChildKey(t, child, "http_proxy")
-			requireChildValue(t, child, "GIT_PROXY_SSL_CAINFO", files.bundle)
-			requireChildValue(t, child, "CURL_HOME", filepath.Dir(files.bundle))
-			if curlrc, ok := curlrcOf(t, files); !ok || curlrc != proxyCACertLine(files.bundle) {
-				t.Errorf("the curlrc CURL_HOME names holds %q (written %v), want %q", curlrc, ok, proxyCACertLine(files.bundle))
+			requireChildValue(t, child, "GIT_PROXY_SSL_CAINFO", files.proxyRoots)
+			requireChildValue(t, child, "CURL_HOME", filepath.Dir(files.proxyRoots))
+			if curlrc, ok := curlrcOf(t, files); !ok || curlrc != proxyCACertLine(files.proxyRoots) {
+				t.Errorf("the curlrc CURL_HOME names holds %q (written %v), want %q", curlrc, ok, proxyCACertLine(files.proxyRoots))
 			}
+			requireAirlockRootsAlone(t, files, testAirlockCertificate)
 		})
 	}
+	t.Run("roots the command trusts stay out of the TLS port's file", func(t *testing.T) {
+		t.Parallel()
+		inherited := proxyTestRoot(t, "a root the command trusts")
+		child, files := tlsTestChild(t, tlsTestEnviron(t, tlsURLVar+"="+tlsTestOrigin, "SSL_CERT_FILE="+writeLoginFile(t, "inherited.pem", inherited)), tlsTestRelease())
+		requireChildValue(t, child, "GIT_PROXY_SSL_CAINFO", files.proxyRoots)
+		requireAirlockRootsAlone(t, files, testAirlockCertificate)
+		if bundle, err := os.ReadFile(files.bundle); err != nil || !strings.Contains(string(bundle), inherited) {
+			t.Errorf("the bundle %s lacks the root the command trusts (read error %v), want upstream trust kept", files.bundle, err)
+		}
+	})
 	for _, row := range []struct{ name, setting string }{
 		{"the control: unset, the release's own URL", "PATH=/usr/bin"},
 		{"the control: set and empty, the release's own URL", tlsURLVar + "="},
@@ -122,31 +133,57 @@ func TestTheAirlockTLSURLTakesTheReleasesPlaceInEveryProxySetting(t *testing.T) 
 	})
 }
 
-func TestTheAirlockTLSURLLeavesTrustSettingsToACommandWhoseStoresTrustTheRoots(t *testing.T) {
-	// Not parallel: useSystemTrustFiles sets a package variable.
+func requireAirlockRootsAlone(t *testing.T, files airlockFiles, roots string) {
+	t.Helper()
+	if files.proxyRoots == "" || files.proxyRoots == files.bundle {
+		t.Fatalf("the TLS port's roots file is %q beside the bundle %q, want a file of its own", files.proxyRoots, files.bundle)
+	}
+	if got, err := os.ReadFile(files.proxyRoots); err != nil || string(got) != roots {
+		t.Errorf("the TLS port's roots file holds %q (read error %v), want the release's roots alone, %q", got, err, roots)
+	}
+}
+
+//nolint:paralleltest // swaps systemTrustFiles (useSystemTrustFiles)
+func TestTheAirlockTLSURLWritesTheAirlockRootsWhereTheCommandsStoresTrustThem(t *testing.T) {
 	root := proxyTestRoot(t, "test proxy root of the TLS port")
 	rootFile := writeLoginFile(t, "root.pem", root)
 	useSystemTrustFiles(t, writeLoginFile(t, "ca-certificates.crt", root))
 	release := tlsTestRelease()
 	release.CACertificate = root
-	environ := append(tlsTestEnviron(t, tlsURLVar+"="+tlsTestOrigin), proxyStoreSettings(t, rootFile)...)
-	released := releasedOf(t, environ, nil, release)
-	files, err := prepareProxyTrustForCommand(environ, released, release, "grant-one", nil, io.Discard)
-	if err != nil || files != (airlockFiles{}) {
-		t.Fatalf("prepareProxyTrustForCommand: files %+v, error %v; want no files and no error", files, err)
+	run := func(t *testing.T, more ...string) ([]string, airlockFiles) {
+		t.Helper()
+		environ := append(tlsTestEnviron(t, more...), proxyStoreSettings(t, rootFile)...)
+		released := releasedOf(t, environ, nil, release)
+		files, err := prepareProxyTrustForCommand(environ, released, release, "grant-one", nil, io.Discard)
+		if err != nil {
+			t.Fatalf("prepareProxyTrustForCommand: %v", err)
+		}
+		child, err := buildChildEnv(environ, released, release, files)
+		if err != nil {
+			t.Fatalf("buildChildEnv: %v", err)
+		}
+		return child, files
 	}
-	child, err := buildChildEnv(environ, released, release, files)
-	if err != nil {
-		t.Fatalf("buildChildEnv: %v", err)
-	}
-	requireHeldBy(t, child, tlsTestProxied, "GIT_CONFIG_VALUE_0", "HTTPS_PROXY", "https_proxy")
-	requireChildValue(t, child, "SSL_CERT_FILE", rootFile)
-	requireNoChildKey(t, child, "GIT_PROXY_SSL_CAINFO")
-	requireNoChildKey(t, child, "CURL_HOME")
+	t.Run("the control: with no TLS port the command keeps its own trust", func(t *testing.T) {
+		child, files := run(t)
+		if files != (airlockFiles{}) {
+			t.Errorf("the run answered the files %+v, want none", files)
+		}
+		requireChildValue(t, child, "SSL_CERT_FILE", rootFile)
+		requireNoChildKey(t, child, "GIT_PROXY_SSL_CAINFO")
+		requireNoChildKey(t, child, "CURL_HOME")
+	})
+	t.Run("the TLS port", func(t *testing.T) {
+		child, files := run(t, tlsURLVar+"="+tlsTestOrigin)
+		requireHeldBy(t, child, tlsTestProxied, "GIT_CONFIG_VALUE_0", "HTTPS_PROXY", "https_proxy")
+		requireChildValue(t, child, "GIT_PROXY_SSL_CAINFO", files.proxyRoots)
+		requireChildValue(t, child, "CURL_HOME", filepath.Dir(files.proxyRoots))
+		requireAirlockRootsAlone(t, files, root)
+	})
 }
 
+//nolint:paralleltest // swaps passwdHome
 func TestTheTLSPortsCurlrcReadsTheOneCurlWouldRead(t *testing.T) {
-	// Not parallel: it sets a package variable the package's other tests read (passwdHome).
 	passwd := t.TempDir()
 	original := passwdHome
 	passwdHome = func() string { return passwd }
@@ -214,7 +251,7 @@ func TestTheTLSPortsCurlrcReadsTheOneCurlWouldRead(t *testing.T) {
 			environ, read := row.plan(t, t.TempDir(), t.TempDir(), t.TempDir())
 			environ = append(environ, "XDG_RUNTIME_DIR="+t.TempDir(), tlsURLVar+"="+tlsTestOrigin)
 			_, files := tlsTestChild(t, environ, tlsTestRelease())
-			want := proxyCACertLine(files.bundle)
+			want := proxyCACertLine(files.proxyRoots)
 			if read != "" {
 				want += `config = "` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(read) + `"` + "\n" + want
 			}
@@ -459,14 +496,19 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	const origin = "origin.example.com"
+	otherRoots := filepath.Join(t.TempDir(), "other-roots.pem")
+	if err := os.WriteFile(otherRoots, other.CertificatePEM(), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	clients := []struct {
-		name, program string
-		words         []string
-		control       string
+		name, program    string
+		words            []string
+		control          string
+		airlockRootsOnly bool
 	}{
-		{"Go's net/http", self, []string{"env", tlsClientURLVar + "=https://" + origin + "/go", self, "-test.run=^TestAirlockTLSGoClientChild$", "-test.count=1"}, "SSL_CERT_FILE"},
-		{"curl", "curl", []string{"curl", "-sS", "--max-time", "30", "https://" + origin + "/curl"}, "CURL_HOME"},
-		{"git", "git", []string{"git", "ls-remote", "https://" + origin + "/x/y"}, "GIT_PROXY_SSL_CAINFO"},
+		{"Go's net/http", self, []string{"env", tlsClientURLVar + "=https://" + origin + "/go", self, "-test.run=^TestAirlockTLSGoClientChild$", "-test.count=1"}, "SSL_CERT_FILE", false},
+		{"curl", "curl", []string{"curl", "-sS", "--max-time", "30", "https://" + origin + "/curl"}, "CURL_HOME", true},
+		{"git", "git", []string{"git", "ls-remote", "https://" + origin + "/x/y"}, "GIT_PROXY_SSL_CAINFO", true},
 	}
 	const keptCurlrc = `header = "X-Kept-From-Curlrc: yes"` + "\n"
 	run := func(t *testing.T, more []string, unset string, command []string, curlrc string) (stdout, stderr string, exit int) {
@@ -515,13 +557,23 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 					t.Errorf("curl sent the header of the command's own curlrc %q, want it once", seen.kept)
 				}
 			})
-			t.Run("the control: refused where the TLS port's certificate is another authority's", func(t *testing.T) {
+			t.Run("the control: refused where a root neither the release nor the command trusts signed the TLS port", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, other, release, origin)
 				stdout, stderr, exit := run(t, direct(p), "", c.words, keptCurlrc)
 				if seen := p.take(); !seen.droppedBeforeAnyCONNECT() || exit == 0 || strings.Contains(stdout, "reached-origin") {
 					t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want the client to dial the TLS port and drop it before any CONNECT", exit, stdout, stderr, seen)
 				}
 			})
+			if c.airlockRootsOnly {
+				t.Run("refused where a root the command trusts, which the release does not carry, signed the TLS port", func(t *testing.T) {
+					p := newTLSAirlockStandIn(t, other, release, origin)
+					trusted := append(direct(p), "SSL_CERT_FILE="+otherRoots, "CURL_CA_BUNDLE="+otherRoots, "GIT_SSL_CAINFO="+otherRoots)
+					stdout, stderr, exit := run(t, trusted, "", c.words, keptCurlrc)
+					if seen := p.take(); !seen.droppedBeforeAnyCONNECT() || exit == 0 || strings.Contains(stdout, "reached-origin") {
+						t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want the client to trust the TLS port by the release's roots alone and drop it before any CONNECT", exit, stdout, stderr, seen)
+					}
+				})
+			}
 			t.Run("the control: without "+c.control+" the TLS port is not trusted", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, release, release, origin)
 				stdout, stderr, exit := run(t, direct(p), c.control, c.words, keptCurlrc)
@@ -576,14 +628,10 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 			}
 		})
 	})
-	t.Run("curl trusts the TLS port by the run's bundle over a proxy-cacert of the command's own curlrc", func(t *testing.T) {
+	t.Run("curl trusts the TLS port by the airlock's roots over a proxy-cacert of the command's own curlrc", func(t *testing.T) {
 		t.Parallel()
 		if _, err := exec.LookPath("curl"); err != nil {
 			t.Skipf("curl is not on PATH: %v", err)
-		}
-		otherRoots := filepath.Join(t.TempDir(), "other-roots.pem")
-		if err := os.WriteFile(otherRoots, other.CertificatePEM(), 0o600); err != nil {
-			t.Fatal(err)
 		}
 		own := "proxy-cacert = " + curlQuoted(otherRoots) + "\n" + keptCurlrc
 		command := []string{"curl", "-sS", "--max-time", "30", "https://" + origin + "/curl"}

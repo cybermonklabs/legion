@@ -2661,11 +2661,11 @@ included. A trust file or `WGETRC` named
 by a relative path is resolved from the directory the command starts in, and a line on stderr
 names that variable. Each trust a grant's commands name
 gets a directory of its own, named for the grant and a keyed hash of the bundle, wgetrc and, on
-the TLS port, curlrc it holds, so a later command of the same grant never gets an earlier
-command's bundle; the key is a random file in the same private directory, so the name, which the
-command's variables carry, lets nobody test a guess of a password the wgetrc holds. A grant keeps
-one such directory per trust its commands named until it ends. It writes none of these files and
-sets no trust variable, so
+the TLS port, the curlrc's form and the airlock's roots it holds, so a later command of the same
+grant never gets an earlier command's bundle; the key is a random file in the same private
+directory, so the name, which the command's variables carry, lets nobody test a guess of a
+password the wgetrc holds. A grant keeps one such directory per trust its commands named until it
+ends. Outside the TLS port, it writes none of these files and sets no trust variable, so
 the command keeps the trust it has, only where all of these hold: the machine's own system trust
 bundle, read with no variable (`/etc/ssl/certs/ca-certificates.crt` on Debian), trusts every
 root the release carries; the command's environment carries the nine settings that make each
@@ -2706,19 +2706,25 @@ URL. It leaves `HTTP_PROXY` as the command has it, since the port refuses plain 
 value (another scheme, a user, a path, a query, an IP address, port 0) refuses the release before
 the command starts, with exit 2 (`agent-secrets result-grant` exits 1), and the run never falls
 back to the release's URL; a release of values alone runs as before. The port's certificate is
-signed by the airlock's authority, a root the release carries, so the trust bundle verifies it.
-Go's `net/http` reads the bundle through `SSL_CERT_FILE`, but git and curl verify a proxy by a
-setting of its own. So the run also sets `GIT_PROXY_SSL_CAINFO` to the bundle, and `CURL_HOME` to
-the grant's directory, whose `.curlrc` names the bundle as `proxy-cacert`, then reads the curlrc
-that curl would have read (curl's own lookup, in which a set `CURL_HOME` hides `HOME`'s
-`.config/curlrc`), then names the bundle again. curl stops reading a curlrc at a line it refuses,
-such as an option it does not know, and that stops the including file too, so the first line holds
-the proxy's trust then; the last line wins over a `proxy-cacert` of the command's own. The one
-exception is a command curlrc that names its own `proxy-cacert` and then holds a line curl refuses:
-curl then stops before the last line and verifies the port by the command's file, so it reaches
-the airlock only if that file holds the airlock's root. A release that would fill either variable
-is refused, as one that would fill a bundle variable is. Where the command's own trust settings
-already hold every root, the run writes no bundle and sets neither variable. `curl -q` reads no
+signed by the airlock's authority, a root the release carries. git and curl trust the port by the
+release's airlock roots alone: the run writes those roots, and nothing else, into a file of the
+grant's directory, sets `GIT_PROXY_SSL_CAINFO` to it, and sets `CURL_HOME` to the directory,
+whose `.curlrc` names that file as `proxy-cacert`, then reads the curlrc that curl would have read
+(curl's own lookup, in which a set `CURL_HOME` hides `HOME`'s `.config/curlrc`), then names the
+file again. Their upstream trust (`GIT_SSL_CAINFO`, `CURL_CA_BUNDLE`) is the bundle, as on the
+ordinary port, so a root the command or the machine trusts verifies an origin but never the port.
+A Go program cannot be given the same split: `net/http` verifies the proxy and the origin with one
+root set (`Transport.TLSClientConfig`, cloned for each TLS session), which `SSL_CERT_FILE` names,
+so a Go program trusts the port by the release's roots and by the bundle's other roots, and a
+wrong signer would need a certificate for the port's name from one of those. curl stops reading a
+curlrc at a line it refuses, such as an option it does not know, and that stops the including file
+too, so the first line holds the proxy's trust then; the last line wins over a `proxy-cacert` of
+the command's own. The one exception is a command curlrc that names its own `proxy-cacert` and
+then holds a line curl refuses: curl then stops before the last line and verifies the port by the
+command's file, so it reaches the airlock only if that file holds the airlock's root. A release
+that would fill either variable is refused, as one that would fill a bundle variable is. On the TLS
+port the run writes these files even where the command's own trust settings already hold every
+root, since the port's trust needs a file of the release's roots alone. `curl -q` reads no
 `.curlrc`, so it does not trust the port.
 Through the port, a command reaches only grant-bound hosts, and only over HTTPS: any other host is
 refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a minted capability's request outside
