@@ -128,6 +128,7 @@ var Allowed = []Exception{
 	{Function: Function{"internal/dispatch/api/suggestions.go", "server.persistSuggestions"}, Reason: "records what a committed write offered, after that write marked its key"},
 	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.storeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
 	{Function: Function{"internal/dispatch/docs/conditional_edit_queue.go", "Service.releaseConditionalEdit"}, Reason: "writes the queue's own count after the edit, which no key marks"},
+	{Function: Function{"internal/dispatch/api/issue_route_status.go", "server.storeRouteRoster"}, Reason: "stores the listener's session list, which a claim refusal reads to name its holder's state: a cache every reader shares and no key marks, kept only where it is newer, so a repeat of the request changes nothing the request made"},
 }
 
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations
