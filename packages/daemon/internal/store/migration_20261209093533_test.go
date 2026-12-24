@@ -84,7 +84,7 @@ func outboxRetryFloorUpgrade(t *testing.T, st *Store, wantApplied int) {
 	copyID := insert("notice", fmt.Sprintf(`{"kind":"task-stopped","role":"architect","resend_of":%d,"resends":1}`, source), 2, late, "in-flight")
 	unattemptedCopy := insert("notice", fmt.Sprintf(`{"kind":"task-stopped","role":"architect","resend_of":%d,"resends":2}`, source), 0, early, "")
 	var pending []int64
-	for _, kind := range []string{"role_message", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "controller_notice", "merge_queue_removal", "merge_forward"} {
+	for _, kind := range []string{"role_message", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "controller_notice", "merge_queue_removal"} {
 		pending = append(pending, insert(kind, `{}`, 3, early, ""))
 	}
 	sentinel := insert("notice", `{"kind":"catch-up","role":"architect","paced_turns":3}`, 0, record.CatchUpHeldAt, "")

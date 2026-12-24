@@ -42,7 +42,7 @@ with barriers as (
     max(next_at) as floor
   from outbox
   where kind in ('notice', 'role_message', 'phase_ended', 'hook_prompt', 'cap_prompt',
-    'update_ask', 'controller_notice', 'merge_queue_removal', 'merge_forward')
+    'update_ask', 'controller_notice', 'merge_queue_removal')
     and attempts > 0 and next_at > now()
   group by kind, case when kind = 'notice' then coalesce((payload->>'resend_of')::bigint, id) else id end
 )
