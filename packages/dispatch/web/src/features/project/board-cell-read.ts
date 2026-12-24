@@ -7,6 +7,7 @@ import {
   boardCountQuery,
   boardPageQuery,
 } from "../../api/board-reads";
+import { armHeldControl } from "../../components/focus-place";
 export function useBoardCellRead(
   root: RefObject<HTMLElement | null>,
   end: RefObject<HTMLElement | null>,
@@ -57,7 +58,9 @@ export function useBoardCellRead(
     )
       return;
     const observer = new IntersectionObserver(([entry]) => {
-      if (entry?.isIntersecting === true) void fetchNextPage({ cancelRefetch: false });
+      if (entry?.isIntersecting !== true) return;
+      if (document.activeElement === node) armHeldControl(node);
+      void fetchNextPage({ cancelRefetch: false });
     });
     observer.observe(node);
     return () => observer.disconnect();

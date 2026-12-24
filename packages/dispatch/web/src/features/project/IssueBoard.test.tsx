@@ -127,7 +127,8 @@ function renderBoard(
   showEdges?: boolean,
   list: BoardFixtureIssue[] = issues,
   initialEntry = "/projects/CORE",
-  lanes?: boolean
+  lanes?: boolean,
+  container?: HTMLElement
 ) {
   const { list: listIssues, requests } = answerBoardReads(list, state);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue(state);
@@ -142,7 +143,7 @@ function renderBoard(
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const view = render(tree(showEdges));
+  const view = render(tree(showEdges), container === undefined ? undefined : { container });
   return {
     listIssues,
     requests,
@@ -1027,6 +1028,62 @@ test("Load more pressed from the keyboard keeps the focus, says it is busy and s
   } finally {
     nextPage.resolve();
     cleanup();
+  }
+});
+
+test("Load more reached from the keyboard hands the focus on once its last page lands", async () => {
+  restoreViewport();
+  const viewport = installIntersectionObserver((target) =>
+    target.hasAttribute("data-board-column") ? {} : undefined
+  );
+  restoreViewport = viewport.restore;
+  const rows = Array.from({ length: 52 }, (_, index) =>
+    issue({
+      key: `CORE-${index + 1}`,
+      status: "todo",
+      rank: String(index).padStart(4, "0"),
+      title: `Row ${index + 1}`,
+    })
+  );
+  const nextPage = Promise.withResolvers<void>();
+  let nextReads = 0;
+  const main = document.body.appendChild(document.createElement("main"));
+  const { cleanup } = renderBoard({}, undefined, rows, undefined, undefined, main);
+  answerRequests(
+    http.get("/api/v2/projects/:key/issues", async ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      if (params.get("status") !== "todo" || params.get("offset") !== "50") return;
+      nextReads += 1;
+      await nextPage.promise;
+      return Response.json({ items: rows.slice(50), total: rows.length, limit: 50, offset: 50 });
+    })
+  );
+  const stopFixup = emulateChromiumFocusFixup();
+  try {
+    const board = await screen.findByRole("region", { name: "Project board" });
+    const todo = within(board).getByRole("region", { name: "Todo" });
+    const more = await within(todo).findByRole("button", { name: "Load more Todo cards" });
+    act(() => more.focus());
+    act(() => viewport.show(more));
+    await waitFor(() => expect(nextReads).toBe(1));
+    expect(more).toHaveFocus();
+    expect(more).toHaveAccessibleName("Loading more Todo cards…");
+    await act(async () => nextPage.resolve());
+    await waitFor(() => expect(within(todo).getAllByRole("article")).toHaveLength(52));
+    await afterFrameAndTasks();
+    expect(within(todo).queryByRole("button", { name: /Load(?:ing)? more Todo cards/ })).toBeNull();
+    const focused = document.activeElement;
+    expect(
+      within(todo)
+        .getAllByRole("article")
+        .some((card) => focused !== card && card.contains(focused)),
+      `the focus Load more had goes to a card's control in its column, not ${focused?.tagName}`
+    ).toBe(true);
+  } finally {
+    stopFixup();
+    nextPage.resolve();
+    cleanup();
+    main.remove();
   }
 });
 
