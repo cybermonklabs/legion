@@ -58,8 +58,7 @@ done
 root=$(cd "$here/../.." && pwd)
 daemon_go_tools_tar() {
   tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
-    -C "$root" .github/scripts/go_name_lists.py .github/scripts/go_build_tags.py bazel/bazel_patterns.py \
-    .github/scripts/ci-targets/targets.py \
+    -C "$root" bazel/go/go_name_lists.py bazel/go/go_build_tags.py bazel/bazel_patterns.py \
     scripts/e2e/lib/daemon-go-job-fixtures.py scripts/e2e/lib/daemon_go_job_test_selection.py \
     scripts/e2e/lib/daemon-go-job-envoy.py packages/envoy/scripts/database-skips.sh
 }
@@ -117,7 +116,6 @@ trap 'rm -rf -- "$work"' EXIT
 GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"
 if [ -n "$patch" ]; then
   [ -f "$patch" ] || refuse 'patch is not a file'
-  # Pin selection, hashing and upload must read the same patch bytes.
   cp -- "$patch" "$work/change.patch"
   patch="$work/change.patch"
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" apply --cached "$patch" || refuse 'patch does not apply to the ref'
@@ -335,7 +333,6 @@ daemon_go_modules() {
       graph_root="$tree/$dir/go.mod"
     fi
     if [[ -z ${staged_graphs["$graph_root"]+seen} ]]; then
-      # Resolve older .mod files in this graph before combining files from all steps.
       GOWORK=auto GOMODCACHE="$cache" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' \
         go -C "$tree/$dir" mod graph > "$work/module-graph" || return 1
       : > "$work/module-replacements.json" || return 1
@@ -347,7 +344,6 @@ daemon_go_modules() {
         done < "$work/module-uses"
       fi
       printf '%s\n' "$want" >> "$work/module-replacements.json" || return 1
-      # Go checks go.work first, then takes the last matching workspace module.
       jq -cs 'reverse | map([.Replace[]? | [.Old.Path, (.Old.Version // ""), .New.Path, (.New.Version // "")]])' \
         "$work/module-replacements.json" | python3 -c '
 import json, sys
@@ -383,7 +379,6 @@ for path, version in {effective(node) for node in nodes}:
         return 1
       }
   done
-  # Go uses the zip hash to reuse a cached zip without rehashing it.
   {
     jq -r --arg prefix "$cache_dir/" '
       (.Info, .GoMod, .Zip, (.Zip | select(. != null) + "hash"))
@@ -395,9 +390,6 @@ for path, version in {effective(node) for node in nodes}:
   } | LC_ALL=C sort -u > "$work/module-downloads.list" || return 1
   tar -C "$cache_dir" -cf "$1" --dereference --no-recursion --verbatim-files-from -T "$work/module-downloads.list"
 }
-# daemon_go_nats_copy <file>: builds at <file>, a path that ends in /nats-server, the nats-server
-# of the tested tree's packages/envoy/go.mod and go.sum (nats_tree) with lib/daemon-go-job-run.sh's
-# daemon_go_nats_build, in a shell of its own so the runner's functions stay out of this one.
 # shellcheck disable=SC2329 # run by daemon_go_shared
 daemon_go_nats_copy() {
   [ "${1##*/}" = nats-server ] || return 1
@@ -408,13 +400,13 @@ if [ "$dry" = false ]; then
     refuse "this checkout is shallow, and the Job needs its whole history: run 'git fetch --unshallow origin' first"
   python3 -c 'import yaml' 2>/dev/null ||
     refuse 'reading the jj row of .github/ci-tools.yaml needs python3 with PyYAML (python3-yaml); install it'
-  GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- .github/actions/install-strace ||
-    refuse "the tree the Job tests (--ref with --patch) holds another .github/actions/install-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
-  strace_identity=$(bash "$root/.github/actions/install-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
+  GIT_INDEX_FILE="$work/tree.index" git -C "$root" diff --quiet -- bazel/tools/prepush-strace ||
+    refuse "the tree the Job tests (--ref with --patch) holds another bazel/tools/prepush-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
+  strace_identity=$(bash "$root/bazel/tools/prepush-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
   strace_inputs=$(sed -n 's/^inputs=//p' <<<"$strace_identity")
   [[ $strace_inputs =~ ^[0-9a-f]{64}$ ]] || refuse "install-strace --identity printed no inputs hash: $strace_identity"
   strace_store="gs://$bucket/out/builds/prepush-strace/$strace_inputs"
-  strace_upload="dir=\$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.sh \"\$dir\" && gcloud storage cp --if-generation-match=0 \"\$dir/bin/strace\" \"\$dir/install-identity.json\" $strace_store/"
+  strace_upload="dir=\$(mktemp -d)/prepush-strace && bash bazel/tools/prepush-strace/install.sh \"\$dir\" && gcloud storage cp --if-generation-match=0 \"\$dir/bin/strace\" \"\$dir/install-identity.json\" $strace_store/"
   strace_rebuild="Build it on a machine with make and a glibc no newer than the worker image's, and upload it: $strace_upload"
   strace_listing=$(daemon_go_gcloud "$gcloud_timeout" storage objects list "$strace_store/install-identity.json" --format=json) ||
     refuse "could not list $strace_store/install-identity.json (gcloud's error is above), so whether the bucket holds the prepush strace recorder of install-strace inputs $strace_inputs is unknown"
@@ -675,7 +667,6 @@ check_steps=$(jq -c --slurpfile steps <(printf '%s' "$step_json") '
   $steps[0] | to_entries[] | select(.value.dir == "packages/envoy") |
   {index: .key, whole: (.value.whole_package // false), check: $run.database_skip_checks[.key]}
 ' "$out/run.json") || exit 3
-# Use the patched test index, not the staged checker's presence or the report's absence.
 if [ -n "$check_steps" ]; then
   checker=packages/envoy/scripts/database-skips.sh
   tested_checker=$(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- "$checker") || exit 3

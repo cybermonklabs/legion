@@ -9,19 +9,19 @@
 
 ```sh
 bash scripts/e2e/shared-clone-kind.sh     # → "shared clone kind e2e: PASS in <n>s", exit 0
-gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind     # the same, on a GitHub-hosted runner, at the branch's head
 ```
 
-Runs on an amd64 (x86_64) Linux host only, with `docker`, `go`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`;
-it installs kind v0.33.0 by sha256 and makes the cluster on that release's node image as `.github/ci-images.yaml` copies it by digest ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_install_kind`), unless `LEGION_E2E_KIND` names a kind, whose own default node image it then takes.
+Run on amd64 Linux with `docker`, `go`, `kubectl`, `curl`, `jq`, `zstd` and a tar that supports `--zstd`.
+The proof verifies kind v0.33.0 by SHA-256 and runs its digest-pinned node image.
+If `LEGION_E2E_KIND` names another kind binary, the proof uses that binary's default node image.
 Its cluster is the lib's, `legion-shared-clone-<pid>`, deleted on any exit.
-A GKE Autopilot cluster cannot run it in a Job, since its policy refuses a privileged container (`autogke-disallow-privilege`), so `.github/e2e-scripts.json` lists it as a hosted proof, `dispatch_only`:
-e2e.yaml runs it on a `workflow_dispatch` at a branch, whose checkout is the branch's head, and never on the nightly's main.
+Run it on a Linux host rather than a GKE Autopilot Job, whose policy disallows privileged containers.
 The pods run the worker image of the checkout's own commit, since the image's `legion` runs each
 pod's `workspace-init`:
 `LEGION_E2E_IMAGE`, by digest, or, where it is unset, the digest the registry gives
 `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>`, which a dispatch of `worker-image.yaml`
-on the branch publishes, and which e2e.yaml's `head-worker-image` job builds before the proof starts; the run fails naming the tag when the registry has none.
+on the branch publishes.
+The run fails naming the tag if it is absent.
 The driver's `legion.yaml` reserves little for the pods (`sharedCloneLiveResources`,
 `internal/daemon/shared_clone_kind_test.go`), so two issue pods and the repository cache fit on one
 node of a hosted runner.

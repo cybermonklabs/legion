@@ -1169,16 +1169,6 @@ dispatch_build_test(
 # keep
 exports_files(
     [
-        "testdata/merge-bot-runtime/jobs.json",
-    ],
-    visibility = [
-        "//.github/scripts:__pkg__",
-    ],
-)
-
-# keep
-exports_files(
-    [
         "testdata/signin-domain-vectors.json",
     ],
     visibility = [
