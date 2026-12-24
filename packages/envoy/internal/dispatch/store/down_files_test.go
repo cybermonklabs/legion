@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder) (ran []string, failures []error) {
+func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder, start, end int) (ran []string, failures []error) {
 	t.Helper()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
@@ -26,7 +26,8 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 	admin := adminDatabaseURL(t)
 	var store *Store
 	var next int
-	for i, migration := range migrations {
+	for i := start; i < end; i++ {
+		migration := migrations[i]
 		if migration.DownName == "" {
 			continue
 		}
@@ -76,11 +77,47 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 
 func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	t.Parallel()
+	if _, err := exec.LookPath("pg_dump"); err != nil {
+		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
+	}
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatalf("load the set the down files belong to: %v", err)
 	}
-	ran, failures := checkDownFiles(t, t.Context(), migrations, migratedTemplates)
+	var down []int
+	for i, migration := range migrations {
+		if migration.DownName != "" {
+			down = append(down, i)
+		}
+	}
+	if len(down) == 0 {
+		t.Fatal("the loaded migration set contains no down files")
+	}
+	partSize := (len(down) + 3) / 4
+	admin := adminDatabaseURL(t)
+	for first := 0; first < len(down); first += partSize {
+		var predecessor int
+		if i := down[first]; i > 0 {
+			predecessor = migrations[i-1].Version
+		}
+		migratedTemplates.template(t, admin, predecessor)
+	}
+	results := make([][]string, (len(down)+partSize-1)/partSize)
+	t.Run("migration ranges", func(t *testing.T) {
+		for part := range results {
+			start := down[part*partSize]
+			end := down[min((part+1)*partSize, len(down))-1] + 1
+			t.Run(fmt.Sprintf("%d–%d", migrations[start].Version, migrations[end-1].Version), func(t *testing.T) {
+				t.Parallel()
+				ran, failures := checkDownFiles(t, t.Context(), migrations, migratedTemplates, start, end)
+				results[part] = ran
+				for _, failure := range failures {
+					t.Error(failure)
+				}
+			})
+		}
+	})
+	ran := slices.Concat(results...)
 	for _, name := range ran {
 		t.Logf("ran %s", name)
 	}
@@ -102,8 +139,8 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 			t.Errorf("the walk ran %s, which is no *.down.sql file of the migrations directory", name)
 		}
 	}
-	for _, failure := range failures {
-		t.Error(failure)
+	if len(ran) != len(want) {
+		t.Errorf("the walk ran %d down files, want %d", len(ran), len(want))
 	}
 }
 
@@ -152,5 +189,5 @@ func checkCraftedDownFiles(t *testing.T, ctx context.Context, fsys fs.FS) ([]str
 			t.Error(err)
 		}
 	})
-	return checkDownFiles(t, ctx, migrations, ladder)
+	return checkDownFiles(t, ctx, migrations, ladder, 0, len(migrations))
 }
