@@ -57,10 +57,10 @@ func lockItems(ctx context.Context, tx pgx.Tx, rows []pendingRow) ([]int, error)
 			owners = append(owners, store.IssueOwner(row.id))
 		}
 	}
-	held, err := store.TryLockOwners(ctx, tx, owners...)
-	if err != nil {
+	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, err
 	}
+	held := owners
 	took := make(map[string]bool, len(held))
 	for _, owner := range held {
 		took[owner.Key] = true

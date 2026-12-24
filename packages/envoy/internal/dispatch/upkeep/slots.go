@@ -51,10 +51,10 @@ func LockIssues(ctx context.Context, tx pgx.Tx, keys []string) ([]string, error)
 	for i, key := range keys {
 		owners[i] = store.IssueOwner(key)
 	}
-	held, err := store.TryLockOwners(ctx, tx, owners...)
-	if err != nil {
+	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, err
 	}
+	held := owners
 	taken, slots := make([]string, len(held)), make([]Slot, len(held))
 	for i, owner := range held {
 		taken[i], slots[i] = owner.Key, ItemSlot("issue", owner.Key)
