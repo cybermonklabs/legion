@@ -293,31 +293,34 @@ func newStoredCopyRig(t *testing.T) storedCopyRig {
 
 // TestAStoredCopyKeepsTheOldFormsIdAndOrder holds each copy the outbox stores on a session's agent
 // subject to the publication id and the order key of the subject's old form, whichever form the
-// copy names: a fallback copy the fallback pass publishes to the session's form under a project is
-// stored under the id of the old form, as the copy to the old form is; a batch's send to either
-// form is stored under the old form's id; both forms of one session's destination go on one chain;
-// and what an event owes names the old form. An issue event keeps one copy under each form of the
-// issue's name, each under its own name's id, so a subscriber of the project's issues receives it;
-// and an event whose project-form copy was not recorded reached sends that copy again.
+// copy names: the fallback pass stores the copy to the old form under the old form's id and settles
+// a copy to the session's form under a project or under NoProject unsent, as the stack refuses
+// that address; a batch's send to either form is stored under the old form's id; both forms of one
+// session's destination go on one chain; and what an event owes names the old form. An issue event
+// keeps one copy under each form of the issue's name, each under its own name's id, so a
+// subscriber of the project's issues receives it; and an event whose project-form copy was not
+// recorded reached sends that copy again.
 func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
 
-	t.Run("the fallback pass stores a copy under the old form's id", func(t *testing.T) {
+	t.Run("the fallback pass stores the old form's copy under its id and settles the other forms unsent", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoredCopyRig(t)
 		database := storetest.Open(t)
 		broker := events.NewBroker()
 		seedIssue(t, database, "T-1", nil)
 		ctx := context.Background()
+		forms := append(slices.Clone(sessionForms), contracts.AgentSubject(contracts.NoProject, namedSession))
 		eventOf := map[string]int64{}
-		for _, form := range sessionForms {
+		commentOf := map[string]string{}
+		for _, form := range forms {
 			id := seedComment(t, database, "T-1", alice, "Kept for "+form, nil)
 			event := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
 				Payload: model.CommentEventPayload{Comment: model.Comment{ID: id, IssueKey: new("T-1"), Body: "Kept for " + form}},
 			})
-			eventOf[form] = event.ID
+			eventOf[form], commentOf[form] = event.ID, id
 			if _, err := database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, event.ID); err != nil {
 				t.Fatalf("settle the comment's event: %v", err)
 			}
@@ -329,15 +332,22 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		}
 		stop := runOutbox(t, database, rig.client, broker)
 		defer stop()
-		waitFor(t, "the fallback pass to publish both rows", func() bool {
-			var published int
-			if err := database.Pool.QueryRow(ctx, `select count(*) from comment_fallback_copies where published`).Scan(&published); err != nil {
-				t.Fatalf("count the published rows: %v", err)
+		waitFor(t, "the fallback pass to settle every row", func() bool {
+			var settled int
+			if err := database.Pool.QueryRow(ctx, `select count(*) from comment_fallback_copies where settled_at is not null`).Scan(&settled); err != nil {
+				t.Fatalf("count the settled rows: %v", err)
 			}
-			return published == len(sessionForms)
+			return settled == len(forms)
 		})
-		for _, form := range sessionForms {
-			want := []string{bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", eventOf[form]), sessionForms[0])}
+		for _, form := range forms {
+			old := form == sessionForms[0]
+			if row := readHeldCopy(t, database, commentOf[form], form); row.published != old {
+				t.Errorf("the fallback row of %s settled with published %t, want %t", form, row.published, old)
+			}
+			var want []string
+			if old {
+				want = []string{bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", eventOf[form]), sessionForms[0])}
+			}
 			if got := storedMsgIDs(t, rig.reader, form); !slices.Equal(got, want) {
 				t.Errorf("the stream holds the fallback copy of %s under %q, want %q", form, got, want)
 			}
