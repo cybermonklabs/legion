@@ -896,9 +896,13 @@ private theorem terminalNoFreshWorker {merge n} {key : EscalationKey} {req : V3.
   change (if key.issue = 0 then put (fun _ => (none : Option V3.WorkRequest)) ⟨0, 1⟩ (some ⟨1, 9⟩)
     else fun _ => none) req = some payload at committed
   by_cases same : key.issue = 0
-  · have request : req = ⟨0, 1⟩ := onlyTerminalRow (by simpa [same] using committed)
+  · rw [if_pos same] at committed
+    have request : req = ⟨0, 1⟩ := by
+      by_cases exactKey : req = ⟨0, 1⟩
+      · exact exactKey
+      · simp [put, exactKey] at committed
     subst req
-    have row : some (⟨1, 9⟩ : V3.WorkRequest) = some payload := by simpa [same, put] using committed
+    have row : some (⟨1, 9⟩ : V3.WorkRequest) = some payload := by simpa [put] using committed
     have shape := Option.some.inj row
     subst payload
     change 9 = id at chosen
@@ -906,6 +910,7 @@ private theorem terminalNoFreshWorker {merge n} {key : EscalationKey} {req : V3.
     cases fresh
   · simp [same] at committed
 
+set_option maxHeartbeats 1500000 in
 private theorem terminalDaemonBase {merge n action next}
     (step : Fleet.Step (fleet (terminalDroppedAt merge n)) .daemon action next)
     (guard : (terminalDroppedAt merge n).fleet.baseGuard action)
@@ -921,7 +926,7 @@ private theorem terminalDaemonBase {merge n action next}
       case release =>
         cases step
         cases ‹Admission.Step _ _ _ _›
-        exact terminalNoRelease (by assumption) (by assumption)
+        exact terminalNoRelease (merge := merge) (n := n) (by assumption) (by assumption)
     case engine action =>
       cases action <;> try cases handler
       case enqueue =>
@@ -980,6 +985,292 @@ private theorem terminalDaemonTimedQuiet {merge n e t}
     obtain ⟨_, actor⟩ : ∃ who, (terminalDroppedAt merge n).fleet.releaseActor = some who := ⟨_, by assumption⟩
     cases actor
   all_goals cases selected
+
+private theorem terminalDaemonTimedOffer {merge n e t event}
+    (step : RuleRunner.Step (terminalRules true) (terminalDroppedAt merge n) .daemon e t)
+    (label : timedEvent e = some event) (selected : terminalDaemonTimed event) : False := by
+  cases step <;> try dsimp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at label <;>
+    try contradiction
+  case fleet =>
+    cases label
+    cases ‹Audit.MoveWith _ _ _ _ _› <;> first
+      | exact terminalDaemonTimedQuiet (by assumption) selected
+      | contradiction
+  case admission =>
+    cases label
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+      | exact terminalDaemonTimedQuiet (by assumption) selected
+      | contradiction
+  case parent =>
+    cases label
+    cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
+      | exact terminalDaemonTimedQuiet (by assumption) selected
+      | contradiction
+  case gap => contradiction
+  case dropChildFailureDuty => cases (‹RuleRunner.ChildFailureDrop _ _ _ _ _›).fault
+  case gapDropChildFailureDuty => contradiction
+  case acceptReady => cases label; exact selected
+  case recoverReady => cases label; exact selected
+  case dutyInput =>
+    cases ‹NativeDuties.Duty› <;> cases label
+    exact selected
+  case duties =>
+    cases ‹NativeDuties.Event› <;> try dsimp [timedEvent, NativeDuties.Event.timedEvent] at label
+    all_goals try (cases ‹NativeDuties.Duty› <;> dsimp [timedEvent, NativeDuties.Event.timedEvent] at label)
+    all_goals cases label
+    all_goals first | exact selected | exact selected.elim (fun h => h) (by rintro ⟨_, _, h⟩; cases h)
+
+private theorem terminalNoRetirement {merge n id a issue}
+    (found : (world (terminalDroppedAt merge n)).daemon.attempts id = some a)
+    (row : (world (terminalDroppedAt merge n)).dispatch.issues a.key.issue = some issue)
+    (stale : a.key.epoch < issue.row.basis.epoch ∨ (terminalDroppedAt merge n).staleNativeIncumbent id a) :
+    False := by
+  rcases terminalOnlyAttempt (merge := merge) (n := n) found with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+  all_goals have same : RootShutdown.working = issue := Option.some.inj row
+  all_goals subst issue
+  all_goals rcases stale with old | stale
+  all_goals try exact Nat.lt_irrefl 0 old
+  · obtain ⟨_, _, _, ticket, epoch, _, _, _, stamp, below⟩ := stale
+    have exactEpoch : epoch = 0 := congrArg OpaqueModeDrain.Effect.epoch (Option.some.inj stamp).symm
+    subst epoch
+    exact Nat.lt_irrefl 0 below
+  · cases stale.2.1
+
+private theorem terminalDroppedDaemon {merge n e t}
+    (step : RuleRunner.Step (terminalRules true) (terminalDroppedAt merge n) .daemon e t)
+    (selected : daemonSelected e) : False := by
+  rcases selected with ⟨event, label, handler⟩ | ⟨k, id, label⟩ | ⟨id, duty, label⟩ | localEvent
+  · exact terminalDaemonTimedOffer step label (by cases event <;> first | exact handler | exact Or.inl handler | trivial)
+  · exact terminalDaemonTimedOffer step label trivial
+  · exact terminalDaemonTimedOffer step label (Or.inr ⟨id, duty, rfl⟩)
+  cases e <;> try (change False at localEvent; contradiction)
+  case gap event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    all_goals cases step
+    all_goals obtain ⟨_, tracked⟩ : ∃ cursor, (terminalDroppedAt merge n).gap = some cursor := ⟨_, by assumption⟩
+    all_goals cases tracked
+  case request event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    all_goals cases step
+    all_goals expose_names
+    all_goals cases Option.some.inj tracked
+    all_goals cases move
+    all_goals expose_names
+    all_goals first | cases sent | cases allowed.1
+  case queueExpired => cases step; exact terminalNoPending (merge := merge) (n := n) (by assumption)
+  case workerClock event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    all_goals cases step
+    all_goals cases ‹NativeWorker.Step _ _ _ _ _ _ _ _ _›
+    all_goals exact terminalEndNoWorker merge true _ _ (by assumption)
+  case replaceSilent =>
+    cases step
+    expose_names
+    exact terminalDroppedNoDuty merge n _ (.work _) ⟨_, duty, rfl, openDuty⟩
+  case drain event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    cases step
+    cases ‹NativeDrain.Step _ _ _ _ _ _›
+    obtain ⟨_, old, target, phase⟩ := (‹NativeDrain.InDrain _ _ _›)
+    exact terminalDroppedNotDraining (merge := merge) (n := n) phase
+  case retireOlder =>
+    cases step
+    exact terminalNoRetirement (merge := merge) (n := n) (by assumption) (by assumption) (by assumption)
+  case recoverReady =>
+    cases step
+    obtain ⟨id, frame, found⟩ : ∃ id frame, (terminalDroppedAt merge n).native.savedReady id = some frame :=
+      ⟨_, _, by assumption⟩
+    cases found
+  case retireReady =>
+    cases step
+    obtain ⟨id, frame, found⟩ : ∃ id frame, (terminalDroppedAt merge n).native.savedReady id = some frame :=
+      ⟨_, _, by assumption⟩
+    cases found
+  case applyCarriedWorkerNudge =>
+    cases step
+    obtain ⟨attempt, owed, stamp, enabled⟩ : ∃ attempt owed stamp,
+      (terminalDroppedAt merge n).carriedWorkerNudgeEnabled attempt owed stamp := ⟨_, _, _, by assumption⟩
+    obtain ⟨_, tracked, _⟩ := enabled
+    cases tracked
+
+private def terminalDispatchTimed : TimedFleet.Event → Prop
+  | .base action => DispatchHandler (.base action) ∨ ∃ id, action = .engine (.engine (.commitAsk id))
+  | event => DispatchHandler event
+
+set_option maxHeartbeats 1500000 in
+private theorem terminalDispatchBase {merge n action next}
+    (step : Fleet.Step (fleet (terminalDroppedAt merge n)) .dispatch action next)
+    (selected : terminalDispatchTimed (.base action)) :
+    terminalPulse .dispatch (.fleet (.base action)) := by
+  rcases selected with handler | ⟨id, rfl⟩
+  · cases action <;> try cases handler
+    case admission event =>
+      cases event <;> try cases handler
+      cases step
+      cases ‹Admission.Step _ _ _ _›
+      expose_names
+      have exactId := onlyTerminalRow sent
+      subst_vars
+      cases fresh
+    case work event =>
+      cases event <;> try cases handler
+      cases step
+      cases ‹WorkStep _ _ _ _› <;> expose_names
+      all_goals have exactId := onlyTerminalRow sent
+      all_goals subst_vars
+      all_goals contradiction
+    case terminal event =>
+      cases event <;> try cases handler
+      cases step
+      cases ‹TerminalStep _ _ _ _› <;> expose_names
+      all_goals have exactId := onlyTerminalRow sent
+      all_goals subst_vars
+      all_goals exact ⟨rfl, rfl⟩
+    case engine event =>
+      cases event <;> try cases handler
+      all_goals cases step
+      all_goals cases ‹V7.Step _ _ _ _›
+      all_goals expose_names
+      all_goals first | cases sent | cases refused | cases decided |
+        (obtain ⟨key, present⟩ : ∃ key, ((fleet (terminalDroppedAt merge n)).engine.owed key).isSome = true :=
+          ⟨_, by assumption⟩
+         cases present)
+  · cases step
+    cases ‹V7.Step _ _ _ _›
+    cases ‹Move _ _ _ _›
+    expose_names
+    have exactId := onlyTerminalRow authored
+    subst id
+    cases fresh
+
+private theorem terminalDispatchTimedOffer {merge n e t event}
+    (edge : RuleRunner.Step (terminalRules true) (terminalDroppedAt merge n) .dispatch e t)
+    (label : timedEvent e = some event) (selected : terminalDispatchTimed event) :
+    terminalPulse .dispatch e := by
+  cases edge <;> try dsimp [timedEvent, RuleRunner.Event.capturedFleet, NativeDuties.Event.timedEvent] at label <;>
+    try contradiction
+  case fleet =>
+    cases label
+    cases ‹Audit.MoveWith _ _ _ _ _› <;> first
+      | (cases ‹TimedFleet.Step _ _ _ _›; exact terminalDispatchBase (by assumption) selected)
+      | exact ⟨rfl, rfl⟩
+      | contradiction
+  case admission =>
+    cases label
+    cases ‹AdmissionControls.MoveWith _ _ _ _ _› <;> first
+      | (cases ‹TimedFleet.Step _ _ _ _›; exact terminalDispatchBase (by assumption) selected)
+      | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;>
+         exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)))
+      | contradiction
+  case parent =>
+    cases label
+    cases ‹ParentCapacityControls.MoveWith _ _ _ _ _› <;> first
+      | (cases ‹TimedFleet.Step _ _ _ _›; exact terminalDispatchBase (by assumption) selected)
+      | (cases ‹AdmissionControls.DispatchObservation _ _ _› <;>
+         exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h)))
+      | contradiction
+  case gap => contradiction
+  case eligibility =>
+    cases label
+    exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h))
+  case duties =>
+    cases ‹NativeDuties.Event› <;> try dsimp [timedEvent, NativeDuties.Event.timedEvent] at label
+    all_goals try (cases ‹NativeDuties.Duty› <;> dsimp [timedEvent, NativeDuties.Event.timedEvent] at label)
+    all_goals cases label
+    all_goals first | exact False.elim selected |
+      exact False.elim (selected.elim (fun h => h) (by rintro ⟨_, h⟩; cases h))
+
+private theorem terminalDroppedDispatch {merge n e t}
+    (edge : RuleRunner.Step (terminalRules true) (terminalDroppedAt merge n) .dispatch e t)
+    (selected : dispatchSelected e) : terminalPulse .dispatch e := by
+  rcases selected with ⟨event, label, handler⟩ | ⟨id, label⟩ | localEvent
+  · exact terminalDispatchTimedOffer edge label (by cases event <;> first | exact handler | exact Or.inl handler)
+  · exact terminalDispatchTimedOffer edge label (Or.inr ⟨id, rfl⟩)
+  cases e <;> try (change False at localEvent; contradiction)
+  case request event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    cases edge
+    expose_names
+    cases Option.some.inj tracked
+    cases move
+    expose_names
+    cases fresh
+  case duties event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    case session =>
+      cases edge
+      cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+      obtain ⟨attempt, failure, found⟩ : ∃ attempt failure,
+        (terminalDroppedAt merge n).native.duties.failures attempt = some failure := ⟨_, _, by assumption⟩
+      cases found
+    case finalized =>
+      cases edge
+      · cases ‹NativeDuties.Step _ _ _ _ _ _ _ _›
+        cases ‹NativeFinalization.Step _ _ _ _ _ _›
+        obtain ⟨_, found⟩ : ∃ outcome, (terminalDroppedAt merge n).native.finalization.outcomes _ = some outcome :=
+          ⟨_, by assumption⟩
+        cases found
+      · expose_names
+        simp [terminalRules, RuleRunner.Rules.creditsWrongDelivery] at fault
+      · contradiction
+  case finalization event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    cases edge
+    cases ‹NativeFinalization.StepWith _ _ _ _ _ _ _›
+    obtain ⟨_, found⟩ : ∃ outcome, (terminalDroppedAt merge n).native.finalization.recorded _ = some outcome :=
+      ⟨_, by assumption⟩
+    cases found
+  case workerDueSource event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    cases edge
+    cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›
+    obtain ⟨attempt, since, due, found⟩ : ∃ attempt since due,
+      (terminalDroppedAt merge n).native.workers.due (attempt, since) = some due := ⟨_, _, _, by assumption⟩
+    cases found
+  case openChoice => cases edge; exact (pendingStopBlocksIdle merge n _ (by assumption)).elim
+  case drain event =>
+    cases event <;> try (change False at localEvent; contradiction)
+    all_goals cases edge
+    all_goals cases ‹NativeDrain.Step _ _ _ _ _ _›
+    all_goals expose_names
+    case boot => cases (terminalDroppedLedger merge n _).2.symm.trans down
+    all_goals first
+      | exact (terminalDroppedNotDraining (merge := merge) (n := n) draining).elim
+      | (obtain ⟨_, old, target, phase⟩ := (‹NativeDrain.InDrain _ _ _›)
+         exact (terminalDroppedNotDraining (merge := merge) (n := n) phase).elim)
+
+private theorem terminalDroppedQuiet (merge : OpaqueMerge.State) (n : Nat) :
+    QuietAtWith (terminalRules true) (terminalDroppedAt merge n) (terminalRecoveredMail true) terminalPulse where
+  daemon _ _ edge selected := (terminalDroppedDaemon edge selected).elim
+  dispatch _ _ edge selected := terminalDroppedDispatch edge selected
+  transport _ _ _ edge := terminalDroppedMail merge n edge
+  duty d attempt _ _ _ := by
+    intro edge
+    obtain ⟨_, _, key, openDuty, _⟩ := edge.deliveryExactly
+    exact terminalDroppedNoDuty merge n key d openDuty
+  scopedOffers e _ _ := terminalDroppedScoped merge n e
+
+theorem terminalUnansweredTailTemporal (merge : OpaqueMerge.State) :
+    Temporal (terminalUnansweredRunTail merge) := by
+  apply temporalFromScheduledTail (finish := 0) (pulse := terminalPulse)
+  · intro n _
+    change QuietAtWith (terminalRules true) (atClock (terminalRecoveredEnd merge true) (0 + n / 2))
+      (terminalRecoveredMail true) terminalPulse
+    rw [terminalDropClock, Nat.zero_add]
+    exact terminalDroppedQuiet merge (n / 2)
+  · rintro p e ⟨rfl, rfl⟩
+    exact terminalUnansweredTailServicesExactReply merge
+  · intro n deadline
+    refine ⟨2 * (deadline + n), by omega, ?_⟩
+    change deadline ≤ 0 + 2 * (deadline + n) / 2
+    omega
+  · intro n episode active
+    cases active
+  · rfl
+
+#print axioms terminalUnansweredTailTemporal
+
+#print axioms terminalDroppedDaemon
 
 #print axioms terminalDaemonTimedQuiet
 
