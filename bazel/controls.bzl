@@ -241,6 +241,25 @@ _mutant_transition = transition(
 )
 
 _TestInvocationInfo = provider(fields = ["args", "env", "services", "tags"])
+
+# Every public Go test runs its inner through //bazel/go:wrapper.sh (bazel/go/test_pipeline.bzl,
+# public_tests), which adds the go-case-cap tag and the case cap environment below. A control runs
+# the mutant through the same command and is no case-capped test of its own, so it does not repeat
+# them; it refuses a wrapper whose options change which tests run or what decides the verdict.
+_GO_WRAPPER = "bazel/go/wrapper.sh"
+_CASE_CAP_TAG = "go-case-cap"
+_CASE_CAP_ENV_PREFIXES = ("LEGION_CASE_CAP", "LEGION_GO_RIG_CASE_CAP")
+_REFUSED_WRAPPER_OPTIONS = ("--tagged", "--check", "--native")
+
+def _wrapper_args(label, args):
+    """args without a leading --shard; fail on a wrapper option a control cannot keep."""
+    if args[:1] == ["--shard"]:
+        # A mutation runs its named witness regardless of which public shard owns it.
+        args = args[3:]
+    if args[:1] and args[0] in _REFUSED_WRAPPER_OPTIONS:
+        fail("%s: control runner cannot invoke a tagged, checked or tools wrapper" % label)
+    return args
+
 _ControlRunInfo = provider(fields = ["name", "test"])
 
 def _test_invocation_impl(_target, ctx):
@@ -264,16 +283,20 @@ def _test_invocation_impl(_target, ctx):
         ctx.expand_location(arg, targets = attr.data).replace("$$", "$")
         for arg in attr.args
     ]
-    if service_invocation and args[:1] == ["--shard"]:
-        # A mutation runs its named witness regardless of which public shard owns it.
-        args = args[3:]
+    if service_invocation:
+        # The service runner runs the test's wrapper with these args.
+        args = _wrapper_args(ctx.label, args)
     if kind == "sh_test":
-        wrapped = ["bazel/go/wrapper.sh", "bazel/tools/with-tools.sh"]
         paths = [file.short_path for src in attr.srcs for file in src[DefaultInfo].files.to_list()]
-        if "bazel/sh/deadline.sh" in paths and len(args) >= 2:
-            paths.append(args[1])
-        if any([path in wrapped for path in paths]):
+        if "bazel/tools/with-tools.sh" in paths:
             fail("%s: control runner cannot invoke a tagged, checked or tools wrapper" % ctx.label)
+        if paths == ["bazel/sh/deadline.sh"] and len(args) >= 2:
+            if args[1] == "bazel/tools/with-tools.sh":
+                fail("%s: control runner cannot invoke a tagged, checked or tools wrapper" % ctx.label)
+            if args[1] == _GO_WRAPPER:
+                args = args[:2] + _wrapper_args(ctx.label, args[2:])
+        elif _GO_WRAPPER in paths:
+            args = _wrapper_args(ctx.label, args)
     return [_TestInvocationInfo(
         args = args,
         env = getattr(attr, "env", {}),
@@ -295,7 +318,10 @@ def _compare(ctx, test, field, declared, actual):
 
 def _placement_tags(tags):
     # A filtered control has its own time budget; compare the execution environment only.
-    return sorted([tag for tag in tags if tag not in ("manual", "nightly-harness-control") and not tag.startswith("deadline:")])
+    return sorted([tag for tag in tags if tag not in ("manual", "nightly-harness-control", _CASE_CAP_TAG) and not tag.startswith("deadline:")])
+
+def _declared_env(env):
+    return {key: value for key, value in env.items() if key != "GO_TEST_RUN_FROM_BAZEL" and not key.startswith(_CASE_CAP_ENV_PREFIXES)}
 
 def _control_run_impl(ctx):
     test = _one_target(ctx.attr.test)
@@ -304,7 +330,7 @@ def _control_run_impl(ctx):
     actual_env = test[RunEnvironmentInfo] if RunEnvironmentInfo in test else RunEnvironmentInfo(environment = {}, inherited_environment = [])
     _compare(ctx, test, "tags", _placement_tags(ctx.attr.tags), _placement_tags(invocation.tags))
     _compare(ctx, test, "services", sorted(ctx.attr.service_labels), invocation.services)
-    _compare(ctx, test, "env", ctx.attr.expected_env, {key: value for key, value in invocation.env.items() if key != "GO_TEST_RUN_FROM_BAZEL"})
+    _compare(ctx, test, "env", ctx.attr.expected_env, _declared_env(invocation.env))
     _compare(ctx, test, "env_inherit", sorted(ctx.attr.expected_env_inherit), sorted(actual_env.inherited_environment))
     if invocation.services and ctx.attr.data_override_env in invocation.env:
         fail("%s: %s is in %s's env, which its service runner sets again after this control exports the patched file; declare the clean file under another key" % (ctx.label, ctx.attr.data_override_env, test.label))
