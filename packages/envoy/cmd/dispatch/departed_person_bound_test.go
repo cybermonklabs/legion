@@ -214,7 +214,10 @@ func testHoldBoundWorstSchedule(t *testing.T) {
 	arrivals := make(chan time.Time, 32)
 	issuerWait := time.Second
 	if scale != 0 {
-		// PostgreSQL still takes real time to claim and write each row.
+		// At divisor 16, 17 waits of 750ms/16 leave about 453ms of the 1.25s
+		// start window for real PostgreSQL work. The measured gaps between
+		// claims were 50–53ms (47ms issuer wait plus about 3–6ms for the rest).
+		// The measured run claimed Ada with about 380ms to spare.
 		issuerWait = 750 * time.Millisecond
 	}
 	r.google.DelayTokenOn(boundIssuerClock{Clock: clock.Real(), arrivals: arrivals}, scale.Duration(issuerWait))
