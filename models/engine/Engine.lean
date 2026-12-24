@@ -13,3 +13,8 @@ import Engine.Contracts
 import Engine.NativeTimingControls
 import Engine.NativeDrainControls
 import Engine.Proofs.R12b
+import Engine.Proofs.R12_20.TwoWakingRoot
+import Engine.Proofs.R12_20.TwoWakingLaunch
+import Engine.Proofs.R12_20.TwoWakingAsk
+import Engine.Proofs.R12_20.TwoWakingFork
+import Engine.Proofs.R12_20.TwoWakingScript
