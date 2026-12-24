@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -128,10 +129,13 @@ type workflowRuntime struct {
 	repositories                                                       *repositories
 	installs                                                           appauth.Installations
 	followMu                                                           sync.Mutex
+	flowReasonVersion                                                  atomic.Uint64
 	followRequested                                                    atomic.Uint64
 	followApplied                                                      atomic.Uint64
 	followEvery                                                        bool
 	followOwed                                                         map[string]bool
+	followReadingEvery                                                 bool
+	followReading                                                      map[string]bool
 	recoveringMu                                                       sync.Mutex
 	recovering                                                         map[string]bool
 	silenced                                                           map[string]map[string]bool
@@ -145,6 +149,7 @@ type workflowRuntime struct {
 	issueReconcileWake                                                 chan struct{}
 	issueReconcileMu                                                   sync.Mutex
 	issueReconcileOwed                                                 issueReconcileOwed
+	issueReconcileReading                                              issueReconcileOwed
 	issueRepairs                                                       atomic.Uint64
 	rereadWake, recoverWake, heardWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                             sync.Mutex
@@ -395,6 +400,31 @@ func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role
 		return open.Role, nil
 	}
 	return "", nil
+}
+
+func (w *workflowRuntime) waitsOnChildren(ctx context.Context, c supervise.Claim) (bool, error) {
+	waits := false
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := w.records.Issue(ctx, tx, c.Issue)
+		if err != nil || issue == nil || !issue.WaitsOnChildren() {
+			return err
+		}
+		if len(issue.Running) == 0 {
+			waits = true
+			return nil
+		}
+		runs, err := w.records.Runs(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+		waits = !slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
+			return workflow.WorksItsRolesStep(c, *issue, step, runs)
+		})
+		return nil
+	}); err != nil {
+		return false, fmt.Errorf("read %s for its wait on its open children: %w", c.Issue, err)
+	}
+	return waits, nil
 }
 
 func (w *workflowRuntime) reconcile(ctx context.Context) error {

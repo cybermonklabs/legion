@@ -698,7 +698,7 @@ func TestOpeningWithAMaximumAgeWritesItOnTheBucket(t *testing.T) {
 		t.Fatalf("the maximum age in use = %s, want the 90m the registry was opened with", got)
 	}
 
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

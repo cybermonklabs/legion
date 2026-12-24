@@ -79,10 +79,9 @@ const repairAttemptTimeout = 30 * time.Second
 // Beside those it holds the principal the session last registered as (Principal, with
 // PrincipalRecorded), which a role claim that names the session as the one it replaces reads, and
 // the handover passes and successor read that claim's record starts (cmd/listener's handover
-// gate), and the projects that registration's token listed (Scope, read by ScopeRecorded), which a
-// listener that is not an edge one holds a read of and a send to the stopped session to, and
-// nothing else: not the client instance id in particular, which only a role claim's arbitration
-// reads (cmd/listener/role_holder.go), and that reads the live session entry.
+// gate). It also holds the project scope used for stopped sessions and the last registration's
+// proof key thumbprint and proof hash for Dispatch. The client instance id lives only in the
+// live session entry.
 type KnownSession struct {
 	SessionID    string   `json:"session_id"`
 	Title        string   `json:"title"`
@@ -98,6 +97,8 @@ type KnownSession struct {
 	// gate refuses it.
 	PrincipalRecorded bool        `json:"principal_recorded,omitempty"`
 	Scope             *KnownScope `json:"scope,omitempty"`
+	KeyThumbprint     string      `json:"key_thumbprint,omitempty"`
+	ProofHash         string      `json:"proof_hash,omitempty"`
 }
 
 // KnownScope is the scope a write of this build recorded on a session's known-session record
@@ -205,6 +206,7 @@ func (k KnownSession) scopeProjects() []string {
 
 func (k *KnownSession) keepRegistration(registration KnownSession) {
 	k.Principal, k.PrincipalRecorded, k.Scope = registration.Principal, registration.PrincipalRecorded, registration.Scope
+	k.KeyThumbprint, k.ProofHash = registration.KeyThumbprint, registration.ProofHash
 }
 
 var knownSessionKeys = store.JSONKeys(reflect.TypeFor[KnownSession]())
@@ -837,8 +839,8 @@ func (s *KnownSessions) eachMatch(topic string, visit func(KnownSession)) {
 // watcher has delivered the others' writes, and a write made before that compares an older copy,
 // which costs at most one write of a record the bucket already holds.
 //
-// RecordWithin ignores the record's Principal, PrincipalRecorded and Scope, and writes the ones the
-// bucket holds: the routes that write here - an interest change, a role claim's narrowing of the
+// RecordWithin keeps the stored principal, scope, key thumbprint and proof hash: the routes
+// that write here - an interest change, a role claim's narrowing of the
 // session it took the role from - are no registration and know no principal, which is a
 // registration's alone to write, fenced on its admission (RecordRegistrationWithin). A write that
 // keeps the stored principal reads the record from the bucket's stream leader and writes over that
@@ -891,7 +893,7 @@ func (s *KnownSessions) writeWithin(ctx context.Context, record KnownSession, th
 		if err != nil {
 			return err
 		}
-		if bytes.Equal(buf, stored) && (admission == nil || (admission.holds && admission.holdsScope(record.ScopeProjects()) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision))) {
+		if bytes.Equal(buf, stored) && (admission == nil || (admission.Holds(record.scopeProjects(), record.KeyThumbprint) && s.leaderAt(ctx, watcher, record.SessionID, admission.revision))) {
 			return nil
 		}
 	}
