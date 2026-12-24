@@ -103,6 +103,8 @@ func (id identities) registry(t *testing.T) *identity.Registry {
 	return registry
 }
 
+const fixtureMachineUniqueID = "100000000000000000001"
+
 func (id identities) build() (*identity.Registry, error) {
 	config := kubernetes.Config{ExchangeAudience: id.cluster.Audience, Accounts: id.accounts, Reads: id.reads, PersonPods: id.personPods, WaitArm: id.waitArm}
 	switch {
@@ -116,9 +118,13 @@ func (id identities) build() (*identity.Registry, error) {
 	if err != nil {
 		return nil, err
 	}
+	machineEntries := slices.Clone(id.machines)
+	for i := range machineEntries {
+		machineEntries[i].UniqueID = fixtureMachineUniqueID
+	}
 	machines, err := google.New(google.Config{
 		Issuer: id.googleIssuer.URL, Keys: id.googleIssuer.Keys, Audience: id.googleIssuer.Audience, PersonAudience: id.personAudience,
-		SignInDomain: signInDomain, Machines: id.machines,
+		SignInDomain: signInDomain, Machines: machineEntries,
 	})
 	if err != nil {
 		return nil, err

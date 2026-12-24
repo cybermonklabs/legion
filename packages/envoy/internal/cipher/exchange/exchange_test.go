@@ -37,7 +37,8 @@ const (
 	fixedAccount           = "example-fixed@example-project.iam.gserviceaccount.com"
 	strangerAccount        = "example-stranger@example-project.iam.gserviceaccount.com"
 	cloudProject           = "example-project"
-	instanceGlob           = "example-vm-*"
+	instanceID             = "1234567890"
+	machineUniqueID        = "100000000000000000001"
 	instanceName           = "example-vm-7"
 	pinnedService          = "example-fleet"
 	poolService            = "example-pool"
@@ -130,11 +131,11 @@ func listed(t *testing.T) listedSet {
 			{Repository: repository, Workflow: fixedJobWorkflow, Ref: ref, Job: jobList(t, project), Session: jobRunSession},
 		},
 		[]google.GoogleEntry{
-			{Account: pinnedAccount, Service: pinnedService, CloudProject: cloudProject, Instance: instanceGlob, Project: project, Person: person},
-			{Account: poolAccount, Service: poolService},
-			{Account: fixedAccount, Service: poolService, Session: machineSession},
-			{Account: jobMachineAccount, Service: jobService, Job: jobList(t, publicJobs)},
-			{Account: fixedJobMachineAccount, Service: jobService, CloudProject: cloudProject, Instance: instanceGlob, Job: jobList(t, project), Session: jobMachineSession},
+			{Account: pinnedAccount, UniqueID: machineUniqueID, Service: pinnedService, CloudProject: cloudProject, InstanceID: instanceID, Project: project, Person: person},
+			{Account: poolAccount, UniqueID: machineUniqueID, Service: poolService},
+			{Account: fixedAccount, UniqueID: machineUniqueID, Service: poolService, Session: machineSession},
+			{Account: jobMachineAccount, UniqueID: machineUniqueID, Service: jobService, Job: jobList(t, publicJobs)},
+			{Account: fixedJobMachineAccount, UniqueID: machineUniqueID, Service: jobService, CloudProject: cloudProject, InstanceID: instanceID, Job: jobList(t, project), Session: jobMachineSession},
 		},
 	)
 	if err != nil {
@@ -551,13 +552,13 @@ func TestASessionNameHoldsNoWildcard(t *testing.T) {
 }
 
 func googleToken(account string, verified any, cloud, instance string) map[string]any {
-	token := map[string]any{"email": account, "email_verified": verified}
+	token := map[string]any{"email": account, "email_verified": verified, "sub": machineUniqueID}
 	if instance != "" {
 		token["google"] = map[string]any{"compute_engine": map[string]any{
 			"project_id":    cloud,
 			"zone":          "example-zone-a",
 			"instance_name": instance,
-			"instance_id":   "1234567890",
+			"instance_id":   instanceID,
 		}}
 	}
 	return token

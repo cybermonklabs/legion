@@ -29,6 +29,8 @@ const SERVICE = "[A-Za-z0-9._-]{1,100}";
 const CLOUD_PROJECT = "[a-z][a-z0-9-]{4,29}";
 const INSTANCE = "[a-z0-9][a-z0-9-]{0,62}";
 const INSTANCE_PATTERN = "[A-Za-z0-9*?._\\[\\]-]{1,100}";
+const INSTANCE_ID = "[1-9][0-9]{0,19}";
+const ACCOUNT_ID = "'[0-9]{0,21}'";
 const NUMBER = "[0-9]{1,6}";
 const CLAIM = "[A-Za-z0-9_.:-]{1,64}";
 const URI = "[A-Za-z0-9:/._-]{1,200}";
@@ -198,6 +200,32 @@ const POLICY_REFUSAL_PATTERNS: readonly string[] = [
     EMAIL,
     INSTANCE,
     INSTANCE_PATTERN
+  ),
+  policy(
+    "machineNotAllowed",
+    "the entry for %s has no Google service account unique ID (BROKER_VM_UNIQUE_IDS)",
+    EMAIL
+  ),
+  policy(
+    "machineNotAllowed",
+    "%s presented token sub %q, but its entry requires Google service account unique ID %q",
+    EMAIL,
+    ACCOUNT_ID,
+    ACCOUNT_ID
+  ),
+  policy(
+    "noComputeEngine",
+    "%s presented a token carrying no Compute Engine identity, and its entry requires project %s and instance ID %s",
+    EMAIL,
+    CLOUD_PROJECT,
+    INSTANCE_ID
+  ),
+  policy(
+    "machineNotAllowed",
+    "%s presented a token minted on instance ID %s, but its entry requires %s",
+    EMAIL,
+    INSTANCE_ID,
+    INSTANCE_ID
   ),
   policy(
     "noActorToken",

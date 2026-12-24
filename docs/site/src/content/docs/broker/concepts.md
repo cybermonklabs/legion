@@ -973,12 +973,11 @@ proving the pods' account is what makes a pod the service's. A launcher of a ser
 service's own sessions and not the launcher's service's
 ([Operate](/legion/broker/operate/#what-to-run)).
 
-`BROKER_VM_SERVICES` binds a service to the Google service accounts its machines run as, one entry
-per account, each account bound to one service; for each account, `BROKER_VM_PROJECTS` and
-`BROKER_VM_INSTANCES` may pin the one Compute Engine project its machines run in and the glob
-their instance names match. Those entries are what the broker's token exchange decides a machine's
-Google identity token on, and a machine of a bound account is then that service's own session, so
-the service's secrets go to it at once.
+`BROKER_VM_SERVICES` binds a service to the Google service accounts its machines run as. The broker
+checks the token's subject against the account's numeric ID in `BROKER_VM_UNIQUE_IDS`.
+`BROKER_VM_PROJECTS` and `BROKER_VM_INSTANCES` can also restrict an account to one Compute Engine
+project and numeric instance ID. An admitted machine can open a session as the account's service
+and read that service's secrets.
 
 A service's secrets go to its own sessions and to no one else. That includes a person's own
 session, and a pod run under another service account even when a launcher logged in as the service

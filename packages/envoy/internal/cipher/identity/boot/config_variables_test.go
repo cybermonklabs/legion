@@ -83,7 +83,7 @@ func withFleet(env map[string]string) map[string]string {
 			env["BROKER_VM_PROJECTS"] = varFleetAccount + "=example-project"
 		}
 		if env["BROKER_VM_INSTANCES"] == "" {
-			env["BROKER_VM_INSTANCES"] = varFleetAccount + "=example-vm-*"
+			env["BROKER_VM_INSTANCES"] = varFleetAccount + "=1234567890"
 		}
 	}
 	return env
@@ -360,20 +360,32 @@ func TestEachProviderLoadsItsVariables(t *testing.T) {
 					t.Errorf("the google provider's fleets = %+v, want the project example-project", machines.Machines)
 				}
 			},
-			bad:   withFleet(map[string]string{"BROKER_VM_PROJECTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-project", "BROKER_VM_INSTANCES": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-vm-*"}),
+			bad:   withFleet(map[string]string{"BROKER_VM_PROJECTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-project", "BROKER_VM_INSTANCES": "unlisted-fleet@example-project.iam.gserviceaccount.com=1234567890"}),
 			names: []string{"BROKER_VM_PROJECTS", "BROKER_VM_SERVICES"},
 		},
 		{
 			variable: "BROKER_VM_INSTANCES",
-			good:     withFleet(map[string]string{"BROKER_VM_INSTANCES": varFleetAccount + "=example-vm-*"}),
+			good:     withFleet(map[string]string{"BROKER_VM_INSTANCES": varFleetAccount + "=1234567890"}),
 			read: func(t *testing.T, cfg config.Config) {
 				machines, _ := boot.ConfigOf[google.Config](cfg.Identity, google.Kind)
-				if len(machines.Machines) != 1 || machines.Machines[0].Instance != "example-vm-*" {
-					t.Errorf("the google provider's fleets = %+v, want the instances example-vm-*", machines.Machines)
+				if len(machines.Machines) != 1 || machines.Machines[0].InstanceID != "1234567890" {
+					t.Errorf("the google provider's fleets = %+v, want instance ID 1234567890", machines.Machines)
 				}
 			},
-			bad:   withFleet(map[string]string{"BROKER_VM_INSTANCES": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-vm-*", "BROKER_VM_PROJECTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-project"}),
+			bad:   withFleet(map[string]string{"BROKER_VM_INSTANCES": "unlisted-fleet@example-project.iam.gserviceaccount.com=1234567890", "BROKER_VM_PROJECTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-project"}),
 			names: []string{"BROKER_VM_PROJECTS", "BROKER_VM_SERVICES"},
+		},
+		{
+			variable: "BROKER_VM_UNIQUE_IDS",
+			good:     withFleet(map[string]string{"BROKER_VM_UNIQUE_IDS": varFleetAccount + "=100000000000000000001"}),
+			read: func(t *testing.T, cfg config.Config) {
+				machines, _ := boot.ConfigOf[google.Config](cfg.Identity, google.Kind)
+				if len(machines.Machines) != 1 || machines.Machines[0].UniqueID != "100000000000000000001" {
+					t.Errorf("the google provider's fleets = %+v, want unique ID 100000000000000000001", machines.Machines)
+				}
+			},
+			bad:   withFleet(map[string]string{"BROKER_VM_UNIQUE_IDS": "unlisted-fleet@example-project.iam.gserviceaccount.com=100000000000000000001"}),
+			names: []string{"BROKER_VM_UNIQUE_IDS", "BROKER_VM_SERVICES"},
 		},
 		{
 			variable: "BROKER_VM_EXCHANGE_ACCOUNTS",
@@ -948,19 +960,19 @@ func TestEveryRefusalPathOfAnAccountSettingNamesItsSettings(t *testing.T) {
 		},
 		{
 			path:  "BROKER_VM_INSTANCES/unlisted",
-			env:   fleetListed(map[string]string{"BROKER_VM_INSTANCES": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-vm-*", "BROKER_VM_PROJECTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-project"}),
+			env:   fleetListed(map[string]string{"BROKER_VM_INSTANCES": "unlisted-fleet@example-project.iam.gserviceaccount.com=1234567890", "BROKER_VM_PROJECTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-project"}),
 			nats:  false,
 			names: []string{"BROKER_VM_PROJECTS", "BROKER_VM_SERVICES"},
 		},
 		{
 			path:  "BROKER_VM_PROJECTS/account-form",
-			env:   fleetListed(map[string]string{"BROKER_VM_PROJECTS": "someone@example.com=example-project", "BROKER_VM_INSTANCES": "someone@example.com=example-vm-*"}),
+			env:   fleetListed(map[string]string{"BROKER_VM_PROJECTS": "someone@example.com=example-project", "BROKER_VM_INSTANCES": "someone@example.com=1234567890"}),
 			nats:  false,
 			names: []string{"BROKER_VM_PROJECTS"},
 		},
 		{
 			path:  "BROKER_VM_PROJECTS/account-twice",
-			env:   fleetListed(map[string]string{"BROKER_VM_PROJECTS": "example-fleet@example-project.iam.gserviceaccount.com=example-project example-fleet@example-project.iam.gserviceaccount.com=other-project", "BROKER_VM_INSTANCES": "example-fleet@example-project.iam.gserviceaccount.com=example-vm-*"}),
+			env:   fleetListed(map[string]string{"BROKER_VM_PROJECTS": "example-fleet@example-project.iam.gserviceaccount.com=example-project example-fleet@example-project.iam.gserviceaccount.com=other-project", "BROKER_VM_INSTANCES": "example-fleet@example-project.iam.gserviceaccount.com=1234567890"}),
 			nats:  false,
 			names: []string{"BROKER_VM_PROJECTS"},
 		},
@@ -972,7 +984,7 @@ func TestEveryRefusalPathOfAnAccountSettingNamesItsSettings(t *testing.T) {
 		},
 		{
 			path:  "BROKER_VM_PROJECTS/unlisted",
-			env:   fleetListed(map[string]string{"BROKER_VM_PROJECTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-project", "BROKER_VM_INSTANCES": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-vm-*"}),
+			env:   fleetListed(map[string]string{"BROKER_VM_PROJECTS": "unlisted-fleet@example-project.iam.gserviceaccount.com=example-project", "BROKER_VM_INSTANCES": "unlisted-fleet@example-project.iam.gserviceaccount.com=1234567890"}),
 			nats:  false,
 			names: []string{"BROKER_VM_PROJECTS", "BROKER_VM_SERVICES"},
 		},
