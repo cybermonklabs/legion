@@ -482,8 +482,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		s.afterIssueLoad(ctx, key)
 	}
 	parentChanged := parentProvided && !stringPointersEqual(before.Parent, parent)
+	redistributing := parentChanged && parent != nil && legionProjectOf(*parent) == before.Project &&
+		call.writer.provesProjectRedistributor(before.Project)
 	var adoption workAdoption
-	if parentChanged && parent != nil && !closes {
+	if parentChanged && parent != nil && !closes && !redistributing {
 		adoption, err = readWorkAdoption(ctx, tx, call.writer, &before, *parent, move.after.priority, priorityProvided)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -582,7 +584,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	statusChanged := input.Status != nil && before.Status != status
 	stopping := statusChanged && isWorkStopStatus(status) ||
 		input.Labels != nil && carriesLegion(before.Labels) && !carriesLegion(labels)
-	if parentChanged && !personOrStatusRepair(call.writer) {
+	if parentChanged && !personOrStatusRepair(call.writer) && !redistributing {
 		managed, err := legionManagedStatus(ctx, tx, key)
 		if err != nil {
 			return issueWriteResult{}, err
