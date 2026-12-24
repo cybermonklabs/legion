@@ -32,7 +32,13 @@ func errorf(code apicode.Code, format string, args ...any) *apiError {
 
 func refusalPair(r *http.Request, code apicode.Code) (string, int) { return r.Method, code.Status() }
 
+type jsonAnswerWriter interface{ writeJSON(int, any) }
+
 func WriteJSON(w http.ResponseWriter, status int, body any) {
+	if writer, ok := w.(jsonAnswerWriter); ok {
+		writer.writeJSON(status, body)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 }
@@ -54,6 +60,7 @@ func refuseMissingScope(w http.ResponseWriter, r *http.Request, scope string) {
 	writeError(w, r, apicode.OAuthScopeRequired, "this request needs the "+scope+" scope")
 }
 
+// corpus+: writerreads/admitted-answer-layer-read-beneath-a-response-helper
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
 	var apiErr *apiError
 	if errors.As(err, &apiErr) {
