@@ -188,6 +188,48 @@ func TestEveryRepositoryIsListedThoughThePageCapEndsEachPass(t *testing.T) {
 	}
 }
 
+// TestALongSweepBesideOtherRepositoriesKeepsMovingOn: a repository whose sweep needs more pages
+// than the other default repositories leave it gets a pass that starts with it, so the sweep
+// finishes windows and reads runs, and the other repositories are still listed.
+func TestALongSweepBesideOtherRepositoriesKeepsMovingOn(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reconciler.runsPerWindow = 10
+	start := time.Now().UTC().Truncate(time.Second)
+	advance := h.clockAt(start)
+	runs := newCIResultsRuns(t, h)
+	for k := int64(1); k <= 3000; k++ {
+		runs.addAt(10000+k, "completed", start.Add(-2*time.Hour-time.Duration(k)*20*time.Minute))
+	}
+	var others []string
+	for i := 1; i <= 6; i++ {
+		name := fmt.Sprintf("acme/r%02d", i)
+		h.github.setRepository(name, name, int64(5000+i))
+		h.projectDefault(name)
+		h.github.answerStatus("/repos/"+name+"/actions/workflows/.github/workflows/ci-results.yaml/runs", http.StatusOK)
+		others = append(others, name)
+	}
+
+	read := 0
+	for pass := range 8 {
+		if pass > 0 {
+			advance(ReconcileInterval)
+		}
+		h.pass()
+		if pass >= 2 {
+			read += number(t, h.passLine(), "ci_results_runs_read")
+		}
+	}
+	if read == 0 {
+		t.Fatal("passes 3 to 8 read no run of the long sweep: it never had the pages to finish a window")
+	}
+	for _, repository := range others {
+		if listed := listingsOf(h, repository, "ci-results.yaml"); listed < 3 {
+			t.Errorf("eight passes listed the ci-results.yaml runs of %s %d times, want at least 3", repository, listed)
+		}
+	}
+}
+
 // TestAWorkflowListingAnswered404IsSkippedForCIResultsMissingWorkflowWait: a repository without a
 // CI-results workflow answers 404 to its listing, and a pass asks for that listing again only once
 // CIResultsMissingWorkflowWait has passed, so a repository that adds the workflow is listed again
