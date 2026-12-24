@@ -29,21 +29,14 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a %s status write to %s carries a reason; only a done write or the workflow's own move does", value.Kind, value.Status)
 		}
 	case MessagePost:
-		if artifact := value.Artifact; artifact != nil {
-			if !artifactSlug.MatchString(artifact.Name) {
-				return fmt.Errorf("a message's artifact is named %q, which is no Dispatch slug: runs of lowercase ASCII letters and digits, each two joined by one dash", artifact.Name)
-			}
-			if strings.TrimSpace(artifact.Content) == "" {
-				return fmt.Errorf("a message's artifact %s holds no content", artifact.Name)
-			}
-			if len(artifact.Content) > MaxMessageArtifactBytes {
-				return fmt.Errorf("a message's artifact %s holds %d bytes, more than the %d of one Dispatch document", artifact.Name, len(artifact.Content), MaxMessageArtifactBytes)
+		if prompts := value.HookPrompts; prompts != nil {
+			if prompts.Role == "" || len(prompts.Paragraphs) == 0 {
+				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt")
 			}
 		}
-		if prompts := value.HookPrompts; prompts != nil {
-			if prompts.Role == "" || len(prompts.Paragraphs) == 0 || value.Artifact != nil {
-				return fmt.Errorf("a message of undelivered hook prompts requires its role and at least one prompt, and carries no artifact")
-			}
+	case EngineRequestPost:
+		if value.RequestID == "" {
+			return fmt.Errorf("an engine request outbox row requires a request ID")
 		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
 	case CoreOutage:

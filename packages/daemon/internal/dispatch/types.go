@@ -31,7 +31,6 @@ type Client interface {
 	ReleaseClaim(ctx context.Context, key string) error
 	HandOver(ctx context.Context, issue Issue, status string) error
 	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
-	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 	Artifacts(ctx context.Context, key string) ([]Artifact, error)
 	UploadArtifact(ctx context.Context, key, name, content string) (slug string, err error)
 	ArtifactToken(ctx context.Context, key, slug string) (DocumentToken, error)

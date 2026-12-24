@@ -11,7 +11,6 @@ import (
 
 type MessagePost struct {
 	Body        string                  `json:"body"`
-	Artifact    *MessageArtifact        `json:"artifact,omitempty"`
 	HookPrompts *UndeliveredHookPrompts `json:"hook_prompts,omitempty"`
 }
 
@@ -19,13 +18,6 @@ type UndeliveredHookPrompts struct {
 	Role       claim.Role `json:"role"`
 	Paragraphs []string   `json:"paragraphs"`
 }
-
-type MessageArtifact struct {
-	Name    string `json:"name"`
-	Content string `json:"content"`
-}
-
-const MaxMessageArtifactBytes = 1 << 20
 
 func (MessagePost) OutboxKind() OutboxKind { return OutboxKindDispatchMessage }
 

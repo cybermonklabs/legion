@@ -18,4 +18,20 @@ An old Legion build that lacks `legion engine view` therefore cannot give a pass
 Use the last printed event's `event_seq` to read the next page.
 The command prints one event per line and exits non-zero without printing the page if an event cannot be decoded.
 
+`legion engine snapshot --project <KEY>` uses the same daemon identity. Its JSON includes the current project state and the `watermark`, the last event sequence that state includes. An incomplete snapshot does not print a watermark.
+
 Use `scripts/e2e/engine-cases.sh engine-events --source <checkout>` with Go and the [single-node rig inputs](single-node-acceptance.md). The command uses the rig daemon's broker identity, not the driver's. The evidence directory retains the command's JSON Lines and the NATS control: the daemon's NATS user and the monitor receive the same event ID, while the equivalent daemon user without the engine subscription grant gets a permission error.
+
+## Daemon fault controls
+
+Build the daemon for the scratch rig with `go build -tags enginefault ./cmd/legion` from `packages/daemon`. A build without `enginefault` ignores these settings.
+Set `LEGION_ENGINEFAULT_POINT` in the daemon's environment to select one point in a case that calls it:
+
+- `after-intent`, `after-grant-commit`, `after-receipt`, `after-request-commit`: the daemon prints the point and exits with status 86 without running its deferred cleanup. Restart without the setting to test recovery.
+- `skip-release-drain`: the case suppresses the release drain.
+- `refuse-lost-role-at-apply`: the case exercises the negative control that rejects a missing role when the plan is applied, rather than when that role is due.
+- `skip-snapshot-after-gap`: the daemon applies the next event without reconciling its missing predecessors.
+
+To simulate a lost event, set `LEGION_ENGINEFAULT_DROP_EVENTS` to a type and count, such as `issue.status_changed:1`. That daemon acknowledges the specified number of matching deliveries without applying them. Pair this with `skip-snapshot-after-gap` to test that the replay check detects stale state.
+
+Set `LEGION_ENGINEFAULT_HOLD_ANSWER` to a request kind, such as `architect_authority`, to withhold the first matching answer in that daemon process. Other kinds and later answers are not held.

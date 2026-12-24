@@ -444,9 +444,6 @@ func (r *statusRecorder) PostMessage(_ context.Context, key, _, _ string) error 
 	r.taken = append(r.taken, "PostMessage "+key)
 	return nil
 }
-func (r *statusRecorder) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
-	return nil, nil
-}
 
 func (r *statusRecorder) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
 	if r.eventsErr != nil {

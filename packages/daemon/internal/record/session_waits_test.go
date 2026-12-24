@@ -131,7 +131,7 @@ func TestEngineWaitDoesNotTreatAnExistingObligationAsNew(t *testing.T) {
 			})
 			key := EngineWaitKey{AttemptID: a.ID, WaitID: w.ID}
 			inTx(t, st, func(tx pgx.Tx) {
-				if _, ok, err := DeclareEngineWait(ctx, tx, a.Claim, w); err != nil || !ok {
+				if _, ok, err := DeclareEngineWait(ctx, tx, NewStore(), a.Claim, w); err != nil || !ok {
 					t.Fatalf("declare wait: %v, %v", ok, err)
 				}
 				if err := MarkEngineWaitFact(ctx, tx, key, at); err != nil {

@@ -478,9 +478,6 @@ func (d *pilotDispatch) HandOver(context.Context, dispatch.Issue, string) error 
 	return nil
 }
 func (d *pilotDispatch) ReleaseClaim(context.Context, string) error { return nil }
-func (d *pilotDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
-	return nil, nil
-}
 func (d *pilotDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
 }
@@ -565,9 +562,6 @@ func (d *filteringDispatch) HandOver(context.Context, dispatch.Issue, string) er
 	return nil
 }
 func (d *filteringDispatch) ReleaseClaim(context.Context, string) error { return nil }
-func (d *filteringDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
-	return nil, nil
-}
 func (d *filteringDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
 }

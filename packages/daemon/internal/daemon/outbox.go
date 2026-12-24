@@ -60,7 +60,6 @@ const (
 	outboxSettleTimeout  = 5 * time.Second
 	releaseHoldSpacing   = 30 * time.Second
 	heldWarnAfter        = 2 * time.Minute
-	messageReadSkew      = 5 * time.Second
 	waitWarnAttempts     = 7
 	branchRowTimeout     = 30 * time.Second
 	firstPublishAcquire  = 30 * time.Second
@@ -351,6 +350,14 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 const outboxErrorInFull = "outbox row's error in full; the row and the lines about it keep its start"
 
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
+	if errors.Is(err, errDispatchMessageKeyExpired) {
+		if finishErr := r.finish(ctx, row); finishErr != nil {
+			r.log.Error("could not finish expired Dispatch message", "row", row.ID, "issue", row.Issue, "error", finishErr)
+			return
+		}
+		r.log.Error("gave up posting Dispatch message because its key expired", "row", row.ID, "issue", row.Issue)
+		return
+	}
 	if err != nil {
 		r.noteLimit(row, err)
 		kept := storetext.FarSideError(err.Error())
@@ -931,6 +938,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.status(ctx, row, value)
 	case record.MessagePost:
 		return r.message(ctx, row, value)
+	case record.EngineRequestPost:
+		return r.engineRequest(ctx, row, value)
 	case record.ClaimRelease:
 		return r.releaseClaim(ctx, row, value)
 	case record.Notice:
@@ -1898,38 +1907,26 @@ func (r *outbox) settling(ctx context.Context, write func(ctx context.Context, t
 	})
 }
 
+var errDispatchMessageKeyExpired = errors.New("Dispatch message idempotency key expired")
+
 func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload record.MessagePost) error {
 	if r.dispatch == nil {
 		return errors.New("dispatch message executor has no Dispatch client")
 	}
-	marker := record.MessageMarker(row.ID)
-	bodies, err := r.dispatch.MessageBodiesSince(ctx, row.Issue, row.CreatedAt.Add(-messageReadSkew))
-	if err != nil {
-		return fmt.Errorf("read Dispatch messages for %s: %w", row.Issue, err)
-	}
-	for _, body := range bodies {
-		if strings.Contains(body, marker) {
-			return nil
-		}
-	}
-	if payload.Artifact != nil {
-		refusal, err := r.messageArtifact(ctx, row, *payload.Artifact)
-		if err != nil {
-			return err
-		}
-		if refusal != nil {
-			payload.Body += fmt.Sprintf("\n\nDispatch refused the full list that this message links, with status %d and code %s.", refusal.Status, refusal.Code)
-		}
+	if r.now().Sub(row.CreatedAt) >= dispatch.IdempotencyKeyTTL {
+		return errDispatchMessageKeyExpired
 	}
 	key := messageKey(r.dispatchProject, row.ID)
-	err = r.dispatch.PostMessage(ctx, row.Issue, payload.Posted(row.ID), key)
+	err := r.dispatch.PostMessage(ctx, row.Issue, payload.Posted(row.ID), key)
 	switch dispatch.VerdictOf(err) {
 	case dispatch.Landed, dispatch.Committed:
 		return nil
 	case dispatch.Refused:
 		var refusal *dispatch.Error
 		if errors.As(err, &refusal) && refusal.Code == dispatch.IdempotencyKeyReused {
-			return fmt.Errorf("post Dispatch message for %s under %s: %v", row.Issue, key, err)
+			// This key belongs to the row. A prior build could post a different body when an
+			// artifact upload failed; retrying that row under a new key would post twice.
+			return nil
 		}
 	}
 	return fmt.Errorf("post Dispatch message for %s: %w", row.Issue, err)
@@ -1937,29 +1934,6 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 
 func messageKey(project string, row int64) string {
 	return "legion-" + project + "-outbox-" + strconv.FormatInt(row, 10)
-}
-
-func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, artifact record.MessageArtifact) (*dispatch.Error, error) {
-	held, err := r.dispatch.Artifacts(ctx, row.Issue)
-	if err == nil && slices.ContainsFunc(held, func(document dispatch.Artifact) bool { return document.Slug == artifact.Name }) {
-		return nil, nil
-	}
-	slug := ""
-	if err == nil {
-		slug, err = r.dispatch.UploadArtifact(ctx, row.Issue, artifact.Name, artifact.Content)
-	}
-	if refusal, permanent := dispatch.PermanentRefusal(err); permanent {
-		r.log.Error("outbox Dispatch message's document refused by Dispatch; the message is posted and says so",
-			"row", row.ID, "issue", row.Issue, "artifact", artifact.Name, "status", refusal.Status, "code", refusal.Code, "error", err)
-		return refusal, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("put the document %s of a Dispatch message on %s: %w", artifact.Name, row.Issue, err)
-	}
-	if slug != artifact.Name {
-		return nil, fmt.Errorf("put the document %s of a Dispatch message on %s: Dispatch filed it under %s, so the message's link would name no document", artifact.Name, row.Issue, slug)
-	}
-	return nil, nil
 }
 
 func (r *outbox) notice(ctx context.Context, row record.OutboxRow, payload record.Notice) error {

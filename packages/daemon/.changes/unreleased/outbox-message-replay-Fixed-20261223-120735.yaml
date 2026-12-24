@@ -1,0 +1,5 @@
+kind: Fixed
+body: The daemon retries a Dispatch message under its original key, without reading earlier messages or uploading a linked document. A retry past the key's lifetime stops and is logged. An upgrade keeps the text and key of pending messages unchanged.
+time: 2026-12-23T12:07:35Z
+custom:
+    Issue: INFRA-3570

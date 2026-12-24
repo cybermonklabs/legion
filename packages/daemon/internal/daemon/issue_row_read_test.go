@@ -131,7 +131,6 @@ func TestTheBootCatchUpReadsARootsRowWhenItsDetailCannotBeRead(t *testing.T) {
 type statusWriteCalls interface {
 	SetStatusAt(ctx context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error)
 	PostMessage(ctx context.Context, key, body, idempotencyKey string) error
-	MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error)
 }
 
 type statusOverHTTP struct {
@@ -149,10 +148,6 @@ func (d *statusOverHTTP) SetStatusMarked(ctx context.Context, issue dispatch.Iss
 
 func (d *statusOverHTTP) PostMessage(ctx context.Context, key, body, idempotencyKey string) error {
 	return d.fake.PostMessage(ctx, key, body, idempotencyKey)
-}
-
-func (d *statusOverHTTP) MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error) {
-	return d.fake.MessageBodiesSince(ctx, key, since)
 }
 
 func TestAStatusWriteReadsTheIssuesRowWhenItsDetailCannotBeRead(t *testing.T) {

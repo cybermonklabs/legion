@@ -19,9 +19,9 @@ func TestPostMessageSendsTheRowsKeyOnEveryTry(t *testing.T) {
 	var mu sync.Mutex
 	var keys []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprint(w, "[]")
+		if r.Method != http.MethodPost {
+			t.Errorf("message retry made a Dispatch read: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
 		key := r.Header.Get("Idempotency-Key")
@@ -75,7 +75,7 @@ func TestMessageKeyAnswersSettleOnlyWhenTheySaySo(t *testing.T) {
 		{name: "committed", status: 409, code: "KEY_COMMITTED", echo: true, wantNil: true},
 		{name: "committed without echo", status: 409, code: "KEY_COMMITTED"},
 		{name: "in flight", status: 409, code: "KEY_IN_FLIGHT", echo: true},
-		{name: "reused", status: 422, code: "KEY_REUSED", echo: true},
+		{name: "reused with its own key", status: 422, code: "KEY_REUSED", echo: true, wantNil: true},
 		{name: "route absent", status: 404, code: "NOT_FOUND", message: "no route for POST", permanent: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -96,6 +96,40 @@ func TestMessageKeyAnswersSettleOnlyWhenTheySaySo(t *testing.T) {
 			err := runner.message(context.Background(), row, record.MessagePost{Body: "message"})
 			if (err == nil) != tc.wantNil || permanentRefusal(row, err) != tc.permanent {
 				t.Fatalf("message error = %v, permanent = %v; want nil=%v permanent=%v", err, permanentRefusal(row, err), tc.wantNil, tc.permanent)
+			}
+		})
+	}
+}
+
+func TestDispatchMessageDoesNotPostAfterKeyExpiry(t *testing.T) {
+	t.Parallel()
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name string
+		age  time.Duration
+		want bool
+	}{
+		{"within the key window", 23 * time.Hour, true},
+		{"past the key window", 25 * time.Hour, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posted := make(chan struct{}, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost {
+					t.Errorf("message retry made a Dispatch read: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				posted <- struct{}{}
+				w.Header().Set(dispatch.IdempotencyKeyHeader, r.Header.Get(dispatch.IdempotencyKeyHeader))
+				w.WriteHeader(http.StatusCreated)
+			}))
+			defer server.Close()
+			row := record.OutboxRow{ID: 42, Issue: "LEGION-1", Kind: record.OutboxKindDispatchMessage, CreatedAt: now.Add(-tc.age)}
+			runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport), now: func() time.Time { return now }}
+			err := runner.message(t.Context(), row, record.MessagePost{Body: "message"})
+			if (len(posted) == 1) != tc.want || (err == nil) != tc.want {
+				t.Fatalf("posts = %d, error = %v; want post and success: %t", len(posted), err, tc.want)
 			}
 		})
 	}
