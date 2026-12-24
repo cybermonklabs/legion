@@ -120,7 +120,6 @@ go_test(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/testlog",
-        "//packages/daemon/internal/testpg/claimseed",
         "//packages/daemon/internal/testpg/commitfixture",
         "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",
