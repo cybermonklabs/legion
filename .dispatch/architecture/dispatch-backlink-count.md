@@ -18,11 +18,16 @@ The mark loop, the fill and the sweep of every definition claim an issue through
 A count pass counts every part of its issue in one REPEATABLE READ snapshot, and stores them and deletes exactly the marks it read at one commit, so a stop before the commit leaves every mark for the next pass.
 The claim is an update of the claim row, so a pass whose snapshot is older than another pass's commit is refused at the claim, and a count never replaces a count of a later snapshot (`TestAnEarlierSnapshotNeverReplacesALaterCount`).
 
-A reader's stored count is the issue's empty part plus the reader's author part plus its credential part, read in one statement, a part with no row counting 0.
-That sum is what the count statement answers that reader (`TestEveryStoredReadAnswersQOfItsReader`).
+A reader's stored count is the issue's empty part plus the reader's author part plus its credential part, read in one lookup of the issue's rows by the keys the keys function answers, a part with no row counting 0.
+That sum is what the count statement answers that reader (`TestEveryStoredReadAnswersQOfItsReader`, `TestTheStoredReadAnswersEachCase`).
+
+The stored read calls G2's function and the keys function, each named by the sha256 of everything after its name as the build renders it, so a changed function is a new name and a new migration, never one replaced in place (`TestTheStoredReadsFunctionsAreTheOnesGoRenders`).
+Each, and the fingerprint function, sets its own search path, so PostgreSQL plans it on its own rather than inlining it into each plan of the issue's row statement.
+The name of G2's function is part of the definition, so two builds never share one stamp; the keys function is not, since it decides only what a reader reads.
+A stored read that finds a function it calls gone wakes the identity loop, which then holds no definition, so the reads after it answer the live count (`TestADroppedFunctionOfTheStoredReadSendsReadsToTheLiveCount`).
 
 A read answers only a stored count of its own build's definition.
-The definition hashes the count statement, the constants it binds, the relations, columns, functions and views it reads, the visibility rendering, the triggers' text, and the code that turns a reader into the credential the statement binds (`refs/backlink_credential_rule.txt`).
+The definition hashes the count statement, the constants it binds, the relations, columns, functions and views it reads, the visibility rendering, the triggers' text, the code that turns a reader into the credential the statement binds (`refs/backlink_credential_rule.txt`), and the name of G2's function.
 So two builds of a release each answer their own counts, and a build with none stored for an issue answers the live count, or none, by the read's form.
 `go test ./internal/dispatch/refs -run TestTheCredentialRuleIsTheCodeItReaches -update` rewrites the credential rule's text, and a rewrite gives the count a new definition, so the fill counts every issue again on deploy.
 
@@ -37,7 +42,7 @@ Once a day, under one lease across the processes, the sweep compares every store
 A sweep that stops does not serve the day, and the next try compares every issue again (`TestASweepThatFailedAtAnIssueIsTriedAgainInTheSameDayUntilItEnds`).
 
 The daily sweep is within the rule that a timer only checks liveness: it rescans for what no change source can name, a mark lost after its write committed, as R11 requires.
-Its other two timers check liveness at constant cost: the mark loop's probe reads one index entry, the oldest mark more than a second old, and the identity loop's hourly read is the catalog-row stamp alone, for DDL run outside any migration.
+Its other two timers check liveness at constant cost: the mark loop's probe reads one index entry, the oldest mark more than a second old, and the identity loop's hourly read reads only the catalog-row stamp and whether the keys function exists, for DDL run outside any migration.
 Each wakes its loop only when it finds work no notice announced; every other wake is a change source (`TestTheMarkLoopProbeWakesItForAnOverdueMarkAlone`, `TestTheIdentityLoopRefreshesOnItsWakes`).
 
 A count that changes an issue's parts notifies at its commit, and each process's relay sends every subscription of that issue one frame of the live socket, which is no event and moves no cursor of the event feed (`TestTheNoticeIsNoEvent`).

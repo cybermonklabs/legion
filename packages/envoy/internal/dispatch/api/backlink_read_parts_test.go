@@ -438,7 +438,7 @@ func TestIssueReadWritesNothingInEitherForm(t *testing.T) {
 	createThreadComment(t, world.rig.handler, host, map[string]any{"body": "Waits on dispatch://" + target + "."}, "alice")
 	awaitSettledDocuments(t, world.raw)
 	world.settleBacklinks(t)
-	if stored, err := refs.ReadStoredBacklinkCount(context.Background(), world.raw.Pool, target, world.backlinkWorker.Definition, model.Actor{}); err != nil || !stored.Stored {
+	if stored, err := refs.ReadStoredBacklinkCount(context.Background(), world.raw.Pool, target, refs.BacklinkDefinition{ID: world.backlinkWorker.Definition}, model.Actor{}); err != nil || !stored.Stored {
 		t.Fatalf("the stored read of %s answers %+v, %v: want its count stored", target, stored, err)
 	}
 	var now time.Time

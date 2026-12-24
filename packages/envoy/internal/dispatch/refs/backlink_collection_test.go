@@ -449,7 +449,7 @@ func TestStoredCountAnsweredWithTheWorkerStopped(t *testing.T) {
 	definition := process.current(t)
 	stored := map[string]StoredBacklinkCount{}
 	for _, reader := range backlinkReaders {
-		read, err := ReadStoredBacklinkCount(ctx, database.Pool, "ACME-4", definition.ID, reader)
+		read, err := ReadStoredBacklinkCount(ctx, database.Pool, "ACME-4", definition, reader)
 		if err != nil || !read.Stored {
 			t.Fatalf("the stored read of ACME-4 for %+v before the write answers %s, %v", reader, storedReadText(read), err)
 		}
@@ -462,7 +462,7 @@ func TestStoredCountAnsweredWithTheWorkerStopped(t *testing.T) {
 		t.Fatal("the write left no mark owed")
 	}
 	for _, reader := range backlinkReaders {
-		read, err := ReadStoredBacklinkCount(ctx, database.Pool, "ACME-4", definition.ID, reader)
+		read, err := ReadStoredBacklinkCount(ctx, database.Pool, "ACME-4", definition, reader)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -63,6 +64,7 @@ type backlinkBuild struct {
 	statement                   string
 	nodeKinds                   []string
 	relations, views, functions []string
+	catalogRowsFunction         string
 	credentialRule              string
 	credentials                 map[string]any
 	visibility                  map[string]any
@@ -72,28 +74,30 @@ type backlinkBuild struct {
 var thisBacklinkBuild = sync.OnceValue(func() *backlinkBuild {
 	statement, _ := backlinkCountSQL("issue", nil, true)
 	return &backlinkBuild{
-		statement:      statement,
-		nodeKinds:      nodeKinds,
-		relations:      backlinkCountRelations,
-		views:          backlinkCountViews,
-		functions:      backlinkCountFunctions,
-		credentialRule: backlinkCredentialRule(backlinkCredentialRuleSource),
-		credentials:    backlinkCredentials(),
-		visibility:     backlinkVisibility(),
-		definitions:    backlinkCountDefinitions,
+		statement:           statement,
+		nodeKinds:           nodeKinds,
+		relations:           backlinkCountRelations,
+		views:               backlinkCountViews,
+		functions:           backlinkCountFunctions,
+		catalogRowsFunction: backlinkCatalogRowsFunction.name,
+		credentialRule:      backlinkCredentialRule(backlinkCredentialRuleSource),
+		credentials:         backlinkCredentials(),
+		visibility:          backlinkVisibility(),
+		definitions:         backlinkCountDefinitions,
 	}
 })
 
 func (b *backlinkBuild) part() map[string]any {
 	return map[string]any{
-		"statement":       b.statement,
-		"node_kinds":      b.nodeKinds,
-		"relations":       b.relations,
-		"views":           b.views,
-		"functions":       b.functions,
-		"credential_rule": b.credentialRule,
-		"credentials":     b.credentials,
-		"visibility":      b.visibility,
+		"statement":             b.statement,
+		"node_kinds":            b.nodeKinds,
+		"relations":             b.relations,
+		"views":                 b.views,
+		"functions":             b.functions,
+		"catalog_rows_function": b.catalogRowsFunction,
+		"credential_rule":       b.credentialRule,
+		"credentials":           b.credentials,
+		"visibility":            b.visibility,
 	}
 }
 
@@ -109,8 +113,9 @@ type BacklinkDefinition struct {
 	// definition was registered.
 	Build, Catalog string
 
-	build  *backlinkBuild
-	inputs []byte
+	build    *backlinkBuild
+	inputs   []byte
+	identity *BacklinkIdentity
 }
 
 func backlinkDefinitionOf(build *backlinkBuild, catalog string) (BacklinkDefinition, error) {
@@ -135,27 +140,36 @@ func backlinkDefinitionOf(build *backlinkBuild, catalog string) (BacklinkDefinit
 
 type backlinkCatalog struct {
 	fingerprint, rows string
+	keys              bool
 	installed         map[string]string
 	storedRows        *string
+	missing           []string
 }
 
 var backlinkCatalogSQL = `
 	select public.issue_backlink_count_fingerprint_of($1, $2, $3),
-		(` + backlinkCatalogRowsSQL("$1", "$2", "$3") + `),
+		` + backlinkCatalogRowsFunction.call("$1, $2, $3") + `,
+		` + backlinkKeysFunction.present() + `,
 		array(select coalesce(pg_catalog.md5(pg_catalog.pg_get_viewdef(pg_catalog.to_regclass('public.' || pg_catalog.quote_ident(v.name)))), '')
 			from pg_catalog.unnest($2::text[]) with ordinality v (name, place) order by v.place),
 		array(select coalesce(pg_catalog.md5(pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure('public.' || f.name))), '')
 			from pg_catalog.unnest($3::text[]) with ordinality f (name, place) order by f.place),
 		(select d.catalog_rows from public.issue_backlink_count_definitions d where d.id = $4)`
 
-var backlinkCatalogRowsReadSQL = `select (` + backlinkCatalogRowsSQL("$1", "$2", "$3") + `)`
+var backlinkCatalogRowsReadSQL = `select ` + backlinkCatalogRowsFunction.call("$1, $2, $3") + `, ` + backlinkKeysFunction.present()
 
 func readBacklinkCatalog(ctx context.Context, q store.Queryer, build *backlinkBuild, definition string) (backlinkCatalog, error) {
 	var catalog backlinkCatalog
 	var views, functions []string
 	if err := q.QueryRow(ctx, backlinkCatalogSQL, build.relations, build.views, build.functions, definition).
-		Scan(&catalog.fingerprint, &catalog.rows, &views, &functions, &catalog.storedRows); err != nil {
+		Scan(&catalog.fingerprint, &catalog.rows, &catalog.keys, &views, &functions, &catalog.storedRows); err != nil {
+		if store.ReadSQLState(err).Is(pgerrcode.UndefinedFunction) {
+			return backlinkCatalog{missing: []string{backlinkFingerprintSignature, backlinkCatalogRowsFunction.signature()}}, nil
+		}
 		return backlinkCatalog{}, fmt.Errorf("read the catalog the backlink count reads: %w", err)
+	}
+	if !catalog.keys {
+		catalog.missing = []string{backlinkKeysFunction.signature()}
 	}
 	catalog.installed = make(map[string]string, len(views)+len(functions))
 	for i, name := range build.views {
@@ -168,9 +182,9 @@ func readBacklinkCatalog(ctx context.Context, q store.Queryer, build *backlinkBu
 }
 
 func (b *backlinkBuild) unverifiable(catalog backlinkCatalog) []string {
-	var differ []string
-	for _, name := range slices.Concat(b.views, b.functions) {
-		if want, ok := b.definitions[name]; !ok || catalog.installed[name] != want {
+	differ := slices.Clone(catalog.missing)
+	for name, installed := range catalog.installed {
+		if want, ok := b.definitions[name]; !ok || installed != want {
 			differ = append(differ, name)
 		}
 	}
@@ -271,7 +285,8 @@ func (b *backlinkBroadcast) signal() {
 // the mark loop that counted an issue) and every pass of the fill that found no free slot
 // (CountCommitted); each round of the fill that finds the fill ended wakes a sweep loop whose last
 // attempt the unended fill held (RunBacklinkFill); and each count the mark loop or the fill finds
-// refused because the catalog moved wakes the identity loop (catalogMovedBy).
+// refused because the catalog moved, and each stored read of its definition that finds a function
+// it calls gone, wakes the identity loop (catalogMovedBy, storedReadFailed).
 type BacklinkIdentity struct {
 	pool    BacklinkPool
 	process string
@@ -282,6 +297,7 @@ type BacklinkIdentity struct {
 	refresh sync.Mutex
 	logged  map[string]string
 	rows    string
+	keys    bool
 
 	marksRegistered, fillRegistered, released, fillCommitted, filled, catalogMoved backlinkWake
 	fillReleased                                                                   *backlinkBroadcast
@@ -319,16 +335,16 @@ func (i *BacklinkIdentity) Current() (BacklinkDefinition, bool) {
 
 // Refresh reads the catalog the build's statement reads, in one statement, and keeps the process's
 // definition current with it. While the installed definition of a listed view or function is not
-// the build's own, the process holds no definition, and it logs `dispatch: backlink count
-// definition unverifiable` once for each object and installed definition it sees. Otherwise it
-// registers the build's definition over that catalog where the process holds none, holds one over
-// another fingerprint, or holds one whose row is gone (retired by a distribution, or deleted by a
-// test's reset), logs `dispatch: backlink count definition registered`, and wakes the mark loop
-// and the fill at once, without waiting for either, so both start under the definition then. An
-// unchanged fingerprint refreshes a moved G2 stamp on the same registered row without waking
-// either loop or refilling; an unchanged stamp writes nothing. The fingerprint and stamp used for
-// a refresh come from the same observation, whose stamp the identity loop's fallback compares G2
-// with (RunBacklinkIdentity).
+// the build's own, or a function the stored read calls is gone, the process holds no definition,
+// and it logs `dispatch: backlink count definition unverifiable` once for each object and
+// installed definition it sees. Otherwise it registers the build's definition over that catalog
+// where the process holds none, holds one over another fingerprint, or holds one whose row is gone
+// (retired by a distribution, or deleted by a test's reset), logs `dispatch: backlink count
+// definition registered`, and wakes the mark loop and the fill at once, without waiting for
+// either, so both start under the definition then. An unchanged fingerprint refreshes a moved G2
+// stamp on the same registered row without waking either loop or refilling; an unchanged stamp
+// writes nothing. The fingerprint and stamp used for a refresh come from the same observation,
+// whose stamp the identity loop's fallback compares G2 with (RunBacklinkIdentity).
 func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 	i.refresh.Lock()
 	defer i.refresh.Unlock()
@@ -341,7 +357,7 @@ func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	i.rows = catalog.rows
+	i.rows, i.keys = catalog.rows, catalog.keys
 	if differ := i.build.unverifiable(catalog); len(differ) > 0 {
 		i.unverifiable(differ, catalog)
 		return nil
@@ -367,10 +383,11 @@ func (i *BacklinkIdentity) Refresh(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		i.rows = catalog.rows
+		i.rows, i.keys = catalog.rows, catalog.keys
 		i.unverifiable(differ, catalog)
 		return nil
 	}
+	definition.identity = i
 	i.current.Store(&definition)
 	i.marksRegistered.signal()
 	i.fillRegistered.signal()
@@ -412,14 +429,21 @@ func (i *BacklinkIdentity) catalogMovedBy(err error) {
 	}
 }
 
+func (i *BacklinkIdentity) storedReadFailed(err error) {
+	if i != nil && store.ReadSQLState(err).Is(pgerrcode.UndefinedFunction) {
+		i.catalogMoved.signal()
+	}
+}
+
 func (i *BacklinkIdentity) catalogRowsMoved(ctx context.Context) (bool, error) {
 	i.refresh.Lock()
 	defer i.refresh.Unlock()
 	var rows string
-	if err := i.pool.QueryRow(ctx, backlinkCatalogRowsReadSQL, i.build.relations, i.build.views, i.build.functions).Scan(&rows); err != nil {
+	var keys bool
+	if err := i.pool.QueryRow(ctx, backlinkCatalogRowsReadSQL, i.build.relations, i.build.views, i.build.functions).Scan(&rows, &keys); err != nil {
 		return false, fmt.Errorf("read the catalog row stamp the backlink count reads: %w", err)
 	}
-	return rows != i.rows, nil
+	return rows != i.rows || keys != i.keys, nil
 }
 
 func (i *BacklinkIdentity) worker(definition BacklinkDefinition) *BacklinkWorker {
@@ -438,14 +462,19 @@ func (i *BacklinkIdentity) worker(definition BacklinkDefinition) *BacklinkWorker
 //     process out of counting;
 //   - a count or a round of the process's mark loop or fill refused because the catalog moved
 //     (ErrBacklinkCatalogMoved, BacklinkIdentity.catalogMovedBy);
+//   - a stored read of the process's definition, by the issue read's row statement or by
+//     ReadStoredBacklinkCount, that fails because a function it calls does not exist (SQLSTATE
+//     42883, BacklinkIdentity.storedReadFailed): the refresh finds the function gone and holds no
+//     definition, so the next read answers through the live statement;
 //   - after a read that failed, which it logs when it follows one that did not fail, and only
 //     then, a wait that starts at backlinkRetryFirst and doubles with each failure in a row up to
 //     backlinkRetryMax;
 //   - a signal of fallback (a BacklinkIdentityFallbackTick ticker in a process) at which G2 is not
-//     the stamp the last read found (backlinkCatalogRowsReadSQL), or at which that read fails: DDL
-//     run outside any migration moves G2 and wakes the loop no other way. A fallback that finds G2
-//     where it was leaves the loop waiting, and a change that moves the fingerprint and not G2 is
-//     followed at the first count it refuses.
+//     the stamp the last read found, or the keys function is there where it was not or gone where
+//     it was (backlinkCatalogRowsReadSQL), or at which that read fails: DDL run outside any
+//     migration moves G2, or drops or makes the keys function, and wakes the loop no other way. A
+//     fallback that finds both where they were leaves the loop waiting, and a change that moves the
+//     fingerprint and not G2 is followed at the first count it refuses.
 func RunBacklinkIdentity(ctx context.Context, identity *BacklinkIdentity, membership <-chan struct{}, fallback <-chan time.Time) {
 	retry := duty.Backoff{First: backlinkRetryFirst, Max: backlinkRetryMax}
 	failing := false

@@ -92,18 +92,24 @@ var readsOfStoredCounts = map[string]string{
 }
 
 const storedBacklinkCountReason = "it reads the issue's stored backlink count, counted by the worker with the issue read's own statement, " +
-	"and picks the viewer's author part and credential part by the bound sides of the author rule and the credential comparison"
+	"and picks the viewer's author part and credential part by the keys function, whose body is the bound sides of the author rule and the credential comparison"
 
 func requireAReadOfStoredCounts(t *testing.T, read graphRead, marks, tests int) {
 	t.Helper()
 	if len(read.statements) == 0 {
 		t.Errorf("the %s read issued no statement, so nothing of it was checked", read.call)
 	}
-	bound := graphstore.BoundAuthorKeySQL("$3")
+	keys := "c.part = any(" + backlinkKeysFunction.call("$3::jsonb") + ")"
 	for index, statement := range read.statements {
-		if !strings.Contains(statement, "public.issue_backlink_counts") || !strings.Contains(statement, bound) {
-			t.Errorf("statement %d of the %s read does not read issue_backlink_counts by the bound side of the author rule over $3 (graphstore.BoundAuthorKeySQL), which readsOfStoredCounts says it does (%s)\n%s",
-				index+1, read.call, readsOfStoredCounts[read.function], statement)
+		if !strings.Contains(statement, "public.issue_backlink_counts") || !strings.Contains(statement, keys) {
+			t.Errorf("statement %d of the %s read does not read issue_backlink_counts by the keys function over $3 (%s), which readsOfStoredCounts says it does (%s)\n%s",
+				index+1, read.call, keys, readsOfStoredCounts[read.function], statement)
+		}
+	}
+	for _, bound := range []string{graphstore.BoundAuthorKeySQL("p_credential"), graphstore.BoundCredentialKeySQL("p_credential")} {
+		if !strings.Contains(backlinkKeysFunction.text, bound) {
+			t.Errorf("the keys function %s the %s read calls does not hold %s over its parameter:\n%s",
+				backlinkKeysFunction.name, read.call, bound, backlinkKeysFunction.text)
 		}
 	}
 	if marks != 0 || tests != 0 {
@@ -586,14 +592,14 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	})
 	family("StoredBacklinkCount", func(recorder *recordingQueryer, record recordCall) {
 		record("ReadStoredBacklinkCount", "ReadStoredBacklinkCount of CORE-1", func() error {
-			_, err := ReadStoredBacklinkCount(ctx, recorder, "CORE-1", "no-such-definition", who)
+			_, err := ReadStoredBacklinkCount(ctx, recorder, "CORE-1", BacklinkDefinition{ID: "no-such-definition"}, who)
 			return err
 		})
 		record("QueueStoredBacklinkCountRow", "QueueStoredBacklinkCountRow of CORE-1", func() error {
 			batch := &pgx.Batch{}
 			row := WithStoredBacklinkCount(func(column string) string { return `select $1::text` + column })
 			var stored StoredBacklinkCount
-			QueueStoredBacklinkCountRow(batch, row, "CORE-1", "no-such-definition", who, &stored, func(answered pgx.Row, count **int) error {
+			QueueStoredBacklinkCountRow(batch, row, "CORE-1", BacklinkDefinition{ID: "no-such-definition"}, who, &stored, func(answered pgx.Row, count **int) error {
 				var key string
 				return answered.Scan(&key, count)
 			})

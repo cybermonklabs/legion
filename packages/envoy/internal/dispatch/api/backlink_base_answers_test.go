@@ -80,7 +80,7 @@ func newBaseAnswersWorld(t *testing.T, binary string, stored bool) *baseAnswersW
 		createThreadComment(t, handler, host, map[string]any{"body": "Still waits on dispatch://" + world.issue + "."}, "alice")
 		awaitSettledDocuments(t, raw)
 		q := refstest.BacklinkCount(t, raw.Pool, world.issue, nil)
-		if read, err := refs.ReadStoredBacklinkCount(ctx, raw.Pool, world.issue, definition.ID, model.Actor{}); err != nil || !read.Stored || read.Count != q-1 {
+		if read, err := refs.ReadStoredBacklinkCount(ctx, raw.Pool, world.issue, definition, model.Actor{}); err != nil || !read.Stored || read.Count != q-1 {
 			t.Fatalf("the stored read of %s answers %+v, %v and its Q(NULL) is %d, want a stored count one below it", world.issue, read, err, q)
 		}
 		if untaken, issueMarks := refstest.BacklinkOwed(t, raw.Pool, definition.ID); untaken+issueMarks == 0 {

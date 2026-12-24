@@ -402,7 +402,7 @@ func backlinkFingerprint(t *testing.T, q store.Queryer) string {
 // write into a leaf and one through the parent each leave their mark; missing-trigger-fails
 // drops a trigger, and leaves a leaf without its own, and requires the check to name each; and
 // fingerprint-covers-the-statement holds the build's dependency lists to the same reads and
-// shows both issue_backlink_count_fingerprint_of and G2 itself, using the stored read's G2 SQL,
+// shows both issue_backlink_count_fingerprint_of and G2 itself, through the function the stored read calls,
 // move with counted changes, while an unrelated table and an unread column move neither.
 func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 	t.Parallel()
@@ -535,7 +535,7 @@ func TestTriggerInventoryFromIssueStatement(t *testing.T) {
 			t.Helper()
 			stamp, _ := registeredCatalogRows(t, q, definition.ID)
 			var matches bool
-			if err := q.QueryRow(ctx, `select (`+backlinkCatalogRowsSQL("$1", "$2", "$3")+`) = $4`,
+			if err := q.QueryRow(ctx, `select `+backlinkCatalogRowsFunction.call("$1, $2, $3")+` = $4`,
 				build.relations, build.views, build.functions, stamp).Scan(&matches); err != nil {
 				t.Fatalf("compare G2 with its registered stamp: %v", err)
 			}

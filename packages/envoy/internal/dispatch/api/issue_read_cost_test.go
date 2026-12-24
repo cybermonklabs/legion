@@ -303,7 +303,7 @@ func TestIssueReadCostDoesNotGrowWithTheIssue(t *testing.T) {
 	requireCounted := func(counted bool) {
 		t.Helper()
 		for _, issue := range everyIssue {
-			stored, err := refs.ReadStoredBacklinkCount(ctx, database.Pool, issue.key, definition.ID, model.Actor{})
+			stored, err := refs.ReadStoredBacklinkCount(ctx, database.Pool, issue.key, definition, model.Actor{})
 			if err != nil {
 				t.Fatalf("the stored read of %s: %v", issue.key, err)
 			}

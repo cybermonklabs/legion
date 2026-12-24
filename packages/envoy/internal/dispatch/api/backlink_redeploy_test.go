@@ -162,7 +162,7 @@ func TestTheBaseServersWritesAreCountedAfterRedeploy(t *testing.T) {
 		}, definition.ID)
 	}
 	settle()
-	before, err := refs.ReadStoredBacklinkCount(ctx, database.Pool, target, definition.ID, model.Actor{})
+	before, err := refs.ReadStoredBacklinkCount(ctx, database.Pool, target, definition, model.Actor{})
 	if err != nil || !before.Stored {
 		t.Fatalf("before the base serves, the stored read of %s answers %+v, %v: want the filled count", target, before, err)
 	}
@@ -182,7 +182,7 @@ func TestTheBaseServersWritesAreCountedAfterRedeploy(t *testing.T) {
 	if read.ReferencedByCount != q {
 		t.Errorf("the base's read of %s answers referenced_by_count %d, want its live count Q(NULL) = %d", target, read.ReferencedByCount, q)
 	}
-	stored, err := refs.ReadStoredBacklinkCount(ctx, database.Pool, target, definition.ID, model.Actor{})
+	stored, err := refs.ReadStoredBacklinkCount(ctx, database.Pool, target, definition, model.Actor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestTheBaseServersWritesAreCountedAfterRedeploy(t *testing.T) {
 	}
 
 	settle()
-	stored, err = refs.ReadStoredBacklinkCount(ctx, database.Pool, target, definition.ID, model.Actor{})
+	stored, err = refs.ReadStoredBacklinkCount(ctx, database.Pool, target, definition, model.Actor{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +204,7 @@ func TestTheBaseServersWritesAreCountedAfterRedeploy(t *testing.T) {
 	refstest.RequireBacklinkCountsAreQ(t, database.Pool, refstest.BacklinkReads[model.Actor]{
 		Credential: refs.VisibilityArg,
 		Stored: func(ctx context.Context, issue, definition string, who model.Actor) (int, bool, error) {
-			read, err := refs.ReadStoredBacklinkCount(ctx, database.Pool, issue, definition, who)
+			read, err := refs.ReadStoredBacklinkCount(ctx, database.Pool, issue, refs.BacklinkDefinition{ID: definition}, who)
 			return read.Count, read.Stored, err
 		},
 	}, definition.ID, []model.Actor{{}, {Kind: "user", ID: "alice"}})

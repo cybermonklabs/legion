@@ -11,12 +11,18 @@ body: |-
   writer's page reads the issue before the count runs beside that read, and a burst of writes to
   one issue is counted once. A frame that waits for a page's read in flight sends no read while the page is
   hidden, and the page reads at most once when it is shown again.
-  A stored read checks a database-local catalog-row stamp first and the full catalog fingerprint
-  only on a stamp mismatch; the definition identity and each count pass use the full fingerprint.
-  Registration and each refresh of a process's definition read both values together. A process
-  refreshes it at its start, when a process joins or leaves the registry (a release's processes
-  join once its migrations have committed), when one of its counts is refused because the catalog
-  moved, and once an hour if the stamp alone moved, with no timer that reads the whole catalog.
+  A stored read takes the reader's parts in one lookup of the issue's stored rows and checks a
+  database-local catalog-row stamp first, only where the issue's empty part is stored, and the full
+  catalog fingerprint only on a stamp mismatch; the definition identity and each count pass use
+  the full fingerprint. The stamp and the reader's part keys are each a SQL function named by the
+  hash of its whole text, and they and the fingerprint function set their own search path, so
+  PostgreSQL plans each apart from the issue's row statement. Registration and each refresh of a
+  process's definition read the stamp and the fingerprint together. A process refreshes it at its
+  start, when a process joins or leaves the registry (a release's processes join once its
+  migrations have committed), when one of its counts is refused because the catalog moved, when a
+  stored read finds a function it calls gone, and once an hour if the stamp alone moved or the
+  keys function came or went, with no timer that reads the whole catalog. A process that finds the
+  stamp, keys or fingerprint function gone holds no definition, so its reads answer the live count.
   When only the stamp changes, stored counts stay available until a refresh stores the stamp under
   the same definition, without recounting, refilling or waking a worker. Before serving, startup
   refreshes a stale persisted stamp while keeping the stored counts and fill progress. The worker

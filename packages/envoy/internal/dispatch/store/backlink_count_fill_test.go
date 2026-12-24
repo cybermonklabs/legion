@@ -51,7 +51,7 @@ func requireBacklinkCountsAreQAfterTheFill(t *testing.T, database *store.Store) 
 	refstest.RequireBacklinkCountsAreQ(t, database.Pool, refstest.BacklinkReads[model.Actor]{
 		Credential: refs.VisibilityArg,
 		Stored: func(ctx context.Context, issue, definition string, who model.Actor) (int, bool, error) {
-			read, err := refs.ReadStoredBacklinkCount(ctx, database.Pool, issue, definition, who)
+			read, err := refs.ReadStoredBacklinkCount(ctx, database.Pool, issue, refs.BacklinkDefinition{ID: definition}, who)
 			return read.Count, read.Stored, err
 		},
 	}, definition.ID, []model.Actor{{}, {Kind: "user", ID: "alice"}, {Kind: "user", ID: "bob"}})

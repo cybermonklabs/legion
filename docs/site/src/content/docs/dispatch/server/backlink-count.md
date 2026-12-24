@@ -13,7 +13,7 @@ two servers never count one issue at once, since each count takes that issue's o
   a hash of what the server's build counts with (the count's statement, the tables, columns and functions it reads, and the code that decides which reader may see what) and of how the database reads those objects now.
   Each server registers its definition when it starts, before it serves.
   A new version whose count differs, or a migration that changes something the count reads, makes a new definition, and the counts of the old one are no longer read.
-  The build hashes the counted node kinds, relations and columns, views and SQL functions, the visibility predicate, the credentials its author rule binds, and the code reached from `graphstore.ActingCredential`.
+  The build hashes the counted node kinds, relations and columns, views and SQL functions, the visibility predicate, the credentials its author rule binds, the code reached from `graphstore.ActingCredential`, and the name of G2's function (below).
   `internal/dispatch/refs/backlink_credential_rule.txt` holds the reached functions, methods, constants, variables and types, without comments.
   A change to that code makes a new definition and refill.
   Edits to comments or code the rule does not reach leave the definition unchanged.
@@ -22,7 +22,7 @@ two servers never count one issue at once, since each count takes that issue's o
 
 - **The definition loop.**
   Each server reads the objects its count reads, in one statement, when it starts, whenever a server joins or leaves the registry (a release's servers join once its migrations have committed, whichever server ran them), and whenever a count of its mark loop or fill is refused because those objects changed; it registers its definition again when a migration changed them.
-  Once an hour it also reads the catalog-row stamp (G2) alone, which deparses nothing, and reads the objects again only if the stamp moved: a change made outside any migration fires no trigger and adds no server.
+  Once an hour it also reads the catalog-row stamp (G2) alone, which deparses nothing, and whether the keys function (below) exists, and reads the objects again only if either moved: a change made outside any migration fires no trigger and adds no server.
   If a function the count calls is no longer the one the server's own migrations made, the server cannot tell what that function reads now:
   it counts nothing and reads no stored count, and logs `dispatch: backlink count definition unverifiable` once, naming the function, until the server that made the change replaces it in the roll.
   Each read takes the full fingerprint, G2, and the md5 of each listed function's and view's installed definition together.
@@ -31,7 +31,7 @@ two servers never count one issue at once, since each count takes that issue's o
   Registration reads G2 and the fingerprint in one statement, so a catalog change cannot pair a new stamp with an old fingerprint.
   If only G2 moves, the next read refreshes the stamp without refilling, waking a worker, or changing stored parts or generations; an unchanged stamp writes nothing.
   The refresh before serving also repairs a stale persisted stamp after a restore without recounting.
-  A stored read first checks G2 and checks the full fingerprint only when G2 differs, without writing or reading worker state.
+  A stored read takes the reader's parts in one lookup of the issue's stored rows, the parts whose keys the keys function answers, and checks the stamps only where the issue's empty part is stored: first G2, and the full fingerprint only when G2 differs, without writing or reading worker state.
   A change to both makes stored reads miss immediately, before the next read:
   the `stored_or_live` form, which the issue page (`IssuePage`) sends, answers the live count, and the `stored` form, which the outline page (`IssueOutlinePage`) sends, answers null.
   Recreating a counted function with the same text moves only G2, so the fingerprint still admits its stored counts until a read refreshes the stamp.
@@ -39,6 +39,21 @@ two servers never count one issue at once, since each count takes that issue's o
   A name outside the stamped rows is checked by the full fingerprint on the next read, and by each count's own check, not by G2 before it.
   An unverifiable function or view logs its `process` and `object` once for each change observed until every md5 matches again;
   during a roll, the build whose migrations made that definition fills, and the older build counts nothing until replaced.
+
+- **The stored read's functions.**
+  Besides the fingerprint function, the stored read calls two SQL functions:
+  G2's function, `issue_backlink_count_catalog_rows_<12 hex>`, which registration, the refresh and the hourly read call too, and the keys function, `issue_backlink_count_keys_<12 hex>`, which answers a reader's three part keys, the empty part, its author part and its credential part.
+  All three set `search_path = pg_catalog, public` for their call, so PostgreSQL plans each on its own, rather than inlining it into each plan of the issue's row statement and analysing its body there.
+  The keys function is `immutable`, since every value it builds a key from is text, so a custom plan folds its call to a constant array; it is not strict, so a reader whose credential binds null still reads the empty part.
+  Each of the two is named by its whole function: the name ends in the first 12 hex digits of the sha256 of everything after the name as the build renders it, its arguments, result, language, volatility, strictness, `SET` clause and body.
+  So a change to either is a new function in a new migration, never one replaced in place, and the old one stays for a build that still calls it; a release drops it only once no build still serving names it, two releases later at the earliest.
+  The name of G2's function is part of the definition, so two builds whose G2 functions differ never share one stamp.
+  The keys function is not: it decides what a reader reads, never what is stored, and the key renderings it holds are code the credential rule hashes.
+  Neither function is stamped by G2, hashed by the fingerprint or held to an md5: a build calls only the names its own renderings give, and a test holds each migrated function to what the build renders.
+  So a function replaced by hand under its name is not seen at run time.
+  A function dropped is:
+  a stored read that fails because a function it calls is gone wakes the definition loop at once, which finds it gone and holds no definition, as for an unverifiable function, so a server misses only the reads it sends before that refresh, and the next issue read answers the live count and the next `backlink_count` subscription null.
+  The next hourly read sees a function made again, by the moved G2 stamp or the keys function there once more, and the server registers its definition then.
 
 - **The mark loop.**
   It counts the issues the marks name, woken by each write's commit, by a server leaving the registry (a claim its connection held is let go), and after a failed pass by a retry a second later, then twice as long each time up to a minute.

@@ -17,20 +17,21 @@ type StoredBacklinkCount struct {
 	Stored bool
 }
 
+var backlinkKeysFunction = newBacklinkFunction("issue_backlink_count_keys_", "p_credential jsonb", "jsonb", "text[]", "immutable",
+	`select array['', '`+backlinkAuthorPart+`' || (`+graphstore.BoundAuthorKeySQL("p_credential")+`)::text, '`+
+		backlinkCredentialPart+`' || (`+graphstore.BoundCredentialKeySQL("p_credential")+`)::text]`)
+
 var backlinkStoredSQL = `
-	select (select c.count from public.issue_backlink_counts c
-			where c.issue_key = $1 and c.definition_id = d.id and c.part = '')
-		+ coalesce((select c.count from public.issue_backlink_counts c
-			where c.issue_key = $1 and c.definition_id = d.id
-			and c.part = '` + backlinkAuthorPart + `' || (` + graphstore.BoundAuthorKeySQL("$3") + `)::text), 0)
-		+ coalesce((select c.count from public.issue_backlink_counts c
-			where c.issue_key = $1 and c.definition_id = d.id
-			and c.part = '` + backlinkCredentialPart + `' || (` + graphstore.BoundCredentialKeySQL("$3") + `)::text), 0)
+	select parts.total
 	from public.issue_backlink_count_definitions d
+	cross join lateral (
+		select pg_catalog.sum(c.count)::bigint as total, pg_catalog.bool_or(c.part = '') as has_empty
+		from public.issue_backlink_counts c
+		where c.issue_key = $1 and c.definition_id = d.id and c.part = any(` + backlinkKeysFunction.call("$3::jsonb") + `)
+	) parts
 	where d.id = $2 and case
-		when not exists (select from public.issue_backlink_counts c
-			where c.issue_key = $1 and c.definition_id = d.id and c.part = '') then false
-		when d.catalog_rows = (` + backlinkCatalogRowsSQL("$4", "$5", "$6") + `) then true
+		when parts.has_empty is not true then false
+		when d.catalog_rows = ` + backlinkCatalogRowsFunction.call("$4, $5, $6") + ` then true
 		else d.catalog_fingerprint = public.issue_backlink_count_fingerprint_of($4, $5, $6) end`
 
 var backlinkStoredColumnSQL = `(` + backlinkStoredSQL + `)`

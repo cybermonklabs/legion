@@ -322,7 +322,7 @@ func (r *backlinkFormRig) q(t *testing.T, issue string) int {
 
 func (r *backlinkFormRig) stored(t *testing.T, issue string) refs.StoredBacklinkCount {
 	t.Helper()
-	read, err := refs.ReadStoredBacklinkCount(context.Background(), r.raw.Pool, issue, r.definition, model.Actor{})
+	read, err := refs.ReadStoredBacklinkCount(context.Background(), r.raw.Pool, issue, refs.BacklinkDefinition{ID: r.definition}, model.Actor{})
 	if err != nil {
 		t.Fatalf("the stored read of %s: %v", issue, err)
 	}

@@ -1,5 +1,37 @@
 package refs
 
+import (
+	"crypto/sha256"
+	"encoding/hex"
+)
+
+type backlinkFunction struct {
+	name, types, text string
+}
+
+func newBacklinkFunction(prefix, arguments, types, result, volatility, body string) backlinkFunction {
+	text := "(" + arguments + ") returns " + result + " language sql " + volatility +
+		" called on null input set search_path = pg_catalog, public as $$\n" + body + "\n$$"
+	sum := sha256.Sum256([]byte(text))
+	return backlinkFunction{name: prefix + hex.EncodeToString(sum[:])[:12], types: types, text: text}
+}
+
+func (f backlinkFunction) signature() string { return f.name + "(" + f.types + ")" }
+
+func (f backlinkFunction) call(arguments string) string {
+	return "public." + f.name + "(" + arguments + ")"
+}
+
+func (f backlinkFunction) present() string {
+	return "pg_catalog.to_regprocedure('public." + f.signature() + "') is not null"
+}
+
+const backlinkFingerprintSignature = "issue_backlink_count_fingerprint_of(text[], text[], text[])"
+
+var backlinkCatalogRowsFunction = newBacklinkFunction("issue_backlink_count_catalog_rows_",
+	"p_relations text[], p_views text[], p_functions text[]", "text[], text[], text[]", "text", "stable",
+	backlinkCatalogRowsSQL("p_relations", "p_views", "p_functions"))
+
 func backlinkCatalogRowsSQL(relations, views, functions string) string {
 	return `select pg_catalog.md5(pg_catalog.concat_ws(E'\n',
   (select pg_catalog.string_agg(r.rel_name || ' ' || coalesce(r.rel_oid::text || coalesce((
@@ -24,5 +56,5 @@ func backlinkCatalogRowsSQL(relations, views, functions string) string {
    where t.tgname like 'issue\_backlink\_mark\_%' and not t.tgisinternal
      and (select c.relnamespace from pg_catalog.pg_class c where c.oid = t.tgrelid) = (select n.oid from pg_catalog.pg_namespace n where n.nspname = 'public')),
   (select 'self ' || p.oid || ' ' || p.xmin::text from pg_catalog.pg_proc p
-   where p.oid = pg_catalog.to_regprocedure('public.issue_backlink_count_fingerprint_of(text[], text[], text[])'))))`
+   where p.oid = pg_catalog.to_regprocedure('public.` + backlinkFingerprintSignature + `'))))`
 }

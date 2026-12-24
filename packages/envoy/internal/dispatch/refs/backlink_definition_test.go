@@ -323,7 +323,7 @@ func freeMigrationBelow(t *testing.T, database *store.Store, version int64) int6
 
 func requireStoredRead(t *testing.T, database *store.Store, issue, definition string, stored bool, when string) {
 	t.Helper()
-	read, err := ReadStoredBacklinkCount(context.Background(), database.Pool, issue, definition, model.Actor{})
+	read, err := ReadStoredBacklinkCount(context.Background(), database.Pool, issue, BacklinkDefinition{ID: definition}, model.Actor{})
 	if err != nil {
 		t.Fatalf("the stored read of %s %s: %v", issue, when, err)
 	}
@@ -335,12 +335,16 @@ func requireStoredRead(t *testing.T, database *store.Store, issue, definition st
 	}
 }
 
-func storedBacklinkReadAndFingerprintCalls(t *testing.T, database *store.Store, issue, definition string) (StoredBacklinkCount, int64) {
+type backlinkGuardCalls struct {
+	catalogRows, fingerprint int64
+}
+
+func storedBacklinkReadAndGuardCalls(t *testing.T, database *store.Store, issue, definition string) (StoredBacklinkCount, backlinkGuardCalls) {
 	t.Helper()
 	ctx := context.Background()
 	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
 	if err != nil {
-		t.Fatalf("connect to count the stored read's fingerprint calls: %v", err)
+		t.Fatalf("connect to count the stored read's guard calls: %v", err)
 	}
 	defer func() { _ = conn.Close(ctx) }()
 	if _, err := conn.Exec(ctx, `set track_functions = 'all'`); err != nil {
@@ -355,22 +359,24 @@ func storedBacklinkReadAndFingerprintCalls(t *testing.T, database *store.Store, 
 		t.Fatalf("begin the stored read's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	fingerprintCalls := func(when string) int64 {
+	guardCalls := func(when string) backlinkGuardCalls {
 		t.Helper()
-		var calls int64
+		var calls backlinkGuardCalls
 		if err := tx.QueryRow(ctx, `
-			select coalesce(sum(calls), 0)::bigint from pg_stat_xact_user_functions
-			where schemaname = 'public' and funcname = 'issue_backlink_count_fingerprint_of'`).Scan(&calls); err != nil {
-			t.Fatalf("read the fingerprint's calls %s the stored read: %v", when, err)
+			select coalesce(sum(calls) filter (where funcname = $1), 0)::bigint,
+				coalesce(sum(calls) filter (where funcname = 'issue_backlink_count_fingerprint_of'), 0)::bigint
+			from pg_stat_xact_user_functions where schemaname = 'public'`, backlinkCatalogRowsFunction.name).Scan(&calls.catalogRows, &calls.fingerprint); err != nil {
+			t.Fatalf("read the guard's calls %s the stored read: %v", when, err)
 		}
 		return calls
 	}
-	before := fingerprintCalls("before")
-	read, err := ReadStoredBacklinkCount(ctx, tx, issue, definition, model.Actor{})
+	before := guardCalls("before")
+	read, err := ReadStoredBacklinkCount(ctx, tx, issue, BacklinkDefinition{ID: definition}, model.Actor{})
 	if err != nil {
 		t.Fatalf("read the stored backlink count of %s: %v", issue, err)
 	}
-	return read, fingerprintCalls("after") - before
+	after := guardCalls("after")
+	return read, backlinkGuardCalls{catalogRows: after.catalogRows - before.catalogRows, fingerprint: after.fingerprint - before.fingerprint}
 }
 
 func storedReadText(read StoredBacklinkCount) string {
@@ -591,12 +597,12 @@ func TestACatalogRowChangeKeepsTheDefinitionAndCounts(t *testing.T) {
 	}
 	requireRead := func(wantCalls int64, when string) {
 		t.Helper()
-		read, calls := storedBacklinkReadAndFingerprintCalls(t, database, "ACME-2", definition.ID)
+		read, calls := storedBacklinkReadAndGuardCalls(t, database, "ACME-2", definition.ID)
 		if !read.Stored || read.Count != before[""].count {
 			t.Errorf("%s the read answers %+v, want the original stored count %d", when, read, before[""].count)
 		}
-		if calls != wantCalls {
-			t.Errorf("%s the stored read called issue_backlink_count_fingerprint_of %d times, want %d", when, calls, wantCalls)
+		if calls.fingerprint != wantCalls {
+			t.Errorf("%s the stored read called issue_backlink_count_fingerprint_of %d times, want %d", when, calls.fingerprint, wantCalls)
 		}
 	}
 	requireRead(0, "before the identical-text recreation,")
@@ -696,12 +702,12 @@ func TestStartupRefreshRepairsTheCatalogRowStamp(t *testing.T) {
 	if repaired, _ := registeredCatalogRows(t, database.Pool, definition.ID); repaired != stamp || repaired == "stale-at-startup" {
 		t.Errorf("startup kept the stamp %q, want the current stamp %q before its first serving read", repaired, stamp)
 	}
-	read, calls := storedBacklinkReadAndFingerprintCalls(t, database, "ACME-2", fresh.current(t).ID)
+	read, calls := storedBacklinkReadAndGuardCalls(t, database, "ACME-2", fresh.current(t).ID)
 	if !read.Stored || read.Count != before[""].count {
 		t.Errorf("the first read after startup answers %+v, want the original stored count %d", read, before[""].count)
 	}
-	if calls != 0 {
-		t.Errorf("the first read after startup called issue_backlink_count_fingerprint_of %d times, want 0", calls)
+	if calls.fingerprint != 0 {
+		t.Errorf("the first read after startup called issue_backlink_count_fingerprint_of %d times, want 0", calls.fingerprint)
 	}
 	if after := storedBacklinkRows(t, database.Pool, "ACME-2", definition.ID); !maps.EqualFunc(before, after, backlinkStoredRow.equal) {
 		t.Errorf("startup changed stored parts or generations: before %v, after %v", before, after)
@@ -720,9 +726,10 @@ func TestStartupRefreshRepairsTheCatalogRowStamp(t *testing.T) {
 
 // TestAStoredReadThatFindsNoCountComputesNoCatalogGuard holds the stored read's guard to the reads
 // that find the issue's count row. With the definition's stamp made stale, any evaluation of the
-// guard falls through to issue_backlink_count_fingerprint_of, which the read counts: before the
-// fill the read finds no count and calls it never, and once the fill stored the count the read
-// calls it once and answers the count, as every stored read did before.
+// guard calls G2's function (backlinkCatalogRowsFunction) and falls through to
+// issue_backlink_count_fingerprint_of, and the read counts the calls of both: before the fill the
+// read finds no count and calls neither, and once the fill stored the count the read calls each
+// once and answers the count, as every stored read did before.
 func TestAStoredReadThatFindsNoCountComputesNoCatalogGuard(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -739,22 +746,24 @@ func TestAStoredReadThatFindsNoCountComputesNoCatalogGuard(t *testing.T) {
 	}
 
 	staleStamp()
-	read, calls := storedBacklinkReadAndFingerprintCalls(t, database, "ACME-2", definition.ID)
+	read, calls := storedBacklinkReadAndGuardCalls(t, database, "ACME-2", definition.ID)
 	if read.Stored {
 		t.Errorf("before the fill the read answers the stored count %d, want none", read.Count)
 	}
-	if calls != 0 {
-		t.Errorf("a read that found no stored count called issue_backlink_count_fingerprint_of %d times, want 0", calls)
+	if calls != (backlinkGuardCalls{}) {
+		t.Errorf("a read that found no stored count called %s %d times and issue_backlink_count_fingerprint_of %d times, want neither",
+			backlinkCatalogRowsFunction.name, calls.catalogRows, calls.fingerprint)
 	}
 
 	process.fill(t, database)
 	staleStamp()
-	read, calls = storedBacklinkReadAndFingerprintCalls(t, database, "ACME-2", definition.ID)
+	read, calls = storedBacklinkReadAndGuardCalls(t, database, "ACME-2", definition.ID)
 	if q := baseBacklinkCount(t, database.Pool, "ACME-2", nil); !read.Stored || read.Count != q {
 		t.Errorf("after the fill the read answers %s, want the stored count Q(NULL) = %d", storedReadText(read), q)
 	}
-	if calls != 1 {
-		t.Errorf("a read that found the stored count called issue_backlink_count_fingerprint_of %d times, want 1", calls)
+	if want := (backlinkGuardCalls{catalogRows: 1, fingerprint: 1}); calls != want {
+		t.Errorf("a read that found the stored count called %s %d times and issue_backlink_count_fingerprint_of %d times, want each once",
+			backlinkCatalogRowsFunction.name, calls.catalogRows, calls.fingerprint)
 	}
 }
 

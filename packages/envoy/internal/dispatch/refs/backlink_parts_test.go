@@ -45,7 +45,7 @@ func TestClaimIsNotACount(t *testing.T) {
 			t.Fatalf("the count stopped after its claim row answered %v, want the stop", err)
 		}
 		requireClaimRows(t, database, "ACME-1", 1)
-		if read, err := ReadStoredBacklinkCount(ctx, database.Pool, "ACME-1", worker.Definition, backlinkAlice); err != nil || read.Stored {
+		if read, err := ReadStoredBacklinkCount(ctx, database.Pool, "ACME-1", BacklinkDefinition{ID: worker.Definition}, backlinkAlice); err != nil || read.Stored {
 			t.Errorf("with a claim row and no count, ACME-1's stored read is %+v (%v), want no stored count", read, err)
 		}
 		if _, issueMarks := backlinkOwed(t, database.Pool, worker.Definition); issueMarks == 0 {
@@ -116,7 +116,7 @@ func TestClaimIsNotACount(t *testing.T) {
 			t.Errorf("ACME-5's stored parts are %v, want a first part of 0", parts)
 		}
 		for _, reader := range backlinkReaders {
-			if read, err := ReadStoredBacklinkCount(ctx, database.Pool, "ACME-5", worker.Definition, reader); err != nil || read != (StoredBacklinkCount{Count: 0, Stored: true}) {
+			if read, err := ReadStoredBacklinkCount(ctx, database.Pool, "ACME-5", BacklinkDefinition{ID: worker.Definition}, reader); err != nil || read != (StoredBacklinkCount{Count: 0, Stored: true}) {
 				t.Errorf("ACME-5's stored read for %+v is %+v (%v), want a stored count of 0", reader, read, err)
 			}
 		}
@@ -133,7 +133,7 @@ func TestClaimIsNotACount(t *testing.T) {
 			t.Fatalf("definition B's pass counted %d issues (%v), want the seed's", pass.Counted, err)
 		}
 		for _, issue := range []string{"ACME-1", "ACME-2"} {
-			if read, err := ReadStoredBacklinkCount(ctx, database.Pool, issue, unfilled.Definition, backlinkAlice); err != nil || read.Stored {
+			if read, err := ReadStoredBacklinkCount(ctx, database.Pool, issue, BacklinkDefinition{ID: unfilled.Definition}, backlinkAlice); err != nil || read.Stored {
 				t.Errorf("with only definition B's count stored, %s's stored read under definition A is %+v (%v), want none", issue, read, err)
 			}
 		}
@@ -269,7 +269,7 @@ func TestPrivateParts(t *testing.T) {
 			who  model.Actor
 			want int
 		}{{"alice's session", backlinkAliceSession, session}, {"alice's cookie", backlinkAlice, cookie}} {
-			if read, err := ReadStoredBacklinkCount(context.Background(), database.Pool, "ACME-4", worker.Definition, reader.who); err != nil || read != (StoredBacklinkCount{Count: reader.want, Stored: true}) {
+			if read, err := ReadStoredBacklinkCount(context.Background(), database.Pool, "ACME-4", BacklinkDefinition{ID: worker.Definition}, reader.who); err != nil || read != (StoredBacklinkCount{Count: reader.want, Stored: true}) {
 				t.Errorf("%s's stored read of ACME-4 is %+v (%v), want its Q, %d", reader.name, read, err, reader.want)
 			}
 		}
@@ -291,7 +291,7 @@ func TestPrivateParts(t *testing.T) {
 		worker := newBacklinkWorker(t, database, "definition")
 		settleBacklinks(t, database, worker)
 		want := baseBacklinkCount(t, database.Pool, "ACME-4", VisibilityArg(backlinkAliceSession))
-		if read, err := ReadStoredBacklinkCount(context.Background(), database.Pool, "ACME-4", worker.Definition, backlinkAliceSession); err != nil || read != (StoredBacklinkCount{Count: want, Stored: true}) {
+		if read, err := ReadStoredBacklinkCount(context.Background(), database.Pool, "ACME-4", BacklinkDefinition{ID: worker.Definition}, backlinkAliceSession); err != nil || read != (StoredBacklinkCount{Count: want, Stored: true}) {
 			t.Errorf("alice's session's stored read of ACME-4 is %+v (%v), want Q(c) = %d", read, err, want)
 		}
 		if stored, ok := storedBacklinkParts(t, database.Pool, "ACME-4", worker.Definition)[author.Key]; !ok || stored != authored {

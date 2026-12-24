@@ -109,6 +109,29 @@
 -- that build's fingerprint as it was. refs' backlinkCountRelations, backlinkCountViews and
 -- backlinkCountFunctions are the lists the build's own statement reads.
 --
+-- The stored read (refs.backlinkStoredSQL) calls two more functions, each named by its whole
+-- rendering as Go renders it: the prefix and the first 12 hex digits of the sha256 of everything
+-- after the name (arguments, result, language, volatility, strictness, SET clause and body). Any
+-- change to one of them is a new name and a new migration, never a function replaced in place, and
+-- the function of the old name stays for a build that still calls it:
+--
+--   - issue_backlink_count_catalog_rows_<12 hex>(p_relations, p_views, p_functions), G2 over a
+--     build's lists (refs.backlinkCatalogRowsFunction): the database-local oid/xmin stamp the read
+--     compares with catalog_rows before it computes the fingerprint, which registration, the
+--     refresh and the identity loop's hourly read call too. Its name is part of a definition's
+--     build part, so two builds whose G2 functions differ never share one stamp.
+--   - issue_backlink_count_keys_<12 hex>(p_credential), the reader's keys, the empty part, the
+--     author part and the credential part, as the read compares them with part
+--     (refs.backlinkKeysFunction). It is immutable, as every argument it builds its jsonb from is
+--     text, so a custom plan folds its call to a constant array; and not strict, so a reader whose
+--     credential binds null still reads the empty part.
+--
+-- Neither is stamped by G2, hashed by the fingerprint or held to an md5 by the build: a build calls
+-- only the names its own renderings give, and refs' TestTheStoredReadsFunctionsAreTheOnesGoRenders
+-- holds each migrated function to the text Go hashed for its name. A function replaced by hand
+-- under the same name is not seen at run time. A process that finds the fingerprint function, G2's
+-- or the keys function gone holds no definition, and its reads answer the live count.
+--
 -- The reads of one definition's rows. Every definition's rows share issue_backlink_mark_queue and
 -- issue_backlink_issue_marks, and each read a worker, a report or the sweep makes of them names one
 -- definition. A plan made from statistics that ANALYZE took while that definition held a large
@@ -147,7 +170,13 @@
 -- relations is not supported: its apply fires row triggers and not statement triggers.
 --
 -- Every name is written with its schema and every function the bodies call with pg_catalog, as
--- 20261124011834 writes its own: these functions run under the caller's search_path.
+-- 20261124011834 writes its own. These functions run under the caller's search_path, but for the
+-- three the stored read calls, the fingerprint, G2's and the keys function, which set search_path
+-- = pg_catalog, public for their call: Postgres plans a function with a SET clause on its own,
+-- rather than inlining its body into each plan of the issue's row statement and analysing it
+-- there. The keys function's body is graphstore's rendering, which leaves user_threads_login,
+-- jsonb_build_object and the operators unqualified: the path resolves the built-ins in pg_catalog
+-- first and user_threads_login in public.
 --
 -- What it locks. This migration creates tables, an index on each of two of them and functions,
 -- and locks no existing table above ACCESS SHARE: its foreign keys reference a table it creates,
@@ -1124,7 +1153,7 @@ end $$;
 -- hashes and in what form each list names its objects). Each part is one line per object, sorted
 -- by name in byte order, so no collation of the database orders it otherwise.
 create function public.issue_backlink_count_fingerprint_of(relations text[], views text[], functions text[]) returns text
-language sql stable as $$
+language sql stable set search_path = pg_catalog, public as $$
   with relation (name, columns) as (
     select pg_catalog.split_part(entry, ':', 1), pg_catalog.string_to_array(pg_catalog.split_part(entry, ':', 2), ',')
     from pg_catalog.unnest(relations) entry
@@ -1163,6 +1192,37 @@ language sql stable as $$
     (select pg_catalog.string_agg(line, E'\n' order by name collate "C") from trigger_line),
     'self ' || pg_catalog.pg_get_functiondef(
       pg_catalog.to_regprocedure('public.issue_backlink_count_fingerprint_of(text[], text[], text[])'))))
+$$;
+
+create function public.issue_backlink_count_catalog_rows_cf5df7e0b315(p_relations text[], p_views text[], p_functions text[]) returns text language sql stable called on null input set search_path = pg_catalog, public as $$
+select pg_catalog.md5(pg_catalog.concat_ws(E'\n',
+  (select pg_catalog.string_agg(r.rel_name || ' ' || coalesce(r.rel_oid::text || coalesce((
+      select pg_catalog.string_agg(' ' || col || ' ' || coalesce((select a.xmin::text || ' ' || a.atttypid::text
+        from pg_catalog.pg_attribute a where a.attrelid = r.rel_oid and a.attname = col and a.attnum > 0 and not a.attisdropped), 'missing'), '' order by col collate "C")
+      from pg_catalog.unnest(r.rel_columns) col), ''), 'missing'), E'\n' order by r.rel_name collate "C")
+   from (select pg_catalog.split_part(e, ':', 1) as rel_name, pg_catalog.string_to_array(pg_catalog.split_part(e, ':', 2), ',') as rel_columns,
+           pg_catalog.to_regclass('public.' || pg_catalog.quote_ident(pg_catalog.split_part(e, ':', 1)))::oid as rel_oid
+         from pg_catalog.unnest(p_relations::text[]) e) r),
+  (select pg_catalog.string_agg(v.view_name || ' ' || coalesce(v.view_oid::text
+      || coalesce((select pg_catalog.string_agg(' ' || a.attnum || ' ' || a.xmin::text, '' order by a.attnum)
+                   from pg_catalog.pg_attribute a where a.attrelid = v.view_oid and a.attnum > 0 and not a.attisdropped), '')
+      || coalesce((select pg_catalog.string_agg(' rewrite ' || w.oid || ' ' || w.xmin::text, '' order by w.oid)
+                   from pg_catalog.pg_rewrite w where w.ev_class = v.view_oid), ''), 'missing'), E'\n' order by v.view_name collate "C")
+   from (select n as view_name, pg_catalog.to_regclass('public.' || pg_catalog.quote_ident(n))::oid as view_oid from pg_catalog.unnest(p_views::text[]) n) v),
+  (select pg_catalog.string_agg(f.fn_name || ' ' || coalesce((select p.oid::text || ' ' || p.xmin::text from pg_catalog.pg_proc p
+      where p.oid = pg_catalog.to_regprocedure('public.' || f.fn_name)), 'missing'), E'\n' order by f.fn_name collate "C")
+   from pg_catalog.unnest(p_functions::text[]) f (fn_name)),
+  (select pg_catalog.string_agg(t.oid || ' ' || t.xmin::text || ' ' || coalesce((select p.oid || ' ' || p.xmin::text from pg_catalog.pg_proc p
+      where p.oid = t.tgfoid), 'missing'), E'\n' order by t.oid)
+   from pg_catalog.pg_trigger t
+   where t.tgname like 'issue\_backlink\_mark\_%' and not t.tgisinternal
+     and (select c.relnamespace from pg_catalog.pg_class c where c.oid = t.tgrelid) = (select n.oid from pg_catalog.pg_namespace n where n.nspname = 'public')),
+  (select 'self ' || p.oid || ' ' || p.xmin::text from pg_catalog.pg_proc p
+   where p.oid = pg_catalog.to_regprocedure('public.issue_backlink_count_fingerprint_of(text[], text[], text[])'))))
+$$;
+
+create function public.issue_backlink_count_keys_43c5aa757039(p_credential jsonb) returns text[] language sql immutable called on null input set search_path = pg_catalog, public as $$
+select array['', 'author:' || (jsonb_build_object('kind', (p_credential::jsonb -> 'author')->>'kind', 'id', case when (p_credential::jsonb -> 'author')->>'kind' = 'person' then user_threads_login((p_credential::jsonb -> 'author')->>'id') else (p_credential::jsonb -> 'author')->>'id' end))::text, 'credential:' || ((p_credential::jsonb - 'author'::text - 'person_scope'::text))::text]
 $$;
 
 -- The reads of one definition's rows ("The reads of one definition's rows" above says why each

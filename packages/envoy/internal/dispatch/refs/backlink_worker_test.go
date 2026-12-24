@@ -162,7 +162,7 @@ func backlinkReads(q store.Queryer) refstest.BacklinkReads[model.Actor] {
 	return refstest.BacklinkReads[model.Actor]{
 		Credential: VisibilityArg,
 		Stored: func(ctx context.Context, issue, definition string, who model.Actor) (int, bool, error) {
-			read, err := ReadStoredBacklinkCount(ctx, q, issue, definition, who)
+			read, err := ReadStoredBacklinkCount(ctx, q, issue, BacklinkDefinition{ID: definition}, who)
 			return read.Count, read.Stored, err
 		},
 	}
@@ -984,7 +984,7 @@ func TestWorkerStopsAtEachPoint(t *testing.T) {
 			if aliceKey := backlinkPartOf(t, database.Pool, backlinkAlice); parts[""] != public || parts[aliceKey] != alice-public || alice == public {
 				t.Errorf("ACME-2's parts are %v, want %q %d and alice's %q %d", parts, "", public, aliceKey, alice-public)
 			}
-			read, err := ReadStoredBacklinkCount(ctx, database.Pool, "ACME-2", next.Definition, backlinkAlice)
+			read, err := ReadStoredBacklinkCount(ctx, database.Pool, "ACME-2", BacklinkDefinition{ID: next.Definition}, backlinkAlice)
 			if err != nil || !read.Stored || read.Count != alice {
 				t.Errorf("alice's stored read of ACME-2 is %+v (%v), want Q(alice) = %d", read, err, alice)
 			}

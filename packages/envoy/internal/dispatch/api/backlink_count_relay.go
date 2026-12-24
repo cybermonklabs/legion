@@ -157,15 +157,21 @@ func (r *backlinkCountRelay) follow(ctx context.Context, stream liveStreamer, su
 	}
 }
 
+type backlinkSubscribedCount struct {
+	definition string
+	count      refs.StoredBacklinkCount
+}
+
 func (r *backlinkCountRelay) subscribedCount(ctx context.Context, subscription *backlinkCountSub) (definition string, count refs.StoredBacklinkCount, ok bool) {
-	held, holds := r.server.backlinkDefinition()
-	if !holds {
-		return "", refs.StoredBacklinkCount{}, true
-	}
-	count, ok = retried(ctx, r, "read a backlink_count subscriber's stored count of its issue", func() (refs.StoredBacklinkCount, error) {
-		return refs.ReadStoredBacklinkCount(ctx, r.server.deps.Store.Pool, subscription.issue, held.ID, subscription.caller.Recorded())
+	read, ok := retried(ctx, r, "read a backlink_count subscriber's stored count of its issue", func() (backlinkSubscribedCount, error) {
+		held, holds := r.server.backlinkDefinition()
+		if !holds {
+			return backlinkSubscribedCount{}, nil
+		}
+		count, err := refs.ReadStoredBacklinkCount(ctx, r.server.deps.Store.Pool, subscription.issue, held, subscription.caller.Recorded())
+		return backlinkSubscribedCount{definition: held.ID, count: count}, err
 	})
-	return held.ID, count, ok
+	return read.definition, read.count, ok
 }
 
 func retried[T any](ctx context.Context, r *backlinkCountRelay, what string, read func() (T, error)) (answer T, ok bool) {
