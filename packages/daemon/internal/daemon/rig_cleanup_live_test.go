@@ -54,8 +54,6 @@ set -eu
 printf 'remove\n' >>"$TEST_TRACE"
 case $TEST_REMOVAL in
   slow)
-    # The test owns the release: old synchronous cleanup cannot finish
-    # before the command's outer deadline. Normal test cleanup removes the flag.
     while [[ -e $TEST_TRACE && $SECONDS -lt 75 ]]; do sleep 0.25; done
     exit 29 ;;
   error) exit 29 ;;

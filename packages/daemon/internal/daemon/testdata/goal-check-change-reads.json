@@ -1,10 +1,20 @@
 {
   "pull": {
-    "base": {"label":"scratch:main","ref":"main","repo":{"full_name":"scratch/report-exports"},"sha":"fc72f0b354f2ef1aa06be8ae9bd678de32aef555"},
+    "base": {
+      "label": "scratch:main",
+      "ref": "main",
+      "repo": { "full_name": "scratch/report-exports" },
+      "sha": "fc72f0b354f2ef1aa06be8ae9bd678de32aef555"
+    },
     "body": "",
     "closed_at": "2026-12-22T18:38:21Z",
     "draft": false,
-    "head": {"label":"scratch:legion/T3AD15C3A6-1","ref":"legion/T3AD15C3A6-1","repo":{"full_name":"scratch/report-exports"},"sha":"82d0f80d8f65590adc1949c308c15c2b472d774a"},
+    "head": {
+      "label": "scratch:legion/T3AD15C3A6-1",
+      "ref": "legion/T3AD15C3A6-1",
+      "repo": { "full_name": "scratch/report-exports" },
+      "sha": "82d0f80d8f65590adc1949c308c15c2b472d774a"
+    },
     "html_url": "https://github.com/scratch/report-exports/pull/1",
     "merge_commit_sha": "82e2965d5bef0386c49a65a38fab779fba655408",
     "merged": true,

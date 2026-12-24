@@ -968,18 +968,20 @@ func (r *goalLive) run(arm, part, control string) {
 			err := r.st.Pool().QueryRow(context.Background(), `select exists(select 1 from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'goal-check')`, r.key).Scan(&heldNotice)
 			return err == nil && heldNotice
 		})
-		until := time.Now().Add(10 * time.Second)
-		for time.Now().Before(until) {
+		var violation string
+		if testwait.Holds(10*time.Second, 500*time.Millisecond, func() bool {
 			got, found, err := r.st.ReadClaim(context.Background(), r.architect)
 			session, state, liveErr := r.roleHolder(r.architect)
-			if liveErr != nil || session != held.Session || state != "live" ||
-				(got.State != supervise.StateIdle && got.State != supervise.StateReady) {
-				t.Fatalf("suppression was not observed with the same live idle architect (claim %s, listener %s, %v)", got.State, state, liveErr)
+			switch {
+			case liveErr != nil || session != held.Session || state != "live" ||
+				(got.State != supervise.StateIdle && got.State != supervise.StateReady):
+				violation = fmt.Sprintf("suppression was not observed with the same live idle architect (claim %s, listener %s, %v)", got.State, state, liveErr)
+			case err != nil || !found || !got.LastTurnStart.Before(due) || len(r.noticesFor(held.Session, goalLiveKind)) != 0:
+				violation = fmt.Sprintf("suppressed notice must leave no architect turn or listener delivery (claim found %t, %v)", found, err)
 			}
-			if err != nil || !found || !got.LastTurnStart.Before(due) || len(r.noticesFor(held.Session, goalLiveKind)) != 0 {
-				t.Fatalf("suppressed notice must leave no architect turn or listener delivery (claim found %t, %v)", found, err)
-			}
-			time.Sleep(500 * time.Millisecond)
+			return violation != ""
+		}) {
+			t.Fatal(violation)
 		}
 		r.note("control suppressed: the due row advanced and queued a notice; the live holder received no notice and started no turn")
 		return

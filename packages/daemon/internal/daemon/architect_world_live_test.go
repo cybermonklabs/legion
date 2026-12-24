@@ -1,29 +1,5 @@
 //go:build e2e
 
-// The world the mode-switch driver (mode_switch_live_test.go) runs in, on the rig (RIG.md):
-// the whole daemon as `legion start` boots it, a real Oh My Pi under the real
-// `legion worker-shim` with this checkout's plugins, the listener production pins and NATS with
-// production's grants.
-//
-// What this file adds to the rig:
-//
-//   - Scratch repositories (githubtest.GitRepository) behind
-//     one GitHub stand-in, which the daemon calls as its GitHub (overrides.githubAPI) and which
-//     also serves a file's bytes at a commit (`GET /repos/<o>/<r>/contents/<path>?ref=<sha>`), the
-//     read the daemon makes of a repository's `.legion/roles/<role>.md`. Every pane's git reads
-//     each repository's GitHub address as its bare repository (url.<bare>.insteadOf), and each
-//     root issue's working directory is a clone of its repository, made before the daemon
-//     launches its first role, as an issue pod's workspace is.
-//   - A scratch Dispatch that the daemon reads as its Dispatch and every pane is told, which
-//     delivers through the rig's listener, and signs a person in through
-//     packages/envoy/cmd/dev-oidc-issuer: the person is the e2e harnesses' signed-in person
-//     (scripts/e2e/dispatch-served-addresses.sh's dev-oidc-issuer), whose every act (a project,
-//     an issue, an approval) carries the session cookie that sign-in gave.
-//   - The model: every pane takes its turns from this file's scripted stand-in (archStandin),
-//     whose acts the driver writes as a policy for each pane, so no model's choice is read.
-//   - The reads of a session: its transcript, and the copy of it and of each subagent's (Oh My Pi
-//     writes a subagent's transcript to `<session file less .jsonl>/<name>.jsonl`) in the
-//     evidence (transcripts/).
 package daemon
 
 import (
