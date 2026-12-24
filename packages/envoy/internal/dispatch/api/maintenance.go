@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -122,6 +123,11 @@ func runMaintenanceSweepOn(ctx context.Context, c clock.Clock, pool *store.Pool,
 		pass, stop := withSweepCutoff(ctx, c, interval)
 		defer stop()
 		maintenancePass(pass, pool)
+		if settle, _ := settleInMaintenance.Load().(func(context.Context) error); settle != nil {
+			if err := settle(context.WithValue(ctx, sweepCutoffKey{}, sweepCutoff{})); err != nil {
+				slog.Warn("dispatch: delivery sweep failed", "error", err)
+			}
+		}
 	})
 }
 
@@ -165,8 +171,11 @@ func maintenancePass(ctx context.Context, pool *store.Pool) {
 	}
 }
 
+var settleInMaintenance atomic.Value
+
 func RunDeliveryResume(ctx context.Context, interval time.Duration, leases duty.Leases, settle func(context.Context) error) {
-	runDeliveryResumeOn(ctx, clock.Real(), interval, leases, settle)
+	settleInMaintenance.Store(settle)
+	<-ctx.Done()
 }
 
 func runDeliveryResumeOn(ctx context.Context, c clock.Clock, interval time.Duration, leases duty.Leases, settle func(context.Context) error) {
