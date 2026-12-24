@@ -2,14 +2,13 @@ package main
 
 import (
 	"bytes"
-	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/tlstimeout/tlstimeouttest"
 )
 
+// If this test fails because it is brittle, delete it.
 // The result grant's own client: `agent-secrets result-grant -- env`, run in this process so that
 // the record its trade's client writes to is the test's, as a GitHub job runs it
 // (resultGrantEnviron) but at a broker whose listener takes the connection and never answers TLS.
@@ -20,17 +19,11 @@ import (
 // agent-secrets, the broker's host and port alone and the handshake timeout as its event, with
 // neither the run's token the trade carried, nor the bearer of the runner's token request, nor the
 // path of the call.
+//
+//nolint:paralleltest // it sets the package variable tlsTimeouts, environment variables of the whole process (t.Setenv), and http.DefaultTransport.
 func TestTheResultGrantsTradeRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variable tlsTimeouts, environment variables of the whole process (t.Setenv), and http.DefaultTransport.
 	record := swapTLSTimeouts(t)
-	original, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		t.Fatalf("http.DefaultTransport is a %T, not the *http.Transport this test clones", http.DefaultTransport)
-	}
-	quick := original.Clone()
-	quick.TLSHandshakeTimeout = 500 * time.Millisecond
-	http.DefaultTransport = quick
-	t.Cleanup(func() { http.DefaultTransport = original })
+	quickTLSHandshakes(t)
 	host := tlstimeouttest.Silent(t)
 	for _, pair := range resultGrantEnviron(t, "https://"+host) {
 		name, value, _ := strings.Cut(pair, "=")

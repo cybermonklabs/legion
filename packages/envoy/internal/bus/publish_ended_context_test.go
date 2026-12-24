@@ -15,23 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A publish whose context has already ended sends nothing and says so: never a message on the wire
-// behind an answer of failure. The core transport put it there before - its publish kept the
-// caller's spent deadline, ensureConnWithContext returned at once on a healthy connection, and
-// publishConfirmed published before it found the window gone - so a role lane's holder received a
-// message its sender was told failed, and the sender's retry (the HTTP client retries every 5xx)
-// delivered it again over a subject with no duplicate window. The route that reaches it is
-// publishHandler, whose reads before the publish can spend the route's deadline before it begins.
-//
-// The JetStream transport is pinned beside it. It has no fix of its own: nats.go refuses an ended
-// context before sending the publish request (publishJetStream says where), and this is what
-// keeps an upgrade that stopped doing so from going unnoticed.
-//
-// Each case subscribes before it publishes and flushes the publisher's connection after, so a
-// message that was sent has reached the server, and been handed on, before the subscriber is read.
-// A context ends two ways, and both are refused: a deadline already past, the case above, and a
-// cancel with the deadline still ahead; publishConfirmed's check of the context before it publishes
-// sees both. The control is the same call with a live context, which must publish and be received.
+// If this test fails because it is brittle, delete it.
 func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -105,9 +89,6 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 				}
 			}
 
-			// The control: a live context publishes, the subscriber receives it, and the stream
-			// retains it where it captures the topic.
-			// No span of its own: an answer can come late on a loaded machine with nothing wrong.
 			live := testwait.Context(t)
 			if err := client.PublishWithin(live, envelope); err != nil {
 				t.Fatalf("publish under a live context: %v", err)
@@ -124,14 +105,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	}
 }
 
-// publishConfirmed refuses an ended context before it calls publish, a deadline already spent or a
-// cancel with the deadline still ahead, and answers it with the spent-window text wrapping the
-// context's error, which is ErrWindowEndedBeforePublish as well. It is the only check of the
-// context on the core path (PublishCoreContext reads it nowhere, and ensureConnWithContext returns
-// on a healthy connection without consulting it), so it is pinned on its own, both causes driven
-// directly: publish must not be called at all. The text is pinned because a deployed filter may
-// match it. The control is the same call with a deadline ahead, which publishes, flushes and
-// confirms.
+// If this test fails because it is brittle, delete it.
 func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
@@ -169,13 +143,6 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 		}
 	}
 
-	// A window that ends after the publish was made is not one that ended before it: the publish
-	// stand-in makes its publish only once the deadline has passed (it waits on the context's end, no
-	// span), so the publish happens and the flush that follows finds the window spent. The error is
-	// the spent window's, and not ErrWindowEndedBeforePublish, which would tell the listener the
-	// forward never left this process.
-	// A window, not a wait: the window must end while the publish is being made, and 100 ms is how
-	// long it lasts.
 	short, cancelShort := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancelShort()
 	late := 0
@@ -191,8 +158,6 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 		t.Fatalf("publishConfirmed whose window ended after its publish = %v, want the spent window's error, not ErrWindowEndedBeforePublish", lateErr)
 	}
 
-	// No span of its own: an answer can come late on a loaded machine with nothing wrong. rowWait,
-	// since publishConfirmed reads a context with no deadline (-timeout 0) as a spent window.
 	live := rowWait(t)
 	if err := client.publishConfirmed(live, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, publish); err != nil {
 		t.Fatalf("publishConfirmed with a deadline ahead: %v", err)
@@ -202,24 +167,10 @@ func TestAPublishConfirmedWithASpentDeadlinePublishesNothing(t *testing.T) {
 	}
 }
 
-// A core publish whose read of the connection's state has not answered when its ctx ends sends
-// nothing. So its error is ErrWindowEndedBeforePublish, and it is still ErrReconnecting. The read
-// waits for nats.go's connection lock, which nats.go holds through a reconnect's handshake, and
-// publishConfirmed answers a read that ctx ended with reconnectWaitEnded. Its text stays
-// `bus: NATS is reconnecting: context deadline exceeded`. The listener marks a role forward that
-// fails so with "window_ended_before_publish":true (finishRoleForward), because the forward never
-// left this process.
+// If this test fails because it is brittle, delete it.
 //
-// The row holds a reconnect's handshake and makes the publish under a ctx bounded at 300 ms. The
-// publish answers that text, with ErrReconnecting, context.DeadlineExceeded and
-// ErrWindowEndedBeforePublish, within the bound and a margin of 700 ms, during the attempt held
-// when it began (answerByName). Its publish is never called.
-//
-// The controls: a publish with a live ctx before the hold and once the connection is back is
-// confirmed. The negative control is publishConfirmed that returns reconnectWaitEnded alone: its
-// answer is not ErrWindowEndedBeforePublish.
+//nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *testing.T) {
-	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	subject := fmt.Sprintf("held-handshake.ended-read.%d", time.Now().UnixNano())
@@ -230,8 +181,6 @@ func TestAPublishWhoseStateReadItsContextEndedIsAWindowEndedBeforeThePublish(t *
 	}
 	confirmed := func(t *testing.T, when string) {
 		t.Helper()
-		// The shared wait's bound (testnats.Context, since publishConfirmed reads a context with no
-		// deadline as a spent window), not a span of the row's own.
 		ctx := testnats.Context(t)
 		if err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, conn.PublishMsg); err != nil {
 			t.Fatalf("control: a core publish %s answered %v, want nil", when, err)

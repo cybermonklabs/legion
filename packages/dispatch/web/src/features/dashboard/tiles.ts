@@ -19,44 +19,19 @@ import {
 import { issueStatuses } from "../project/board-model";
 import { readersTurn } from "./useWaitingItems";
 
-/**
- * Dashboard's four tiles (dispatch://INFRA-5702/spec#b-r-tiles), each a number of a whole: the
- * statements met, the checks passed, the children done and the open questions whose turn is not
- * the reader's. Pure: each reads the reads Dashboard holds and draws nothing. Each counts by the
- * rule the issue page counts by elsewhere, so a tile and the view that draws the same nodes give
- * one number.
- */
-
-/** What one tile counts: the entries its number counts, in the read's order, which the list
- *  under the tile draws, and the whole its bar counts them of. */
 export interface Tile<Entry> {
   readonly counted: readonly Entry[];
   readonly whole: number;
 }
 
-/** The children's tile, with the number of children in each status: the parts of its bar. */
 export interface ChildrenTile extends Tile<IssueChild> {
-  /** Each status a child stands in, in the board's order of the statuses, then any status the
-   *  board does not hold, by its name. */
   readonly statuses: readonly { readonly status: string; readonly count: number }[];
 }
 
-/** The fields of the issue read the met tile addresses a statement by. */
 export type TileIssue = Pick<IssueDetails, "artifacts" | "key" | "primary_artifact_id">;
 
-/** How many entries the list under a tile draws at a time (R6). */
 export const TILE_LIST_STEP = 20;
 
-/**
- * The statements that read Met by root R17's rule (`statementState`), of all the statements the
- * coverage read holds (R6): a statement reads Met only where every check that serves it passed at
- * the one commit the page names (`namedCommit`), each check read there by `stateAtCommit`, as the
- * Verification view reads it. A statement's checks are the checks of the results read whose
- * `serves` names it, each reference read as the tree addresses a node (`nodeIdOf`), so the spec's
- * block written in full or under the spec's own slug name the same statement, and a reference to
- * another issue's statement - an ancestor's, as Verification documents write them - serves none
- * of this issue's.
- */
 export function metTile(
   issue: TileIssue,
   coverage: IssueCoverage | undefined,
@@ -80,11 +55,6 @@ export function metTile(
   };
 }
 
-/** The checks that read Passed at the one commit the page names (`namedCommit`), each read there
- *  by `stateAtCommit`, of all the checks of the results read: the rule the Met tile reads, so the
- *  two tiles count by one rule (R6). A check's own row reads it on its own (`checkStanding`,
- *  decision 152), so a check whose pass is older than that commit reads Passed on its row and is
- *  no check this tile counts. */
 export function passedTile(results: IssueCheckResults | undefined): Tile<CheckBlock> {
   const checks = results?.checks ?? [];
   const commit = namedCommit(checks);
@@ -94,7 +64,6 @@ export function passedTile(results: IssueCheckResults | undefined): Tile<CheckBl
   };
 }
 
-/** The children done, of all the issue's children, with the number in each status. */
 export function childrenTile(issue: Pick<IssueDetails, "children">): ChildrenTile {
   const children = issue.children ?? [];
   const present = new Set(children.map((child) => child.status));
@@ -113,9 +82,6 @@ export function childrenTile(issue: Pick<IssueDetails, "children">): ChildrenTil
   };
 }
 
-/** The open asks whose turn is not the reader's, of all the issue's open asks (`asks?state=open`,
- *  approval requests among them). An ask's turn is the reader's by the rule what waits on the
- *  reader reads (`readersTurn`), so no ask counts on both. */
 export function questionsTile(
   asks: readonly IssueAskRow[] | undefined,
   viewer: string | undefined
@@ -125,8 +91,6 @@ export function questionsTile(
   return { counted: open.filter((ask) => !readers.has(ask)), whole: open.length };
 }
 
-/** The entries the list under a tile draws once it draws `pages` steps of `TILE_LIST_STEP`, and
- *  how many it leaves for its control to draw. */
 export function tileList<Entry>(
   entries: readonly Entry[],
   pages: number

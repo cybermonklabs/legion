@@ -1,6 +1,7 @@
 import { type ReactNode, useId, useRef } from "react";
 
 import type { StatusChangeEntry } from "../../../api/types";
+import { heldPress } from "../../../components/held-press";
 import { textPrimaryOnSurface } from "../../../theme/classes";
 import {
   backdrop50,
@@ -19,14 +20,11 @@ import type {
   ParentStatusQuestion,
 } from "./useParentStatusMove";
 
-/** What each choice's button says. */
 const CHOICE_LABELS: Readonly<Record<ParentStatusOption, string>> = {
   include_children: "Move them with it",
   unlink_children: "Unlink them",
 };
 
-/** What each choice does, in a sentence under its button. Only a close is refused, so Move them
- *  with it closes each open issue below `key` with it. */
 function choiceSentence(option: ParentStatusOption, key: string, status: string): string {
   switch (option) {
     case "include_children":
@@ -36,7 +34,6 @@ function choiceSentence(option: ParentStatusOption, key: string, status: string)
   }
 }
 
-/** One issue as a status change leaves it: its status, and its parent or none. */
 function entryText(entry: StatusChangeEntry): string {
   const parent = entry.parent === null ? "no parent" : `under ${entry.parent}`;
   return `${entry.key}: ${statusText(entry.status)}, ${parent}`;
@@ -58,12 +55,10 @@ function ChoiceRow({
       <button
         aria-describedby={sentenceId}
         className={secondaryButton}
-        disabled={
-          check.state !== "ready" ||
-          question.writing !== undefined ||
-          question.refusal !== undefined
-        }
-        onClick={() => question.choose(option)}
+        disabled={check.state !== "ready"}
+        {...heldPress(question.writing !== undefined || question.refusal !== undefined, () =>
+          question.choose(option)
+        )}
         type="button"
       >
         {writing ? "Saving…" : label}
@@ -86,14 +81,6 @@ function ChoiceRow({
   );
 }
 
-/**
- * The question a status write asks when Dispatch's rule would refuse it (R24): a sibling of
- * `ConfirmDialog` on `useDialog`, so it traps focus, closes on Escape and gives focus back to the
- * control the person came from. A navigation closes it too, as Keep as it is does
- * (`useCloseOnNavigation`). It names the issues that hold the write, offers each choice those
- * issues allow with what its dry run says it changes, and "Keep as it is" and Cancel, which write
- * nothing. A choice is pressed only once its dry run has answered.
- */
 export function ParentStatusDialog({ question }: { question: ParentStatusQuestion }): ReactNode {
   const keepRef = useRef<HTMLButtonElement>(null);
   const dialog = useDialog<HTMLDivElement>({
@@ -128,8 +115,6 @@ export function ParentStatusDialog({ question }: { question: ParentStatusQuestio
               <li className={textPrimaryOnSurface} key={issue.key}>
                 <span className="font-semibold">{issue.key}</span> {issue.title}{" "}
                 <span className={textMutedOnSurface}>
-                  {/* An open issue below one of its closed children (`descendant`) is said to
-                      stand below the issue, not to be its child. */}
                   ({issue.relation === "descendant" ? `below ${question.key}` : issue.relation},{" "}
                   {statusText(issue.status)})
                 </span>

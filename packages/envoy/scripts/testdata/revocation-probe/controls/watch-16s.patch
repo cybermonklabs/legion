@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/cipher/proxy/proxy.go
++++ b/packages/envoy/internal/cipher/proxy/proxy.go
+@@ -90,7 +90,9 @@
+ // the three indexed reads AirlockConnection makes, whatever the count of its calls, and beside it
+ // a read of the policy version, which is a pointer: the values a pod holds are read again only
+ // once that version has moved.
+-const watchInterval = 13 * time.Second
++// revocation-check's watch-16s control: phased just after a watch read, the next read comes more
++// than 15 s after a revocation.
++const watchInterval = 16 * time.Second
+ 
+ // GrantSource is the reads of requests.Machine the proxy makes: one per connection, one per value
+ // generation of a grant on each pod, and the policy version that says whether what a pod holds was

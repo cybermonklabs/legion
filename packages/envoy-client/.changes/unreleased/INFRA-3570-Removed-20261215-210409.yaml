@@ -1,10 +1,9 @@
 kind: Removed
 body: |-
-  `dispatch issue-update` takes no `--include-parent` any more, since Dispatch takes no
-  `include_parent`: a status change that reopens an issue moves each closed issue above it to
-  `in_progress` itself, where Dispatch keeps its parent status rule. A call that passes
-  `--include-parent` or `--no-include-parent` is refused before anything is sent (exit 2), naming
-  the flag as removed and saying to send the status change without it.
+  `dispatch issue-update` refuses `--include-parent` and `--no-include-parent` before sending a
+  request (exit 2). Dispatch accepts but ignores `include_parent` from older HTTP clients.
+  Reopen the issue with a plain status change: Dispatch moves its closed ancestors in listed
+  projects to `in_progress`.
 time: 2026-12-15T21:04:09Z
 custom:
   Issue: INFRA-3570

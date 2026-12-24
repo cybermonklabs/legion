@@ -9,33 +9,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// phaseStepKeyVersion is the version of the migration this file tests, so the test can migrate
-// through everything before it whatever lands beside it.
 const phaseStepKeyVersion = 20261203085337
 
-// phaseStepKeyRelease names the release whose way back the migration's header carries, as a
-// failure to read that block names it.
 const phaseStepKeyRelease = "the release that keys a phases row by its step"
 
-// 20261203085337 keys phases by the issue, the role and the step the row runs, so the run of each
-// step a role runs keeps a row of its own, and the implementer's retro one beside its step's.
-// Every row the release before left keeps its step, and an issue's rows with no step keep one row
-// for each role. The release before writes a row with an upsert whose conflict target is (issue,
-// role), which no unique index of exactly those columns answers after the migration, so that
-// write fails until the way back writes that key again: the cost the header names, which is why
-// every daemon on the database moves together.
-//
-// The way back, the last paragraph of the migration's header (migrations.WayBack), keeps the row
-// of each role with the highest entry, of two on one entry the later step, writes the key (issue,
-// role) again, so the release before's upsert lands, and deletes the version row, so the roll
-// forward runs the migration again.
 func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, phaseStepKeyVersion-1)
-	// The release before's one write of a phases row, with the columns this test reads (record's
-	// PutPhase names every column, and the same conflict target).
 	const releaseBeforesUpsert = `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, step_task, step_place) values `
 	const releaseBeforesTarget = ` on conflict (issue, role) do update set claim = excluded.claim, entry = excluded.entry`
 	execAll(t, store, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
@@ -46,8 +28,6 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	if _, err := store.Pool().Exec(ctx, releaseBeforesUpsert+`('LEGION-208', 'implementer', 'a', '', 0, '', 3, 't', 0)`); err == nil {
 		t.Fatal("a second row of the implementer was taken before the migration, want the key (issue, role) to refuse it: the fixture is not the old shape")
 	}
-	// Only through this migration: a later one moves a role's row of no step onto its step (the
-	// step runs' stamp of the default task, 20261207052831), which this test does not read.
 	if applied := migrateThrough(t, store, phaseStepKeyVersion); applied != 1 {
 		t.Fatalf("migrate through the phase step key applied %d migrations, want this one", applied)
 	}
@@ -64,9 +44,6 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	if got := rowsAsText(t, store, rows); !reflect.DeepEqual(got, before) {
 		t.Fatalf("the rows after the migration = %v, want each as the release before left it: %v", got, before)
 	}
-	// The row of the implementer's retro, at place 0 of the task, is a row of its own beside the row
-	// of its step, and so is a reviewer's row on the same entry at a later step, which the way back
-	// keeps over the earlier one.
 	execAll(t, store, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, entry, step_task, step_place)
 		values ('LEGION-208', 'implementer', 'a', '', 0, '', 3, 't', 0), ('LEGION-208', 'reviewer', 'r', '', 0, '', 2, 't', 4)`)
 	_, err := store.Pool().Exec(ctx, releaseBeforesUpsert+`('LEGION-209', 'tester', 'te', '', 0, '', 2, '', 0)`+releaseBeforesTarget)
@@ -99,20 +76,13 @@ func TestAPhasesRowIsTheRowOfAStepAndTheWayBackFoldsARolesRows(t *testing.T) {
 	}
 }
 
-// The witness the way back of the release that records each step keeps (step_run_witness,
-// 20261117004117) reads one phases row of each role: the implementer's pass in a scalar subquery,
-// and each role's entry as one key of an object. The implementer's step and its retro have a row
-// each under the key by step, so that block fails on such an issue while the key stands. This
-// test runs rollBackStore.wayBack: the phase step key's block, then the step records' block.
-// The first keeps the row of each role with the highest entry; the witness then reads it.
-// Other migrations, including the claim backstop and idle decline, remain applied.
 func TestTheStepRecordsWayBackRunsOnceTheStepKeysWayBackFoldedARolesRows(t *testing.T) {
 	t.Parallel()
 	s := newRollBackStore(t)
 	s.issue("LEGION-208", "LEGION-208", "retro", "", 1)
 	s.exec(`update phases set entry = 1, step_task = 't', step_place = 1 where issue = 'LEGION-208' and role = 'implementer'`)
-	s.exec(`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, pass, entry, step_task, step_place)
-		values ('LEGION-208', 'implementer', '', '', 0, '', 1, 3, 't', 0)`)
+	s.exec(`insert into phases (issue, role, claim, handoff_commit, verdict, pass, entry, step_task, step_place)
+		values ('LEGION-208', 'implementer', '', '', '', 1, 3, 't', 0)`)
 	s.row("LEGION-208", "retro", 0, "open")
 
 	stepRecords := wayBackOf(t, migrations.StepRecordsRollForward, stepRecordsRelease)

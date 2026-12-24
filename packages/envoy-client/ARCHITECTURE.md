@@ -13,7 +13,8 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
 
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
 
-- Credentials: a machine trades the identities it holds through `@legion/cipher-client`'s token exchange; this package does not speak the exchange itself.
+- Credentials: `@legion/cipher-client` exchanges a machine's identity or presents a token written by the session runtime.
+  In token-file mode, each HTTP request and each new NATS connection takes its own snapshot of the file; no client-side renewal runs on a live connection.
 
 - The Envoy tools' descriptions, one wording for every host; the Envoy skill (`skills/envoy/` at the repository root) supplies the working guidance they leave out.
 
@@ -47,7 +48,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 It has no release of its own: the plugins inline it in their bundles (`README.md`).
 `scripts/build-dispatch-cli.sh` bundles the `dispatch` command for pi-envoy and Envoy's Dispatch builds; claude-envoy bundles it in its own build.
-Run the suite through the package's `test` script, which sets the guard and the row-deadline preload.
+Run the suite through the package's `test` script, which sets the guard; the package's `bunfig.toml` loads the row-deadline preload for every `bun test` here.
 
 ## Where to start
 

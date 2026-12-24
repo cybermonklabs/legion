@@ -1,9 +1,3 @@
-// parent_status_tree_property_test.go drives Dispatch with random sequences of creates, moves,
-// closes, reopens, holds, deletes and starts, and holds each step to the issue tree's proved model
-// (packages/daemon/internal/core/lean/Cores/Tree/Model.lean): treeModel is a copy of its `apply`
-// and `start`, with the writes of the model that Dispatch refuses before the rule (a create files
-// the issue in triage, and a closed issue takes no write but a reopen, 409 ISSUE_CLOSED) and an
-// operator's delete, which the model has no event for.
 package api
 
 import (
@@ -29,13 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// treeListings is each value of DISPATCH_PARENT_STATUS_RULE_PROJECTS a start of the property can
-// name.
 var treeListings = [][]string{nil, {ruleProject}, {ruleUnlistedProject}, {ruleProject, ruleUnlistedProject}}
 
-// treePropertyStart is a Dispatch start over database with DISPATCH_PARENT_STATUS_RULE_PROJECTS
-// listing listed, as cmd/dispatch's boot runs it: the rule made from the setting
-// (NewParentStatusRule), the start-up repair with it, and only then a server that takes writes.
 func treePropertyStart(t *testing.T, database *store.Store, listed []string) http.Handler {
 	t.Helper()
 	handler, _, deps := newTestServer(t, testServerOptions{store: database, parentStatusRuleProjects: listed, documentClock: clocktest.Held()})
@@ -85,7 +74,6 @@ func TestTheIssueTreeKeepsItsRulesOverRandomWrites(t *testing.T) {
 	t.Logf("cases met: %v", met.counts)
 }
 
-// The cases a run's steps can meet, each a write the model and Dispatch agreed on.
 const (
 	treeCaseStartReopened    = "a start that reopened a closed issue over an open one"
 	treeCaseReopenWalk       = "a reopen that moved a closed issue of a listed project above it"
@@ -113,12 +101,8 @@ var treeCaseNames = []string{
 	treeCaseClosedMove, treeCaseProjectRefused,
 }
 
-// treeCasesEverySeed are the cases each seed must meet: the walk and the checks above a closed
-// issue of a project not listed, which a random run reaches too rarely to catch a rule that reads
-// only the nearest issue.
 var treeCasesEverySeed = []string{treeCaseWalkPassed, treeCaseCreateUnderAbove, treeCaseMoveUnderAbove}
 
-// treeCases counts the cases the runs of the test met, which run beside each other.
 type treeCases struct {
 	mu     sync.Mutex
 	counts map[string]int
@@ -132,19 +116,14 @@ func (c *treeCases) add(cases []string) {
 	}
 }
 
-// treeMaxIssues bounds the issues a run creates, so writes keep meeting the same trees.
 const treeMaxIssues = 24
 
-// treeHolds are the statuses that hold an issue.
 var treeHolds = []string{model.IssueStatusTriage, "backlog", "icebox"}
 
-// treeModelIssue is an issue of the model: its project, its status and its parent ("" for none).
 type treeModelIssue struct {
 	project, status, parent string
 }
 
-// treeModel is the model's state: its issues by key, the projects the last start listed, the keys
-// an operator deleted, and the key of the issue created last.
 type treeModel struct {
 	issues  map[string]treeModelIssue
 	listed  []string
@@ -168,8 +147,6 @@ func (m *treeModel) ruleClosed(key string) bool {
 	return m.closed(key) && slices.Contains(m.listed, m.issues[key].project)
 }
 
-// above is each issue above key, its parent first, as the model's walk `up` reads them: at most
-// one step for each issue, so a cycle ends it.
 func (m *treeModel) above(key string) []string {
 	var chain []string
 	for current := key; len(chain) <= len(m.issues); {
@@ -203,7 +180,6 @@ func (m *treeModel) closedAtOrAbove(key string) bool {
 	return slices.ContainsFunc(m.above(key), m.ruleClosed)
 }
 
-// named reports whether an issue names key as its parent.
 func (m *treeModel) named(key string) bool {
 	for _, issue := range m.issues {
 		if issue.parent == key {
@@ -213,8 +189,6 @@ func (m *treeModel) named(key string) bool {
 	return false
 }
 
-// walkPasses reports whether key is closed and the walk of its reopen meets a closed issue of a
-// project not listed before the first closed issue of a listed one, which it moves.
 func (m *treeModel) walkPasses(key string) bool {
 	if !m.closed(key) {
 		return false
@@ -229,7 +203,6 @@ func (m *treeModel) walkPasses(key string) bool {
 	return false
 }
 
-// treeEventKind is the kind of one step of a run.
 type treeEventKind int
 
 const (
@@ -241,8 +214,6 @@ const (
 	treeStart
 )
 
-// treeEvent is one step of a run: the issue it names, and for each kind what it writes. writer
-// indexes ruleStatusWriters for a status write.
 type treeEvent struct {
 	kind    treeEventKind
 	key     string
@@ -270,7 +241,6 @@ func (e treeEvent) String() string {
 	}
 }
 
-// treeOutcome is what the model makes of an event: taken, or refused with one of codes.
 type treeOutcome struct {
 	taken bool
 	codes []string
@@ -279,12 +249,6 @@ type treeOutcome struct {
 func treeTaken() treeOutcome                  { return treeOutcome{taken: true} }
 func treeRefused(codes ...string) treeOutcome { return treeOutcome{codes: codes} }
 
-// outcome is the model's answer to e, read before e's write. The model's `apply` refuses a close
-// of an issue of a listed project with an open issue below it, a move under a missing issue or
-// under the issue itself or one below it, and a create or a move of an open issue under a closed
-// issue at or above which a closed issue of a listed project stands. Dispatch refuses before the
-// rule what the model takes of a closed issue, other than its reopen: a close of it, and a move of
-// it, once the parent the move names is checked.
 func (m *treeModel) outcome(e treeEvent) treeOutcome {
 	switch e.kind {
 	case treeCreate:
@@ -331,7 +295,6 @@ func (m *treeModel) outcome(e treeEvent) treeOutcome {
 	return treeTaken()
 }
 
-// cases is each case of treeCaseNames that e meets, with want its outcome, read before its write.
 func (m *treeModel) cases(e treeEvent, want treeOutcome) []string {
 	var met []string
 	_, parentHeld := m.issues[e.parent]
@@ -388,8 +351,6 @@ func (m *treeModel) cases(e treeEvent, want treeOutcome) []string {
 	return met
 }
 
-// apply writes e, which the model took, over the state: the model's `apply`, and for a delete the
-// issue's removal. A create's key is the one Dispatch answered.
 func (m *treeModel) apply(e treeEvent, created string) {
 	switch e.kind {
 	case treeCreate:
@@ -418,9 +379,6 @@ func (m *treeModel) apply(e treeEvent, created string) {
 	}
 }
 
-// start is the model's `start`: the projects listed, then `repair`, which moves to in_progress
-// each closed issue of a listed project with an open issue below it, read over the state before
-// the repair.
 func (m *treeModel) start(listed []string) {
 	m.listed = slices.Clone(listed)
 	var repaired []string
@@ -436,10 +394,6 @@ func (m *treeModel) start(listed []string) {
 	}
 }
 
-// next draws the next event of a run over the model's state. It leans toward the writes the rule
-// reads: closes of issues whose issues below are all closed, which build closed chains a listed
-// project keeps, and of issues with an open issue below; reopens of issues under a closed issue;
-// and creates and moves under a closed issue.
 func (m *treeModel) next(rng *rand.Rand) treeEvent {
 	keys := m.keys()
 	projects := []string{ruleProject, ruleUnlistedProject}
@@ -518,8 +472,6 @@ func (m *treeModel) next(rng *rand.Rand) treeEvent {
 	return treeEvent{kind: treeStatus, key: key, status: status, writer: writer}
 }
 
-// treeRun is one seed's run: its database, the server of its last start, its model and the events
-// so far.
 type treeRun struct {
 	t        *testing.T
 	seed     uint64
@@ -529,7 +481,6 @@ type treeRun struct {
 	events   []treeEvent
 }
 
-// fail ends the run naming its seed, its step and every event so far.
 func (run *treeRun) fail(format string, args ...any) {
 	run.t.Helper()
 	var history strings.Builder
@@ -570,16 +521,11 @@ func runTreeProperty(t *testing.T, seed uint64, steps int, met *treeCases) {
 	}
 }
 
-// treePassingShape builds, from its first step, the shape a reopen's walk passes: a start that
-// lists one project alone, then A of that project, U of the other under A and X under U, each
-// closed from the bottom up. Over it, a create and a move of an open issue under U are refused,
-// since A above U is closed and listed, and X's reopen passes U and moves A to in_progress.
 type treePassingShape struct {
 	step                        int
 	listed, other, a, u, x, own string
 }
 
-// next is the shape's next event, and false once it has sent its last, or for no shape.
 func (s *treePassingShape) next(m *treeModel, rng *rand.Rand) (treeEvent, bool) {
 	if s == nil {
 		return treeEvent{}, false
@@ -622,8 +568,6 @@ func (s *treePassingShape) next(m *treeModel, rng *rand.Rand) (treeEvent, bool) 
 	return treeEvent{}, false
 }
 
-// step sends e to Dispatch and to the model, fails the run where their answers differ, and
-// answers the cases e met.
 func (run *treeRun) step(e treeEvent) []string {
 	run.t.Helper()
 	m := run.model
@@ -720,8 +664,6 @@ func (run *treeRun) send(write ruleWrite) *httptest.ResponseRecorder {
 	return dispatchRequest(run.t, run.handler, write.method, write.path, write.body, "alice")
 }
 
-// requireState fails the run unless Dispatch holds the model's issues, every link names an issue,
-// no issue is above itself, and rule 1 holds for the projects the last start listed.
 func (run *treeRun) requireState() {
 	run.t.Helper()
 	held := run.snapshot()
@@ -761,7 +703,6 @@ func (run *treeRun) requireState() {
 	}
 }
 
-// snapshot is every issue as Dispatch's database holds it.
 func (run *treeRun) snapshot() map[string]treeModelIssue {
 	run.t.Helper()
 	rows, err := run.database.Pool.Query(run.t.Context(), `select key, project_key, status, coalesce(parent_key, '') from issues`)
@@ -784,11 +725,6 @@ func (run *treeRun) snapshot() map[string]treeModelIssue {
 	return issues
 }
 
-// treeOperatorDelete deletes the issue key as an operator would, since no route of Dispatch
-// deletes an issue: in one transaction, every row that refers to it, at any depth, through a
-// foreign key that does not cascade, then its row. A child's link to it is the one reference it
-// leaves, so the delete of an issue a link names meets issues_parent_key_fkey. It answers the
-// constraint that refused the delete, "" when it was taken.
 func treeOperatorDelete(ctx context.Context, database *store.Store, key string) (string, error) {
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		return deleteWithReferrers(ctx, tx, "issues", "key", []string{key})
@@ -800,9 +736,6 @@ func treeOperatorDelete(ctx context.Context, database *store.Store, key string) 
 	return "", err
 }
 
-// deleteWithReferrers deletes each row of table whose column holds one of values (compared as
-// text), after the rows of other tables, and of table itself, that refer to them through a foreign
-// key of one column whose delete is no action or restrict, issues.parent_key aside.
 func deleteWithReferrers(ctx context.Context, tx pgx.Tx, table, column string, values []string) error {
 	if len(values) == 0 {
 		return nil

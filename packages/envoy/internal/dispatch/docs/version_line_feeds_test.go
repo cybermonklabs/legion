@@ -13,48 +13,31 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 const (
-	// lineEndingsCallout is a callout that names its id.
-	lineEndingsCallout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nA note that names its id.\n:::\n"
-	// lineEndingsUnnamedCallout is a callout that names no id, so a read mints one, which the
-	// rendering writes on the callout's opening line.
+	lineEndingsCallout        = ":::callout{#c1 kind=\"note\" title=\"T\"}\nA note that names its id.\n:::\n"
 	lineEndingsUnnamedCallout = ":::callout{kind=\"note\" title=\"U\"}\nA note that names none.\n:::\n"
-	// lineEndingsVersion is a version with line feeds alone, a heading on its first line: a
-	// paragraph, the two callouts and an ask block that names its id (shipBlock) follow it.
-	lineEndingsVersion = "# Release notes\n\nA paragraph that says what ships.\n\n" +
+	lineEndingsVersion        = "# Release notes\n\nA paragraph that says what ships.\n\n" +
 		lineEndingsCallout + "\n" + lineEndingsUnnamedCallout + "\n" + shipBlock
-	// lineEndingsTypedFirst is a version with line feeds alone whose first line is a typed block's
-	// opening line: written with lone carriage returns, it is one line, which opens that block.
 	lineEndingsTypedFirst = lineEndingsCallout + "\nA paragraph that says what ships.\n\n" +
 		lineEndingsUnnamedCallout + "\n" + shipBlock
-	// lineEndingsMinted stands in a rendering for an id a read minted.
 	lineEndingsMinted = "00000000-0000-0000-0000-000000000000"
 )
 
-// lineEndingsNamed is each block id the versions above name: every other id a read answers is one
-// it minted.
 var lineEndingsNamed = []string{"c1", "ship"}
 
-// mintedIDOpener is a minted id as a typed block's opening line writes it, `#<id>`: each id minted
-// here, by VersionRenderingBlocks' name-based mint and by the process's generator, is a UUID.
 var mintedIDOpener = regexp.MustCompile(`#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
-// crlf is text with each line feed written as CR LF.
 func crlf(text string) string { return strings.ReplaceAll(text, "\n", "\r\n") }
 
-// loneCRs is text with each line feed written as a lone carriage return.
 func loneCRs(text string) string { return strings.ReplaceAll(text, "\n", "\r") }
 
-// lineEndingsCase is a version as a write could once store it, with carriage returns, and the
-// same version with line feeds alone, which VersionRenderingBlocks and VersionAskedText read it as.
 type lineEndingsCase struct {
 	name, stored, lineFed string
 }
 
-// lineEndingsCases is lineEndingsVersion with CR LF line endings, and lineEndingsTypedFirst with
-// lone carriage returns.
 func lineEndingsCases() []lineEndingsCase {
 	return []lineEndingsCase{
 		{name: "crlf", stored: crlf(lineEndingsVersion), lineFed: lineEndingsVersion},
@@ -62,9 +45,6 @@ func lineEndingsCases() []lineEndingsCase {
 	}
 }
 
-// lineEndingsBlocks is blocks as these tests compare them: each with no token, since a block's
-// token covers its id; with no descendant ids, which list minted ids; and with no id where the
-// version's text names none, since an id a read minted differs between two texts by design.
 func lineEndingsBlocks(blocks []model.ArtifactBlock) []model.ArtifactBlock {
 	compared := make([]model.ArtifactBlock, len(blocks))
 	for index, block := range blocks {
@@ -77,16 +57,10 @@ func lineEndingsBlocks(blocks []model.ArtifactBlock) []model.ArtifactBlock {
 	return compared
 }
 
-// mintedIDsAside is rendering with each minted id a typed block's opening line writes
-// (mintedIDOpener) written as lineEndingsMinted.
 func mintedIDsAside(rendering string) string {
 	return mintedIDOpener.ReplaceAllLiteralString(rendering, "#"+lineEndingsMinted)
 }
 
-// requireLineFedBlocks fails t where a read with blocks of a version with carriage returns
-// (gotMarkdown, got) answers other blocks than the same read of its copy with line feeds alone
-// (wantMarkdown, want), or another rendering once each minted id is set aside (mintedIDsAside).
-// It fails t too where want lacks an id the version names, so the comparison of ids holds them.
 func requireLineFedBlocks(t *testing.T, what, gotMarkdown string, got []model.ArtifactBlock, wantMarkdown string, want []model.ArtifactBlock) {
 	t.Helper()
 	for _, id := range lineEndingsNamed {
@@ -103,28 +77,22 @@ func requireLineFedBlocks(t *testing.T, what, gotMarkdown string, got []model.Ar
 	}
 }
 
-// A version stored with CR LF line endings, or with lone carriage returns, reads its blocks as the
-// same version with line feeds alone reads them (VersionRenderingBlocks), where the parser alone
-// would refuse its typed block's opening line for the carriage return it keeps: the same blocks in
-// the same order, with the same types, ranges and attributes and the same id for each block whose
-// text names one, and the same rendering but for the ids minted for the blocks that name none.
-// Read again, it answers the same rendering and the same blocks under the same ids.
 func TestAVersionWithCarriageReturnsReadsItsBlocksAsItsLineFeedCopy(t *testing.T) {
 	t.Parallel()
 	for _, test := range lineEndingsCases() {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			what := "VersionRenderingBlocks of the " + test.name + " version"
-			markdown, blocks, err := VersionRenderingBlocks(test.stored)
+			markdown, blocks, err := VersionRenderingBlocks(versions.Stored{Text: test.stored})
 			if err != nil {
 				t.Fatalf("%s %q: %v, want the blocks of the version with line feeds alone", what, test.stored, err)
 			}
-			wantMarkdown, wantBlocks, err := VersionRenderingBlocks(test.lineFed)
+			wantMarkdown, wantBlocks, err := VersionRenderingBlocks(versions.Stored{Text: test.lineFed})
 			if err != nil {
 				t.Fatalf("%s, line feeds alone, %q: %v", what, test.lineFed, err)
 			}
 			requireLineFedBlocks(t, what, markdown, blocks, wantMarkdown, wantBlocks)
-			againMarkdown, againBlocks, err := VersionRenderingBlocks(test.stored)
+			againMarkdown, againBlocks, err := VersionRenderingBlocks(versions.Stored{Text: test.stored})
 			if err != nil {
 				t.Fatalf("%s, read again: %v", what, err)
 			}
@@ -135,11 +103,7 @@ func TestAVersionWithCarriageReturnsReadsItsBlocksAsItsLineFeedCopy(t *testing.T
 	}
 }
 
-// The ids a version mints for its blocks that name none are named from its stored bytes, line
-// endings and all (VersionRenderingBlocks): the first is the name-based UUID, under
-// versionBlockIDNamespace, of the stored text's hex SHA-256, a line feed and 0. So a version
-// stored with CR LF line endings gives its first block that names no id another id than its copy
-// with line feeds alone gives the same block, and no id it mints is one that copy answers.
+// If this test fails because it is brittle, delete it.
 func TestTheBlockIDsAVersionMintsAreNamedFromItsStoredBytes(t *testing.T) {
 	t.Parallel()
 	crlfVersion := crlf(lineEndingsVersion)
@@ -149,7 +113,7 @@ func TestTheBlockIDsAVersionMintsAreNamedFromItsStoredBytes(t *testing.T) {
 	}
 	idsOf := func(what, stored string) []string {
 		t.Helper()
-		_, blocks, err := VersionRenderingBlocks(stored)
+		_, blocks, err := VersionRenderingBlocks(versions.Stored{Text: stored})
 		if err != nil {
 			t.Fatalf("VersionRenderingBlocks of the %s version %q: %v", what, stored, err)
 		}
@@ -175,13 +139,6 @@ func TestTheBlockIDsAVersionMintsAreNamedFromItsStoredBytes(t *testing.T) {
 	}
 }
 
-// A version stored with CR LF line endings, or with lone carriage returns, reads as the text routes
-// serve it (VersionAskedText) as the same version with line feeds alone reads. With its blocks it
-// answers the same blocks, the same rendering but for the ids minted for the blocks that name
-// none, and the same asks, and so does the CR LF version in the kept form. Without them, a version
-// whose ask block holds no attribute the read takes off is served as it is stored, and the CR LF
-// version whose ask block holds one is rendered again, as its copy with line feeds alone is but
-// for the minted ids. Each read keeps the stored bytes, line endings and all, as its kept text.
 func TestAVersionWithCarriageReturnsReadsItsTextAsItsLineFeedCopy(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -194,9 +151,7 @@ func TestAVersionWithCarriageReturnsReadsItsTextAsItsLineFeedCopy(t *testing.T) 
 		name             string
 		stored, lineFed  string
 		withBlocks, kept bool
-		// rendered is whether the read without blocks renders the version again, having taken an
-		// attribute off its ask block (servedAskTree).
-		rendered bool
+		rendered         bool
 	}{
 		{name: "crlf, with blocks", stored: crlf(lineEndingsVersion), lineFed: lineEndingsVersion, withBlocks: true},
 		{name: "lone cr, with blocks", stored: loneCRs(lineEndingsTypedFirst), lineFed: lineEndingsTypedFirst, withBlocks: true},
@@ -207,11 +162,11 @@ func TestAVersionWithCarriageReturnsReadsItsTextAsItsLineFeedCopy(t *testing.T) 
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := service.VersionAskedText(ctx, artifactID, test.stored, test.withBlocks, test.kept)
+			got, err := service.VersionAskedText(ctx, artifactID, versions.Stored{Text: test.stored}, test.withBlocks, test.kept)
 			if err != nil {
 				t.Fatalf("%s: VersionAskedText(%q): %v, want the text of the version with line feeds alone", test.name, test.stored, err)
 			}
-			want, err := service.VersionAskedText(ctx, artifactID, test.lineFed, test.withBlocks, test.kept)
+			want, err := service.VersionAskedText(ctx, artifactID, versions.Stored{Text: test.lineFed}, test.withBlocks, test.kept)
 			if err != nil {
 				t.Fatalf("%s: VersionAskedText(%q), line feeds alone: %v", test.name, test.lineFed, err)
 			}

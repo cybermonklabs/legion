@@ -1,71 +1,4 @@
 #!/usr/bin/env bash
-# The live proof that a running Dispatch reads a stored document version whose text ends its lines
-# with CR LF, or with lone carriage returns, as it reads the same version with line feeds alone:
-# the version read with its blocks, the issue and project block reads at a past time (`as_of`) and
-# the text read at a past time, with and without its blocks. It builds `envoy-dispatch` from the
-# commit `--commit` names, starts it with a private database the way the browser suite's harness
-# starts it (packages/dispatch/e2e/harness-up.ts), seeds each document's one version by a direct
-# write to that database, as a write from before line endings were normalized could have stored
-# it, and reads each over HTTP as a person signed in through dev sign-in. The probe is the Python
-# program at the end of this file, which the run feeds to python3 on its standard input.
-#
-#   bash scripts/e2e/version-line-feeds-reads.sh --commit <rev> [--out <dir>]
-#
-# --commit is required and names the commit whose Dispatch the run builds, a commit this checkout
-# holds. Its tree is taken with `git archive` into the run's own work directory, so the checkout is
-# never touched. To check a change before its merge, make the merge of its head with the default
-# branch in this checkout and name that merge; to check a deployment, check out the commit it
-# serves and name it. --out names the directory the run writes its evidence to, which must not
-# exist or must be an empty directory the run can list, so every file in it is this run's; by
-# default that is `out` inside the run's work directory, a new directory under TMPDIR. The run
-# prints both directories when it starts and when it ends, and keeps both.
-#
-# It needs a full checkout of this repository that holds the commit it builds, which it takes with
-# `git archive` from --commit (a CI checkout is shallow and carries none but its own head, and which
-# commit to build is the caller's choice), and a Linux host with git, tar, go, bun, python3, psql,
-# createdb, pg_isready and flock, the PostgreSQL server packages and extensions the checkout's
-# packages/daemon/docker/legion-testpg starts its cluster with (pgvector and pg_textsearch; a Legion
-# worker image of the checkout's release holds them), and network access for `bun install` and Go's
-# module downloads.
-#
-# Before it reads anything, the run compares the blob of this file, and the blob of
-# packages/daemon/docker/legion-testpg, the one other file of the checkout it runs, with each
-# file's blob at the checkout's HEAD (`git rev-parse HEAD:<path>`). It prints the HEAD commit and
-# the blob ids, and fails when either pair differs: a copy of this script whose bytes are not the
-# committed file's, or one run from outside a checkout, reads nothing.
-#
-# Its PostgreSQL is a private cluster of the checkout's packages/daemon/docker/legion-testpg in the
-# run's work directory, on a loopback port the kernel picked, for the user legion_vlf with no
-# password; the run makes its own database there, and stops that cluster when it ends. Nothing
-# reaches a deployed Dispatch, and no value of a deployment is an input.
-#
-# The probe prints one line per assertion:
-#   CHECK PASS|FAIL <name> :: <detail>  a CR LF version against its copy with line feeds alone, on
-#                                       the issue: each of the seven reads of each answers 200 (the
-#                                       version read twice, the blocks read at a past time, and the
-#                                       text read at that time in both forms, with and without
-#                                       blocks); each read with blocks answers the same blocks,
-#                                       types, attributes, ranges and named ids, and the same
-#                                       rendering once each minted id is set aside; each range of
-#                                       each document slices the rendering it indexes at its block;
-#                                       the text read without blocks of each answers its stored
-#                                       bytes; each document's two version reads answer the same
-#                                       bytes; the minted ids are named from the stored bytes; and
-#                                       no read writes a version of either
-#   PROBE PASS|FAIL <name> :: <detail>  lone carriage returns, mixed line endings, versions that
-#                                       hold an ask block, the project block read, concurrent and
-#                                       conditional reads, a malformed typed block that stays
-#                                       refused 409 DOC_SCHEMA, and that no read writes a version of
-#                                       any other seeded document
-# and a RESULT line for each kind. Once every read is made, answers.json in the evidence directory
-# holds the status and body of every GET the probe made of a seeded document, so the answers of two
-# builds can be compared; a probe that stops before then writes none.
-#
-# Exit 0: every assertion passed. Exit 1 otherwise: a guard or an argument refused the run, a step
-# stopped it, or an assertion failed. exit-status in the evidence directory keeps the status the
-# run stopped with, and `statuses` names the status of the steps install, build and route: route=1
-# is a CHECK assertion that failed or a probe that stopped before its results (route.log says
-# which), and route=2 a PROBE assertion alone.
 set -euo pipefail
 
 fail() {
@@ -73,8 +6,6 @@ fail() {
   exit 1
 }
 
-# The absolute path of the file bash runs, resolved from the caller's working directory, as bash
-# resolved it: a relative path given to git -C would be resolved against the checkout instead.
 self_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P) ||
   fail "guard: cannot resolve the directory of ${BASH_SOURCE[0]}"
 self=$self_dir/$(basename "${BASH_SOURCE[0]}")
@@ -88,14 +19,11 @@ while [ "$#" -gt 0 ]; do
     *) fail "arguments: unknown argument $1 (usage: --commit <rev> [--out <dir>])" ;;
   esac
 done
-# A relative --out is made ./<path>, so a value that begins with `-` reaches find, mkdir and cd as
-# a path and never as an option.
 case $OUT in
   '' | /*) ;;
   *) OUT=./$OUT ;;
 esac
 
-# The guard comes before any read: what this run checks is only what the committed file says.
 top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null) ||
   fail "guard: $self is not in a git checkout, so no committed file says what it runs"
 [ "$(cd "$top" && pwd -P)" = "$root" ] ||
@@ -122,10 +50,6 @@ commit=$(git -C "$root" rev-parse --verify --quiet "$commit_arg^{commit}") ||
 for tool in git tar go bun python3 psql createdb pg_isready flock; do
   command -v "$tool" >/dev/null || fail "prerequisites: $tool is not on PATH"
 done
-# Every file in the evidence directory is this run's: an --out that already holds anything, such
-# as an earlier run's statuses or answers.json, is refused before the run writes there. find prints
-# the path only for an empty directory it could read, so a file, a directory it cannot list and one
-# that holds anything are each refused.
 if [ -n "$OUT" ] && [ -e "$OUT" ]; then
   empty=$(find -H "$OUT" -maxdepth 0 -type d -empty 2>/dev/null) || empty=''
   [ -n "$empty" ] || fail "arguments: --out $OUT exists and is not an empty directory this run can list; name a new one"
@@ -139,9 +63,6 @@ echo "OBSERVED evidence directory $OUT; work directory $work"
 
 harness=''
 testpg_dir=$work/testpg
-# finish runs at every exit from here on. Any status but 0 becomes 1, so the run's exit says only
-# whether every assertion passed. exit-status in the evidence directory keeps the status the run
-# stopped with: a step that `set -e` stops shows it there, after that command's own output.
 # shellcheck disable=SC2329 # the EXIT trap below runs it
 finish() {
   local rc=$?
@@ -179,8 +100,6 @@ vlf_step() {
   printf '%s=%s\n' "$name" "$rc" | tee -a "$OUT/statuses"
   if [ "$rc" -ne 0 ]; then FAILED=1; fi
 }
-# legion-testpg serves exactly the port its DSN names, so the run picks a free loopback port, and
-# its data directory is the run's, so the end of the run stops this cluster and no other.
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 pg_url="postgres://legion_vlf@127.0.0.1:$port"
 # shellcheck disable=SC2094 # legion-testpg appends to this log in place; nothing here reads it
@@ -191,7 +110,7 @@ db="dispatch_tcr_$(date +%s)"
 createdb -h 127.0.0.1 -p "$port" -U legion_vlf "$db"
 export DATABASE_URL="$pg_url/$db?sslmode=disable"
 vlf_step install bun install --cwd "$work/src" --frozen-lockfile
-vlf_step build go -C "$work/src/packages/envoy" build -o "$work/dispatch-e2e" ./cmd/dispatch
+vlf_step build go -C "$work/src/packages/envoy" build -tags testhooks -o "$work/dispatch-e2e" ./cmd/dispatch
 [ "$FAILED" = 0 ] || fail "setup: a step failed; see $OUT/statuses"
 cd "$work/src/packages/dispatch"
 export DISPATCH_E2E_SERVER_BIN="$work/dispatch-e2e" DISPATCH_E2E_REAL_BROKER=0
