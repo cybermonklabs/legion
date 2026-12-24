@@ -5,8 +5,8 @@ It must fail TestAnOwnerHandsTheDecisionHookEachSourceItsCoreDecides:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -1449,7 +1449,6 @@
- 		return nil
+@@ -1646,7 +1646,6 @@
+ 		return err
  	}
  	p.held = nil
 -	p.report(h.src, result)
