@@ -174,6 +174,59 @@ func TestARootClaimThatCannotBeRecoveredIsLoggedOnce(t *testing.T) {
 	}
 }
 
+func TestAFailedAcceptanceRestartOpensNoAsk(t *testing.T) {
+	t.Parallel()
+	for _, recovered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("recovered=%t", recovered), func(t *testing.T) {
+			pool := migratedPool(t)
+			var logged bytes.Buffer
+			a := newAdmission(t, 1, slog.New(slog.NewJSONHandler(&logged, nil)))
+			f := architectWakeRoot("LEGION-820")
+			f.stands, f.status, f.state, f.task = phase.Accepting, "needs_review", supervise.StateFailed, false
+			seedArchitectWakeRoot(t, pool, f)
+			assertNoAsk := func() {
+				t.Helper()
+				var count int
+				err := pool.QueryRow(t.Context(), `select count(*) from outbox
+					where issue = $1 and kind = 'person_ask'`, f.key).Scan(&count)
+				if err != nil || count != 0 {
+					t.Fatalf("person asks = %d, %v; want none", count, err)
+				}
+			}
+			applySweep(t, pool, a, "first-failure")
+			assertNoAsk()
+			var pending int64
+			if err := pool.QueryRow(t.Context(), `update outbox set lease_token = 'lane', lease_until = now() + interval '1 minute'
+				where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' returning id`, f.key).Scan(&pending); err != nil {
+				t.Fatal(err)
+			}
+			applySweep(t, pool, a, "live-retry")
+			assertNoAsk()
+			inTx(t, pool, func(tx pgx.Tx) {
+				if err := record.NewStore().RetryOutbox(t.Context(), tx, pending, "lane", fixedNow, "runtime refused restart", nil); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if recovered {
+				if _, err := pool.Exec(t.Context(), `update claims set state = 'idle' where issue = $1`, f.key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			applySweep(t, pool, a, "after-retry")
+			applySweep(t, pool, a, "repeated-sweep")
+			assertNoAsk()
+			if recovered {
+				assertStallLog(t, &logged, f.key, "", 0)
+			} else {
+				assertStallLog(t, &logged, f.key, "architect-unreachable", 1, "runtime refused restart")
+			}
+			if root := issue(t, pool, f.key); root.Phase != phase.Accepting || root.Status != f.status {
+				t.Fatalf("root moved after failure: %s at %s", root.Status, root.Phase)
+			}
+		})
+	}
+}
+
 func assertStallLog(t *testing.T, logged *bytes.Buffer, issue, arm string, want int, facts ...string) {
 	t.Helper()
 	var count int

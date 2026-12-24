@@ -10,6 +10,8 @@ type NoticeKind string
 
 const WorkerBackgroundStalledNotice NoticeKind = "worker-background-stalled"
 
+const ParentEscalationNotice NoticeKind = "parent-escalation"
+
 const (
 	CoreObligationOwnerNotice      NoticeKind = "core-obligation-owner"
 	CoreObligationControllerNotice NoticeKind = "core-obligation-controller"

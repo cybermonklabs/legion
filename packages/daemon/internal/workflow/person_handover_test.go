@@ -491,3 +491,44 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 		})
 	}
 }
+
+func TestAStaleApprovalOpensNoAsk(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		laterStatus int64
+		superseded  bool
+	}{
+		{name: "parked after approval", laterStatus: 10},
+		{name: "superseded approval", laterStatus: 10, superseded: true},
+		{name: "status event predates approval", laterStatus: 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-208"
+			pool := migratedPool(t)
+			seedAt(t, pool, lingeringRoot("icebox"), phase.Done)
+			gate := record.DesignGate{Issue: key, ArtifactID: "artifact-208", LatestVersion: 2}
+			if tc.superseded {
+				gate.LatestVersion, gate.ApprovedVersion, gate.ApprovedMark = 3, new(3), askSeq(12)
+			}
+			seedGate(t, pool, gate)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			applyMirrored(t, pool, engine, "park", intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 10,
+				Type: "issue.updated", Status: "icebox", Title: "root", Rank: "U", HandedOver: true})
+			fact := preparedApprovalOf(t, parkedRootView("icebox"), parkedAfterTheApproval)
+			fact.StatusChangedSeq = tc.laterStatus
+			applyMirrored(t, pool, engine, "approval", fact)
+			applyMirrored(t, pool, engine, "approval-replay", fact)
+			questions := outboxStrings(t, pool, `select payload->>'question' from outbox where issue = $1 and kind = 'person_ask'`, key)
+			if len(questions) != 0 {
+				t.Fatalf("stale approval opened person asks %q; want none", questions)
+			}
+			if root := recordedRoot(t, pool); root.Status != "icebox" || root.Phase != phase.Done {
+				t.Fatalf("root after approval = %s at %s, want icebox at done", root.Status, root.Phase)
+			}
+			if writes := statusWrites(t, pool, key); len(writes) != 0 {
+				t.Fatalf("approval queued status writes %+v, want none", writes)
+			}
+		})
+	}
+}

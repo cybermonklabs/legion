@@ -88,6 +88,7 @@ type PhaseRetryRequest struct {
 	GrantID  string                         `json:"grantId"`
 	Issue    string                         `json:"issue"`
 	Decision intake.RetryOrEscalateDecision `json:"decision"`
+	To       json.RawMessage                `json:"to,omitempty"`
 	Reason   string                         `json:"reason,omitempty"`
 	Task     string                         `json:"task,omitempty"`
 }
@@ -1309,12 +1310,26 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_DECISION", "decision must be retry or escalate")
 		return
 	}
+	var to intake.EscalationTarget
+	switch req.Decision {
+	case intake.EscalateDecision:
+		if len(req.To) == 0 || json.Unmarshal(req.To, &to) != nil || !to.Valid() {
+			s.writeRefusal(w, r, intake.InvalidEscalationTarget())
+			return
+		}
+	case intake.RetryDecision:
+		if len(req.To) != 0 {
+			s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ESCALATION_TARGET", "omit to when decision is retry")
+			return
+		}
+	}
 	grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue)
 	if !ok || !s.architectOwns(w, r, grant, recorded, "retry_or_escalate") {
 		return
 	}
 	s.applyFact(w, r, requestFactID("phase/retry"),
-		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
+		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, To: to, Parent: s.escalationParent(r.Context(), to, grant.Issue),
+			Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
 }
 
 func (s *server) signOff(w http.ResponseWriter, r *http.Request) {

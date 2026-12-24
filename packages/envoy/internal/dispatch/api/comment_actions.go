@@ -35,10 +35,17 @@ func (s *server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model
 }
 
 func (s *server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id string) (model.Comment, error) {
-	if _, err := s.lockOwnerOfComment(ctx, tx, id); err != nil {
-		return model.Comment{}, err
+	comment, _, err := s.lockedCommentAndOwnerState(ctx, tx, id)
+	return comment, err
+}
+
+func (s *server) lockedCommentAndOwnerState(ctx context.Context, tx pgx.Tx, id string) (model.Comment, bool, error) {
+	open, err := s.lockOwnerOfComment(ctx, tx, id)
+	if err != nil {
+		return model.Comment{}, false, err
 	}
-	return s.loadComment(ctx, tx, id)
+	comment, err := s.loadComment(ctx, tx, id)
+	return comment, open, err
 }
 
 func (s *server) correctionActor(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (model.Actor, bool) {

@@ -82,7 +82,7 @@ func planWithdrawal(ctx context.Context, tx pgx.Tx, issueKey string, open []askW
 
 func (s *server) readOpenIssueAsks(ctx context.Context, tx pgx.Tx, issueKey string) ([]askWithScope, []model.Ask, error) {
 	open, err := s.readIssueAsksWithScope(ctx, tx, `
-		where a.issue_key = $1 and a.state = 'open'
+		where a.issue_key = $1 and a.state = 'open' and not `+daemonAskIDSQL+`
 		order by a.id
 	`, issueKey)
 	if err != nil {

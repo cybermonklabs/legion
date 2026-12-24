@@ -52,20 +52,22 @@ Where the decline on record for the same pod names work that an earlier read fou
 An update round's notice also says what the round was opened for, and names each launch that waits for the round.
 These notices replace the round's `workspace-kept` notice and the controller's `update-stalled` notice for the same read.
 After those facts, each copy ends with its reader's steps for the case that the evidence shows, so the architect's copy and the controller's copy differ.
-The architect's copy says when the architect asks no person, and when it uses the `legion` tool's `escalate` to ask the project's controller to resume a role other than the reviewer.
+The architect's copy says when not to ask a person about release.
+If no role other than the reviewer is running and one must read the disk or push work, the architect uses `escalate` with `to: "person"` to ask a person who can resume a role.
 The reason names the issue and the pod's uid.
+This escalation opens a Dispatch ask and sends no copy to the controller.
 Where a role's shim refused the read and the notice names no work, the architect's copy gives the steps of one Dispatch ask on the tree's root whose question starts `Pod release of <KEY>`, with the options `Done` and `Can't`.
-It also tells the architect to use `escalate` after a `Done`, with `Pod release answered` as the reason's first line.
+On `Done`, the architect sends the controller a message starting with `Pod release answered`.
 The next lines name the issue, the pod's uid and the ask's reference.
-The controller receives these requests as `architect-escalation` notices, not as Dispatch comments from another agent.
 The controller's copy says when the controller resumes a role with `resume_agent`, when it asks the person itself, in the cases below, and when it runs `confirm_pod_release`, with which arguments.
 Where a role's shim refused the read or no shim was asked, and the notice names no work, the controller's copy also gives a step for each day that the pod stays.
-Where a stop of a project's pause covers the pod, outside the close of a left pod, both copies say that no confirmation lets the idle release, an update round or a launch take it, and neither asks a person while the workflow or a retro needs the pod.
+Where a stop of a project's pause covers the pod, outside the close of a left pod, no confirmation lets the idle release, an update round or a launch take it.
+Neither notice asks a person to confirm release while the workflow or a retro needs the pod.
 They point to [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) and to [Pausing a project](pausing-a-project.md#pausing-a-project).
 The controller's copy says that `confirm_pod_release` records or returns the confirmation with a warning when a recorded pause stop covers the pod and the workflow or a retro keeps it live.
 A stop still owed by a machine does not trigger that warning, but no idle release, update round or launch uses a confirmation in either case.
 The copy keeps the daily step and asks for a confirmation for the left-pod close only once neither the workflow nor a retro needs the pod.
-Where such a pod's decline also keeps work, both copies have a role push that work, as for any pod whose decline keeps work, and neither asks a person.
+Where such a pod's decline also keeps work, both copies have a role push that work, as for any pod whose decline keeps work, and neither asks for release.
 The controller names the issue, the pod's uid and any ask about the pod in the day's report, and reads the pod's observation again then.
 So a later `not delivered` outcome of the architect's copy, or a later refusal in `lastEvidence`, reaches the controller with no new notice.
 On a daily read, the controller asks the person only where it has opened no ask about the pod yet.

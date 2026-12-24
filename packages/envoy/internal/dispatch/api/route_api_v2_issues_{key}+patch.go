@@ -45,8 +45,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"changes no link appends no event. The answer to a write that carries either holds needs_change "+
 			"{added, removed}: the keys the write added and the keys it removed, each sorted, [] when none, also when "+
 			"the write changed nothing. The answer to any other write has no needs_change. "+
-			"Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution "+
-			"kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. "+
+			"Closing the issue (status done) releases its claim. It withdraws open asks except those from its verified "+
+			"Legion daemon. Each withdrawal records the closer. Reopening restores the withdrawn asks. "+
 			"expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer "+
 			"that sequence. A parent that would make the issue its own ancestor, and a parent or dependency in needs or blocked_by that would "+
 			"make it wait on itself, are 409 ISSUE_CYCLE. In a project that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, "+

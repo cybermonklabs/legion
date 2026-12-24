@@ -487,7 +487,7 @@ func askStateCondition(state string, acrossProjects bool) string {
 	switch state {
 	case "open":
 		if acrossProjects {
-			return inboxsql.AskOpenOf("a") + " and (i.key is null or i.closed_at is null)"
+			return inboxsql.InboxOpenAsk
 		}
 		return asks.NodeStateOf("a") + " = '" + asks.StateOpen + "'"
 	case "answered":
@@ -923,7 +923,9 @@ func (s *server) createIssueAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	written := s.newWrittenAskV2(r)
-	_, advice, suggestions, ok := s.openAsk(w, r, issueOwner(key), v2Body[createAskInput](r), written.readBack, &written.people)
+	input := v2Body[createAskInput](r)
+	daemonDecision := input.Anchor == nil && input.AskedOf == nil && s.provesDaemonAsk(r, key)
+	_, advice, suggestions, ok := s.openAsk(w, r, issueOwner(key), input, written.readBack, &written.people, daemonDecision)
 	if !ok {
 		return
 	}

@@ -148,7 +148,7 @@ var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + pr
 		select m.priority, m.status,
 		       count(*) filter (where m.closed_at is null) as open,
 		       count(*) filter (where m.closed_at is null and m.claimed) as claimed,
-		       coalesce(sum(open_asks.total) filter (where m.closed_at is null), 0)::bigint as asks,
+		       coalesce(sum(case when m.closed_at is null then open_asks.total else open_asks.daemon_total end), 0)::bigint as asks,
 		       count(*) filter (where m.closed_at >= now() - interval '` + priorityClosedWindow + `') as closed,
 		       max(case when m.last_event_at_seq = m.last_seq then m.last_event_at
 		                else ` + priorityNewestEventTerm + `.created_at
@@ -158,7 +158,7 @@ var priorityReadQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + pr
 		left join ` + priorityNewestEventTerm + ` on ` + priorityNewestEventTerm + `.key = m.key
 			and ` + priorityNewestEventTerm + `.last_seq = m.last_seq
 		left join (
-			select a.issue_key, count(*) as total
+			select a.issue_key, ` + issueAskTotals + `
 			from asks a
 			where a.state = 'open'
 			group by a.issue_key
@@ -238,12 +238,12 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 			select m.priority, i.status,
 			       count(*) filter (where i.closed_at is null) as open,
 			       count(*) filter (where i.closed_at is null and i.claimed_by is not null) as claimed,
-			       coalesce(sum(open_asks.total) filter (where i.closed_at is null), 0)::bigint as asks,
+			       coalesce(sum(case when i.closed_at is null then open_asks.total else open_asks.daemon_total end), 0)::bigint as asks,
 			       count(*) filter (where i.closed_at >= now() - interval '`+priorityClosedWindow+`') as closed
 			from members m
 			join member_issue i on i.key = m.key
 			left join (
-				select a.issue_key, count(*) as total
+				select a.issue_key, `+issueAskTotals+`
 				from asks a
 				where a.state = 'open' and a.issue_key in (select key from member_issue)
 				group by a.issue_key

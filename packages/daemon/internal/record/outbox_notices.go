@@ -62,9 +62,17 @@ func (n Notice) validateObligation(issue string) error {
 	if err := n.Obligation.validate(); err != nil {
 		return err
 	}
+	if n.Kind == ParentEscalationNotice {
+		project, projectOK := n.Claim.Project()
+		parent, agent, valid := n.Claim.Cut()
+		if !projectOK || !valid || !claim.KeyOfProject(project, issue) || parent == issue || agent != claim.Agent(claim.RoleArchitect) {
+			return fmt.Errorf("a parent escalation requires a different architect's claim in the same project")
+		}
+		return nil
+	}
 	if n.Kind != CoreObligationOwnerNotice {
 		if n.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
+			return fmt.Errorf("a %s notice names a claim; only an addressed parent escalation or a core obligation owner notice does", n.Kind)
 		}
 		if n.Kind == CoreObligationConfigNotice && (n.Obligation == nil || n.Obligation.Kind != "step" || n.Reason == "") {
 			return fmt.Errorf("a core obligation configuration notice requires a step obligation and refusal reason")

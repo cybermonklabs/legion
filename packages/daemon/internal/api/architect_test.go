@@ -2103,7 +2103,7 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 			route:   "/legion/v1/phase/retry",
 			atPhase: phase.Held,
 			body: func(grant, issue, task string) map[string]any {
-				b := map[string]any{"grantId": grant, "issue": issue, "decision": "escalate", "reason": "controller must look"}
+				b := map[string]any{"grantId": grant, "issue": issue, "decision": "escalate", "to": "operator", "reason": "the operator must check the runner"}
 				if task != "" {
 					b["task"] = task
 				}

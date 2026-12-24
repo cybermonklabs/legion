@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/escalation"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -224,7 +226,42 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 	if notice.CatchUp != nil || notice.Kind == record.OwnerStepNotice {
 		return claim.NewToken(project, issue.Key, claim.RoleArchitect)
 	}
+	if notice.Kind == record.ParentEscalationNotice {
+		if notice.Claim == "" {
+			return "", fmt.Errorf("parent escalation from %s has no addressed claim", issue.Key)
+		}
+		return notice.Claim, nil
+	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
+}
+
+func (r *outbox) deliverParentEscalation(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
+	parent := escalation.ResolveParent(ctx, r.dispatch, r.dispatchProject, row.Issue)
+	if parent.Err != nil {
+		return fmt.Errorf("read the parent architect of %s: %w", row.Issue, parent.Err)
+	}
+	if parent.Claim == "" || payload.Claim != "" && parent.Claim != payload.Claim {
+		return wait.Errorf("Dispatch no longer shows the addressed parent of %s", row.Issue)
+	}
+	if err := r.wakeForDelivery(ctx, parent.Claim, "a parent escalation from "+row.Issue, row.HeldByPause); err != nil {
+		return err
+	}
+	if parent.Session == "" {
+		return wait.Routine(wait.Errorf("parent escalation from %s waits for its parent architect's session", row.Issue))
+	}
+	notice, _ := payload.Published(row.ID)
+	key := payload.PublishKey(row)
+	if row.FirstPublish != nil {
+		key = row.FirstPublish.DedupeKey
+	}
+	if err := store.KeepPublishedNoticeKey(ctx, r.pool, key); err != nil {
+		return err
+	}
+	err := r.publish(ctx, row, notify.RoleTopicPrefix+string(parent.Claim), noticeSummary(payload.Kind, row.Issue), notice, key, claim.RoleArchitect)
+	if errors.Is(err, notify.ErrNoHolder) || errors.Is(err, notify.ErrHolderUnresponsive) {
+		return wait.Errorf("parent escalation from %s waits for %s: %w", row.Issue, parent.Claim, err)
+	}
+	return r.noticeAnswered(ctx, row, payload, treeSnapshot{}, parent.Claim, err)
 }
 
 func holdsRole(held supervise.ClaimView) bool {

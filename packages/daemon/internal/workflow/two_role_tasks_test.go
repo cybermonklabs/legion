@@ -327,7 +327,7 @@ func TestAFailedClaimsHoldOfOneRoleReleasesItsTaskAndTheTaskOfAnotherGoesOn(t *t
 		t.Fatalf("%s with a held stands in %s (hold %+v), want planning with no hold: b runs on", root.Key, issue.Phase, issue.Hold)
 	}
 
-	mustTake(t, "the escalation of the one held task", apply("escalate", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "a keeps failing"}))
+	mustTake(t, "the escalation of the one held task", apply("escalate", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, To: intake.EscalationPerson, Reason: "a keeps failing"}))
 	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(1), record.HoldEscalated)
 	held := noticesOfKind(t, pool, root.Key, "held")
 	if last := held[len(held)-1]; last.Reason != string(record.HoldEscalated) || last.Escalation != "a keeps failing" || last.Summary != "task a, step 1" {

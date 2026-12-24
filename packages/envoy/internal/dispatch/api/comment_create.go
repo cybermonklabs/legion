@@ -191,6 +191,7 @@ type commentThreadTarget struct {
 	AskState         string
 	AskOpen          bool
 	AskMoved         bool
+	AskDaemon        bool
 	AskAuthorSession *string
 	ReplyBlock       *namedBlock
 }
@@ -202,6 +203,9 @@ func (t commentThreadTarget) openAsk() bool {
 func (t commentThreadTarget) replyTurn(actor model.Actor, requested *string) *string {
 	if !t.openAsk() {
 		return nil
+	}
+	if t.AskDaemon {
+		return new("human")
 	}
 	return new(askReplyTurn(actor, requested))
 }
@@ -303,14 +307,16 @@ func (s *server) normalizeCommentThreadTarget(
 	if strings.TrimSpace(*input.AskID) == "" {
 		return commentThreadTarget{}, s.askIDInputForOwner(ctx, tx, who, owner)
 	}
-	if _, err := uuid.Parse(*input.AskID); err != nil {
+	parsed, err := uuid.Parse(*input.AskID)
+	if err != nil {
 		return commentThreadTarget{}, s.askIDInputForOwner(ctx, tx, who, owner)
 	}
-	target, err := s.describeAsk(ctx, tx, owner, input.AskID)
+	askID := parsed.String()
+	target, err := s.describeAsk(ctx, tx, owner, &askID)
 	if err != nil || input.ReplyToBlock == nil {
 		return target, err
 	}
-	target.ReplyBlock, err = s.namedReplyBlock(ctx, tx, ledger, who, refs.ItemAsk, *input.AskID, *input.ReplyToBlock, input.Quote, input.Occurrence)
+	target.ReplyBlock, err = s.namedReplyBlock(ctx, tx, ledger, who, refs.ItemAsk, askID, *input.ReplyToBlock, input.Quote, input.Occurrence)
 	if err != nil {
 		return commentThreadTarget{}, err
 	}
@@ -372,13 +378,13 @@ func (s *server) describeAsk(
 ) (commentThreadTarget, error) {
 	target := commentThreadTarget{AskID: askID}
 	err := tx.QueryRow(ctx, `
-		select a.question, `+asks.NodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+inboxsql.ApprovalMoved+`,
+		select a.question, `+asks.NodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+inboxsql.ApprovalMoved+`, `+daemonAskIDSQL+`,
 		       case when a.author->>'kind' = 'session' then a.author->>'id' end
 		from asks a
 		where a.id = $1
 		  and a.issue_key is not distinct from $2
 		  and a.artifact_id is not distinct from $3
-	`, *askID, owner.IssueKey, owner.ArtifactID).Scan(&target.AskQuestion, &target.AskState, &target.AskOpen, &target.AskMoved, &target.AskAuthorSession)
+	`, *askID, owner.IssueKey, owner.ArtifactID).Scan(&target.AskQuestion, &target.AskState, &target.AskOpen, &target.AskMoved, &target.AskDaemon, &target.AskAuthorSession)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return commentThreadTarget{}, errorf(apicode.InvalidComment, "ask_id must identify an ask on this owner")
 	}
@@ -428,6 +434,7 @@ func (resolved commentResolution) routeSuppression() (suppressed bool, suppresse
 type commentWrite struct {
 	tx     pgx.Tx
 	status *string
+	open   bool
 	commentResolution
 }
 
@@ -462,8 +469,8 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 	}
 	var ask *string
 	if askID != nil {
-		if _, err := uuid.Parse(*askID); err == nil {
-			ask = askID
+		if parsed, err := uuid.Parse(*askID); err == nil {
+			ask = new(parsed.String())
 		}
 	}
 	var stored *string
@@ -506,35 +513,37 @@ func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved co
 	if err != nil {
 		return commentWrite{}, err
 	}
-	status, err := s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
+	status, open, err := s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
 	if err != nil {
 		_ = tx.Rollback(ctx)
 		return commentWrite{}, err
 	}
-	return commentWrite{tx: tx, status: status, commentResolution: resolved}, nil
+	return commentWrite{tx: tx, status: status, open: open, commentResolution: resolved}, nil
 }
 
-// on a closed issue, which is what write says (refuseClosed).
-func (s *server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner owner, route commentRoute, write closedWrite) (*string, error) {
-	status, err := s.lockOwnerForWrite(ctx, tx, owner, write)
+func (s *server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner owner, route commentRoute, write closedWrite) (*string, bool, error) {
+	status, open, err := ownerStatus(ctx, owner, lockedOwnerRead(tx), refusesDeleted)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	if err := refuseClosed(open, write); err != nil {
+		return nil, false, err
 	}
 	if !route.checked {
-		return status, nil
+		return status, open, nil
 	}
 	var stored *string
 	if err := tx.QueryRow(ctx, `select route from issues where key = $1`, *owner.IssueKey).Scan(&stored); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	locked := ""
 	if stored != nil {
 		locked = *stored
 	}
 	if locked != route.route {
-		return nil, errStaleResolution
+		return nil, false, errStaleResolution
 	}
-	return status, nil
+	return status, open, nil
 }
 
 func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner owner) {
@@ -623,6 +632,10 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	}
 	threadTarget, err := s.normalizeCommentThreadTarget(r.Context(), tx, ledger, actor, owner, input)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := refuseAgentReplyToClosedDaemonAsk(r.Context(), tx, start.open, owner, threadTarget.AskID, actor); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

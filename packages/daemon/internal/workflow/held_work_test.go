@@ -171,7 +171,7 @@ func TestARetryOfAStoppedTaskOrAHeldParentIsRefused(t *testing.T) {
 				return intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "try again"}
 			}},
 			{"escalate", func(claim.Role) intake.Fact {
-				return intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, Reason: "a person must look"}
+				return intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision, To: intake.EscalationPerson, Reason: "a person must look"}
 			}},
 		} {
 			t.Run(h.name+"/"+release.name, func(t *testing.T) {

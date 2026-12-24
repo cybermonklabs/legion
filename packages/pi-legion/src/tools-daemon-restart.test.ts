@@ -384,6 +384,49 @@ test("sign_off waits out a restarting daemon with a fresh grant on each attempt,
   expect(quiet.waits).toEqual([]);
 });
 
+test("escalate keeps the request ID and destination when it sends the request again", async () => {
+  let grants = 0;
+  const posted: Record<string, unknown>[] = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      switch (new URL(request.url).pathname) {
+        case "/legion/v1/grants":
+          grants += 1;
+          return Response.json({
+            ...JSON.parse(daemonFixture("grant.json")),
+            grantId: `grant-${grants}`,
+          });
+        case "/legion/v1/escalations":
+          posted.push((await request.json()) as Record<string, unknown>);
+          return posted.length === 1
+            ? new Response("<html>503 Service Unavailable</html>", { status: 503 })
+            : Response.json({});
+        default:
+          return new Response("no route", { status: 404 });
+      }
+    },
+  });
+  stops.push(() => server.stop(true));
+  const clock = virtualClock();
+  const tool = toolFor(
+    "architect",
+    createLegionDaemonClient(`http://127.0.0.1:${server.port}`, { pluginContract: CONTRACT }),
+    clock
+  );
+  const reason = "The deployment grant was refused";
+  const { result } = await run(tool, { op: "escalate", reason, to: "person" });
+
+  expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
+  expect(clock.waits).toEqual([500]);
+  expect(grants).toBe(2);
+  expect(posted).toEqual([
+    { grantId: "grant-1", requestId: expect.any(String), reason, to: "person" },
+    { grantId: "grant-2", requestId: posted[0]?.requestId, reason, to: "person" },
+  ]);
+});
+
 test("a 503 from a proxy in front of the daemon is retried like a refused connection", async () => {
   let unavailable = 2;
   const answered: string[] = [];

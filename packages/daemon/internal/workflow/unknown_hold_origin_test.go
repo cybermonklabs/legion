@@ -109,7 +109,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 
 	apply := applyFacts(t, pool, engine)
 	if result := apply("escalate-"+stopped, intake.RetryOrEscalate{Issue: stopped, Decision: intake.EscalateDecision,
-		Reason: "a person must look"}); result.Refusal != nil {
+		To: intake.EscalationPerson, Reason: "a person must look"}); result.Refusal != nil {
 		t.Fatalf("the escalation of %s was refused: %+v", stopped, result.Refusal)
 	}
 	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldEscalated}, phase.Held, record.TaskHeld, true)

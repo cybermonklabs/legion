@@ -124,7 +124,7 @@ func (s *server) repairIssueAsksOnTick(ctx context.Context, markedSince *time.Ti
 }
 
 const closedIssueHoldingOpenAsk = `i.closed_at is not null
-	and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open')`
+	and exists (select 1 from asks a where a.issue_key = i.key and a.state = 'open' and not ` + daemonAskIDSQL + `)`
 
 const openIssueHoldingWithdrawnAsk = `i.closed_at is null
 	and exists (select 1 from asks a where a.issue_key = i.key and ` + restorableAsk + `)`
@@ -225,7 +225,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string, opened 
 	}
 	if err := tx.QueryRow(ctx, `
 		select
-			count(*) filter (where a.state = 'open'),
+			count(*) filter (where a.state = 'open' and not `+daemonAskIDSQL+`),
 			count(*) filter (where `+restorableAsk+`),
 			exists (
 				select 1 from artifacts d join doc_settlements_pending p on p.artifact_id = d.id

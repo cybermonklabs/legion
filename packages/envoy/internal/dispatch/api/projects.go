@@ -31,7 +31,7 @@ const projectOpenAsksJoin = `
 			left join artifacts ar on ar.id = a.artifact_id
 			left join artifact_deletions ar_deletion on ar_deletion.artifact_id = ar.id
 			where a.state = 'open'
-			  and (i.key is null or i.closed_at is null)
+			  and ` + askOwnerAcceptsOpenAsk + `
 			  and (ar.id is null or ar_deletion.deleted_at is null)
 			group by coalesce(i.project_key, ar.project_key)
 		) open_asks on open_asks.project_key = p.key`

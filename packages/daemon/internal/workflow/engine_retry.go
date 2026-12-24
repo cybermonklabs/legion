@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/escalation"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -123,15 +124,22 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 		return intake.Result{}, err
 	}
 	s, refusal, err := e.heldScope(ctx, tx, *issue, fact.Task)
-	if err != nil || refusal != nil || !standsHeld(s) {
+	if err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
+	}
+	if !standsHeld(s) {
+		if fact.Decision == intake.EscalateDecision {
+			refusal := escalation.ParentRefusal(fact.To, fact.Parent)
+			return intake.Result{Refusal: refusal, Unspent: refusal != nil}, nil
+		}
+		return intake.Result{}, nil
 	}
 	if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal}, err
 	}
 	switch fact.Decision {
 	case intake.EscalateDecision:
-		return intake.Result{}, e.escalateHold(ctx, tx, s, fact.Reason)
+		return e.escalateHold(ctx, tx, s, fact)
 	case intake.RetryDecision:
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return intake.Result{}, err
@@ -147,26 +155,6 @@ func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	default:
 		return intake.Result{}, nil
 	}
-}
-
-func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why string) error {
-	from := s.placedAt()
-	if s.walk.State == record.TaskHeld {
-		if err := e.holdTask(ctx, tx, &s, record.HoldEscalated); err != nil {
-			return err
-		}
-	}
-	if _, err := e.putScope(ctx, tx, &s); err != nil {
-		return err
-	}
-	held, err := heldNoticeOf(ctx, e.store, tx, s)
-	if err != nil {
-		return err
-	}
-	e.logOnCommit(ctx, phaseHeldLine, "issue", s.issue.Key, "tree", s.issue.Tree, "from", held.Phase,
-		"role", held.Role, "reason", held.Reason)
-	return e.noticeWithController(ctx, tx, s.issue.Key, record.Notice{Kind: "held", Phase: from,
-		Reason: string(record.HoldEscalated), Escalation: why, Summary: heldSummary(s)})
 }
 
 func (e *Engine) retryHold(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, fact intake.RetryOrEscalate) error {

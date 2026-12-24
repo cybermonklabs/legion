@@ -18,6 +18,8 @@ var _ = declareRoute(routeDecl{
 	Sight:   sightPath,
 	Description: "Answer an ask with selected options and/or text. The answer's ask.answered event reaches whoever asked, each follower of the ask, and each agent and role the text names, recorded on the event as named_targets. A reference inside code names nobody, and an approve-only token's answer names nobody. An Approve of an approval request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec. " +
 		projectNamesDescription + limitedLinkMentionDescription +
+		" A closed issue returns 409 ISSUE_CLOSED unless a person acting without a session answers " +
+		"a question opened by its verified Legion daemon." +
 		" Answering an approval ask also requires the approve scope. Answer an open ask or replace your " +
 		"answer with expected_answer_at set to its current at. An answered ask without that precondition " +
 		"returns 409 ASK_CLOSED. A stale precondition or one sent for an open ask returns 409 " +

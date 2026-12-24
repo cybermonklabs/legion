@@ -28,6 +28,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Reason != "" && value.Status != "done" && value.Kind != OrdinaryStatusRow {
 			return fmt.Errorf("a %s status write to %s carries a reason; only a done write or the workflow's own move does", value.Kind, value.Status)
 		}
+	case PersonAsk:
+		return value.validate(issue)
 	case MessagePost:
 		if artifact := value.Artifact; artifact != nil {
 			if !artifactSlug.MatchString(artifact.Name) {

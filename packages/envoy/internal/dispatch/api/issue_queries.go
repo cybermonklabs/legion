@@ -508,7 +508,7 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + issueClaimColumns + `,
-	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
+	       coalesce(case when i.closed_at is null then open_asks.total else open_asks.daemon_total end, 0),
 	       ` + issueProgressColumns + `,
 	       ` + issueComponentsColumns + `,
 	       ` + values.repoColumns + `,
@@ -542,7 +542,7 @@ func issueSummaryJoins(readAdvances bool, values listingValues, progress, moved 
 	) blockers on blockers.issue_key = i.key
 	` + issueSummaryPrimaryArtifactJoin + `
 	left join (
-		select a.issue_key, count(*) as total
+		select a.issue_key, ` + issueAskTotals + `
 		from asks a
 		where a.state = 'open' and a.issue_key in (select key from subjects)
 		group by a.issue_key

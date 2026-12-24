@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `escalate` operation and an escalating `retry_or_escalate` require `to` (entry `20261222100250`, `escalation-to`).
+  Choose `parent` for the immediate parent architect in Dispatch or `person` for a Dispatch ask. Neither sends a controller copy.
+  Repeating an escalation of the same hold sends nothing again. Plain retries omit `to`.
+time: 2026-12-22T10:02:50Z
+custom:
+  Issue: INFRA-9487

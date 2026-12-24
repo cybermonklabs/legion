@@ -1021,9 +1021,32 @@ const (
 	EscalateDecision RetryOrEscalateDecision = "escalate"
 )
 
+type EscalationTarget string
+
+const (
+	EscalationParent EscalationTarget = "parent"
+	EscalationPerson EscalationTarget = "person"
+)
+
+func (t EscalationTarget) Valid() bool {
+	return t == EscalationParent || t == EscalationPerson
+}
+
+func InvalidEscalationTarget() *Refusal {
+	return &Refusal{Status: 400, Code: "INVALID_ESCALATION_TARGET", Message: "to must be parent or person"}
+}
+
+type EscalationCustody struct {
+	Claim   claim.Token
+	Session string
+	Err     error
+}
+
 type RetryOrEscalate struct {
 	Issue      string
 	Decision   RetryOrEscalateDecision
+	To         EscalationTarget
+	Parent     EscalationCustody
 	Reason     string
 	By         claim.Token
 	Generation uint64

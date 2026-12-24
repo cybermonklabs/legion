@@ -34,6 +34,7 @@ var _ = declareRoute(routeDecl{
 	Auth:    authBearer,
 	Sight:   sightPath,
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
+		"409 ISSUE_CLOSED for a new reply to a verified daemon's ask on a closed issue. " +
 		replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + "\n\n" + deliveryCallbackDescription,
 	Handler:    (*server).replyComment,
 	Successor:  successorIs(http.MethodPost, "/comments/{id}/replies"),

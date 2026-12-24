@@ -179,7 +179,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 			group by 1
 		) blockers on blockers.issue_key = p.key collate "C"
 		left join (
-			select a.issue_key collate "C" as issue_key, count(*) as total
+			select a.issue_key collate "C" as issue_key, ` + issueAskTotals + `
 			from asks a
 			where a.state = 'open'
 			  and a.issue_key collate "C" in (select key collate "C" from priority_page)
@@ -248,7 +248,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
 	       coalesce(n.spec_id::text, ''),
 	       ` + issueClaimColumns + `,
-	       case when i.closed_at is null then n.open_asks_total else 0 end,
+	       coalesce(case when i.closed_at is null then n.open_asks_total else n.daemon_asks_total end, 0),
 	       i.tasks_done, i.tasks_total, n.children_done, n.children_total,
 	       n.comp_owner_key, n.comp_mode, n.comp_reason, n.comp_ids, n.comp_unknown,
 	       ` + refs.IssueRepoColumnsOver(`n.res_repo`, `n.res_repo_too_deep`) + `,
@@ -261,7 +261,8 @@ func priorityPageAllQuery(source issueListingSource) string {
 		       p.priority as res_priority, p.priority_source as res_priority_source,
 		       p.repo as res_repo, p.repo_too_deep as res_repo_too_deep,
 		       p.spec_id,
-		       coalesce(open_asks.total, 0) as open_asks_total,
+		       open_asks.total as open_asks_total,
+		       open_asks.daemon_total as daemon_asks_total,
 		       coalesce(progress.children_done, 0) as children_done,
 		       coalesce(progress.children_total, 0) as children_total,
 		       comp.owner_key as comp_owner_key, comp.mode as comp_mode, comp.reason as comp_reason,
@@ -295,7 +296,7 @@ func priorityPageAllQuery(source issueListingSource) string {
 	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
 	       coalesce(n.spec_id::text, ''),
 	       ` + issueClaimColumns + `,
-	       case when i.closed_at is null then n.open_asks_total else 0 end,
+	       coalesce(case when i.closed_at is null then n.open_asks_total else n.daemon_asks_total end, 0),
 	       i.tasks_done, i.tasks_total, n.children_done, n.children_total,
 	       ` + issueComponentsColumns + `,
 	       ` + reads.values.repoColumns + `,
@@ -305,7 +306,8 @@ func priorityPageAllQuery(source issueListingSource) string {
 		select p.key, p.place, p.spec_id,
 		       coalesce(blockers.keys, '{}') as blockers_keys,
 		       ` + advSelect + `,
-		       coalesce(open_asks.total, 0) as open_asks_total,
+		       open_asks.total as open_asks_total,
+		       open_asks.daemon_total as daemon_asks_total,
 		       coalesce(progress.children_done, 0) as children_done,
 		       coalesce(progress.children_total, 0) as children_total
 		from priority_page p

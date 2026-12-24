@@ -972,9 +972,8 @@ A refusal of the controller's own claim is told to nobody. Its log lines are the
 A second refusal of the same claim at the same generation with the same SQLSTATE and constraint
 tells nobody, even after a restart. The architect acts only when the role stays stuck for more
 than one probe interval (`probe_interval_seconds`).
-The architect sends the claim and notice to the controller with the `legion` tool's `escalate`, as the notice says.
-The operator files the daemon defect, including the claim, its two log lines, SQLSTATE and constraint.
-The notice tells the operator where to find those lines.
+When reporting the daemon defect, include the claim, its two log lines, the SQLSTATE code and the constraint name.
+The notice says where to find the log lines.
 
 **When the memory guard of the controller's own pod ends one of the controller's programs**, the
 controller is told of that kill, as `memory-guard-kill on <PROJECT>`, under the project key as a
@@ -996,10 +995,10 @@ of a step, with no time window: once `launch_failure_limit` of them have fallen 
 however far apart, whatever ended them and whether or not the agent reached ready in between, it
 starts that worker no more and tells the architect once, with a `worker-restarts-stopped` notice. So
 a worker that never reaches ready, whose failures the hold below spaces about an hour apart, is
-stopped as surely as one that fails every minute. A new run of the step counts from none. That
-notice names the claim and the run, and the way on: the architect finds what ends the sessions,
-then escalates (the legion tool's `escalate`) so the controller retries the claim (`legion claims
-retry`). A retry starts the worker once more, but the failures already counted still count.
+stopped as surely as one that fails every minute. A new run of the step counts from none.
+The notice names the claim and the run. Fix the cause before an operator retries the claim with
+`legion claims retry --claim <token>`. A retry starts the worker once more but does not reset
+the failure count.
 Separately, a claim whose launches failed
 `launch_failure_limit` times within the hour is not launched again until the oldest of those
 failures is an hour old (the line `supervise: this claim's launches failed launch_failure_limit
@@ -1116,23 +1115,27 @@ state shows it too:
 legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, holdReason, heldFrom, architect, workers}'
 ```
 
-A failed phase worker's issue stays in its phase, and the failed claim's `state` is `failed` with
-its `failure` beside it until the workflow starts it again; a run whose restarts stopped is told
-to its architect (`worker-restarts-stopped`, above). `phase` is `held` only for a hold an earlier
-release made of a failure: `heldFrom` names the phase the hold took the issue out of, that hold is
-its architect's to retry or escalate, and `holdReason: "escalated"` means it went to the
-controller. A hold whose `holdReason` is `task-stopped` (its owner stopped its task, or a step
-failed with no earlier step of the type implementation to take its work back, which stops the
-task) or `children` (a parent waits, after its last step passed, for the issues beneath it, the roots that
+A phase worker's failure does not put the issue on hold. The claim's `state` is `failed`, with the
+`failure` beside it. If the daemon stops restarting the worker, it sends `worker-restarts-stopped`
+to the architect.
+
+If a task is held, `heldFrom` shows the phase it was in when the hold began. The architect can use
+`retry_or_escalate` on a held task. `holdReason: "escalated"` does not name the recipient. An explicit
+escalation goes to the architect of the immediate parent in Dispatch (`to: "parent"`) or opens a
+Dispatch ask for a person (`to: "person"`). It does not send a copy to the controller.
+A hold whose `holdReason` is `task-stopped` (its owner stopped its task, or a step failed with no
+earlier implementation step to take its work back) or `children` (a parent waits, after its last
+step passed, for the issues beneath it, the roots that
 rest on its approval or its open Dispatch children, and the refusal names which) is no failure,
 and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A hold whose `holdReason`
 is `plan-sinks` is no failure either: the issue's plan has two or more tasks and records no needs
 for any of them, and only a later version of the plan ends it (see `PLAN_SINKS_HELD` under the refused completions
-below). A root's
-architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
-notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
-controller relaunches the architect with `retry`, which keeps its session.
-When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
+below). When a root's architect fails (`architect.state` is `failed`), the daemon retries an
+eligible claim and logs a continuing stall. See [A tree does not move after a
+restart](#a-tree-does-not-move-after-a-restart), or [An acceptance waits and its architect says
+nothing](#an-acceptance-waits-and-its-architect-says-nothing) for a failure during acceptance.
+The controller's `retry` and the operator's `legion claims retry` remain available for manual
+recovery.
 A child's own architect
 that failed holds nothing and wakes no controller: the architect above it is told with a
 `worker-died` and takes the child's notices, and the child's next phase start starts it again.
@@ -1600,18 +1603,13 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
   When a tree's architect and its workers failed together, retry the architect first: the held
   workers are its to retry once it runs.
 
-- **`needsWorkflowStart`** (a failed phase worker, or a claim a close or a stop retired
-  while its tree runs, whatever its role): a failed worker's issue is held ([An issue is
-  held](#an-issue-is-held)), and the architect that owns the issue retries the phase or escalates
-  it to the controller; `legion claims retry` applies the same retry when the architect cannot, and
-  a `todo` on a held root releases the hold without either of them. A failed claim ignores `legion
-  claims resume` and `legion claims deliver`. A retired claim ignores those two as well. `legion
-  claims retry --claim <token>` reaches it as it reaches a failed one, and `legion claims retry
-  --failed` passes over it. A workflow start also relaunches it, for example a start of the phase
-  it owns — its architect's `retry_or_escalate` of a held phase, a transition into that phase, or a
-  tree close and re-admission — or, for an architect, a start of its issue's run: its tree's
-  admission for a root's, its child's first phase start for a child's own. Each relaunches the
-  session it kept, or a new one once supervise's `forgetSession` has dropped that.
+- **`needsWorkflowStart`** (a failed phase worker or a claim a close or stop retired while its
+  tree runs): use `legion claims retry` to restart the claim after fixing the cause.
+  If the task is held, its architect can also retry it with `retry_or_escalate`, and a `todo` on a held root releases the hold.
+  A failed or retired claim ignores `legion claims resume` and `legion claims deliver`.
+  `legion claims retry --claim <token>` can retry a retired claim, but `legion claims retry --failed` skips it.
+  A workflow start also relaunches a claim, for example when its phase starts or its tree is readmitted.
+  The claim resumes its session, or gets a new one if supervision has removed the old one.
 
 The list names only claims of trees that run — the trees `admission.trees` names, whether or not
 an issue of them holds a slot — and leaves out claims that
@@ -1709,6 +1707,7 @@ Each telling again writes one line to the daemon's log, `workflow: the owner of 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
 Where it fails at each start for a cause that stays, the architect above stops the child's task with `stop_task`; where the child's experiment's group runs the project's default steps, `stop_task` answers `PLAN_NOT_TAKEN`, and the architect above asks a person whether to park the child instead.
 A root architect that fails at its acceptance starts again in the same way. Its `worker-died` notice goes to the architect's own role, not to the controller.
+If the restart fails and the architect remains stalled, the daemon records that failure in its log. It does not open a Dispatch ask or move the issue to `backlog`.
 
 ## Which role made a commit
 

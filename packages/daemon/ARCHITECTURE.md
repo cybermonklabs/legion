@@ -230,6 +230,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
 
+- A decision the daemon cannot make is a Dispatch ask on the issue.
+  The workflow records the episode and queues its ask in one transaction. The outbox sends it independently of any controller.
+  A person's answer to an informational daemon ask does not release a workflow hold.
+  An architect escalates to a parent architect who owns the remedy or to a person who must decide.
+
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 
 - A repository's `.legion/roles/<role>.md` overlays or replaces a built-in role prompt but keeps its `Working with Legion` section.

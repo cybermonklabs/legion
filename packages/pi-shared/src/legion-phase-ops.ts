@@ -358,7 +358,7 @@ export const PHASE_OP_SENTENCES = {
   readRecord:
     "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
     "A held issue names in `heldFrom` the phase the hold took it out of, and in `holdReason` why it is held when its hold has a reason: " +
-    "`escalated` (its architect sent it to the controller), `task-stopped` (its owner stopped its task with stop_task), `children` (it " +
+    "`escalated` (its architect asked the parent architect or a person to act), `task-stopped` (its owner stopped its task with stop_task), `children` (it " +
     "waits, after its last step passed, for the issues beneath it, the roots that rest on its approval or its open Dispatch children) or " +
     "`plan-sinks` (its plan has two or more tasks and records no needs among them, and not one of them stands at its merge with " +
     "every other done, so no task of it would merge). A failed claim carries `failure`: the " +

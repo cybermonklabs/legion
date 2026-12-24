@@ -15,8 +15,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"most 10 parties that get the comment delivered, those the body names outside code included) deliver the " +
 			"comment in delivery's mode (btw, aside or steer, the default), and a suggestion " +
 			"replace_with proposes text for its anchored quote. A reply to a resolved thread reopens it, unless the root " +
-			"is a decided suggestion. A closed issue takes a comment but refuses a suggestion, 409 ISSUE_CLOSED; a " +
-			"reply to a deleted comment is 409 POST_DELETED, a withdrawn post taking no new text. Answers " +
+			"is a decided suggestion. A closed issue takes ordinary comments but refuses a suggestion with 409 ISSUE_CLOSED. " +
+			"Only a person acting without a session may reply to the verified daemon's ask on a closed issue. " +
+			"A reply to an open daemon ask leaves its turn with the person. " +
+			"A reply to a deleted comment returns 409 POST_DELETED. Answers " +
 			"201 the comment with ask_waiting_on and advice beside it; a repeat under its Idempotency-Key answers the " +
 			"comment as it stands, its owed mentions sent again. 400 INVALID_COMMENT, MENTION_INPUT or TURN_REQUIRES_ASK " +
 			"for a comment it refuses, 400 CAP_EXCEEDED past a bound, 409 ROUTE_CHANGED when the issue's route moves under " +

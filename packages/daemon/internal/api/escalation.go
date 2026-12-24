@@ -8,49 +8,86 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/escalation"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type EscalateRequest struct {
-	GrantID   string `json:"grantId"`
-	RequestID string `json:"requestId"`
-	Reason    string `json:"reason"`
+	GrantID   string                  `json:"grantId"`
+	RequestID string                  `json:"requestId"`
+	Reason    string                  `json:"reason"`
+	To        intake.EscalationTarget `json:"to"`
 }
-
-const escalationSource = "architect-escalation"
 
 func (s *server) escalate(w http.ResponseWriter, r *http.Request) {
 	var req EscalateRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
-		field{"grantId", req.GrantID}, field{"requestId", req.RequestID}, field{"reason", req.Reason}) {
+		field{"grantId", req.GrantID}, field{"requestId", req.RequestID}, field{"reason", req.Reason}, field{"to", string(req.To)}) {
 		return
 	}
 	if !validUUID(req.RequestID) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_REQUEST_ID", "requestId must be a UUID")
 		return
 	}
+	if !req.To.Valid() {
+		s.writeRefusal(w, r, intake.InvalidEscalationTarget())
+		return
+	}
 	grant, ok := s.architectGrant(w, r, req.GrantID)
 	if !ok {
 		return
 	}
-	recorded, owned, err := s.ownedIssue(r.Context(), grant.Issue, grant.Claim)
-	if s.notOwned(w, r, recorded, owned, err) || s.notRecorded(w, r, recorded) {
+	if s.pool == nil || s.records == nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read issue tree membership")
 		return
 	}
-	row, err := record.NewOutboxRow(grant.Issue, record.ControllerNotice{Kind: record.ArchitectEscalationNotice,
-		Role: claim.RoleArchitect, Reason: req.Reason}, s.now().UTC())
+	parent := s.escalationParent(r.Context(), req.To, grant.Issue)
+	var recorded *record.Issue
+	var owned bool
+	var refusal *intake.Refusal
+	var readErr error
+	now := s.now().UTC()
+	err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if recorded, readErr = s.records.Issue(ctx, tx, grant.Issue); readErr != nil || recorded == nil {
+			return readErr
+		}
+		var owner claim.Token
+		owner, readErr = record.OwnerClaim(*recorded)
+		owned = owner == grant.Claim
+		if readErr != nil || !owned {
+			return readErr
+		}
+		var err error
+		_, refusal, err = escalation.Route(ctx, tx, s.records, escalation.Request{Issue: recorded, By: grant.Claim,
+			To: req.To, Reason: req.Reason, RequestID: strings.ToLower(req.RequestID), Hold: recorded.Hold, Parent: parent}, now)
+		return err
+	})
+	if readErr != nil {
+		s.notOwned(w, r, recorded, owned, readErr)
+		return
+	}
 	if err != nil {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ESCALATION", err.Error())
+		s.logRequestFailure(r, err, "api: queue an architect's escalation", "issue", grant.Issue)
+		s.writeFailure(w, r, http.StatusInternalServerError, "ESCALATION_UNAVAILABLE", "could not queue the escalation")
 		return
 	}
-	request := string(grant.Claim) + ":" + strings.ToLower(req.RequestID)
-	if err := s.enqueueOnce(r.Context(), escalationSource, request, row); err != nil {
-		s.logRequestFailure(r, err, "api: queue an architect's escalation to the controller", "issue", grant.Issue)
-		s.writeFailure(w, r, http.StatusInternalServerError, "ESCALATION_UNAVAILABLE", "could not queue the escalation to the controller")
+	if s.notOwned(w, r, recorded, owned, nil) || s.notRecorded(w, r, recorded) {
+		return
+	}
+	if refusal != nil {
+		s.writeRefusal(w, r, refusal)
 		return
 	}
 	s.writeAnswer(w, r, AnswerEmptyObject, http.StatusOK, EmptyResponse{})
+}
+
+func (s *server) escalationParent(ctx context.Context, to intake.EscalationTarget, issue string) intake.EscalationCustody {
+	if to != intake.EscalationParent {
+		return intake.EscalationCustody{}
+	}
+	return escalation.ResolveParent(ctx, s.dispatch, s.dispatchProject, issue)
 }
 
 func (s *server) enqueueOnce(ctx context.Context, source, request string, row record.OutboxRow) error {

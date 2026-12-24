@@ -22,15 +22,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 var idleRigControllerListenerEnv = []string{
@@ -140,32 +137,27 @@ func (r *idleWakeRig) controllerNoticeTopic() string {
 func (r *idleWakeRig) holdIssue(issue idleRigIssue) {
 	r.t.Helper()
 	ctx := context.Background()
-	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		stored, err := records.Issue(ctx, tx, issue.key)
 		if err != nil || stored == nil {
 			return fmt.Errorf("read %s: %+v, %w", issue.key, stored, err)
 		}
-		stored.Hold = &record.Hold{From: stored.Phase}
-		_, err = recordtest.SeedAt(ctx, tx, records, *stored, phase.Held)
-		return err
+		from := stored.Phase
+		stored.Hold = &record.Hold{From: from, Reason: record.HoldEscalated}
+		if _, err := recordtest.SeedAt(ctx, tx, records, *stored, phase.Held); err != nil {
+			return err
+		}
+		row, err := record.NewOutboxRow(issue.key, record.ControllerNotice{
+			Kind: "held", Phase: from, Reason: string(record.HoldEscalated),
+			Escalation: "the controller rig's architect hands the hold on",
+		}, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		return records.Enqueue(ctx, tx, row)
 	}); err != nil {
-		r.t.Fatalf("hold %s as an earlier release's failed claim held it: %v", issue.key, err)
-	}
-	var held string
-	if err := r.pool.QueryRow(ctx, "select phase from issues where key = $1", issue.key).Scan(&held); err != nil || held != string(phase.Held) {
-		r.t.Fatalf("%s stands in %q after the seeded hold (%v), want held", issue.key, held, err)
-	}
-	result, err := intake.ApplyFact(ctx, r.pool, "api", "controller-rig-escalated-"+issue.key,
-		intake.RetryOrEscalate{Issue: issue.key, Decision: intake.EscalateDecision, Reason: "the controller rig's architect hands the hold on"}, engine)
-	if err != nil || result.Refusal != nil {
-		r.t.Fatalf("escalate the hold of %s = %+v, %v; want the escalation applied", issue.key, result.Refusal, err)
-	}
-	var reason string
-	if err := r.pool.QueryRow(context.Background(), "select phase, coalesce(hold_reason, '') from issues where key = $1", issue.key).Scan(&held, &reason); err != nil ||
-		held != string(phase.Held) || reason != string(record.HoldEscalated) {
-		r.t.Fatalf("%s stands in %q held for %q after its architect's escalation (%v), want held for %q", issue.key, held, reason, err, record.HoldEscalated)
+		r.t.Fatalf("seed the retained controller notice of %s: %v", issue.key, err)
 	}
 }
 

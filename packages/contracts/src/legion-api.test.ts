@@ -1557,7 +1557,8 @@ test("every request the plugin sends parses and names its required fields", () =
       {
         grantId: "grant-208",
         requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
-        reason: "needs controller triage",
+        reason: "the deployment grant was refused",
+        to: "person",
       },
     ],
     [
@@ -1660,6 +1661,58 @@ test("every request the plugin sends parses and names its required fields", () =
       schema.safeParse(missing).success,
       `${name} refuses a missing required field`
     ).toBeFalse();
+  }
+});
+
+test("an escalation rejects empty required fields and a request id that is no UUID", () => {
+  const request = {
+    grantId: "grant-208",
+    requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
+    reason: "the deployment grant was refused",
+    to: "person",
+  };
+  for (const field of ["grantId", "requestId", "reason", "to"] as const) {
+    expect(LegionEscalateRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
+  }
+  expect(
+    LegionEscalateRequest.safeParse({ ...request, requestId: "escalation-1" }).success
+  ).toBeFalse();
+  expect(LegionEscalateRequest.safeParse({ ...request, issue: "LEGION-208" }).success).toBeFalse();
+});
+
+test("escalation wire requests preserve each destination and refuse a missing or invalid to", () => {
+  const direct = {
+    grantId: "grant-208",
+    requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
+    reason: "the deployment grant was refused",
+  };
+  const held = { grantId: "grant-208", issue: "LEGION-209", decision: "escalate" as const };
+  for (const [schema, body] of [
+    [LegionEscalateRequest, direct],
+    [LegionPhaseRetryRequest, held],
+  ] as const) {
+    for (const to of ["parent", "person"] as const) {
+      const request = { ...body, to };
+      expect(schema.parse(request)).toEqual(request);
+    }
+    expect(schema.safeParse(body).success).toBeFalse();
+    for (const to of ["implementing", "controller", "operator", " Parent ", "", null, 1]) {
+      expect(schema.safeParse({ ...body, to }).success).toBeFalse();
+    }
+  }
+});
+
+test("a phase retry preserves the request with no destination and refuses a destination", () => {
+  const request = {
+    grantId: "grant-208",
+    issue: "LEGION-209",
+    decision: "retry" as const,
+    reason: "the node is ready again",
+    task: "b",
+  };
+  expect(LegionPhaseRetryRequest.parse(request)).toEqual(request);
+  for (const to of ["parent", "person", "operator", ""]) {
+    expect(LegionPhaseRetryRequest.safeParse({ ...request, to }).success).toBeFalse();
   }
 });
 

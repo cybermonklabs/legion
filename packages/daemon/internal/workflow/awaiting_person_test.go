@@ -176,6 +176,45 @@ func TestOnlyAPersonsActAfterTheWaitBeganAnswersIt(t *testing.T) {
 	}
 }
 
+func TestAnAnswerOrReplyToADaemonAskDoesNotResumeAnotherWait(t *testing.T) {
+	t.Parallel()
+	const daemonAsk = "a0000000-0000-8000-8000-000000000003"
+	const ordinaryAsk = "a0000000-0000-4000-8000-000000000004"
+	for _, tc := range []struct {
+		name string
+		fact intake.Fact
+	}{
+		{"answer", intake.DispatchAskClosed{Key: "LEGION-208", Ask: daemonAsk, Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: askSeq(8)}},
+		{"resolution", intake.DispatchAskClosed{Key: "LEGION-208", Ask: daemonAsk, Kind: record.AskQuestion, State: "resolved", Actor: askPerson, Mark: askSeq(8)}},
+		{"reply", intake.DispatchAskReply{Key: "LEGION-208", Ask: daemonAsk, WaitingOn: "agent", Actor: askPerson, Mark: askSeq(8)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, apply := askRig(t)
+			seedAt(t, pool, awaitingRoot(3), phase.AwaitingPerson)
+			seedQuestion(t, pool, "ask-q", 4)
+			apply("response-before-opening", tc.fact)
+			apply("late-opening", intake.DispatchAskOpened{Key: "LEGION-208", Ask: daemonAsk, Kind: record.AskQuestion,
+				AuthorSession: dispatch.DaemonSession("LEGION"), Mark: askSeq(2)})
+			root := recordedRoot(t, pool)
+			if !root.AwaitingPerson() || root.Awaiting.AnsweredAt != nil {
+				t.Fatalf("a response to a daemon ask changed the wait: %+v", root.Awaiting)
+			}
+			row := mirroredAsk(t, pool, daemonAsk)
+			if row == nil || max(row.PersonAnswerSeq, row.PersonSeq) != 8 {
+				t.Fatalf("the daemon response is not mirrored: %+v", row)
+			}
+			if by, ask, answered := answeredSince(*root.Awaiting, []record.RootAsk{*row}, nil); answered {
+				t.Fatalf("reconciliation treated the daemon response as an answer by %s on %s", by, ask)
+			}
+			apply("ordinary-answer", intake.DispatchAskClosed{Key: "LEGION-208", Ask: ordinaryAsk, Kind: record.AskQuestion, State: "answered",
+				Actor: askPerson, Mark: askSeq(9)})
+			if root := recordedRoot(t, pool); root.Awaiting == nil || root.Awaiting.AnsweredAt == nil || root.Awaiting.AnsweredDetail != ordinaryAsk {
+				t.Fatalf("an ordinary answer should still answer the wait: %+v", root.Awaiting)
+			}
+		})
+	}
+}
+
 func TestAnItemLeavingThePersonMovesTheWait(t *testing.T) {
 	t.Parallel()
 	pool, apply := askRig(t)

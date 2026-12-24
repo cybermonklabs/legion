@@ -949,6 +949,10 @@ func (r *mergeReadRig) toldWhatTheRecordLacks() string {
 	if len(reasons) != 1 || !strings.Contains(reasons[0], "acme/widgets#70") || !strings.Contains(reasons[0], "lacks its base and final head") {
 		r.t.Fatalf("the merge-unread notices = %q, want one that names acme/widgets#70 and the base and final head its record lacks", reasons)
 	}
+	var asks int
+	if err := r.pool.QueryRow(r.ctx, "select count(*) from outbox where kind = 'person_ask'").Scan(&asks); err != nil || asks != 0 {
+		r.t.Fatalf("person asks after the unread merge = %d, %v; want none", asks, err)
+	}
 	return reasons[0]
 }
 

@@ -150,6 +150,9 @@ func (a RootAsk) GateRequestOf(gateArtifacts ...string) bool {
 }
 
 func (a RootAsk) PersonActSeq(gateArtifacts ...string) int64 {
+	if DaemonPersonAsk(a.Ask) {
+		return 0
+	}
 	if a.GateRequestOf(gateArtifacts...) {
 		return a.PersonSeq
 	}

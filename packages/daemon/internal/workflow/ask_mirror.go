@@ -134,7 +134,7 @@ func (e *Engine) dispatchAskOpened(ctx context.Context, tx pgx.Tx, fact intake.D
 		return intake.Result{}, err
 	}
 	byTree := false
-	if fact.AuthorSession != "" {
+	if fact.AuthorSession != "" && !record.DaemonPersonAsk(fact.Ask) {
 		if byTree, err = e.store.SessionClaimsTree(ctx, tx, root.Tree, fact.AuthorSession); err != nil {
 			return intake.Result{}, err
 		}
@@ -167,7 +167,7 @@ func (e *Engine) dispatchAskClosed(ctx context.Context, tx pgx.Tx, fact intake.D
 	if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.closeAsk(ctx, tx, fact); err != nil || !record.RelaysAskAnswer(fact.Kind) {
+	if err := e.closeAsk(ctx, tx, fact); err != nil || record.DaemonPersonAsk(fact.Ask) || !record.RelaysAskAnswer(fact.Kind) {
 		return intake.Result{}, err
 	}
 	row, err := e.store.RootAsk(ctx, tx, fact.Key, fact.Ask)
@@ -201,7 +201,7 @@ func (e *Engine) closeAsk(ctx context.Context, tx pgx.Tx, fact intake.DispatchAs
 	answer, other := personAct(fact)
 	before, after, err := e.mirrorAsk(ctx, tx, *root, fact.Ask, askChange{seq: fact.Mark.Seq, kind: fact.Kind, artifact: fact.Artifact,
 		state: askClosed, closer: closer, answer: answer, other: other, decline: fact.Decline})
-	if err != nil {
+	if err != nil || record.DaemonPersonAsk(fact.Ask) {
 		return err
 	}
 	answers, err := e.answersWait(ctx, tx, *root, after, answer, other)
@@ -237,7 +237,7 @@ func (e *Engine) closer(ctx context.Context, tx pgx.Tx, root record.Issue, actor
 }
 
 func (e *Engine) dispatchAskReply(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskReply) (intake.Result, error) {
-	if err := e.replyToAsk(ctx, tx, fact); err != nil || fact.WaitingOn == "human" {
+	if err := e.replyToAsk(ctx, tx, fact); err != nil || record.DaemonPersonAsk(fact.Ask) || fact.WaitingOn == "human" {
 		return intake.Result{}, err
 	}
 	ref := itemRef(fact.Key, "ask", fact.Ask)
@@ -265,7 +265,7 @@ func (e *Engine) replyToAsk(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 		change.state, change.turn = askClosed, "human"
 	}
 	before, after, err := e.mirrorAsk(ctx, tx, *root, fact.Ask, change)
-	if err != nil {
+	if err != nil || record.DaemonPersonAsk(fact.Ask) {
 		return err
 	}
 	answers, err := e.answersWait(ctx, tx, *root, after, answer, other)

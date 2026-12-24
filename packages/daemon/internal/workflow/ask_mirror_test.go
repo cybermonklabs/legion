@@ -515,3 +515,21 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestADaemonAskResponseIsNotRelayedAsAParkedDecision(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedAt(t, pool, parkedAskRoot(), phase.Done)
+	apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+	const daemonAsk = "a0000000-0000-8000-8000-000000000003"
+	const ordinaryAsk = "a0000000-0000-4000-8000-000000000004"
+	apply("daemon-answer", intake.DispatchAskClosed{Key: "LEGION-208", Ask: daemonAsk, Kind: record.AskQuestion,
+		State: "answered", Actor: askPerson, Mark: askSeq(5)})
+	apply("daemon-reply", intake.DispatchAskReply{Key: "LEGION-208", Ask: daemonAsk, Actor: askPerson, Mark: askSeq(6)})
+	apply("ordinary-answer", intake.DispatchAskClosed{Key: "LEGION-208", Ask: ordinaryAsk, Kind: record.AskQuestion,
+		State: "answered", Actor: askPerson, Mark: askSeq(7)})
+	want := []string{"ask-answered dispatch://LEGION-208/ask/" + ordinaryAsk}
+	if got := parkedDecisionRefs(t, pool); !slices.Equal(got, want) {
+		t.Fatalf("parked decisions = %q, want only the ordinary ask response %q", got, want)
+	}
+}

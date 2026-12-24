@@ -89,7 +89,7 @@ func TestAFailedClaimsHoldReleasesItsTaskAndTheOtherGoesOn(t *testing.T) {
 
 	heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer-2").Claim)
 	assertHeld(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), "")
-	mustTake(t, "the escalation of the one held task", apply("escalate", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "b keeps failing"}))
+	mustTake(t, "the escalation of the one held task", apply("escalate", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, To: intake.EscalationPerson, Reason: "b keeps failing"}))
 	assertHeld(t, tasksOf(t, pool, engine, root.Key), "b", stepPlace(2), record.HoldEscalated)
 	held := noticesOfKind(t, pool, root.Key, "held")
 	if last := held[len(held)-1]; last.Reason != string(record.HoldEscalated) || last.Escalation != "b keeps failing" || last.Summary != "task b, step 2" {
@@ -153,7 +153,7 @@ func TestAFailedClaimsHoldOfThePlansOneTaskIsReleasedAndNamesIt(t *testing.T) {
 	}
 
 	heldByFailure(t, pool, engine, root.Key, claim.RoleReviewer, failedClaimOf(t, root.Key, claim.RoleReviewer, "reviewer").Claim)
-	mustTake(t, "the escalation of a", apply("escalate-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, Reason: "a keeps failing"}))
+	mustTake(t, "the escalation of a", apply("escalate-a", intake.RetryOrEscalate{Issue: root.Key, Decision: intake.EscalateDecision, To: intake.EscalationPerson, Reason: "a keeps failing"}))
 	assertHeld(t, tasksOf(t, pool, engine, root.Key), "a", stepPlace(2), record.HoldEscalated)
 	held := noticesOfKind(t, pool, root.Key, "held")
 	if len(held) != 1 || held[0].Phase != phase.Reviewing || held[0].Reason != string(record.HoldEscalated) || held[0].Escalation != "a keeps failing" ||

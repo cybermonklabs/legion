@@ -77,6 +77,11 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
+  A project's Legion daemon can open a question on its closed issue through version 2 with its own verified `legion-status` broker token.
+  The request omits the anchor and recipient override. A person acting without a session can answer, resolve or reply to the ask.
+  An open daemon ask stays in the Inbox and open-ask counts after closure. A reply leaves the turn with the person.
+  The reserved version 8 ask identifier records the creation authority. Dispatch checks the original `ask.opened` actor because the current asker can change.
+  With an `Idempotency-Key`, that identifier also finds the original ask after the cached answer expires.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Dispatch writes two kinds of row there: the version row of each migration it applies, and at each boot each project's visibility, which the views every tailnet member reads keep private projects' rows out by.
@@ -179,6 +184,9 @@ The three share one module, which pins their dependency versions, and one image;
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.
 
 ## Build and deploy
+
+- Roll out Dispatch to every receiver before the Legion daemon starts sending person asks.
+  An old receiver can withdraw them on a closed issue.
 
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -930,6 +931,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.status(ctx, row, value)
 	case record.MessagePost:
 		return r.message(ctx, row, value)
+	case record.PersonAsk:
+		return r.openPersonAsk(ctx, row.Issue, value)
 	case record.ClaimRelease:
 		return r.releaseClaim(ctx, row, value)
 	case record.Notice:
@@ -1625,6 +1628,26 @@ func (r *outbox) publishGatedSteps(ctx context.Context, payload record.GatedStep
 	return nil
 }
 
+func (r *outbox) openPersonAsk(ctx context.Context, issue string, ask record.PersonAsk) error {
+	writer, ok := r.dispatch.(interface {
+		OpenAsk(context.Context, string, dispatch.AskWrite, string) (string, error)
+	})
+	if !ok {
+		return errors.New("person ask executor has no Dispatch ask client")
+	}
+	key := fmt.Sprintf("legion-person-ask-%x", sha256.Sum256([]byte(issue+"\x00"+ask.Episode)))
+	_, err := writer.OpenAsk(ctx, issue, dispatch.AskWrite{
+		Question: ask.Question, Options: ask.Options, Urgency: ask.Urgency,
+	}, key)
+	if dispatch.VerdictOf(err) == dispatch.Committed {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open a Dispatch ask on %s: %w", issue, err)
+	}
+	return nil
+}
+
 func (r *outbox) publishProjectController(ctx context.Context, project string) error {
 	if r.putProjectController == nil {
 		return errors.New("project controller publication requires a broker-enabled Dispatch client")
@@ -1980,6 +2003,9 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	}
 	if r.supervisor == nil {
 		return errors.New("notice executor has no claim supervisor")
+	}
+	if payload.Kind == record.ParentEscalationNotice {
+		return r.deliverParentEscalation(ctx, row, payload)
 	}
 	issue, tree, recomposed, err := r.readNoticeTree(ctx, row, payload)
 	if errors.Is(err, errNoticeRowGone) {

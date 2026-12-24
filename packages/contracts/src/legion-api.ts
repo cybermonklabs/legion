@@ -2058,18 +2058,30 @@ export const LegionPhaseBackwardRequest = z.strictObject({
   task: nonEmptyString.optional(),
 });
 
-export const LegionPhaseRetryRequest = z.strictObject({
-  grantId: nonEmptyString,
-  issue: nonEmptyString,
-  decision: z.enum(["retry", "escalate"]),
-  reason: nonEmptyString.optional(),
-  task: nonEmptyString.optional(),
-});
+const escalationDestination = z.enum(["parent", "person"]);
+export const LegionPhaseRetryRequest = z
+  .strictObject({
+    grantId: nonEmptyString,
+    issue: nonEmptyString,
+    decision: z.enum(["retry", "escalate"]),
+    reason: nonEmptyString.optional(),
+    task: nonEmptyString.optional(),
+    to: escalationDestination.optional(),
+  })
+  .refine(({ decision, to }) => decision !== "escalate" || to !== undefined, {
+    path: ["to"],
+    error: "Escalation requires to.",
+  })
+  .refine(({ decision, to }) => decision !== "retry" || to === undefined, {
+    path: ["to"],
+    error: "Retry does not accept to.",
+  });
 
 export const LegionEscalateRequest = z.strictObject({
   grantId: nonEmptyString,
   requestId: z.uuid(),
   reason: nonEmptyString,
+  to: escalationDestination,
 });
 
 export const LegionStallStoppedRequest = z.strictObject({

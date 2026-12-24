@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -369,8 +371,8 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
 			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
 		}
-		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
-			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
+		if strings.Contains(died[0].Reason, "ask whether to park") || strings.Contains(died[0].Reason, "backlog") {
+			t.Fatalf("failure %d told %q, want no park request or backlog order", n, died[0].Reason)
 		}
 		if got := died[0].Failure; got == nil || got.Cause != "died" || got.Detail != "the launch failed" {
 			t.Fatalf("failure %d carried %+v, want the structured launch failure", n, got)
@@ -392,7 +394,7 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		t.Fatalf("two failures in a row queued the architect starts %+v, want the one the first queued", starts)
 	}
 	died := noticesOf(t, pool, root.Key, "worker-died")
-	want := "and a start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park " + root.Key + "."
+	want := "and a start of it is queued already."
 	if len(died) != 2 || !strings.Contains(died[1].Reason, want) {
 		t.Fatalf("the failure with its start queued told %+v, want a second worker-died that says %q", died, want)
 	}
@@ -404,6 +406,121 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	if copies := outboxStrings(t, pool, `select payload->>'kind' from outbox where issue = $1
 		and kind = 'controller_notice' and payload->>'kind' = 'worker-died'`, root.Key); len(copies) != 0 {
 		t.Fatalf("failures with a queued restart told the controller %+v, want no copy", copies)
+	}
+	if strings.Contains(died[1].Reason, "ask whether to park") {
+		t.Fatalf("worker-died asks the architect to park the root: %q", died[1].Reason)
+	}
+}
+
+type acceptanceRestartSpecs struct{}
+
+func (acceptanceRestartSpecs) SpawnSpec(context.Context, supervise.Claim) (runtime.SpawnSpec, error) {
+	return runtime.SpawnSpec{}, nil
+}
+
+func TestARootAcceptanceExhaustingItsRestartBudgetDoesNotAsk(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	root := acceptingRoot(t, pool)
+	engine := stepEngine(nil)
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	token, err := record.OwnerClaim(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}
+	c := supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: root.Key,
+		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: root.TreeRun(), State: supervise.StateFailed, LastStartRow: 1}
+	c, err = st.AdmitClaim(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readClaim := func() supervise.Claim {
+		t.Helper()
+		current, found, err := st.ReadClaim(ctx, token)
+		if err != nil || !found {
+			t.Fatalf("read the architect claim: found=%t, error=%v", found, err)
+		}
+		return current
+	}
+	fail := func(c supervise.Claim) intake.ClaimFailed {
+		t.Helper()
+		c.State, c.Locator, c.FailureCause = supervise.StateFailed, nil, supervise.CauseDied
+		c.Failure = "the process kept dying"
+		c.Budgets = supervise.Budgets{Deaths: limits.LaunchFailures}
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		return intake.ClaimFailedOf(c, limits)
+	}
+	assertNoAsk := func() {
+		t.Helper()
+		asks := outboxStrings(t, pool, `select payload->>'question' from outbox where issue = $1 and kind = 'person_ask'`, root.Key)
+		if len(asks) != 0 {
+			t.Fatalf("park asks = %q, want none", asks)
+		}
+	}
+	retry := func(c supervise.Claim) supervise.Claim {
+		t.Helper()
+		var rowID int64
+		for _, row := range issueOutboxOf(t, pool, root.Key, "supervise") {
+			if request := decodeSupervise(t, row); request.Op == "start" && request.Role == claim.RoleArchitect {
+				if rowID != 0 {
+					t.Fatal("more than one restart was queued")
+				}
+				rowID = row.id
+			}
+		}
+		if rowID == 0 {
+			t.Fatal("no acceptance restart was queued")
+		}
+		retryCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		machine, err := supervise.NewMachine(retryCtx, supervise.Deps{
+			Runtime: fake.NewRuntime(), Store: st, Conns: fake.NewConns(), Specs: acceptanceRestartSpecs{}, Clock: supervise.RealClock{},
+			Limits: limits, Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 3,
+				RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+			PluginContract: 1, RefreshGate: supervise.NewRefreshGate(0),
+		}, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := machine.StartedBy(retryCtx, rowID, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := machine.Handle(retryCtx, supervise.RequestRetry{Claim: token}); err != nil {
+			t.Fatal(err)
+		}
+		machine.Wait()
+		current := machine.Claim()
+		if current.LastStartRow != rowID || current.Generation <= c.Generation || current.State == supervise.StateFailed {
+			t.Fatalf("the accepted start left the claim at %+v, want a new launch from row %d", current, rowID)
+		}
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			return engine.store.FinishLeasedOutbox(ctx, tx, rowID, "")
+		})
+		return current
+	}
+
+	first := fail(c)
+	applyOwned(t, pool, engine, "initial-terminal-failure", first)
+	assertNoAsk()
+	applyOwned(t, pool, engine, "retry-before-start", first)
+	assertNoAsk()
+	second := fail(retry(readClaim()))
+	applyOwned(t, pool, engine, "stale-terminal-failure", first)
+	assertNoAsk()
+	applyOwned(t, pool, engine, "exhausted-accepted-restart", second)
+	assertNoAsk()
+	applyOwned(t, pool, engine, "exhausted-another-accepted-restart", fail(retry(readClaim())))
+	assertNoAsk()
+	if at := issueAt(t, pool, root.Key); at != phase.Accepting {
+		t.Fatalf("park ask moved acceptance to %s", at)
 	}
 }
 

@@ -164,7 +164,7 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	var people []string
-	ask, advice, suggestions, ok := s.openAsk(w, r, owner, input, nil, &people)
+	ask, advice, suggestions, ok := s.openAsk(w, r, owner, input, nil, &people, false)
 	if !ok {
 		return
 	}
@@ -192,7 +192,7 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 }
 
 func (s *server) openAsk(
-	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string,
+	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack, people *[]string, provedDaemon bool,
 ) (model.Ask, *writeAdvice, *displaymodel.Suggestions, bool) {
 	for index := range input.Options {
 		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
@@ -260,15 +260,45 @@ func (s *server) openAsk(
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	status, err := s.requireOpenOwnerStatus(r.Context(), tx, owner)
+	write := refusedWhenClosed
+	if provedDaemon {
+		write = takenWhenClosed
+	}
+	status, err := s.lockOwnerForWrite(r.Context(), tx, owner, write)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
 	var ask model.Ask
 	var issueSpec *string
-	if err := tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).
-		Scan(&ask.ID, &ask.CreatedAt, &issueSpec); err != nil {
+	if provedDaemon {
+		claim, _ := r.Context().Value(requestKeyClaimKey{}).(requestKeyClaim)
+		ask.ID, err = newDaemonAskID(*owner.IssueKey, claim.key)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, nil, nil, false
+		}
+		if claim.key != "" {
+			opened, err := askOpenedByIssueDaemon(r.Context(), tx, *owner.IssueKey, ask.ID)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return model.Ask{}, nil, nil, false
+			}
+			if opened {
+				if err := readBack.read(r.Context(), tx, ask.ID); err != nil {
+					s.writeHandlerError(w, r, err)
+					return model.Ask{}, nil, nil, false
+				}
+				return ask, nil, nil, true
+			}
+		}
+		err = tx.QueryRow(r.Context(), `select now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).
+			Scan(&ask.CreatedAt, &issueSpec)
+	} else {
+		err = tx.QueryRow(r.Context(), `select gen_random_uuid()::text, now(), `+refs.IssueSpec(`$1::text`), owner.IssueKey).
+			Scan(&ask.ID, &ask.CreatedAt, &issueSpec)
+	}
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
@@ -872,7 +902,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 				`+inboxsql.AskedOfPersonExpression+` as waiting_on_person
 			from mine a`+inboxsql.AskedOfPersonJoins+`
 			`+refs.IssuePriorityJoin+inboxsql.LastReplyJoin+`
-			where `+inboxsql.AskOpenOf("a")+` and (i.key is null or i.closed_at is null)
+			where `+inboxsql.InboxOpenAsk+`
 		)
 		select
 			`+clock+`,

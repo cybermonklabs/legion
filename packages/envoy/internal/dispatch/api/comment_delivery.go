@@ -716,12 +716,16 @@ type commentReplyPlan struct {
 }
 
 func (s *server) planCommentReply(
-	ctx context.Context, tx pgx.Tx, who model.Actor, comment model.Comment, body string, replyToBlock, quote *string, occurrence *int,
+	ctx context.Context, tx pgx.Tx, who model.Actor, comment model.Comment, ownerOpen bool, body string, replyToBlock, quote *string, occurrence *int,
 ) (commentReplyPlan, error) {
 	var plan commentReplyPlan
 	var err error
 	owner := ownerOf(comment.IssueKey, comment.ArtifactID)
 	if plan.thread, err = s.threadHeadOf(ctx, tx, owner, comment); err != nil {
+		plan.refusal, err = deferredRefusal(err)
+		return plan, err
+	}
+	if err := refuseAgentReplyToClosedDaemonAsk(ctx, tx, ownerOpen, owner, plan.thread.AskID, who); err != nil {
 		plan.refusal, err = deferredRefusal(err)
 		return plan, err
 	}
@@ -825,7 +829,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	defer tx.Rollback(r.Context())
-	comment, err := s.lockedCommentAllowingClosed(r.Context(), tx, r.PathValue("id"))
+	comment, ownerOpen, err := s.lockedCommentAndOwnerState(r.Context(), tx, r.PathValue("id"))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, r, apicode.CommentNotFound, "comment not found")
@@ -840,7 +844,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	var plan commentReplyPlan
 	if input.Body != nil {
-		if plan, err = s.planCommentReply(r.Context(), tx, actor, comment, *input.Body, input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
+		if plan, err = s.planCommentReply(r.Context(), tx, actor, comment, ownerOpen, *input.Body, input.ReplyToBlock, input.Quote, input.Occurrence); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

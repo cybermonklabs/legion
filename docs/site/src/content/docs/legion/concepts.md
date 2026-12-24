@@ -88,11 +88,9 @@ without a controller until someone runs the command again.
 Under `controller: daemon` the daemon launches it and relaunches it when it dies, as a pod in the
 cluster or a pane under tmux.
 A person reaches it through Dispatch.
-The daemon wakes it when something needs a judgment no tree owns:
-
-- a `triage` issue labelled `legion` by an agent session, to admit, park or leave to you (a
-  person's label is queued by the daemon: the issue moves to `todo` without the controller);
-- a tree its own architect escalated, or one whose architect ran out of launches.
+The daemon wakes it about a `triage` issue an agent labelled `legion`, so it can admit the issue, park it or leave it to a person.
+A person's label moves the issue to `todo` without the controller.
+The controller also receives [late check failures and unread merge outcomes](#what-changes-a-check-and-who-else-closes-an-issue).
 
 The daemon also wakes it when an admission slot frees and on a timer, every
 `controller_wake_interval_seconds` (an hour by default), and on its first turn of each UTC day the
@@ -1275,8 +1273,8 @@ its default branch lacks, and no pull request of it is open. Every other held ro
 its workflow or a person.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
-A `fail` recorded later on an issue that Legion closed by its checks sends the controller one
-notice, `closed-check-failed`.
+If an agreed check records a `fail` after Legion closed the issue on its checks, the daemon sends the controller one `closed-check-failed` notice.
+The issue stays closed, and the daemon does not open an ask.
 
 **New work on a merged issue.**
 A request for new work on a closed issue whose work merged starts one next change of it, never a
@@ -1303,6 +1301,7 @@ that the work is done.
 Where the record shows no merge, Legion first looks for one: in the issue's links, in its checks'
 results in Dispatch, and on GitHub.
 Where it finds none, it starts nothing and tells the controller (`merge-unread`).
+The first controller tick of each later UTC day repeats the notice while the request still waits.
 A person then ends the wait in one of two ways.
 They link the merged pull request to the issue (`dispatch issue-update --external-links`).
 A link counts only in the issue's own repository, or in the one Dispatch resolves it to.
@@ -1494,13 +1493,27 @@ closes one hour later, so that a finding the retro sent at its end still wakes t
 The daemon counts what goes wrong with each agent: launches that fail, deaths while it had work
 outstanding, prompts it acknowledged without taking a turn, and the times it was relaunched for
 that. When a phase worker runs out of a budget, its claim fails without holding its task.
-The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
-the same run. At the limit, the architect receives `worker-restarts-stopped` and can escalate to
-the controller for a retry. A root's architect that runs out goes to the controller. The controller
-restarts the tree if it finds no cause or the cause is gone. Otherwise it asks whether to park the
-tree. A child's architect that runs out holds nothing. The architect above it is told and takes
-the child's notices. The daemon starts the child's architect again, with fresh budgets, at the
-child's next phase start.
+The workflow starts the worker again until `launch_failure_limit` failures of the same run.
+At the limit, the architect receives `worker-restarts-stopped`.
+An operator can retry the claim once the cause is fixed.
+
+The architect can use `escalate` on its own issue without changing its phase.
+On a held task, the architect can use `retry_or_escalate`: give `decision: "retry"` without `to` to retry, or give `decision: "escalate"` and `to` to escalate without releasing the hold.
+Both escalation operations take one destination:
+
+- `parent` notifies the architect of the immediate parent issue in Dispatch when that architect can take the requested action.
+- `person` opens a Dispatch ask on the issue when a person must act.
+
+Neither route sends a copy to the controller.
+If Dispatch shows no eligible immediate parent, the daemon refuses the parent route.
+If the parent has no architect session yet, the escalation waits for that parent rather than going to an ancestor.
+Escalating the same hold again does not repeat the delivery.
+
+The daemon retries an eligible failed root architect on its existing session.
+If the architect is still stalled, the daemon logs the failure and whether a start is queued.
+A child's architect that fails holds nothing.
+The architect above it receives the child's notices, and the daemon starts the child's architect again with fresh budgets at its next phase start.
+
 [Troubleshooting](/legion/legion/troubleshooting/) shows how to see each of these.
 
 **A claim whose launches keep failing waits out the hour.** The daemon also keeps the moment of
