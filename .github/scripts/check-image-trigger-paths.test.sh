@@ -33,6 +33,7 @@ fi
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-image-trigger-paths.sh"
 work=$(mktemp -d)
+work=$(cd "$work" && pwd)
 trap 'rm -rf "$work"' EXIT
 
 # shellcheck source=bazel/sh/test-lib.sh
@@ -94,12 +95,79 @@ fixture() {
   echo "$root"
 }
 
+cat > "$work/checker.py" <<'PY'
+import functools
+import os
+import sys
+import types
+from pathlib import Path
+
+import yaml
+
+work = Path(sys.argv[1])
+
+
+@functools.lru_cache(maxsize=2)
+def compile_checker(source):
+    return compile(source, "<stdin>", "exec")
+
+
+for request in sys.stdin:
+    if request == "stop\n":
+        break
+    code = compile_checker((work / "source.py").read_bytes())
+    child = os.fork()
+    if child == 0:
+        with open(os.devnull, "rb") as empty, (work / "output").open("wb") as output:
+            os.dup2(empty.fileno(), 0)
+            os.dup2(output.fileno(), 1)
+            os.dup2(output.fileno(), 2)
+        root, pythonpath, _ = (work / "request").read_bytes().split(b"\0")
+        os.chdir(root)
+        os.environb.update({b"PWD": root, b"PYTHONPATH": pythonpath})
+        sys.path[:1] = ["", *os.fsdecode(pythonpath).split(os.pathsep)]
+        sys.argv[:] = ["-"]
+        main = types.ModuleType("__main__")
+        main.__file__ = "<stdin>"
+        sys.modules["__main__"] = main
+        exec(code, vars(main))
+        sys.exit(0)
+    status = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+    print(status if status >= 0 else 128 - status, flush=True)
+PY
+mkfifo "$work/requests" "$work/replies"
+python3 -B "$work/checker.py" "$work" < "$work/requests" > "$work/replies" &
+checker_pid=$!
+exec {checker_requests}> "$work/requests" {checker_replies}< "$work/replies"
+
+run_check_cli() {
+  status=0
+  out=$("$1/.github/scripts/check-image-trigger-paths.sh" 2>&1) || status=$?
+}
+
 run_check() {
-  local root=$1
-  set +e
-  out=$("$root/.github/scripts/check-image-trigger-paths.sh" 2>&1)
-  status=$?
-  set -e
+  status=0
+  out=$(
+    python3() {
+      local result
+      if (( $# != 0 )); then
+        printf 'The image checker runner expects Python source on stdin without arguments.\n' >&2
+        return 125
+      fi
+      cat > "$IMAGE_CHECK_WORK/source.py"
+      printf '%s\0%s\0' "$PWD" "$PYTHONPATH" > "$IMAGE_CHECK_WORK/request"
+      printf 'check\n' >&3
+      if ! IFS= read -r result <&4; then
+        printf 'The image checker runner exited without a result.\n' >&2
+        return 125
+      fi
+      cat "$IMAGE_CHECK_WORK/output"
+      return "$result"
+    }
+    export -f python3
+    IMAGE_CHECK_WORK="$work" "$1/.github/scripts/check-image-trigger-paths.sh" \
+      3>&"$checker_requests" 4<&"$checker_replies" 2>&1
+  ) || status=$?
 }
 
 # has_line <text> <line>: true/false for check; whether one line of the text is exactly <line>.
@@ -255,7 +323,7 @@ cat >> "$root/.github/workflows/image.yaml" <<'YAML'
           context: .
           file: docker/Dockerfile
 YAML
-IMAGE_IGNORE_PROFILE="$work/context-ignore-reuse.json" run_check "$root"
+IMAGE_IGNORE_PROFILE="$work/context-ignore-reuse.json" run_check_cli "$root"
 check "the uncovered bind source still fails" "$(is "$status" 1)"
 check "names the uncovered bind source" "$(contains "$out" "does not cover packages/other (docker/Dockerfile:9): packages/other/readme.md is built")"
 ignore_scan_max=$(python3 - "$work/context-ignore-reuse.json" <<'PY'
@@ -2573,7 +2641,7 @@ two_builds() {
           context: .
           file: docker/Secondfile
 YAML
-  run_check "$root"
+  run_check_cli "$root"
   out=${out//"$root"/<root>}
 }
 warnings() { grep -c 'FutureWarning: Possible nested set at position 1' <<<"$out" || true; }
@@ -2586,5 +2654,8 @@ check "pass" "$(is "$status" 0)"
 check "  printing their shared warning once" "$(is "$(warnings)" 1)"
 check "  with the whole output of the builds where only the first pattern warns" "$(is "$out" "$one_warning")"
 fi
+
+printf 'stop\n' >&"$checker_requests"
+wait "$checker_pid"
 
 summary "check-image-trigger-paths.sh"

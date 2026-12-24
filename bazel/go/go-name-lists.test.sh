@@ -60,35 +60,65 @@ cat "$STUB_QUERY"
 STUB
 chmod +x "$work/bazel"
 
+cat > "$work/check.py" <<'PY'
+from functools import partial
+import runpy
+
+import go_build_tags
+
+go_build_tags.go = partial(go_build_tags.go, GOMAXPROCS="1")
+
+runpy.run_path("bazel/go/go_name_lists.py", run_name="__main__")
+PY
+
+check_names() {
+  (cd "$root" && PYTHONPATH=bazel/go PYTHONDONTWRITEBYTECODE=1 python3 "$work/check.py" "$@")
+}
+
 rule() {
-  python3 - "$@" <<'PY'
+  local IFS=$'\t' field
+  local -a fields=("${RULE_SRCS-}" "${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_BINARIES-}"
+    "${RULE_GOTAGS-}" "${RULE_GC_GOOPTS-}" "${RULE_X_DEFS-}" "$@")
+  for field in "${fields[@]}"; do
+    if [[ $field == *$'\t'* || $field == *$'\n'* ]]; then
+      printf 'Go name-list fixture fields must not contain tabs or newlines: %q\n' "$field" >&2
+      return 1
+    fi
+  done
+  printf '%s\n' "${fields[*]}"
+}
+
+encode_graph() {
+  python3 /dev/fd/3 3<<'PY'
 import json
-import os
 import sys
 
-label, kind, race, tags, data, *args = sys.argv[1:]
-listed = lambda text: [] if text == "-" else text.split(",")
-attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
-              {"name": "data", "stringListValue": listed(data)}]
-if os.environ.get("RULE_SRCS"):
-    attributes.append({"name": "srcs", "stringListValue": listed(os.environ["RULE_SRCS"])})
-if race != "-":
-    attributes.append({"name": "race", "stringValue": race})
-if os.environ.get("RULE_ENV"):
-    key, _, value = os.environ["RULE_ENV"].partition("=")
-    attributes.append({"name": "env", "stringDictValue": [{"key": key, "value": value}]})
-for name in ("test", "service"):
-    if os.environ.get("RULE_" + name.upper()):
-        attributes.append({"name": name, "stringValue": os.environ["RULE_" + name.upper()]})
-if os.environ.get("RULE_BINARIES"):
-    attributes.append({"name": "binaries", "stringListValue": os.environ["RULE_BINARIES"].split(",")})
-for name in ("gotags", "gc_goopts"):
-    if os.environ.get("RULE_" + name.upper()):
-        attributes.append({"name": name, "stringListValue": os.environ["RULE_" + name.upper()].split(",")})
-if os.environ.get("RULE_X_DEFS"):
-    key, _, value = os.environ["RULE_X_DEFS"].partition("=")
-    attributes.append({"name": "x_defs", "stringDictValue": [{"key": key, "value": value}]})
-print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
+def listed(text):
+    return [] if text == "-" else text.split(",")
+
+for line in sys.stdin:
+    sources, env, test, service, binaries, gotags, gc_goopts, x_defs, label, kind, race, tags, data, *args = (
+        line.removesuffix("\n").split("\t")
+    )
+    attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
+                  {"name": "data", "stringListValue": listed(data)}]
+    if sources:
+        attributes.append({"name": "srcs", "stringListValue": listed(sources)})
+    if race != "-":
+        attributes.append({"name": "race", "stringValue": race})
+    if env:
+        key, _, value = env.partition("=")
+        attributes.append({"name": "env", "stringDictValue": [{"key": key, "value": value}]})
+    for name, text in (("test", test), ("service", service)):
+        if text:
+            attributes.append({"name": name, "stringValue": text})
+    for name, text in (("binaries", binaries), ("gotags", gotags), ("gc_goopts", gc_goopts)):
+        if text:
+            attributes.append({"name": name, "stringListValue": text.split(",")})
+    if x_defs:
+        key, _, value = x_defs.partition("=")
+        attributes.append({"name": "x_defs", "stringDictValue": [{"key": key, "value": value}]})
+    print(json.dumps({"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}))
 PY
 }
 
@@ -149,14 +179,13 @@ graph() {
     rule "$pkg:daemon_tagged_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files"
     rule "$pkg:steps_test" sh_test - - "//bazel/sh:harness.sh" steps.test.sh
     printf '%s' "${extra:-}"
-  } > "$1"
+  } | encode_graph > "$1"
 }
 
 run_check() {
   graph "$work/$1.jsonl"
   status=0
-  out=$(cd "$root" && BAZEL="$work/bazel" STUB_LOG="$work/$1.log" STUB_QUERY="$work/$1.jsonl" \
-    PYTHONDONTWRITEBYTECODE=1 python3 bazel/go/go_name_lists.py 2>&1) || status=$?
+  out=$(BAZEL="$work/bazel" STUB_LOG="$work/$1.log" STUB_QUERY="$work/$1.jsonl" check_names 2>&1) || status=$?
 }
 
 if [[ $group == all || $group == query-graph ]]; then
@@ -230,15 +259,15 @@ extra=
 
 echo "case: with --rules naming a file of the graph, the check asks Bazel nothing"
 status=0
-out=$(cd "$root" && BAZEL="$work/bazel" STUB_LOG="$work/shared.log" STUB_QUERY="$work/none.jsonl" \
-  PYTHONDONTWRITEBYTECODE=1 python3 bazel/go/go_name_lists.py --rules "$work/pass.jsonl" 2>&1) || status=$?
+out=$(BAZEL="$work/bazel" STUB_LOG="$work/shared.log" STUB_QUERY="$work/none.jsonl" \
+  check_names --rules "$work/pass.jsonl" 2>&1) || status=$?
 check "exits 0" "$(is "$status" 0)"
 check "asks no query" "$(is "$([ -e "$work/shared.log" ] && echo asked || echo none)" none)"
 
 echo "case: a failed query fails the check"
 status=0
-out=$(cd "$root" && BAZEL="$work/bazel" STUB_LOG="$work/failed.log" STUB_QUERY="$work/pass.jsonl" STUB_FAIL="no such package" \
-  PYTHONDONTWRITEBYTECODE=1 python3 bazel/go/go_name_lists.py 2>&1) || status=$?
+out=$(BAZEL="$work/bazel" STUB_LOG="$work/failed.log" STUB_QUERY="$work/pass.jsonl" \
+  STUB_FAIL="no such package" check_names 2>&1) || status=$?
 check "exits 1" "$(is "$status" 1)"
 check "names the query and Bazel's error" "$(contains "$out" "^go_name_lists.py: bazel query //... failed: ERROR: no such package")"
 
@@ -510,8 +539,10 @@ run_check cpu_none
 check "a part whose -test.cpu is empty runs on go test's default: exits 1" "$(is "$status" 1)"
 check "names both parts" \
   "$(contains "$out" "^//$dir: TestA is in the -test.run of both $pkg:daemon_group1_test and $pkg:daemon_group2_test")"
-extra="$(RULE_GOTAGS=alpha,beta part daemon_ab_test on '^(TestA)$$')
-$(RULE_GOTAGS=beta,alpha part daemon_ba_test on '^(TestA)$$')"$'\n'
+extra=$(
+  RULE_GOTAGS=alpha,beta part daemon_ab_test on '^(TestA)$$'
+  RULE_GOTAGS=beta,alpha part daemon_ba_test on '^(TestA)$$'
+)$'\n'
 run_check gotags_order
 check "two parts whose gotags differ only in their order: exits 1" "$(is "$status" 1)"
 check "names those two parts" \
@@ -565,9 +596,11 @@ printf '//go:build !race\n\npackage daemon\n\nimport "testing"\n\nfunc TestRaceT
   > "$root/$dir/twin_norace_test.go"
 defaults
 skip='^(TestA|TestRaceTwin|TestPackOne|TestPackTwo)$$'
-extra="$(part daemon_twin_plain_test auto '^(TestRaceTwin)$$')
-$(part daemon_group2_test on '^(TestRaceTwin)$$')
-$(part daemon_group3_test on '^(TestRaceTwin)$$')"$'\n'
+extra=$(
+  part daemon_twin_plain_test auto '^(TestRaceTwin)$$'
+  part daemon_group2_test on '^(TestRaceTwin)$$'
+  part daemon_group3_test on '^(TestRaceTwin)$$'
+)$'\n'
 run_check race_twin
 check "two race parts that name the race file's twin: exits 1" "$(is "$status" 1)"
 check "names the two race parts" \
@@ -612,23 +645,29 @@ extra="$(rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all
 run_check telemetry_no_parts
 check "an empty set of telemetry container parts exits 1" "$(is "$status" 1)"
 check "the error names the missing parts" "$(contains "$out" "$telemetry_pkg: no container parts were found")"
-extra="$(telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$')
-$(telemetry_part telemetry_containers_1_test 'block-network' '^(TestAnother)$$' 'ci-inner,manual,resources:memory:1500')"$'\n'
+extra=$(
+  telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$'
+  telemetry_part telemetry_containers_1_test 'block-network' '^(TestAnother)$$' 'ci-inner,manual,resources:memory:1500'
+)$'\n'
 run_check telemetry_missing_memory
 check "a reservation on the inner, but not the public part, exits 1" "$(is "$status" 1)"
 check "the error names the unreserved public part" \
   "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
 check "the reserved part is not named" "$(is "$(grep -c . <<<"$out")" 1)"
-extra="$(telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$')
-$(telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1499' '^(TestAnother)$$')"$'\n'
+extra=$(
+  telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$'
+  telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1499' '^(TestAnother)$$'
+)$'\n'
 run_check telemetry_small_memory
 check "a smaller reservation exits 1" "$(is "$status" 1)"
 check "the error names the part with the smaller reservation" \
   "$(contains "$out" "$telemetry_pkg:telemetry_containers_1_test: its public target lacks resources:memory:1500")"
-extra="$(telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$')
-$(telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1500' '^(TestAnother)$$')
-$(telemetry_part telemetry_containers_no_loss_test 'block-network,resources:memory:3000' '^(TestNoLoss)$$')
-$(rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files")"$'\n'
+extra=$(
+  telemetry_part telemetry_containers_one_record_test 'block-network,resources:memory:1500' '^(TestOneRecord)$$'
+  telemetry_part telemetry_containers_1_test 'block-network,resources:memory:1500' '^(TestAnother)$$'
+  telemetry_part telemetry_containers_no_loss_test 'block-network,resources:memory:3000' '^(TestNoLoss)$$'
+  rule "$telemetry_pkg:telemetry_test" go_test auto - "$telemetry_pkg:all_files"
+)$'\n'
 run_check telemetry_reserved
 check "the control: every part reserves 1,500 MB or more, a two-replica part's more, and the ordinary test needs no reservation" "$(is "$status" 0)"
 check "the control says nothing" "$(is "$out" "")"
