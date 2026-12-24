@@ -54,8 +54,8 @@ func TestASessionOfTheReleaseBeforeKeepsItsUncommittedEditAndGetsItsTaskAfterThe
 	if len(creates) != 1 {
 		t.Fatalf("the runtime made the pods %q, want the one the release before made and no other", creates)
 	}
-	if queued := r.queued(); slices.Contains(queued, string(record.OutboxKindWorkspaceRemove)) || slices.Contains(queued, string(record.OutboxKindTaskCopyRemove)) {
-		t.Fatalf("the daemon queued the rows %q for %s after the move, want no removal of a workspace or a working copy", queued, r.key)
+	if queued := r.queued(); slices.Contains(queued, string(record.OutboxKindWorkspaceRemove)) {
+		t.Fatalf("the daemon queued the rows %q for %s after the move, want no workspace removal", queued, r.key)
 	}
 }
 

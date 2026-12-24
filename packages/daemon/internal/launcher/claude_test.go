@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -335,6 +336,120 @@ func TestClaudeKeeperRefusesASessionIDThatIsNoUUID(t *testing.T) {
 	}
 	if want := filepath.Join(configDir, "legion-phase-stall-"+claudeSession+".json"); k.record.path != want {
 		t.Errorf("the kept record is %s, want %s", k.record.path, want)
+	}
+}
+
+func TestClaudeKeeperRespectsCreationOffAtOpenAndReconnect(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	dsn, dsnFile := testdb.DSNFile(t, "legion_keeper_no_create")
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Close(context.Background()) })
+	owner, err := ompsessions.Connect(ctx, dsnFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { closeSessions(owner) })
+	if err := ompsessions.CreateTables(ctx, owner); err != nil {
+		t.Fatal(err)
+	}
+	env := []string{"CLAUDE_CONFIG_DIR=" + t.TempDir(), claudelaunch.SessionVariable + "=" + claudeSession,
+		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile,
+		ompsessions.CreateTableVariable + "=0"}
+	k, err := newClaudeKeeper(env, "", "", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		k.interrupt()
+		closeSessions(k.conn)
+	})
+	if err := k.open(ctx, nil); err != nil {
+		t.Fatalf("open with both owner-created tables: %v", err)
+	}
+	closeSessions(k.conn)
+	if _, err := admin.Exec(ctx, "DROP TABLE public.omp_session_files_parts"); err != nil {
+		t.Fatal(err)
+	}
+	if err := k.connect(ctx); err == nil || !strings.Contains(err.Error(), ompsessions.CreateTableVariable) ||
+		!strings.Contains(err.Error(), "public.omp_session_files_parts") {
+		t.Fatalf("reconnect with creation off: %v, want refusal naming the missing parts table", err)
+	}
+	var missing bool
+	if err := admin.QueryRow(ctx, "SELECT pg_catalog.to_regclass('public.omp_session_files_parts') IS NULL").Scan(&missing); err != nil || !missing {
+		t.Fatalf("reconnect made a missing table: absent %t, %v", missing, err)
+	}
+}
+
+func TestClaudeKeeperFreshStartDoesNotCreateTablesWhenOff(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		off   bool
+		reuse bool
+	}{
+		{name: "creation off with a fresh connection", off: true},
+		{name: "creation off with a reused connection", off: true, reuse: true},
+		{name: "creation defaults to on"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			dsn, file := testdb.DSNFile(t, "legion_keeper_creation")
+			admin, err := pgx.Connect(ctx, dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = admin.Close(context.Background()) })
+			env := []string{"CLAUDE_CONFIG_DIR=" + t.TempDir(), claudelaunch.SessionVariable + "=" + claudeSession,
+				ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + file}
+			if c.off {
+				env = append(env, ompsessions.CreateTableVariable+"=0")
+			}
+			k, err := newClaudeKeeper(env, "", "", io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				k.interrupt()
+				closeSessions(k.conn)
+			})
+			var existing *ompsessions.Conn
+			if c.reuse {
+				existing, err = ompsessions.Connect(ctx, file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { closeSessions(existing) })
+			}
+			want := 2
+			if c.off {
+				want = 0
+				clock := clocktest.New(time.Now())
+				k.sessions.clock = clock
+				start, cancel := context.WithCancel(ctx)
+				defer cancel()
+				opened := make(chan error, 1)
+				go func() { opened <- k.open(start, existing) }()
+				clock.AwaitArmed(t, "the keeper to reach its first retry without creating tables", 2)
+				cancel()
+				err := testwait.Receive(t, "the keeper's startup refusal", opened)
+				if err == nil || !strings.Contains(err.Error(), ompsessions.CreateTableVariable) ||
+					!strings.Contains(err.Error(), "public.omp_session_files and public.omp_session_files_parts") {
+					t.Fatalf("start with creation off = %v, want both missing tables named", err)
+				}
+			} else if err := k.open(ctx, existing); err != nil {
+				t.Fatalf("start with creation unset: %v", err)
+			}
+			var count int
+			if err := admin.QueryRow(ctx, "SELECT (pg_catalog.to_regclass('public.omp_session_files') IS NOT NULL)::int + "+
+				"(pg_catalog.to_regclass('public.omp_session_files_parts') IS NOT NULL)::int").Scan(&count); err != nil || count != want {
+				t.Fatalf("session table count after startup = %d, %v; want %d", count, err, want)
+			}
+		})
 	}
 }
 
