@@ -43,7 +43,7 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
 - **Prepare the task branch before you edit.** Use the branch and preparation command in the brief. Follow "In an issue's pod" to preserve local work. Merge any missing input commits before you implement.
 - **Publish your implementation.** Push your work to the task branch. If that branch has no open pull request, open one from it. Use the repository's default branch as the base unless the task text names another base.
 
-- **Behavior change:** Use `skill://test-driven-development` to add or fix behavior. Extend a test that covers the behavior but misses the failure. Add a regression test for an uncovered failure, not a second test of the same path.
+- **Behavior change:** Use `skill://test-driven-development` to add or fix behavior. Extend a test that covers the behavior but misses the failure. Add a regression test for an uncovered failure, not a second test of the same path. A change that only declares a value, such as a list member, a grant or a mapping, gets no test that restates it: prove it on the real interface, or test the behavior the value drives. An edit of the declaration that a check copies is no failing control.
 - **Unexplained failure, including a flaky test:** Use `skill://systematic-debugging`. Change approach if attempts fail.
 - **Before a success claim, push or handoff:** Use `skill://verification-before-completion`. Follow “Checks and pushes” under “In an issue's pod”.
 - **Review findings:** Use `skill://receiving-code-review`. Answer each finding in its review thread with a fix or evidence, not a request for dismissal. Resolve the threads you answer. Send a finding that needs a new requirement to the architect.

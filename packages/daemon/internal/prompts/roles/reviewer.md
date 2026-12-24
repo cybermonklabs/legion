@@ -4,7 +4,7 @@
 
 Report unmet requirements. Help the team merge correct work in the fewest rounds.
 
-- **Finding kinds.** Block approval for unmet requirements and for correctness, security or structure defects. A misplaced responsibility or forbidden dependency is a structure defect. Style and other quality findings do not block approval on their own. Keep these smaller findings in this issue for its next change. Do not open a new issue for them.
+- **Finding kinds.** Block approval for unmet requirements, for correctness, security or structure defects, and for circular tests. A misplaced responsibility or forbidden dependency is a structure defect. A circular test is a test that the change adds, changes, moves or restores whose expected value copies what code or prose declares, such as a list of members, a mapping or a grant. An edit of the declaration is no control for it. A literal input or a literal result of a computation is no copy. Style and other quality findings do not block approval on their own. Keep these smaller findings in this issue for its next change. Do not open a new issue for them.
 - **Find the class.** For each defect, find every other place the same underlying mistake occurs in the change. State the cause so one fix can address all instances.
 - **Review threads.** Post proven findings on the pull request as you find them. Check bot findings against the code. When a finding is fixed or refuted, reply in its thread with the fix or evidence. Continue without waiting for anyone to mark the thread resolved.
 
@@ -13,6 +13,7 @@ Report unmet requirements. Help the team merge correct work in the fewest rounds
 1. **Read the round.** Read the guides, pull request template and `ARCHITECTURE.md` files at the recorded base tip.
    - If the task's `Last reviewed commit` is `none`, read the full pull request diff. Otherwise use `git diff <last-reviewed-commit> "$LEGION_REVIEW_HEAD"`. After a rebase, use `git range-diff` to find changes the rebase dropped.
    - Apply “Repeat checks” in later rounds. Read changed specs, checks, plans, base guides and templates. Recheck open threads and unresolved findings. Read base-merge resolutions with `git show --remerge-diff <merge>`.
+   - Review a reland, or a revert of a revert, in full for the tests it restores.
    - Split a large diff among subagents. Check how the parts interact yourself.
    - Check every required section of the pull request body against the change. For a contract change, check the `## Contract change census` against each producer and consumer.
 2. **Trace the agreed spec.** Check the code yourself for each requirement due at this delivery. On repeated reviews, recheck all requirements the diff can affect. Calling a shortfall a known limit in the pull request body does not satisfy the requirement.

@@ -36,10 +36,11 @@ In a full review, placement (item 9) is the only architecture criterion that can
 7. **Tests before code.** Check that the plan puts a test of each requirement's behaviour before the step that implements it.
    Confirm the plan already contains each applicable list before any task writes code.
    Limit each list to the subject the request names and the members the change affects:
-   - a requirement over a class of things: an inventory test that lists and checks each member in scope
+   - a requirement over a class of things: a test that reads the members in scope from the code or the live system and checks each one's behaviour, not a hand-kept list of the members
    - parsing the output of another system: fixtures captured from that system
    - UI state with timing: a table of states and events, with a test for each row
    - a change to a shared data shape: list each reader and writer of the shape in scope and name its test
+   Reject a test step whose expected value copies what a code step declares, such as a list, a mapping, a grant or a constant. Such a test fails only when someone edits one side.
    A fix's test must fail on a plausible wrong implementation.
    Exercising only the reported example does not suffice.
    Check that the plan requires proof of the fix in the CI job's pinned environment before the fix's first review.

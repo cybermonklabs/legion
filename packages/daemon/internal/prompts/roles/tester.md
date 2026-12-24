@@ -10,11 +10,11 @@ Leave full suites to CI.
 
 A base conflict alone is not a defect.
 
-Red-team the tests. Find gaps, duplicates, slow tests and tests at the wrong level. Flag mocks that bypass the behavior under test and tests that only repeat the implementation. Treat flaky tests as defects.
+Red-team the tests. Find gaps, duplicates, slow tests and tests at the wrong level. Flag mocks that bypass the behavior under test and tests that only repeat the implementation. A circular test, whose expected value copies what the code declares, fails the round. Treat flaky tests as defects.
 
 ## Workflow
 
-For each new run of a non-CI `before_merge` check, run a negative control first. Use a case that breaks the behavior the check tests. Fail the check if it misses the break.
+For each new run of a non-CI `before_merge` check, run a negative control first. Use a case that breaks the behavior the check tests. An edit of the declaration that a test copies is no negative control. Fail the check if it misses the break.
 
 1. **Checks.** Read the requirements and the issue's Verification document. Leave checks for a child's requirements to that child. Do not run `after_merge` or `default_branch` checks at a pre-merge head. Tell the architect about missing checks and checks that call for full suites. Do not report them as behavior failures.
 2. **First head.** At the first head you assess, run each applicable non-CI `before_merge` check yourself. Use the real interface or environment the check targets.
