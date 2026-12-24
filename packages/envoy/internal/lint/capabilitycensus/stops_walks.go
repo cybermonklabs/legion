@@ -211,16 +211,31 @@ var requestScoped = map[string]string{
 	"docs.blockWriteReads": "readAheadOfBlockWrite makes one for the block write it reads ahead of (ask_roll_window.go), whose caller drops it with that write",
 	"store.beforeRequestWriteCommitKey": "WithBeforeRequestWriteCommit chains its step onto the request's context under it (pool.go), and the census " +
 		"holds each call of it to a route's request path and the context it answers to its run (scopedSetterFaults): withControllerAdmission " +
-		"returns it as r.WithContext (controller_rule.go). A go statement or a context.WithoutCancel copy that keeps the context runs that " +
-		"request's own work, a side effect of it, so the step it keeps is the request's own: a side effect that writes nothing of the request's " +
-		"write takes it off itself (WithoutRequestWriteCommit, pool.go; ratelimit.Store.record), and work a runner can share with another " +
-		"request takes it off before any transaction, which the census holds (Census.RequestStrips). Request-local holders such as " +
-		"store.cutRow.ctx and cutBatchResults.ctx keep the context only for the read they serve (pool_cut.go)",
+		"returns it as r.WithContext (controller_rule.go). A context.WithoutCancel copy that the request's own code keeps and commits under on its " +
+		"own goroutine runs that request's own work, so the step it keeps is the request's own; a side effect that writes nothing of the " +
+		"request's write takes it off itself (WithoutRequestWriteCommit, pool.go; ratelimit.Store.record). On the walk of each route whose own " +
+		"path calls WithBeforeRequestWriteCommit (its handler, routeLayers, and the steps its callers install), work a go statement starts, and " +
+		"work a runner can share with another request, takes the step off before it hands the context on, which package api's pass holds " +
+		"(Census.RequestStrips), unless an entry of Census.UnsharedWork pins code that shows that work's results reach no other request. " +
+		"Request-local holders such as store.cutRow.ctx and cutBatchResults.ctx keep the context only for the read they serve (pool_cut.go)",
 }
 
 var requestStrips = map[string]string{
 	"store.WithoutBeforeCommit":       "store.beforeRequestWriteCommitKey",
 	"store.WithoutRequestWriteCommit": "store.beforeRequestWriteCommitKey",
+}
+
+var unsharedWork = map[string]Unshared{
+	"envoy.Client.roundTrip": {Code: "02f79a327726319c", Reason: "the function value it stores, cancel, is the context.CancelFunc that " +
+		"c.callDeadline.WithTimeout answers (context.WithCancel, or c.clock's WithTimeout: clock/deadline.go) for the call's context, which it " +
+		"derives from the request's own context (request.Context()). It calls cancel at once where the call fails, and otherwise keeps it only in " +
+		"the windowedBody it sets as response.Body of the response it returns to its own caller (the literal try in Client.do), whose Close calls " +
+		"it; it ends that one call's context and runs no other request's work"},
+	"store.bindBatch": {Code: "20fa09950cae74f3", Reason: "the function value it stores, queued.Fn, is the callback of a queued query of the " +
+		"batch it is handed (batch.QueuedQueries), which it keeps only in the []cutStatement it makes and returns to its caller. Its two callers, " +
+		"Pool.sendBatchAtCut and cutTx.SendBatch (pool_cut.go), each put that slice in the cutBatchResults they make for that same batch and " +
+		"return to their own caller, whose Close runs those callbacks (Census.BatchCallbacks: store.cutStatement.fn), so a callback runs only " +
+		"in the results of the batch whose own queue call stored it"},
 }
 
 var admission = Admission{
