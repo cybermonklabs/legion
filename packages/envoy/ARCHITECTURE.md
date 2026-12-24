@@ -177,7 +177,7 @@ The three share one module, which pins their dependency versions, and one image;
   The rule lives in `natsversion`, a root package, so the daemon's module can read it too.
 
 - One value stamps nats-server's `gitCommit` in every Go binary and test that links the nats-server `go.mod` names: `NATS_SERVER_GIT_COMMIT` in `bazel/go/nats_server_stamp.bzl`, which Bazel's build of the server takes through `//patches:nats-server-stamp.patch` and a build outside Bazel through `scripts/nats-server-stamp.sh`.
-  `TestTheStampValueIsTheRowsCommit` holds the value equal to the start of the commit that `go.mod` replaces nats-server with, so the value moves with the `replace`, in the same pull request.
+  `TestTheStampValueIsTheReplacedCommit` holds the value equal to the start of the commit that `go.mod` replaces nats-server with, so the value moves with the `replace`, in the same pull request, and `internal/testnats`'s `testnats_bazel_test` holds the server every `//bazel/nats` service runs to that commit and release.
   A hooked build of `scripts/forced-order.sh` links a patched copy of the server and takes no stamp.
 
 ## Delegated credentials

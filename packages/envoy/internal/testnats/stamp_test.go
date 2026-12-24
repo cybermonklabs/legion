@@ -132,7 +132,7 @@ func stampProblemsOf(t *testing.T, value, linked string, goMods map[string]strin
 // nats-server the build links is the release that go.mod requires; and each of the three modules'
 // replace of nats-server names a commit that starts with the value, as a cut's release build
 // stamps it. The fixtures are the heads a move of a go.mod or of the value alone would make.
-func TestTheStampValueIsTheRowsCommit(t *testing.T) {
+func TestTheStampValueIsTheReplacedCommit(t *testing.T) {
 	t.Run("this checkout", func(t *testing.T) {
 		text, err := os.ReadFile(repositoryRoot + stampValueFile)
 		if err != nil {
