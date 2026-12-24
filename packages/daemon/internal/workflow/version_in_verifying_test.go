@@ -87,12 +87,10 @@ func (x xStarts) unstarted() bool {
 // after its merge (readyChild): a done at its review, x waiting at no act with its needs done. The
 // owner's version 2 changes only x's text. It is taken and written, and x stays waiting at no act,
 // with no start and no join of it queued; the child stays in verifying. The control: the same plan
-// with the child at its work (implementing), where version 2 starts x at its first step and asks
-// its join.
+// with the child at its work (implementing), where version 2 starts x at its first step.
 //
 // The fault it catches is the start of x by the version while the child verifies: x running at its
-// first step at the generation whose work merged, its join asked, and the child back in
-// implementing.
+// first step at the generation whose work merged, and the child back in implementing.
 func TestATextOnlyVersionInVerifyingStartsNoWaitingTask(t *testing.T) {
 	t.Parallel()
 	textOnly := func(t *testing.T, rig *waitRig) (intake.Result, xStarts, record.Issue) {
@@ -130,9 +128,9 @@ func TestATextOnlyVersionInVerifyingStartsNoWaitingTask(t *testing.T) {
 		result, got, after := textOnly(t, rig)
 		t.Logf("after version 2 at work: refusal %+v; %s in %s; x %s at %+v waiting %q; starts %d, joins %d",
 			result.Refusal, waitChild, after.Phase, got.task.State, got.task.Place, got.task.StepWait, got.starts, got.joins)
-		if result.Refusal != nil || got.task.State != record.TaskRunning || got.task.Place != stepPlace(1) || got.joins != 1 {
-			t.Fatalf("control: version 2 over the child at work = %+v; x = %s at %+v with %d joins; want it taken and x started at its first step, its join asked",
-				result.Refusal, got.task.State, got.task.Place, got.joins)
+		if result.Refusal != nil || got.task.State != record.TaskRunning || got.task.Place != stepPlace(1) || got.starts != 1 {
+			t.Fatalf("control: version 2 over the child at work = %+v; x = %s at %+v with %d starts; want it taken and x started at its first step",
+				result.Refusal, got.task.State, got.task.Place, got.starts)
 		}
 	})
 }
@@ -144,10 +142,10 @@ func TestATextOnlyVersionInVerifyingStartsNoWaitingTask(t *testing.T) {
 // (readyChild): a done, x waiting at no act with its needs done. StartReady after a's last step
 // leaves x waiting at no act, with no start and no join of it queued, and the child in verifying.
 // The control: the same plan with the child at its work (implementing), where StartReady starts x
-// at its first step and asks its join.
+// at its first step.
 //
 // The fault it catches is a start that reads no verifying: x running at its first step at the
-// generation whose work merged, its join asked, and the child back in implementing.
+// generation whose work merged, and the child back in implementing.
 func TestNoTaskStartsWhileATaskVerifies(t *testing.T) {
 	t.Parallel()
 	for _, at := range []phase.Phase{phase.Verifying, phase.Implementing} {
@@ -174,9 +172,9 @@ func TestNoTaskStartsWhileATaskVerifies(t *testing.T) {
 				}
 				return
 			}
-			if got.task.State != record.TaskRunning || got.task.Place != stepPlace(1) || got.joins != 1 {
-				t.Fatalf("control: StartReady over the child at work left x = %s at %+v with %d joins; want x started at its first step, its join asked",
-					got.task.State, got.task.Place, got.joins)
+			if got.task.State != record.TaskRunning || got.task.Place != stepPlace(1) || got.starts != 1 {
+				t.Fatalf("control: StartReady over the child at work left x = %s at %+v with %d starts; want x started at its first step",
+					got.task.State, got.task.Place, got.starts)
 			}
 		})
 	}
