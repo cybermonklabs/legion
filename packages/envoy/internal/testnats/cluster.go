@@ -508,18 +508,102 @@ func (c *Cluster) streamStored(account, stream string, copies int, seq uint64) e
 }
 
 func storedLast(srv *natsserver.Server, account, stream string) (uint64, bool, error) {
+	held, hosted, err := ownStream(srv, account, stream)
+	return held.State.LastSeq, hosted, err
+}
+
+func ownStream(srv *natsserver.Server, account, stream string) (natsserver.StreamDetail, bool, error) {
 	info, err := srv.Jsz(&natsserver.JSzOptions{Account: account, Streams: true})
 	if err != nil {
-		return 0, false, err
+		return natsserver.StreamDetail{}, false, err
 	}
 	for _, detail := range info.AccountDetails {
 		for _, held := range detail.Streams {
 			if held.Name == stream {
-				return held.State.LastSeq, true, nil
+				return held, true, nil
 			}
 		}
 	}
-	return 0, false, nil
+	return natsserver.StreamDetail{}, false, nil
+}
+
+// AwaitStreamLeader waits until the running members agree on a settled leader of account's stream,
+// and answers that leader's member index and the last sequence it stores. They agree when every
+// running member that holds a copy names the same member leader in its own state
+// (natsserver.Server.Jsz), and that leader's own state shows a current, online copy on every other
+// member. One member's word is not enough: a leader a later term deposed names itself, with every
+// copy current by its own commit, until it hears of that term. It sends no request, so a stream
+// that is electing a leader holds up no read.
+func (c *Cluster) AwaitStreamLeader(t testing.TB, account, stream string) (int, uint64) {
+	t.Helper()
+	lead := until(t, boundOf(t), fmt.Sprintf("the running members to agree on a leader of stream %s with every copy current", stream),
+		func() (streamLead, bool) {
+			lead := c.agreedLead(account, stream)
+			return lead, lead.err == nil
+		})
+	return lead.member, lead.lastSeq
+}
+
+type streamLead struct {
+	member  int
+	since   time.Time
+	lastSeq uint64
+	err     error
+}
+
+func (l streamLead) String() string {
+	if l.err != nil {
+		return l.err.Error()
+	}
+	return fmt.Sprintf("member %d leads since %s, storing through sequence %d", l.member, l.since.Format(time.RFC3339Nano), l.lastSeq)
+}
+
+func (c *Cluster) agreedLead(account, stream string) streamLead {
+	held := make(map[int]natsserver.StreamDetail, len(c.Servers))
+	named := map[string]bool{}
+	var views []string
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			continue
+		}
+		detail, hosted, err := ownStream(srv, account, stream)
+		if err != nil {
+			return streamLead{member: -1, err: fmt.Errorf("%s unread: %w", c.Name(i), err)}
+		}
+		if !hosted {
+			continue
+		}
+		held[i] = detail
+		leader := ""
+		if detail.Cluster != nil {
+			leader = detail.Cluster.Leader
+		}
+		named[leader] = true
+		views = append(views, fmt.Sprintf("%s names %q", c.Name(i), leader))
+	}
+	if len(named) != 1 || named[""] {
+		return streamLead{member: -1, err: fmt.Errorf("the members holding stream %s name no one leader: %s", stream, strings.Join(views, ", "))}
+	}
+	var leader string
+	for name := range named {
+		leader = name
+	}
+	i := c.Member(leader)
+	detail, running := held[i]
+	if !running {
+		return streamLead{member: -1, err: fmt.Errorf("the members holding stream %s name %s, which is no running member holding it", stream, leader)}
+	}
+	view := detail.Cluster
+	if view.LeaderSince == nil || len(view.Replicas) != len(held)-1 ||
+		slices.ContainsFunc(view.Replicas, func(peer *natsserver.PeerInfo) bool { return !peer.Current || peer.Offline }) {
+		peers := make([]string, 0, len(view.Replicas))
+		for _, peer := range view.Replicas {
+			peers = append(peers, fmt.Sprintf("%s current=%t offline=%t", peer.Name, peer.Current, peer.Offline))
+		}
+		return streamLead{member: -1, err: fmt.Errorf("the members holding stream %s name %s, whose own state shows copies [%s]", stream, leader, strings.Join(peers, "; "))}
+	}
+	return streamLead{member: i, since: *view.LeaderSince, lastSeq: detail.State.LastSeq}
 }
 
 const (

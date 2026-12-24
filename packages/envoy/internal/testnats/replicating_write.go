@@ -28,25 +28,68 @@ func (c *Cluster) MoveStreamLeader(t testing.TB, stream string, i int) {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	want := c.Name(i)
-	request, err := json.Marshal(map[string]any{"placement": map[string]string{"preferred": want}})
-	if err != nil {
-		t.Fatalf("encode the step-down request: %v", err)
-	}
+	request := stepDownRequest(t, want)
 	awaitInfo(t, fmt.Sprintf("stream %s to be led by %s with every copy current", stream, want),
 		func() (*natsgo.StreamInfo, error) {
 			info, err := js.StreamInfo(stream, natsgo.MaxWait(readWait))
 			if err != nil || info.Cluster == nil || info.Cluster.Leader == want || info.Cluster.Leader == "" {
 				return info, err
 			}
-			if _, err := conn.Request("$JS.API.STREAM.LEADER.STEPDOWN."+stream, request, readWait); err != nil {
-				return info, fmt.Errorf("ask %s to step down: %w", info.Cluster.Leader, err)
-			}
-			return info, nil
+			return info, askStepDown(conn, stream, info.Cluster.Leader, request, readWait)
 		},
 		func(info *natsgo.StreamInfo) bool {
 			return info.Cluster != nil && info.Cluster.Leader == want && settled(info.Cluster, info.Config.Replicas)
 		},
 		describeStream)
+}
+
+// MoveAgreedStreamLeader moves the leader of account's stream to member i, and waits until the
+// running members agree that member i leads it with every copy current (AwaitStreamLeader). It
+// reads each member's own state rather than STREAM.INFO, which draws no answer while the stream
+// elects a leader. A step-down request reaches whichever member leads when it lands, so it is sent
+// only to a leader the members agree on, and again only once that leader's term changed or two
+// seconds passed with no change.
+func (c *Cluster) MoveAgreedStreamLeader(t testing.TB, account, stream string, i int) {
+	t.Helper()
+	conn := Connect(t, c.URL())
+	defer conn.Close()
+	want := c.Name(i)
+	request := stepDownRequest(t, want)
+	asked := streamLead{member: -1}
+	var askedAt time.Time
+	until(t, boundOf(t), fmt.Sprintf("the running members to agree that %s leads stream %s with every copy current", want, stream),
+		func() (streamLead, bool) {
+			lead := c.agreedLead(account, stream)
+			if lead.err != nil || lead.member == i {
+				return lead, lead.err == nil
+			}
+			if lead.member != asked.member || !lead.since.Equal(asked.since) || time.Since(askedAt) > stepDownRetry {
+				asked, askedAt = lead, time.Now()
+				lead.err = askStepDown(conn, stream, c.Name(lead.member), request, stepDownWait)
+			}
+			return lead, false
+		})
+}
+
+const (
+	stepDownWait  = time.Second
+	stepDownRetry = 2 * time.Second
+)
+
+func stepDownRequest(t testing.TB, preferred string) []byte {
+	t.Helper()
+	request, err := json.Marshal(map[string]any{"placement": map[string]string{"preferred": preferred}})
+	if err != nil {
+		t.Fatalf("encode the step-down request: %v", err)
+	}
+	return request
+}
+
+func askStepDown(conn *natsgo.Conn, stream, leader string, request []byte, wait time.Duration) error {
+	if _, err := conn.Request("$JS.API.STREAM.LEADER.STEPDOWN."+stream, request, wait); err != nil {
+		return fmt.Errorf("ask %s to step down: %w", leader, err)
+	}
+	return nil
 }
 
 func (c *Cluster) HoldReplicatingWrite(t testing.TB, stream, subject string) func() {
