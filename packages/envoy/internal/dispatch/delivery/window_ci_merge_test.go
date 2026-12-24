@@ -145,7 +145,7 @@ func TestAnEventModeWindowSettlementReadsNoLegacyRecords(t *testing.T) {
 			if _, err := pool.Exec(ctx, `update ci_lane_controls set serving = false`); err != nil {
 				t.Fatal(err)
 			}
-			err = applyWindowSource(ctx, pool, runs, unread.attributor.approvalCheck, source, nil)
+			err = applyWindowSource(withDeliveryID(ctx, settlement.SourceEventID), pool, runs, unread.attributor.approvalCheck, source, nil)
 			if !errors.Is(err, errWindowServingMoved) || !errors.Is(err, errWindowNotRecorded) {
 				t.Fatalf("the window's write after event CI stopped serving answered %v, want it handed back unrecorded", err)
 			}
