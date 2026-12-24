@@ -377,7 +377,7 @@ func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.A
 		return result, nil
 	}
 	judge := &specFormJudge{
-		form: f, q: q, lock: act == specform.ActApproval,
+		form: f, q: q, lock: act == specform.ActApproval || act == specform.ActParentApproval,
 		skip: map[string]bool{}, approved: map[string]approvedSpec{},
 		defined: map[string][]requestTerm{}, governing: map[string][]requestTerm{},
 	}
@@ -459,7 +459,7 @@ func (f SpecForm) approvalDocuments(ctx context.Context, tx pgx.Tx, request *mod
 func (f SpecForm) carryBreaksForm(ctx context.Context, tx pgx.Tx, request *model.AskApproval, document model.AskApprovalDocument) (bool, error) {
 	if _, read := cachedViewerFrom(ctx, false); !read && len(f.roots) != 0 {
 		var err error
-		ctx, err = deferredCarryViewer(ctx, tx, request, document)
+		ctx, err = deferredCarryViewer(ctx, tx, document)
 		if err != nil {
 			return false, err
 		}
