@@ -100,11 +100,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if echoUnderClose(issue, fact) {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
-	if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
-		return intake.Result{}, err
-	}
-	if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
-		return intake.Result{}, err
+	if !issue.A2() {
+		if setBack, err := e.closeWaitDoor(ctx, tx, *issue, fact); err != nil || setBack {
+			return intake.Result{}, err
+		}
+		if reasserted, err := e.sessionStatusWrite(ctx, tx, *issue, fact); err != nil || reasserted {
+			return intake.Result{}, err
+		}
 	}
 	if taken, err := e.verificationPark(ctx, tx, *issue, fact); err != nil || taken {
 		return intake.Result{}, err
