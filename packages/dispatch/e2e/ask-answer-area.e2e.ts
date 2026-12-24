@@ -13,6 +13,7 @@ import { documentEditor, indexedBlockAsk } from "./editor";
 import { drawer } from "./inbox-drawer";
 import { askCard, inboxRow, readingView } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
+import { recordBox, recordEntry, threadsPath } from "./issue-page-threads";
 import { type KeyedWrite, keptWrites, watchWrites } from "./keyed-writes";
 import { hasReadingPane } from "./reading-pane";
 import { openRefPicker, pickReference } from "./ref-picker";
@@ -68,11 +69,14 @@ async function gotoOnceAnswerSettles(page: Page, askId: string, path: string): P
   await page.goto(path);
 }
 
-function conversationTurn(page: Page, askId: string): Locator {
-  return page
-    .getByRole("list", { name: "Conversation turns" })
-    .locator(":scope > li")
-    .filter({ has: page.getByTestId(`ask-${askId}`) });
+async function openAskRecord(page: Page, issueKey: string, askId: string): Promise<Locator> {
+  await page.goto(threadsPath(issueKey, askId));
+  return recordEntry(page, askId).getByTestId(`ask-${askId}`);
+}
+
+async function openAskReply(page: Page, askId: string): Promise<Locator> {
+  await recordEntry(page, askId).getByRole("button", { exact: true, name: "Reply" }).click();
+  return recordBox(page, askId);
 }
 
 const ASKED_BEFORE_MS = 45 * 60_000;
@@ -190,14 +194,10 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
     ).toMatchObject(inboxFacts);
     await page.keyboard.press("Escape");
 
-    await page.goto(`/issues/${issue.key}/conversation`);
-    const conversation = page.locator("#issue-conversation-panel");
-    expect(
-      await headerFacts(conversation.getByTestId(`ask-${open.id}`)),
-      "the Conversation tab's open card's header"
-    ).toMatchObject(inboxFacts);
-    const answeredFacts = await headerFacts(conversation.getByTestId(`ask-${answeredAsk.id}`));
-    expect(answeredFacts, "the Conversation tab's answered record's header").toMatchObject({
+    const opened = await openAskRecord(page, issue.key, open.id);
+    expect(await headerFacts(opened), "the open ask in Threads").toMatchObject(inboxFacts);
+    const answeredFacts = await headerFacts(await openAskRecord(page, issue.key, answeredAsk.id));
+    expect(answeredFacts, "the answered ask in Threads").toMatchObject({
       anchor: quote,
       asker: "Planner",
       at: answeredAsk.created_at,
@@ -207,8 +207,8 @@ test("one ask header says the same of an open, an answered and a resolved ask wh
       time: answeredAsk.created_at,
       urgency: "med",
     });
-    const resolvedFacts = await headerFacts(conversation.getByTestId(`ask-${resolved.id}`));
-    expect(resolvedFacts, "the Conversation tab's resolved record's header").toMatchObject({
+    const resolvedFacts = await headerFacts(await openAskRecord(page, issue.key, resolved.id));
+    expect(resolvedFacts, "the resolved ask in Threads").toMatchObject({
       anchor: quote,
       asker: "Planner",
       at: resolved.created_at,
@@ -304,8 +304,8 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
       .poll(() => answers.map((write) => write.input))
       .toEqual([{ expected_edited_at: null, selected: [], text: `Over to ${plannerMention}` }]);
 
-    await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
-    const answered = page.locator("#issue-conversation-panel").getByTestId(`ask-${ask.id}`);
+    await gotoOnceAnswerSettles(page, ask.id, threadsPath(issue.key, ask.id));
+    const answered = recordEntry(page, ask.id).getByTestId(`ask-${ask.id}`);
     const link = answered.locator(`a[data-dispatch-ref="dispatch://agent/${planner.session_id}"]`);
     await expect(link).toHaveText("@Planner");
     await expect(link).toHaveAttribute("href", `/agents/${planner.session_id}/live`);
@@ -346,7 +346,7 @@ test("a decision block's answer area picks a session the same way and asks back 
   }
 });
 
-test("the Conversation tab's copy of an ask, and the reply box under an answered ask, send a picked session @phone", async ({
+test("an open ask and the reply box under an answered ask in Threads send a picked session @phone", async ({
   browser,
 }) => {
   const { ask, issue } = await seedOpenAsk();
@@ -356,20 +356,17 @@ test("the Conversation tab's copy of an ask, and the reply box under an answered
   try {
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
-    await page.goto(`/issues/${issue.key}/conversation`);
-    const conversation = page.locator("#issue-conversation-panel");
-
-    const openCard = conversation.getByTestId(`ask-${ask.id}`);
+    const openCard = await openAskRecord(page, issue.key, ask.id);
     await pickPlanner(openCard.getByLabel("Your answer"), "Ask ");
     await sendAskBack(openCard);
     await expect
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: ask.id, body: `Ask ${plannerMention}` }]);
 
-    const answeredTurn = conversationTurn(page, decided.id);
-    await answeredTurn.getByRole("button", { name: "Write a reply" }).click();
-    await pickPlanner(answeredTurn.getByLabel("Reply"), "Over to ");
-    await answeredTurn.getByRole("button", { exact: true, name: "Reply" }).click();
+    await page.goto(threadsPath(issue.key, decided.id));
+    const replyBox = await openAskReply(page, decided.id);
+    await pickPlanner(replyBox.getByLabel("Reply"), "Over to ");
+    await replyBox.getByRole("button", { exact: true, name: "Reply" }).click();
     await expect.poll(() => comments.map((write) => write.input)).toHaveLength(2);
     expect(comments[1]?.input).toEqual({
       ask_id: decided.id,
@@ -396,18 +393,18 @@ test("an ask draft keeps its picked mention when its box closes and opens again 
   try {
     const page = await alice.newPage();
     const comments = postedComments(page, issue.key);
-    await page.goto(`/issues/${issue.key}/conversation`);
-    const turn = conversationTurn(page, decided.id);
-    const open = turn.getByRole("button", { name: "Write a reply" });
-    await open.click();
-    await pickPlanner(turn.getByLabel("Reply"), "Over to ");
+    await page.goto(threadsPath(issue.key, decided.id));
+    const replyBox = await openAskReply(page, decided.id);
+    await pickPlanner(replyBox.getByLabel("Reply"), "Over to ");
 
-    await open.click();
-    await expect(turn.getByLabel("Reply")).toHaveCount(0);
-    await open.click();
-    await expect(turn.getByLabel("Reply")).toHaveValue(`Over to ${plannerMention}`);
-    await expect(turn.getByRole("list", { name: "Mention targets" })).toContainText(PLANNER_TARGET);
-    await turn.getByRole("button", { exact: true, name: "Reply" }).click();
+    await replyBox.getByRole("button", { name: "Cancel reply" }).click();
+    await expect(replyBox.getByLabel("Reply")).toHaveCount(0);
+    await openAskReply(page, decided.id);
+    await expect(replyBox.getByLabel("Reply")).toHaveValue(`Over to ${plannerMention}`);
+    await expect(replyBox.getByRole("list", { name: "Mention targets" })).toContainText(
+      PLANNER_TARGET
+    );
+    await replyBox.getByRole("button", { exact: true, name: "Reply" }).click();
     await expect
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: decided.id, body: `Over to ${plannerMention}` }]);
@@ -487,9 +484,8 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
       .toEqual([{ expected_edited_at: null, selected: [], text: "Ship it." }]);
     await landed;
 
-    await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
-    const turn = conversationTurn(page, decided.id);
-    await turn.getByRole("button", { name: "Write a reply" }).click();
+    await gotoOnceAnswerSettles(page, ask.id, threadsPath(issue.key, decided.id));
+    const turn = await openAskReply(page, decided.id);
     const reply = turn.getByRole("button", { exact: true, name: "Reply" });
     await reply.focus();
     await expect(reply).toBeFocused();
@@ -550,9 +546,8 @@ test("a file pasted into an ask's answer box and into its reply box adds its lin
       .poll(() => answers.map((write) => write.input))
       .toEqual([{ expected_edited_at: null, selected: [], text: `See ${line}` }]);
 
-    await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
-    const turn = conversationTurn(page, decided.id);
-    await turn.getByRole("button", { name: "Write a reply" }).click();
+    await gotoOnceAnswerSettles(page, ask.id, threadsPath(issue.key, decided.id));
+    const turn = await openAskReply(page, decided.id);
     const replyField = turn.getByLabel("Reply");
     await replyField.fill("And");
     await pasteFile(replyField, "notes.md", "the notes");
