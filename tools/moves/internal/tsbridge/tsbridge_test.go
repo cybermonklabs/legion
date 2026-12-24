@@ -375,7 +375,14 @@ func TestInstallsAgainWhereTypeScriptIsGone(t *testing.T) {
 	testrepo.RequireBun(t)
 	cache := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cache)
-	if downloads := os.Getenv("LEGION_MOVES_BUN_DOWNLOADS"); downloads != "" {
+	if marker := os.Getenv("LEGION_MOVES_BUN_DOWNLOADS_ROOT"); marker != "" {
+		// Bun accepts links to package directories, but does not install the files when
+		// the directory contains runfile symlinks instead of the real cache files.
+		source, err := filepath.EvalSymlinks(marker)
+		if err != nil {
+			t.Fatal(err)
+		}
+		downloads := filepath.Dir(source)
 		entries, err := os.ReadDir(downloads)
 		if err != nil {
 			t.Fatal(err)

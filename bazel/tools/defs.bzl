@@ -69,7 +69,7 @@ TOOLS = {
         data = ["@carry_typescript//:install"],
     ),
     "carry_typescript_downloads": struct(
-        dirs = {"LEGION_MOVES_BUN_DOWNLOADS": "@carry_typescript//:downloads/root"},
+        files = {"LEGION_MOVES_BUN_DOWNLOADS_ROOT": "@carry_typescript//:downloads/root"},
         data = ["@carry_typescript//:downloads"],
     ),
     "cc": struct(
