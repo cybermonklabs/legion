@@ -596,6 +596,7 @@ sh_binary(
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api/indexretirement:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
         "//packages/envoy/internal/dispatch/inbox:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
