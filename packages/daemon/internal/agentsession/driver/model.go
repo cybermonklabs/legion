@@ -312,7 +312,7 @@ func (s *session) fixedTokens() int {
 	if s.window.Checkpoint != nil && s.window.Checkpoint.WindowHead != nil {
 		return windowHeadTokens(s.window.Checkpoint.WindowHead)
 	}
-	head := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.allowed))
+	head := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.base))
 	return windowHeadTokens(&head)
 }
 
