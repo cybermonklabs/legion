@@ -29,12 +29,26 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 }
 
 func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
+	return c.publishConfirmedWith(ctx, false, conn, msg, publish)
+}
+
+var errHeldStateUnread = errors.New("bus: the read of the connection's state before the publish did not answer within ConnLockWait")
+
+func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
 	deadline, _ := ctx.Deadline()
 	if err := windowSpent(ctx, deadline); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
-	before, answered := observeWithin(ctx, conn)
+	before, answered := readHeldWithin(ctx, held, conn, func() connState { return observe(conn) })
 	if !answered {
+		if held {
+			if ctx.Err() == nil {
+				return errHeldStateUnread
+			}
+			if reportsConnected(conn) {
+				return windowEndedBeforePublish{ctx.Err()}
+			}
+		}
 		return windowEndedBeforePublish{reconnectWaitEnded(ctx)}
 	}
 	if err := windowSpent(ctx, deadline); err != nil {
@@ -55,7 +69,10 @@ func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connW
 			(*begins)(requestCtx)
 		}
 	}
-	err := c.publishConfirmed(requestCtx, watch.conn, msg, watch.conn.PublishMsg)
+	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, watch.conn.PublishMsg)
+	if errors.Is(err, errHeldStateUnread) {
+		return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
+	}
 	var flush flushFailed
 	flushed := errors.As(err, &flush)
 	lost := flushed && lostWithConnection(requestCtx)

@@ -235,7 +235,7 @@ The complete result also includes the writer-comparison report, the progress-upg
 records, and the separate browser-parser and Go-parser control Jobs; the attachments alone do
 not claim those checks ran.
 
-For a spec you add or change, the [browser test legs](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)
+For a spec you add or change, the browser test legs
 of CI that run its Bazel target must pass at the head to prove the change.
 
 Each spec group target takes its inputs from a build action, `:e2e_<group>_closure`
@@ -647,12 +647,11 @@ The same run puts the Postgres notification relay (`e2e/pg-notify-relay.ts`) bet
 The relay connects upstream to the TCP host or unix socket directory and port the stack's libpq URL names; each Dispatch process connects to the relay's loopback TCP port, with no query `host`, `port` or `hostaddr` left to override it.
 It is refused outside the OIDC two-process run, without that binary or the `fixturebuckets` beside it, and for any value but `1`; the harness builds no listener.
 
-`DISPATCH_E2E_GITHUB_BODIES=1`, beside `DISPATCH_E2E_GITHUB_EVENTS=1`, has `e2e/run-github-listener.sh` start that listener with `ENVOY_GITHUB_BODIES=on`, so each envelope of a non-CI kind carries GitHub's body (`github_body`), or its marker (`github_body_omitted`) for a body past the bus's max payload.
-BODIES' rows post signed deliveries of each such kind and read every envelope the listener stored for each from the stack's JetStream: with the variable they hold each to its body byte for byte, and without it to no `github_*` field. It is refused for any value but `1`, and outside an events run.
-`//packages/dispatch:e2e_github_bodies` lists and runs BODIES once each way, with declared Chromium,
-PostgreSQL, JetStream and listener binaries. It keeps the two reports and traces in `on` and `off`
-under its test outputs. Against a listener built before the bodies, the capture-on run's first row
-fails at `github_body`, which is the rows' control.
+`DISPATCH_E2E_GITHUB_BODIES=1` starts the listener with `ENVOY_GITHUB_BODIES=on`.
+BODIES posts signed deliveries and reads the envelopes from JetStream. With the setting on, it
+checks that only pull requests, reviews and pushes keep a projection, or a marker if it does not fit.
+With the setting off, it checks that no delivery adds a `github_*` field.
+`//packages/dispatch:e2e_github_bodies` runs both cases and saves their reports under `on` and `off`.
 
 ACCOUNT's signed-IAP rows start an isolated pair of their own (`e2e/iap-pair.ts`) with `DISPATCH_E2E_IDENTITY=iap` behind `e2e/iap-fixture-proxy.ts`, which signs a fresh ES256 assertion per request with a throwaway key and strips every incoming `X-Goog-*` header.
 The pair's server is the test-only entry `DISPATCH_E2E_IAP_SERVER_BIN` names, cmd/dispatch's test binary: the Bazel target below takes Bazel's build of `//packages/envoy/cmd/dispatch:dispatch_test_inner`, the Go test binary under `dispatch_test`'s deadline wrapper, and a run outside Bazel builds it with `go test -c -tags testhooks -o <build>/dispatch-iap-e2e ./cmd/dispatch` in packages/envoy; production's issuer, audience, signature and expiry checks stay, and only the key set address is the fixture's.
@@ -684,6 +683,7 @@ For these five targets, `e2e/name-files.sh` binds declared files over `/etc/host
 Bazel stores the Playwright report and traces in the target's `test.outputs`, not in the checkout or the workflow's temporary directory.
 The four alone and bus targets also write the blob report and row count the browser row reader reads (`blob-report/report-alone-<project>.zip`, `rows/alone-<project>.txt`, `e2e/sealed-browser-run.sh`).
 Their `dispatch-e2e-record/workers/worker-0/dispatch.log` holds the Dispatch server and Playwright output, and `dispatch-e2e-record/workers/worker-0/postgres.log` holds the stack's PostgreSQL log.
+The three stub engine targets write the same files through `e2e/stub-browser-run.sh`. They start no Dispatch or PostgreSQL server.
 
 ### Served browser component records
 
@@ -1025,6 +1025,12 @@ Every command runs after `bun run build:contracts` and a built `web/dist`, whose
 In a one-process run, `chromium` leaves out the plain-HTTP, multiprocess, wall-clock, bus, nesting-layout, visual, and stubbed specs. The `stub` and `stub-phone` projects use recorded responses.
 Within the specs it selects, `chromium` leaves out the `@phone-only` rows and the WebKit phone Delivery row (`webkitPhoneDeliveryRow` in `e2e/playwright.config.ts`).
 
+The push specs select full Chromium in the `chromium` project because Chromium's headless shell cannot display persistent notifications.
+`push.e2e.ts` checks that a signed-in page has no service worker before opt-in, then checks opt-in, delivery and taps.
+`push-device.e2e.ts` checks device ownership and renewal; `push-replay.e2e.ts` checks delivery order; and `push-failover.e2e.ts` checks takeover after a sender crashes.
+The rows start keyed Dispatch servers on a private database and use a loopback push service.
+The other stacks stay keyless.
+
 `e2e/conversation-refresh-retention.e2e.ts` holds comment responses to check that older ask and handoff controls keep their original elements and local state when a refresh adds another page.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
 The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
@@ -1032,7 +1038,7 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 `e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` opens every other corpus document as a stored version at each of 1280 by 720 and 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
 Both specs run only in `chromium-layout`.
-`bazel test //packages/dispatch:e2e_layout` runs both shards with the declared Chromium,
+`bazel test //packages/dispatch:e2e_layout` runs all three shards with the declared Chromium,
 PostgreSQL and contracts in a copy of the test inputs. The shards keep their own row records,
 browser reports and worker logs. Each step or document has its own deadline within the Playwright test.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
@@ -1161,8 +1167,7 @@ step fails without running and opens no context.
 A context close that throws or passes its deadline fails the row softly too.
 In CI, Playwright goes on to a row's next step after a missed deadline, but the 8-minute bound of
 the `chromium-alone` leg's browser step bounds the whole leg, so a row that spends more on missed
-deadlines than that bound's margin ends the leg at that step, which fails by name
-([the alone job's budget](../../../.github/ci-notes/dispatch-browser.md#alone-budget)).
+deadlines than that bound's margin ends the leg at that step, which fails by name.
 `DISPATCH_E2E_DEEP_SAMPLES` is the count of fresh pages, cold loads and presses each row takes: a
 whole number from 1, in decimal digits, and 1 where it is unset or empty, which is the lane's
 run; any other text is refused as the file loads.
@@ -1995,7 +2000,7 @@ another tab's sign-out on the lease that tab renews (`SIGN_OUT_RENEW_MS`,
 `nestingLayoutProject`:
 `chromium-layout`, the one project of `e2e/deep-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
 (`nestingLayoutSpecs`, e2e/configurations.ts), which `chromium`, `iphone`, `webkit` and `firefox` ignore.
-Each layout target runs a separate Playwright shard with four workers. The other spec groups do not select this project ([layout job](../../../.github/ci-notes/dispatch-browser.md#layout-job)).
+Each layout target runs a separate Playwright shard with four workers. The other spec groups do not select this project.
 It stays in the default selection, unlike the `-alone` and bus projects.
 `retries: 0`, so a layout check that fails once fails the target rather than passing on a retry,
 and the target's deadline, read from one attempt per row, holds each run.
@@ -2137,13 +2142,11 @@ The configuration declares these projects only for a local one-process run.
 Its origin is its own, a static file server over this tree's web dist rather than a Dispatch server
 (e2e/stub/origin.ts), which is also what gives it a configuration key of its own: `chromium`
 runs the same engine at the same viewport, and the origin is what tells the two apart.
-Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `testIgnore` holds
-`stubSpecs`, to keep a project that names neither selector from picking these rows up; a
-project's `testIgnore` replaces this one's, so both `stub` and `stub-phone` use an empty array.
+Each sets `testIgnore: []` to override the top-level `testIgnore`, which excludes stub specs.
 Recording (`DISPATCH_E2E_STUB_RECORD=1`) is the one run where these rows meet the real stack:
 the project takes the harness's base URL, the static server is not started, and each row writes
 what it fetched (e2e/stub/stub-test.ts).
-Both projects use `retries: 0`. On replay a stubbed row reaches
+All five use `retries: 0`. On replay a stubbed row reaches
 no server, no database and no fake: its answers come from a committed file, so a row that
 fails once and passes once is not a flake to be retried past but a defect of the recording,
 the page or the row, and the lane should say so. A recording run does reach the real
@@ -2156,8 +2159,28 @@ fixtures at all, so the guard's refusal is raised on the first attempt and never
 retry, and the run reports the row flaky and exits 0.
 
 `stub-phone`:
-`stub-phone` selects `@phone` and `@phone-only`; `stub` excludes only `@phone-only`.
+`stub-phone` selects `@phone` and `@phone-only`; `stub` excludes `@phone-only`. Both exclude `@engine-only`.
 
+
+`stub-webkit`, `stub-webkit-iphone` and `stub-firefox`:
+The stubbed layer in the engines that are not Chromium, each the twin of a real-stack project
+and selecting its rows by that project's own `grep`: `stub-webkit` is Desktop Safari with
+`webkit`'s `@webkit`, `stub-firefox` Desktop Firefox with `firefox`'s `@firefox`, and
+`stub-webkit-iphone` WebKit on an iPhone 13 with `webkit-iphone`'s titles, `webkitPhoneRows`,
+the one list both projects read. `stubProjects` (e2e/configurations.ts) gives every stub
+project its engine and device, which the config launches, and the real-stack projects whose
+rows it takes: `e2e/tools/row-diff.ts` refuses an `e2e/row-moves.ts` entry that moves a row to
+a stub project that does not take the row's project, so a moved row keeps its engine and its
+viewport. Each twin records and replays its own rows, under its own directory of
+`e2e/__recordings__/` (e2e/stub/recordings.ts), so its recording holds what its own engine
+asked and serves a row its Chromium project skips or does not select. A row only the twins run
+carries `@engine-only`, which the Chromium stub projects exclude. The Bazel group runs
+`//packages/dispatch:e2e_stub_webkit`, `:e2e_stub_webkit_iphone` and `:e2e_stub_firefox` separately
+from the Chromium shards. In a twin's replay, a request its recording does not answer fails the row
+at teardown, naming the request (e2e/stub/stub-test.ts). `e2e/stub-engines.stub.e2e.ts` holds
+the layer's own rows, which read the engine the page runs in against the one `stubProjects`
+names; `nav.stub.e2e.ts`'s phone badge row also runs in `stub-webkit-iphone`; and
+`e2e/stub-engines.test.ts` holds each project to the rows it lists.
 
 `testIgnore`:
 The projects in `e2e/playwright.config.ts` that name no `testIgnore` of their own inherit this one. `stubSpecs` is

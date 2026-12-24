@@ -587,7 +587,7 @@ func (s *server) planReopenAbove(
 		if err != nil {
 			return reopenAbove{}, err
 		}
-		restored, err := s.recordRestoredAsksTx(documentCtx, ledger, key, restore, parentStatusRuleActor)
+		restored, err := s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, parentStatusRuleActor)
 		if err != nil {
 			return reopenAbove{}, err
 		}

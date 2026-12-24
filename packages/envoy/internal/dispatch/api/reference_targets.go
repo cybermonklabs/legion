@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -100,12 +101,20 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 		if unread[target] {
 			continue
 		}
+		ref := parsed[index]
+		if target.Kind == "block" && ref.Item == "" && ref.Pin != 0 {
+			if err := s.namePinnedDocumentBlock(ctx, who, target, ref, &answers[index], trees); err != nil {
+				return nil, err
+			}
+		}
 		if name, found := names[target]; found {
 			answer := &answers[index]
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
-		} else if target.Kind == "block" {
+			continue
+		}
+		if target.Kind == "block" {
 			document, block, _ := strings.Cut(target.ID, "#")
 			unresolved = append(unresolved, refs.DocumentBlockAddress{Document: document, Block: block, Pin: parsed[index].Pin})
 			unresolvedAnswers = append(unresolvedAnswers, index)
@@ -118,12 +127,37 @@ func (s *server) referenceTargets(ctx context.Context, caller, who model.Actor, 
 	for index, mark := range deleted {
 		answer := &answers[unresolvedAnswers[index]]
 		answer.Gone, answer.DeletedAt, answer.DeletedBy = false, mark.DeletedAt, mark.DeletedBy
+		answer.Pin = nil
 	}
 	if err := s.blockTrees(ctx, who, answers, named, trees); err != nil {
 		return nil, err
 	}
 	referenceTargetNameTrees(answers, trees != nil)
 	return answers, nil
+}
+
+func (s *server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, target refs.Target, ref text.Ref, answer *displaymodel.ReferenceTarget, trees *displayTreeReader) error {
+	node, err := s.blockReferenceNode(ctx, who, refs.Query{ID: target.ID}, ref)
+	if err != nil {
+		var deleted *artifactDeletedRefusal
+		var refusal *apiError
+		if errors.As(err, &deleted) || (errors.As(err, &refusal) && refusal.code == apicode.NotFound) {
+			return nil
+		}
+		return err
+	}
+	answer.Pin = &displaymodel.ReferenceTargetPin{Text: node.Pin.Text}
+	if trees == nil {
+		return nil
+	}
+	node.Text = ""
+	prefixes, err := s.readGraphPrefixes(ctx, node, true)
+	if err != nil {
+		return err
+	}
+	footnotes := s.readGraphFootnotes(ctx, node, nil, true, &prefixes)
+	registerGraphText(trees, node, "", &answer.Pin.TextTree, withoutPrefix(node.Pin.Text, prefixes.pin), footnotes.pin)
+	return nil
 }
 
 func unreadProjectTargets(viewer model.Viewer, names map[refs.Target]refs.TargetName) map[refs.Target]bool {
@@ -422,6 +456,9 @@ func hashReferenceTargets(hash io.Writer, targets []displaymodel.ReferenceTarget
 			etagActor(target.Author), len(target.AskPart), target.AskPart, len(target.DocumentName), target.DocumentName,
 			len(target.Name), target.Name, len(target.Status), target.Status, len(target.TextTree), target.TextTree,
 			len(target.NameTree), target.NameTree)
+		if target.Pin != nil {
+			_, _ = fmt.Fprintf(hash, "pin %d %s %d %s\n", len(target.Pin.Text), target.Pin.Text, len(target.Pin.TextTree), target.Pin.TextTree)
+		}
 	}
 }
 

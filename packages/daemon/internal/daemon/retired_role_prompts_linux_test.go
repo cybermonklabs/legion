@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	retiredPromptLine = "retired-role-prompt-line: the deployment's own job text"
+	retiredPromptLine         = "retired-role-prompt-line: the deployment's own job text"
 	repositoryImplementerLine = "repository-implementer-line: this repository's own guidance"
 )
 

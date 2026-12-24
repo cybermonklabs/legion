@@ -78,6 +78,7 @@ go_test(
         "poll_test.go",
         "pull_request_writes_test.go",
         "ratereading_test.go",
+        "read_rate_headers_test.go",
         "real_github_test.go",
         "repository_token_cancel_test.go",
         "request_counter_test.go",

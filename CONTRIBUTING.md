@@ -18,7 +18,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Each push to a pull request that is not a draft, and each label added or removed, runs the cheap checks, and no approval is needed to start them: `gate`, `targets`, `pr-title` (the title check and Biome over the whole tree), `build` of the targets the change reaches, and the reached fast tests, lint targets among them (ShellCheck over every shell file, `//.github/scripts:shellcheck_tree`), in the `test-arm64`, `test-x86_64` and `test-browser` legs.
   `ci-ok` passes only where each of them passed, and `.github/workflows/private-names.yaml` scans the head apart.
   The slow and external tests your change reaches run in the merge group or the train, so a failure of one shows there: run them yourself before you push, with the commands of the jobs that run them; `pr-left-out.json` in a run's `ci-targets` artifact lists them.
-  [The gate's notes](.github/ci-notes/ci-job-targets.md#the-pull-request-gate) give each case and why.
+  The gate's decisions are in `.github/scripts/ci-targets/gate.py`.
 
 - Start no whole `ci.yaml` run by hand to recover work a pull request skips or to test a head again.
   To check a target locally, run `bazel test` on its label with the target's required configuration, within the pod's limits.
@@ -43,7 +43,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Without a base the check still verifies the head, but cannot tell whether an exception grew.
   `pr-title` runs the quality report on a pull request, a draft too, unless the repository variable `QUALITY_REPORT` is `off`, as it is; the report never fails the job, and after the run `.github/workflows/quality-report-post.yaml` posts it as the `quality-report` check on the pull request's head.
   No ruleset requires that check, and a pull request from a fork gets none.
-  [The lint notes](.github/ci-notes/ci-job-lint.md#lint-that-decides) say which lint decides a pull request.
 
 - While `main`'s rules hold a `merge_queue` rule, an approved pull request is enqueued at the back of the merge queue once each required check of its head has passed, whatever its labels, and never with GitHub's jump option (`jump: true` on `enqueuePullRequest`).
   GitHub refuses to enqueue a head whose required check has not passed.

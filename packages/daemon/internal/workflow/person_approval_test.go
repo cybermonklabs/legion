@@ -107,7 +107,7 @@ func TestAPersonsApprovalOfAHeadTheReviewerDidNotReadStaysStuck(t *testing.T) {
 	}
 }
 
-func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndOneOfABehindHeadWaits(t *testing.T) {
+func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndADraftWaits(t *testing.T) {
 	t.Parallel()
 	submitted := time.Date(2026, 9, 23, 0, 1, 0, 0, time.UTC)
 	t.Run("the reviewer completed first", func(t *testing.T) {
@@ -121,20 +121,20 @@ func TestAPersonsApprovalAfterTheCompletionEndsTheRoundAndOneOfABehindHeadWaits(
 			t.Fatalf("after the completion and then a person's approval the issue is in %s, want accepting", got)
 		}
 	})
-	t.Run("GitHub answers behind while the approval waits", func(t *testing.T) {
+	t.Run("GitHub answers draft while the approval waits", func(t *testing.T) {
 		pool := migratedPool(t)
 		seedReviewOf(t, pool, headOne, "green")
 		engine := testEngine(config.DesignGateRootIssues, nil)
 		apply := applyFacts(t, pool, engine)
 		apply("a person's approval", personApprovalAt(headOne, submitted))
 		apply("GitHub's read of the head", intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "main", HeadSHA: headOne,
-			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateBehind})
+			Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateDraft})
 		if told := reviewStuckNotices(t, pool); len(told) != 0 {
 			t.Fatalf("review-stuck notices %+v before the completion, want none: the approval waits for the reviewer", told)
 		}
 		complete(t, pool, engine, "the reviewer's completion", reviewerCompletesAt(headOne))
 		if got := issuePhase(t, pool); got != phase.Reviewing {
-			t.Fatalf("after the completion the issue is in %s, want reviewing: GitHub answers the head behind", got)
+			t.Fatalf("after the completion the issue is in %s, want reviewing: GitHub reports a draft", got)
 		}
 		if told := reviewStuckNotices(t, pool); len(told) != 0 {
 			t.Fatalf("review-stuck notices %+v after the completion, want none: the head's own checks have not concluded, so the round waits quietly", told)

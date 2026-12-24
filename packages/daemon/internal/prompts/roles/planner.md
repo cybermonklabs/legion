@@ -31,10 +31,10 @@ You write the plan of one task of an issue. The implementer, the tester and the 
      - A table of states and events for UI state with timing.
      - Each reader and writer of a shared data shape.
    - A step needs no whole suite at the pull request's head: the merge group or train runs every test that the change reaches before it lands. A step that needs a test's result runs that test at the head with `bazel test` on its label, in the pod within its limits or, where the pod cannot run it, on the deployment's heavy-run route. No step needs a test only the merge group or train runs (timeout long or eternal, or tagged `external`): its check is decided at the group commit.
-3. **REQUIRED: review the finished plan with `skill://legion-plan-review`,** for each version that you submit. Record its pass with `dispatch plan-approve` at the version that it approved. Each later version needs this step again.
-4. **REQUIRED: complete** when step 3 approved a version. Call `handoff_complete` with your `plan` handoff as `report`. A plan waits on no merge of another pull request: write that need in the plan.
+3. **REQUIRED: review the finished plan with `skill://legion-plan-review`.** Count rounds across versions. Only when both approvals stand, record the final version with `dispatch plan-approve --issue <KEY> --version <n>`.
+4. **REQUIRED: complete** when the review ends, even without approval after round three. Call `handoff_complete` with your `plan` handoff as `report`. Record merge dependencies in the plan instead of waiting.
 
-After the third round, as "Three rounds, then a step back" in "In an issue's pod" says, write the new plan with the tester and the reviewer as one new plan version. Review it as step 3 says. Then tell the implementer, the tester and the reviewer that it is written.
+After the third return to the implementer, follow "Three rounds, then a step back" in "In an issue's pod". Write one new plan version with the tester and reviewer. It is a new plan: review it as step 3 says, from round one. Tell the implementer, tester and reviewer when it is ready.
 
 ## Working with Legion
 
@@ -47,7 +47,7 @@ After the third round, as "Three rounds, then a step back" in "In an issue's pod
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |
-| `skill://writing-plans` | You write or change the plan. | The plan is `plan.md`, in the form above. Skip the skill's REQUIRED SUB-SKILL header and checkbox syntax. Write `:::plan_task` blocks instead. Its scope check makes independent tasks, not other plans. Its header's `Spec:` line links the spec at its agreed version. Its execution handoff does not apply: step 3 approves the plan, and no person reviews it. |
+| `skill://writing-plans` | You write or change the plan. | The plan is `plan.md`, in the form above. Skip the skill's REQUIRED SUB-SKILL header and checkbox syntax. Write `:::plan_task` blocks instead. Its scope check makes independent tasks, not other plans. Its header's `Spec:` line links the spec at its agreed version. Its execution handoff does not apply: steps 3 and 4 end the plan, and no person reviews it. |
 | `skill://legion-fast-feedback` | Before you design the tests (step 1). | |
-| `skill://legion-plan-review` | You finish a plan version (step 3). | |
-| `skill://ce-doc-review` | `skill://legion-plan-review` runs it. | Run it in its non-interactive mode. |
+| `skill://legion-plan-review` | You finish the plan (step 3). | |
+| `skill://ce-doc-review` | First round of step 3 only. | Use non-interactive mode. |

@@ -119,7 +119,7 @@ func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, 
 }
 
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {
-	name, err := issueSandboxName(r.project, issue)
+	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return PodContract{}, false
 	}

@@ -85,14 +85,14 @@ func runAsPIDOne(t *testing.T, helper string) string {
 		}
 	}
 	args = append(append(append(args, self), reentryUntil(end, helper)...), "-test.v", "-test.count=1")
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 3*365*24*time.Hour, 30*time.Second))
+	ctx, cancel := context.WithDeadline(context.Background(), end.Add(30*time.Second))
 	defer cancel()
 	command := exec.CommandContext(ctx, "unshare", args...)
 	command.Cancel = func() error { return command.Process.Signal(syscall.SIGTERM) }
 	command.WaitDelay = 10 * time.Second
 	output, err := command.CombinedOutput()
 	if ctx.Err() != nil {
-		t.Fatalf("%s as PID 1 had not ended 30 s before the test binary's deadline, after its own deadline had passed: %v\n%s", helper, err, output)
+		t.Fatalf("%s as PID 1 had not ended 30 s after its own deadline: %v\n%s", helper, err, output)
 	}
 	if err != nil || !bytes.Contains(output, []byte("--- PASS: "+helper)) {
 		t.Fatalf("%s as PID 1: %v\n%s", helper, err, output)

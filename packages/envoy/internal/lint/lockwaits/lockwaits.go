@@ -412,6 +412,9 @@ var Exemptions = map[string]map[string][]exemption{
 		"refreshMetric":         {{"order by cache.session_id for update of cache ) update podview_metric_cache", lockInsideALargerStatement}}},
 	"internal/dispatch/prioritystore/read.go": {
 		"ReadForWrite": {{"from priority_nodes where kind = 'priority' and id = $1 and state = 'live' for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/refs/one_source_seed.go": {
+		"oneSourceSeedCursorQuery": {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},
+		"SeedOneSourceBatch":       {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/cursor_fill.go": {
 		"cursorQuery": {{"select cursor, done from for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/document_search_fill.go": {

@@ -78,6 +78,7 @@ var settingsPathKeys = map[string]string{
 }
 
 func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T) {
+	t.Parallel()
 	settings := SettingsOf(apifixture.LoadSettings(t, settingsFixtureFile+"role_types: [security]\nmodels: [checker-model]\n"))
 	encoded, err := json.Marshal(settings)
 	if err != nil {
@@ -391,6 +392,7 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 }
 
 func TestSettingsOfServesTheListedModels(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, file, want string }{
 		{name: "the key", file: "models: [m-one]\n", want: `["m-one"]`},
 	} {
@@ -449,6 +451,7 @@ func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
 }
 
 func TestSettingsNameATokenShapedModelByItsEntry(t *testing.T) {
+	t.Parallel()
 	pasted := []string{"sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0", "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"}
 	settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"models: ["+pasted[0]+", "+pasted[1]+", critic-model]\n"))
 	if want := []string{"models entry 1", "models entry 2", "critic-model"}; !slices.Equal(settings.Models, want) {
@@ -876,6 +879,7 @@ func TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn(t *testing.T) {
 }
 
 func TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		on   bool
 		want string

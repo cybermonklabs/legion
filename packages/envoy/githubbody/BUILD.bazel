@@ -4,6 +4,7 @@ go_library(
     name = "githubbody",
     srcs = [
         "githubbody.go",
+        "project.go",
         "pull_request.go",
         "push.go",
         "review.go",

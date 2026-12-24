@@ -118,15 +118,7 @@ func TestTheBootsStartOfANextChangesWorkerNamesNoStartAt(t *testing.T) {
 	}
 }
 
-// The boot's start for a level worker whose task's pull request has an open merge forward owed to
-// another role (the implementer's, asked at testing) is the one floored resume start and nothing
-// else: the boot holds no worker for the merge forward, whether the ask names the pull request's
-// head or an earlier one, since a hold is queued on that head comparison and the daemon decides
-// nothing on a head. The relaunch's ready holds the worker, as every ready does.
-//
-// Its control (prs2-plant-boot-merge-hold.patch): the boot's hold put back, under which the case
-// whose ask names the pull request's head queues a hold.
-func TestTheBootsStartHoldsNoWorkerForAMergeForward(t *testing.T) {
+func TestTheBootQueuesAnOlderPluginTaskDespiteALegacyMergeForwardAsk(t *testing.T) {
 	t.Parallel()
 	const prHead = "c0ffee1111111111111111111111111111111111"
 	for _, tc := range []struct {
@@ -140,11 +132,16 @@ func TestTheBootsStartHoldsNoWorkerForAMergeForward(t *testing.T) {
 			pool := migratedPool(t)
 			seedSilence(t, pool, aSilentTester())
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: silenceIssue, Repo: "sjawhar/legion", Number: 42,
-				Branch: claim.IssueBranch(silenceIssue), HeadSHA: prHead, Base: "main", Failing: []string{},
-				MergeForward: &record.MergeForward{Head: tc.asked, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
-					Why: record.ConflictCheckNotGreen, AskedAt: silenceClock()}})
-			if mf := recordedPR(t, pool, silenceIssue).MergeForward; mf == nil || mf.Head != tc.asked {
-				t.Fatalf("UNKNOWN: the record's merge forward = %+v, want the implementer's ask of %s: the check below would prove nothing", mf, tc.asked)
+				Branch: claim.IssueBranch(silenceIssue), HeadSHA: prHead, Base: "main", Failing: []string{}})
+			seeded, err := pool.Exec(t.Context(), `update pull_requests set merge_forward =
+				jsonb_build_object('head', $1::text, 'base', 'main', 'role', 'implementer',
+					'phase', 'testing', 'why', 'required-check-not-green', 'askedAt', now())
+				where repo = 'sjawhar/legion' and number = 42 and issue = $2 and head_sha = $3`, tc.asked, silenceIssue, prHead)
+			if err != nil {
+				t.Fatalf("seed the legacy ask: %v", err)
+			}
+			if seeded.RowsAffected() != 1 {
+				t.Fatalf("seeded %d pull requests, want one", seeded.RowsAffected())
 			}
 			engine := olderPluginTaskEngine(olderPluginFloor)
 
@@ -155,8 +152,12 @@ func TestTheBootsStartHoldsNoWorkerForAMergeForward(t *testing.T) {
 			if len(got) != 1 || got[0].Op != "start" || got[0].Role != claim.RoleTester || got[0].MinPluginContract != olderPluginFloor || !got[0].ResumeTask {
 				t.Fatalf("the boot's step queued %+v; want one floored resume start of the tester", got)
 			}
-			if holds := mergeForwardMessagesOf(t, pool, record.MergeForwardHold); len(holds) != 0 {
-				t.Fatalf("the boot's step queued the merge-forward holds %+v; want none", holds)
+			var deliveries int
+			if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'merge_forward' and issue = $1`, silenceIssue).Scan(&deliveries); err != nil {
+				t.Fatalf("count retired deliveries: %v", err)
+			}
+			if deliveries != 0 {
+				t.Fatalf("the boot's step queued %d retired deliveries; want none", deliveries)
 			}
 		})
 	}

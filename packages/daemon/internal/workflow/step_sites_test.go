@@ -340,9 +340,9 @@ func TestAMoveBackToTheRetroReturnsToPlaceZero(t *testing.T) {
 func TestAConflictEndsNoStep(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
-	confirmsConflict(t, pool, requiresCurrent)
-	if asked := recordedPR(t, pool, "LEGION-208").MergeForward; asked == nil || asked.Phase != phase.Implementing {
-		t.Fatalf("the merge forward = %+v, want one asked with the issue in implementing", asked)
+	confirmsConflict(t, pool)
+	if got := recordedPR(t, pool, "LEGION-208").ConflictingHead; got != conflictHead {
+		t.Fatalf("confirmed conflict at %q, want %s", got, conflictHead)
 	}
 	if writes := stepWrites(t, pool, "LEGION-208"); len(writes) != 0 {
 		t.Fatalf("step rows = %+v, want none: a confirmed conflict ends no step and starts none", writes)

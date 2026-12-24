@@ -273,7 +273,7 @@ func stepRef(key string, step record.DesignStep) string {
 }
 
 func refStep(key, ref string) (record.DesignStep, bool) {
-	for _, step := range record.DesignSteps {
+	for _, step := range record.DesignSteps() {
 		if stepRef(key, step) == ref {
 			return step, true
 		}

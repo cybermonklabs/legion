@@ -1,6 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
+  lazy,
   memo,
   type ReactNode,
   type RefObject,
@@ -24,7 +25,7 @@ import {
   useRoutes,
 } from "react-router-dom";
 
-import { api, isNoIdentity, isUnauthorized } from "./api/client";
+import { ApiError, api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
@@ -172,6 +173,39 @@ import {
   textSecondaryOnSurface,
   textTransparent,
 } from "./theme/shell-classes";
+
+const noPushUI = () => ({ default: () => null });
+const PushBrowser = lazy(() =>
+  import("./features/push/PushBrowser").then(
+    ({ PushBrowser }) => ({ default: PushBrowser }),
+    noPushUI
+  )
+);
+const CloseFormerPush = lazy(() =>
+  import("./features/push/PushBrowser").then(
+    ({ CloseFormerPush }) => ({ default: CloseFormerPush }),
+    noPushUI
+  )
+);
+
+async function signOutWithDeviceCleanup(login: string): Promise<{ ok: true }> {
+  if (!navigator.serviceWorker) return api.logout();
+  let revocation: Promise<{ ok: true }> | undefined;
+  const revoke = () => (revocation ??= api.logout());
+  const deadline = Promise.withResolvers<void>();
+  const timer = setTimeout(deadline.resolve, 5_000);
+  try {
+    return await Promise.race([
+      import("./features/push/browser-push").then(
+        ({ logoutWithPushCleanup }) => logoutWithPushCleanup(login, revoke),
+        revoke
+      ),
+      deadline.promise.then(revoke),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 type ScreenHandle = { screen: BrowserScreen };
 
@@ -827,12 +861,10 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       signIns.signedOut(signingOut);
     },
     method: "POST",
-    write: () =>
-      api
-        .logout()
-        .catch((error: unknown) =>
-          isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)
-        ),
+    write: (signingOut) =>
+      signOutWithDeviceCleanup(signingOut).catch((error: unknown) =>
+        isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)
+      ),
   });
   const signOutRefused = useRefusalOfSubject(signOut, (signingOut) => signingOut === login);
   const [askingTabs, setAskingTabs] = useState(false);
@@ -1119,6 +1151,11 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   return (
     <KeymapProvider>
       <AgentRegistryPoller />
+      {navigator.serviceWorker ? (
+        <Suspense fallback={null}>
+          <PushBrowser login={login} />
+        </Suspense>
+      ) : null}
       <TextAskCard.Provider value={TextAskBlockCard}>
         <AppShell user={user} />
       </TextAskCard.Provider>
@@ -1217,6 +1254,25 @@ export function AuthGate(): ReactNode {
 
   if (whoAmI.isPending) {
     return <ShellSkeleton />;
+  }
+  const identity = signedOut && whoAmI.error instanceof ApiError ? whoAmI.error.body : whoAmI.data;
+  const canonical =
+    identity?.former === true && Array.isArray(identity.origins) ? identity.origins[0] : undefined;
+  if (typeof canonical === "string" && /^https?:\/\//i.test(canonical)) {
+    return (
+      <ShellMessagePage title="Dispatch moved">
+        <Suspense fallback={null}>
+          <CloseFormerPush />
+        </Suspense>
+        <p className={`mt-3 ${textSecondaryOnSurface}`}>
+          Open Dispatch at{" "}
+          <a className={`underline ${linkText} ${linkHoverText}`} href={canonical}>
+            {canonical}
+          </a>
+          .
+        </p>
+      </ShellMessagePage>
+    );
   }
   if (signedOut) {
     return <SignInPage />;

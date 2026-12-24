@@ -8,6 +8,7 @@ go_test(
         "//packages/envoy/infra/topology/realhub:commands_test.go",
         "//packages/envoy/infra/topology/realhub:fixture_test.go",
         "//packages/envoy/infra/topology/realhub:intake_test.go",
+        "//packages/envoy/infra/topology/realhub:route_settle_test.go",
     ],
     args = [
         "-nats-server=$(rootpath //bazel/tools:nats_server_2_15_4)",

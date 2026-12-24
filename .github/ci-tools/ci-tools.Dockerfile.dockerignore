@@ -1,3 +1,5 @@
 **
 !ci-tools.yaml
 !scripts/ci-tools.sh
+!ci-tools/gh
+!ci-tools/gh-routing_test.sh

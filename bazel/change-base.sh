@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: change-base.sh [--name <pattern>]... <checkout> <commit> <out> <path>..."
+usage="usage: change-base.sh [--local-commit] [--list-blobs] [--name <pattern>]... <checkout> <commit> <out> <path>..."
 fail() {
   echo "change-base.sh: $*" >&2
   exit 1
 }
 
 patterns=()
+local_commit=false
+list_blobs=false
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --local-commit) local_commit=true; shift ;;
+    --list-blobs) list_blobs=true; shift ;;
     --name)
       if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ $2 == */* ]]; then
         echo "change-base.sh: --name takes a pattern of a file's own name, which holds no /; $usage" >&2
@@ -47,7 +51,10 @@ store=(git -C "$checkout")
 scratch=
 listing=
 trap '[ -z "$listing" ] || rm -f -- "$listing"; [ -z "$scratch" ] || rm -rf -- "$scratch"' EXIT
-if ! git -C "$checkout" cat-file -e "$commit^{commit}" 2> /dev/null; then
+if "$local_commit"; then
+  [[ $(GIT_NO_LAZY_FETCH=1 "${store[@]}" cat-file -t "$commit" 2> /dev/null) == commit ]] ||
+    fail "the checkout does not hold change base $commit as a commit; fetch it before staging the snapshot"
+elif ! "${store[@]}" cat-file -e "$commit^{commit}" 2> /dev/null; then
   origin=$(git -C "$checkout" remote get-url origin) ||
     fail "the checkout lacks $commit and names no origin to fetch it from"
   mkdir -p "$out"
@@ -65,6 +72,10 @@ fi
 write_file() {
   if [ "$3" != blob ] || { [ "$2" != 100644 ] && [ "$2" != 100755 ]; }; then
     fail "$commit holds $1 as a $3 of mode $2, not as a file"
+  fi
+  if "$list_blobs"; then
+    printf '%s\t%s\0' "$4" "$1"
+    return
   fi
   mkdir -p "$(dirname "$out/files/$1")"
   "${store[@]}" cat-file blob "$4" > "$out/files/$1" ||

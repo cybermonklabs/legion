@@ -44,7 +44,7 @@ var ApprovalCallers = map[string][]string{
 	"docs.QueueReview(person)":  {"queueApprovalReviews"},
 	"docs.WriteRestoredAsks":    {"openRestoredRequests", "prepareRestoration"},
 	"approvalDocuments":         {"carryBreaksForm", "queueApprovalReviews"},
-	"refuseSpecForm":            {"approvalDocuments", "requestApproval"},
+	"refuseSpecForm":            {"approvalDocuments", "requestApproval", "takeParentApproval"},
 	"specFormOf":                {"getArtifactSpecForm", "openRestoredRequests", "refuseSpecForm"},
 	"docs: QueueReview(person)": {"writeCarriedReview"},
 	"docs: gate":                {"writeCarriedReview"},
@@ -408,19 +408,24 @@ func approvalCallee(call *ast.CallExpr) string {
 }
 
 func personsReview(call *ast.CallExpr) bool {
-	planReview := false
 	for _, argument := range call.Args {
+		nonPerson := false
 		ast.Inspect(argument, func(node ast.Node) bool {
+			var name string
 			switch named := node.(type) {
 			case *ast.Ident:
-				planReview = planReview || named.Name == "ReviewKindPlanReview"
+				name = named.Name
 			case *ast.SelectorExpr:
-				planReview = planReview || named.Sel.Name == "ReviewKindPlanReview"
+				name = named.Sel.Name
 			}
-			return !planReview
+			nonPerson = nonPerson || name == "ReviewKindPlanReview" || name == "ReviewKindParentOwner"
+			return !nonPerson
 		})
+		if nonPerson {
+			return false
+		}
 	}
-	return !planReview
+	return true
 }
 
 func declarationOf(file *ast.File, name string) token.Pos {

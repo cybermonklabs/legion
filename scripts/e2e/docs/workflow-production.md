@@ -31,6 +31,7 @@ Before it files any issue, the person commits each file the work changes, at the
 
 - INFRA-8905's defect 395 (`rule-13`): `check-ci-images.sh` numbers two rules 12, and the tar-stage rule becomes 13 in its rule list, its comment, its two test case names and the worker-image note; and its defect 328 (`readers`): `ci-job-targets.md` names the third test that reads a change-base repository.
   Both are cybermonklabs/legion#11590's, at its base `1de0e61`.
+  The two notes are read from that commit and seeded under `cases/<project>/docs/` in the smoke repository.
 
 - INFRA-3149's cache-superseded defect (`maintenance-off`): `cache-superseded.sh` turns off git's automatic maintenance in the repository it fetches into, and its test checks the fetch's trace.
   It is #10972's, at its base `602387a`.

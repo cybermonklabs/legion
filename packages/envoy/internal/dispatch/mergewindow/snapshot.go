@@ -152,10 +152,12 @@ func giveWayAt(s Snapshot, watched time.Time) time.Time {
 func rankOf(p SnapshotPullRequest, issues map[string]IssueFacts) DeliveryRank {
 	unread := DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", p.Number)}
 	if p.LinkReadOwed {
+		unread.LinkUnread = true
 		return unread
 	}
 	if p.IssueKey == "" {
 		if p.CheckedAt == nil {
+			unread.LinkUnread = true
 			return unread
 		}
 		return DeliveryRank{Known: true}

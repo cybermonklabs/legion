@@ -31,6 +31,8 @@ type fakeGitHub struct {
 	mint          http.HandlerFunc
 	read          http.HandlerFunc
 	expiresIn     time.Duration
+	// permissions is what the installation grants; a mint grants what it asks of them.
+	permissions map[string]string
 }
 
 type limitedAnswer struct {
@@ -70,15 +72,19 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "app_slug": "envoy", "permissions": map[string]string{"pull_requests": "read", "checks": "read"}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "app_slug": "envoy", "permissions": f.permissions})
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
 		if f.mint != nil {
 			f.mint(w, r)
 			return
 		}
+		var asked struct {
+			Permissions map[string]string `json:"permissions"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&asked)
 		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_installation_" + r.PathValue("id"), "expires_at": time.Now().Add(f.expiresIn)})
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_installation_" + r.PathValue("id"), "expires_at": time.Now().Add(f.expiresIn), "permissions": asked.Permissions})
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -88,7 +94,7 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 		case f.read != nil:
 			f.read(w, r)
 		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
-			answering(`{"total_count":1,"workflow_runs":[{"id":5,"check_suite_id":6,"event":"push","name":"CI"}]}`)(w, r)
+			answering(`{"total_count":1,"workflow_runs":[{"id":5,"check_suite_id":6,"event":"push","name":"CI","path":".github/workflows/ci.yml"}]}`)(w, r)
 		case strings.HasSuffix(r.URL.Path, "/check-runs"):
 			answering(checkRunsAnswer)(w, r)
 		default:
@@ -112,7 +118,8 @@ func (f *fakeGitHub) lookedUp() int {
 
 func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, *fakeGitHub) {
 	t.Helper()
-	fake := &fakeGitHub{installations: map[string]int64{"acme/web": 11}, expiresIn: time.Hour}
+	fake := &fakeGitHub{installations: map[string]int64{"acme/web": 11}, expiresIn: time.Hour,
+		permissions: map[string]string{"pull_requests": "read", "checks": "read", "actions": "read"}}
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.handler(t).ServeHTTP})
 	_, pemText := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.proxy", PEM: pemText}, base, options...)
@@ -124,7 +131,7 @@ func newProxyRig(t *testing.T, options ...githubapp.Option) (*githubapp.Client, 
 
 func proxy(client *githubapp.Client, method, target string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	ProxyREST(response, httptest.NewRequest(method, target, nil), client)
+	ProxyREST(response, httptest.NewRequest(method, target, nil), client, nil)
 	return response
 }
 
@@ -170,7 +177,7 @@ func TestProxyReadsTheRepositoryAsItsAppInstallation(t *testing.T) {
 		wantBody, wantContentType := `{"state":"open","title":"Ship it"}`, "application/json; charset=utf-8"
 		switch {
 		case strings.Contains(path, "/actions/runs?"):
-			wantBody, wantContentType = `{"total_count":1,"workflow_runs":[{"check_suite_id":6,"event":"push","name":"CI"}]}`+"\n", "application/json"
+			wantBody, wantContentType = `{"total_count":1,"workflow_runs":[{"check_suite_id":6,"event":"push","path":".github/workflows/ci.yml"}]}`+"\n", "application/json"
 		case strings.Contains(path, "/check-runs?"):
 			wantBody, wantContentType = checkRunsTrimmed, "application/json"
 		}
@@ -197,16 +204,16 @@ func TestProxyReadsTheRepositoryAsItsAppInstallation(t *testing.T) {
 func TestProxyPassesOnOnlyTheWorkflowRunFieldsTheWebAppReads(t *testing.T) {
 	client, fake := newProxyRig(t)
 	fake.read = answering(`{"total_count":2,"workflow_runs":[` +
-		`{"id":901,"check_suite_id":7001,"event":"pull_request","name":"CI","status":"completed","conclusion":"success",` +
+		`{"id":901,"check_suite_id":7001,"event":"pull_request","name":"CI","path":".github/workflows/ci.yml","status":"completed","conclusion":"success",` +
 		`"head_sha":"` + headSHA + `","head_branch":"feature","html_url":"https://github.com/acme/web/actions/runs/901",` +
 		`"head_commit":{"id":"` + headSHA + `","message":"Rotate the staging credentials","author":{"name":"Pat Doe","email":"pat.doe@example.com"}},` +
 		`"repository":{"id":42,"full_name":"acme/web","private":true},"actor":{"login":"patdoe","id":77}},` +
-		`{"id":902,"check_suite_id":7002,"event":"push","name":"Deploy","run_attempt":2,"workflow_id":31,` +
+		`{"id":902,"check_suite_id":7002,"event":"push","name":"Deploy","path":".github/workflows/deploy.yml","run_attempt":2,"workflow_id":31,` +
 		`"head_commit":{"message":"Rotate the staging credentials","author":{"email":"pat.doe@example.com"}},` +
 		`"repository":{"full_name":"acme/web"},"actor":{"login":"patdoe"}}]}`)
 
 	response := proxy(client, http.MethodGet, "/api/github/rest/repos/acme/web/actions/runs?head_sha="+headSHA)
-	want := `{"total_count":2,"workflow_runs":[{"check_suite_id":7001,"event":"pull_request","name":"CI"},{"check_suite_id":7002,"event":"push","name":"Deploy"}]}` + "\n"
+	want := `{"total_count":2,"workflow_runs":[{"check_suite_id":7001,"event":"pull_request","path":".github/workflows/ci.yml"},{"check_suite_id":7002,"event":"push","path":".github/workflows/deploy.yml"}]}` + "\n"
 	if response.Code != http.StatusOK || response.Body.String() != want {
 		t.Fatalf("workflow runs: status %d body %s, want only the fields the web app reads:\n%s", response.Code, response.Body.String(), want)
 	}
@@ -236,7 +243,7 @@ func TestProxyTrimsAPageOfWorkflowRunsLargerThanTheGeneralLimit(t *testing.T) {
 	padding := strings.Repeat("p", 12800)
 	runs := make([]string, 100)
 	for i := range runs {
-		runs[i] = fmt.Sprintf(`{"check_suite_id":%d,"event":"pull_request","name":"CI","head_commit":{"message":%q}}`, 7000+i, padding)
+		runs[i] = fmt.Sprintf(`{"check_suite_id":%d,"event":"pull_request","name":"CI","path":".github/workflows/ci.yml","head_commit":{"message":%q}}`, 7000+i, padding)
 	}
 	body := `{"total_count":100,"workflow_runs":[` + strings.Join(runs, ",") + `]}`
 	if len(body) <= 1<<20 {
@@ -387,7 +394,7 @@ func captureProxyLog(t *testing.T) *logtest.Buffer {
 func behindTheAccessLog(client *githubapp.Client) http.HandlerFunc {
 	cache := newResponseCache()
 	return accesslog.HandlerFunc(Prefix, func(w http.ResponseWriter, r *http.Request) {
-		proxyREST(w, r, client, cache)
+		proxyREST(w, r, client, nil, cache)
 	}, nil)
 }
 
