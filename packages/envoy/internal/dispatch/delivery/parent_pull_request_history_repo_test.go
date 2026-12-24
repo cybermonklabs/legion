@@ -1,12 +1,17 @@
 package delivery
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestAnInstalledParentsPullRequestIsCreditedByTheParentsCommits shows that a read-through of a
@@ -133,19 +138,23 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 
 // TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL shows which reads of
 // a row keyed under the fork whose url names the parent's pull request of the same number follow
-// that url. The refresh does. The close step (forClose) and the merge window's reads
-// (ownPullRequest) name the fork's own pull request of the number, which they act on, and read the
-// fork. A row whose url names a repository whose pull request of the number has its head there and
-// not in the fork (a rename or a transfer) is read from the fork as before.
+// that url. The refresh does, also where the parent was renamed (GitHub answers the old name's
+// pull request with the new base name, its head still in the fork). The close step (forClose) and
+// the merge window's reads (ownPullRequest) name the fork's own pull request of the number, which
+// they act on, and read the fork. A row whose url names a repository whose pull request of the
+// number has its head there and not in the fork (a fork's rename, a transfer) is read from the
+// fork as before.
 func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		mode     headReadMode
-		renamed  bool
-		wantRepo string
+		name          string
+		mode          headReadMode
+		renamed       bool
+		parentRenamed bool
+		wantRepo      string
 	}{
 		{name: "the refresh", wantRepo: parentRepo},
+		{name: "the refresh of a renamed parent's pull request", parentRenamed: true, wantRepo: parentRepo},
 		{name: "the close step", mode: headReadMode{forClose: true}, wantRepo: forkRepo},
 		{name: "the merge window", mode: headReadMode{ownPullRequest: true}, wantRepo: forkRepo},
 		{name: "a url naming a repository the head is not in", renamed: true, wantRepo: forkRepo},
@@ -170,6 +179,10 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 			if tc.renamed {
 				parentPull["head"].(map[string]any)["repo"] = map[string]any{"full_name": parentRepo}
 			}
+			if tc.parentRenamed {
+				parentPull["base"].(map[string]any)["repo"] = map[string]any{"full_name": "upstream/renamed"}
+				parentPull["html_url"] = "https://github.com/upstream/renamed/pull/22417"
+			}
 			forkPull := parentPullJSON(22417, "the work", "legion/"+issue, sha, "open")
 			forkPull["html_url"] = "https://github.com/" + forkRepo + "/pull/22417"
 			forkPull["base"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo}
@@ -184,7 +197,7 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 					mustEncode(t, w, []any{})
 				})
 			}
-			if _, err := NewAttributor().freshPullRequestHead(ctx, nil, pool, fake.newTestClient(), nil, nil, forkRepo, 22417, time.Now(), tc.mode); err != nil {
+			if _, err := NewAttributor().freshPullRequestHead(ctx, clock.Real(), pool, fake.newTestClient(), nil, nil, forkRepo, 22417, time.Now(), tc.mode); err != nil {
 				t.Fatalf("read (%s, 22417): %v", forkRepo, err)
 			}
 			mu.Lock()
@@ -197,4 +210,93 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 			}
 		})
 	}
+}
+
+// serveSharedParentPull serves the parent's pull request of number, whose head lives in the fork
+// at head, and counts its reads: the pull request a row keyed under the fork whose url names it
+// would be read from if a read followed the url.
+func serveSharedParentPull(t *testing.T, fake *windowTestGitHub, number int, head string) *atomic.Int32 {
+	t.Helper()
+	var reads atomic.Int32
+	pull := parentPullJSON(number, "the parent's work", fmt.Sprintf("branch-%d", number), head, "open")
+	fake.app.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		mustEncode(t, w, pull)
+	})
+	fake.app.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{})
+	})
+	return &reads
+}
+
+func nameTheParentsPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, number int) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `update pull_request_heads set url = $1 where repo = $2 and number = $3`,
+		parentURL(number), forkRepo, number); err != nil {
+		t.Fatalf("name %s#%d in (%s, %d)'s url: %v", parentRepo, number, forkRepo, number, err)
+	}
+}
+
+// TestTheWindowReadsTheForksOwnPullRequestOfANumberItsParentShares shows that the merge window's
+// reads of a pull request of its repository, the fork, whose row's url names the parent's pull
+// request of the same number (as a read-through of the fork's commit writes it), read the fork's
+// own pull request and never the parent's: the head repair the window's list drives
+// (WindowReconcile.headRow), and the owed read of a link to the fork's pull request
+// (refreshPullRequestHead with owedRead). Each holds its caller's headReadMode.ownPullRequest.
+func TestTheWindowReadsTheForksOwnPullRequestOfANumberItsParentShares(t *testing.T) {
+	t.Parallel()
+	t.Run("the head repair of the window's list", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		ctx := t.Context()
+		seedRankedWindowPair(t, ctx, r.pool, 40, 41, "main")
+		nameTheParentsPullRequest(t, ctx, r.pool, 40)
+		parentReads := serveSharedParentPull(t, fake, 40, "head-40p")
+		fake.mu.Lock()
+		fake.pulls = []map[string]any{windowTestPullAt(40, "main", "head-40b"), windowTestPull(41, "main")}
+		fake.rest[40] = windowRESTPullAt(40, "LINK-1: the work", "main", "head-40b")
+		fake.mu.Unlock()
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("Pass: %v", err)
+		}
+		if got := readHead(t, ctx, r.pool, forkRepo, 40); got.HeadSHA != "head-40b" {
+			t.Fatalf("#40's head row after the pass is at %s, want head-40b, the fork's own pull request's", got.HeadSHA)
+		}
+		if got, want := windowRESTReads(fake), map[string]int{"acme/widgets#40": 1}; !maps.Equal(got, want) {
+			t.Fatalf("the pass read %v of the fork over REST, want %v", got, want)
+		}
+		if got := parentReads.Load(); got != 0 {
+			t.Fatalf("the pass read %s#40 %d times, want never: the window repairs the fork's own #40", parentRepo, got)
+		}
+	})
+	t.Run("the owed read of a link", func(t *testing.T) {
+		t.Parallel()
+		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+		ctx := t.Context()
+		seedLinkIssues(t, ctx, r.pool, 2)
+		if err := r.Pass(ctx); err != nil {
+			t.Fatalf("the window's first complete pass: %v", err)
+		}
+		seedReadHead(t, ctx, r.pool, forkRepo, 20, "open", "LINK-1")
+		nameTheParentsPullRequest(t, ctx, r.pool, 20)
+		parentReads := serveSharedParentPull(t, fake, 20, "head-20p")
+		fake.mu.Lock()
+		fake.rest[20] = linkTestPull(20, "LINK-1: the work")
+		fake.mu.Unlock()
+		const twenty = "https://github.com/acme/widgets/pull/20"
+		linkPull(t, ctx, r.pool, "LINK-2", twenty)
+		markLinks(t, ctx, r.pool, windowAttributor(), twenty)
+		if err := r.Refresh(ctx); err != nil {
+			t.Fatalf("the refresh after the link: %v", err)
+		}
+		if got := windowRESTReads(fake)["acme/widgets#20"]; got != 1 {
+			t.Fatalf("the refresh read the fork's #20 %d times, want once", got)
+		}
+		if got := parentReads.Load(); got != 0 {
+			t.Fatalf("the refresh read %s#20 %d times, want never: the link names the fork's own #20", parentRepo, got)
+		}
+		if got := readHead(t, ctx, r.pool, forkRepo, 20); got.HeadSHA != "head-20" {
+			t.Fatalf("#20's head row after the owed read is at %s, want head-20, the fork's own pull request's", got.HeadSHA)
+		}
+	})
 }
