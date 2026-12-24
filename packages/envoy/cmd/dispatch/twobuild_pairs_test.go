@@ -11,6 +11,7 @@ import (
 )
 
 func newTwoBuilds(t *testing.T) *twoBuilds {
+	defer upkeepStep(t, "newTwoBuilds")()
 	t.Helper()
 	return newTwoBuildsOf(t, openPreviousBuild(t))
 }
