@@ -1535,6 +1535,286 @@
         }
       },
       "inputs": []
+    },
+    {
+      "id": "classify-fold",
+      "kind": "lean",
+      "protocol": "The daemon's pull request record after pushes, synchronizes, closes, reopens, check settlements, and merge verdict reads.",
+      "owner": "INFRA-6750",
+      "dir": "packages/daemon/internal/classify/lean",
+      "code": [
+        "packages/daemon/internal/classify/attempts.go",
+        "packages/daemon/internal/classify/decisions.go",
+        "packages/daemon/internal/classify/run.go",
+        "packages/daemon/internal/classify/settlement.go",
+        "packages/daemon/internal/record"
+      ],
+      "lean": {
+        "exe": "classify-model",
+        "proofs": "Classify/Proofs.lean",
+        "axioms_script": "packages/daemon/internal/classify/lean/axioms.sh",
+        "exe_env": "CLASSIFY_MODEL",
+        "cgo": true
+      },
+      "properties": [
+        {
+          "name": "fence_holds_only_its_heads_runs",
+          "kind": "hold",
+          "theorem": "Classify.fence_holds_only_its_heads_runs"
+        },
+        {
+          "name": "headRuns_are_the_fence_iff_settled",
+          "kind": "hold",
+          "theorem": "Classify.headRuns_are_the_fence_iff_settled"
+        },
+        {
+          "name": "stampedRuns_head",
+          "kind": "hold",
+          "theorem": "Classify.stampedRuns_head"
+        },
+        {
+          "name": "mergedStatuses_head",
+          "kind": "hold",
+          "theorem": "Classify.mergedStatuses_head"
+        },
+        {
+          "name": "ci_is_a_function_of_the_ci_inputs",
+          "kind": "hold",
+          "theorem": "Classify.ci_is_a_function_of_the_ci_inputs"
+        },
+        {
+          "name": "push_order_never_changes_the_ci_judgement",
+          "kind": "hold",
+          "theorem": "Classify.push_order_never_changes_the_ci_judgement"
+        },
+        {
+          "name": "applyPushDropping_kind",
+          "kind": "hold",
+          "theorem": "Classify.applyPushDropping_kind"
+        },
+        {
+          "name": "a_move_clears_the_verdict",
+          "kind": "hold",
+          "theorem": "Classify.a_move_clears_the_verdict"
+        },
+        {
+          "name": "advance_clears_the_verdict",
+          "kind": "hold",
+          "theorem": "Classify.advance_clears_the_verdict"
+        },
+        {
+          "name": "a_skipped_run_no_list_names_stays_skipped",
+          "kind": "hold",
+          "theorem": "Classify.a_skipped_run_no_list_names_stays_skipped"
+        },
+        {
+          "name": "a_listed_run_concludes_as_its_list_says",
+          "kind": "hold",
+          "theorem": "Classify.a_listed_run_concludes_as_its_list_says"
+        },
+        {
+          "name": "no_approval_stands_while_code_is_on_its_way",
+          "kind": "hold",
+          "theorem": "Classify.no_approval_stands_while_code_is_on_its_way"
+        },
+        {
+          "name": "a_push_from_the_head_is_code_on_its_way",
+          "kind": "hold",
+          "theorem": "Classify.a_push_from_the_head_is_code_on_its_way"
+        },
+        {
+          "name": "a_deletion_is_no_code_on_its_way",
+          "kind": "hold",
+          "theorem": "Classify.a_deletion_is_no_code_on_its_way"
+        },
+        {
+          "name": "advance_when_waiting",
+          "kind": "hold",
+          "theorem": "Classify.advance_when_waiting"
+        },
+        {
+          "name": "replayRun_shape",
+          "kind": "hold",
+          "theorem": "Classify.replayRun_shape"
+        },
+        {
+          "name": "a_same_clock_ambiguous_sync_changes_nothing",
+          "kind": "hold",
+          "theorem": "Classify.a_same_clock_ambiguous_sync_changes_nothing"
+        },
+        {
+          "name": "a_skipped_rerun_keeps_the_fences_failure",
+          "kind": "hold",
+          "theorem": "Classify.a_skipped_rerun_keeps_the_fences_failure"
+        },
+        {
+          "name": "a_fact_that_moves_no_head_keeps_the_read",
+          "kind": "hold",
+          "theorem": "Classify.a_fact_that_moves_no_head_keeps_the_read"
+        },
+        {
+          "name": "a_zero_commit_push_is_no_code_on_its_way",
+          "kind": "hold",
+          "theorem": "Classify.a_zero_commit_push_is_no_code_on_its_way"
+        },
+        {
+          "name": "a_skipped_run_keeps_its_older_failure",
+          "kind": "hold",
+          "theorem": "Classify.a_skipped_run_keeps_its_older_failure"
+        },
+        {
+          "name": "a_skipped_rerun_keeps_a_named_failure",
+          "kind": "hold",
+          "theorem": "Classify.a_skipped_rerun_keeps_a_named_failure"
+        },
+        { "name": "stampedRuns_verdicts_are_older", "kind": "hold", "theorem": "Classify.stampedRuns_verdicts_are_older" },
+        { "name": "mergeAttemptSets_verdicts_are_older", "kind": "hold", "theorem": "Classify.mergeAttemptSets_verdicts_are_older" },
+        { "name": "mergeAttemptSets_names_nodup", "kind": "hold", "theorem": "Classify.mergeAttemptSets_names_nodup" },
+        { "name": "concludedNames_decided", "kind": "hold", "theorem": "Classify.concludedNames_decided" },
+        { "name": "a_settlement_keeps_a_skipped_checks_older_failure", "kind": "hold", "theorem": "Classify.a_settlement_keeps_a_skipped_checks_older_failure" },
+        { "name": "replayRun_keeps_the_read", "kind": "hold", "theorem": "Classify.replayRun_keeps_the_read" },
+        { "name": "redelivery_judged_alike", "kind": "hold", "theorem": "Classify.PushOrderRegressions.redelivery_judged_alike" },
+        { "name": "empty_reopen_judged_alike", "kind": "hold", "theorem": "Classify.PushOrderRegressions.empty_reopen_judged_alike" },
+        { "name": "goAgrees", "kind": "hold", "go_test": "comparison" },
+        { "name": "goAgreesOnFixedSeeds", "kind": "hold", "go_test": "fixedSeeds" },
+        { "name": "linkedCopyServesEveryThread", "kind": "hold", "go_test": "linked" },
+        { "name": "readmeNamesEveryFunction", "kind": "hold", "go_test": "readme" }
+      ],
+      "go_tests": [
+        {
+          "name": "comparison",
+          "module": "packages/daemon",
+          "package": "internal/classify",
+          "run": "^(FuzzClassifyCopy|TestTheCommittedSeedsAreCopySeeds)$",
+          "fuzz": "FuzzClassifyCopy",
+          "tags": ["leanlink"]
+        },
+        {
+          "name": "fixedSeeds",
+          "module": "packages/daemon",
+          "package": "internal/classify",
+          "run": "^(TestClassifyCopyAgreesOnFixedSeeds|TestClassifyCopyAgreesOnTheFoldsHistories|TestClassifyCopyAgreesOnCurrentRegressions)$",
+          "tags": ["leanlink"]
+        },
+        {
+          "name": "linked",
+          "module": "packages/daemon",
+          "package": "internal/classify",
+          "run": "^TestTheLinkedCopyServesEveryThreadAndKeepsGoSignals$",
+          "tags": ["leanlink"]
+        },
+        {
+          "name": "readme",
+          "module": "packages/daemon",
+          "package": "internal/classify",
+          "run": "^TestTheLeanREADMENamesEveryFunction$",
+          "tags": ["leanlink"]
+        }
+      ],
+      "faults": [
+        {
+          "name": "classify-go-deletion-on-its-way",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-go-deletion-on-its-way.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "classify-go-empty-reopen-moves",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-go-empty-reopen-moves.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "classify-go-redelivery-dropped",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-go-redelivery-dropped.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "classify-go-skipped-becomes-succeeded",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-go-skipped-becomes-succeeded.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "classify-go-verdict-kept-on-move",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-go-verdict-kept-on-move.patch",
+          "violates": "goAgrees"
+        },
+        {
+          "name": "classify-lean-ambiguous-sync-moves",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-lean-ambiguous-sync-moves.patch",
+          "violates": "a_same_clock_ambiguous_sync_changes_nothing"
+        },
+        {
+          "name": "classify-lean-approval-while-code-on-its-way",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-lean-approval-while-code-on-its-way.patch",
+          "violates": "no_approval_stands_while_code_is_on_its_way"
+        },
+        {
+          "name": "classify-lean-fence-drops-the-older-verdict",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-lean-fence-drops-the-older-verdict.patch",
+          "violates": "a_skipped_rerun_keeps_the_fences_failure"
+        },
+        {
+          "name": "classify-lean-push-changes-the-fence",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-lean-push-changes-the-fence.patch",
+          "violates": "applyPushDropping_kind"
+        },
+        {
+          "name": "classify-lean-replay-restores-an-older-read",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-lean-replay-restores-an-older-read.patch",
+          "violates": "a_fact_that_moves_no_head_keeps_the_read"
+        },
+        {
+          "name": "classify-lean-sha256-deletion-on-its-way",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-lean-sha256-deletion-on-its-way.patch",
+          "violates": "a_zero_commit_push_is_no_code_on_its_way"
+        },
+        {
+          "name": "classify-lean-skipped-becomes-succeeded",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-lean-skipped-becomes-succeeded.patch",
+          "violates": "a_skipped_run_no_list_names_stays_skipped"
+        },
+        {
+          "name": "classify-lean-skipped-run-decides-its-own",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-lean-skipped-run-decides-its-own.patch",
+          "violates": "a_skipped_run_keeps_its_older_failure"
+        },
+        {
+          "name": "classify-lean-stamp-drops-the-named-verdict",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-lean-stamp-drops-the-named-verdict.patch",
+          "violates": "a_skipped_rerun_keeps_a_named_failure"
+        },
+        {
+          "name": "classify-lean-stamps-the-wrong-commit",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-lean-stamps-the-wrong-commit.patch",
+          "violates": "stampedRuns_head"
+        },
+        {
+          "name": "classify-lean-verdict-kept-on-move",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-lean-verdict-kept-on-move.patch",
+          "violates": "advance_clears_the_verdict"
+        },
+        {
+          "name": "classify-readme-stampedruns-row-deleted",
+          "patch": "packages/daemon/internal/classify/testdata/mutants/classify-readme-stampedruns-row-deleted.patch",
+          "violates": "readmeNamesEveryFunction"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "fuzz": "1s",
+          "limit": "5m",
+          "seeds": ["20261130", "6750", "6661"],
+          "cases": 60
+        },
+        "deep": {
+          "fuzz": "30m",
+          "seeds": ["20261130", "6750", "6661"],
+          "cases": 4000
+        }
+      },
+      "inputs": [
+        { "path": "packages/daemon/internal/classify/testdata/fuzz/FuzzClassifyCopy", "depth": "ci", "use": "go-test-data" },
+        { "path": "packages/envoy/leanwire/LeanWire.lean", "depth": "ci", "use": "lean-source" }
+      ]
     }
   ]
 }

@@ -10,6 +10,7 @@ ci_tools_excerpt(
 )
 
 _CATALOG_READS = [
+    ":classify_model_paths",
     ":manifest_paths",
     "//:bazel_pins",
     "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
@@ -52,9 +53,22 @@ filegroup(
     testonly = True,
     srcs = _MANIFEST_READS + ["matrix-leg.sh"],
     visibility = [
+        "//packages/daemon/internal/classify:__pkg__",
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//packages/envoy/internal/mergestate:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "classify_model_paths",
+    testonly = True,
+    srcs = [
+        "//packages/daemon/internal/classify:manifest_paths",
+        "//packages/daemon/internal/record:go_files",
+        "//packages/envoy/leanwire:all_files",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )
 
 # keep

@@ -1,0 +1,12 @@
+# classify-lean-stamp-drops-the-named-verdict: the copy's stampedRuns gives no run the verdict of
+# the older run its settlement names (Concluded), so a skipped check on a fence that holds no older
+# run loses that run's failure. Caught by lake build: a_skipped_rerun_keeps_a_named_failure no
+# longer holds. Applied with git apply -p1 from a copy.
+
+--- a/packages/daemon/internal/classify/lean/Classify/Model.lean
++++ b/packages/daemon/internal/classify/lean/Classify/Model.lean
+@@ -435,3 +435,3 @@
+     let r := stampedRun c r
+-    { r with verdict := inheritedVerdict c r })
++    { r with verdict := noVerdict })
+ 
