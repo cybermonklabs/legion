@@ -118,7 +118,19 @@ func TestTheFillWritesANewEventWithinSixtySecondsOfTheHorizon(t *testing.T) {
 				t.Fatalf("catch the fill up: %v", err)
 			}
 			fake := clocktest.New(fakeStart)
-			fill.clock, fill.rest = fake, fake.Sleep
+			rests := make(chan time.Duration, 1)
+			fill.clock = fake
+			fill.rest = func(ctx context.Context, wait time.Duration) error {
+				timer := fake.NewTimer(wait)
+				defer timer.Stop()
+				rests <- wait
+				select {
+				case <-timer.C():
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
 
 			holding, _ := textversionstest.BeginTransaction(t, database)
 			defer func() { _ = holding.Rollback(context.Background()) }()
@@ -139,6 +151,9 @@ func TestTheFillWritesANewEventWithinSixtySecondsOfTheHorizon(t *testing.T) {
 			awaitReread := func(wait time.Duration) {
 				t.Helper()
 				due = due.Add(wait)
+				if got := testwait.Receive(t, "the fill to begin waiting for its next horizon read", rests); got != wait {
+					t.Fatalf("the fill rests for %v, want %v", got, wait)
+				}
 				armed := fake.AwaitArmedAt(t, fmt.Sprintf("the fill's next read of the horizon, %v after its last pass", wait), due)
 				if len(armed) != 1 {
 					t.Fatalf("the fill's clock holds %v; want its next read of the horizon at %s alone", armed, due)
@@ -164,18 +179,15 @@ func TestTheFillWritesANewEventWithinSixtySecondsOfTheHorizon(t *testing.T) {
 				t.Fatalf("Await answered %d, below the third event %d", safe, ids[2])
 			}
 			fake.Set(due)
+			bound := testwait.Context(t)
 			var returned error
-			if armed := testwait.Until(t, "the fill to return, or to arm another wait, once its read of the horizon past the three events ran", func() ([]time.Time, bool) {
-				select {
-				case returned = <-done:
-					return nil, true
-				default:
-				}
-				armed := fake.Armed()
-				return armed, len(armed) > 0
-			}); armed != nil {
-				t.Fatalf("after its read of the horizon past the three events the fill wrote %d of their rows and armed %v on its clock; want their rows written by that read's pass and the fill returned",
-					textversionstest.RowsOf(t, database, ids...), armed)
+			select {
+			case returned = <-done:
+			case wait := <-rests:
+				t.Fatalf("after reading the horizon past the three events, the fill wrote %d rows and entered another wait of %v; want all rows written and the fill returned",
+					textversionstest.RowsOf(t, database, ids...), wait)
+			case <-bound.Done():
+				t.Fatalf("wait for the fill's post-horizon pass: %v", bound.Err())
 			}
 			if returned != nil {
 				t.Fatalf("the fill: %v", returned)
