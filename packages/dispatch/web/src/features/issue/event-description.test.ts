@@ -238,6 +238,15 @@ test("eventDescription says a session or a person with no role recorded with no 
   expect(eventDescription(recorded("", person))).toEqual([
     `Check k1 passed at ${payload.commit_sha}, recorded by a person with no role of CORE-9`,
   ]);
+  const hidden = recorded("tester", session);
+  if (hidden.type !== "result.recorded") throw new Error("expected a recorded result");
+  const { issue: _issue, ...visible } = hidden.payload;
+  expect(eventDescription({ ...hidden, payload: visible })).toEqual([
+    `Check k1 passed at ${payload.commit_sha}, recorded by tester`,
+  ]);
+  expect(eventDescription({ ...hidden, payload: { ...visible, role: "" } })).toEqual([
+    `Check k1 passed at ${payload.commit_sha}, recorded by a session with no role`,
+  ]);
 });
 
 test("eventDescription labels an edited ask with its new question", () => {

@@ -14,7 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -42,6 +44,7 @@ type bootConfig struct {
 	MergeWindowRepos              []string
 	MergeWindowWorkerURL          string
 	MergeWindowQueueCaps          mergewindow.QueueCaps
+	MergeWindowCIGate             []string
 	MergeBotModes                 mergebot.Modes
 	MergeBotGroupSizes            mergebot.GroupSizes
 	MergeBotStacks                mergebot.Stacks
@@ -88,6 +91,7 @@ type bootConfig struct {
 	DeliveryStandbyReports        bool
 	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration
+	SafeDeleteHooks               *safedeletehooks.Switches
 	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery    time.Duration
 	MaintenanceSweepInterval      time.Duration
@@ -168,6 +172,7 @@ type bootConfig struct {
 	Decision                  decisionConfig
 	Writing                   writingSettings
 	ClickHouse                telemetry.Config
+	PodView                   podview.Config
 }
 
 func resolveBootConfig(env settingValues) (bootConfig, error) {

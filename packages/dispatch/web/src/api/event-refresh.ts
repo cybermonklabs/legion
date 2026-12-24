@@ -1401,7 +1401,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
   }
   if (event.type === "decision.kept") {
-    targets.push({ exact: true, queryKey: ["decisions", key] });
+    targets.push({ queryKey: ["decisions", key] });
     return targets;
   }
 
@@ -1449,7 +1449,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push(inboxRowsOf(key, gateMayUse(artifactId)), {
         queryKey: ["artifact", artifactId],
       });
-      targets.push({ exact: true, queryKey: ["decisions", key] });
+      targets.push({ queryKey: ["decisions", key] });
     } else {
       targets.push(referencePanel(issueReference));
     }
@@ -1485,7 +1485,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact_id] },
-      { exact: true, queryKey: ["decisions", key] },
+      { queryKey: ["decisions", key] },
       issueSummaryOf(key, event),
       referencePanel(issueReference)
     );
@@ -1509,7 +1509,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "result.recorded" || event.type === "result.retracted") {
     targets.push({ exact: true, queryKey: ["issue", key, "results"] });
-    if (event.payload.issue !== key) {
+    if (event.payload.issue && event.payload.issue !== key) {
       targets.push({ exact: true, queryKey: ["issue", event.payload.issue, "results"] });
     }
     return targets;
@@ -1533,7 +1533,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       return targets;
     }
     targets.push({ queryKey: ["asks", key] });
-    targets.push({ exact: true, queryKey: ["decisions", key] });
+    targets.push({ queryKey: ["decisions", key] });
     if (movesOpenAsks(event)) {
       targets.push({ queryKey: projectsKey }, pinnedRow(key));
     }

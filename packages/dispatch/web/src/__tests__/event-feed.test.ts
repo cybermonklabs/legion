@@ -1964,6 +1964,18 @@ test("a retracted result refreshes the results of the check's issue and of the r
   ]);
 });
 
+test("a result without a visible recording issue refreshes only the check's results", () => {
+  for (const kind of ["result.recorded", "result.retracted"] as const) {
+    const incoming = event(kind, { check_block_id: "k1", check_issue: "CORE-1" });
+    expect(eventRefreshTargets(incoming, "alice").map((target) => target.queryKey)).toEqual([
+      ["issue", "CORE-1"],
+      ["events", "CORE-1"],
+      ["issues", "project", "CORE"],
+      ["issue", "CORE-1", "results"],
+    ]);
+  }
+});
+
 test("a document version refreshes the issue's coverage and its recorded results", () => {
   const version = event("artifact.version", { artifact_id: "artifact-3", name: "Verification" });
   const keys = eventRefreshTargets(version, "alice").map((target) =>

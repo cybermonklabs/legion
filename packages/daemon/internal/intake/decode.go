@@ -1184,6 +1184,13 @@ func pullRequestFact(repo, branch string, raw map[string]json.RawMessage) (Fact,
 		sender, _ := rawString(raw, "sender")
 		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, Before: before, Sender: sender, HeadSHA: sha, Base: base, Body: body,
 			UpdatedAt: updatedAt, Draft: draft}, nil
+	case "edited":
+		state, _ := rawString(raw, "state")
+		if state != "open" || base == "" || sha == "" || updatedAt.IsZero() {
+			return nil, nil
+		}
+		return PullRequestSynchronized{Repo: repo, Number: number, Branch: branch, HeadSHA: sha, Base: base,
+			UpdatedAt: updatedAt, BaseOnly: true}, nil
 	case "closed":
 		if merged, _ := rawString(raw, "merged"); merged == "true" {
 			return mergedFact(repo, number, sha, base, raw), nil

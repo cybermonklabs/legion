@@ -553,26 +553,34 @@ const writeStoredRows = `
 	from unnest($1::text[], $2::int[], $3::text[], $4::boolean[], $5::timestamptz[]) as given(repo, number, issue, write, read_at)
 	where pr.repo = given.repo and pr.number = given.number and pr.updated_at = given.read_at`
 
-func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest) error {
+func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.Pool, pr DeliveryPullRequest, mergeEventAt *time.Time) (bool, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
-		return fmt.Errorf("complete %s#%d: %w", pr.Repo, pr.Number, err)
+		return false, fmt.Errorf("complete %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	if _, err := tx.Exec(ctx, refs.PullRequestHeadLock, pr.Repo, pr.Number); err != nil {
-		return fmt.Errorf("lock %s#%d: %w", pr.Repo, pr.Number, err)
+		return false, fmt.Errorf("lock %s#%d: %w", pr.Repo, pr.Number, err)
 	}
 	if claimed, err := claimEffect(ctx, tx, effectPullRequest); err != nil || !claimed {
-		return err
+		return false, err
 	}
-	var headed bool
+	orderedAt := mergeEventAt
+	if orderedAt == nil {
+		orderedAt = pr.MergedAt
+	}
+	var headed, reopened bool
 	var headIssue, ownerIssue *string
 	if err := tx.QueryRow(ctx, `
-		select h.repo is not null, h.issue_key, r.issue_key
+		select h.repo is not null, h.issue_key, r.issue_key,
+			coalesce(h.reopen_event_at > $3::timestamptz, false)
 		from (select $1::text as repo, $2::int as number) pr
 		`+followedHeadJoin("pr")+`
-		`+ownerRowJoin("pr"), pr.Repo, pr.Number).Scan(&headed, &headIssue, &ownerIssue); err != nil {
-		return fmt.Errorf("read the head row of %s#%d: %w", pr.Repo, pr.Number, err)
+		`+ownerRowJoin("pr"), pr.Repo, pr.Number, orderedAt).Scan(&headed, &headIssue, &ownerIssue, &reopened); err != nil {
+		return false, fmt.Errorf("read the head row of %s#%d: %w", pr.Repo, pr.Number, err)
+	}
+	if reopened {
+		return false, nil
 	}
 	stale := false
 	pr.IssueKey = ownerIssue
@@ -580,7 +588,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		pr.IssueKey = headIssue
 		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.URL, *pr.Attribution)
 		if err != nil {
-			return err
+			return false, err
 		}
 		var picked *attributionCandidate
 		if i := firstHeldCandidate(candidates); i >= 0 {
@@ -593,10 +601,13 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		verdict, _ := attributedTo(pr.Repo, headRepo, picked)
 		stale = !sameText(verdict, headIssue)
 	}
-	if err := upsertPullRequestRow(ctx, tx, pr, stale); err != nil {
-		return err
+	if err := upsertPullRequestRow(ctx, tx, pr, stale, mergeEventAt); err != nil {
+		return false, err
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, number int) (string, error) {

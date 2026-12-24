@@ -126,8 +126,9 @@ export function pullRequestCloseLine(
   ];
 }
 
-export function noRoleRecorder(actorKind: string, issue: string): string {
-  return `${actorKind === "user" ? "a person" : "a session"} with no role of ${issue}`;
+export function noRoleRecorder(actorKind: string, issue: string | undefined): string {
+  const recorder = actorKind === "user" ? "a person" : "a session";
+  return `${recorder} with no role${issue ? ` of ${issue}` : ""}`;
 }
 
 function deliveryReceipt(
@@ -353,7 +354,7 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       const { issue, role } = event.payload;
       const outcome = `Check ${event.payload.check_block_id} ${event.payload.verdict === "pass" ? "passed" : "failed"} at ${event.payload.commit_sha}`;
       if (role !== "") {
-        return `${outcome}, recorded by ${role}${issue === event.payload.check_issue ? "" : ` on ${issue}`}`;
+        return `${outcome}, recorded by ${role}${issue && issue !== event.payload.check_issue ? ` on ${issue}` : ""}`;
       }
       return `${outcome}, recorded by ${noRoleRecorder(event.actor.kind, issue)}`;
     }
