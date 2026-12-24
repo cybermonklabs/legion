@@ -33,7 +33,6 @@ export function ControlPopup({
     (node: HTMLDivElement | null) => {
       popup.current = node;
       if (node === null) return;
-      // A portalled Filter or View still belongs to Options or More.
       const release = hold?.(node);
       const stop = closeUnderDialogs(node, anchor, NO_INNER_PORTALS, () => onOpenChange(false));
       onReadyChange(true);
@@ -49,8 +48,6 @@ export function ControlPopup({
   return (
     <Popover
       onOpenChange={(next, details) => {
-        // Positioner's anchor does not register the native button as a Base UI trigger.
-        // Leave its press to the button's own toggle, and allow focus to return to it by Tab.
         const event = details.event;
         const button = anchor.current;
         if (
@@ -71,7 +68,6 @@ export function ControlPopup({
         if (!button?.isConnected) return false;
         const doc = button.ownerDocument;
         const active = doc.activeElement;
-        // An outside press that already moved focus should keep its own target.
         return active === doc.body || active === button || popup.current?.contains(active)
           ? button
           : false;
@@ -86,8 +82,7 @@ export function ControlPopup({
         ref={attachPopup}
       >
         {children(() => onOpenChange(false), popup)}
-        {/* The native anchor is not a Base UI trigger. Keep native Tab order inside the popup,
-            then return focus to that anchor without closing the popup. */}
+        {}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: the Tab boundary forwards focus immediately. */}
         <span
           className="sr-only top-0 left-0"

@@ -108,7 +108,6 @@ async function seedPhoneInbox(): Promise<{
   return { longFirstLine, longId: long.id, shortId: short.id, shortQuestion, thread };
 }
 
-// If this test fails because it is brittle, delete it.
 test("on a phone the Inbox lists its first row and returns focus when Search closes @phone @phone-only", async ({
   browser,
 }) => {
@@ -155,7 +154,6 @@ test("on a phone the Inbox lists its first row and returns focus when Search clo
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("on a phone an opened item's strip hides on scroll and steps through the list @phone @phone-only", async ({
   browser,
 }) => {
@@ -212,7 +210,6 @@ test("on a phone an opened item's strip hides on scroll and steps through the li
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("on a phone with the keyboard up an opened item keeps its question and answer box above the keyboard @phone @phone-only", async ({
   browser,
 }) => {
@@ -239,7 +236,6 @@ test("on a phone with the keyboard up an opened item keeps its question and answ
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("on a phone the navigation is one tap away while the Inbox loads and after its read fails @phone @phone-only", async ({
   browser,
 }) => {
@@ -270,7 +266,6 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("on a phone a narrowed Inbox counts its filters on Options and clears them inside Filter @phone @phone-only", async ({
   browser,
 }) => {
@@ -316,7 +311,6 @@ test("on a phone a narrowed Inbox counts its filters on Options and clears them 
   }
 });
 
-// If this test fails because it is brittle, delete it.
 test("on a phone emptying a search the address brought keeps the search box open with the focus in it @phone @phone-only", async ({
   browser,
 }) => {
@@ -344,7 +338,6 @@ test("on a phone emptying a search the address brought keeps the search box open
 });
 
 // SLOW(>=2s): two questions and a thread seeded, then one item scrolled and walked by key.
-// If this test fails because it is brittle, delete it.
 test("on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only", async ({
   browser,
 }) => {
@@ -375,7 +368,6 @@ test("on a phone an opened item's strip comes first in the focus order and stays
 });
 
 // SLOW(>=2s): two questions and a thread seeded, then the keys from the list and the item.
-// If this test fails because it is brittle, delete it.
 test("on a phone f opens the search and h opens More at the question's Snooze @phone @phone-only", async ({
   browser,
 }) => {
@@ -410,7 +402,6 @@ test("on a phone f opens the search and h opens More at the question's Snooze @p
 });
 
 // SLOW(>=2s): a question seeded, then its More opened twice under the bar's key.
-// If this test fails because it is brittle, delete it.
 test("on a phone the search bar's key over an open More closes More first, and a Snooze's list in it, and the bar's Escape closes the bar alone with the focus on More @phone @phone-only", async ({
   browser,
 }) => {
@@ -454,7 +445,6 @@ test("on a phone the search bar's key over an open More closes More first, and a
 });
 
 // SLOW(>=2s): a document's approval requested, then its item's Request changes opened in More.
-// If this test fails because it is brittle, delete it.
 test("on a phone Escape in Request changes opened from More closes the dialog alone, and More stays open with the focus on Request changes @phone @phone-only", async ({
   browser,
 }) => {
@@ -486,7 +476,6 @@ test("on a phone Escape in Request changes opened from More closes the dialog al
 });
 
 // SLOW(>=2s): a document's approval requested, then two dialogs opened from More and closed.
-// If this test fails because it is brittle, delete it.
 test("on a phone the approval chip and Request changes, pressed in More as Safari presses them, get the focus back from their dialogs' Escape @phone @phone-only", async ({
   browser,
 }) => {
@@ -522,7 +511,6 @@ test("on a phone the approval chip and Request changes, pressed in More as Safar
 });
 
 // SLOW(>=2s): two questions and a thread seeded, then one answer typed and its question withdrawn.
-// If this test fails because it is brittle, delete it.
 test("on a phone a question withdrawn while the reader answers it keeps its place: no next item after the last row @phone @phone-only", async ({
   browser,
 }) => {
@@ -556,7 +544,6 @@ test("on a phone a question withdrawn while the reader answers it keeps its plac
 const SHORT_PHONE_SCREEN = { height: 180, width: 320 };
 
 // SLOW(>=2s): two questions and a thread seeded, one item opened with More at a short phone's
-// If this test fails because it is brittle, delete it.
 test("the phone Inbox More menu taller than its box makes no unnamed Tab stop @firefox", async ({
   browser,
 }) => {
@@ -583,7 +570,6 @@ test("the phone Inbox More menu taller than its box makes no unnamed Tab stop @f
 });
 
 // SLOW(>=2s): two questions and a thread seeded, one marked and another opened, then a withdrawal.
-// If this test fails because it is brittle, delete it.
 test("on a phone a marked question another session withdraws takes the selection bar from the focus on its More, and the focus stays on the body with nothing scrolled @phone @phone-only", async ({
   browser,
 }) => {
@@ -618,7 +604,6 @@ test("on a phone a marked question another session withdraws takes the selection
 });
 
 // SLOW(>=2s): a question and a thread seeded, the question marked and the thread opened, a Reply
-// If this test fails because it is brittle, delete it.
 test("on a phone a marked question another session withdraws while the reader's Reply on the opened thread is held takes the selection bar from the focus on its More, and the focus stays on the body with nothing scrolled @phone @phone-only @webkit", async ({
   browser,
 }) => {
@@ -693,7 +678,6 @@ test("on a phone a marked question another session withdraws while the reader's 
 });
 
 // SLOW(>=2s): two questions and a thread seeded, one opened, then its withdrawal.
-// If this test fails because it is brittle, delete it.
 test("on a phone an open question another session withdraws brings the list back with the focus on the body and nothing scrolled @phone @phone-only", async ({
   browser,
 }) => {

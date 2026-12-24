@@ -28,7 +28,6 @@ export type RowFrameProps = Omit<
   "title" | "dangerouslySetInnerHTML" | "aria-level" | "aria-expanded" | "aria-current"
 >;
 
-/** The host owns the current value, ranges, and marking mode. */
 export interface RowSelection {
   readonly label: string;
   readonly checked: boolean;
@@ -37,7 +36,6 @@ export interface RowSelection {
   readonly onCheckedChange: NonNullable<CheckboxProps["onCheckedChange"]>;
 }
 
-/** An issue key never shortens. A document can instead have a longer name and an accessible label. */
 export type RowReference =
   | {
       readonly kind?: "issue";
@@ -55,7 +53,6 @@ export type RowReference =
 export interface RowApproval {
   readonly words: string;
   readonly tone: "attention" | "muted" | "success";
-  /** An approved version can carry a separate, muted qualification. */
   readonly qualification?: string;
   readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
 }
@@ -66,7 +63,6 @@ export interface CompactRowProps extends RowFrameProps {
   readonly kind?: RowKind;
   readonly unread?: boolean;
   readonly reference?: RowReference;
-  /** A host-owned reference control, including navigation or hover behavior. */
   readonly referenceContent?: ReactNode;
   readonly title?: string;
   readonly titleHref?: string;
@@ -81,9 +77,7 @@ export interface CompactRowProps extends RowFrameProps {
   readonly actions?: ReactNode;
   readonly lineOneDataAttributes?: Readonly<Record<`data-${string}`, string>>;
   readonly lineTwoDataAttributes?: Readonly<Record<`data-${string}`, string>>;
-  /** The full preview, including any rich text supplied as ordinary children. */
   readonly previewText: string;
-  /** A reply includes the writer before its preview in the split arrangement. */
   readonly prefixWriter?: boolean;
 }
 
@@ -93,7 +87,6 @@ const APPROVAL_TONE: Readonly<Record<RowApproval["tone"], string>> = {
   success: "text-success",
 };
 const CLIP = "@container/row-clip min-w-0 flex-1";
-// The query reads the actual room left after the fixed facts, not the width of the list.
 const CLIP_WORDS = "block truncate lg:@max-[40px]/row-clip:invisible";
 const REVEAL_CHECK =
   "lg:group-hover/compact:opacity-100 lg:group-focus-within/compact:opacity-100 lg:group-data-[reveal-selection]/compact:opacity-100 lg:any-pointer-coarse:opacity-100";

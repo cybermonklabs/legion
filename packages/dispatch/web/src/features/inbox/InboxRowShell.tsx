@@ -7,7 +7,6 @@ import type { InboxSection } from "./sections";
 
 const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
 
-/** Registers a compact row or expanded card with the Inbox list and its virtual window. */
 export function InboxRowShell({
   children,
   group,

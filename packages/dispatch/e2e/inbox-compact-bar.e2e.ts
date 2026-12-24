@@ -12,8 +12,6 @@ function button(within: Locator, name: string): Locator {
   return within.getByRole("button", { exact: true, name });
 }
 
-// Keep the compact visible face and the larger target separate: measuring only the
-// button's box would let a 36px face with no usable touch margin pass.
 test("phone Inbox Options has a 36px face and a full touch target @phone @phone-only", async ({
   page,
 }) => {
@@ -34,7 +32,6 @@ test("phone Inbox Options has a 36px face and a full touch target @phone @phone-
     const box = node.getBoundingClientRect();
     const centerX = box.left + box.width / 2;
     const centerY = box.top + box.height / 2;
-    // Sample just inside the 44px square, beyond the visible face, and at its center.
     return [-21, 0, 21].flatMap((dx) =>
       [-21, 0, 21].flatMap((dy) =>
         node.contains(document.elementFromPoint(centerX + dx, centerY + dy)) ? [] : [{ dx, dy }]

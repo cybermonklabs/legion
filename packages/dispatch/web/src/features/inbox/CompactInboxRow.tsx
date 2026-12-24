@@ -15,6 +15,7 @@ import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { relativeTimeLabel } from "../refs/relative-time";
+import { inboxFilterType } from "../refs/routes";
 import { timeTitle, useRelativeTimeTick } from "../refs/Timestamp";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
@@ -53,7 +54,7 @@ interface RowPlacement {
 function rowKind(type: InboxThreadType): RowKind {
   return {
     kind: type,
-    word: TYPE_LABELS[type],
+    word: TYPE_LABELS[inboxFilterType(type)],
     dataAttributes: { "data-inbox-kind": type },
   };
 }
@@ -81,7 +82,6 @@ function replyPreview(thread: MyReplyRow, deletedReply: string | undefined): Rea
       </span>
     );
   }
-  // A reply from a server that does not send the optional tree still has its Markdown line.
   const reply: MyReplyRow["reply"] & { first_line_tree?: DisplayTree } = thread.reply;
   const kind =
     reply.kind === "answer"
@@ -118,7 +118,6 @@ interface CompactInboxRowProps extends RowPlacement {
 const LINE_ONE = { "data-inbox-row-head": "" } as const;
 const LINE_TWO = { "data-inbox-row-context": "" } as const;
 
-/** Dispatch supplies the row's records and writes; CompactRow supplies its two-line layout. */
 export function CompactInboxRow(props: CompactInboxRowProps): ReactNode {
   const { row } = props;
   const markThread =
@@ -276,7 +275,7 @@ function CompactInboxRowBody({
     previewText = phone ? thread.subject : (deletedReply ?? thread.reply.first_line);
     preview = phone ? (
       <>
-        {/* Give the deletion notice the whole preview so the writer's name cannot hide it. */}
+        {}
         {thread.kind !== "agent" && thread.deleted_at == null ? (
           <span className="font-semibold">
             <AgentName actor={thread.reply.author} inline kind="static" />:{" "}
@@ -325,7 +324,6 @@ function CompactInboxRowBody({
           if (anchor === null) return;
           const key = anchor.closest('[data-row-part="key"], [data-inbox-row-reference]') !== null;
           if (!key && !(touch && !phone && anchor.hasAttribute("data-inbox-owner"))) return;
-          // Modified and keyboard link presses keep their destination.
           event.preventDefault();
           event.stopPropagation();
           onSelect(id, event.nativeEvent);

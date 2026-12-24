@@ -71,8 +71,7 @@ export function PhoneInboxBar({
           </button>
         </>
       )}
-      {/* Keep the 44px slot but let the shared button own the square face and touch target
-          instead of inheriting the legacy ControlRow height, minimum width, and ::after. */}
+      {}
       <span
         className={`flex size-11 shrink-0 items-center justify-center [&>button]:aspect-square [&>button]:border-0 [&>button]:h-auto! [&>button]:min-w-0! [&>button]:after:content-none!${main == null ? " -mr-2.5" : ""}`}
       >

@@ -16,7 +16,6 @@ const InboxViewFields = lazy(() =>
   loadFields().then((fields) => ({ default: fields.InboxViewFields }))
 );
 
-// The bar draws its triggers at first paint. A popup only loads its fields when it opens.
 export function renderInboxPanel(props: ViewPanelProps): ReactNode {
   return (
     <ControlPopover {...props} openOnArrow panelClassName="w-[294px]">

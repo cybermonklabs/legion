@@ -16,7 +16,7 @@ const windows = [
 const inboxChoices = {
   priority: ["P0", "P1", "P2", "P3", "No priority"],
   urgency: ["Low", "Medium", "High", "Blocking", "No urgency"],
-  type: ["Question", "Decision", "Approval", "Comment", "Message", "Agent message"],
+  type: ["Question", "Decision", "Approval", "Threads"],
   project: ["CORE", "MIRROR", "No project"],
   assignee: ["Unassigned", "alice", "bob", "carol"],
 } as const;
@@ -65,7 +65,6 @@ const viewFields = [
 
 async function openSeededInbox(page: Page): Promise<void> {
   await page.goto("/");
-  // Alice's Inbox holds nine of the eleven seeded rows; Bob and Carol hold the other two.
   await expect(page.locator("[data-inbox-row]"), "Alice's seeded Inbox rows").toHaveCount(9);
 }
 
@@ -210,7 +209,6 @@ test("Filter fits its fields and both panels keep every choice @phone", async ({
       expect
         .soft(frame.width, "Filter fits its widest field")
         .toBeLessThanOrEqual(wideField + frame.inset + 1);
-      // A width relative to the fields alone also passes if an oversized Filter stretches them.
       expect
         .soft(frame.width, "Filter fits the 284px field grid")
         .toBeLessThanOrEqual(284 + frame.inset + 1);

@@ -152,7 +152,6 @@ export function InboxFilterField({
       onOpenChange={(next, details) => {
         if (!next) {
           listFirst.current = false;
-          // Give focus back while the closing list still has focus, before it becomes inert.
           if (details.reason === "escape-key") trigger.current?.focus({ preventScroll: true });
         }
         onOpenChange(next);
@@ -195,7 +194,6 @@ export function InboxFilterField({
           listFirst.current || interaction === "touch" ? list.current : input.current
         }
         onFocus={(event) => {
-          // Right-arrow navigation enters the options without turning the search field on.
           if (event.target === list.current) event.preventBaseUIHandler();
         }}
       >
@@ -265,7 +263,6 @@ function ViewField({
   const selected = useRef<HTMLElement>(null);
   const current = section.options.find((option) => option.value === section.value);
   function returnFocus() {
-    // Wait until the menu removes its focusable items and the chosen setting updates the list.
     requestAnimationFrame(() => {
       const button = trigger.current;
       if (button?.isConnected) button.focus({ preventScroll: true });
