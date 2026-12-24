@@ -133,7 +133,7 @@ const (
 	queueCommentSite   = "api/comment_create.go#queueCommentRow insert comments"
 	systemCommentSite  = "api/comment_create.go#queueIssueComment queueCommentRow"
 	sessionCommentSite = "api/comment_delivery.go#answerCommentDelivery insert comments"
-	messageSite        = "api/messages.go#createStoredMessage insert messages"
+	messageSite        = "api/messages.go#writeStoredMessage insert messages"
 	issueMessageSite   = "api/messages.go#postIssueMessage createStoredMessage"
 	agentMessageSite   = "api/messages.go#sendAgentMessage createStoredMessage"
 	systemMessageSite  = "api/system_message.go#postSystemMessage createStoredMessage"
@@ -274,6 +274,9 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 				root := ownDismissMessage(t, f.handler, "/api/v1/issues/"+f.issue+"/messages", map[string]any{"body": "Who takes the pager tonight?"}, "alice")
 				return ownWrite{person: "alice", rootID: root.ID}
 			}},
+		{name: "architect's session cancellation", site: messageSite,
+			route:  "POST /api/v2/issues/{key}/work-record/decisions (session_cancel, or a plan_select that drops a child workflow)",
+			reason: "the architect's own session credential steers the session it cancels; it is no person's write"},
 		{name: "reply to a session's direct message", site: agentMessageSite, route: "POST /api/v1/agents/{session_id}/messages (in_reply_to)", keeps: true, drive: f.agentReply("v1", "")},
 		{name: "reply to a session's direct message v2", site: agentMessageSite, route: "POST /api/v2/agents/{session_id}/messages (in_reply_to)", keeps: true, drive: f.agentReply("v2", "")},
 		{name: "root direct message", site: agentMessageSite, route: "POST /api/v1/agents/{session_id}/messages",

@@ -193,7 +193,7 @@ var IndexPasses = map[string]string{
 	"api/reviews.go#openApprovalAsk":             "the approval request the request opens and the ask.opened it appended",
 	"docs/ask_blocks.go#createAskBlock":          "the ask block the settlement opens and the document that holds it",
 	"docs/new_document.go#QueueNewArtifact":      "the document the write creates, the node the store holds at its address, and the event its caller appends",
-	"api/messages.go#createStoredMessage":        "the message the request stores and the event it appended",
+	"api/messages.go#writeStoredMessage":         "the message the request stores and the event it appended",
 	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",
 	"api/broadcasts.go#writeBroadcast":           "each copy the broadcast stores and the event it appended for it",
 	// The nodes of the reasoning kinds - a lens, its findings, a risk and a

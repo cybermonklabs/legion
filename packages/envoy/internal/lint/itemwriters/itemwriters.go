@@ -200,7 +200,7 @@ var ItemRowWriters = map[string]map[string]string{
 			"(replyMessage's lockIssue); a direct message has no owner and needs none",
 	},
 	"internal/dispatch/api/messages.go": {
-		"createStoredMessage": "the issue's owner lock where the message names an issue " +
+		"writeStoredMessage": "the issue's owner lock where the message names an issue " +
 			"(lockIssue); a direct message has no owner and needs none",
 	},
 	"internal/dispatch/api/post_history.go": {
