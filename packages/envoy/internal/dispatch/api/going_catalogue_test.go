@@ -350,10 +350,6 @@ func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 	}
 }
 
-// A document write's delete count travels in one place, the body's own delete_count, which is what
-// the write reads (model.EditPrecondition.DeleteCount reads no JSON): the catalogue serves no count
-// inside a precondition, so a caller sends the body's field as it is, and one that names a count
-// inside its precondition is refused before anything is sent.
 func TestAGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
 	t.Parallel()
 	catalogue, err := BuildGoingCatalogue()
@@ -402,11 +398,6 @@ func TestAGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
 	}
 }
 
-// TestAGoingRelationOutsideBothEdgeFamiliesFails: a catalogue entry names the relations its
-// verbs write, and a name in neither edge family — the global relation names
-// (model.GraphEdgeKinds) and the `block[]` attributes of the typed blocks (pmdoc.LinkKinds) — is
-// refused, so no entry can promise an edge the graph has no kind for.
-//
 //nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
 func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 	families := edgeFamilies()

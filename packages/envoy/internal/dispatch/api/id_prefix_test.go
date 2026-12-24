@@ -978,6 +978,9 @@ func unknownIDRouteRequest(t *testing.T, handler http.Handler, method, path stri
 		if probe.body != nil {
 			return dispatchRequest(t, handler, method, path, probe.body, "alice")
 		}
+		if fallback == "" {
+			return dispatchRequest(t, handler, method, path, nil, "alice")
+		}
 		return dispatchRequest(t, handler, method, path, json.RawMessage(fallback), "alice")
 	}
 	encoded := []byte(fallback)
