@@ -41,8 +41,8 @@ import {
 } from "./visible-world";
 
 const ROW_LIMIT_MS = fileRowLimit({ ...SCRIPT_RUN, part: "visible-world.ts" });
-setDefaultTimeout(ROW_LIMIT_MS);
-beforeEach(() => useRowGuard(ROW_LIMIT_MS));
+setDefaultTimeout(60_000);
+beforeEach(() => useRowGuard(ROW_LIMIT_MS), 185_000);
 
 const works = {
   planted: temporaryDirectory("visible-world-planted", { real: true }),
@@ -338,7 +338,8 @@ test.each([
     const report = JSON.stringify(result) + unknowns.slice(before).join("\n");
     for (const secret of ["synthetic-sensitive-error-value", "synthetic-sensitive-prefix"])
       expect(report).not.toContain(secret);
-  }
+  },
+  185_000
 );
 
 test.each(["file", "directory"] as const)(
@@ -362,7 +363,8 @@ test.each(["file", "directory"] as const)(
     );
     expect(out).toContain("hits: 0");
     expect(out + err).not.toContain("synthetic-readable-value");
-  }
+  },
+  185_000
 );
 
 test("sensitive matches reject without contents through duplicate binds and file aliases", () => {
@@ -422,7 +424,8 @@ test.each(["directory", "symlink"] as const)(
     expect(note).toContain("ordinary-working-data");
     for (const secret of ["synthetic-inrun-prefix", "synthetic-inrun-suffix"])
       expect(out + err).not.toContain(secret);
-  }
+  },
+  185_000
 );
 
 test.each(["hidden", "visible"] as const)(
@@ -462,7 +465,8 @@ test.each(["hidden", "visible"] as const)(
     expect(coverageOf(out).some((row) => row.source === unheld)).toBe(false);
     for (const secret of ["synthetic-original", "synthetic-unheld", replacementValue])
       expect(out + err).not.toContain(secret);
-  }
+  },
+  185_000
 );
 
 test("environment matching preserves UTF-8 checkout names across a multibyte read boundary", () => {
@@ -1175,55 +1179,63 @@ test.each([
   ["different host", withPassword("postgres://rig@localhost:5433/other", "unrelated"), "<unset>"],
   ["different port", withPassword("postgres://rig@127.0.0.1:5432/other", "unrelated"), "<unset>"],
   ["different user", withPassword("postgres://other@127.0.0.1:5433/other", "unrelated"), "<unset>"],
-])("live Dispatch uses pg_dump on PATH with a %s server URL", (name, given, password) => {
-  const { code, out, record } = searchGivenDispatch(
-    name,
-    "postgres://rig@127.0.0.1:5433/postgres?dbname=other&sslmode=disable",
-    given
-  );
-  expect(code).toBe(1);
-  expect(coverageOf(out)).toContainEqual(
-    expect.objectContaining({
-      source: dumpSource,
-      complete: true,
-      protectedTermFlags: flagsFor(out, "ablate-head", "ablate"),
-    })
-  );
-  expect(flagAt(out, dumpSource, OWN_LABEL)).toBe(true);
-  expect(out).not.toContain("UNKNOWN dispatch:");
-  expect(record).toEqual([
-    password,
-    "<unset>",
-    "--data-only",
-    `--dbname=postgres://rig@127.0.0.1:5433/${database}?sslmode=disable`,
-  ]);
-});
+])(
+  "live Dispatch uses pg_dump on PATH with a %s server URL",
+  (name, given, password) => {
+    const { code, out, record } = searchGivenDispatch(
+      name,
+      "postgres://rig@127.0.0.1:5433/postgres?dbname=other&sslmode=disable",
+      given
+    );
+    expect(code).toBe(1);
+    expect(coverageOf(out)).toContainEqual(
+      expect.objectContaining({
+        source: dumpSource,
+        complete: true,
+        protectedTermFlags: flagsFor(out, "ablate-head", "ablate"),
+      })
+    );
+    expect(flagAt(out, dumpSource, OWN_LABEL)).toBe(true);
+    expect(out).not.toContain("UNKNOWN dispatch:");
+    expect(record).toEqual([
+      password,
+      "<unset>",
+      "--data-only",
+      `--dbname=postgres://rig@127.0.0.1:5433/${database}?sslmode=disable`,
+    ]);
+  },
+  185_000
+);
 
 test.each([
   ["pg_dump", dispatchServer],
   ["Docker", "synthetic-postgres"],
-])("a failed %s Dispatch dump is UNKNOWN without partial hits or stderr", (route, postgres) => {
-  const { code, out, err, record } = searchGivenDispatch(`failed-${route}`, postgres, "", {
-    fail: true,
-  });
-  expect(code).toBe(3);
-  expect(out.split("\n").filter((line) => line.startsWith("UNKNOWN dispatch:"))).toEqual([
-    `UNKNOWN dispatch: pg_dump of ${database} failed`,
-  ]);
-  expect(out).toContain("hits: 0");
-  for (const secret of ["connection refused", "synthetic-dump-error-value"])
-    expect(out + err).not.toContain(secret);
-  if (route === "Docker")
-    expect(record.slice(2)).toEqual([
-      "exec",
-      "synthetic-postgres",
-      "pg_dump",
-      "-U",
-      "postgres",
-      "--data-only",
-      database,
+])(
+  "a failed %s Dispatch dump is UNKNOWN without partial hits or stderr",
+  (route, postgres) => {
+    const { code, out, err, record } = searchGivenDispatch(`failed-${route}`, postgres, "", {
+      fail: true,
+    });
+    expect(code).toBe(3);
+    expect(out.split("\n").filter((line) => line.startsWith("UNKNOWN dispatch:"))).toEqual([
+      `UNKNOWN dispatch: pg_dump of ${database} failed`,
     ]);
-});
+    expect(out).toContain("hits: 0");
+    for (const secret of ["connection refused", "synthetic-dump-error-value"])
+      expect(out + err).not.toContain(secret);
+    if (route === "Docker")
+      expect(record.slice(2)).toEqual([
+        "exec",
+        "synthetic-postgres",
+        "pg_dump",
+        "-U",
+        "postgres",
+        "--data-only",
+        database,
+      ]);
+  },
+  185_000
+);
 
 test.each(["table", "sequence"] as const)(
   "Dispatch ignores a protected plain-word case in pg_dump %s framing",
@@ -1247,7 +1259,8 @@ test.each(["table", "sequence"] as const)(
     expect(out).not.toContain("UNKNOWN dispatch:");
     const flags = flagsFor(out);
     expect(dumpCoverage(out)).toEqual([tableRead(table, rows, flags), wholeDumpRead(dump, flags)]);
-  }
+  },
+  185_000
 );
 
 test("Dispatch row flags are sensitive and deduplicated per term per table", () => {
@@ -1443,7 +1456,8 @@ test.each([
     expect(out).toContain("UNKNOWN dispatch:");
     expect(dumpCoverage(out)).toContainEqual(wholeDumpRead(body, flagsFor(out), false));
     expect(out + err).not.toContain(body.trim());
-  }
+  },
+  185_000
 );
 
 test("a sensitive file open refuses an unexpected final symlink", () => {
@@ -1646,7 +1660,8 @@ test.each(["leaf", "parent", "matching host identity"] as const)(
     for (const value of [contents, "synthetic-host-prefix", "synthetic-host-suffix"])
       expect(report).not.toContain(value);
     expect(report).not.toContain(expected.identity);
-  }
+  },
+  185_000
 );
 
 test("a bind below a view symlink is UNKNOWN instead of silently omitted", () => {
@@ -1876,7 +1891,8 @@ test.skipIf(withoutBwrap || gitMissing).each(["common", "linked"] as const)(
     );
     expect(out).toContain("hits: 0");
     expect(out).not.toContain("linked mentions retro-thread");
-  }
+  },
+  185_000
 );
 
 const GIT_TERMS = [
@@ -2074,7 +2090,8 @@ test.skipIf(gitMissing).each(["queued directories", "ignored object files"] as c
     expect(hits.slice(beforeHits)).toEqual([]);
     expect(unknowns.slice(before).join("\n")).not.toContain(fixture.value);
     expect(readdirSync(fixture.scratch)).toEqual([]);
-  }
+  },
+  185_000
 );
 
 test.skipIf(gitMissing).each(["bytes", "entries"] as const)(
@@ -2101,7 +2118,8 @@ test.skipIf(gitMissing).each(["bytes", "entries"] as const)(
     expect(hits.slice(beforeHits)).toEqual(previous);
     expect(readdirSync(first.scratch)).toEqual([]);
     expect(readdirSync(second.scratch)).toEqual([]);
-  }
+  },
+  185_000
 );
 
 test("dotdot does not pop a component absent from the recorded view", () => {

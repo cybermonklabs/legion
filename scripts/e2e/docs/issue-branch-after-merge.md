@@ -53,6 +53,5 @@ Each merge, the deletion of a merged branch and the records the daemon keeps of 
 
 ## Focused regression test
 
-`TestImplementerBranchOfferAfterMerge` opens the gate through the workflow engine and reads
-the queued brief. It fails if a retry offers to prepare the branch again after the task's own
-pull request merged, including a merge into another issue's branch.
+`TestImplementerBranchOfferAfterMerge` opens the gate through the workflow engine and reads the queued brief.
+It fails if a retry offers to prepare the branch again after the task's own pull request merged, including a merge into another issue's branch.

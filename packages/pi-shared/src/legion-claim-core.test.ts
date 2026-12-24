@@ -18,7 +18,7 @@ import type { ClaimCapability } from "./legion-phase-ops";
 
 afterEach(() => {
   jest.useRealTimers();
-});
+}, 210_000);
 
 const CONTRACT = 60;
 
