@@ -210,7 +210,7 @@ The round is recorded on every claim of the issue that has a session and has not
 One rule says which of those claims the round asks and which it waits for (`roundAsks`), so the round waits for each claim it asks and for no other (dispatch://INFRA-4109 R2).
 It asks each of them but a `failed` claim, a claim that left the round's pod, a claim the round passes over, and a claim whose launch waits on the round's pod (below).
 The daemon publishes one message to each role the round asks, on the role's own Envoy topic, the architect's included (`askRound`, `record.UpdateAsk`):
-it names the drift, the round's own id and the moment the round ends, it says that only the role's own push keeps its work, and it gives the role five steps in this order: push its work to the issue branch; let each subagent and background job it started finish, or stop one that cannot finish before the round ends, and push what it made; put code and scripts on the issue branch and every other file it wants to keep on the issue in Dispatch, text to be found by search as a Markdown document, with a file larger than 25 MiB, the most Dispatch takes for any file, in the deployment's storage, linked from Dispatch; answer `ready_for_update` with that id; end its turn.
+it names the drift, the round's own id and the moment the round ends, it says that only the role's own push keeps its work, and it gives the role five steps in this order: push deliverable work to the assigned branch if safe and permitted, and else save its own work on a new recovery branch and fetch that ref into `$LEGION_WORKSPACE` where that copy does not track it; let each subagent and background job it started finish, or stop one that cannot finish before the round ends, and save what it made the same way; put every other file it wants to keep on the issue in Dispatch, text to be found by search as a Markdown document, with a file larger than 25 MiB, the most Dispatch takes for any file, in the deployment's storage, linked from Dispatch; answer `ready_for_update` with that id; end its turn.
 The text is the one `supervise.UpdateTask` builds from the reasons and the opening the round recorded, so every role of one round reads one text.
 Each role the round asks that has not answered is asked once per round by an ask that reaches its session: the daemon marks the claim asked (the `update_tasked_at` column) when the publish reached a session, an ask that finds no live session on the role's topic marks nothing, the next sweep that finds the role ready asks it again, and no sweep asks a role while an ask of the round still waits for it in the outbox.
 The daemon asks a role only once its agent has said it is ready (`supervise.SaidReady`).
@@ -550,13 +550,13 @@ None of it reaches the next pod: the issue's scratch, a role's temporary directo
 A kept volume carries all of it to the issue's next pod ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)), and the round's message still tells each role to push, because a reset or a suspension of the issue deletes that volume.
 What does reach it is what lives elsewhere
 — each role's session, a row in the session database ([Selecting the store](selecting-the-store.md#selecting-the-store));
-the issue's branch on GitHub, `legion/<KEY>`, which every pushed turn is in;
+the branches roles pushed to GitHub: the issue's `legion/<KEY>` and its tasks' branches, which the next pod's clone fetches, and any recovery branch, which a role fetches by name;
 the issue's record in the daemon's own Postgres; and the repository's cache, which helps fill the
 next pod's clone.
 
 A pod's lifetime is not a role's, and this paragraph is the one place that says how they differ.
 A pod is created by a launch — the issue's first, one that finds no live pod (after a suspension, say, or after an update round ended the pod), or one that must replace the pod (the first end above)
-— and provisions its workspace from the issue's pushed branch (`legion/<KEY>`, or the repository's default branch when none was pushed) with the same init container every new pod runs ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod));
+— and provisions its workspace from the issue's branch on origin (`legion/<KEY>`, or the repository's default branch when origin lacks it) with the same init container every new pod runs ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod));
 it then lives until one of the ends above, and its disk dies with it.
 A role launched while that pod is live, built with that role, and nothing above replaces it starts in that pod and provisions nothing:
 no init container runs, the daemon mints no provisioning token, and the role finds the workspace as the roles before it left it, unpushed work included (`relaunch`, `internal/runtime/sandbox/relaunch.go`, which provisions only inside the branch that replaces the pod;

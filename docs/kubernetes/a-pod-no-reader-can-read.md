@@ -65,7 +65,7 @@ The notice names [Carrying unpushed work out of an issue's pod](carrying-unpushe
 If a project's pause stopped a role in the pod, the notice says that no confirmation lets the idle release, a round or a launch take it.
 While the workflow or a retro still needs the pod, ask no person for confirmation.
 Follow [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) and [Pausing a project](pausing-a-project.md#pausing-a-project).
-Where the record names work, have a role push it.
+Where the record names work, have a role save it: deliverable work to the assigned branch if safe and permitted, and else its own work to a new recovery branch.
 Only the close of a left pod can use confirmation once neither the workflow nor a retro needs the pod.
 The daemon sends no role a message for such a pod, since no reader can show what a role would have to push.
 The notice waits while that architect is absent.
@@ -111,7 +111,7 @@ The pod's observation records that read as its newest.
 
 The known-work step comes first: where the notice names work that an earlier read found, ask nobody for a confirmation.
 Do not infer that no work is known from `podHold.reason`.
-Have a role of the issue in the pod, other than the reviewer, push that work to `legion/<KEY>`.
+Have a role of the issue in the pod, other than the reviewer, save that work: deliverable work to the assigned branch if safe and permitted, and else its own work to a new recovery branch.
 Start one first, as below, where none runs.
 Wait for a later read to find that work gone before asking a person.
 This also applies where the architect's copy was not delivered and a shim refused.

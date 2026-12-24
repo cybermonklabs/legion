@@ -498,7 +498,7 @@ func noReaderArchitectSteps(issue, pod string, shows noReaderCase) string {
 		steps = []string{
 			"Ask no person whether the pod may go.",
 			"The daemon refuses to record a confirmation while the decline keeps work.",
-			fmt.Sprintf("Tell a role of %s in this pod, other than the reviewer, to push each commit to the branch of the working copy that holds it.", issue),
+			fmt.Sprintf("Have a role of %s in this pod, other than the reviewer, save the work. Tell that role: %s", issue, saveOwnWorkspaceWork),
 			"If no such role runs, resume one yourself with the `legion` tool's `resume_agent`.",
 			fmt.Sprintf("Give it issue %s and that role.", issue),
 			noReaderCarryDisk,

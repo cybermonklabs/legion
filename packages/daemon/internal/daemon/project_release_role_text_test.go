@@ -33,7 +33,7 @@ func TestProjectReleaseAsksEachRoleOfAPodOnce(t *testing.T) {
 		if err := json.Unmarshal([]byte(asks[0].Text), &text); err != nil {
 			t.Fatalf("decode the release's ask to the %s, %q: %v", role, asks[0].Text, err)
 		}
-		if want := supervise.ReleaseTask(projectReleaseRound(release.ID), pair.key, release.BoundAt); text != want {
+		if want := supervise.ReleaseTask(projectReleaseRound(release.ID), release.BoundAt); text != want {
 			t.Errorf("the release's ask to the %s is:\n%s\nwant the release's text:\n%s", role, text, want)
 		}
 	}
