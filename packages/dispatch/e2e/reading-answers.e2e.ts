@@ -135,7 +135,7 @@ test("my-reply-subject: a Reply thread's subject line draws every form of a stor
 
   await page.goto("/replies");
   await expect(page).toHaveURL(
-    (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
+    (url) => url.pathname === "/" && url.searchParams.get("type") === "reply"
   );
   for (const [index, forms] of groups.entries()) {
     await selectRow(page, replyRowId(roots[index] ?? ""));

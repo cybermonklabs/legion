@@ -37,4 +37,11 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "full_suite_test",
+    size = "small",
+    src = "full-suite.test.sh",
+    data = ["full-suite.sh"],
+)
+
 all_files()

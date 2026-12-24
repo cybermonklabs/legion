@@ -150,7 +150,9 @@ export function useIssueTableItems(
         all,
         text.label,
         ancestry.data?.ancestors,
-        (issue) => issue.claim === null || claimIsTakeable(issue.claim, registry)
+        (issue) =>
+          issue.claim === null ||
+          claimIsTakeable(issue.claim, registry, undefined, issue.claim_liveness)
       ),
     [all, text, ancestry.data, registry]
   );

@@ -5,6 +5,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { displayTree } from "../../__tests__/display-trees";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -25,6 +26,7 @@ import type {
   IssueDetails,
   IssueReferenceSummary,
 } from "../../api/types";
+import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";
@@ -148,7 +150,7 @@ test("the card opens only after the hover delay, loads populated, and closes whe
       jest.advanceTimersByTime(REF_PREVIEW_OPEN_DELAY_MS - 1);
     });
     expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
-    expect(getIssue).toHaveBeenCalledWith("CORE-1");
+    expect(getIssue).toHaveBeenCalledWith("CORE-1", { artifacts: "documents", versions: "latest" });
 
     act(() => {
       jest.advanceTimersByTime(1);
@@ -236,6 +238,135 @@ test("the issue preview card shows the inherited P0 and reads its source as text
     getIssue.mockRestore();
   }
 });
+
+test("the issue preview draws and reads references from the excerpt, not the whole spec", async () => {
+  const markdown =
+    "**Opening words**, see CORE-2.\n\n" +
+    "A paragraph outside the preview. ".repeat(128) +
+    "\n\nOutside-only words cite CORE-9 and dispatch://CORE-10.";
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue({
+    ...issue("CORE-1", "Design decision"),
+    artifacts: [artifact("spec", "spec-md", true)],
+  });
+  const getText = spyOn(api, "getArtifactText").mockResolvedValue({
+    markdown,
+    markdown_tree: displayTree(markdown),
+    token: "spec-token",
+    unsettled: false,
+    version: 1,
+  });
+  const readSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+    documents: [],
+    key,
+    project: "CORE",
+    status: "in_progress",
+    title: "A cited issue",
+  }));
+  const view = render(<Harness />);
+  try {
+    await act(async () => screen.getByRole("link", { name: "first" }).focus());
+    const card = await screen.findByRole("tooltip");
+    await waitFor(() => {
+      expect(card.querySelector("strong")?.textContent).toBe("Opening words");
+      expect(readSummary).toHaveBeenCalledWith("CORE-2");
+    });
+    expect(getText).toHaveBeenCalledWith("spec");
+    expect(card.textContent).not.toContain("Outside-only");
+    expect(readSummary.mock.calls.map(([key]) => key)).toEqual(["CORE-2"]);
+  } finally {
+    view.unmount();
+    readSummary.mockRestore();
+    getText.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test.each([true, false])(
+  "a preview with stored tree=%s keeps a short link and the reference after its long URL",
+  async (stored) => {
+    const markdown =
+      `[brief](https://example.invalid/${"a".repeat(600)}) see CORE-2.\n\n` +
+      `${"padding ".repeat(128)} Only outside the excerpt: CORE-9.`;
+    const getIssue = spyOn(api, "getIssue").mockResolvedValue({
+      ...issue("CORE-1", "Design decision"),
+      artifacts: [artifact("spec", "spec-md", true)],
+    });
+    const getText = spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown,
+      ...(stored ? { markdown_tree: displayTree(markdown) } : {}),
+      token: "spec-token",
+      unsettled: false,
+      version: 1,
+    });
+    const readSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+      documents: [],
+      key,
+      project: "CORE",
+      status: "in_progress",
+      title: "A cited issue",
+    }));
+    const view = render(<Harness />);
+    try {
+      await act(async () => screen.getByRole("link", { name: "first" }).focus());
+      const card = await screen.findByRole("tooltip");
+      await waitFor(() => expect(card.textContent).toContain("brief"));
+      expect(card.textContent).not.toContain("https://example.invalid/");
+      expect(card.textContent).toContain("see");
+      expect(readSummary.mock.calls.map(([key]) => key)).toEqual(["CORE-2"]);
+      expect(card.textContent).not.toContain("Only outside the excerpt");
+    } finally {
+      view.unmount();
+      readSummary.mockRestore();
+      getText.mockRestore();
+      getIssue.mockRestore();
+    }
+  }
+);
+
+test.each([
+  { stored: true, clipped: true },
+  { stored: false, clipped: true },
+  { stored: true, clipped: false },
+  { stored: false, clipped: false },
+])(
+  "a preview (stored=$stored, clipped=$clipped) never turns part of a key into another issue",
+  async ({ stored, clipped }) => {
+    const markdown = `See ${clipped ? `${"a".repeat(501)} ` : ""}**CORE-2345**.`;
+    const getIssue = spyOn(api, "getIssue").mockResolvedValue({
+      ...issue("CORE-1", "Design decision"),
+      artifacts: [artifact("spec", "spec-md", true)],
+    });
+    const getText = spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown,
+      ...(stored ? { markdown_tree: displayTree(markdown) } : {}),
+      token: "spec-token",
+      unsettled: false,
+      version: 1,
+    });
+    const readSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+      documents: [],
+      key,
+      project: "CORE",
+      status: "in_progress",
+      title: "A cited issue",
+    }));
+    const view = render(<Harness />);
+    try {
+      await act(async () => screen.getByRole("link", { name: "first" }).focus());
+      const card = await screen.findByRole("tooltip");
+      await waitFor(() =>
+        expect(card.querySelector("[data-markdown-preview]")).toHaveTextContent("See")
+      );
+      expect(readSummary.mock.calls.map(([key]) => key)).toEqual(clipped ? [] : ["CORE-2345"]);
+      expect(card.querySelector('[data-dispatch-ref="dispatch://CORE-2"]')).toBeNull();
+    } finally {
+      view.unmount();
+      readSummary.mockRestore();
+      getText.mockRestore();
+      getIssue.mockRestore();
+    }
+  }
+);
 
 test("a pointer moved straight from a reference onto its card keeps it open, and leaving the reference for anywhere else closes it", async () => {
   const getIssue = mockIssues();
@@ -969,7 +1100,9 @@ test.each([
       });
       const card = screen.getByRole("tooltip");
       await waitFor(() => expect(card).toHaveTextContent("Design.md"));
-      expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/spec#b-p1@v2");
+      expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/spec#b-p1@v2", {
+        view: "node",
+      });
       expect(card).toHaveTextContent("CORE-1 · Design.md");
       expect(card).toHaveTextContent("Version 2");
       expect(card).toHaveTextContent(standing);
@@ -1025,7 +1158,7 @@ test("an unpinned block's card shows its current text, and a block that cannot b
       screen.getByRole("link", { name: "the deleted block" }).focus();
     });
     await waitFor(() =>
-      expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/spec#b-gone")
+      expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/spec#b-gone", { view: "node" })
     );
     await act(async () => {});
     expect(screen.getByRole("tooltip").textContent).toBe("CORE-1 spec block");
@@ -1216,7 +1349,9 @@ test("a comment or message block's card names its item and author, a comment's p
     });
     const card = screen.getByRole("tooltip");
     await waitFor(() => expect(card).toHaveTextContent("Beta, as first written."));
-    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${comment}#b-b2@v1`);
+    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${comment}#b-b2@v1`, {
+      view: "node",
+    });
     expect(card).toHaveTextContent("CORE-1 · Comment · alice");
     expect(card).toHaveTextContent("Revision 1");
     expect(card).toHaveTextContent("Changed in revision 2");
@@ -1245,7 +1380,8 @@ test("a comment or message block's card names its item and author, a comment's p
     });
     await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("Comment · alice"));
     expect(getReferences).toHaveBeenCalledWith(
-      `dispatch://CORE/artifact/plan-md/comment/${comment}#b-b2`
+      `dispatch://CORE/artifact/plan-md/comment/${comment}#b-b2`,
+      { view: "node" }
     );
     expect(getComment).not.toHaveBeenCalled();
     expect(getMessage).not.toHaveBeenCalled();
@@ -1370,7 +1506,9 @@ test("an ask part's card names the ask and its author, its pin a revision, and t
     });
     const card = screen.getByRole("tooltip");
     await waitFor(() => expect(card).toHaveTextContent("Tuesday — Ship once the review lands."));
-    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/ask/${ask}#b-b3@v1`);
+    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/ask/${ask}#b-b3@v1`, {
+      view: "node",
+    });
     expect(card).toHaveTextContent("CORE-1 · Ask · alice");
     expect(card).toHaveTextContent("Revision 1");
     expect(card).toHaveTextContent("Changed in revision 2");

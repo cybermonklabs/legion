@@ -418,6 +418,12 @@ async function openBoard(page: Page): Promise<Locator> {
   return board;
 }
 
+async function openBoardCard(board: Locator, side: Side, key: string): Promise<Locator> {
+  const column = board.getByRole("region", { exact: true, name: STATUS[side].words });
+  await column.scrollIntoViewIfNeeded();
+  return column.locator(`[data-list-part="issue-card"][data-board-card="${key}"]`);
+}
+
 function inboxListFrame(scope: Locator | Page): Locator {
   return inboxList(scope).and(scope.locator('[data-list-part="list-frame"]'));
 }
@@ -498,9 +504,7 @@ test("Board cards draw own and inherited priority, the holder and the labels fro
     const page = await readerPage(alice, seeded.clock);
     const board = await openBoard(page);
     for (const side of SIDES) {
-      const card = board.locator(
-        `[data-list-part="issue-card"][data-board-card="${seeded.issues[side].key}"]`
-      );
+      const card = await openBoardCard(board, side, seeded.issues[side].key);
       await expectPriorityControl(card, seeded, side);
       await expectHolderChip(card, seeded, side);
       await expectLabelsGroup(card, side);
@@ -720,9 +724,7 @@ test("Every view marks its control row and its rows with their list parts @phone
     const board = await openBoard(page);
     await expect(controls).toHaveCount(1);
     for (const side of SIDES) {
-      await expect(
-        board.locator(`[data-list-part="issue-card"][data-board-card="${seeded.issues[side].key}"]`)
-      ).toHaveCount(1);
+      await expect(await openBoardCard(board, side, seeded.issues[side].key)).toHaveCount(1);
     }
 
     await page.goto("/");

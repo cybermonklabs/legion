@@ -946,6 +946,16 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	document := r.URL.Query()["document"]
+	if len(document) > 0 && (len(document) != 1 || !canonicalUUID(document[0]) || page != nil) {
+		writeError(w, r, apicode.InvalidQuery, "document must be one full document ID without thread pagination")
+		return
+	}
+	open := r.URL.Query()["include_issue_open"]
+	if len(open) > 0 && (len(open) != 1 || open[0] != "1" || len(document) != 1 || state != "all") {
+		writeError(w, r, apicode.InvalidQuery, "include_issue_open=1 requires document and state=all")
+		return
+	}
 	if page != nil {
 		result, err := s.readAskThreadPage(r.Context(), who, r.PathValue("key"), state, *page, withThread, wantsDisplayTrees(r))
 		if err != nil {
@@ -955,22 +965,50 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, result)
 		return
 	}
-	asks, lastReplies, err := s.readOwnerAsks(r.Context(), s.deps.Store.Pool, who, issueOwner(r.PathValue("key")), state)
+	var listed []model.Ask
+	var lastReplies map[string]model.AskLastReply
+	key := r.PathValue("key")
+	if len(document) == 1 {
+		listed, lastReplies, err = s.queryDocumentIssueAsks(r.Context(), who, key, document[0], state, len(open) == 1)
+	} else {
+		listed, lastReplies, err = s.readOwnerAsks(r.Context(), s.deps.Store.Pool, who, issueOwner(key), state)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, trees)
+	rows, err := s.shapeIssueAskRows(r.Context(), who, listed, lastReplies, withThread, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.issueAsksAtTheCut(r.Context(), asks, rows, trees); err != nil {
+	if err := s.issueAsksAtTheCut(r.Context(), listed, rows, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, rows)
+}
+
+func (s *server) queryDocumentIssueAsks(ctx context.Context, who model.Actor, key, document, state string, withOpen bool) ([]model.Ask, map[string]model.AskLastReply, error) {
+	q := s.deps.Store.Pool
+	copies, err := refs.DocumentCopiedFrom(ctx, q, document)
+	if err != nil {
+		return nil, nil, err
+	}
+	sources := make([]string, 0, len(copies))
+	for _, copy := range copies {
+		sources = append(sources, copy.Ask)
+	}
+	return queryAskReads(ctx, q, who, `
+		select `+inboxsql.AskReadColumns+`, `+askReaderScopeColumn(6)+` `+inboxsql.AskReadFrom+`
+		where a.issue_key = $1
+		  and exists (select 1 from artifacts doc where doc.id = $2::uuid and doc.issue_key = $1 and doc.kind = 'doc')
+		  and (coalesce(a.block_artifact_id, (a.anchor->>'artifact_id')::uuid) = $2::uuid
+		       or a.id = any($3::uuid[]) or ($5::boolean and `+asks.NodeStateOf("a")+` = 'open'))
+		  and ($4::text = 'all' or `+asks.NodeStateOf("a")+` = $4)
+		order by a.created_at, a.id
+	`, key, document, sources, state, withOpen)
 }
 
 func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader) error {

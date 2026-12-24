@@ -12,25 +12,41 @@ import { TruncatedText } from "../TruncatedText";
 import { type PageWords, usePageWords, useTooltips } from "../tooltips";
 import { exactTimeLabel, Timestamp } from "./age";
 
-export function claimHolding(
-  claim: IssueClaim,
-  registry: Pick<AgentRegistry, "state" | "titles">
-): ClaimHolding {
-  const state = registry.state(claim.actor.id);
-  return claimHolds(claim, state === "unknown" ? undefined : registry.titles, {
-    holder_state:
-      state === "unresponsive" ? "unresponsive" : state === "not-running" ? "gone" : null,
-  });
+type ClaimRegistry = Pick<AgentRegistry, "lastSeen" | "state" | "titles">;
+
+function currentClaimEvidence(
+  session: string,
+  registry: ClaimRegistry,
+  read?: ClaimHolderLiveness | null
+): ClaimHolderLiveness {
+  // A filtered poll cannot confirm that a missing holder has ended.
+  if (read?.holder_state === "gone") return read;
+  const state = registry.state(session);
+  if (state === "running") return { holder_state: "live" };
+  if (state === "unresponsive") {
+    const polledAt = registry.lastSeen(session);
+    const readAt = read?.last_seen == null ? NaN : Date.parse(read.last_seen);
+    if (read?.holder_state === "live" && (polledAt === undefined || readAt > polledAt)) {
+      return read;
+    }
+    if (read?.holder_state === "unresponsive" && (polledAt === undefined || readAt >= polledAt)) {
+      return read;
+    }
+    return { holder_state: "unresponsive" };
+  }
+  return read?.holder_state == null ? { holder_state: "unknown" } : read;
 }
 
 export function claimHoldingFromRead(
   claim: IssueClaim,
-  registry: Pick<AgentRegistry, "state" | "titles">,
+  registry: ClaimRegistry,
   liveness: ClaimHolderLiveness | undefined
 ): ClaimHolding {
-  return liveness?.holder_state == null
-    ? claimHolding(claim, registry)
-    : claimHolds(claim, registry.titles, liveness);
+  return claimHolds(
+    claim,
+    registry.titles,
+    currentClaimEvidence(claim.actor.id, registry, liveness)
+  );
 }
 
 function holderLastSeen(
@@ -45,14 +61,16 @@ function holderLastSeen(
 
 export function claimIsTakeable(
   claim: IssueClaim,
-  registry: Pick<AgentRegistry, "lastSeen" | "state" | "titles">,
-  now: number = Date.now()
+  registry: ClaimRegistry,
+  now: number = Date.now(),
+  liveness?: ClaimHolderLiveness | null
 ): boolean {
-  const holding = claimHolding(claim, registry);
-  if (holding !== "unresponsive") {
-    return holding === "lapsed";
-  }
-  return claimTakeableNow({ holder_state: "unresponsive" }, registry.lastSeen(claim.actor.id), now);
+  const heard = currentClaimEvidence(claim.actor.id, registry, liveness);
+  const holding = claimHolds(claim, registry.titles, heard);
+  return (
+    holding === "lapsed" ||
+    (holding === "unresponsive" && claimTakeableNow(heard, registry.lastSeen(claim.actor.id), now))
+  );
 }
 
 export function ClaimChip({
@@ -87,17 +105,18 @@ export function ClaimChip({
   if (claim === null) {
     return null;
   }
-  const read: ClaimHolderLiveness = liveness?.holder_state == null ? {} : liveness;
-  const judged = read.holder_state == null;
-  const holding = claimHoldingFromRead(claim, registry, liveness);
+  const heard = currentClaimEvidence(claim.actor.id, registry, liveness);
+  const holding = claimHolds(claim, registry.titles, heard);
+  const holderState =
+    holding === "holds" ? "running" : holding === "lapsed" ? "not-running" : holding;
   const lapsed = holding === "lapsed";
   const unresponsive = holding === "unresponsive";
   const lastSeen = registry.lastSeen(claim.actor.id);
-  const heard: ClaimHolderLiveness = judged ? { holder_state: "unresponsive" } : read;
   const heardAt = !unresponsive ? null : holderLastSeen(heard, lastSeen);
   const takeableAt = !unresponsive ? null : claimTakeableAt(heard, lastSeen);
   const takeable = lapsed || (unresponsive && claimTakeableNow(heard, lastSeen));
-  const unchecked = claim.actor.kind === "session" && registry.isError;
+  const unchecked =
+    holding === "unknown" && (registry.known || registry.isError || liveness?.holder_state != null);
   const claimTitle = () => {
     const since = `Claimed by ${text.label(claim.actor)} · since ${new Date(claim.at).toLocaleString()}.`;
     const explains =
@@ -114,11 +133,14 @@ export function ClaimChip({
               ? `It kept this issue until ${new Date(takeableAt).toLocaleString()}, so another agent may take it now. It has not ended, and may yet answer.`
               : `It keeps this issue until ${new Date(takeableAt).toLocaleString()}, when another agent may take it.`
         }`;
-    const uncheckedNote = unchecked
-      ? ` Couldn't check whether that session is still running: ${
-          registry.refilling ? AGENT_LIST_REFILLING : "Envoy listener unreachable."
-        }`
-      : "";
+    let uncheckedNote = "";
+    if (unchecked) {
+      uncheckedNote = registry.isError
+        ? ` Couldn't check whether that session is still running: ${
+            registry.refilling ? AGENT_LIST_REFILLING : "Envoy listener unreachable."
+          }`
+        : " Running state unknown.";
+    }
     return `${since} ${explains}${lapsedNote}${unresponsiveNote}${uncheckedNote}`;
   };
   const space = inDetails ? " " : null;
@@ -142,10 +164,16 @@ export function ClaimChip({
           </span>
         )}
         {wrapping ? (
-          <AgentName actor={claim.actor} author={author} inline />
+          <AgentName actor={claim.actor} author={author} inline state={holderState} />
         ) : (
           <TruncatedText>
-            <AgentName actor={claim.actor} author={author} className="min-w-0 truncate" inline />
+            <AgentName
+              actor={claim.actor}
+              author={author}
+              className="min-w-0 truncate"
+              inline
+              state={holderState}
+            />
           </TruncatedText>
         )}
       </ChipGroup>

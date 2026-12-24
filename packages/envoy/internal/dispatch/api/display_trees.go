@@ -127,11 +127,12 @@ func (w *rewriteWordingRead) treeField(text texttrees.AskText) *displaymodel.Dis
 }
 
 type askRewriteRead struct {
-	State    string             `json:"state"`
-	By       string             `json:"by"`
-	At       time.Time          `json:"at"`
-	Original rewriteWordingRead `json:"original"`
-	Reason   string             `json:"reason,omitempty"`
+	State        string             `json:"state"`
+	By           string             `json:"by"`
+	At           time.Time          `json:"at"`
+	Original     rewriteWordingRead `json:"original"`
+	Reason       string             `json:"reason,omitempty"`
+	Instructions string             `json:"instructions,omitempty"`
 }
 
 func askRewriteReadOf(rewrite model.TextRewrite) askRewriteRead {
@@ -142,6 +143,7 @@ func askRewriteReadOf(rewrite model.TextRewrite) askRewriteRead {
 			Title: original.Title, Body: original.Body,
 			Options: askOptionReads(original.Options), Multiple: original.Multiple,
 		},
+		Instructions: rewrite.Instructions,
 	}
 }
 
@@ -396,7 +398,8 @@ func artifactReviewReads(reviews []model.ArtifactReview, reader *displayTreeRead
 
 type artifactRead struct {
 	model.Artifact
-	Approval *displaymodel.ArtifactApprovalWithTree `json:"approval,omitempty"`
+	Approval     *displaymodel.ArtifactApprovalWithTree `json:"approval,omitempty"`
+	VersionCount *int                                   `json:"version_count,omitempty"`
 }
 
 func (a *artifactRead) shape(reader *displayTreeReader) {
@@ -415,12 +418,20 @@ func newArtifactApprovalRead(approval model.ArtifactApproval, trees bool) displa
 }
 
 func artifactReads(artifacts []model.Artifact, reader *displayTreeReader) []artifactRead {
+	return artifactReadsWithVersionCounts(artifacts, nil, reader)
+}
+
+func artifactReadsWithVersionCounts(artifacts []model.Artifact, counts map[string]int, reader *displayTreeReader) []artifactRead {
 	if artifacts == nil {
 		return nil
 	}
 	reads := make([]artifactRead, len(artifacts))
 	for index := range artifacts {
 		reads[index].Artifact = artifacts[index]
+		if counts != nil {
+			count := counts[artifacts[index].ID]
+			reads[index].VersionCount = &count
+		}
 		reads[index].shape(reader)
 	}
 	return reads

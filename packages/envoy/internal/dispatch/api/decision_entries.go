@@ -101,6 +101,19 @@ var entryFactKinds = []string{
 }
 
 func decisionEntriesRead() string {
+	return decisionEntriesSQL("")
+}
+
+var decisionEntriesOnSpec = `
+	where exists (
+		select 1 from (` + graphstore.CurrentTupleRead(
+	`t.to_kind, t.to_id`, `t.asserted`,
+	`t.from_kind = m.kind and t.from_id = m.id and t.kind = '`+refs.TupleShaped+`'
+				and t.to_kind = '`+refs.BlockNodeKind+`' and split_part(t.to_id, '#', 1) = $5`,
+) + `) links where links.asserted
+	)`
+
+func decisionEntriesSQL(scope string) string {
 	return `
 		with documents as (
 			select a.id, a.ref_key,
@@ -193,16 +206,27 @@ func decisionEntriesRead() string {
 			select a.* from artifacts a
 			where m.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(m.id, '#', 1)
 		) doc on true
+		` + scope + `
 		order by m.kind, m.id`
 }
 
 func (s *server) decisionEntries(ctx context.Context, who model.Actor, key string, reader *displayTreeReader) ([]decisionEntry, []displaymodel.Decision, error) {
+	return s.decisionEntriesForSpec(ctx, who, key, reader, "")
+}
+
+func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, key string, reader *displayTreeReader, specRefKey string) ([]decisionEntry, []displaymodel.Decision, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, decisionEntriesRead(), key, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes())
+	query := decisionEntriesRead()
+	args := []any{key, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes()}
+	if specRefKey != "" {
+		query = decisionEntriesSQL(decisionEntriesOnSpec)
+		args = append(args, specRefKey)
+	}
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the decisions of %s: %w", key, err)
 	}

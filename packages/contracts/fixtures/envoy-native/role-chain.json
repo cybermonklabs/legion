@@ -1,0 +1,2704 @@
+{
+  "description": "The role service's chain endpoint (src/envoy-native-role-chain.ts and native's role_chain.go): chain requests (decodeRoleChainRequest, encodeRoleChainRequest) with their decoded values and canonical bytes, and the requests refused with the reason the role service answers; answers (decodeRoleChainAnswer, encodeRoleChainAnswer), each given the request it answers or null for none, with their decoded values and canonical bytes, an answer both decoders take and both encoders refuse to write (decode_only), and the answers both decoders refuse; values both encoders refuse; and how many rows a page takes (roleChainRowBytes, roleChainPageTake), each case's rows the links between consecutive sessions, its page encoded with its continuation as the first page of a request for the first session. canonical is the bytes the encoders write where they differ from encoded. A string may hold {{c*n}}, the character c written n times, which each test expands before it reads the case; a case whose encoded holds one gives bytes, the UTF-8 length of its expanded body.",
+  "requests": [
+    {
+      "name": "a first-page request",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}",
+      "decoded": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      }
+    },
+    {
+      "name": "a continued request",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":\"Q2hhaW4tcGFnZS0y\"}",
+      "decoded": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      }
+    },
+    {
+      "name": "a request whose session id is 1,905 bytes",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"{{s*1905}}\",\"continuation\":null}",
+      "bytes": 1967,
+      "decoded": {
+        "kind": "chain",
+        "session": "{{s*1905}}",
+        "continuation": null
+      }
+    },
+    {
+      "name": "a request whose continuation is 256 characters",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":\"{{A*255}}-\"}",
+      "bytes": 321,
+      "decoded": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "{{A*255}}-"
+      }
+    },
+    {
+      "name": "the longest chain request: a 1,905-byte session id and a 256-character continuation, 2,221 bytes",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"{{s*1905}}\",\"continuation\":\"{{_*256}}\"}",
+      "bytes": 2221,
+      "decoded": {
+        "kind": "chain",
+        "session": "{{s*1905}}",
+        "continuation": "{{_*256}}"
+      }
+    },
+    {
+      "name": "a session id with -, /, _ and = is written as it is",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses-/_=d\",\"continuation\":null}",
+      "decoded": {
+        "kind": "chain",
+        "session": "ses-/_=d",
+        "continuation": null
+      }
+    },
+    {
+      "name": "a request with its fields in another order decodes to the same request",
+      "encoded": "{\"continuation\":\"Q2hhaW4tcGFnZS0y\",\"session\":\"ses_d\",\"kind\":\"chain\",\"protocol\":1}",
+      "decoded": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "canonical": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":\"Q2hhaW4tcGFnZS0y\"}"
+    },
+    {
+      "name": "of a repeated key the last value counts: a session",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_x\",\"session\":\"ses_d\",\"continuation\":null}",
+      "decoded": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "canonical": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}"
+    },
+    {
+      "name": "of a repeated key the last value counts: a kind",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}",
+      "decoded": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "canonical": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}"
+    },
+    {
+      "name": "white space around and between the tokens",
+      "encoded": " \t\n{ \"protocol\" : 1 ,\n  \"kind\" : \"chain\" ,\r\n  \"session\" : \"ses_d\" , \"continuation\" : null }\n",
+      "decoded": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "canonical": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}"
+    }
+  ],
+  "request_refusals": [
+    {
+      "name": "protocol 2 with no kind",
+      "encoded": "{\"protocol\":2}",
+      "refusal": "unknown_protocol"
+    },
+    {
+      "name": "protocol 2 with the fields of a chain request",
+      "encoded": "{\"protocol\":2,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "unknown_protocol"
+    },
+    {
+      "name": "protocol 2 beside a kind that is not a string",
+      "encoded": "{\"kind\":7,\"protocol\":2}",
+      "refusal": "unknown_protocol"
+    },
+    {
+      "name": "protocol 0",
+      "encoded": "{\"protocol\":0,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "unknown_protocol"
+    },
+    {
+      "name": "protocol 2^53-1, the largest of its form",
+      "encoded": "{\"protocol\":9007199254740991,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "unknown_protocol"
+    },
+    {
+      "name": "kind sweep_watermark with fields this version does not know",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"stream\":\"KV_envoy_session_positions\",\"through_seq\":7}",
+      "refusal": "unknown_kind"
+    },
+    {
+      "name": "an unknown kind whose other fields break the chain kind's rules",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"session\":\"ses.d\",\"continuation\":\"\"}",
+      "refusal": "unknown_kind"
+    },
+    {
+      "name": "the empty kind",
+      "encoded": "{\"protocol\":1,\"kind\":\"\",\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "unknown_kind"
+    },
+    {
+      "name": "a kind in another case",
+      "encoded": "{\"protocol\":1,\"kind\":\"Chain\",\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "unknown_kind"
+    },
+    {
+      "name": "of a repeated kind the last counts, here an unknown one",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"kind\":\"sweep_watermark\",\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "unknown_kind"
+    },
+    {
+      "name": "a request of exactly 16,384 bytes of a kind this version does not know, its padding of three-byte characters",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"padding\":\"{{€*5000}}{{x*1332}}\"}",
+      "bytes": 16384,
+      "refusal": "unknown_kind"
+    },
+    {
+      "name": "that 16,384-byte request with one more byte in its padding",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"padding\":\"{{€*5000}}{{x*1333}}\"}",
+      "bytes": 16385,
+      "refusal": "malformed"
+    },
+    {
+      "name": "a missing protocol",
+      "encoded": "{\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a protocol of -0",
+      "encoded": "{\"protocol\":-0,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a protocol of 1.0",
+      "encoded": "{\"protocol\":1.0,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a protocol of 1e0",
+      "encoded": "{\"protocol\":1e0,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a protocol of 2^53",
+      "encoded": "{\"protocol\":9007199254740992,\"kind\":\"sweep_watermark\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a protocol that is a string",
+      "encoded": "{\"protocol\":\"1\",\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a null protocol beside an unknown kind",
+      "encoded": "{\"protocol\":null,\"kind\":\"sweep_watermark\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a missing kind",
+      "encoded": "{\"protocol\":1,\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a kind that is not a string",
+      "encoded": "{\"protocol\":1,\"kind\":[\"chain\"],\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a null kind",
+      "encoded": "{\"protocol\":1,\"kind\":null,\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "the kind's key in another case is no kind",
+      "encoded": "{\"protocol\":1,\"KIND\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a key in another case beside the kind is a field the chain kind does not name",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"KIND\":\"sweep_watermark\",\"session\":\"ses_d\",\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a missing session",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a missing continuation",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a field that the chain kind does not name",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null,\"principal\":\"INFRA\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a session id of 1,906 bytes",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"{{s*1906}}\",\"continuation\":null}",
+      "bytes": 1968,
+      "refusal": "malformed"
+    },
+    {
+      "name": "a session id with a dot",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses.d\",\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "an empty session id",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"\",\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a null session",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":null,\"continuation\":null}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a continuation of 257 characters",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":\"{{A*256}}-\"}",
+      "bytes": 322,
+      "refusal": "malformed"
+    },
+    {
+      "name": "an empty continuation",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":\"\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a continuation with a character outside the base64url alphabet",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":\"Q2hh+W4tcGFnZS0y\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a continuation with base64 padding",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":\"Q2hhaW4=\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a continuation that is a number",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":7}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "bytes that are not UTF-8",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}",
+      "splice": {
+        "at": "ses_d",
+        "bytes": [255]
+      },
+      "refusal": "malformed"
+    },
+    {
+      "name": "a lone surrogate",
+      "encoded": "{\"protocol\":1,\"kind\":\"sweep_watermark\",\"note\":\"\\ud800\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "bytes after the object",
+      "encoded": "{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}{}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "a JSON list",
+      "encoded": "[{\"protocol\":1,\"kind\":\"chain\",\"session\":\"ses_d\",\"continuation\":null}]",
+      "refusal": "malformed"
+    },
+    {
+      "name": "an empty body",
+      "encoded": "",
+      "refusal": "malformed"
+    },
+    {
+      "name": "protocol 2 with bytes after the object",
+      "encoded": "{\"protocol\":2}{}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "protocol 2 with bytes that are not UTF-8",
+      "encoded": "{\"protocol\":2,\"note\":\"ab\"}",
+      "splice": {
+        "at": "ab",
+        "bytes": [97, 255]
+      },
+      "refusal": "malformed"
+    },
+    {
+      "name": "protocol 2 with a lone surrogate",
+      "encoded": "{\"protocol\":2,\"note\":\"\\udfff\"}",
+      "refusal": "malformed"
+    },
+    {
+      "name": "protocol 2 in a JSON list",
+      "encoded": "[{\"protocol\":2}]",
+      "refusal": "malformed"
+    },
+    {
+      "name": "protocol 2 in a body that opens 10,001 objects and arrays, within the request bound",
+      "encoded": "{\"protocol\":2,\"x\":{{[*10000}}",
+      "bytes": 10018,
+      "refusal": "malformed"
+    },
+    {
+      "name": "a protocol-2 body of exactly 16,384 bytes",
+      "encoded": "{\"protocol\":2,\"padding\":\"{{x*16357}}\"}",
+      "bytes": 16384,
+      "refusal": "unknown_protocol"
+    },
+    {
+      "name": "that 16,384-byte protocol-2 body with one more byte in its padding",
+      "encoded": "{\"protocol\":2,\"padding\":\"{{x*16358}}\"}",
+      "bytes": 16385,
+      "refusal": "malformed"
+    }
+  ],
+  "answers": [
+    {
+      "name": "a first page of three rows, one in each state, with a continuation",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"ses_c\",\"predecessor\":\"ses_b\",\"effective_end\":\"2026-12-22T20:21:08.1Z\",\"state\":\"unresponsive\"},{\"successor\":\"ses_b\",\"predecessor\":\"ses_a\",\"effective_end\":\"2026-12-22T20:21:08Z\",\"state\":\"gone\"}],\"continuation\":\"Q2hhaW4tcGFnZS0z\"}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_c",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "ses_c",
+            "predecessor": "ses_b",
+            "effective_end": "2026-12-22T20:21:08.1Z",
+            "state": "unresponsive"
+          },
+          {
+            "successor": "ses_b",
+            "predecessor": "ses_a",
+            "effective_end": "2026-12-22T20:21:08Z",
+            "state": "gone"
+          }
+        ],
+        "continuation": "Q2hhaW4tcGFnZS0z"
+      }
+    },
+    {
+      "name": "a page of one live row",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_c",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          }
+        ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "a page of one unresponsive row",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"unresponsive\"}],\"continuation\":null}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_c",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "unresponsive"
+          }
+        ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "a page of one gone row",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"gone\"}],\"continuation\":null}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_c",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "gone"
+          }
+        ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "a continued last page, whose first row's successor the walk joins to the page before, not the request's session",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_a\",\"predecessor\":\"ses_9\",\"effective_end\":\"2026-12-21T08:00:00.5Z\",\"state\":\"gone\"},{\"successor\":\"ses_9\",\"predecessor\":\"ses_8\",\"effective_end\":\"2026-12-20T08:00:00Z\",\"state\":\"gone\"}],\"continuation\":null}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_a",
+            "predecessor": "ses_9",
+            "effective_end": "2026-12-21T08:00:00.5Z",
+            "state": "gone"
+          },
+          {
+            "successor": "ses_9",
+            "predecessor": "ses_8",
+            "effective_end": "2026-12-20T08:00:00Z",
+            "state": "gone"
+          }
+        ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "a last page with no rows answers a continued request",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[],\"continuation\":null}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [],
+        "continuation": null
+      }
+    },
+    {
+      "name": "a last page with no rows answers a first-page request: the empty chain of a session that replaced no session",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[],\"continuation\":null}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [],
+        "continuation": null
+      }
+    },
+    {
+      "name": "a row whose session ids are 1,905 bytes",
+      "request": {
+        "kind": "chain",
+        "session": "{{a*1905}}",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"{{a*1905}}\",\"predecessor\":\"{{b*1905}}\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"unresponsive\"}],\"continuation\":null}",
+      "bytes": 3976,
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "{{a*1905}}",
+            "predecessor": "{{b*1905}}",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "unresponsive"
+          }
+        ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "an effective_end with nine fraction digits, the first eight of them zero",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.000000001Z\",\"state\":\"live\"}],\"continuation\":null}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_c",
+            "effective_end": "2026-12-22T20:21:08.000000001Z",
+            "state": "live"
+          }
+        ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "the Unix epoch and the largest stored time are effective ends",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2262-04-11T23:47:16.854775807Z\",\"state\":\"live\"},{\"successor\":\"ses_c\",\"predecessor\":\"ses_b\",\"effective_end\":\"1970-01-01T00:00:00Z\",\"state\":\"gone\"}],\"continuation\":null}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_c",
+            "effective_end": "2262-04-11T23:47:16.854775807Z",
+            "state": "live"
+          },
+          {
+            "successor": "ses_c",
+            "predecessor": "ses_b",
+            "effective_end": "1970-01-01T00:00:00Z",
+            "state": "gone"
+          }
+        ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "a page whose continuation is 256 characters",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":\"{{Z*255}}_\"}",
+      "bytes": 422,
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_c",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          }
+        ],
+        "continuation": "{{Z*255}}_"
+      }
+    },
+    {
+      "name": "a page of exactly 65,536 bytes: 17 rows and a 256-character continuation",
+      "request": {
+        "kind": "chain",
+        "session": "{{s*1903}}00",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"{{s*1903}}00\",\"predecessor\":\"{{s*1903}}01\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}01\",\"predecessor\":\"{{s*1903}}02\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}02\",\"predecessor\":\"{{s*1903}}03\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}03\",\"predecessor\":\"{{s*1903}}04\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}04\",\"predecessor\":\"{{s*1903}}05\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}05\",\"predecessor\":\"{{s*1903}}06\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}06\",\"predecessor\":\"{{s*1903}}07\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}07\",\"predecessor\":\"{{s*1903}}08\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}08\",\"predecessor\":\"{{s*1903}}09\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}09\",\"predecessor\":\"{{s*1903}}10\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}10\",\"predecessor\":\"{{s*1903}}11\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}11\",\"predecessor\":\"{{s*1903}}12\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}12\",\"predecessor\":\"{{s*1903}}13\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}13\",\"predecessor\":\"{{s*1903}}14\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}14\",\"predecessor\":\"{{s*1903}}15\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}15\",\"predecessor\":\"{{s*1903}}16\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}16\",\"predecessor\":\"{{s*689}}17\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":\"{{c*256}}\"}",
+      "bytes": 65536,
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "{{s*1903}}00",
+            "predecessor": "{{s*1903}}01",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}01",
+            "predecessor": "{{s*1903}}02",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}02",
+            "predecessor": "{{s*1903}}03",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}03",
+            "predecessor": "{{s*1903}}04",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}04",
+            "predecessor": "{{s*1903}}05",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}05",
+            "predecessor": "{{s*1903}}06",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}06",
+            "predecessor": "{{s*1903}}07",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}07",
+            "predecessor": "{{s*1903}}08",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}08",
+            "predecessor": "{{s*1903}}09",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}09",
+            "predecessor": "{{s*1903}}10",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}10",
+            "predecessor": "{{s*1903}}11",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}11",
+            "predecessor": "{{s*1903}}12",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}12",
+            "predecessor": "{{s*1903}}13",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}13",
+            "predecessor": "{{s*1903}}14",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}14",
+            "predecessor": "{{s*1903}}15",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}15",
+            "predecessor": "{{s*1903}}16",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}16",
+            "predecessor": "{{s*689}}17",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          }
+        ],
+        "continuation": "{{c*256}}"
+      }
+    },
+    {
+      "name": "session ids with -, /, _ and = are written as they are",
+      "request": {
+        "kind": "chain",
+        "session": "ses-/_=d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses-/_=d\",\"predecessor\":\"ses-/_=c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses-/_=d",
+            "predecessor": "ses-/_=c",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          }
+        ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "restart answers a continued request",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"restart\"}",
+      "decoded": {
+        "outcome": "restart"
+      }
+    },
+    {
+      "name": "unavailable with retry_after_ms 1",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":1}",
+      "decoded": {
+        "outcome": "unavailable",
+        "retry_after_ms": 1
+      }
+    },
+    {
+      "name": "unavailable with retry_after_ms 1000, given no request",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":1000}",
+      "decoded": {
+        "outcome": "unavailable",
+        "retry_after_ms": 1000
+      }
+    },
+    {
+      "name": "unavailable with retry_after_ms 2^53-1",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":9007199254740991}",
+      "decoded": {
+        "outcome": "unavailable",
+        "retry_after_ms": 9007199254740991
+      }
+    },
+    {
+      "name": "refused malformed, given no request",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":\"malformed\"}",
+      "decoded": {
+        "outcome": "refused",
+        "reason": "malformed"
+      }
+    },
+    {
+      "name": "refused unknown_protocol",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":\"unknown_protocol\"}",
+      "decoded": {
+        "outcome": "refused",
+        "reason": "unknown_protocol"
+      }
+    },
+    {
+      "name": "refused unknown_kind",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":\"unknown_kind\"}",
+      "decoded": {
+        "outcome": "refused",
+        "reason": "unknown_kind"
+      }
+    },
+    {
+      "name": "a principal in a row is not read",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"principal\":\"INFRA.legion-infra-architect\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_c",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          }
+        ],
+        "continuation": null
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "a reason beside unavailable is not read",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":1000,\"reason\":\"busy\"}",
+      "decoded": {
+        "outcome": "unavailable",
+        "retry_after_ms": 1000
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":1000}"
+    },
+    {
+      "name": "a broken field of another outcome is not read: a reason of 7 beside unavailable",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":1000,\"reason\":7}",
+      "decoded": {
+        "outcome": "unavailable",
+        "retry_after_ms": 1000
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":1000}"
+    },
+    {
+      "name": "a broken field of another outcome is not read: rows of 7 beside restart",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"restart\",\"rows\":7,\"continuation\":\"\"}",
+      "decoded": {
+        "outcome": "restart"
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"restart\"}"
+    },
+    {
+      "name": "a field no outcome names is not read",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":\"unknown_kind\",\"detail\":{\"kinds\":[\"chain\"],\"n\":1.5}}",
+      "decoded": {
+        "outcome": "refused",
+        "reason": "unknown_kind"
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":\"unknown_kind\"}"
+    },
+    {
+      "name": "a retry_after_ms beside a page is not read",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[],\"continuation\":null,\"retry_after_ms\":0}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [],
+        "continuation": null
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[],\"continuation\":null}"
+    },
+    {
+      "name": "an answer with its fields in another order decodes to the same answer",
+      "request": null,
+      "encoded": "{\"retry_after_ms\":1000,\"outcome\":\"unavailable\",\"protocol\":1}",
+      "decoded": {
+        "outcome": "unavailable",
+        "retry_after_ms": 1000
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":1000}"
+    },
+    {
+      "name": "a page and its row with their fields in another order decode to the same page",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"continuation\":\"Q2hhaW4tcGFnZS0z\",\"rows\":[{\"state\":\"gone\",\"effective_end\":\"2026-12-22T20:21:08Z\",\"predecessor\":\"ses_c\",\"successor\":\"ses_d\"}],\"outcome\":\"page\",\"protocol\":1}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_c",
+            "effective_end": "2026-12-22T20:21:08Z",
+            "state": "gone"
+          }
+        ],
+        "continuation": "Q2hhaW4tcGFnZS0z"
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08Z\",\"state\":\"gone\"}],\"continuation\":\"Q2hhaW4tcGFnZS0z\"}"
+    },
+    {
+      "name": "of a repeated key the last value counts: an outcome",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"refused\",\"outcome\":\"unavailable\",\"retry_after_ms\":7}",
+      "decoded": {
+        "outcome": "unavailable",
+        "retry_after_ms": 7
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":7}"
+    },
+    {
+      "name": "of a repeated key the last value counts: a row's predecessor",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08Z\",\"state\":\"live\"}],\"continuation\":null}",
+      "decoded": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_c",
+            "effective_end": "2026-12-22T20:21:08Z",
+            "state": "live"
+          }
+        ],
+        "continuation": null
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "a key in another case is a field no outcome names",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":7,\"Retry_After_Ms\":0,\"OUTCOME\":\"page\"}",
+      "decoded": {
+        "outcome": "unavailable",
+        "retry_after_ms": 7
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":7}"
+    },
+    {
+      "name": "white space around and between the tokens",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": " \t\n{ \"protocol\" : 1 ,\r\n  \"outcome\" : \"restart\" }\n",
+      "decoded": {
+        "outcome": "restart"
+      },
+      "canonical": "{\"protocol\":1,\"outcome\":\"restart\"}"
+    }
+  ],
+  "decode_only": [
+    {
+      "name": "a refusal with a reason this version does not know stays a refusal",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":\"overloaded\"}",
+      "decoded": {
+        "outcome": "refused",
+        "reason": "overloaded"
+      }
+    }
+  ],
+  "answer_refusals": [
+    {
+      "name": "bytes that are not UTF-8",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":\"malformed\"}",
+      "splice": {
+        "at": "malformed",
+        "bytes": [109, 97, 108, 255]
+      }
+    },
+    {
+      "name": "a lone surrogate",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":\"\\ud800\"}"
+    },
+    {
+      "name": "a lone surrogate in a field no outcome names",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"restart\",\"note\":\"\\udc00\"}"
+    },
+    {
+      "name": "bytes after the object",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"restart\"}{}"
+    },
+    {
+      "name": "a retry_after_ms of -0",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":-0}"
+    },
+    {
+      "name": "a retry_after_ms of 1.0",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":1.0}"
+    },
+    {
+      "name": "a retry_after_ms of 1e3",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":1e3}"
+    },
+    {
+      "name": "a retry_after_ms with a leading zero",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":01000}"
+    },
+    {
+      "name": "a retry_after_ms of 2^53",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":9007199254740992}"
+    },
+    {
+      "name": "a retry_after_ms of 0",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":0}"
+    },
+    {
+      "name": "a retry_after_ms that is a string",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\",\"retry_after_ms\":\"1000\"}"
+    },
+    {
+      "name": "unavailable with no retry_after_ms",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"unavailable\"}"
+    },
+    {
+      "name": "the 65,536-byte page with one more character in its last predecessor, 65,537 bytes",
+      "request": {
+        "kind": "chain",
+        "session": "{{s*1903}}00",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"{{s*1903}}00\",\"predecessor\":\"{{s*1903}}01\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}01\",\"predecessor\":\"{{s*1903}}02\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}02\",\"predecessor\":\"{{s*1903}}03\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}03\",\"predecessor\":\"{{s*1903}}04\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}04\",\"predecessor\":\"{{s*1903}}05\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}05\",\"predecessor\":\"{{s*1903}}06\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}06\",\"predecessor\":\"{{s*1903}}07\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}07\",\"predecessor\":\"{{s*1903}}08\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}08\",\"predecessor\":\"{{s*1903}}09\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}09\",\"predecessor\":\"{{s*1903}}10\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}10\",\"predecessor\":\"{{s*1903}}11\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}11\",\"predecessor\":\"{{s*1903}}12\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}12\",\"predecessor\":\"{{s*1903}}13\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}13\",\"predecessor\":\"{{s*1903}}14\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}14\",\"predecessor\":\"{{s*1903}}15\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}15\",\"predecessor\":\"{{s*1903}}16\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"{{s*1903}}16\",\"predecessor\":\"{{s*690}}17\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":\"{{c*256}}\"}",
+      "bytes": 65537
+    },
+    {
+      "name": "an answer of protocol 2",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":2,\"outcome\":\"restart\"}"
+    },
+    {
+      "name": "an answer of protocol 1.0",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1.0,\"outcome\":\"restart\"}"
+    },
+    {
+      "name": "an answer with no protocol",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"outcome\":\"restart\"}"
+    },
+    {
+      "name": "an outcome outside the four",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"retry\",\"retry_after_ms\":1000}"
+    },
+    {
+      "name": "an outcome in another case",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"Restart\"}"
+    },
+    {
+      "name": "an outcome that is not a string",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":3}"
+    },
+    {
+      "name": "an answer with no outcome",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1}"
+    },
+    {
+      "name": "a continuation beside no rows",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[],\"continuation\":\"Q2hhaW4tcGFnZS0y\"}"
+    },
+    {
+      "name": "an empty page continuation",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":\"\"}"
+    },
+    {
+      "name": "a page continuation of 257 characters",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":\"{{Z*256}}_\"}",
+      "bytes": 423
+    },
+    {
+      "name": "a page continuation with a character outside the base64url alphabet",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":\"Q2hhaW4tcGFnZS0z.\"}"
+    },
+    {
+      "name": "a page continuation with base64 padding",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":\"Q2hhaW4=\"}"
+    },
+    {
+      "name": "a page with no continuation",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}]}"
+    },
+    {
+      "name": "a page with no rows field",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"continuation\":null}"
+    },
+    {
+      "name": "rows that are not a list",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":{},\"continuation\":null}"
+    },
+    {
+      "name": "a row that is not an object",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[\"ses_c\"],\"continuation\":null}"
+    },
+    {
+      "name": "restart to a request with no continuation",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"restart\"}"
+    },
+    {
+      "name": "restart given no request",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"restart\"}"
+    },
+    {
+      "name": "a page given no request",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "the empty last page given no request",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[],\"continuation\":null}"
+    },
+    {
+      "name": "a first page whose first row's successor is not the request's session",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_c\",\"predecessor\":\"ses_b\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "rows out of chain order",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"ses_b\",\"predecessor\":\"ses_a\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "a predecessor named twice",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"ses_c\",\"predecessor\":\"ses_b\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"ses_b\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "a successor equal to its predecessor",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_d\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "a continued page whose last predecessor is its first row's successor",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_a\",\"predecessor\":\"ses_9\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"},{\"successor\":\"ses_9\",\"predecessor\":\"ses_a\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "a row's predecessor of 1,906 bytes",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"{{b*1906}}\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}",
+      "bytes": 2069
+    },
+    {
+      "name": "a row's successor of 1,906 bytes, the continued request's first row",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"{{a*1906}}\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}",
+      "bytes": 2069
+    },
+    {
+      "name": "a row's session id with a dot",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses.c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "a row's empty session id",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "a row with no predecessor",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "a state outside live, unresponsive and gone",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"dead\"}],\"continuation\":null}"
+    },
+    {
+      "name": "a state in another case",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\",\"state\":\"Live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "a row with no state",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123Z\"}],\"continuation\":null}"
+    },
+    {
+      "name": "an effective_end with a trailing zero in its fraction",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085120Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "an effective_end in whole milliseconds with trailing zeros",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183000000Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "an effective_end with an offset",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2026-12-22T20:21:08.183085123+00:00\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "an effective_end of Go's zero time",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"0001-01-01T00:00:00Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "an effective_end before the Unix epoch",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"1969-12-31T23:59:59.999999999Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "an effective_end past the largest stored time",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":\"2262-04-11T23:47:16.854775808Z\",\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "an effective_end that is a number",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "encoded": "{\"protocol\":1,\"outcome\":\"page\",\"rows\":[{\"successor\":\"ses_d\",\"predecessor\":\"ses_c\",\"effective_end\":1766434868183085123,\"state\":\"live\"}],\"continuation\":null}"
+    },
+    {
+      "name": "a refusal whose reason is not a string",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"refused\",\"reason\":7}"
+    },
+    {
+      "name": "a refusal with no reason",
+      "request": null,
+      "encoded": "{\"protocol\":1,\"outcome\":\"refused\"}"
+    },
+    {
+      "name": "a JSON list",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": "[{\"protocol\":1,\"outcome\":\"restart\"}]"
+    },
+    {
+      "name": "an empty body",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      },
+      "encoded": ""
+    }
+  ],
+  "encoder_refusals": [
+    {
+      "name": "a request of another kind",
+      "request": {
+        "kind": "sweep_watermark",
+        "session": "ses_d",
+        "continuation": null
+      }
+    },
+    {
+      "name": "a request of the empty kind",
+      "request": {
+        "kind": "",
+        "session": "ses_d",
+        "continuation": null
+      }
+    },
+    {
+      "name": "a request whose session id has a dot",
+      "request": {
+        "kind": "chain",
+        "session": "ses.d",
+        "continuation": null
+      }
+    },
+    {
+      "name": "a request whose session id is 1,906 bytes",
+      "request": {
+        "kind": "chain",
+        "session": "{{s*1906}}",
+        "continuation": null
+      }
+    },
+    {
+      "name": "a request whose session id is empty",
+      "request": {
+        "kind": "chain",
+        "session": "",
+        "continuation": null
+      }
+    },
+    {
+      "name": "a request whose continuation is 257 characters",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "{{A*256}}-"
+      }
+    },
+    {
+      "name": "a request whose continuation holds a character outside the base64url alphabet",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": "Q2hh+W4"
+      }
+    },
+    {
+      "name": "a refusal with a reason this version does not know",
+      "request": null,
+      "answer": {
+        "outcome": "refused",
+        "reason": "overloaded"
+      }
+    },
+    {
+      "name": "a page that would encode to 65,537 bytes",
+      "request": {
+        "kind": "chain",
+        "session": "{{s*1903}}00",
+        "continuation": null
+      },
+      "answer": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "{{s*1903}}00",
+            "predecessor": "{{s*1903}}01",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}01",
+            "predecessor": "{{s*1903}}02",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}02",
+            "predecessor": "{{s*1903}}03",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}03",
+            "predecessor": "{{s*1903}}04",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}04",
+            "predecessor": "{{s*1903}}05",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}05",
+            "predecessor": "{{s*1903}}06",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}06",
+            "predecessor": "{{s*1903}}07",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}07",
+            "predecessor": "{{s*1903}}08",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}08",
+            "predecessor": "{{s*1903}}09",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}09",
+            "predecessor": "{{s*1903}}10",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}10",
+            "predecessor": "{{s*1903}}11",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}11",
+            "predecessor": "{{s*1903}}12",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}12",
+            "predecessor": "{{s*1903}}13",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}13",
+            "predecessor": "{{s*1903}}14",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}14",
+            "predecessor": "{{s*1903}}15",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}15",
+            "predecessor": "{{s*1903}}16",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "{{s*1903}}16",
+            "predecessor": "{{s*690}}17",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          }
+        ],
+        "continuation": "{{c*256}}"
+      }
+    },
+    {
+      "name": "a page with a continuation and no rows",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "answer": {
+        "outcome": "page",
+        "rows": [],
+        "continuation": "Q2hhaW4tcGFnZS0y"
+      }
+    },
+    {
+      "name": "a page whose rows are out of chain order",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "answer": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_c",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          },
+          {
+            "successor": "ses_b",
+            "predecessor": "ses_a",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "live"
+          }
+        ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "a page given no request",
+      "request": null,
+      "answer": {
+        "outcome": "page",
+        "rows": [],
+        "continuation": null
+      }
+    },
+    {
+      "name": "restart to a request with no continuation",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "answer": {
+        "outcome": "restart"
+      }
+    },
+    {
+      "name": "unavailable with retry_after_ms 0",
+      "request": null,
+      "answer": {
+        "outcome": "unavailable",
+        "retry_after_ms": 0
+      }
+    },
+    {
+      "name": "a row whose state is outside live, unresponsive and gone",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "answer": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_c",
+            "effective_end": "2026-12-22T20:21:08.183085123Z",
+            "state": "dead"
+          }
+        ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "a row whose effective_end is past the largest stored time",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "answer": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_c",
+            "effective_end": "2262-04-11T23:47:16.854775808Z",
+            "state": "live"
+          }
+        ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "a row whose effective_end is before the Unix epoch",
+      "request": {
+        "kind": "chain",
+        "session": "ses_d",
+        "continuation": null
+      },
+      "answer": {
+        "outcome": "page",
+        "rows": [
+          {
+            "successor": "ses_d",
+            "predecessor": "ses_c",
+            "effective_end": "1969-12-31T23:59:59.999999999Z",
+            "state": "live"
+          }
+        ],
+        "continuation": null
+      }
+    },
+    {
+      "name": "an outcome outside the four",
+      "request": null,
+      "answer": {
+        "outcome": "retry",
+        "retry_after_ms": 1000
+      }
+    }
+  ],
+  "page_take": [
+    {
+      "name": "16 rows of 1,905-byte session ids, the 17th left to the next page",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{t*1903}}00",
+        "{{t*1903}}01",
+        "{{t*1903}}02",
+        "{{t*1903}}03",
+        "{{t*1903}}04",
+        "{{t*1903}}05",
+        "{{t*1903}}06",
+        "{{t*1903}}07",
+        "{{t*1903}}08",
+        "{{t*1903}}09",
+        "{{t*1903}}10",
+        "{{t*1903}}11",
+        "{{t*1903}}12",
+        "{{t*1903}}13",
+        "{{t*1903}}14",
+        "{{t*1903}}15",
+        "{{t*1903}}16",
+        "{{t*1903}}17"
+      ],
+      "state": "unresponsive",
+      "effective_end": "2026-12-22T20:21:08.183085123Z",
+      "take": 16,
+      "page_bytes": 62970
+    },
+    {
+      "name": "366 rows of 36-character session ids, the 367th left to the next page",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{u*33}}000",
+        "{{u*33}}001",
+        "{{u*33}}002",
+        "{{u*33}}003",
+        "{{u*33}}004",
+        "{{u*33}}005",
+        "{{u*33}}006",
+        "{{u*33}}007",
+        "{{u*33}}008",
+        "{{u*33}}009",
+        "{{u*33}}010",
+        "{{u*33}}011",
+        "{{u*33}}012",
+        "{{u*33}}013",
+        "{{u*33}}014",
+        "{{u*33}}015",
+        "{{u*33}}016",
+        "{{u*33}}017",
+        "{{u*33}}018",
+        "{{u*33}}019",
+        "{{u*33}}020",
+        "{{u*33}}021",
+        "{{u*33}}022",
+        "{{u*33}}023",
+        "{{u*33}}024",
+        "{{u*33}}025",
+        "{{u*33}}026",
+        "{{u*33}}027",
+        "{{u*33}}028",
+        "{{u*33}}029",
+        "{{u*33}}030",
+        "{{u*33}}031",
+        "{{u*33}}032",
+        "{{u*33}}033",
+        "{{u*33}}034",
+        "{{u*33}}035",
+        "{{u*33}}036",
+        "{{u*33}}037",
+        "{{u*33}}038",
+        "{{u*33}}039",
+        "{{u*33}}040",
+        "{{u*33}}041",
+        "{{u*33}}042",
+        "{{u*33}}043",
+        "{{u*33}}044",
+        "{{u*33}}045",
+        "{{u*33}}046",
+        "{{u*33}}047",
+        "{{u*33}}048",
+        "{{u*33}}049",
+        "{{u*33}}050",
+        "{{u*33}}051",
+        "{{u*33}}052",
+        "{{u*33}}053",
+        "{{u*33}}054",
+        "{{u*33}}055",
+        "{{u*33}}056",
+        "{{u*33}}057",
+        "{{u*33}}058",
+        "{{u*33}}059",
+        "{{u*33}}060",
+        "{{u*33}}061",
+        "{{u*33}}062",
+        "{{u*33}}063",
+        "{{u*33}}064",
+        "{{u*33}}065",
+        "{{u*33}}066",
+        "{{u*33}}067",
+        "{{u*33}}068",
+        "{{u*33}}069",
+        "{{u*33}}070",
+        "{{u*33}}071",
+        "{{u*33}}072",
+        "{{u*33}}073",
+        "{{u*33}}074",
+        "{{u*33}}075",
+        "{{u*33}}076",
+        "{{u*33}}077",
+        "{{u*33}}078",
+        "{{u*33}}079",
+        "{{u*33}}080",
+        "{{u*33}}081",
+        "{{u*33}}082",
+        "{{u*33}}083",
+        "{{u*33}}084",
+        "{{u*33}}085",
+        "{{u*33}}086",
+        "{{u*33}}087",
+        "{{u*33}}088",
+        "{{u*33}}089",
+        "{{u*33}}090",
+        "{{u*33}}091",
+        "{{u*33}}092",
+        "{{u*33}}093",
+        "{{u*33}}094",
+        "{{u*33}}095",
+        "{{u*33}}096",
+        "{{u*33}}097",
+        "{{u*33}}098",
+        "{{u*33}}099",
+        "{{u*33}}100",
+        "{{u*33}}101",
+        "{{u*33}}102",
+        "{{u*33}}103",
+        "{{u*33}}104",
+        "{{u*33}}105",
+        "{{u*33}}106",
+        "{{u*33}}107",
+        "{{u*33}}108",
+        "{{u*33}}109",
+        "{{u*33}}110",
+        "{{u*33}}111",
+        "{{u*33}}112",
+        "{{u*33}}113",
+        "{{u*33}}114",
+        "{{u*33}}115",
+        "{{u*33}}116",
+        "{{u*33}}117",
+        "{{u*33}}118",
+        "{{u*33}}119",
+        "{{u*33}}120",
+        "{{u*33}}121",
+        "{{u*33}}122",
+        "{{u*33}}123",
+        "{{u*33}}124",
+        "{{u*33}}125",
+        "{{u*33}}126",
+        "{{u*33}}127",
+        "{{u*33}}128",
+        "{{u*33}}129",
+        "{{u*33}}130",
+        "{{u*33}}131",
+        "{{u*33}}132",
+        "{{u*33}}133",
+        "{{u*33}}134",
+        "{{u*33}}135",
+        "{{u*33}}136",
+        "{{u*33}}137",
+        "{{u*33}}138",
+        "{{u*33}}139",
+        "{{u*33}}140",
+        "{{u*33}}141",
+        "{{u*33}}142",
+        "{{u*33}}143",
+        "{{u*33}}144",
+        "{{u*33}}145",
+        "{{u*33}}146",
+        "{{u*33}}147",
+        "{{u*33}}148",
+        "{{u*33}}149",
+        "{{u*33}}150",
+        "{{u*33}}151",
+        "{{u*33}}152",
+        "{{u*33}}153",
+        "{{u*33}}154",
+        "{{u*33}}155",
+        "{{u*33}}156",
+        "{{u*33}}157",
+        "{{u*33}}158",
+        "{{u*33}}159",
+        "{{u*33}}160",
+        "{{u*33}}161",
+        "{{u*33}}162",
+        "{{u*33}}163",
+        "{{u*33}}164",
+        "{{u*33}}165",
+        "{{u*33}}166",
+        "{{u*33}}167",
+        "{{u*33}}168",
+        "{{u*33}}169",
+        "{{u*33}}170",
+        "{{u*33}}171",
+        "{{u*33}}172",
+        "{{u*33}}173",
+        "{{u*33}}174",
+        "{{u*33}}175",
+        "{{u*33}}176",
+        "{{u*33}}177",
+        "{{u*33}}178",
+        "{{u*33}}179",
+        "{{u*33}}180",
+        "{{u*33}}181",
+        "{{u*33}}182",
+        "{{u*33}}183",
+        "{{u*33}}184",
+        "{{u*33}}185",
+        "{{u*33}}186",
+        "{{u*33}}187",
+        "{{u*33}}188",
+        "{{u*33}}189",
+        "{{u*33}}190",
+        "{{u*33}}191",
+        "{{u*33}}192",
+        "{{u*33}}193",
+        "{{u*33}}194",
+        "{{u*33}}195",
+        "{{u*33}}196",
+        "{{u*33}}197",
+        "{{u*33}}198",
+        "{{u*33}}199",
+        "{{u*33}}200",
+        "{{u*33}}201",
+        "{{u*33}}202",
+        "{{u*33}}203",
+        "{{u*33}}204",
+        "{{u*33}}205",
+        "{{u*33}}206",
+        "{{u*33}}207",
+        "{{u*33}}208",
+        "{{u*33}}209",
+        "{{u*33}}210",
+        "{{u*33}}211",
+        "{{u*33}}212",
+        "{{u*33}}213",
+        "{{u*33}}214",
+        "{{u*33}}215",
+        "{{u*33}}216",
+        "{{u*33}}217",
+        "{{u*33}}218",
+        "{{u*33}}219",
+        "{{u*33}}220",
+        "{{u*33}}221",
+        "{{u*33}}222",
+        "{{u*33}}223",
+        "{{u*33}}224",
+        "{{u*33}}225",
+        "{{u*33}}226",
+        "{{u*33}}227",
+        "{{u*33}}228",
+        "{{u*33}}229",
+        "{{u*33}}230",
+        "{{u*33}}231",
+        "{{u*33}}232",
+        "{{u*33}}233",
+        "{{u*33}}234",
+        "{{u*33}}235",
+        "{{u*33}}236",
+        "{{u*33}}237",
+        "{{u*33}}238",
+        "{{u*33}}239",
+        "{{u*33}}240",
+        "{{u*33}}241",
+        "{{u*33}}242",
+        "{{u*33}}243",
+        "{{u*33}}244",
+        "{{u*33}}245",
+        "{{u*33}}246",
+        "{{u*33}}247",
+        "{{u*33}}248",
+        "{{u*33}}249",
+        "{{u*33}}250",
+        "{{u*33}}251",
+        "{{u*33}}252",
+        "{{u*33}}253",
+        "{{u*33}}254",
+        "{{u*33}}255",
+        "{{u*33}}256",
+        "{{u*33}}257",
+        "{{u*33}}258",
+        "{{u*33}}259",
+        "{{u*33}}260",
+        "{{u*33}}261",
+        "{{u*33}}262",
+        "{{u*33}}263",
+        "{{u*33}}264",
+        "{{u*33}}265",
+        "{{u*33}}266",
+        "{{u*33}}267",
+        "{{u*33}}268",
+        "{{u*33}}269",
+        "{{u*33}}270",
+        "{{u*33}}271",
+        "{{u*33}}272",
+        "{{u*33}}273",
+        "{{u*33}}274",
+        "{{u*33}}275",
+        "{{u*33}}276",
+        "{{u*33}}277",
+        "{{u*33}}278",
+        "{{u*33}}279",
+        "{{u*33}}280",
+        "{{u*33}}281",
+        "{{u*33}}282",
+        "{{u*33}}283",
+        "{{u*33}}284",
+        "{{u*33}}285",
+        "{{u*33}}286",
+        "{{u*33}}287",
+        "{{u*33}}288",
+        "{{u*33}}289",
+        "{{u*33}}290",
+        "{{u*33}}291",
+        "{{u*33}}292",
+        "{{u*33}}293",
+        "{{u*33}}294",
+        "{{u*33}}295",
+        "{{u*33}}296",
+        "{{u*33}}297",
+        "{{u*33}}298",
+        "{{u*33}}299",
+        "{{u*33}}300",
+        "{{u*33}}301",
+        "{{u*33}}302",
+        "{{u*33}}303",
+        "{{u*33}}304",
+        "{{u*33}}305",
+        "{{u*33}}306",
+        "{{u*33}}307",
+        "{{u*33}}308",
+        "{{u*33}}309",
+        "{{u*33}}310",
+        "{{u*33}}311",
+        "{{u*33}}312",
+        "{{u*33}}313",
+        "{{u*33}}314",
+        "{{u*33}}315",
+        "{{u*33}}316",
+        "{{u*33}}317",
+        "{{u*33}}318",
+        "{{u*33}}319",
+        "{{u*33}}320",
+        "{{u*33}}321",
+        "{{u*33}}322",
+        "{{u*33}}323",
+        "{{u*33}}324",
+        "{{u*33}}325",
+        "{{u*33}}326",
+        "{{u*33}}327",
+        "{{u*33}}328",
+        "{{u*33}}329",
+        "{{u*33}}330",
+        "{{u*33}}331",
+        "{{u*33}}332",
+        "{{u*33}}333",
+        "{{u*33}}334",
+        "{{u*33}}335",
+        "{{u*33}}336",
+        "{{u*33}}337",
+        "{{u*33}}338",
+        "{{u*33}}339",
+        "{{u*33}}340",
+        "{{u*33}}341",
+        "{{u*33}}342",
+        "{{u*33}}343",
+        "{{u*33}}344",
+        "{{u*33}}345",
+        "{{u*33}}346",
+        "{{u*33}}347",
+        "{{u*33}}348",
+        "{{u*33}}349",
+        "{{u*33}}350",
+        "{{u*33}}351",
+        "{{u*33}}352",
+        "{{u*33}}353",
+        "{{u*33}}354",
+        "{{u*33}}355",
+        "{{u*33}}356",
+        "{{u*33}}357",
+        "{{u*33}}358",
+        "{{u*33}}359",
+        "{{u*33}}360",
+        "{{u*33}}361",
+        "{{u*33}}362",
+        "{{u*33}}363",
+        "{{u*33}}364",
+        "{{u*33}}365",
+        "{{u*33}}366",
+        "{{u*33}}367"
+      ],
+      "state": "unresponsive",
+      "effective_end": "2026-12-22T20:21:08.183085123Z",
+      "take": 366,
+      "page_bytes": 65462
+    },
+    {
+      "name": "17 rows whose page encodes to exactly 65,536 bytes",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{s*1903}}00",
+        "{{s*1903}}01",
+        "{{s*1903}}02",
+        "{{s*1903}}03",
+        "{{s*1903}}04",
+        "{{s*1903}}05",
+        "{{s*1903}}06",
+        "{{s*1903}}07",
+        "{{s*1903}}08",
+        "{{s*1903}}09",
+        "{{s*1903}}10",
+        "{{s*1903}}11",
+        "{{s*1903}}12",
+        "{{s*1903}}13",
+        "{{s*1903}}14",
+        "{{s*1903}}15",
+        "{{s*1903}}16",
+        "{{s*689}}17"
+      ],
+      "state": "live",
+      "effective_end": "2026-12-22T20:21:08.183085123Z",
+      "take": 17,
+      "page_bytes": 65536
+    },
+    {
+      "name": "the same rows with the last session id one byte longer take one row fewer",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{s*1903}}00",
+        "{{s*1903}}01",
+        "{{s*1903}}02",
+        "{{s*1903}}03",
+        "{{s*1903}}04",
+        "{{s*1903}}05",
+        "{{s*1903}}06",
+        "{{s*1903}}07",
+        "{{s*1903}}08",
+        "{{s*1903}}09",
+        "{{s*1903}}10",
+        "{{s*1903}}11",
+        "{{s*1903}}12",
+        "{{s*1903}}13",
+        "{{s*1903}}14",
+        "{{s*1903}}15",
+        "{{s*1903}}16",
+        "{{s*690}}17"
+      ],
+      "state": "live",
+      "effective_end": "2026-12-22T20:21:08.183085123Z",
+      "take": 16,
+      "page_bytes": 62842
+    },
+    {
+      "name": "31 rows whose end has no fraction fill exactly 65,536 bytes, the next row left",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{v*1003}}000",
+        "{{v*1003}}001",
+        "{{v*1003}}002",
+        "{{v*1003}}003",
+        "{{v*1003}}004",
+        "{{v*1003}}005",
+        "{{v*1003}}006",
+        "{{v*1003}}007",
+        "{{v*1003}}008",
+        "{{v*1003}}009",
+        "{{v*1003}}010",
+        "{{v*1003}}011",
+        "{{v*1003}}012",
+        "{{v*1003}}013",
+        "{{v*1003}}014",
+        "{{v*1003}}015",
+        "{{v*1003}}016",
+        "{{v*1003}}017",
+        "{{v*1003}}018",
+        "{{v*1003}}019",
+        "{{v*1003}}020",
+        "{{v*1003}}021",
+        "{{v*1003}}022",
+        "{{v*1003}}023",
+        "{{v*1003}}024",
+        "{{v*1003}}025",
+        "{{v*1003}}026",
+        "{{v*1003}}027",
+        "{{v*1003}}028",
+        "{{v*1003}}029",
+        "{{v*1003}}030",
+        "{{v*1125}}031",
+        "{{v*1003}}032"
+      ],
+      "state": "live",
+      "effective_end": "2026-12-22T20:21:08Z",
+      "take": 31,
+      "page_bytes": 65536
+    },
+    {
+      "name": "30 rows whose end has 1 fraction digit fill exactly 65,536 bytes, the next row left",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{v*1021}}000",
+        "{{v*1021}}001",
+        "{{v*1021}}002",
+        "{{v*1021}}003",
+        "{{v*1021}}004",
+        "{{v*1021}}005",
+        "{{v*1021}}006",
+        "{{v*1021}}007",
+        "{{v*1021}}008",
+        "{{v*1021}}009",
+        "{{v*1021}}010",
+        "{{v*1021}}011",
+        "{{v*1021}}012",
+        "{{v*1021}}013",
+        "{{v*1021}}014",
+        "{{v*1021}}015",
+        "{{v*1021}}016",
+        "{{v*1021}}017",
+        "{{v*1021}}018",
+        "{{v*1021}}019",
+        "{{v*1021}}020",
+        "{{v*1021}}021",
+        "{{v*1021}}022",
+        "{{v*1021}}023",
+        "{{v*1021}}024",
+        "{{v*1021}}025",
+        "{{v*1021}}026",
+        "{{v*1021}}027",
+        "{{v*1021}}028",
+        "{{v*1021}}029",
+        "{{v*1863}}030",
+        "{{v*1021}}031"
+      ],
+      "state": "unresponsive",
+      "effective_end": "2026-12-22T20:21:08.1Z",
+      "take": 30,
+      "page_bytes": 65536
+    },
+    {
+      "name": "31 rows whose end has 2 fraction digits fill exactly 65,536 bytes, the next row left",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{v*1003}}000",
+        "{{v*1003}}001",
+        "{{v*1003}}002",
+        "{{v*1003}}003",
+        "{{v*1003}}004",
+        "{{v*1003}}005",
+        "{{v*1003}}006",
+        "{{v*1003}}007",
+        "{{v*1003}}008",
+        "{{v*1003}}009",
+        "{{v*1003}}010",
+        "{{v*1003}}011",
+        "{{v*1003}}012",
+        "{{v*1003}}013",
+        "{{v*1003}}014",
+        "{{v*1003}}015",
+        "{{v*1003}}016",
+        "{{v*1003}}017",
+        "{{v*1003}}018",
+        "{{v*1003}}019",
+        "{{v*1003}}020",
+        "{{v*1003}}021",
+        "{{v*1003}}022",
+        "{{v*1003}}023",
+        "{{v*1003}}024",
+        "{{v*1003}}025",
+        "{{v*1003}}026",
+        "{{v*1003}}027",
+        "{{v*1003}}028",
+        "{{v*1003}}029",
+        "{{v*1003}}030",
+        "{{v*1032}}031",
+        "{{v*1003}}032"
+      ],
+      "state": "gone",
+      "effective_end": "2026-12-22T20:21:08.12Z",
+      "take": 31,
+      "page_bytes": 65536
+    },
+    {
+      "name": "30 rows whose end has 3 fraction digits fill exactly 65,536 bytes, the next row left",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{v*1024}}000",
+        "{{v*1024}}001",
+        "{{v*1024}}002",
+        "{{v*1024}}003",
+        "{{v*1024}}004",
+        "{{v*1024}}005",
+        "{{v*1024}}006",
+        "{{v*1024}}007",
+        "{{v*1024}}008",
+        "{{v*1024}}009",
+        "{{v*1024}}010",
+        "{{v*1024}}011",
+        "{{v*1024}}012",
+        "{{v*1024}}013",
+        "{{v*1024}}014",
+        "{{v*1024}}015",
+        "{{v*1024}}016",
+        "{{v*1024}}017",
+        "{{v*1024}}018",
+        "{{v*1024}}019",
+        "{{v*1024}}020",
+        "{{v*1024}}021",
+        "{{v*1024}}022",
+        "{{v*1024}}023",
+        "{{v*1024}}024",
+        "{{v*1024}}025",
+        "{{v*1024}}026",
+        "{{v*1024}}027",
+        "{{v*1024}}028",
+        "{{v*1024}}029",
+        "{{v*1866}}030",
+        "{{v*1024}}031"
+      ],
+      "state": "live",
+      "effective_end": "2026-12-22T20:21:08.123Z",
+      "take": 30,
+      "page_bytes": 65536
+    },
+    {
+      "name": "30 rows whose end has 4 fraction digits fill exactly 65,536 bytes, the next row left",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{v*1019}}000",
+        "{{v*1019}}001",
+        "{{v*1019}}002",
+        "{{v*1019}}003",
+        "{{v*1019}}004",
+        "{{v*1019}}005",
+        "{{v*1019}}006",
+        "{{v*1019}}007",
+        "{{v*1019}}008",
+        "{{v*1019}}009",
+        "{{v*1019}}010",
+        "{{v*1019}}011",
+        "{{v*1019}}012",
+        "{{v*1019}}013",
+        "{{v*1019}}014",
+        "{{v*1019}}015",
+        "{{v*1019}}016",
+        "{{v*1019}}017",
+        "{{v*1019}}018",
+        "{{v*1019}}019",
+        "{{v*1019}}020",
+        "{{v*1019}}021",
+        "{{v*1019}}022",
+        "{{v*1019}}023",
+        "{{v*1019}}024",
+        "{{v*1019}}025",
+        "{{v*1019}}026",
+        "{{v*1019}}027",
+        "{{v*1019}}028",
+        "{{v*1019}}029",
+        "{{v*1891}}030",
+        "{{v*1019}}031"
+      ],
+      "state": "unresponsive",
+      "effective_end": "2026-12-22T20:21:08.1234Z",
+      "take": 30,
+      "page_bytes": 65536
+    },
+    {
+      "name": "30 rows whose end has 5 fraction digits fill exactly 65,536 bytes, the next row left",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{v*1023}}000",
+        "{{v*1023}}001",
+        "{{v*1023}}002",
+        "{{v*1023}}003",
+        "{{v*1023}}004",
+        "{{v*1023}}005",
+        "{{v*1023}}006",
+        "{{v*1023}}007",
+        "{{v*1023}}008",
+        "{{v*1023}}009",
+        "{{v*1023}}010",
+        "{{v*1023}}011",
+        "{{v*1023}}012",
+        "{{v*1023}}013",
+        "{{v*1023}}014",
+        "{{v*1023}}015",
+        "{{v*1023}}016",
+        "{{v*1023}}017",
+        "{{v*1023}}018",
+        "{{v*1023}}019",
+        "{{v*1023}}020",
+        "{{v*1023}}021",
+        "{{v*1023}}022",
+        "{{v*1023}}023",
+        "{{v*1023}}024",
+        "{{v*1023}}025",
+        "{{v*1023}}026",
+        "{{v*1023}}027",
+        "{{v*1023}}028",
+        "{{v*1023}}029",
+        "{{v*1865}}030",
+        "{{v*1023}}031"
+      ],
+      "state": "gone",
+      "effective_end": "2026-12-22T20:21:08.12345Z",
+      "take": 30,
+      "page_bytes": 65536
+    },
+    {
+      "name": "30 rows whose end has 6 fraction digits fill exactly 65,536 bytes, the next row left",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{v*1022}}000",
+        "{{v*1022}}001",
+        "{{v*1022}}002",
+        "{{v*1022}}003",
+        "{{v*1022}}004",
+        "{{v*1022}}005",
+        "{{v*1022}}006",
+        "{{v*1022}}007",
+        "{{v*1022}}008",
+        "{{v*1022}}009",
+        "{{v*1022}}010",
+        "{{v*1022}}011",
+        "{{v*1022}}012",
+        "{{v*1022}}013",
+        "{{v*1022}}014",
+        "{{v*1022}}015",
+        "{{v*1022}}016",
+        "{{v*1022}}017",
+        "{{v*1022}}018",
+        "{{v*1022}}019",
+        "{{v*1022}}020",
+        "{{v*1022}}021",
+        "{{v*1022}}022",
+        "{{v*1022}}023",
+        "{{v*1022}}024",
+        "{{v*1022}}025",
+        "{{v*1022}}026",
+        "{{v*1022}}027",
+        "{{v*1022}}028",
+        "{{v*1022}}029",
+        "{{v*1894}}030",
+        "{{v*1022}}031"
+      ],
+      "state": "live",
+      "effective_end": "2026-12-22T20:21:08.123456Z",
+      "take": 30,
+      "page_bytes": 65536
+    },
+    {
+      "name": "30 rows whose end has 7 fraction digits fill exactly 65,536 bytes, the next row left",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{v*1018}}000",
+        "{{v*1018}}001",
+        "{{v*1018}}002",
+        "{{v*1018}}003",
+        "{{v*1018}}004",
+        "{{v*1018}}005",
+        "{{v*1018}}006",
+        "{{v*1018}}007",
+        "{{v*1018}}008",
+        "{{v*1018}}009",
+        "{{v*1018}}010",
+        "{{v*1018}}011",
+        "{{v*1018}}012",
+        "{{v*1018}}013",
+        "{{v*1018}}014",
+        "{{v*1018}}015",
+        "{{v*1018}}016",
+        "{{v*1018}}017",
+        "{{v*1018}}018",
+        "{{v*1018}}019",
+        "{{v*1018}}020",
+        "{{v*1018}}021",
+        "{{v*1018}}022",
+        "{{v*1018}}023",
+        "{{v*1018}}024",
+        "{{v*1018}}025",
+        "{{v*1018}}026",
+        "{{v*1018}}027",
+        "{{v*1018}}028",
+        "{{v*1018}}029",
+        "{{v*1860}}030",
+        "{{v*1018}}031"
+      ],
+      "state": "unresponsive",
+      "effective_end": "2026-12-22T20:21:08.1234567Z",
+      "take": 30,
+      "page_bytes": 65536
+    },
+    {
+      "name": "30 rows whose end has 8 fraction digits fill exactly 65,536 bytes, the next row left",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{v*1021}}000",
+        "{{v*1021}}001",
+        "{{v*1021}}002",
+        "{{v*1021}}003",
+        "{{v*1021}}004",
+        "{{v*1021}}005",
+        "{{v*1021}}006",
+        "{{v*1021}}007",
+        "{{v*1021}}008",
+        "{{v*1021}}009",
+        "{{v*1021}}010",
+        "{{v*1021}}011",
+        "{{v*1021}}012",
+        "{{v*1021}}013",
+        "{{v*1021}}014",
+        "{{v*1021}}015",
+        "{{v*1021}}016",
+        "{{v*1021}}017",
+        "{{v*1021}}018",
+        "{{v*1021}}019",
+        "{{v*1021}}020",
+        "{{v*1021}}021",
+        "{{v*1021}}022",
+        "{{v*1021}}023",
+        "{{v*1021}}024",
+        "{{v*1021}}025",
+        "{{v*1021}}026",
+        "{{v*1021}}027",
+        "{{v*1021}}028",
+        "{{v*1021}}029",
+        "{{v*1893}}030",
+        "{{v*1021}}031"
+      ],
+      "state": "gone",
+      "effective_end": "2026-12-22T20:21:08.12345678Z",
+      "take": 30,
+      "page_bytes": 65536
+    },
+    {
+      "name": "30 rows whose end has 9 fraction digits fill exactly 65,536 bytes, the next row left",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{v*1021}}000",
+        "{{v*1021}}001",
+        "{{v*1021}}002",
+        "{{v*1021}}003",
+        "{{v*1021}}004",
+        "{{v*1021}}005",
+        "{{v*1021}}006",
+        "{{v*1021}}007",
+        "{{v*1021}}008",
+        "{{v*1021}}009",
+        "{{v*1021}}010",
+        "{{v*1021}}011",
+        "{{v*1021}}012",
+        "{{v*1021}}013",
+        "{{v*1021}}014",
+        "{{v*1021}}015",
+        "{{v*1021}}016",
+        "{{v*1021}}017",
+        "{{v*1021}}018",
+        "{{v*1021}}019",
+        "{{v*1021}}020",
+        "{{v*1021}}021",
+        "{{v*1021}}022",
+        "{{v*1021}}023",
+        "{{v*1021}}024",
+        "{{v*1021}}025",
+        "{{v*1021}}026",
+        "{{v*1021}}027",
+        "{{v*1021}}028",
+        "{{v*1021}}029",
+        "{{v*1863}}030",
+        "{{v*1021}}031"
+      ],
+      "state": "live",
+      "effective_end": "2026-12-22T20:21:08.123456789Z",
+      "take": 30,
+      "page_bytes": 65536
+    },
+    {
+      "name": "the take stops at the first row that does not fit, though shorter rows after it would",
+      "continuation": "{{c*256}}",
+      "sessions": [
+        "{{w*1903}}00",
+        "{{w*1903}}01",
+        "{{w*1903}}02",
+        "{{w*1903}}03",
+        "{{w*1903}}04",
+        "{{w*1903}}05",
+        "{{w*1903}}06",
+        "{{w*1903}}07",
+        "{{w*1903}}08",
+        "{{w*1903}}09",
+        "{{w*1903}}10",
+        "{{w*1903}}11",
+        "{{w*1903}}12",
+        "{{w*1903}}13",
+        "{{w*1903}}14",
+        "{{w*1903}}15",
+        "{{w*1903}}16",
+        "{{w*1903}}17",
+        "{{w*33}}000",
+        "{{w*33}}001",
+        "{{w*33}}002"
+      ],
+      "state": "live",
+      "effective_end": "2026-12-22T20:21:08.183085123Z",
+      "take": 16,
+      "page_bytes": 62842
+    }
+  ]
+}

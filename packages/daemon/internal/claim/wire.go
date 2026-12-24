@@ -104,6 +104,7 @@ type TurnOutcomeRequest struct {
 	HTTPStatus int    `json:"httpStatus,omitempty"`
 	Unprompted bool   `json:"unprompted,omitempty"`
 	Code       string `json:"code,omitempty"`
+	Carried    string `json:"carried,omitempty"`
 }
 
 func (r TurnOutcomeRequest) Caller() (TurnOutcomeCaller, bool) {
@@ -139,6 +140,8 @@ type BackgroundWork struct {
 	Kinds   []string `json:"kinds"`
 }
 
+// pod-update and idle-release reports name the kinds, so the store keeps only these three
+// (store's PutClaimActivity).
 func (w BackgroundWork) KnownKinds() []string {
 	var known []string
 	for _, kind := range w.Kinds {

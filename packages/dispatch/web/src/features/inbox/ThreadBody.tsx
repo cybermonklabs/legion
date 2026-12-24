@@ -20,6 +20,7 @@ import { afterComponents } from "../../components/after-components";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
+import { useNearCards } from "../../lib/near-cards";
 import {
   badgePrimary,
   quoteAccentBorder,
@@ -43,9 +44,9 @@ import type { ComposerOwner } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { heldSends } from "../conversation/held-sends";
+import { HeldUntilNear } from "../conversation/held-until-near";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { HeldUntilNear, useNearCards } from "../conversation/near-cards";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
@@ -164,7 +165,10 @@ function ThreadEarlierReplies({
 }): ReactNode {
   const [drawn, setDrawn] = useState<number | null>(null);
   const [list, setList] = useState<HTMLDivElement | null>(null);
-  const cards = useNearCards(list, "data-inbox-reply", PANE_SCROLLER_SELECTOR);
+  const cards = useNearCards(list, {
+    attribute: "data-inbox-reply",
+    root: list?.closest(PANE_SCROLLER_SELECTOR) ?? null,
+  });
   const total = folded.length;
   useEffect(() => {
     if (drawn === null || drawn >= total) return;
