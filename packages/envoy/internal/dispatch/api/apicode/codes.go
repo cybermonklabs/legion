@@ -159,17 +159,20 @@ var (
 	BrokerTokenRateLimited = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
 	// BrokerUnavailable means the broker supplied no token judgment. brokerTokenActor carries
 	// a broker-provided wait in Retry-After, rounded up to whole seconds; otherwise none.
-	BrokerUnavailable   = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
-	CheckAmbiguous      = both("CHECK_AMBIGUOUS", http.StatusConflict)
-	CheckContended      = both("CHECK_CONTENDED", http.StatusConflict)
-	CheckProvedByCI     = both("CHECK_PROVED_BY_CI", http.StatusConflict)
-	ClaimContended      = both("CLAIM_CONTENDED", http.StatusConflict)
-	CommentIDInput      = both("COMMENT_ID_INPUT", http.StatusBadRequest)
-	CommentNotFound     = both("COMMENT_NOT_FOUND", http.StatusNotFound)
-	ComponentsInput     = both("COMPONENTS_INPUT", http.StatusBadRequest)
-	DatabaseUnavailable = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
-	DecisionBlockInBody = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
-	DecisionChanged     = both("DECISION_CHANGED", http.StatusConflict)
+	BrokerUnavailable           = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
+	CheckAmbiguous              = both("CHECK_AMBIGUOUS", http.StatusConflict)
+	CheckContended              = both("CHECK_CONTENDED", http.StatusConflict)
+	CarrySourceHasNoPass        = both("CARRY_SOURCE_HAS_NO_PASS", http.StatusConflict)
+	CarrySourceNotInPullRequest = both("CARRY_SOURCE_NOT_IN_PULL_REQUEST", http.StatusConflict)
+	CheckCannotBeCarried        = both("CHECK_CANNOT_BE_CARRIED", http.StatusConflict)
+	CheckProvedByCI             = both("CHECK_PROVED_BY_CI", http.StatusConflict)
+	ClaimContended              = both("CLAIM_CONTENDED", http.StatusConflict)
+	CommentIDInput              = both("COMMENT_ID_INPUT", http.StatusBadRequest)
+	CommentNotFound             = both("COMMENT_NOT_FOUND", http.StatusNotFound)
+	ComponentsInput             = both("COMPONENTS_INPUT", http.StatusBadRequest)
+	DatabaseUnavailable         = both("DATABASE_UNAVAILABLE", http.StatusServiceUnavailable)
+	DecisionBlockInBody         = both("DECISION_BLOCK_IN_BODY", http.StatusBadRequest)
+	DecisionChanged             = both("DECISION_CHANGED", http.StatusConflict)
 	// DecisionsAreNodes refuses an upload or a create of a decisions document on an issue, and a
 	// write of new text to an issue's decisions document once it is retired (api's
 	// decisionsAreNodes): a decision is a `decision` block of the spec. It stays for good.
