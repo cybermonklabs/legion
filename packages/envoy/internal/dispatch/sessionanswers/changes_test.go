@@ -605,3 +605,53 @@ func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
 		t.Fatalf("an after read with %d events after its cursor answers %v, want ErrCursorStale", maxAfterEvents+1, err)
 	}
 }
+
+func TestAnAfterReadSkipsEngineOnlyEvents(t *testing.T) {
+	t.Parallel()
+	f := afterReadFixture(t)
+	cursor := f.position(t)
+	now := time.Now()
+	engineEvents := func(count int, at time.Time) {
+		f.exec(`
+			insert into events (engine_issue_key, seq, type, actor, payload, notify, engine_payload, created_at)
+			select 'AN-1', 0, 'issue.labels_changed', '{"kind":"user","id":"alice"}', '{}', false,
+			       '{"run_epoch":1,"mode":"a1","mode_epoch":1,"payload":{"legion":true}}', $2
+			from generate_series(1, $1::integer)
+		`, count, at)
+	}
+	engineEvents(1, now.Add(-8*24*time.Hour))
+	f.editComment(f.items.onIssue, "The queue needs two indexes.", now, agentTopic(answersReader))
+	f.send()
+
+	t.Run("window", func(t *testing.T) {
+		change := f.changesSince(t, answersReader, cursor)
+		f.requireChanged(t, answersReader, change.Changed,
+			model.SessionAnswerRef{Kind: model.SessionAnswerKindComment, ID: f.items.onIssue.ID})
+	})
+
+	recent := f.position(t)
+	engineEvents(maxAfterEvents+1, now)
+	f.send()
+	newest := f.newest(t)
+
+	t.Run("limit", func(t *testing.T) {
+		change := f.changesSince(t, answersReader, recent)
+		if len(change.Changed) != 0 || len(change.Removed) != 0 || change.Next.ID != newest {
+			t.Fatalf("after engine-only events, got %+v, want no changed or removed items and next event %d", change, newest)
+		}
+	})
+
+	t.Run("touched walk", func(t *testing.T) {
+		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), f.database.Pool, touchedQuery, nil,
+			cursor.ID, newest, nil, agentTopic(answersReader), answersReader)
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.SubplanName == "CTE logged" {
+				if node.Loops != 1 || node.Rows != 1 {
+					t.Fatalf("the touched walk produced %v rows in %v scans, want one row in one scan", node.Rows, node.Loops)
+				}
+				return
+			}
+		}
+		t.Fatalf("the plan did not report the logged event scan:\n%s", plan)
+	})
+}

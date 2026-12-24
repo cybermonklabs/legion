@@ -151,8 +151,9 @@ type queryRower interface {
 // horizon $2, counted along the primary key to at most $3 (maxAfterEvents + 1).
 const cursorCheckQuery = `
 	select (select e.created_at from events e where e.id = $1),
-	       (select e.created_at from events e where e.id > $1 order by e.id limit 1),
-	       (select count(*) from (select from events e where e.id > $1 and e.id <= $2 limit $3) walked)`
+	       (select e.created_at from events e where e.id > $1 and e.engine_issue_key is null order by e.id limit 1),
+	       (select count(*) from (select from events e
+	         where e.id > $1 and e.id <= $2 and e.engine_issue_key is null limit $3) walked)`
 
 // touchedQuery lists the items an after read touched, by kind and id: 'ask' for an ask's answer
 // and decline, 'comment' and 'message'. It reads two sources.
@@ -191,7 +192,8 @@ const cursorCheckQuery = `
 // the session's window, from $3 rather than from the window's start.
 var touchedQuery = `
 	with logged as materialized (
-		select e.type, e.actor, e.payload from events e where e.id > $1 and e.id <= $2
+		select e.type, e.actor, e.payload from events e
+		where e.id > $1 and e.id <= $2 and e.engine_issue_key is null
 	), own as (
 		select type, payload from logged
 		where actor->>'kind' = 'session' and actor->>'id' = $5
