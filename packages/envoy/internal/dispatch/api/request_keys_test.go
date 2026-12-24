@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -785,6 +786,60 @@ func TestAHolderThatLostItsKeyCommitsNoWrite(t *testing.T) {
 	}
 }
 
+func TestAHolderCommitsNoWriteOnceARepeatFreedItsKeyAndAnotherClaimedIt(t *testing.T) {
+	t.Parallel()
+	holding := make(chan struct{})
+	release, releaseOnce := heldUntilReleased(t)
+	slow := make(chan error, 1)
+	var rig *keyedRig
+	rig = newWritingRigWith(t, testServerOptions{wrapWriteAttempts: true}, func(run int32, w http.ResponseWriter, r *http.Request, write rigWrite) {
+		var err error
+		switch run {
+		case 1:
+			err = write(r.Context(), func() {
+				close(holding)
+				<-release
+			})
+			slow <- err
+		case 2, 3, 4:
+			err = storetest.SerializationFailure(r.Context(), rig.database.Pool)
+		default:
+			err = write(r.Context(), nil)
+		}
+		if err != nil {
+			rig.server.writeHandlerError(w, r, err)
+			return
+		}
+		answerRun(run, w, r)
+	})
+	rig.server.requestKeyRenewal = pastTheRun
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- rig.send(t, "a", nil, "alice", "claimed-again") }()
+	testwait.Receive(t, "the first holder to hold its write", holding)
+	if _, err := rig.database.Pool.Exec(context.Background(),
+		`update request_keys set leased_at = now() - interval '2 minutes'`); err != nil {
+		t.Fatalf("lapse the lease: %v", err)
+	}
+	requireWriteConflict(t, rig.send(t, "a", nil, "alice", "claimed-again"), "claimed-again")
+	if rows := rig.rows(t); rows != 0 {
+		t.Fatalf("the takeover answered 503 WRITE_CONFLICT and left %d key rows, want its key freed", rows)
+	}
+	if claimed := rig.send(t, "a", nil, "alice", "claimed-again"); claimed.Code != http.StatusCreated || replayed(claimed) ||
+		!strings.Contains(claimed.Body.String(), `"run":5`) {
+		t.Fatalf("the claim of the freed key: status=%d body=%s, want the request run as run 5", claimed.Code, claimed.Body.String())
+	}
+	releaseOnce()
+	if err := testwait.Receive(t, "the first holder's commit result", slow); err != errRequestKeyTakenOver {
+		t.Fatalf("the first holder's commit = %v, want %v", err, errRequestKeyTakenOver)
+	}
+	if first := awaitResponse(t, answered); first.Code != http.StatusConflict {
+		t.Fatalf("the first holder's answer: status=%d body=%s, want 409", first.Code, first.Body.String())
+	}
+	if writes := rig.writes(t); len(writes) != 1 || writes[0] != 5 {
+		t.Fatalf("the rig's writes = %v, want the last claim's alone", writes)
+	}
+}
+
 func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
 	t.Parallel()
 	answeredSignal := make(chan struct{})
@@ -1072,6 +1127,17 @@ func holdRequestKey(t *testing.T, database *store.Store, held heldKey) {
 		held.leasedAgo.Seconds(), held.status, recovery); err != nil {
 		t.Fatalf("hold the key %s: %v", held.key, err)
 	}
+}
+
+func requestKeyClaimOf(t *testing.T, database *store.Store, login, key string) requestKeyClaim {
+	t.Helper()
+	claim := requestKeyClaim{login: login, key: key}
+	if err := database.Pool.QueryRow(context.Background(), `
+		select attempt, holder from request_keys where login = $1 and idempotency_key = $2
+	`, login, key).Scan(&claim.attempt, &claim.holder); err != nil {
+		t.Fatalf("read the claim of the key %s: %v", key, err)
+	}
+	return claim
 }
 
 func jsonRequest(t *testing.T, method, target string, body any, pathValues map[string]string) *http.Request {

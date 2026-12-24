@@ -30,7 +30,7 @@ func TestAKeyedStoreThatMakesItsVersionsPartitionLeavesTheKeyUnmarked(t *testing
 		var running atomic.Bool
 		running.Store(true)
 		request, _ := store.WithAttempt(t.Context())
-		return database, store.WithBeforeCommit(request, markRequestKeyCommitted(requestKeyClaim{login: "alice", key: key, attempt: 1}, &running))
+		return database, store.WithBeforeCommit(request, markRequestKeyCommitted(requestKeyClaimOf(t, database, "alice", key), &running))
 	}
 
 	database, keyed := keyedRequest(t)
