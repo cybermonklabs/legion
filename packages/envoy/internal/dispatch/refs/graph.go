@@ -1120,7 +1120,7 @@ func (n resolvedNode) name(origins text.Origins) string {
 	case n.BlockID != "":
 		return n.text
 	}
-	return itemExcerpt(n.text, origins)
+	return ItemExcerpt(n.text, origins)
 }
 
 // resolveNodes loads every distinct other end by kind, each loader answering only what who may

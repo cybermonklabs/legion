@@ -94,6 +94,7 @@ func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call i
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &written.issue)
 	WriteJSON(w, http.StatusOK, withAdvice(issuePatchAnswer{Issue: written.issue, NeedsChange: written.needsChange}, written.advice))
 }
 
@@ -910,7 +911,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if parentChanged {
 		if before.Parent != nil {
 			removedEvent, err := s.queueEvent(ledger, issueOwner(*before.Parent).event(
-				"child.removed", actor, map[string]any{"child_key": after.Key},
+				contracts.DispatchChildRemoved, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
 			))
 			if err != nil {
 				return issueWriteResult{}, err
@@ -919,7 +920,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		}
 		if after.Parent != nil {
 			addedEvent, err := s.queueEvent(ledger, issueOwner(*after.Parent).event(
-				"child.added", actor, map[string]any{"child_key": after.Key},
+				contracts.DispatchChildAdded, actor, map[string]any{contracts.DispatchChildKeyField: after.Key},
 			))
 			if err != nil {
 				return issueWriteResult{}, err

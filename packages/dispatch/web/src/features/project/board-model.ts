@@ -34,6 +34,7 @@ export function statusText(status: string): string {
 export interface BoardColumn {
   readonly status: IssueStatus;
   readonly issues: IssueSummary[];
+  readonly total?: number;
 }
 
 export function groupIssuesByStatus(issues: readonly IssueSummary[]): BoardColumn[] {

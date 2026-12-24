@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -303,9 +304,23 @@ const issueListFilterTerms = `
 
 const issueListFiltersV2 = `where ` + issueListProjectFilterV2 + issueListFilterTerms + `
 		  and ($18::timestamptz is null or i.updated_at < $18)
-		  and ($19::text[] is null or i.key = any($19::text[]))`
+		  and ($19::text[] is null or i.key = any($19::text[]))
+		  and ($20::text = ''
+		    or strpos(lower(i.key collate "und-x-icu"), (select lower($20 collate "und-x-icu"))) > 0
+		    or strpos(lower(i.title collate "und-x-icu"), (select lower($20 collate "und-x-icu"))) > 0)
+		  and (not $21::boolean or (i.closed_at is null and exists (
+		    select 1 from asks board_ask where board_ask.issue_key = i.key and board_ask.state = 'open'
+		  )))
+		  and ($22::text is null or i.last_seq > coalesce((
+		    select mark.last_read_seq from user_issue_state mark
+		    where mark.issue_key = i.key and mark.login = $22
+		  ), 0))
+		  and (not $23::boolean or i.parent_key is null)
+		  and ($24::text[] is null or i.claimed_by is null
+		    or (i.claimed_by->>'kind' = 'session' and not (i.claimed_by->>'id' = any($24::text[]))))
+		  and (not $25::boolean or i.claimed_by is null)`
 
-const issueListFiltersV2Parameters = 19
+const issueListFiltersV2Parameters = 25
 
 const (
 	issueListProjectFilter   = `($1 = '' or i.project_key = $1)`
@@ -899,7 +914,7 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 			scope = rankScopeAll
 		}
 		var ok bool
-		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV1[scope], pinned, page != nil, source, routeStatus); !ok {
+		if listQuery, listed, argument, ok = s.rankListing(w, r, rankListingsV1[scope], pinned, page != nil, source, routeStatus, nil); !ok {
 			return
 		}
 		if listed != nil {
@@ -971,7 +986,7 @@ func (s *server) finishIssueListing(
 			s.writeHandlerError(w, r, err)
 			return nil, false
 		}
-	} else if issueSummariesRouted(issues) {
+	} else if issueSummariesNeedRoster(issues) {
 		judged := routeStatus != "" && routeStatus != model.RouteUnknown
 		var roster routeRoster
 		if listed != nil {
@@ -993,14 +1008,23 @@ func (s *server) finishIssueListing(
 				"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues")
 			return nil, false
 		}
+		now := s.clock().Now()
 		for index := range issues {
 			issues[index].IssueRouteReach = roster.reach(issues[index].Route)
+			if claim := issues[index].Claim; claim != nil && claim.Actor.Kind == "session" {
+				liveness := roster.claimLiveness(claim, now)
+				issues[index].ClaimLiveness = &liveness
+			}
 		}
 	}
 	if routeStatus != "" {
 		issues = slices.DeleteFunc(issues, func(issue displaymodel.IssueSummary) bool {
 			return issue.RouteStatus == nil || *issue.RouteStatus != routeStatus
 		})
+	}
+	if err := projectIssueSummaries(r.Context(), s.deps.Store.Pool, issues); err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
 	}
 	return issues, true
 }
@@ -1089,9 +1113,9 @@ func cloneActor(src *model.Actor) *model.Actor {
 	return &buf.actor
 }
 
-func issueSummariesRouted(issues []displaymodel.IssueSummary) bool {
+func issueSummariesNeedRoster(issues []displaymodel.IssueSummary) bool {
 	for index := range issues {
-		if issues[index].Route != nil {
+		if issues[index].Route != nil || issues[index].Claim != nil && issues[index].Claim.Actor.Kind == "session" {
 			return true
 		}
 	}
@@ -1325,6 +1349,23 @@ func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 		w.time(issue.Claim.At)
 		w.out = append(w.out, '}')
 	}
+	if claim := issue.ClaimLiveness; claim != nil {
+		w.out = append(w.out, `,"claim_liveness":{"holder_state":`...)
+		w.out = appendJSONStringPtr(w.out, claim.HolderState)
+		w.out = append(w.out, `,"last_seen":`...)
+		if claim.LastSeen != nil {
+			w.time(*claim.LastSeen)
+		} else {
+			w.out = append(w.out, "null"...)
+		}
+		w.out = append(w.out, `,"takeable_at":`...)
+		if claim.TakeableAt != nil {
+			w.time(*claim.TakeableAt)
+		} else {
+			w.out = append(w.out, "null"...)
+		}
+		w.out = append(w.out, '}')
+	}
 	w.out = append(w.out, `,"components":{"mode":`...)
 	w.out = appendJSONString(w.out, issue.Components.Mode)
 	w.out = append(w.out, `,"ids":`...)
@@ -1512,16 +1553,30 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	counted, err := issueReadCountsBacklinks(r.URL.Query()["referenced_by_count"])
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	query := r.URL.Query()
+	var shape readShape
+	parts := everyIssueReadPart
+	for _, option := range []struct {
+		key, value string
+		apply      func()
+	}{
+		{"referenced_by_count", "none", func() { parts.referencedByCount = false }},
+		{"artifacts", "documents", func() { parts.documentsOnly = true }},
+		{"versions", "latest", func() { parts.artifacts = issueArtifactsWithLatest }},
+	} {
+		given, err := singleReadForm(query[option.key], option.key, option.value)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if given {
+			option.apply()
+			shape.members = append(shape.members, readShapeMember{option.key, option.value})
+		}
 	}
-	if !counted {
-		noteReadShape(r.Context(), readShape{members: []readShapeMember{{"referenced_by_count", "none"}}})
-	}
+	noteReadShape(r.Context(), shape)
 	trees := wantsDisplayTrees(r)
-	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, counted)
+	read, err := s.readIssue(r.Context(), who, r.PathValue("key"), trees, parts)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1539,14 +1594,14 @@ func (s *server) getIssue(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, read)
 }
 
-func issueReadCountsBacklinks(values []string) (bool, error) {
+func singleReadForm(values []string, key, value string) (bool, error) {
 	switch {
 	case len(values) == 0:
-		return true, nil
-	case len(values) == 1 && values[0] == "none":
 		return false, nil
+	case len(values) == 1 && values[0] == value:
+		return true, nil
 	}
-	return false, errorf(apicode.InvalidQuery, "referenced_by_count must be given once, as none")
+	return false, errorf(apicode.InvalidQuery, "%s must be given once, as %s", key, value)
 }
 
 type issueDetail struct {
@@ -1559,6 +1614,7 @@ type issueDetail struct {
 	ApprovalGate         []displaymodel.ApprovalGateLine `json:"approval_gate,omitempty"`
 	CommentCount         int                             `json:"comment_count,omitempty"`
 	Artifacts            []artifactRead                  `json:"artifacts"`
+	ArtifactCount        *int                            `json:"artifact_count,omitempty"`
 	OpenAsks             []issueOpenAsk                  `json:"open_asks"`
 	Children             []model.IssueChild              `json:"children"`
 	DesignGates          []issueDesignGate               `json:"design_gates"`
@@ -1574,7 +1630,8 @@ type issuePullRequest struct {
 }
 
 type issueReadParts struct {
-	artifacts issueArtifactsRead
+	artifacts     issueArtifactsRead
+	documentsOnly bool
 
 	progress bool
 
@@ -1587,6 +1644,7 @@ const (
 	issueArtifactsUnread issueArtifactsRead = iota
 	issueArtifactsWithVersions
 	issueArtifactsWithHeads
+	issueArtifactsWithLatest
 )
 
 var everyIssueReadPart = issueReadParts{
@@ -1600,6 +1658,8 @@ type issueRead struct {
 	blocks            []string
 	artifacts         []model.Artifact
 	heads             map[string]artifactHead
+	artifactCount     int
+	versionCounts     map[string]int
 	asks              []model.Ask
 	replies           map[string]model.AskLastReply
 	children          []model.IssueChild
@@ -1610,10 +1670,8 @@ type issueRead struct {
 	pullRequest       *issuePullRequest
 }
 
-func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees, counted bool) (issueDetail, error) {
-	everyPart := everyIssueReadPart
-	everyPart.referencedByCount = counted
-	parts, err := s.readIssueParts(ctx, who, key, everyPart)
+func (s *server) readIssue(ctx context.Context, who model.Actor, key string, trees bool, requested issueReadParts) (issueDetail, error) {
+	parts, err := s.readIssueParts(ctx, who, key, requested)
 	if err != nil {
 		return issueDetail{}, err
 	}
@@ -1622,12 +1680,15 @@ func (s *server) readIssue(ctx context.Context, who model.Actor, key string, tre
 		CommentCount: parts.commentCount, Children: parts.children, DesignGates: parts.designGates,
 		ApprovalGate: issueApprovalGate(parts.issue, parts.gatedSteps, parts.artifacts),
 	}
-	if counted {
+	if requested.referencedByCount {
 		read.ReferencedByCount = &parts.referencedByCount
+	}
+	if requested.documentsOnly {
+		read.ArtifactCount = &parts.artifactCount
 	}
 	reader := s.readDisplayTrees(ctx, trees)
 	registerApprovalGateTrees(reader, read.ApprovalGate)
-	read.Artifacts = artifactReads(parts.artifacts, reader)
+	read.Artifacts = artifactReadsWithVersionCounts(parts.artifacts, parts.versionCounts, reader)
 	read.OpenAsks = issueOpenAsksOf(parts.asks, parts.replies, reader)
 	if read.Issue.Components.Mode == "none" {
 		reader.textOf(&read.ComponentsReasonTree, read.Issue.Components.Reason)
@@ -1643,7 +1704,8 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	missing := false
 
 	first := &pgx.Batch{}
-	first.Queue(issueRowStatementAt(ctx, parts.progress), key).QueryRow(func(row pgx.Row) error {
+	query, arguments := issueRowReadQuery(ctx, key, parts.progress)
+	first.Queue(query, arguments...).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := scanIssueRow(row)
 		if errors.Is(err, pgx.ErrNoRows) {
 			missing = true
@@ -1663,7 +1725,14 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 		})
 	}
 	if parts.artifacts != issueArtifactsUnread {
-		first.Queue(issueArtifactsStatement, key).Query(func(rows pgx.Rows) error {
+		statement := issueArtifactsStatement
+		if parts.documentsOnly {
+			statement = issueDocumentsStatement
+			first.Queue(issueArtifactCountStatement, key).QueryRow(func(row pgx.Row) error {
+				return row.Scan(&read.artifactCount)
+			})
+		}
+		first.Queue(statement, key).Query(func(rows pgx.Rows) error {
 			scanned, err := collectArtifacts(rows)
 			read.artifacts = scanned
 			return err
@@ -1739,10 +1808,14 @@ func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *is
 	batch := &pgx.Batch{}
 	listed := artifactPointers(read.artifacts)
 	var applyArtifacts func()
-	if artifacts == issueArtifactsWithHeads {
+	switch artifacts {
+	case issueArtifactsWithHeads:
 		read.heads = make(map[string]artifactHead, len(listed))
 		applyArtifacts = queueArtifactHeads(ctx, batch, listed, read.heads)
-	} else {
+	case issueArtifactsWithLatest:
+		read.versionCounts = make(map[string]int, len(listed))
+		applyArtifacts = queueLatestArtifactDetails(ctx, batch, listed, read.versionCounts)
+	default:
 		applyArtifacts = queueArtifactDetails(ctx, batch, listed)
 	}
 	applyAsks := queueAskReadDetails(ctx, batch, who, askReadPointers(read.asks))
@@ -1834,6 +1907,31 @@ var (
 	issueRowWithProgressStatementAtCut = issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true)
 )
 
+var (
+	issueRowVisible                  = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, ``, false, "$2")
+	issueRowWithProgressVisible      = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueAdvancesTerms, issueComponentsTerms, issueProgressLateral, false, "$2")
+	issueRowVisibleAtCut             = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, ``, true, "$2")
+	issueRowWithProgressVisibleAtCut = issueRowSelectForViewer(`select $1::text as key`, ``, `i.key = $1`, issueRowAdvancesTermsAtCut, issueComponentsTermsAtCut, issueProgressLateralAtCut, true, "$2")
+)
+
+func issueRowReadQuery(ctx context.Context, key string, progress bool) (string, []any) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return issueRowStatementAt(ctx, progress), []any{key}
+	}
+	_, atCut := asof.CutFrom(ctx)
+	query := issueRowVisible
+	switch {
+	case atCut && progress:
+		query = issueRowWithProgressVisibleAtCut
+	case atCut:
+		query = issueRowVisibleAtCut
+	case progress:
+		query = issueRowWithProgressVisible
+	}
+	return query, []any{key, access.VisibilityArgument(viewer)}
+}
+
 func issueRowStatementAt(ctx context.Context, progress bool) string {
 	_, atCut := asof.CutFrom(ctx)
 	switch {
@@ -1858,12 +1956,22 @@ const issueRowLinksColumn = `coalesce((select json_agg(json_build_object('url', 
 		                 from issue_external_links l where l.issue_key = i.key), '[]')`
 
 func issueRowSelect(subjects, links, where, advances, components, progress string, atCut bool) string {
+	return issueRowSelectForViewer(subjects, links, where, advances, components, progress, atCut, "")
+}
+
+func issueRowSelectForViewer(subjects, links, where, advances, components, progress string, atCut bool, viewerParam string) string {
 	progressColumns := issueProgressColumnsUnread
 	if progress != "" {
 		progressColumns = issueProgressColumns
 	}
 	columns := issueRowLiveColumns
-	if atCut {
+	switch {
+	case viewerParam != "":
+		columns = issueRowColumnsBeforeParent + visibleIssueKeyColumn("i.parent_key", viewerParam) +
+			issueRowColumnsAfterParent + refs.IssuePriorityResolved + ", " +
+			visibleIssueKeyColumn(refs.IssuePrioritySource, viewerParam) + issueRowColumnsAfterPriority +
+			refs.DecisionsDocumentOf("i.key", atCut) + issueRowColumnsAfterDecisions
+	case atCut:
 		columns = issueRowColumnsBeforeDecisions + refs.DecisionsDocumentOf("i.key", true) + issueRowColumnsAfterDecisions
 	}
 	return issueRowCTEsStart + subjects + `),
@@ -1879,16 +1987,23 @@ var issueRowCTEsEnd = `,
 		` + refs.IssueRepoTerms + `,
 		` + refs.IssuePriorityTerms
 
-var issueRowColumnsBeforeDecisions = `
-		select i.key, i.project_key, i.number, i.title, i.status, i.priority, i.rank, i.labels, i.parent_key,
+const issueRowColumnsBeforeParent = `
+		select i.key, i.project_key, i.number, i.title, i.status, i.priority, i.rank, i.labels, `
+
+var issueRowColumnsAfterParent = `,
 		       coalesce((select array_agg(l.target_key order by l.target_key) from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'), '{}'),
 		       ` + issueAdvancesColumns + `,
-		       ` + refs.IssuePriorityColumns + `,
+		       `
+
+var issueRowColumnsAfterPriority = `,
 		       i.assignee, i.route, i.created_by, i.created_at, i.updated_at, i.closed_at,
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and a.is_primary), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + inboxsql.AliasedVerificationRole + `), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedPlanRole + `), ''),
 		       coalesce((select a.id::text `
+
+var issueRowColumnsBeforeDecisions = issueRowColumnsBeforeParent + "i.parent_key" +
+	issueRowColumnsAfterParent + refs.IssuePriorityColumns + issueRowColumnsAfterPriority
 
 var issueRowColumnsAfterDecisions = `), ''), -- kept for one release: compat-objects
 		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,

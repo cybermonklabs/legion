@@ -13,7 +13,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"sequence, the query, the caller and what decides the documents the page's texts resolve against; " +
 			"If-None-Match answers 304. An event's actor carries proven: true when the write's " +
 			"credential proved it (a browser's person, a broker-issued token's session), and no proven when the request " +
-			"only named it. " + eventDocumentsText + " 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+			"only named it. " + eventDocumentsText + " 404 ISSUE_NOT_FOUND for an issue that does not exist." + childEventFeedDescription,
 		Handler:  s.listIssueEventsV2,
 		Resource: "events", Kind: kindLog, Position: seqPosition,
 		Query:    ownerEventsV2Query{},

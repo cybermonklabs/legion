@@ -235,7 +235,7 @@ func ownerEventsReadOf(r *http.Request, query ownerEventsV2Query, last int64) (o
 	}, nil
 }
 
-func ownerEventsPage(owner owner, read ownerEventsRead) (page, where string, pageArguments, whereArguments []any, err error) {
+func ownerEventsPage(ctx context.Context, owner owner, read ownerEventsRead) (page, where string, pageArguments, whereArguments []any, err error) {
 	var arguments []any
 	argument := func(value any) string {
 		arguments = append(arguments, value)
@@ -260,6 +260,10 @@ func ownerEventsPage(owner owner, read ownerEventsRead) (page, where string, pag
 		conditions = append(conditions, "e.id = any("+argument(read.ids)+")")
 	}
 	where = ` where ` + strings.Join(conditions, " and ")
+	if owner.IssueKey != nil {
+		visible, bound := childEventVisibility(ctx, arguments)
+		where, arguments = where+visible, bound
+	}
 	whereArguments = arguments[:len(arguments):len(arguments)]
 	page = where + ` order by e.seq ` + sqlDirection(read.sort) +
 		` limit ` + argument(read.page.Limit) + ` offset ` + argument(read.page.Offset)
@@ -267,7 +271,7 @@ func ownerEventsPage(owner owner, read ownerEventsRead) (page, where string, pag
 }
 
 func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner owner, read ownerEventsRead) (page[model.Event], error) {
-	selection, where, arguments, counted, err := ownerEventsPage(owner, read)
+	selection, where, arguments, counted, err := ownerEventsPage(ctx, owner, read)
 	if err != nil {
 		return page[model.Event]{}, err
 	}
@@ -285,7 +289,7 @@ func (s *server) readOwnerEventsV2(ctx context.Context, who model.Actor, owner o
 
 const eventFeedV2Route = http.MethodGet + " /api/v2/issues/{key}/events"
 
-func (s *server) eventFeedV2ETag(who model.Actor, basis eventFeedBasis, read ownerEventsRead, trees bool) string {
+func (s *server) eventFeedV2ETag(who model.Actor, basis eventFeedBasis, read ownerEventsRead, sight string, trees bool) string {
 	position := func(value *int64) string {
 		if value == nil {
 			return "none"
@@ -295,6 +299,9 @@ func (s *server) eventFeedV2ETag(who model.Actor, basis eventFeedBasis, read own
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\ncreated=%d\nlast_seq=%d\nafter=%s\nbefore=%s\ndescending=%t\nlimit=%d\noffset=%d\n",
 		basis.createdAt.UnixMicro(), basis.lastSeq, position(read.after), position(read.before), read.sort.Descending, read.page.Limit, read.page.Offset)
+	if sight != "" {
+		_, _ = fmt.Fprintf(hash, "sight=%s\n", sight)
+	}
 	for _, id := range read.ids {
 		_, _ = fmt.Fprintf(hash, "id=%d\n", id)
 	}
@@ -311,7 +318,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[ownerEventsV2Query](r)
 	selection, arguments := "", []any{key}
 	if chosen, err := ownerEventsReadOf(r, query, maxIntegerColumn); err == nil {
-		if selection, _, arguments, _, err = ownerEventsPage(issueOwner(key), chosen); err != nil {
+		if selection, _, arguments, _, err = ownerEventsPage(r.Context(), issueOwner(key), chosen); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -331,11 +338,11 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := wantsDisplayTrees(r)
-	etag := s.eventFeedV2ETag(who, basis, read, trees)
-	if answerNotModified(w, r, etag) {
+	kept := listAnswerKeyFor(r, eventFeedV2Route, key, "")
+	kept.etag = s.eventFeedV2ETag(who, basis, read, kept.sight, trees)
+	if answerNotModified(w, r, kept.etag) {
 		return
 	}
-	kept := listAnswerKeyFor(r, eventFeedV2Route, key, etag)
 	if s.listAnswers.answer(w, kept) {
 		return
 	}
@@ -407,7 +414,7 @@ func (s *server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	edgeQuery.Since = positions.after
-	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human)
+	answer, ok := s.readReferences(w, r, actor, edgeQuery, ref, unknownKinds, human, false)
 	if !ok {
 		return
 	}

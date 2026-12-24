@@ -5,6 +5,7 @@ import { approvalPillClassName } from "../../components/Pill";
 import { badgeMed } from "../../theme/classes";
 import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
+import { inboxFilterType } from "../refs/routes";
 import { TYPE_LABELS } from "./grouping";
 
 const TYPE_GLYPHS: Record<InboxThreadType, string> = {
@@ -19,7 +20,7 @@ const TYPE_GLYPHS: Record<InboxThreadType, string> = {
 export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
   return (
     <span
-      aria-label={TYPE_LABELS[type]}
+      aria-label={TYPE_LABELS[inboxFilterType(type)]}
       className={`grid size-5 shrink-0 place-items-center rounded text-xs leading-none ${badgeMed.bg} ${badgeMed.text}`}
       data-inbox-kind={type}
       role="img"

@@ -89,7 +89,7 @@ export function IssueCard({
           issueKey={issue.key}
           priority={issuePriority(issue)}
         />
-        <ClaimChip claim={issue.claim} />
+        <ClaimChip claim={issue.claim} liveness={issue.claim_liveness ?? undefined} />
         <span className="flex flex-wrap items-center gap-2 empty:hidden">
           <ProgressChips progress={issue.progress} />
         </span>
