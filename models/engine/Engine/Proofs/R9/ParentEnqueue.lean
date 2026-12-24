@@ -22,7 +22,7 @@ private theorem coreEnqueue (s : RuleRunner.State) (limits : Limits) (key : Pare
     rw [cause] at source
     obtain ⟨entered, waiting, expired⟩ := source
     have absent : key.child.issue ∉ (world s).daemon.slots := by
-      obtain ⟨_, _, _, _, _, _, _, _, unadmitted⟩ := current
+      obtain ⟨_, _, _, _, _, _, _, _, unadmitted, _⟩ := current
       exact unadmitted cause
     exact .overdueChild _ key entered _ (limits.admission key.child.issue) _
       cause current waiting absent expired episode unwritten
