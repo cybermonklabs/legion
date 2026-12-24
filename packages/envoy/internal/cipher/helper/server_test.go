@@ -183,11 +183,6 @@ func replyOf(t *testing.T, replies <-chan callAnswer, what string) Response {
 	return reply.resp
 }
 
-// registerWaits accepts the deadlines of a register's own waits on the server's clock, for a
-// register with a wait of wait sent when that clock stood at start, on a fake-clock rig:
-// handle's first connDeadline.set, 5 s on; the register's wait (waitForRegister); and handle's
-// post-register connDeadline.set, the wait and 5 s on. A row fires none of them: the register
-// answers once its session enrolls. The literals keep the production default independently checked.
 func registerWaits(start time.Time, wait time.Duration) func(at time.Time) bool {
 	waits := []time.Time{start.Add(5 * time.Second), start.Add(wait), start.Add(wait + 5*time.Second)}
 	return func(at time.Time) bool { return slices.ContainsFunc(waits, at.Equal) }
@@ -376,7 +371,9 @@ func TestRegisterPinsCallerEnrollsAndSigns(t *testing.T) {
 	}
 	sess := r.srv.Registry.Get(os.Getpid())
 	v := &proof.Verifier{Skew: time.Minute,
-		Lookup: func(context.Context, string) (string, bool, error) { return sess.identity().Thumbprint, true, nil },
+		Lookup: func(context.Context, string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: sess.identity().Thumbprint}, true, nil
+		},
 		Replay: func(context.Context, string, time.Time) (bool, error) { return true, nil }}
 	if sub, err := v.Verify(context.Background(), signed.Proof, "POST", url, time.Now()); err != nil || sub.EnrollmentID != resp.EnrollmentID {
 		t.Fatalf("the proof must verify with the session key for its enrollment: %q %v", sub.EnrollmentID, err)
