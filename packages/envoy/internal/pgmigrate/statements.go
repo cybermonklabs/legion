@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // RelationName is the name of a table, an index, a type, a function or another schema object as a
-// statement writes it.
+// statement writes it, each part as PostgreSQL reads it. A written public schema reads as empty, so
+// Same and a map key take a name of public alike with and without it.
 type RelationName struct {
 	Schema, Name string
 	Placeholder  string
@@ -61,6 +63,7 @@ type TableStatement struct {
 }
 
 // NoTable is a statement that names no existing table's storage (the allow-list's NoTable row).
+// Created is the view a create view creates, whose row type bears its name.
 type NoTable struct {
 	Head     string
 	DropKind DropKind
@@ -210,10 +213,13 @@ type AlterFunction struct {
 }
 
 // AlterDomain is CREATE, ALTER or DROP DOMAIN: a later added column of it, or of a domain over it,
-// is judged as of a type the catalog cannot describe.
+// is judged as of a type the catalog cannot describe. An alter of the domain's constraints, default,
+// not null or owner moves no name (MovedTypes); a create, a drop and an alter of a subcommand the
+// reader does not know move the domain's.
 type AlterDomain struct {
-	Domain  RelationName
-	refusal anySize
+	Domain      RelationName
+	refusal     anySize
+	movesNoName bool
 }
 
 // RenameSchema is ALTER SCHEMA … RENAME TO: a call qualified by the new name would run a body no
@@ -236,7 +242,13 @@ type PlaceholderConstraint struct {
 }
 
 // CreateFunction is CREATE [OR REPLACE] FUNCTION or PROCEDURE: read so that a later migration's
-// call can be followed.
+// call can be followed. Args is the type of each in, inout or variadic parameter as the grammar
+// reads it (int as int4), comma-separated, with names, defaults and out columns left out: a type's
+// schema where written, but pg_catalog, and public before a name a pg_catalog type bears; [] for an
+// array; and each part of a name bare where it is a plain lower-case identifier, else double-quoted
+// with each " doubled. A definition whose parameter copies a column's type (%type), or which
+// Overloads read after a move of a type name that may change what its Args denote, has its whole
+// definition as its Overload.
 type CreateFunction struct {
 	Name       RelationName
 	Args       string
@@ -254,7 +266,8 @@ type Overload struct{ definition CreateFunction }
 // Overload is f's identity: its name and Args, or f's whole definition where a parameter copies a
 // column's type, since two definitions of one such Args, around a change of the column's type, can
 // define two overloads, and where Overloads read it after a move of a type name its Args writes
-// (MovedTypes). Such a definition then replaces, and is replaced by, only a definition of its own
+// (MovedTypes), or of any type name where a type its Args writes has an own name that starts with
+// an underscore. Such a definition then replaces, and is replaced by, only a definition of its own
 // text, whose body reads as its own.
 func (f CreateFunction) Overload() Overload {
 	if f.copiesType || f.moved {
@@ -711,13 +724,17 @@ func DefinedBelow(set []Migration, version int) func(RelationName) []CreateFunct
 // a definition read after a move of a type name its Args writes (MovedTypes), where that move
 // follows the definition of the same name and Args it would replace, replaces nothing, and its
 // Overload is its whole definition, so that nothing replaces it but a definition of its own text.
-// The zero value holds none; it is not safe for concurrent use.
+// PostgreSQL gives a type's array a free name, _t_1 where _t is taken, which a move of t moves
+// though MovedTypes does not name it, so a type Args writes whose own name starts with an
+// underscore counts as moved by a move of any type name. The zero value holds none; it is not safe
+// for concurrent use.
 type Overloads struct {
-	order    []Overload
-	defined  map[Overload]definedAt
-	moved    map[string]int
-	movedAny int
-	read     int
+	order     []Overload
+	defined   map[Overload]definedAt
+	moved     map[string]int
+	movedType int
+	movedAny  int
+	read      int
 }
 
 type definedAt struct {
@@ -736,6 +753,9 @@ func (o *Overloads) Read(st Statement) {
 		types, anyName := MovedTypes(st)
 		if anyName {
 			o.movedAny = o.read
+		}
+		if len(types) > 0 {
+			o.movedType = o.read
 		}
 		for _, t := range types {
 			if o.moved == nil {
@@ -765,12 +785,25 @@ func (o *Overloads) movedSince(f CreateFunction, at int) bool {
 	if f.Args != "" && o.movedAny > at {
 		return true
 	}
-	for _, t := range f.ArgTypes() {
-		if o.moved[t] > at {
+	for _, t := range f.argTypes() {
+		if o.moved[t] > at || o.movedType > at && ownNameStartsWithUnderscore(t) {
 			return true
 		}
 	}
 	return false
+}
+
+func ownNameStartsWithUnderscore(t string) bool {
+	quoted, own := false, 0
+	for i := range len(t) {
+		switch {
+		case t[i] == '"':
+			quoted = !quoted
+		case t[i] == '.' && !quoted:
+			own = i + 1
+		}
+	}
+	return strings.HasPrefix(t[own:], "_") || strings.HasPrefix(t[own:], `"_`)
 }
 
 // Define is FollowCalls' define over what o has read: every overload of call's name, matched by
@@ -787,10 +820,11 @@ func (o *Overloads) Define(call RelationName) []CreateFunction {
 
 // MovedTypes is each type name, as CreateFunction.Args writes a type, that st may make denote
 // another type, or none: the name before and the name after of a type, a domain, a table, a view
-// or a materialized view st renames or moves to another schema, and the name of one it creates or
-// drops, each with its array type's name; and whether st does so to a name a placeholder stands
-// for, which may be any name. A name of public stands both bare and public-qualified, as Args
-// writes a name no pg_catalog type bears and one such a type bears.
+// or a materialized view st renames or moves to another schema, the name of one it creates or
+// drops, and the name of a domain it alters by a subcommand that may move it (AlterDomain), each
+// with the name PostgreSQL first tries for its array type; and whether st does so to a name a
+// placeholder stands for, which may be any name. A name of public stands both bare and
+// public-qualified, as Args writes a name no pg_catalog type bears and one such a type bears.
 func MovedTypes(st Statement) (types []string, anyName bool) {
 	var names []RelationName
 	switch s := st.(type) {
@@ -803,7 +837,9 @@ func MovedTypes(st Statement) (types []string, anyName bool) {
 	case CreateTable:
 		names = []RelationName{s.Table}
 	case AlterDomain:
-		names = []RelationName{s.Domain}
+		if !s.movesNoName {
+			names = []RelationName{s.Domain}
+		}
 	case NoTable:
 		names = []RelationName{s.Created}
 		switch s.DropKind {

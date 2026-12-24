@@ -435,9 +435,7 @@ func (s *stmt) functionArgs(from, to int) (string, bool) {
 	return strings.Join(args, ", "), copies
 }
 
-// ArgTypes is each type f's Args writes, as Args writes it but for an array's [], so that an array
-// parameter names its element's type, whose array type it is.
-func (f CreateFunction) ArgTypes() []string {
+func (f CreateFunction) argTypes() []string {
 	var types []string
 	quoted, from := false, 0
 	for i := 0; i <= len(f.Args); i++ {

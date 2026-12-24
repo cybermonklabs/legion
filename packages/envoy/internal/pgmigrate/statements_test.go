@@ -127,6 +127,7 @@ func TestReadStatementsReadsEachGuardFormAsLibpgQueryDoes(t *testing.T) {
 		return st
 	}
 	x := RelationName{Name: "x"}
+	domain := RelationName{Name: "d"}
 	rows := []struct {
 		sql  string
 		want []Statement
@@ -157,7 +158,17 @@ func TestReadStatementsReadsEachGuardFormAsLibpgQueryDoes(t *testing.T) {
 		{"alter procedure ib_p() set schema s", []Statement{RenameFunction{Function: RelationName{Name: "ib_p"}, To: RelationName{Schema: "s", Name: "ib_p"}}}},
 		{"alter routine ib_f(int) rename to ib_h", []Statement{RenameFunction{Function: RelationName{Name: "ib_f"}, To: RelationName{Name: "ib_h"}}}},
 		{"alter schema ib rename to ib2", []Statement{RenameSchema{Schema: "ib", To: "ib2"}}},
-		{"alter domain d_positive add constraint c check (value > 1)", []Statement{AlterDomain{Domain: RelationName{Name: "d_positive"}}}},
+		{"alter domain d_positive add constraint c check (value > 1)", []Statement{AlterDomain{Domain: RelationName{Name: "d_positive"}, movesNoName: true}}},
+		{"alter domain d drop constraint if exists c cascade", []Statement{AlterDomain{Domain: domain, movesNoName: true}}},
+		{"alter domain d validate constraint c", []Statement{AlterDomain{Domain: domain, movesNoName: true}}},
+		{"alter domain d rename constraint c to c2", []Statement{AlterDomain{Domain: domain, movesNoName: true}}},
+		{"alter domain d set default 1", []Statement{AlterDomain{Domain: domain, movesNoName: true}}},
+		{"alter domain d drop default", []Statement{AlterDomain{Domain: domain, movesNoName: true}}},
+		{"alter domain d set not null", []Statement{AlterDomain{Domain: domain, movesNoName: true}}},
+		{"alter domain d drop not null", []Statement{AlterDomain{Domain: domain, movesNoName: true}}},
+		{"alter domain d owner to current_user", []Statement{AlterDomain{Domain: domain, movesNoName: true}}},
+		{"create domain d as integer", []Statement{AlterDomain{Domain: domain}}},
+		{"drop domain d", []Statement{AlterDomain{Domain: domain}}},
 		{"create operator public.=== (leftarg = integer, rightarg = integer, function = public.ib_eq)", []Statement{NoTable{}}},
 		{"alter operator public.=== (integer, integer) set (restrict = eqsel)", []Statement{NoTable{}}},
 		{"alter operator public.=== (integer, integer) set schema s", []Statement{NoTable{}}},
@@ -1191,8 +1202,8 @@ func TestReadStatementsDecodesAUnicodeEscapeNameAsPostgreSQLDoes(t *testing.T) {
 		sql  string
 		want []Statement
 	}{
-		{`alter domain U&"d_any" add constraint d_any_pos check (value > 0)`, []Statement{AlterDomain{Domain: name("d_any")}}},
-		{`alter domain public.U&"d_any" add constraint d_any_pos check (value > 0)`, []Statement{AlterDomain{Domain: name("d_any")}}},
+		{`alter domain U&"d_any" add constraint d_any_pos check (value > 0)`, []Statement{AlterDomain{Domain: name("d_any"), movesNoName: true}}},
+		{`alter domain public.U&"d_any" add constraint d_any_pos check (value > 0)`, []Statement{AlterDomain{Domain: name("d_any"), movesNoName: true}}},
 		{`drop index U&"p1_k"`, []Statement{IndexDropStatement{Indexes: []RelationName{name("p1_k")}}}},
 		{`drop table U&"p"`, []Statement{NoTable{DropKind: DropTable, Dropped: []RelationName{name("p")}}}},
 		{`alter table things rename to U&"p"`, []Statement{RenameRelation{Relation: name("things"), To: name("p")}}},
@@ -1204,7 +1215,7 @@ func TestReadStatementsDecodesAUnicodeEscapeNameAsPostgreSQLDoes(t *testing.T) {
 		{`alter table t rename to U&"\D83D\DE00"`, renamed("\U0001F600")},
 		{`alter table t rename to U&"` + strings.Repeat(`\0061`, 70) + `"`, renamed(strings.Repeat("a", 63))},
 		{`alter table t rename to U&"d!!e" uescape '!'`, renamed("d!e")},
-		{"do $$ begin alter domain U&\"d_any\" add constraint d_any_pos check (value > 0); end $$", []Statement{AlterDomain{Domain: name("d_any")}}},
+		{"do $$ begin alter domain U&\"d_any\" add constraint d_any_pos check (value > 0); end $$", []Statement{AlterDomain{Domain: name("d_any"), movesNoName: true}}},
 		{`select U&"set_config"('search_path', 'x', true)`, []Statement{DML{}, NoTable{Head: "set_config"}}},
 	} {
 		t.Run(row.sql, func(t *testing.T) {

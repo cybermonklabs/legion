@@ -282,7 +282,6 @@ type lookupKey struct {
 
 func newCallLookup(ordered []pgmigrate.Migration) *callLookup {
 	c := &callLookup{definers: map[string][]pgmigrate.Migration{}, lookups: map[lookupKey]func(pgmigrate.RelationName) []pgmigrate.CreateFunction{}}
-	naming := map[string][]string{}
 	given := map[string]int{}
 	pieces := 0
 	for _, m := range ordered {
@@ -303,23 +302,10 @@ func newCallLookup(ordered []pgmigrate.Migration) *callLookup {
 			for _, st := range piece.overloads {
 				if f, ok := st.(pgmigrate.CreateFunction); ok {
 					give(f.Name.Name)
-					for _, t := range f.ArgTypes() {
-						if !slices.Contains(naming[t], f.Name.Name) {
-							naming[t] = append(naming[t], f.Name.Name)
-						}
-					}
 					continue
 				}
-				moved, anyName := pgmigrate.MovedTypes(st)
-				if anyName {
-					for name := range c.definers {
-						give(name)
-					}
-				}
-				for _, t := range moved {
-					for _, name := range naming[t] {
-						give(name)
-					}
+				for name := range c.definers {
+					give(name)
 				}
 			}
 		}

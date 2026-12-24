@@ -424,7 +424,7 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 		s := n.AlterOwnerStmt
 		switch s.ObjectType {
 		case pg_query.ObjectType_OBJECT_DOMAIN:
-			w.emit(AlterDomain{Domain: w.name(objectParts(s.Object)...)}, whole)
+			w.emit(AlterDomain{Domain: w.name(objectParts(s.Object)...), movesNoName: true}, whole)
 		case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE:
 			w.emit(AlterFunction{Function: w.name(objectParts(s.Object)...)}, whole)
 		case pg_query.ObjectType_OBJECT_OPERATOR:
@@ -441,7 +441,7 @@ func (w *libpgQueryWalk) statement(node *pg_query.Node, text string) error {
 			w.emit(Truncate{Table: w.rangeVar(rel.GetRangeVar())}, whole)
 		}
 	case *pg_query.Node_AlterDomainStmt:
-		w.emit(AlterDomain{Domain: w.names(n.AlterDomainStmt.TypeName)}, whole)
+		w.emit(AlterDomain{Domain: w.names(n.AlterDomainStmt.TypeName), movesNoName: true}, whole)
 	case *pg_query.Node_CreateDomainStmt:
 		w.emit(AlterDomain{Domain: w.names(n.CreateDomainStmt.Domainname)}, whole)
 	case *pg_query.Node_AlterFunctionStmt:
@@ -768,7 +768,7 @@ func (w *libpgQueryWalk) rename(s *pg_query.RenameStmt, whole []protoreflect.Mes
 		from := w.name(objectParts(s.Object)...)
 		w.emit(RenameType{From: from, To: w.renamedTo(from, s.Newname)}, whole)
 	case pg_query.ObjectType_OBJECT_DOMCONSTRAINT:
-		w.emit(AlterDomain{Domain: w.name(objectParts(s.Object)...)}, whole)
+		w.emit(AlterDomain{Domain: w.name(objectParts(s.Object)...), movesNoName: true}, whole)
 	case pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE:
 		from := w.name(objectParts(s.Object)...)
 		w.emit(RenameFunction{Function: from, To: w.renamedTo(from, s.Newname)}, whole)

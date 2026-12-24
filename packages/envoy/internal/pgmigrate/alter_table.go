@@ -47,7 +47,9 @@ func (s *stmt) alter() {
 		case s.is(n.to, "set", "schema"):
 			s.emit(RenameType{From: n.name, To: s.movedTo(n, n.to+2)}, s.all())
 		default:
-			s.emit(AlterDomain{Domain: n.name, refusal: domainRefusal(s.appliedFunctions(n.to, len(s.toks)))}, s.all())
+			movesNoName := s.is(n.to, "add") || s.is(n.to, "drop", "constraint") || s.is(n.to, "validate", "constraint") || s.is(n.to, "rename", "constraint") ||
+				s.is(n.to, "set", "default") || s.is(n.to, "drop", "default") || s.is(n.to, "set", "not", "null") || s.is(n.to, "drop", "not", "null") || s.is(n.to, "owner", "to")
+			s.emit(AlterDomain{Domain: n.name, refusal: domainRefusal(s.appliedFunctions(n.to, len(s.toks))), movesNoName: movesNoName}, s.all())
 		}
 	case s.is(1, "operator", "family"):
 		s.functionObject("alter operator family", altersOperatorFamily)

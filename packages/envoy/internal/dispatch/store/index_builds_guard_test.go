@@ -1594,7 +1594,13 @@ func TestTheAllowListAdmitsExactlyItsEntries(t *testing.T) {
 // renames a composite type, a table, a domain or the element type of an array parameter, and makes
 // a new one under the old name, the catalog's overload stands under the new name, the pending
 // definition under the old name replaces none, and a call with a value of the renamed type runs the
-// catalog's body; a rename of a type of another name leaves the pending redefinition replacing it.
+// catalog's body. PostgreSQL gives an array type a free name, _ib_kd_1 where a type holds _ib_kd, so
+// a pending definition of a parameter whose own name starts with an underscore after a move of any
+// type name replaces none either, even where PostgreSQL replaces the catalog's. A rename of a type
+// of another name, a constraint added to the domain, which moves no name, and a redefinition of an
+// underscore-named parameter with no move between leave the pending redefinition replacing the
+// catalog's. Those rows are typeMoves, which the later-migrations rule's test reads too, each text
+// naming ib_kd the parameter's type and ib_ke another.
 func TestTheGuardFollowsCatalogAndPendingDefinitions(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1605,20 +1611,22 @@ func TestTheGuardFollowsCatalogAndPendingDefinitions(t *testing.T) {
 			"alter table ib_kt alter column n type text"
 	)
 	landedCopies := pgmigrate.AdmittedTexts{{Version: 200, Checksum: tokenChecksum(t, ibKCopies), Landed: true, Reason: "a landed text"}}
-	renamed := func(letter, label, create, rename, parameter string) []guardRow {
-		parameterOf := func(name string) string { return fmt.Sprintf(parameter, name) }
-		before := []string{fmt.Sprintf(create, "ib_kd"), fmt.Sprintf(create, "ib_ke"), "create function ib_k(x " + parameterOf("ib_kd") + ") " + ibKHarmless}
-		direct := []string{"create or replace function ib_k(x " + parameterOf("ib_kd") + ") returns void language plpgsql as $k$ begin create index if not exists things_k on things (n); end $k$"}
-		pending := func(moved string) string {
-			return fmt.Sprintf(rename, moved) + ";\n" + fmt.Sprintf(create, moved) + ";\ncreate or replace function ib_k(x " + parameterOf("ib_kd") + ") " + ibKHarmless
+	var moves []guardRow
+	for _, move := range typeMoves {
+		parameter := fmt.Sprintf(move.parameter, "ib_kd")
+		pending := "create or replace function ib_k(x " + parameter + ") " + ibKHarmless
+		if move.between != "" {
+			pending = fmt.Sprintf(move.between, "ib_kd", "ib_ke") + ";\n" + pending
 		}
-		return []guardRow{
-			{name: letter + " " + label + " renamed and made again, then a pending harmless overload of the new one beside the catalog's that builds",
-				before: before, direct: direct, pending: []string{pending("ib_kd"), "select ib_k(null::" + parameterOf("ib_kd_old") + ")"},
-				refused: []string{"a call of ib_k", "create index on things", pendingName(1), guardBeforeMerge + fixCalledBody}},
-			{name: letter + " control: " + label + " of another name renamed and made again, then a pending harmless redefinition of the catalog's that builds",
-				before: before, direct: direct, pending: []string{pending("ib_ke"), "select ib_k(null::" + parameterOf("ib_kd") + ")"}},
+		row := guardRow{name: move.name, before: []string{fmt.Sprintf(move.create, "ib_kd"), fmt.Sprintf(move.create, "ib_ke"), "create function ib_k(x " + parameter + ") " + ibKHarmless},
+			direct:  []string{"create or replace function ib_k(x " + parameter + ") returns void language plpgsql as $k$ begin create index if not exists things_k on things (n); end $k$"},
+			pending: []string{pending, "select ib_k(null::" + fmt.Sprintf(move.value, "ib_kd") + ")"}}
+		if move.replaces {
+			row.name = "control: " + row.name
+		} else {
+			row.refused = []string{"a call of ib_k", "create index on things", pendingName(1), guardBeforeMerge + fixCalledBody}
 		}
+		moves = append(moves, row)
 	}
 	const ibKdBuilding = `create or replace function ib_k(x ib_kd) returns void language plpgsql as $k$ begin create index if not exists things_k on things (n); end $k$`
 	var rows []guardRow
@@ -1677,12 +1685,7 @@ func TestTheGuardFollowsCatalogAndPendingDefinitions(t *testing.T) {
 			before: []string{"create type ib_kd as (a integer)", "create function ib_k(x ib_kd) " + ibKHarmless}, direct: []string{ibKdBuilding},
 			pending: []string{"alter type ib_kd rename to ib_old_kd; create type ib_kd2 as (a integer); create function ib_k(x ib_kd2) " + ibKHarmless, "select ib_k(null::ib_old_kd)"},
 			refused: []string{"a call of ib_k", "create index on things", pendingName(1), guardBeforeMerge + fixCalledBody}},
-	},
-		renamed("(i)", "a composite type", "create type %s as (a integer)", "alter type %[1]s rename to %[1]s_old", "%s"),
-		renamed("(j)", "a table's row type", "create table %s (a integer)", "alter table %[1]s rename to %[1]s_old", "%s"),
-		renamed("(k)", "a domain", "create domain %s as integer", "alter domain %[1]s rename to %[1]s_old", "%s"),
-		renamed("(l)", "the array type of a composite type", "create type %s as (a integer)", "alter type %[1]s rename to %[1]s_old", "%s[]"),
-	) {
+	}, moves) {
 		above := row
 		above.name, above.bound = row.name+", above the bound", guardEveryTable
 		rows = append(rows, row, above)
@@ -1801,6 +1804,9 @@ func TestARefusalAtAnySizeNamesItsFixBeforeTheMerge(t *testing.T) {
 			t.Parallel()
 			outcome := rig.run(t, row.guardRow)
 			outcome.check(t, row.guardRow)
+			if outcome.err == nil {
+				t.Fatalf("%s: the run applied, want its refusal", row.name)
+			}
 			if named := strings.Contains(outcome.err.Error(), "store.SupersededMigrations"); named != row.superseded {
 				t.Errorf("the refusal names store.SupersededMigrations: %v, want %v:\n%v", named, row.superseded, outcome.err)
 			}

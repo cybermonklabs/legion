@@ -161,18 +161,7 @@ func TestDefinedBelowKeepsTheOverloadOfEachTypeAQuotedNameLooksLike(t *testing.T
 				{Version: 10, Name: "0010_a.up.sql", SQL: "create or replace function ib_f(" + row.first + ") returns int language sql as $$ select 10 $$"},
 				{Version: 20, Name: "0020_b.up.sql", SQL: "create or replace function ib_f(" + row.second + ") returns int language sql as $$ select 20 $$"},
 			}
-			define := DefinedBelow(set, 30)
-			var bodies []string
-			for _, f := range define(RelationName{Name: "ib_f"}) {
-				bodies = append(bodies, strings.TrimSpace(f.Body))
-			}
-			if !slices.Equal(bodies, row.bodies) {
-				t.Fatalf("DefinedBelow gives the bodies %q for ib_f, want %q", bodies, row.bodies)
-			}
-			followed, err := FollowCalls([]RelationName{{Name: "ib_f"}}, define)
-			if err != nil || len(followed) != len(row.bodies) {
-				t.Fatalf("FollowCalls reads %d statements (%v), want one of each body of %q", len(followed), err, row.bodies)
-			}
+			requireDefinedBodies(t, set, 30, row.bodies)
 		})
 	}
 }
@@ -205,18 +194,7 @@ func TestDefinedBelowKeepsTheOverloadOfAPublicTypeUnderAPgCatalogNameAndOfEachTy
 				{Version: 10, Name: "0010_a.up.sql", SQL: "create or replace function ib_f(" + row.first + ") returns int language sql as $$ select 10 $$"},
 				{Version: 20, Name: "0020_b.up.sql", SQL: "create or replace function ib_f(" + row.second + ") returns int language sql as $$ select 20 $$"},
 			}
-			define := DefinedBelow(set, 30)
-			var bodies []string
-			for _, f := range define(RelationName{Name: "ib_f"}) {
-				bodies = append(bodies, strings.TrimSpace(f.Body))
-			}
-			if !slices.Equal(bodies, row.bodies) {
-				t.Fatalf("DefinedBelow gives the bodies %q for ib_f, want %q", bodies, row.bodies)
-			}
-			followed, err := FollowCalls([]RelationName{{Name: "ib_f"}}, define)
-			if err != nil || len(followed) != len(row.bodies) {
-				t.Fatalf("FollowCalls reads %d statements (%v), want one of each body of %q", len(followed), err, row.bodies)
-			}
+			requireDefinedBodies(t, set, 30, row.bodies)
 		})
 	}
 }
@@ -227,9 +205,12 @@ func TestDefinedBelowKeepsTheOverloadOfAPublicTypeUnderAPgCatalogNameAndOfEachTy
 // search_path held a type of that name, and the name a rename or a drop frees. After such a move of
 // a name a definition's Args writes, or of the name of its array type, or of a name a placeholder
 // stands for, the definition replaces no earlier one of the same Args, and no later one replaces it:
-// DefinedBelow gives every such body, and FollowCalls reads each. A move of another name, a move of
-// the name in another schema, a move before the first definition, and a move of any name beside a
-// function of no parameters leave the later definition replacing the earlier.
+// DefinedBelow gives every such body, and FollowCalls reads each. PostgreSQL gives a type's array a
+// free name, _ib_d_1 where _ib_d is taken, so after a move of any type name the same holds for a
+// type whose own name starts with an underscore. A move of another name, a move of the name in
+// another schema, a move before the first definition, a move of any name beside a function of no
+// parameters, and an alter domain of a constraint, the default, not null or the owner leave the
+// later definition replacing the earlier.
 func TestDefinedBelowKeepsEachOverloadOfATypeNameAMoveMadeDenoteAnotherType(t *testing.T) {
 	t.Parallel()
 	define := func(parameters, body string) string {
@@ -270,11 +251,32 @@ func TestDefinedBelowKeepsEachOverloadOfATypeNameAMoveMadeDenoteAnotherType(t *t
 		{"a table an execute template names with a placeholder made", around("ib_d", "do $$ begin execute format('create table %I (a integer)', 'ib_e'); end $$"), both},
 		{"a third definition after the move", []string{define("ib_d", "10"), "alter type ib_d rename to ib_d_old; create type ib_d as (a integer)", define("ib_d", "20"), define("ib_d", "30")},
 			[]string{"select 10", "select 20", "select 30"}},
+		{"a domain moved to another schema", around("ib_d", "alter domain ib_d set schema ib_s"), both},
+		{"an alter domain of a subcommand the reader does not know", around("ib_d", "alter domain ib_d frobnicate"), both},
+		{"the array type PostgreSQL names _ib_d_1 where _ib_d is taken, its type renamed and made again",
+			[]string{"create type _ib_d as (a integer); create type ib_d as (a integer)", define("_ib_d_1", "10"), "alter type ib_d rename to ib_d_old; create type ib_d as (a integer)", define("_ib_d_1", "20")}, both},
+		{"an underscore-named type, beside another type renamed and made again", around("_ib_u", "alter type ib_e rename to ib_e_old; create type ib_e as (a integer)"), both},
+		{"an array of an underscore-named type, beside a table made", around("_ib_u[]", "create table ib_e (a integer)"), both},
+		{"an underscore-named type of another schema, beside a domain dropped", around("ib_s._ib_u", "drop domain ib_e"), both},
+		{"a quoted name that starts with an underscore, beside a view made", around(`"_Ib U"`, "create view ib_e as select 1 as a"), both},
 		{"control: another type renamed and made again", around("ib_d", "alter type ib_e rename to ib_e_old; create type ib_e as (a integer)"), later},
 		{"control: the type of another schema renamed", around("ib_d", "alter type ib_s.ib_d rename to ib_d_old"), later},
 		{"control: the type made before the first definition", []string{"create type ib_d as (a integer)", define("ib_d", "10"), define("ib_d", "20")}, later},
 		{"control: a quoted name that holds the moved name and a comma", around(`"ib_d, x"`, "alter type ib_d rename to ib_d_old; create type ib_d as (a integer)"), later},
 		{"control: a function of no parameters, beside a table a placeholder names", around("", "do $$ begin execute format('create table %I (a integer)', 'ib_e'); end $$"), later},
+		{"control: an underscore-named type redefined with no move between", around("_ib_u", "select 1"), later},
+		{"control: an underscore-named type, beside a move before the first definition", []string{"create type ib_e as (a integer)", define("_ib_u", "10"), define("_ib_u", "20")}, later},
+		{"control: an underscore-named schema, the type's own name not", around("_ib_s.ib_d", "alter type ib_e rename to ib_e_old; create type ib_e as (a integer)"), later},
+		{"control: a quoted name that starts with a quote, then an underscore", around(`"""_ib"`, "alter type ib_e rename to ib_e_old; create type ib_e as (a integer)"), later},
+		{"control: a constraint added to a domain", around("ib_d", "alter domain ib_d add constraint ib_d_positive check (value > 0)"), later},
+		{"control: a constraint of a domain dropped", around("ib_d", "alter domain ib_d drop constraint if exists ib_d_positive"), later},
+		{"control: a constraint of a domain validated", around("ib_d", "alter domain ib_d validate constraint ib_d_positive"), later},
+		{"control: a constraint of a domain renamed", around("ib_d", "alter domain ib_d rename constraint ib_d_positive to ib_d_above"), later},
+		{"control: a domain's default set", around("ib_d", "alter domain ib_d set default 1"), later},
+		{"control: a domain's default dropped", around("ib_d", "alter domain ib_d drop default"), later},
+		{"control: a domain set not null", around("ib_d", "alter domain ib_d set not null"), later},
+		{"control: a domain's not null dropped", around("ib_d", "alter domain ib_d drop not null"), later},
+		{"control: a domain's owner changed", around("ib_d", "alter domain ib_d owner to current_user"), later},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -282,18 +284,23 @@ func TestDefinedBelowKeepsEachOverloadOfATypeNameAMoveMadeDenoteAnotherType(t *t
 			for i, sql := range row.migrations {
 				set = append(set, Migration{Version: 10 * (i + 1), Name: fmt.Sprintf("%04d_m.up.sql", 10*(i+1)), SQL: sql})
 			}
-			define := DefinedBelow(set, 1000)
-			var bodies []string
-			for _, f := range define(RelationName{Name: "ib_f"}) {
-				bodies = append(bodies, strings.TrimSpace(f.Body))
-			}
-			if !slices.Equal(bodies, row.bodies) {
-				t.Fatalf("DefinedBelow gives the bodies %q for ib_f, want %q", bodies, row.bodies)
-			}
-			followed, err := FollowCalls([]RelationName{{Name: "ib_f"}}, define)
-			if err != nil || len(followed) != len(row.bodies) {
-				t.Fatalf("FollowCalls reads %d statements (%v), want one of each body of %q", len(followed), err, row.bodies)
-			}
+			requireDefinedBodies(t, set, 1000, row.bodies)
 		})
+	}
+}
+
+func requireDefinedBodies(t *testing.T, set []Migration, version int, want []string) {
+	t.Helper()
+	define := DefinedBelow(set, version)
+	var bodies []string
+	for _, f := range define(RelationName{Name: "ib_f"}) {
+		bodies = append(bodies, strings.TrimSpace(f.Body))
+	}
+	if !slices.Equal(bodies, want) {
+		t.Fatalf("DefinedBelow gives the bodies %q for ib_f, want %q", bodies, want)
+	}
+	followed, err := FollowCalls([]RelationName{{Name: "ib_f"}}, define)
+	if err != nil || len(followed) != len(want) {
+		t.Fatalf("FollowCalls reads %d statements (%v), want one of each body of %q", len(followed), err, want)
 	}
 }
