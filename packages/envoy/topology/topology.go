@@ -204,10 +204,24 @@ type Store struct {
 	// it, since a listener build that updates the stream with nats.go's StreamConfig turns it off;
 	// the held streams update turns it on, and Check reports a stream without it as owed.
 	AllowBatched bool
-	// HeldSubjects are subjects of Stream's that only the held streams update adds to the stream:
-	// Apply makes and updates the stream without each one the stream does not hold, and keeps each
-	// one it holds, and Check reports one the stream lacks as owed.
+	// HeldSubjects are the keyed lanes of Stream's, subjects that only the held streams update adds
+	// to the stream, with the stack's lane key set: Apply makes and updates the stream without each
+	// one the stream does not hold, and keeps each one it holds, and Check reports one the stream
+	// lacks as owed.
 	HeldSubjects []string
+	// CreateOnlySubjects are captures of Stream's that a create of the stream carries but that only
+	// the held streams update adds to an existing stream: Apply makes the stream with them and keeps
+	// each one it holds, and refuses one an existing stream lacks, which Check reports as a
+	// difference.
+	CreateOnlySubjects []string
+	// Reserved is whether the row is one the topology Job holds until its stack's cut,
+	// ENVOY_MAILBOXES' or ENVOY_NOTIFICATIONS': under the hold, an apply sends no create or update
+	// of its store or of its consumers, and makes only each declared consumer the store lacks.
+	Reserved bool
+	// Copied is whether the row's bucket is one a listener copies (internal/bus.CopiedBuckets): no
+	// apply makes it, since a bucket made again empty loses each write a listener acknowledged; an
+	// apply adopts one the hub holds and reports a missing one.
+	Copied bool
 
 	stamps map[string]string
 }

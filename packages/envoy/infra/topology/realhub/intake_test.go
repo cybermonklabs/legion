@@ -2,6 +2,7 @@ package realhub_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -91,10 +92,21 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 		require.NoError(t, err)
 	}
 	require.NoError(t, admin.Flush())
-	noWrites := func(t *testing.T) {
+	const probe = "$JS.API.STREAM.CREATE." + topology.CIEventsStream
+	takeWrites := func(t *testing.T) []string {
 		t.Helper()
 		require.NoError(t, admin.Flush())
-		require.Empty(t, writes)
+		var subjects []string
+		for len(writes) > 0 {
+			if msg := <-writes; msg.Subject != probe || json.Valid(msg.Data) {
+				subjects = append(subjects, msg.Subject)
+			}
+		}
+		return subjects
+	}
+	noWrites := func(t *testing.T) {
+		t.Helper()
+		require.Empty(t, takeWrites(t))
 	}
 	for _, row := range []struct{ name, token, refusal string }{
 		{"unlisted identity", mint(googleUnlisted, intakeAudience, signing), "Authorization Violation"},
@@ -115,11 +127,7 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 	}
 	apply(writerToken).wantBesideOwed(t, 0, madeLines()...)
 	h.settle(t)
-	require.NoError(t, admin.Flush())
-	require.Len(t, writes, len(madeLines()), "watch must see the first apply's writes")
-	for len(writes) > 0 {
-		<-writes
-	}
+	require.Len(t, takeWrites(t), len(madeLines()), "watch must see the first apply's writes")
 	apply(writerToken).wantBesideOwed(t, 0)
 	noWrites(t)
 

@@ -16,6 +16,7 @@ func rowsINFRA7051() []Store {
 			Writer:    "every listener's role lane (internal/store)",
 			WriteRule: "one key per role holding its claim, the holder session, replaced on a takeover; the role's marker is purged (INFRA-7051)",
 			BackedUp:  true,
+			Copied:    true,
 			Measured:  &MeasuredStore{Bytes: 6_170_137, Subjects: 36_067, EvaluatedAt: measuredAt},
 			Source:    "dispatch://INFRA-7052/spec#b-storage-bytes over testdata/measured-2026-12-10.json: ⌈10 × 6,170,137 B ÷ 0.7⌉ = 84.06 MiB, so 85 MiB",
 		},

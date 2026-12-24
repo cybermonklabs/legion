@@ -1373,8 +1373,9 @@ const TopologyInbox = ReplyRoot + "._topology"
 // lists are built from that table (topology.Declared), so a store reaches the grant only through a
 // row of it. Publish, in order: JetStream's account info; then, for each declared store, the info,
 // create and update of its stream by the exact name: KV_<bucket> for key-value and OBJ_<bucket>
-// for object stores (topology.Store.Name). After each store, it lists the calls of its declared consumers
-// (declaredConsumerCalls). It names no wildcard over a stream or a consumer.
+// for object stores (topology.Store.Name), with no create of a bucket a listener copies
+// (topology.Store.Copied), which only the operator makes. After each store, it lists the calls of
+// its declared consumers (declaredConsumerCalls). It names no wildcard over a stream or a consumer.
 //
 // What its names do not hold back. A stream create or update carries a configuration of the
 // caller's choosing, and a source or a republish in it can read any stream of the account (the
@@ -1393,11 +1394,11 @@ func Topology() Permissions {
 	publish := []string{jsAPI + "INFO"}
 	for _, store := range topology.Declared() {
 		stream := store.Name()
-		publish = append(publish,
-			jsAPI+"STREAM.INFO."+stream,
-			jsAPI+"STREAM.CREATE."+stream,
-			jsAPI+"STREAM.UPDATE."+stream,
-		)
+		publish = append(publish, jsAPI+"STREAM.INFO."+stream)
+		if !store.Copied {
+			publish = append(publish, jsAPI+"STREAM.CREATE."+stream)
+		}
+		publish = append(publish, jsAPI+"STREAM.UPDATE."+stream)
 		publish = append(publish, declaredConsumerCalls(store)...)
 	}
 	return Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}}

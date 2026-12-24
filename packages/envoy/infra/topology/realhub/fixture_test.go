@@ -45,6 +45,19 @@ var (
 	receiverPath = flag.String("envoy-intake-receiver", "", "Bazel data path of envoy-intake-receiver")
 )
 
+// TestMain runs every test, and each envoy-infra it starts, under the pod input with which apply
+// applies every row with the pre-cut grant, as on a stack with no callout under
+// ENVOY_TOPOLOGY_HOLD=off.
+func TestMain(m *testing.M) {
+	for _, setting := range [][2]string{{"ENVOY_TOPOLOGY_CUT_STATE", "unset"}, {"ENVOY_TOPOLOGY_HOLD", "off"}} {
+		if err := os.Setenv(setting[0], setting[1]); err != nil {
+			fmt.Fprintf(os.Stderr, "set %s: %v\n", setting[0], err)
+			os.Exit(1)
+		}
+	}
+	os.Exit(m.Run())
+}
+
 type binaries struct{ server, infra, callout string }
 
 func bazelBinary(t *testing.T, flagName, path string) string {
@@ -218,7 +231,20 @@ cluster {
 	})
 	require.NoError(t, err, "start three external nats-server processes")
 	h.awaitCluster(t)
+	h.makeCopiedBuckets(t)
 	return h
+}
+
+// makeCopiedBuckets makes each bucket a listener copies with its row's configuration, as the
+// operator's buckets create does before a stack's first apply, since apply makes none.
+func (h *hub) makeCopiedBuckets(t *testing.T) {
+	t.Helper()
+	admin := h.open(t, user("admin"))
+	for _, store := range topology.Declared() {
+		if store.Copied {
+			admin.api(t, jsAPI+"STREAM.CREATE."+store.Name(), store.CreateConfig(), nil)
+		}
+	}
 }
 
 func account(kind string) string { return "system:serviceaccount:realhub:" + kind }
@@ -783,7 +809,7 @@ func (got result) wantBesideOwed(t *testing.T, exit int, lines ...string) {
 func madeLines() []string {
 	var made []string
 	for _, store := range topology.Declared() {
-		if store.Unresolved() {
+		if store.Unresolved() || store.Copied {
 			continue
 		}
 		made = append(made, "made stream "+store.Name())
