@@ -490,6 +490,7 @@ The suite contains twelve same-build dashboard shards (`e2e_multiprocess_dashboa
 three previous-release web app shards (`e2e_multiprocess_two_builds_1` through
 `e2e_multiprocess_two_builds_3`). Each target uses the declared Chromium and starts its own PostgreSQL
 from Bazel's declared binaries. The dashboard targets set up the disk stall the read-mark row needs.
+Each target in this suite and `e2e_cross_build_previous` reserves four CPUs for PostgreSQL, the two Dispatch servers, and Chromium.
 
 To run the disk-stall case outside Bazel, point the harness at a local PostgreSQL installation:
 

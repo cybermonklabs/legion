@@ -1204,7 +1204,7 @@ _MULTIPROCESS_PHASES = [
         env_inherit = _SEALED_BROWSER_ENV,
         overlay = API_GENERATED,
         tags = [
-            "cpu:2",
+            "cpu:4",
             "x86_64",
         ],
         tools = _HOST_BROWSER_TOOLS + ["cc"],
@@ -1271,7 +1271,7 @@ bun_script_test(
     env_inherit = _SEALED_BROWSER_ENV,
     overlay = API_GENERATED,
     tags = [
-        "cpu:2",
+        "cpu:4",
         "release-comparison",
         "x86_64",
     ],
