@@ -838,6 +838,7 @@ GROUPS = [
         "TestALateTakeoverRecordWriteIsRefusedOverAWriteOrARemovalMadeAfterItsRead",
         "TestALaterStepThatFailsAfterItsConnectGotInNamesNoCredential",
         "TestALegionRegistryRecordThatDoesNotDecodeIsAServerError",
+        "TestAListenerStartedWithTheHostRoleAcknowledgesAnAgentWakeUnderAProjectPublishDeny",
         "TestAListenerStartedWithTheHostRoleStoresARouteWakeOnTheSharedSubjectAlone",
         "TestAListenerStartsAndServesWithTheKnownSessionBucketMissing",
         "TestAListenerThatCannotOpenItsSessionConsumersEndsItsStart",
