@@ -112,6 +112,7 @@ go_test(
         "workflowcore_test.go",
         "write_move_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/corerun/workflowcore/workflowcore_test.tsv",
     embed = [":workflowcore"],
     services = ["postgres"],
     tags = ["x86_64"],  # keep
@@ -143,5 +144,4 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/corerun/workflowcore/workflowcore_test.tsv",
 )

@@ -21,6 +21,7 @@ go_library(
 
 go_test(
     name = "issuetree_test",
+    size = "small",
     srcs = [
         "fixtures_test.go",
         "page_test.go",
