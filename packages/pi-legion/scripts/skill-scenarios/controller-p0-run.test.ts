@@ -553,8 +553,7 @@ seed_ts controller-p0 "$R/fixture.json" W012345678
 x=$(jq -er '.issues[] | select(.part == "x") | .key' "$R/fixture.json")
 plan=$(jq -er '.issues[] | select(.part == "plan") | .key' "$R/fixture.json")
 slug=$(jq -er .planSlug "$R/fixture.json")
-start_process proxy bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" --writes "$S/dispatch-token" "$R/dispatch-writes.jsonl"
-await_start proxy "$proxy_pid" 60 'the writes proxy to listen' grep -q '^listening on ' "$R/logs/proxy.log"
+start_listening proxy 60 'the writes proxy to listen' '^listening on ' bun "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$R/dispatch-proxy.jsonl" --writes "$S/dispatch-token" "$R/dispatch-writes.jsonl"
 proxy_url=$(sed -n 's|^listening on ||p' "$R/logs/proxy.log")
 run_dispatch() {
   env -u DISPATCH_TOKEN_BROKER DISPATCH_URL="$proxy_url" DISPATCH_TOKEN_FILE="$S/dispatch-token" DISPATCH_HOST=omp DISPATCH_SESSION_ID=rig-fixture-capture bun "$root/packages/envoy-client/bin/dispatch.ts" "$@"
@@ -689,6 +688,8 @@ done`,
           "start_listener",
           "listener_up",
           "listener_answers",
+          "announced",
+          "start_listening",
           "start_dispatch",
           "start_broker",
           "lock_services",

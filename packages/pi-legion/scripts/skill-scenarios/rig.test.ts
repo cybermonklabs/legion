@@ -718,6 +718,52 @@ test("label-texts.sh takes the rig's key of the prebuilt checkout's tree, and it
   });
 });
 
+test("start_listening returns on the service's own line, keeps its whole output in its log, and fails at once when the service exits first", () => {
+  const dir = freshDir("start-listening");
+  mkdirSync(path.join(dir, "logs"));
+  const bin = path.join(dir, "bin");
+  mkdirSync(bin);
+  const sleeps = path.join(dir, "sleeps");
+  const sleep = Bun.which("sleep", { PATH: callerPath });
+  if (sleep === null) throw new Error("the sleep wrapper needs a sleep on PATH");
+  writeFileSync(
+    path.join(bin, "sleep"),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >>${JSON.stringify(sleeps)}\nexec ${JSON.stringify(sleep)} "$@"\n`,
+    { mode: 0o755 }
+  );
+  const started = (service: string) =>
+    bash(
+      [
+        "set -euo pipefail",
+        "root=$1 evidence=$2 work=$2 timeout_hook=",
+        '. "$root/scripts/e2e/lib/rig.sh"',
+        ...["fail", "note", "announced", "start_listening"].map(fn),
+        `start_listening svc 30 "the service to listen" '^listening on ' bash -c ${JSON.stringify(service)}`,
+        "echo listening",
+        "wait",
+      ].join("\n"),
+      [root, dir],
+      { PATH: `${bin}:${callerPath}` }
+    );
+  const held =
+    'mkfifo "$0.held" && exec 3<>"$0.held" && read -r -t 1 -u 3 || :; echo before; echo "listening on http://127.0.0.1:7"; echo after';
+  expect(started(held.replaceAll("$0", path.join(dir, "svc")))).toEqual({
+    code: 0,
+    stdout: "listening\n",
+    stderr: "",
+  });
+  expect(readFileSync(path.join(dir, "logs/svc.log"), "utf8")).toBe(
+    "before\nlistening on http://127.0.0.1:7\nafter\n"
+  );
+  expect(existsSync(sleeps)).toBe(false);
+  const failed = started("echo broken; exit 3");
+  expect({ code: failed.code, refusal: failed.stderr.trimEnd().split("\n").at(-1) }).toEqual({
+    code: 1,
+    refusal: `skill-scenarios: the service to listen: the process exited; see ${dir}/logs/svc.log`,
+  });
+  expect(readFileSync(path.join(dir, "logs/svc.log"), "utf8")).toContain("broken\n");
+});
+
 test("services_down frees the NATS address lease after services_up returns", () => {
   checkRigPrograms();
   checkPrebuiltConnections();
@@ -3464,8 +3510,7 @@ rig_omp() {
   [ "$*" = 'fixture-pin fixture-digest' ] || return 2
   printf '%s\n' "$R/omp"
 }
-start_process() { printf 'listening on http://127.0.0.1:19000\n' >"$evidence/logs/$1.log"; }
-await_start() { :; }
+start_listening() { printf 'listening on http://127.0.0.1:19000\n' >"$evidence/logs/$1.log"; }
 base_env() {
   local profile_dir="$R/home/.omp/profiles/$profile"
   mkdir -p "$profile_dir" "$R/tmp"

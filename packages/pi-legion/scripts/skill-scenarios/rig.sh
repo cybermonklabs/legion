@@ -1551,6 +1551,39 @@ listener_answers() {
     curl -fsS -o /dev/null -H @- "http://127.0.0.1:$envoy_port/v1/sessions"
 }
 
+announced() {
+  local fifo=$1
+  shift
+  exec "$@" >"$fifo" 2>&1
+}
+
+# start_listening <name> <limit> <what> <pattern> <command>...: start_process, then wait for the
+# command's output to print a line matching the pattern. The rig reads that output through a fifo,
+# so the line itself wakes it, writes each line to the process's log, and hands the rest to cat.
+start_listening() {
+  local name=$1 limit=$2 what=$3 pattern=$4 log fifo out line status end
+  shift 4
+  log=$evidence/logs/$name.log
+  fifo=$evidence/logs/.$name.out
+  rm -f -- "$fifo"
+  mkfifo -m 0600 "$fifo"
+  start_process "$name" announced "$fifo" "$@"
+  exec {out}<"$fifo"
+  rm -f -- "$fifo"
+  end=$((SECONDS + limit))
+  while :; do
+    [ "$SECONDS" -lt "$end" ] || fail "timed out after ${limit}s waiting for $what"
+    status=0
+    IFS= read -r -t "$((end - SECONDS))" -u "$out" line || status=$?
+    [ "$status" -le 128 ] || continue
+    [ -z "$line" ] || printf '%s\n' "$line" >>"$log"
+    [ "$status" = 0 ] || fail "$what: the process exited; see $log"
+    [[ ! $line =~ $pattern ]] || break
+  done
+  cat <&"$out" >>"$log" &
+  exec {out}<&-
+}
+
 start_dispatch() {
   local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log port=1
   local listener token_file nats driver binary server
@@ -1581,9 +1614,8 @@ start_dispatch() {
   start_broker
   DATABASE_URL=$url FAKE_ENVOY_PORT=$port FAKE_GITHUB_PORT=1 FAKE_BROKER_PORT=$broker_port \
     DISPATCH_E2E_SERVER_BIN="$server" \
-    start_process dispatch bash "$checkout/packages/dispatch/e2e/run-server.sh"
-  await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
-    report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:'
+    start_listening dispatch "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to report its port" \
+    'msg="dispatch: listening" addr=127\.0\.0\.1:[0-9]' bash "$checkout/packages/dispatch/e2e/run-server.sh"
   dispatch_port=$(report_port "$log" 'msg="dispatch: listening" addr=127\.0\.0\.1:')
   await_start dispatch "$dispatch_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "Dispatch to answer /api/v1/whoami" \
     curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "http://127.0.0.1:$dispatch_port/api/v1/whoami"
@@ -1592,9 +1624,8 @@ start_dispatch() {
 start_broker() {
   local log=$evidence/logs/broker.log
   : >"$log"
-  FAKE_BROKER_PORT='' start_process broker "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
-  await_start broker "$broker_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the fake broker to report its port" \
-    report_port "$log" 'fake broker listener on 127\.0\.0\.1:'
+  FAKE_BROKER_PORT='' start_listening broker "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the fake broker to report its port" \
+    'fake broker listener on 127\.0\.0\.1:[0-9]' "$bun_bin" "$root/packages/dispatch/e2e/fake-broker.ts"
   broker_port=$(report_port "$log" 'fake broker listener on 127\.0\.0\.1:')
 }
 
@@ -2643,8 +2674,8 @@ owner_daemon() {
   mkdir -p "$R/secrets"
   chmod 0700 "$R/secrets"
   (umask 077 && openssl rand -hex 16 >"$R/secrets/boot")
-  start_process daemon "$bun_bin" "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$@" --wake "$R/rpc.wake"
-  await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
+  start_listening daemon "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" '^listening on ' \
+    "$bun_bin" "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$@" --wake "$R/rpc.wake"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
 }
 
@@ -2697,8 +2728,8 @@ pod_standins() {
 
 route_scored_model() {
   if grep -qxF "model $model_standin" "$maps/built-from/$1"; then
-    start_process model "$bun_bin" "$here/model-standin.ts" "$evidence/model-standin.jsonl"
-    await_start model "$model_pid" "$2" "the model stand-in to listen" grep -q '^listening on ' "$evidence/logs/model.log"
+    start_listening model "$2" "the model stand-in to listen" '^listening on ' \
+      "$bun_bin" "$here/model-standin.ts" "$evidence/model-standin.jsonl"
     route_model_standin "$R/home" "$profile" "$(sed -n 's|^listening on ||p' "$evidence/logs/model.log")"
   fi
 }
@@ -2722,8 +2753,8 @@ scored_session() {
     "$(jq -r .repository "$texts/world-request.json")" "$(jq -r .defaultBranch "$texts/world-request.json")" "${phase[@]}" \
     --tree "$tree_root" --issues "$texts/issues.json" --label "$co" --dispatch "http://127.0.0.1:$dispatch_port" "$work/services/dispatch-token"
   [ ! -f "$R/plans-answer.json" ] || plans=(--plans "$R/plans-answer.json" "$project")
-  start_process proxy "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" "${plans[@]}"
-  await_start proxy "$proxy_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Dispatch proxy to listen" grep -q '^listening on ' "$evidence/logs/proxy.log"
+  start_listening proxy "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Dispatch proxy to listen" '^listening on ' \
+    "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" "${plans[@]}"
   base_env "$R/bin" "$R/tmp"
   standins
   pod_standins
@@ -2787,13 +2818,13 @@ controller_session() {
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"
   (umask 077 && mkdir "$R/secrets" && openssl rand -hex 16 >"$R/secrets/boot")
-  start_process daemon "$bun_bin" "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$project" controller --label "$co" \
+  start_listening daemon "$timeout_seconds" "the daemon stand-in to listen" '^listening on ' \
+    "$bun_bin" "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$R/secrets/boot" "$project" controller --label "$co" \
     --notices "$R/texts/launch-answer.json" --wake "$R/rpc.wake"
-  await_start daemon "$daemon_pid" "$timeout_seconds" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
-  start_process proxy "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
+  start_listening proxy "$timeout_seconds" "the Dispatch proxy to listen" '^listening on ' \
+    "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
     --writes "$work/services/dispatch-token" "$R/dispatch-writes.jsonl"
-  await_start proxy "$proxy_pid" "$timeout_seconds" "the Dispatch proxy to listen" grep -q '^listening on ' "$evidence/logs/proxy.log"
   base_env "$R/bin" "$R/tmp"
   standins controller
   pod_standins credentials
