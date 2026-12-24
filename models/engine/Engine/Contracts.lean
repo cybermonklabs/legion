@@ -927,8 +927,27 @@ def DeferredDepartureWait {rules : Rules} (r : Runner rules) (b : Boundary) (n d
         Seen r cleared (.base (.engine (.engine (.wakePersonWait key.issue)))) ∧
         (world (r.state (cleared + 1))).daemon.personWaits key.issue = none) ∧
     WaitDeliveryDebt r b (accepted + 1) key duty
-/-- Actual loss of a live reader before its first read of this duty keeps
-the same debt and clock with its replacement or its admitted person wait. -/
+
+/-- The first conclusion of the drain that lost the reader can restore
+native start responsibility for the same open duty. -/
+def DepartedDutyOwedAtNativeInstall {rules : Rules} (r : Runner rules) (n departed : Nat)
+    (key : EscalationKey) (duty : DutyId) : Prop :=
+  ∃ fence settled old res owner target abort,
+    fence < departed ∧ departed ≤ settled ∧
+    IssueFenceAt r key.issue old fence owner target ∧
+    CutoverRunAt (r.state fence) key old res ∧
+    (∀ k, fence < k → k ≤ settled →
+      CutoverRunAt (r.state k) key (old + 1) res ∧ IssueDrainPhase (r.state k) key.issue owner target ∧
+      ((r.state k).native.drain.ledger (timed (r.state k)) key.issue).epoch = old + 1) ∧
+    CutoverConclusion r settled key.issue (old + 1) owner target abort ∧
+    (if abort then owner else target) = .a2 ∧
+    CutoverRunAt (r.state (settled + 1)) key (if abort then old + 2 else old + 1) res ∧
+    (∀ k, departed < k → k ≤ settled + 1 →
+      DutyOpen (r.state k) key duty ∧ DutyClock (r.state k) duty = DutyClock (r.state n) duty) ∧
+    ArchitectOwed (r.state (settled + 1)) key
+
+/-- The exact debt and clock survive loss of the reader, with an immediate
+successor, a later admitted wait, or native start responsibility at install. -/
 def DepartedDutyAt {rules : Rules} (r : Runner rules) (b : Boundary) (n m : Nat)
     (key : EscalationKey) (duty : DutyId) (attempt : SessionId) : Prop :=
   ReaderDepartsAt (r.state m) (r.state (m + 1)) key attempt ∧
@@ -938,7 +957,7 @@ def DepartedDutyAt {rules : Rules} (r : Runner rules) (b : Boundary) (n m : Nat)
       (∃ fresh, fresh ≠ attempt ∧ (world (r.state (m + 1))).currentArchitect key fresh) ∨
       ∃ ask, RegisteredWait (r.state (m + 1)) key ask ∧ (world (r.state (m + 1))).dispatch.personAnswers ask = none ∧
         (fleet (r.state (m + 1))).hasAdmittedSlot key ∧ WaitDeliveryDebt r b (m + 1) key duty) ∨
-    DeferredDepartureWait r b n m key duty)
+    DeferredDepartureWait r b n m key duty ∨ DepartedDutyOwedAtNativeInstall r n m key duty)
 
 def DepartedDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) (duty : DutyId) (attempt : SessionId) : Prop :=

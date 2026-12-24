@@ -1403,7 +1403,7 @@ private theorem waitSixDebt (merge : OpaqueMerge.State) :
 private theorem deferredAtReverse (merge : OpaqueMerge.State) :
     DepartedDuty (reverseRun merge) (project (reverseRun merge) (reverseInputs merge)) 28 root (.work 9) 3 := by
   refine ⟨28, Nat.le_refl _, ⟨⟨rfl, rfl⟩, noReaderAfterDeparture merge 29 (by decide) 3⟩,
-    ?_, (rootAndOpenWorkPersist merge 29 (by decide)).1, rfl, Or.inr ?_⟩
+    ?_, (rootAndOpenWorkPersist merge 29 (by decide)).1, rfl, Or.inr (Or.inl ?_)⟩
   · intro h lower upper read
     have eq : h = 28 := by omega
     subst h
@@ -2864,54 +2864,9 @@ private theorem noWaitNoWorkEvents (merge : OpaqueMerge.State) (n : Nat) :
   rcases noWaitLaterEvents merge n (by omega) with ⟨_, eq⟩ | eq | ⟨_, eq⟩ | ⟨_, eq⟩ <;>
     rw [eq] <;> exact ⟨(fun _ bad => by cases bad), (fun _ _ bad => by cases bad)⟩
 
-private theorem noWaitNoDeparture (merge : OpaqueMerge.State) :
-    ¬ DepartedDuty (noWaitRun merge) (project (noWaitRun merge) (noWaitInputs merge)) 28 root (.work 9) 3 := by
-  rintro ⟨leave, after, gone, unread, opened, clock, immediate | deferred⟩
-  all_goals
-    have eq : leave = 28 := by
-      apply Classical.byContradiction
-      intro later
-      exact noWaitReaderLost merge leave (by omega) 3 gone.1
-    subst leave
-  · rcases immediate with owes | ⟨fresh, _, running⟩ | ⟨askId, registered, unanswered, _, _⟩
-    · obtain ⟨_, _, _, _, active, _⟩ := owes.2.2
-      cases active
-    · exact noWaitReaderLost merge 29 (by decide) fresh running
-    · obtain ⟨_, _, _, _, saved, _⟩ := registered
-      have same : askId = 5 := (Option.some.inj saved).symm
-      subst askId
-      cases unanswered
-  · obtain ⟨edge, after, _, _, selected, _⟩ := deferred
-    by_cases early : edge < 31
-    · have exactCut : edge = 29 ∨ edge = 30 := by omega
-      rcases exactCut with rfl | rfl <;> cases selected
-    · rcases noWaitLaterEvents merge edge (by omega) with ⟨_, eq⟩ | eq | ⟨_, eq⟩ | ⟨_, eq⟩ <;>
-        unfold Seen at selected <;> rw [eq] at selected <;> cases selected
-
-private theorem noWaitNoLate (merge : OpaqueMerge.State) :
-    ¬ LateDutyCutover (noWaitRun merge) (project (noWaitRun merge) (noWaitInputs merge)) 28 root (.work 9) := by
-  rintro ⟨old, fence, source, settled, _, _, _, owner, target, ordered, earlier, endAt, exactFence, _, _,
-    _, _, absentBefore, _, window, _⟩
-  rcases (noWaitOnlyFence merge exactFence.2.2).2 with rfl | rfl
-  · have active := exactFence.1
-    have same : owner = .a2 := by cases active; rfl
-    subst owner
-    have phase := (window 28 (by decide) endAt).2.1
-    cases phase
-  · have actual : source = 27 := by omega
-    subst source
-    cases absentBefore
-
-private theorem noWaitNoCarry (merge : OpaqueMerge.State) :
-    ¬ LegacyCarriedDuty (noWaitRun merge) (project (noWaitRun merge) (noWaitInputs merge)) 28 root (.work 9) := by
-  rintro ⟨fence, _, old, _, _, _, _, _, exactFence, _, snapshot, _⟩
-  rcases (noWaitOnlyFence merge exactFence.2.2).2 with rfl | rfl
-  · have zero : old = 0 := exactFence.2.1.symm
-    subst old
-    cases snapshot
-  · cases exactFence.1
-
-theorem reverseFinishWithoutWaitRefutesLiveDelivery (merge : OpaqueMerge.State) :
+/-- After the reader leaves during the reverse drain, A2 installs with
+the same duty and reservation and owes its next architect. No wait is accepted. -/
+theorem reverseFinishWithoutWaitWitnessesInstalledDeparture (merge : OpaqueMerge.State) :
     let r := noWaitRun merge
     let input := noWaitInputs merge
     Boots r ∧ CausalInputs r input ∧ Temporal r ∧ R9ARecovery.AdmittedFenceCoverage r ∧
@@ -2929,7 +2884,7 @@ theorem reverseFinishWithoutWaitRefutesLiveDelivery (merge : OpaqueMerge.State) 
       CutoverRunAt (r.state (settled+1)) root (old+1) res ∧
       (timed (r.state (settled+1))).current root ∧
       (res.route = .alreadyWorking ∨ ∃ grant, (fleet (r.state (settled+1))).grantReplies res.id = some (.committed grant))) ∧
-    ¬ LiveDelivery r (project r input) := by
+    DepartedDuty r (project r input) 28 root (.work 9) 3 := by
   let r := noWaitRun merge
   let input := noWaitInputs merge
   have reader : (world (r.state 28)).currentArchitect root 3 := ⟨rfl, rfl⟩
@@ -2957,24 +2912,25 @@ theorem reverseFinishWithoutWaitRefutesLiveDelivery (merge : OpaqueMerge.State) 
     have cases : k = 27 ∨ k = 28 ∨ k = 29 := by omega
     rcases cases with rfl | rfl | rfl <;>
       exact ⟨⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl, ⟨_, rfl, rfl, Or.inl rfl⟩⟩
-  intro live
-  have noRead (k id : Nat) : ¬ AccountableReadDuty r (project r input) k (.work 9) root id := by
-    intro receipt
-    exact (noWaitNoWorkEvents merge k).1 id ((projectedDutyIntake r input k (.work 9) id).mp receipt.1.2.2).1
-  rcases live 28 root (.work 9) 3 (noWaitFirst merge) reader notLegacy with delivery | departure | typed | late | carry
-  · rcases delivery with ⟨cut, _, id, read, _⟩ | ⟨cut, after, outcome⟩
-    · exact noRead cut id read
-    · rcases outcome with ⟨id, _, read⟩ | replaced | closed
-      · exact noRead cut id read
-      · exact (noWaitStillOpen merge cut after).2 replaced
-      · exact closed (noWaitStillOpen merge cut after).1
-  · exact noWaitNoDeparture merge departure
-  · obtain ⟨old, _, _, cut, _, _, record, label, _⟩ := typed
-    exact (noWaitNoWorkEvents merge cut).2 old record label
-  · exact noWaitNoLate merge late
-  · exact noWaitNoCarry merge carry
+  refine ⟨28, Nat.le_refl _, ⟨reader, noWaitReaderLost merge 29 (by decide) 3⟩, ?_,
+    (noWaitStillOpen merge 29 (by decide)).1, rfl, Or.inr (Or.inr ?_)⟩
+  · intro k lower upper read
+    have atDeparture : k = 28 := by omega
+    subst k
+    exact (noWaitNoWorkEvents merge 28).1 3
+      ((projectedDutyIntake r input 28 (.work 9) 3).mp read.2.2).1
+  · refine ⟨26, 29, 1, heldSlot, .a1, .a2, false, by decide, by decide, ⟨rfl, rfl, Or.inl rfl⟩,
+      ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, ?_, noWaitFinishAt29 merge, rfl,
+      ⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, ?_, owed⟩
+    · intro k lo hi
+      have cases : k = 27 ∨ k = 28 ∨ k = 29 := by omega
+      rcases cases with rfl | rfl | rfl <;> exact ⟨⟨⟨_, rfl, rfl, rfl⟩, List.mem_cons_self .., rfl⟩, rfl, rfl⟩
+    · intro k lo hi
+      have openDuty := (noWaitStillOpen merge k (by omega)).1
+      have cases : k = 29 ∨ k = 30 := by omega
+      rcases cases with rfl | rfl <;> exact ⟨openDuty, rfl⟩
 
-#print axioms reverseFinishWithoutWaitRefutesLiveDelivery
+#print axioms reverseFinishWithoutWaitWitnessesInstalledDeparture
 
 end
 
