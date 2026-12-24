@@ -473,17 +473,24 @@ class SnapshotCommandTest(CommandTest):
 
     def test_estimate_uses_last_matching_timing_not_last_artifact_version(self):
         class Times(Dispatch):
+            history = {
+                1: {"version": 1, "restore_seconds": 700},
+                2: {"version": 1, "snapshot_seconds": 130},
+                3: {"version": 1, "restore_seconds": 500},
+                4: {"version": 1, "snapshot_seconds": 93},
+            }
+
             def get(self, path):
                 result = super().get(path)
                 if path.endswith("/artifacts"):
                     for file in result:
                         if file["name"] == "copy-run-times.json":
-                            file["versions"].insert(0, {"number": 2})
+                            file["versions"] = [{"number": number} for number in self.history]
                 return result
 
             def get_bytes(self, path):
-                if path.endswith("/copy-run-times-json/versions/2"):
-                    return b'{"version":1,"snapshot_seconds":93}'
+                if "/copy-run-times-json/versions/" in path:
+                    return json.dumps(self.history[int(path.rsplit("/", 1)[1])]).encode()
                 return super().get_bytes(path)
 
         self.snapshot("2026-01-02", 1)

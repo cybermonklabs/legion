@@ -1227,6 +1227,29 @@ class SnapshotJobTest(JobFixture):
         self.assertEqual(code, 1)
         self.assertTrue(any("volumesnapshots.snapshot.storage.k8s.io" in call.args[0] for call in api.call_args_list))
 
+    def test_expiry_sweep_runs_after_a_bounded_main_lookup_times_out(self):
+        profile = self.scratch / "profile.json"
+        profile.write_text(json.dumps(self.profile | {"snapshot_class": "example-copy"}))
+        expired = self.name.replace("2026-01-02", "2026-01-01")
+        listing = {"items": [{"metadata": {"name": expired, "creationTimestamp": "2026-01-01T00:00:00Z"}}]}
+
+        def git(argv, **options):
+            if argv[1] == "rev-parse":
+                return self.commit + "\n"
+            raise subprocess.TimeoutExpired(argv, options.get("timeout"))
+
+        with (patch.dict(os.environ, {"POD_NAME": "dispatch-eval-copy-refresh-test",
+                                      "POD_UID": "12345678-1234-1234-1234-123456789abc"}),
+              patch.object(job.subprocess, "check_output", side_effect=git) as lookup,
+              patch.object(job.subprocess, "run", return_value=Mock(stdout=json.dumps(listing))) as api):
+            code = job.main(["refresh", "--profile", str(profile), "--night", "2026-01-02"],
+                            out=io.StringIO(), scratch=self.scratch)
+        self.assertEqual(code, 1)
+        [remote] = [call for call in lookup.call_args_list if call.args[0][1] == "ls-remote"]
+        self.assertEqual(remote.kwargs.get("timeout"), 30)
+        [deleted] = [call.args[0] for call in api.call_args_list if "delete" in call.args[0]]
+        self.assertIn(expired, deleted)
+
     def test_failed_shutdown_never_creates_snapshot(self):
         run = self.job()
         with (patch.object(run, "command", side_effect=job.JobError("pg_ctl failed")),
