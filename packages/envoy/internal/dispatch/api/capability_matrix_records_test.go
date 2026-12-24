@@ -28,6 +28,8 @@ const (
 	matrixLenses
 	matrixPrivateCheckResults
 	matrixCIChecks
+	matrixApprovedParent
+	matrixApprovedChecks
 )
 
 func matrixRecord(number int) string {
@@ -137,6 +139,8 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 		matrixLenses:              {"title": "An issue the matrix invokes lenses on", "spec": "An opening paragraph.\n"},
 		matrixPrivateCheckResults: {"title": "A child of the private parent that holds no check of its own", "parent": parent.Key},
 		matrixCIChecks:            {"title": "An issue whose check c1 CI proves"},
+		matrixApprovedParent:      {"title": "A parent whose child's Verification a person approved"},
+		matrixApprovedChecks:      {"title": "A child whose approved Verification holds the check c1 CI proves", "parent": matrixRecord(matrixApprovedParent)},
 	} {
 		if number == 0 {
 			continue
@@ -150,6 +154,8 @@ func fillCapabilityMatrixRecords(t *testing.T, fill capabilityMatrixFill) error 
 		uploadDocument(t, fill.handler, "/api/v1/issues/"+key, "verification.md", twoChecks)
 	}
 	uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixCIChecks), "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks)
+	approved := uploadDocument(t, fill.handler, "/api/v1/issues/"+matrixRecord(matrixApprovedChecks), "verification.md", ciCheckBlock("c1", ciCheckKept)+"\n"+twoChecks)
+	reviewDocument(t, fill.handler, approved.Artifact.ID, "alice", "approved", "")
 	for number, issue := range []map[string]any{
 		matrixUnlinkedChecks:      {"title": "An issue of a project that names no repository, whose checks the matrix records on"},
 		matrixUnlinkedClosedChild: {"title": "A closed child that records results on its parent's checks", "parent": matrixUnlinked(matrixUnlinkedChecks)},
@@ -344,6 +350,10 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		policy: map[string]any{"check": "dispatch://" + matrixRecord(matrixCIChecks) + "/artifact/verification-md#b-k1@v1",
 			"verdict": "fail", "commit": headCommit},
 		want: matrixRecordsWant(wantRuleAtCall("RESULT_COMMIT_UNKNOWN"))},
+	{tool: "dispatch_result", state: "an-unpinned-check-ci-proves-in-an-approved-verification",
+		targets: map[string]string{"issue": matrixRecord(matrixApprovedChecks)},
+		policy:  map[string]any{"check": "c1", "verdict": "fail", "commit": headCommit},
+		want:    matrixRecordsWant(wantDenied("CHECK_PROVED_BY_CI"))},
 	{tool: "dispatch_result", state: "a-pinned-result-on-a-closed-issue",
 		targets:    map[string]string{"issue": matrixUnlinked(matrixUnlinkedClosedChild)},
 		policy:     map[string]any{"check": matrixUnlinkedCheck, "verdict": "fail", "commit": headCommit},

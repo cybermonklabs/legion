@@ -45,6 +45,7 @@ var (
 	CredentialGrantMissing   = Condition{"credential grant missing"}
 	MachineLoginMissing      = Condition{"machine login missing"}
 	SigninMissing            = Condition{"sign-in missing"}
+	PushSubscriptionMissing  = Condition{"push subscription not held by the caller"}
 	// ThreadMissing is the {id} of a thread mark (PATCH and GET /api/v2/me/marks/thread/{id})
 	// that names no thread's root: no ask, no root comment and no root message.
 	ThreadMissing = Condition{"thread missing"}
@@ -68,6 +69,14 @@ var (
 	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
 	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
 	SourceMapMissing = Condition{"source map missing"}
+)
+
+var (
+	PushOriginMissing      = Condition{"push registration has no Origin"}
+	PushDisabled           = Condition{"push is off"}
+	PushDestinationRefused = Condition{"endpoint does not name an allowed push service"}
+	PushDeviceLabelTooLong = Condition{"push device label exceeds its character limit"}
+	PushBodyInput          = Condition{"push registration is missing an endpoint or has missing or invalid device keys"}
 )
 
 // The conditions of a path value written in no form the object it names takes.
@@ -326,7 +335,9 @@ var (
 	HandoffFromCookie = Condition{"handoff from a cookie caller"}
 	// RoleHolderNotTheDaemon is a role-holder set written by any actor but its project's Legion
 	// daemon session.
-	RoleHolderNotTheDaemon = Condition{"role holders from another than the project's daemon"}
+	RoleHolderNotTheDaemon           = Condition{"role holders from another than the project's daemon"}
+	ParentApprovalNotOwningArchitect = Condition{"approval from another than the child's parent architect"}
+	ParentApprovalExceedsAuthority   = Condition{"the child design needs a person's approval"}
 	// OutageNotYet is an outage write the project's state does not take yet: a join of an item
 	// while another item's outage is open, and an end of an item whose join has not opened its
 	// issue. Each is answered again by the same write once the other has landed, so its answer

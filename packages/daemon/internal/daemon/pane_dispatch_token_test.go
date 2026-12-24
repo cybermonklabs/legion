@@ -15,14 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
 
-// session, and no pane gets that token: an Oh My Pi pane trades a session of its own that the
-// daemon registers at the secrets broker, and every other pane, a Claude Code pane, presents the
-// bearer dispatch_token_file holds. Boot writes the panes' token file from dispatch_token_file
-// never dispatch_token_file's bearer; the panes' file never holds the traded token; and the
-// environment every pane inherits (tmux.PaneEnvironment of the daemon's own) holds none of the
-// machine identity the daemon trades: its kind, audience and account names, and its token file.
-// AGENT_SECRETS_URL names the broker and no identity, and a pane keeps it, as it keeps it from an
-// operator's shell.
 func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 	t.Parallel()
 	const paneToken = "pane-dispatch-bearer-6d0e"
@@ -120,11 +112,6 @@ func TestABootRefusesADaemonOnTheSharedBearer(t *testing.T) {
 	})
 }
 
-// Under dispatch_token_broker the boot's own trade needs the box's machine identity and the broker
-// (daemonBrokerClient), and the boot makes that trade before it builds the tmux runtime, so the
-// runtime does not check them again. A tmux boot without either is refused naming it, builds no
-// runtime and calls no Dispatch. TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken is the
-// pass: the same boot with both settles its credential.
 func TestATmuxBrokerBootWithoutTheMachineIdentityRefusesBeforeItBuildsTheRuntime(t *testing.T) {
 	t.Parallel()
 	for missing, want := range map[string]string{

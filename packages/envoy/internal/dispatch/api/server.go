@@ -148,7 +148,11 @@ type Deps struct {
 	// origin table's list (routes: hostOrigins.origins), the list GET /auth/whoami names, so the
 	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
 	// is built from. nil, where neither list is set or no router built the API, names none.
-	WhoamiOrigins []string
+	WhoamiOrigins       []string
+	PushPublicKey       string
+	PushEndpointOrigins []string
+	pushCanonicalOrigin string
+	pushFormerOrigins   []string
 	// ReferenceReadGate wraps each single read a read of several records runs
 	// (GET /api/v2/reference-reads, referenceReadsMux), outside that read's mount and layers: the
 	// gate the router holds every /api/v1 path to before its mux runs (routes: gateAPIV1Member,
@@ -573,8 +577,10 @@ type DepsInput struct {
 	FormerOrigins []string
 	// WhoamiOrigins is the router's list of the origins GET /api/v1/whoami names; see
 	// Deps.WhoamiOrigins.
-	WhoamiOrigins []string
-	EnvoyURL      string
+	WhoamiOrigins       []string
+	PushPublicKey       string
+	PushEndpointOrigins []string
+	EnvoyURL            string
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
 	// none.
 	EnvoyToken string
@@ -770,6 +776,10 @@ func NewDeps(input DepsInput) (Deps, error) {
 	// reads the list it was built with. The main of cmd/dispatch passes one, which it builds from
 	// the document service's own list.
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
+	var pushCanonicalOrigin string
+	if u, err := url.Parse(input.ServerURL); err == nil && u.Scheme != "" && u.Host != "" {
+		pushCanonicalOrigin = u.Scheme + "://" + u.Host
+	}
 	specForm := input.SpecForm
 	if specForm == nil {
 		built, err := NewSpecForm("", origins, input.Docs)
@@ -850,6 +860,10 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SpecForm:                     *specForm,
 		Origins:                      origins,
 		WhoamiOrigins:                input.WhoamiOrigins,
+		PushPublicKey:                input.PushPublicKey,
+		PushEndpointOrigins:          input.PushEndpointOrigins,
+		pushCanonicalOrigin:          pushCanonicalOrigin,
+		pushFormerOrigins:            input.FormerOrigins,
 		Docs:                         input.Docs,
 		Embedder:                     input.Embedder,
 		Answerer:                     input.Answerer,
@@ -1146,8 +1160,8 @@ type Background struct {
 	// PageLogin is the person GET /auth/whoami answers, as the page's admission resolves the
 	// request's credential (pageLogin): the sign-in, or the credential its Authorization header
 	// presents, which must act for a person. signIn says the credential is the browser's sign-in.
-	// A refusal is written, and ok is false.
-	PageLogin func(http.ResponseWriter, *http.Request) (login string, signIn, ok bool)
+	// A refusal is written, and ok is false. Only a missing sign-in can include formerHostOrigins.
+	PageLogin func(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool)
 	// EventHorizon answers the server's one events.Horizon (horizon(), event_stream_relay.go),
 	// built on the first call: the safe horizon every reader that pages the event log by a global
 	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so

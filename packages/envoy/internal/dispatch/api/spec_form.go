@@ -369,7 +369,7 @@ func (r *specFormRefusal) body(code string) specFormError {
 }
 
 func (f SpecForm) specFormOf(ctx context.Context, q queryer, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
-	if act == specform.ActApproval {
+	if act == specform.ActApproval || act == specform.ActParentApproval {
 		return f.lockedSpecFormUnder(ctx, q, documents, act)
 	}
 	return f.specFormUnder(ctx, q, documents, act)

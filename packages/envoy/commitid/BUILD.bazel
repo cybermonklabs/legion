@@ -11,5 +11,6 @@ go_library(
 go_test(
     name = "commitid_test",
     srcs = ["commitid_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/commitid/commitid_test.tsv",
     embed = [":commitid"],
 )

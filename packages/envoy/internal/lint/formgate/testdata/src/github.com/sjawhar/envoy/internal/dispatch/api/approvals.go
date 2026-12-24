@@ -16,6 +16,13 @@ func (s *server) requestApproval(exec func(string, ...any)) error {
 	return nil
 }
 
+func (s *server) takeParentApproval() error {
+	if err := s.lockedRefuseSpecForm(); err != nil {
+		return err
+	}
+	return docs.QueueReview(docs.ReviewKindParentOwner)
+}
+
 // queueApprovalReviews writes a person's review, beside its judgment of the documents.
 func (s *server) queueApprovalReviews() error {
 	if err := s.lockedApprovalDocuments(); err != nil {

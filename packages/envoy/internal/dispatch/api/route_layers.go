@@ -30,6 +30,7 @@ var routeLayerTable = []routeLayer{
 	{applies: everyRoute, wrap: (*server).refuseLimitedToken, judge: (*server).judgeLimitedToken},
 	{applies: routeHoldsProjectSettings, wrap: (*server).holdProjectSettingsLayer, judge: (*server).judgeProjectSettings},
 	{applies: everyRoute, wrap: (*server).asOfGate, judge: (*server).judgesNothing},
+	{applies: routeNeedsBrowserSignIn, wrap: (*server).gateBrowserSignInLayer, judge: (*server).judgeBrowserSignIn},
 	{applies: routeNamesScopes, wrap: (*server).gateRouteScopesLayer, judge: (*server).judgeRouteScopes},
 	{applies: (*apiRoute).decoded, wrap: (*server).readV2QueryLayer, judge: (*server).judgesNothing},
 	{applies: everyRoute, wrap: (*server).refuseUnstorableParametersLayer, judge: (*server).judgesNothing},
@@ -80,12 +81,18 @@ func routeVariesOnAsks(route *apiRoute) bool { return route.VariesOnAsks }
 
 func routeHoldsProjectSettings(route *apiRoute) bool { return route.Sight == sightProjectSettings }
 
+func routeNeedsBrowserSignIn(route *apiRoute) bool { return route.Auth == authBrowser }
+
 func (*server) varyOnDisplayTreesLayer(_ apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	return varyOnDisplayTrees(next)
 }
 
 func (s *server) gateRouteScopesLayer(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	return s.gateRouteScopes(route, next)
+}
+
+func (s *server) gateBrowserSignInLayer(_ apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	return s.gateBrowserSignIn(next)
 }
 
 const projectSettingsRefusal = "limited members cannot change project settings"
@@ -156,6 +163,10 @@ func (*server) judgeProjectSettings(_ context.Context, _ queryer, caller ruleCal
 
 func (*server) judgeRouteScopes(_ context.Context, _ queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {
 	return layerJudgement{refusal: routeScopeGateRefusal(caller.actor, step.route)}, nil
+}
+
+func (*server) judgeBrowserSignIn(_ context.Context, _ queryer, caller ruleCaller, _ *ruleStep, _ []byte) (layerJudgement, error) {
+	return layerJudgement{refusal: browserSignInRefusal(caller.human)}, nil
 }
 
 func (s *server) judgeIDPrefixes(ctx context.Context, q queryer, caller ruleCaller, step *ruleStep, _ []byte) (layerJudgement, error) {

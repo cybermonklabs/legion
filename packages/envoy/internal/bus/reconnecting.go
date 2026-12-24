@@ -234,6 +234,15 @@ func namedOn(ctx context.Context, conn *nats.Conn, err error) error {
 	return reconnectingSend{refusal: err}
 }
 
+func namedHeldOn(ctx context.Context, held bool, conn *nats.Conn, err error) error {
+	if !held || err == nil {
+		return namedOn(ctx, conn, err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, ConnLockWait)
+	defer cancel()
+	return namedOn(bounded, conn, err)
+}
+
 func (j namedRequests) AddStream(cfg *nats.StreamConfig, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
 	return namedCall(j, requestContext(opts), func() (*nats.StreamInfo, error) {
 		return j.JetStreamContext.AddStream(cfg, opts...)

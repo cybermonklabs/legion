@@ -77,12 +77,12 @@ func (s *server) judgeResultRecord(ctx context.Context, q queryer, caller ruleCa
 	if err := refuseUncoveredCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
 		return nil, err
 	}
-	if check.pin == 0 {
+	if check.pin == 0 && check.approvedDocumentVersion == 0 {
 		if err := refuseHiddenResultCheck(ctx, q, caller.project, check.IssueKey, input.Check); err != nil {
 			return nil, err
 		}
 		return ruleAtCallOf(apicode.CheckProvedByCI,
-			"an unpinned check's ci_check is the check block's live attribute, which only the call reads through the document service"), nil
+			"the ci_check of an unpinned check that no approved Verification version holds is the check block's live attribute, which only the call reads through the document service"), nil
 	}
 	if err := refuseCheckProvedByCI(ctx, q, check); err != nil {
 		return nil, err

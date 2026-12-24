@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-const Stream = "ENVOY_NOTIFICATIONS"
+const Stream = consumernames.NotificationStream
 
 // StreamIDMetadataKey is the stream configuration's metadata key holding the stream's identity:
 // set once, when the stream is created or when a start first finds it without one, and never
@@ -97,6 +97,9 @@ const (
 	// settings, while the lease records expire much sooner. Like ListenerStateBucket it is in no
 	// ListenerBuckets list: its grant is narrower than KVWrite (natsgrant.LastSeen).
 	LastSeenBucket = "envoy_last_seen"
+	// RefusalsBucket holds refusal history by machine. It is outside ListenerBuckets because
+	// its grant permits only the machine's own record subjects.
+	RefusalsBucket = "envoy_refusals"
 	// ConsumerRepairsBucket is for the claims under which a listener repairs a session consumer
 	// past the stream's end in the fixed naming mode: one key per repair, under the session's id,
 	// so two listeners that each find the consumer past the end do not both delete it. It is
@@ -200,6 +203,11 @@ func ListenerLeaseKey(machineID string) string {
 // write of its own machine's ledger keys and of no other machine's.
 func ListenerLedgerPrefix(durable string) string {
 	return "delivery." + listenerStateToken(durable) + "."
+}
+
+// RefusalPrefix starts a refusal record key with the listener's durable encoded as one token.
+func RefusalPrefix(durable string) string {
+	return "refusal." + listenerStateToken(durable) + "."
 }
 
 // ListenerHandBackPrefix begins each clean-hand-back mark in ListenerStateBucket of the listeners
@@ -662,6 +670,9 @@ var listenerOwnStreamLanes = []string{
 	TakeoverSubjectPrefix + ">",
 	DirectSendReceiptPrefix + ">",
 }
+
+// RefusedMessageEndSubjectPrefix precedes the session token of a refused-message end event.
+const RefusedMessageEndSubjectPrefix = NotificationTopicPrefix + "envoy.refused_message_end."
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
 // (listenerOwnStreamLanes), each as the prefix every topic of that lane begins with
