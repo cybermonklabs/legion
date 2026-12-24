@@ -28,8 +28,8 @@ func (p retryProgress) complete() bool {
 	return p.EventID != 0 && p.Initial > 0 && p.Final >= p.Initial+2 && p.Failures >= 2
 }
 
-func (p *retryProgress) observe(attempt int, failure string, at time.Time, store string, namedAt time.Time) {
-	if !strings.Contains(failure, store+notMadeByTheVariable) {
+func (p *retryProgress) observe(attempt int, failure string, at time.Time, names func(line string) bool, namedAt time.Time) {
+	if !names(failure) {
 		return
 	}
 	if p.Initial == 0 {
@@ -42,15 +42,19 @@ func (p *retryProgress) observe(attempt int, failure string, at time.Time, store
 	}
 }
 
+// retryObserver records each persisted attempt of the driven event in the run's database, so a
+// hold after the naming line counts the event's retries whose failure names store with names, the
+// store's own missing message (namesMissing).
 type retryObserver struct {
 	conn      *pgx.Conn
 	store     string
+	names     func(line string) bool
 	eventID   int64
 	startedAt time.Time
 	namedAt   time.Time
 }
 
-func newRetryObserver(t *testing.T, database, store string, events []string) *retryObserver {
+func newRetryObserver(t *testing.T, database, store string, names func(line string) bool, events []string) *retryObserver {
 	t.Helper()
 	for _, event := range events {
 		if event != "role-routed-outbox" {
@@ -61,7 +65,7 @@ func newRetryObserver(t *testing.T, database, store string, events []string) *re
 	if err != nil {
 		t.Fatal(err)
 	}
-	observer := &retryObserver{conn: conn, store: store}
+	observer := &retryObserver{conn: conn, store: store, names: names}
 	if _, err := conn.Exec(testwait.Context(t), `
 		create table storeaudit_event_attempts (
 			event_id bigint not null, attempt integer not null, failure text not null,
@@ -105,7 +109,7 @@ func (o *retryObserver) track(t *testing.T, issue string) {
 func (o *retryObserver) baseline(t *testing.T, output string) []retryProgress {
 	t.Helper()
 	var err error
-	o.namedAt, err = namingMoment(output, o.store)
+	o.namedAt, err = namingMoment(output, o.store, o.names)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +144,7 @@ func (o *retryObserver) read(t *testing.T, proof []retryProgress) []retryProgres
 		if err := rows.Scan(&attempt, &failure, &at); err != nil {
 			t.Fatal(err)
 		}
-		p.observe(attempt, failure, at, o.store, o.namedAt)
+		p.observe(attempt, failure, at, o.names, o.namedAt)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -176,9 +180,10 @@ func retryDescription(event string) string {
 	return fmt.Sprintf("event:%s: two persisted retries of the same event after naming, with both failures naming the missing store", event)
 }
 
-func namingMoment(output, store string) (time.Time, error) {
+// namingMoment is the time of the first line of output that names store with names.
+func namingMoment(output, store string, names func(line string) bool) (time.Time, error) {
 	for line := range strings.Lines(output) {
-		if !strings.Contains(line, store+notMadeByTheVariable) {
+		if !names(line) {
 			continue
 		}
 		var timestamp string

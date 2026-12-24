@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -156,6 +157,14 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		if !proof.complete() {
 			t.Fatal("two subsequent attempts were not enough")
 		}
+		list := register(t)
+		p := processNamed(t, list, storesites.Dispatch)
+		settings := productionRun(p, appliedHub, untagged, true).settings
+		const store = "KV_envoy_sessions"
+		only := map[string]missingMessage{store: missingMessages(t, list, p.Name, settings)[store]}
+		names := func(line string) bool { return namesMissing(line, only) }
+		failure := "read role holder session: " + store + ": bucket is missing; only `" + bucketsCreate + "` creates it"
+		rowForm := store + notMadeByTheVariable + topologyJobRepair + " (stream not found)"
 		named := time.Date(2026, 12, 23, 17, 21, 23, 379000000, time.UTC)
 		for _, row := range []struct {
 			name                   string
@@ -166,14 +175,15 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				p := retryProgress{EventID: 42}
-				p.observe(row.initial, "KV_envoy_sessions"+notMadeByTheVariable, named, "KV_envoy_sessions", named)
-				p.observe(row.first, "KV_other"+notMadeByTheVariable, named.Add(time.Second), "KV_envoy_sessions", named)
-				p.observe(row.first, "KV_envoy_sessions"+notMadeByTheVariable, named.Add(-time.Millisecond), "KV_envoy_sessions", named)
+				p.observe(row.initial, failure, named, names, named)
+				p.observe(row.first, strings.ReplaceAll(failure, store, "KV_other"), named.Add(time.Second), names, named)
+				p.observe(row.first, rowForm, named.Add(time.Second), names, named)
+				p.observe(row.first, failure, named.Add(-time.Millisecond), names, named)
 				if p.complete() || p.Failures != 0 || p.Initial != row.initial {
-					t.Fatalf("unrelated or pre-naming attempts counted: %+v", p)
+					t.Fatalf("unrelated, other-message or pre-naming attempts counted: %+v", p)
 				}
-				p.observe(row.first, "KV_envoy_sessions"+notMadeByTheVariable, named.Add(time.Second), "KV_envoy_sessions", named)
-				p.observe(row.second, "KV_envoy_sessions"+notMadeByTheVariable, named.Add(3*time.Second), "KV_envoy_sessions", named)
+				p.observe(row.first, failure, named.Add(time.Second), names, named)
+				p.observe(row.second, failure, named.Add(3*time.Second), names, named)
 				p.Final = row.second
 				if !p.complete() || !slices.Equal(p.Ordinals, []int{row.first, row.second}) {
 					t.Fatalf("two retries missing: %+v", p)
@@ -184,22 +194,22 @@ func TestTheAuditRequiresObservedRequestsAndCompleteRuns(t *testing.T) {
 		if proof.complete() {
 			t.Fatal("an unknown event counted as retry evidence")
 		}
-		list := register(t)
-		p := processNamed(t, list, storesites.Dispatch)
-		settings := productionRun(p, appliedHub, untagged, true).settings
 		for _, line := range []string{
-			`time=2026-12-23T17:21:23.379Z level=ERROR error="KV_envoy_sessions is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: repair"`,
-			`{"time":"2026-12-23T17:21:23.379Z","error":"KV_envoy_sessions is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: repair"}`,
+			`time=2026-12-23T17:21:23.379Z level=ERROR msg="dispatch: route the comment" error="` + failure + `"`,
+			`{"time":"2026-12-23T17:21:23.379Z","msg":"dispatch: route the comment","error":"` + failure + `"}`,
 		} {
-			at, err := namingMoment(line, "KV_envoy_sessions")
+			at, err := namingMoment(line, store, names)
 			if err != nil || at.Format(time.RFC3339Nano) != "2026-12-23T17:21:23.379Z" {
 				t.Fatalf("naming moment = %s (%v)", at, err)
 			}
 		}
-		if _, err := namingMoment("KV_envoy_sessions is missing, and ENVOY_STREAMS_OPERATOR_MADE=1 makes no store: repair", "KV_envoy_sessions"); err == nil {
+		if _, err := namingMoment(`time=2026-12-23T17:21:23.379Z level=ERROR error="`+rowForm+`"`, store, names); err == nil {
+			t.Fatal("a line in another store's message form named the copied bucket")
+		}
+		if _, err := namingMoment(failure, store, names); err == nil {
 			t.Fatal("an undated naming line supplied retry timing")
 		}
-		if got := repeatedEventsReaching(list, p.Name, settings, "KV_envoy_sessions"); !slices.Equal(got, []string{"role-routed-outbox"}) {
+		if got := repeatedEventsReaching(list, p.Name, settings, store); !slices.Equal(got, []string{"role-routed-outbox"}) {
 			t.Fatalf("repeated events = %v", got)
 		}
 	})

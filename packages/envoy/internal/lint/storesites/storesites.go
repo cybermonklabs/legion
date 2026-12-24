@@ -421,10 +421,6 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 		match := func(site Site, entry register.Site) bool {
 			return entry.Function == site.Function && entry.Call == site.Call && entry.Ordinal == site.Ordinal && (!site.Folded || entry.Store == site.Store)
 		}
-		for _, call := range pkg.Unclassified {
-			reportSite(pass, call.At, "%s %s calls %s with a stream-API subject whose verb the rule cannot classify: %s: use a supported literal verb or pass the verb as a helper parameter",
-				pkg.Path, call.Function, call.Call, call.Subject)
-		}
 		for _, site := range pkg.Sites {
 			if !site.Folded {
 				continue
@@ -472,6 +468,10 @@ func judge(pass *analysis.Pass, list register.List, closure *census) {
 			}
 			reportSite(pass, hidden.At, "%s reaches %s, which takes its store from its parameter %d, and the rule follows no call through it: list %s among the helpers of %s",
 				hidden.Call, hidden.Through, hidden.Helper.Param, compact(hidden.Helper), sitesFile)
+		}
+		for _, call := range pkg.Unclassified {
+			reportSite(pass, call.At, "%s %s calls %s with a stream-API subject whose verb the rule cannot classify: %s: use a supported literal verb or pass the verb as a helper parameter",
+				pkg.Path, call.Function, call.Call, call.Subject)
 		}
 	}
 }

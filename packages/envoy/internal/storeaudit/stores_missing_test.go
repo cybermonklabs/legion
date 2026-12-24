@@ -101,6 +101,7 @@ func eachNeededStoreMissingAloneIsNamed(t *testing.T, name string, k int) {
 					r.until, r.untilHold = named, hold
 					r.unread = true
 					r.retryStore, r.retryEvents = store, repeatedEventsReaching(list, name, settings, store)
+					r.retryNames = func(line string) bool { return namesMissing(line, only) }
 					r.drives = func(event string) bool { return events[event] }
 					r.notes = []string{
 						fmt.Sprintf("each start runs on %s after the line that names %s: %s", hold, store, why),

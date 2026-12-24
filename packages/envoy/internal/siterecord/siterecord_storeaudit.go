@@ -127,7 +127,8 @@ func Spawn() Token {
 	return Token{callers: append(callers(1), adopted()...)}
 }
 
-// Adopt makes token's callers follow this goroutine's own in its records, until release.
+// Adopt makes token's callers follow this goroutine's own in its records, until the func it
+// returns is called.
 func (token Token) Adopt() func() {
 	if len(token.callers) == 0 {
 		return func() {}
@@ -173,8 +174,8 @@ func legacyContext(opts []nats.JSOpt) context.Context {
 	return nil
 }
 
-// JetStream wraps js so each stream request of its methods is scoped to the call that sent it, and
-// each bucket handle it opens too.
+// JetStream wraps js so each stream request of its methods is scoped to the call that sent it, but
+// for the listings of KeyValueStoreNames and KeyValueStores, and each bucket handle it opens too.
 func JetStream(js nats.JetStreamContext, conn *nats.Conn) nats.JetStreamContext {
 	if js == nil {
 		return nil

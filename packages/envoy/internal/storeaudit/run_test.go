@@ -65,9 +65,12 @@ type run struct {
 	hold time.Duration
 	// until, where set, ends each start's wait for the serving point and its window once it answers
 	// true of the process's output; the start then runs on for untilHold and ends.
-	until       func(out string) bool
-	untilHold   time.Duration
+	until     func(out string) bool
+	untilHold time.Duration
+	// retryStore, where retryEvents names events that retry its open, is the store the run lacks;
+	// retryNames says a line or a persisted failure names it with its maker's message.
 	retryStore  string
+	retryNames  func(line string) bool
 	retryEvents []string
 	// drives, where set, names the events of the register the run drives (drive): each other is left
 	// undriven. Unset, it drives each one.
@@ -244,7 +247,7 @@ func (c *cluster) execute(t *testing.T, list storesites.List, acc *runAccount, r
 	l := newLaunch(t, r.process, r.settings, r.build, conn)
 	var retries *retryObserver
 	if len(r.retryEvents) > 0 {
-		retries = newRetryObserver(t, conn.database, r.retryStore, r.retryEvents)
+		retries = newRetryObserver(t, conn.database, r.retryStore, r.retryNames, r.retryEvents)
 		defer retries.close()
 	}
 	began := time.Now()

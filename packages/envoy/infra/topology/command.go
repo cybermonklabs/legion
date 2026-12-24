@@ -264,10 +264,11 @@ type grantWait struct {
 	lastRefusal error
 }
 
-// apply is one run: the changes each of its attempts made, in order, and the error of its last. At
-// the bound that error leads with the last refused subject, also where admission refusals ended
-// the bound after a grant refusal; with no bound it is the first refusal's. A ctx that ends during
-// a wait adds its error to the refusal's.
+// apply is one run: the changes each of its attempts made, in order, and the error of its last.
+// Where the bound passes in the pause after a grant refusal, that error leads with the last refused
+// subject; where admission refusals end the bound after one, the admission error leads and the
+// last refused subject follows it. With no bound it is the first refusal's, and a ctx that ends in
+// the pause between grant attempts adds its error to the refusal's.
 func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 	var made []reconcile.Change
 	for {
