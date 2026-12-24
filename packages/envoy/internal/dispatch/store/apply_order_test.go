@@ -568,6 +568,10 @@ const seedCommitSHA = "'0123456789abcdef0123456789abcdef01234567'"
 // seed drops (seedRows). Any other refusal of a row rolls its table back, and a pull request whose
 // table, constraint, trigger or column type so leaves a table with no row adds its entry here.
 var applyOrderSeedValues = map[string]applyOrderSeedEntry{
+	"engine_cancelled_closes": {
+		meets: "one cancellation marker for a seeded issue",
+		rows:  []map[string]string{{"issue_key": "(select min(key) from issues)"}},
+	},
 	"issue_eligibility": {
 		meets: "one eligibility row for a seeded issue",
 		rows:  []map[string]string{{"issue_key": "(select min(key) from issues)", "eligible": "false", "eligibility_revision": "0", "unmet": "'[]'::jsonb"}},

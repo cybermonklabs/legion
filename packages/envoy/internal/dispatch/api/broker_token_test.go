@@ -1960,24 +1960,49 @@ func TestADaemonsWriteRecordsNoScopeAnActCannotCarry(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
 	for _, c := range []struct {
-		name   string
-		scopes []string
+		name    string
+		session string
+		scopes  []string
 	}{
-		{name: legionDaemonToken},
-		{name: legionPersonScopedToken, scopes: []string{model.ScopePerson}},
+		{name: legionDaemonToken, session: legionDaemonSessionPrefix + brokerTestProject},
+		{name: legionPersonScopedToken, session: brokerTestSession, scopes: []string{model.ScopePerson}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			issue := rig.issue(t, []string{"legion"}, "", "todo")
-			if written := rig.credential(t, c.name).send(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress"}); written.Code != http.StatusOK {
+			credential := rig.credential(t, c.name)
+			checkAct := func(actor model.Actor) {
+				t.Helper()
+				if actor.Act == nil || !actor.Act.SessionProven || actor.Act.Session != c.session {
+					t.Fatalf("the write's actor = %+v, want a proven act for %s", actor, c.session)
+				}
+				if !slices.Equal(actor.Act.Scopes, c.scopes) {
+					t.Errorf("the act records scopes %q, want %q", actor.Act.Scopes, c.scopes)
+				}
+			}
+			if c.name == legionDaemonToken {
+				var runEpoch, modeEpoch, revision, eligibilityRevision int64
+				if err := rig.database.Pool.QueryRow(t.Context(), `
+					select i.run_epoch, i.mode_epoch, i.last_seq, e.eligibility_revision
+					from issues i join issue_eligibility e on e.issue_key = i.key
+					where i.key = $1 and e.eligible
+				`, issue).Scan(&runEpoch, &modeEpoch, &revision, &eligibilityRevision); err != nil {
+					t.Fatalf("read the eligible issue %s: %v", issue, err)
+				}
+				const requestID = "00000000-0000-4000-8000-000000000001"
+				requireWorkEngineStatus(t, credential.send(t, http.MethodPost, "/api/v2/issues/"+issue+"/admission-grants", map[string]any{
+					"request_id": requestID, "run_epoch": runEpoch, "mode_epoch": modeEpoch,
+					"expected_revision": revision, "eligibility_revision": eligibilityRevision, "authority_epoch": nil,
+					"slot_reservation_id": "broker-scope-test-slot", "experiment": nil,
+				}), http.StatusOK)
+				checkAct(scanEventActor(t, rig.database, `
+					select actor from events where engine_issue_key = $1 and type = 'issue.status_changed'
+					  and engine_payload->'payload' @> '{"old_status":"todo","new_status":"in_progress","reason":"admission_grant","writer_kind":"daemon"}'
+					  and engine_payload->'payload'->>'request_id' = $2
+				`, issue, requestID))
+			} else if written := credential.send(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress"}); written.Code != http.StatusOK {
 				t.Fatalf("%s writes the status of %s: status=%d body=%s", c.name, issue, written.Code, written.Body.String())
 			}
-			actor := latestEventActor(t, rig.database, issue, "issue.updated")
-			if actor.Act == nil || !actor.Act.SessionProven || actor.Act.Session == "" {
-				t.Fatalf("the write's actor = %+v, want an act naming the session its token proved", actor)
-			}
-			if !slices.Equal(actor.Act.Scopes, c.scopes) {
-				t.Errorf("the act records scopes %q, want %q", actor.Act.Scopes, c.scopes)
-			}
+			checkAct(latestEventActor(t, rig.database, issue, "issue.updated"))
 		})
 	}
 }

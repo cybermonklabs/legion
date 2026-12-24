@@ -407,6 +407,12 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 			recorded, artifact.Name, *readVersion, recorded))
 		return
 	}
+	var documents []model.AskApprovalDocument
+	prepareReviews := func(ctx context.Context, tx pgx.Tx, _ model.Ask) error {
+		var err error
+		documents, err = s.deps.SpecForm.approvalDocuments(ctx, tx, request, reviewed, state)
+		return err
+	}
 	appended := []*model.Event{}
 	var askID *string
 	if open != nil {
@@ -414,15 +420,20 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		if state == "changes_requested" {
 			selected = docs.ApprovalOptionRequestChanges
 		}
-		answered, answeredEvents, err := s.closeAskTx(documentCtx, tx, ledger, open.ID, actor, answerTransition(actor, []string{selected}, reason, answerOptions{}))
+		transition := answerTransition(actor, []string{selected}, reason, answerOptions{})
+		transition.BeforeEvent = prepareReviews
+		answered, answeredEvents, err := s.closeAskTx(documentCtx, tx, ledger, open.ID, actor, transition)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		appended = append(appended, answeredEvents...)
 		askID = &answered.ID
+	} else if err := prepareReviews(documentCtx, tx, model.Ask{}); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
-	review, reviewEvents, err := s.queueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID)
+	review, reviewEvents, err := s.queueApprovalReviews(documentCtx, tx, ledger, artifact, documents, state, actor, reason, askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -444,17 +455,12 @@ func (s *server) queueApprovalReviews(
 	tx pgx.Tx,
 	ledger *docs.Ledger,
 	artifact model.Artifact,
-	request *model.AskApproval,
-	document model.AskApprovalDocument,
+	documents []model.AskApprovalDocument,
 	state string,
 	actor model.Actor,
 	reason *string,
 	askID *string,
 ) (*model.ArtifactReview, []*model.Event, error) {
-	documents, err := s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state)
-	if err != nil {
-		return nil, nil, err
-	}
 	named := new(model.ArtifactReview)
 	appended := make([]*model.Event, 0, len(documents))
 	for _, document := range documents {

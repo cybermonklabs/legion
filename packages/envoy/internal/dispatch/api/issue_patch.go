@@ -343,7 +343,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 	mayStop := input.Status != nil && isWorkStopStatus(status) ||
 		input.Labels != nil && !carriesLegion(*input.Labels)
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren ||
-		held == nil && (mayStop || input.Labels != nil || input.LabelsAdd != nil)
+		held == nil && (mayStop || input.Labels != nil || carriesLegion(labelsAdd))
 	ruleStatus := held == nil && input.Status != nil && s.deps.ParentStatusRule.On()
 	planParentBasis := s.deps.ParentStatusRule.On() && (parentProvided || held != nil)
 	var checkStatusRights bool
@@ -709,9 +709,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall, set
 		args = append(args, status)
 		placeholder := "$" + strconv.Itoa(len(args))
 		sets = append(sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")
-		if closes {
-			set("engine_cancelled_close", held != nil && held.fact.reason == "cancelled_by_parent")
-		}
 	}
 	var rankBefore engineevent.EngineSnapshotRank
 	var rankPlaced boardrank.Placed

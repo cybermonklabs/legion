@@ -30,16 +30,25 @@ func TestAQualifiedClaimAndTheSourceStartDoNotBothExecute(t *testing.T) {
 		body["actions"] = []any{action}
 		return caller.presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/work-record/decisions", actor, body)
 	}
-	startAction := func(taskIssue *string) map[string]any {
-		return map[string]any{"kind": "session_request", "task_id": "race", "task_issue_key": taskIssue,
-			"role": "implementer", "brief": "Run the original work", "inputs": []any{}, "checkout": map[string]any{"repo": "example/project"}}
+	startAction := func(taskIssue string) map[string]any {
+		action := map[string]any{
+			"kind": "session_request", "task_id": "race", "role": "implementer", "model": nil,
+			"work_label": "Original task", "agent_key": nil, "brief": "Run the original work", "inputs": []any{},
+			"checkout": map[string]any{"repo": "example/project", "ref": "main", "commit": nil, "base": nil, "copy_key": nil, "pod_key": nil},
+		}
+		if taskIssue != "" {
+			action["task_issue_key"] = taskIssue
+		}
+		return action
 	}
 	claim := decision(parent, "architect", 0, map[string]any{
-		"kind": "plan_select", "source": "architect", "plan_revision": 1, "roles": []any{}, "dispositions": []any{},
-		"tasks": []any{map[string]any{"task_id": "uses-race", "needs": []any{map[string]any{"issue_key": source, "task_id": "race"}},
-			"steps": []any{}, "pull_requests": []any{}}},
+		"kind": "plan_select", "source": "architect", "plan_revision": 1, "document_ref": nil, "roles": []any{}, "dispositions": []any{},
+		"tasks": []any{map[string]any{
+			"task_id": "uses-race", "text": "Use the original task", "needs": []any{map[string]any{"issue_key": source, "task_id": "race"}},
+			"merges": false, "sub_owner": nil, "checkout": nil, "steps": []any{}, "pull_requests": []any{},
+		}},
 	})
-	direct := decision(source, "source-owner", 0, startAction(nil))
+	direct := decision(source, "source-owner", 0, startAction(""))
 	start := make(chan struct{})
 	claimed := make(chan *httptest.ResponseRecorder, 1)
 	started := make(chan *httptest.ResponseRecorder, 1)
@@ -48,7 +57,7 @@ func TestAQualifiedClaimAndTheSourceStartDoNotBothExecute(t *testing.T) {
 	close(start)
 	requireWorkEngineStatus(t, <-claimed, http.StatusOK)
 	sourceAnswer := <-started
-	claimantAnswer := rig.serve(decision(parent, "architect", 1, startAction(&source)))
+	claimantAnswer := rig.serve(decision(parent, "architect", 1, startAction(source)))
 	switch sourceAnswer.Code {
 	case http.StatusOK:
 		requireWorkWriterRefused(t, claimantAnswer)
