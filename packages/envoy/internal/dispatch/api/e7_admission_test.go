@@ -84,6 +84,43 @@ func TestE7CommittedRelativeRankMatchesSnapshot(t *testing.T) {
 	}
 }
 
+func TestE7SnapshotKeepsBoardRankFromBeforeTheFirstEngineRankEvent(t *testing.T) {
+	t.Parallel()
+	rig := newControllerAPIRig(t, testServerOptions{})
+	project := brokerTestProject
+	earlier := rig.issue(t, project, "Created first", map[string]any{"labels": []string{"legion"}}).Key
+	later := rig.issue(t, project, "Ranked first", map[string]any{"labels": []string{"legion"}}).Key
+	for _, key := range []string{earlier, later} {
+		requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]string{"status": "todo"}), http.StatusOK)
+	}
+	seedExec(t, rig.database, "set ranks from before the engine rank writer",
+		`update issues set rank=case when key=$1 then 't' else '5' end where key in ($1,$2)`, earlier, later)
+	const legacyRevision = 41
+	seedExec(t, rig.database, "set the last legacy project rank revision",
+		`insert into delivery_rank_project_revisions(project_key,revision) values($1,$2)
+		on conflict(project_key) do update set revision=excluded.revision`, project, legacyRevision)
+	before := e7Snapshot(t, rig)
+	rank := before.Rank
+	if want := []string{later, earlier}; !slices.Equal(rank.OrderedKeys, want) {
+		t.Fatalf("the initial snapshot lost the committed board order: got %v, want %v", rank.OrderedKeys, want)
+	}
+	if rank.RankRevision != legacyRevision {
+		t.Fatalf("the initial snapshot lost the board revision: got %d, want %d", rank.RankRevision, legacyRevision)
+	}
+	requireWorkEngineStatus(t, rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+earlier,
+		map[string]any{"rank": map[string]string{"before": later}}), http.StatusOK)
+	rank = e7Snapshot(t, rig).Rank
+	if rank.RankRevision <= before.Rank.RankRevision || !slices.Equal(rank.OrderedKeys, []string{earlier, later}) {
+		t.Fatalf("the first engine rank did not advance the committed board rank: %+v -> %+v", before.Rank, rank)
+	}
+	var eventRevision int64
+	if err := rig.database.Pool.QueryRow(t.Context(), `select (engine_payload->'payload'->>'rank_revision')::bigint
+		from events where engine_project=$1 and type='rank.committed' and event_seq>$2`,
+		project, before.Watermark).Scan(&eventRevision); err != nil || eventRevision != rank.RankRevision {
+		t.Fatalf("the first typed rank event has revision %d, want snapshot revision %d: %v", eventRevision, rank.RankRevision, err)
+	}
+}
+
 func TestE7GrantRequiresProvenProjectAndReplaysOnce(t *testing.T) {
 	t.Parallel()
 	rig := newControllerAPIRig(t, testServerOptions{})

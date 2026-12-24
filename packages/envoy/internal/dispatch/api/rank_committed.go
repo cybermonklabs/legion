@@ -46,7 +46,7 @@ func (s *server) queueCommittedRank(ctx context.Context, tx pgx.Tx, ledger *docs
 	}
 	var revision int64
 	if err := tx.QueryRow(ctx, `insert into project_engine_rank as r(project_key,rank_revision,ordered_keys)
-		values($1,greatest(1,$2),$3) on conflict(project_key) do update
+		values($1,greatest($2,`+store.ProjectRankRevisionOf("$1")+`+1),$3) on conflict(project_key) do update
 		set rank_revision=greatest(r.rank_revision+1,excluded.rank_revision),ordered_keys=excluded.ordered_keys
 		returning rank_revision`, project, rank.RankRevision, rank.OrderedKeys).Scan(&revision); err != nil {
 		return nil, err
