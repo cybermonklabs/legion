@@ -394,7 +394,7 @@ func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClie
 			_, data, err := conn.ReadMessage()
 			if err != nil {
 				select {
-				case client.closed <- err:
+				case t104Closed(client) <- err:
 				case <-stopping:
 				}
 				return
