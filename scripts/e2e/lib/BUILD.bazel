@@ -13,8 +13,8 @@ bun_test(
     srcs = ["architect-a2.test.ts"],
     bun_args = ["scripts/e2e/lib/architect-a2.test.ts"],
     data = [
-        "architect-a2-close.jq",
         "architect-a2.jq",
+        "architect-a2-close.jq",
     ],
     directory = "",
     script = None,
@@ -26,8 +26,8 @@ tool_harness_test(
     size = "small",
     src = "architect-a2-audit.test.sh",
     data = [
-        "architect-a2-audit.sql",
         "architect-a2.audit-test.sql",
+        "architect-a2-audit.sql",
     ],
     services = ["postgres"],
     tools = ["postgresql"],
