@@ -183,3 +183,48 @@ func ListenerMetricFilters(name, namespace string) []MetricFilter {
 	}
 	return filters
 }
+
+var dispatchMetricFilters = []struct {
+	name, pattern, metric string
+	broker                bool
+}{
+	{
+		name:    "stream-subject-dropped-filter",
+		pattern: "[t, l=%^level=WARN$%, m=%^msg=.envoy$%, w2=nats, w3=stream, w4=subject, w5=replaced, w6=by, w7=an, w8=overlapping, w9=one*, ...]",
+		metric:  "StreamSubjectsDropped",
+	},
+	{
+		name:    "stream-subject-dropped-json-filter",
+		pattern: `{ $.severity = "WARNING" && $.message = "envoy nats stream subject replaced by an overlapping one" }`,
+		metric:  "StreamSubjectsDropped",
+	},
+	{
+		name:    "nested-pool-acquire-filter",
+		pattern: "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second, w3=pooled, w4=connection, w5=requested, w6=while, w7=one, w8=is, w9=held*, ...]",
+		metric:  "NestedPoolAcquire",
+	},
+	{
+		name:    "nested-pool-acquire-json-filter",
+		pattern: `{ $.severity = "ERROR" && $.message = "dispatch: second pooled connection requested while one is held" }`,
+		metric:  "NestedPoolAcquire",
+	},
+	{name: "broker-caller-token-written-filter", pattern: `"dispatch-broker-caller: token written"`, metric: "BrokerCallerTokenWritten", broker: true},
+}
+
+// DispatchMetricFilters returns the log metric filters an aws:Dispatch named name, whose
+// metricNamespace is namespace, registers, in the order it registers them:
+// <name>-stream-subject-dropped-filter and <name>-stream-subject-dropped-json-filter,
+// <name>-nested-pool-acquire-filter and <name>-nested-pool-acquire-json-filter, and, when broker
+// (the component's broker input is set), <name>-broker-caller-token-written-filter. Each line of
+// Dispatch's server has a filter for its slog text form and one for the JSON form of a build
+// whose server writes through logging.NewCloudHandler, both counting into the same metric.
+func DispatchMetricFilters(name, namespace string, broker bool) []MetricFilter {
+	var filters []MetricFilter
+	for _, f := range dispatchMetricFilters {
+		if f.broker && !broker {
+			continue
+		}
+		filters = append(filters, MetricFilter{LogicalName: name + "-" + f.name, Pattern: f.pattern, MetricName: f.metric, MetricNamespace: namespace})
+	}
+	return filters
+}
