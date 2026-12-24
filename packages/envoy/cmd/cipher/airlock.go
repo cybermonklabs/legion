@@ -470,8 +470,12 @@ func commandCurlrcLines(environ []string) []byte {
 func curlrcFile(environ []string) string {
 	curlHome, xdg, home := envValue(environ, curlHomeVar), envValue(environ, "XDG_CONFIG_HOME"), envValue(environ, "HOME")
 	candidates := []string{under(curlHome, ".curlrc"), under(xdg, "curlrc"), under(home, ".curlrc")}
-	if xdg == "" {
-		candidates = append(candidates, under(curlHome, ".config/curlrc"), under(home, ".config/curlrc"))
+	switch {
+	case xdg != "":
+	case curlHome != "":
+		candidates = append(candidates, under(curlHome, ".config/curlrc"))
+	default:
+		candidates = append(candidates, under(home, ".config/curlrc"))
 	}
 	for _, path := range candidates {
 		if path != "" && opens(path) {
@@ -506,8 +510,12 @@ func curlQuoted(s string) string {
 	return `"` + curlEscapes.Replace(s) + `"`
 }
 
-func curlrcFor(inherited []byte, bundle string) []byte {
-	return append(slices.Clone(inherited), "proxy-cacert = "+curlQuoted(bundle)+"\n"...)
+func curlrcFor(include []byte, bundle string) []byte {
+	trust := []byte("proxy-cacert = " + curlQuoted(bundle) + "\n")
+	if len(include) == 0 {
+		return trust
+	}
+	return slices.Concat(trust, include, trust)
 }
 
 var airlockBundleVars = []string{

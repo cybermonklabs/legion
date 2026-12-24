@@ -2708,16 +2708,19 @@ exit 2, and the run never falls back to the release's URL; a release of values a
 before. The port's certificate is signed by the airlock's authority, a root the release carries,
 so the trust bundle verifies it. Go's `net/http` reads the bundle through `SSL_CERT_FILE`, but git
 and curl verify a proxy by a setting of its own. So the run also sets `GIT_PROXY_SSL_CAINFO` to the
-bundle, and `CURL_HOME` to the grant's directory, whose `.curlrc` reads the curlrc that curl would
-have read and then names the bundle as `proxy-cacert`. A release that would fill either variable
-is refused, as one that would fill a bundle variable is. Where the command's own trust settings
-already hold every root, the run writes no bundle and sets neither variable. `curl -q` reads no
-`.curlrc`, so it does not trust the port. Through the port, a command reaches only grant-bound
-hosts, and only over HTTPS: any other host is refused 403 (`HOST_NOT_BOUND`, or
-`MINTED_GRANT_HOST_ONLY` for a minted capability's request outside its grant's host and port),
-such as `pip install` from a package index, `git clone` from a host no grant binds, and every
-`http://` URL. Through the ordinary port the same command tunnels to any public host, so a
-command moved to an actor loses that reach.
+bundle, and `CURL_HOME` to the grant's directory, whose `.curlrc` names the bundle as
+`proxy-cacert`, then reads the curlrc that curl would have read (curl's own lookup, in which a set
+`CURL_HOME` hides `HOME`'s `.config/curlrc`), then names the bundle again. curl stops reading a
+curlrc at a line it refuses, such as an option it does not know, and that stops the including file
+too, so the first line holds the proxy's trust then; the last line wins over a `proxy-cacert` of
+the command's own. A release that would fill either variable is refused, as one that would fill a
+bundle variable is. Where the command's own trust settings already hold every root, the run writes
+no bundle and sets neither variable. `curl -q` reads no `.curlrc`, so it does not trust the port.
+Through the port, a command reaches only grant-bound hosts, and only over HTTPS: any other host is
+refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a minted capability's request outside
+its grant's host and port), such as `pip install` from a package index, `git clone` from a host no
+grant binds, and every `http://` URL. Through the ordinary port the same command tunnels to any
+public host, so a command moved to an actor loses that reach.
 A client that cannot use a TLS proxy, such as Python's `urllib` or GNU Wget, cannot reach the
 airlock from an actor.
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -156,11 +157,13 @@ func TestTheTLSPortsCurlrcReadsTheOneCurlWouldRead(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte("silent\n"), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte("header = "+curlQuoted(curlrcHeader+": "+path)+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		return path
 	}
+	curl, curlErr := exec.LookPath("curl")
+	readBy := newCurlrcReader(t)
 	for _, row := range []struct {
 		name string
 		plan func(t *testing.T, curlHome, xdg, home string) (environ []string, read string)
@@ -179,19 +182,31 @@ func TestTheTLSPortsCurlrcReadsTheOneCurlWouldRead(t *testing.T) {
 			file(t, home, ".curlrc")
 			return []string{"HOME=" + home, "XDG_CONFIG_HOME=" + xdg}, file(t, xdg, "curlrc")
 		}},
-		{"HOME's .config/curlrc where XDG_CONFIG_HOME is unset", func(t *testing.T, curlHome, xdg, home string) ([]string, string) {
+		{"HOME's .config/curlrc where XDG_CONFIG_HOME and CURL_HOME are unset", func(t *testing.T, curlHome, xdg, home string) ([]string, string) {
 			return []string{"HOME=" + home}, file(t, home, ".config/curlrc")
 		}},
 		{"CURL_HOME's .config/curlrc before HOME's", func(t *testing.T, curlHome, xdg, home string) ([]string, string) {
 			file(t, home, ".config/curlrc")
 			return []string{"HOME=" + home, "CURL_HOME=" + curlHome}, file(t, curlHome, ".config/curlrc")
 		}},
+		{"no HOME's .config/curlrc where CURL_HOME is set", func(t *testing.T, curlHome, xdg, home string) ([]string, string) {
+			file(t, home, ".config/curlrc")
+			return []string{"HOME=" + home, "CURL_HOME=" + curlHome}, ""
+		}},
 		{"no .config/curlrc where XDG_CONFIG_HOME is set", func(t *testing.T, curlHome, xdg, home string) ([]string, string) {
 			file(t, home, ".config/curlrc")
 			return []string{"HOME=" + home, "XDG_CONFIG_HOME=" + xdg}, ""
 		}},
+		{"a path curl quotes", func(t *testing.T, curlHome, xdg, home string) ([]string, string) {
+			quoted := filepath.Join(home, `a "quoted\ home`)
+			return []string{"HOME=" + quoted}, file(t, quoted, ".curlrc")
+		}},
 		{"the password database's home where HOME is unset", func(t *testing.T, curlHome, xdg, home string) ([]string, string) {
 			return nil, file(t, passwd, ".curlrc")
+		}},
+		{"the password database's home past HOME's .config/curlrc where CURL_HOME is set", func(t *testing.T, curlHome, xdg, home string) ([]string, string) {
+			file(t, home, ".config/curlrc")
+			return []string{"HOME=" + home, "CURL_HOME=" + curlHome}, file(t, passwd, ".curlrc")
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -201,22 +216,42 @@ func TestTheTLSPortsCurlrcReadsTheOneCurlWouldRead(t *testing.T) {
 			_, files := tlsTestChild(t, environ, tlsTestRelease())
 			want := proxyCACertLine(files.bundle)
 			if read != "" {
-				want = `config = "` + read + `"` + "\n" + want
+				want += `config = "` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(read) + `"` + "\n" + want
 			}
 			if curlrc, ok := curlrcOf(t, files); !ok || curlrc != want {
 				t.Errorf("the curlrc holds %q (written %v), want %q", curlrc, ok, want)
 			}
+			if curlErr != nil || strings.HasPrefix(read, passwd) {
+				return
+			}
+			if alone := readBy(t, curl, environ); alone != read {
+				t.Errorf("the control: curl alone read the curlrc %q, want %q", alone, read)
+			}
+			if wrapped := readBy(t, curl, append(withoutSetting(environ, curlHomeVar), curlHomeVar+"="+filepath.Dir(files.curlrc))); wrapped != read {
+				t.Errorf("curl under the run's CURL_HOME read the curlrc %q, want %q, the one curl alone reads", wrapped, read)
+			}
 		})
 	}
-	t.Run("a path curl quotes", func(t *testing.T) {
-		home := filepath.Join(t.TempDir(), `a "quoted\ home`)
-		read := file(t, home, ".curlrc")
-		_, files := tlsTestChild(t, []string{"HOME=" + home, "XDG_RUNTIME_DIR=" + t.TempDir(), tlsURLVar + "=" + tlsTestOrigin}, tlsTestRelease())
-		want := `config = "` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(read) + `"` + "\n" + proxyCACertLine(files.bundle)
-		if curlrc, ok := curlrcOf(t, files); !ok || curlrc != want {
-			t.Errorf("the curlrc holds %q (written %v), want %q", curlrc, ok, want)
+}
+
+const curlrcHeader = "X-Curlrc"
+
+func newCurlrcReader(t *testing.T) func(t *testing.T, curl string, environ []string) string {
+	t.Helper()
+	headers := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers <- r.Header.Get(curlrcHeader)
+	}))
+	t.Cleanup(server.Close)
+	return func(t *testing.T, curl string, environ []string) string {
+		t.Helper()
+		cmd := exec.Command(curl, "-sS", "--max-time", "10", server.URL)
+		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH")}, environ...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("curl %s: %v: %s", server.URL, err, out)
 		}
-	})
+		return <-headers
+	}
 }
 
 func TestAnAirlockTLSURLThatIsNoHTTPSOriginRefusesTheRelease(t *testing.T) {
@@ -491,14 +526,15 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 		{"curl", "curl", []string{"curl", "-sS", "--max-time", "30", "https://" + origin + "/curl"}, "CURL_HOME"},
 		{"git", "git", []string{"git", "ls-remote", "https://" + origin + "/x/y"}, "GIT_PROXY_SSL_CAINFO"},
 	}
-	run := func(t *testing.T, more []string, unset string, command []string) (stdout, stderr string, exit int) {
+	const keptCurlrc = `header = "X-Kept-From-Curlrc: yes"` + "\n"
+	run := func(t *testing.T, more []string, unset string, command []string, curlrc string) (stdout, stderr string, exit int) {
 		t.Helper()
 		s := newCipherStandIn(t)
 		s.answerReleaseThrough(t, "release-mixed.json", map[string]releaseEntry{
 			"DEMO": {from: "AIRLOCK_DEMO_TOKEN", hosts: []string{origin}},
 		}, s.URL(), string(release.CertificatePEM()))
 		home := t.TempDir()
-		if err := os.WriteFile(filepath.Join(home, ".curlrc"), []byte(`header = "X-Kept-From-Curlrc: yes"`+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(home, ".curlrc"), []byte(curlrc), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		global := filepath.Join(t.TempDir(), "gitconfig")
@@ -522,7 +558,7 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 			}
 			t.Run("reaches the origin through the TLS port", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, release, release, origin)
-				stdout, stderr, exit := run(t, direct(p), "", c.words)
+				stdout, stderr, exit := run(t, direct(p), "", c.words, keptCurlrc)
 				seen := p.take()
 				if !slices.Equal(seen.connects, []string{"CONNECT " + origin + ":443"}) || !slices.Equal(seen.auths, []string{wantAuth}) {
 					t.Errorf("the TLS port was asked for %q with %d credentials (exit %d, stderr %q), want one CONNECT %s:443 with the release's proxy password", seen.connects, len(seen.auths), exit, stderr, origin)
@@ -539,27 +575,65 @@ func TestACommandReachesAnOriginThroughTheAirlocksTLSPort(t *testing.T) {
 			})
 			t.Run("the control: refused where the TLS port's certificate is another authority's", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, other, release, origin)
-				stdout, stderr, exit := run(t, direct(p), "", c.words)
+				stdout, stderr, exit := run(t, direct(p), "", c.words, keptCurlrc)
 				if seen := p.take(); !seen.droppedBeforeAnyCONNECT() || exit == 0 || strings.Contains(stdout, "reached-origin") {
 					t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want the client to dial the TLS port and drop it before any CONNECT", exit, stdout, stderr, seen)
 				}
 			})
 			t.Run("the control: without "+c.control+" the TLS port is not trusted", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, release, release, origin)
-				stdout, stderr, exit := run(t, direct(p), c.control, c.words)
+				stdout, stderr, exit := run(t, direct(p), c.control, c.words, keptCurlrc)
 				if seen := p.take(); !seen.droppedBeforeAnyCONNECT() || exit == 0 || strings.Contains(stdout, "reached-origin") {
 					t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want the client to dial the TLS port and drop it before any CONNECT", exit, stdout, stderr, seen)
 				}
 			})
 			t.Run("the control: without "+tlsURLVar+" the release's URL is used", func(t *testing.T) {
 				p := newTLSAirlockStandIn(t, release, release, origin)
-				stdout, stderr, exit := run(t, nil, "", c.words)
+				stdout, stderr, exit := run(t, nil, "", c.words, keptCurlrc)
 				if seen := p.take(); seen.dropped != 0 || len(seen.connects) != 0 || exit == 0 || strings.Contains(stdout, "reached-origin") {
 					t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want nothing at the TLS port", exit, stdout, stderr, seen)
 				}
 			})
 		})
 	}
+	t.Run("curl reaches the origin past a line of the command's curlrc that curl refuses", func(t *testing.T) {
+		t.Parallel()
+		if _, err := exec.LookPath("curl"); err != nil {
+			t.Skipf("curl is not on PATH: %v", err)
+		}
+		refused := keptCurlrc + "no-such-option\n"
+		command := []string{"curl", "-sS", "--max-time", "30", "https://" + origin + "/curl"}
+		t.Run("under agent-secrets", func(t *testing.T) {
+			p := newTLSAirlockStandIn(t, release, release, origin)
+			stdout, stderr, exit := run(t, direct(p), "", command, refused)
+			seen := p.take()
+			if exit != 0 || !strings.Contains(stdout, "reached-origin\n") || !slices.Equal(seen.connects, []string{"CONNECT " + origin + ":443"}) {
+				t.Errorf("exit %d, stdout %q, stderr %q, TLS port %+v; want one CONNECT %s:443 and the origin's answer", exit, stdout, stderr, seen, origin)
+			}
+			if !slices.Equal(seen.kept, []string{"yes"}) {
+				t.Errorf("curl sent the header of the command's own curlrc %q, want it once", seen.kept)
+			}
+		})
+		t.Run("the control: curl alone reads the same curlrc, warns of the line and runs on", func(t *testing.T) {
+			p := newTLSAirlockStandIn(t, release, release, origin)
+			home, roots := t.TempDir(), filepath.Join(t.TempDir(), "roots.pem")
+			if err := os.WriteFile(filepath.Join(home, ".curlrc"), []byte(refused), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(roots, release.CertificatePEM(), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("curl", "-sS", "--max-time", "30", "--proxy", p.url(), "--proxy-cacert", roots, "--cacert", roots, "https://"+origin+"/curl")
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
+			var stdout, stderr strings.Builder
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			err := cmd.Run()
+			seen := p.take()
+			if err != nil || stdout.String() != "reached-origin\n" || !slices.Equal(seen.kept, []string{"yes"}) || !strings.Contains(stderr.String(), "no-such-option") {
+				t.Errorf("curl alone: %v, stdout %q, stderr %q, TLS port %+v; want a warning naming no-such-option, the header and the origin's answer", err, stdout.String(), stderr.String(), seen)
+			}
+		})
+	})
 	t.Run("a value that is no https origin refuses the release", func(t *testing.T) {
 		t.Parallel()
 		s := newCipherStandIn(t)
