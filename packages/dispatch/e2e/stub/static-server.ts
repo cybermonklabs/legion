@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, fstatSync, statSync } from "node:fs";
 import { basename, extname, join, normalize } from "node:path";
 
 import { webDistOf } from "../harness-processes";
@@ -84,4 +84,8 @@ const listening = `dispatch stub static server: listening ${server.url} over ${d
 if (!stubListening.test(listening)) throw new Error(`stubListening does not match: ${listening}`);
 console.log(listening);
 
-void Bun.stdin.text().then(() => process.exit(0));
+const stdin = fstatSync(0);
+if (stdin.isFIFO() || stdin.isSocket()) {
+  process.stdin.on("data", () => {});
+  process.stdin.once("end", () => process.exit(0));
+}

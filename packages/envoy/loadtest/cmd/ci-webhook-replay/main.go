@@ -1,8 +1,8 @@
 // Command ci-webhook-replay drives the CI webhook rig (loadtest/cievents/README.md): replay sends
 // signed GitHub deliveries to a listener at a rates file's per-kind rates, observe records the CI
-// copies the listener stores on ENVOY_NOTIFICATIONS, verify checks each sent CI delivery against
-// those copies and Dispatch's record, keeper checks that the stream's keeper consumer leaves out the
-// CI copies, and report reduces the run's samples into its report and
+// copies the listener stores on ENVOY_CI_COPIES, verify checks each sent CI delivery against
+// those copies and Dispatch's record, keeper checks the notification retention consumer's
+// coverage, and report reduces the run's samples into its report and
 // verdicts, exiting 0 where every verdict passes, 1 where one fails and 2 where the samples cannot
 // judge the run (UNKNOWN).
 package main
