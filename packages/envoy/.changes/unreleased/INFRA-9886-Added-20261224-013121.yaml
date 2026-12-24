@@ -11,8 +11,9 @@ body: |-
   `scripts/up-dispatch.sh` and the auto-deployer refuse, before they start or back up anything and
   without printing its value, a `DISPATCH_NATS_TOKEN_DIR` that names no existing directory, that has
   no directory above it closed to other users, that holds no `token` or an empty one, whose `token`
-  link has an absolute target or leaves it, or whose `token` or directory another user cannot read
-  or enter. A relative value is resolved from the compose file's directory, as Compose resolves it.
+  is neither a file nor a link whose every step is relative and stays inside the directory, or
+  whose `token` or directory another user cannot read or enter. A relative value is resolved from
+  the compose file's directory, as Compose resolves it.
 time: 2026-12-24T01:31:21Z
 custom:
     Issue: INFRA-9886

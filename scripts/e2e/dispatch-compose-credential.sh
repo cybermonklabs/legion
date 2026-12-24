@@ -243,14 +243,18 @@ served refused
 process_token_file >"$evidence/process-env-refused.txt" 2>&1
 [ "$(<"$evidence/process-env-refused.txt")" = 'no NATS_SERVICE_TOKEN_FILE' ] ||
   failed refused-process "Dispatch's process reads $(<"$evidence/process-env-refused.txt")"
-refused_logged() { [ "$(refusal_lines)" -gt "$refused_before" ]; }
-if wait_for 150 refused_logged && nats_is false; then
+refused_seen() {
+  [ "$(refusal_lines)" -gt "$refused_before" ] &&
+    compose logs --no-color dispatch 2>/dev/null | grep -qi 'authorization violation'
+}
+if wait_for 150 refused_seen && nats_is false; then
   cp "$work/healthz" "$evidence/healthz-refused.json"
   grep -h 'natscallout: refused NATS connections.*no_credential' "$DEV_STACK_DIR"/logs/broker*.log | tail -n 1 >"$evidence/refusal.log"
-  pass "refused (/healthz \"nats\": false, and the auth service logged: $(cut -c1-400 "$evidence/refusal.log"))"
+  compose logs --no-color dispatch 2>/dev/null | grep -i 'authorization violation' | head -n 1 >"$evidence/dispatch-refused.log"
+  pass "refused (/healthz \"nats\": false; Dispatch logged: $(cut -c1-300 "$evidence/dispatch-refused.log"); the auth service logged: $(cut -c1-400 "$evidence/refusal.log"))"
 else
   cp "$work/healthz" "$evidence/healthz-refused.json" 2>/dev/null
-  failed refused "within 150 s the auth service logged no no_credential refusal, or Dispatch's /healthz did not say \"nats\": false: $(cat "$work/healthz" 2>/dev/null)"
+  failed refused "within 150 s Dispatch logged no authorization violation, the auth service logged no no_credential refusal after its start, or its /healthz did not say \"nats\": false: $(cat "$work/healthz" 2>/dev/null)"
 fi
 running || failed refused-stays-up "Dispatch's container stopped: Dispatch itself refused to start"
 dispatch_down refused

@@ -63,6 +63,11 @@ token_dir() {
       ln -sfn "$dir/..2026" "$dir/..data" && ln -sfn ..data/token "$dir/token"
       ;;
     relative-link-out) ln -sfn ../../outside-token "$dir/token" ;;
+    leaves-and-returns) printf 'a.b.c\n' >"$dir/token.1" && chmod 0644 "$dir/token.1" && ln -sfn "../${dir##*/}/token.1" "$dir/token" ;;
+    absolute-later)
+      mkdir -p "$dir/..data" && chmod 0755 "$dir/..data" && printf 'a.b.c\n' >"$dir/..data/t" && chmod 0644 "$dir/..data/t"
+      ln -sfn "$dir/..data/t" "$dir/..data/token" && ln -sfn ..data/token "$dir/token"
+      ;;
     no-token) ;;
     empty-token) : >"$dir/token" ;;
     blank-token) printf ' \n' >"$dir/token" ;;
@@ -135,6 +140,8 @@ $(token_dir token-outside)|holds a token link with an absolute target
 $(token_dir absolute-link-inside)|holds a token link with an absolute target
 $(token_dir absolute-data-link)|holds a token link with an absolute target
 $(token_dir relative-link-out)|holds a token link that leaves it
+$(token_dir leaves-and-returns)|holds a token link that leaves it
+$(token_dir absolute-later)|holds a token link with an absolute target
 $(token_dir closed-directory)|is not open to every user
 $(token_dir closed-link-directory)|is not open to every user
 $(token_dir unreadable-token)|holds a token that not every user can read
@@ -178,7 +185,7 @@ for docker in "$root/docker-2.40" "$root/docker-2.12"; do
     judged=$((judged + 1))
   done
 done
-[[ "$judged" == 46 ]] || fail "UNKNOWN: judged $judged cases, want 46"
+[[ "$judged" == 50 ]] || fail "UNKNOWN: judged $judged cases, want 50"
 
 if output=$(up_with "DISPATCH_NATS_TOKEN_DIR=$token_canary"); then
   fail 'up-dispatch.sh started Dispatch with a pasted token in DISPATCH_NATS_TOKEN_DIR'

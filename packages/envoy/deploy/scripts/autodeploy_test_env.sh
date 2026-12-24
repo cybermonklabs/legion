@@ -223,7 +223,10 @@ if [[ "$output" != *"DISPATCH_PORT to 'not-a-port'"*"not deploying new-image"* |
   fail 'deployer did not refuse DISPATCH_PORT=not-a-port before its backup'
 fi
 printf 'PASS: %s\n' 'DISPATCH_PORT=not-a-port is refused before the backup'
-mkdir -m 0755 "$root/nats-token-dir" "$root/empty-token-dir"
+mkdir -m 0755 "$root/nats-token-dir" "$root/empty-token-dir" "$root/absolute-link-dir"
+printf 'a.b.c\n' >"$root/absolute-link-dir/token.1"
+chmod 0644 "$root/absolute-link-dir/token.1"
+ln -s "$root/absolute-link-dir/token.1" "$root/absolute-link-dir/token"
 printf 'a.b.c\n' >"$root/nats-token-dir/token"
 chmod 0644 "$root/nats-token-dir/token"
 token_canary='pasted.token.TOKEN-DIR-CANARY'
@@ -242,6 +245,7 @@ done <<EOF
 $token_canary|is not an existing directory
 $root/no-such-directory|is not an existing directory
 $root/empty-token-dir|holds no file token, or an empty one
+$root/absolute-link-dir|holds a token link with an absolute target
 EOF
 fresh_env
 with_line DISPATCH_NATS_TOKEN_DIR "DISPATCH_NATS_TOKEN_DIR=$root/nats-token-dir"
