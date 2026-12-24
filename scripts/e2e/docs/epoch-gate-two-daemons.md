@@ -9,8 +9,8 @@ bash scripts/e2e/epoch-gate-two-daemons.sh --base-commit <merge-base>
 ```
 
 Without `--base-commit`, the script fetches `origin/main` and uses its merge base with the checkout.
-Set `LEGION_E2E_PG_DSN` to a loopback PostgreSQL server whose role can create and drop a database, or leave it unset to start the pinned CI PostgreSQL container.
-The script needs Go, Git, Docker when no database is supplied, `psql`, `jq`, `curl`, Python and tmux.
+Set `LEGION_E2E_PG_DSN` to a loopback PostgreSQL server whose role can create and drop a database: the script starts no PostgreSQL of its own, and refuses to run without it.
+The script needs Go, Git, `psql`, `jq`, `curl`, Python and tmux.
 It keeps the run's logs and prints their directory on failure.
 
 The hosted workflow runs it with `gh workflow run e2e.yaml -f script=epoch-gate-two-daemons --ref <branch>`.
