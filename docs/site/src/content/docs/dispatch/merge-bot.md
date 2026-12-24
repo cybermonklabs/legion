@@ -83,6 +83,17 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   repository's mode needs failed for that repository, or when no broker is configured: stage
   needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two
   `GITHUB_MERGE_BOT_LAND` profiles and `GITHUB_DISPATCH_CHECKS`. Off and print need no broker.
+- `DISPATCH_MERGE_WINDOW_CI_GATE` names repositories of `DISPATCH_MERGE_WINDOW_REPOS`, comma
+  separated, trimmed, lowercased and each named once, whose pull requests the merge window labels
+  `merge-window:held` while their verdict is held. After each decision there the window adds the
+  label to a held pull request and removes it from a free or unread one, also where another
+  writer changed it, through the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile, on the
+  session the bot's writes use; a write GitHub refused is sent again by the next pass. A pass
+  spends at most 20 seconds on label writes; a write left over then is sent by the next pass. A gated
+  start with no broker, or whose broker does not serve that profile with a token that reads each
+  gated repository, refuses startup. When a repository leaves the setting, the window removes the
+  label of each open pull request whose last counted write (one GitHub took, or an add of unknown
+  outcome) was its own add, and no other.
 
 A repository leaves `land` through `drain`: move it to `drain`, wait until it is drained, then move
 it on to `off` or `print`. Off and print run no landing step, so a landing left in flight there
@@ -373,18 +384,20 @@ and [RetireStagingHalf](https://github.com/cybermonklabs/legion/blob/main/packag
 ## Failure, retry and cause-finding
 
 A failed job is not automatically blamed on a member.
-[FindCause and Cause.Verdict](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/cause.go)
-use each failed job's failed-target artifact and the built members' complete changed-file reads.
-A target reaches a member when a changed file is a recorded input. The artifact also names
-global files, optional global directories and package BUILD files. The producer adds the files
-and tools executed by staging CI to each target's inputs. This is graph evidence, not
-normalized-error or test-name matching.
+[FindStagingCause](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/cause.go)
+uses the failed-target artifacts and the staged members' changed files. An ordinary target
+reaches a member through its recorded inputs and the global and package rules in its artifact.
+A target marked as depending on `//:tree` that records named paths reaches a member only
+through a named path, a file in its Bazel package, a `BUILD` or `BUILD.bazel` file in an
+ancestor directory, or a global file. For Biome, a `biome.json`, `biome.jsonc` or `.gitignore`
+in an ancestor directory, or any file under `.github/biome/`, also reaches it. A target
+without named paths uses the ordinary reach rule.
 
 - `leaves` names members that alone reach a failed target.
 - `splits` applies when a failed target reaches several members without a uniquely attributable
   failure, or the cause is unknown. Stacked chains remain whole.
-- `lands` requires known, complete evidence that no member reaches any failed target, and no
-  cancellation.
+- `lands` requires complete evidence that no member reaches any failure left in the verdict
+  after comparison with the base, and no cancellation.
 - `runs_again` applies to cancellation when no member is uniquely named and no shared failure
   requires a split.
 
@@ -441,8 +454,18 @@ The file records `vmstat.before` and `vmstat.after` for the runner and `cgroup.b
 `cgroup.after` for the job. A count the runner cannot read is null, not zero.
 This describes the staging result, not a file-based match to a member.
 Neither a cache hit nor a main push's target result supplies a failed input key.
-The checker may show a failed target also observed in a prior main CI push.
-This does not prove identical inputs or authorize a merge.
+For comparison, the bot reads existing failed-target files from stagings at the exact base
+commit and dispatches of `ci.yaml` on `main` at that commit. It starts no base run and does
+not wait for one. It reads only a completed run's newest attempt. A dispatch must have
+readable event fields and may set only `request_id`, `migration-base`, `fresh=false`,
+`daily-comparison=false`, or an empty `job` or `two-builds-previous`.
+
+A file counts only when it is readable and explains the failure of the same leg with the
+same recorded Bazel options. A `FAILED` target with one or more failure records is left
+out when the base contains every record at least as many times. Record order does not
+matter. If sources disagree on the target, neither clears it. Build failures, timeouts and
+flaky results stay in the verdict. After leaving out a target, known-empty leg defects and
+no defects in the remaining failed targets are required for complete evidence.
 Setup and cancellation recovery use the job listing; they do not need a target artifact.
 
 The live bot does not start or continue keyed retries. A staging with a stored retry ends
@@ -737,6 +760,7 @@ and `GET /api/v2/merge-bot/journal` reads it ([Stored records and reports](#stor
 `merge_bot_groups` records changed proposals and their omissions. `merge_bot_judgements` fences
 each repository's accepted judgement. `merge_bot_outcomes` describes heads that left the queue.
 `merge_bot_run_causes` records failed run attempts independently of member outcomes.
+Its `base_runs` records the base run and attempt numbers used in the comparison.
 `merge_bot_queue_reads` stores exact queue membership.
 [recordQueueRead](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_queue.go)
 prunes that repository's reads older than **30 days** when recording a new read. The window's
@@ -745,6 +769,9 @@ prunes that repository's reads older than **30 days** when recording a new read.
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 Departure/comment records preserve their reporting outcome. Stored endings and cooldown counts
 derive infrastructure retry deadlines; the current staging API does not return those deadlines.
+`GET /api/v2/merge-bot/staging` returns each push's `base_runs`; an empty list means the
+recorded verdict used no base run.
+Roll back the reader before running the down migration that removes `base_runs`.
 `merge_bot_merges` is the merge journal: one row for each unit the bot lands, a pull request or a
 GitHub stack's unit, written before the bot posts `merge-bot` success on its heads. A row holds its
 staging, its action (`merge`, `success_posted`, `failure_posted`, `found_done` or `drained`), the
@@ -822,6 +849,16 @@ UTC day's changes of the issues the caller may see, oldest first. A write of a p
 acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each such
 write of that UTC day, its node, `plan` or `acceptance`, its issue and the time Dispatch stamped
 it with, for the issues the caller may see, oldest first. These routes write nothing.
+
+In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each write of
+`merge-window:held` (`merge_window_label_writes`): the pull request, the head it judged, `add` or
+`remove`, its time and its outcome (`written`; `absent` for a removal of a label the pull request
+did not hold; `failed` for a write GitHub refused or one never sent; or `unknown` for one with no
+answer that tells whether it landed). The next pass sends again each label a failed write, or one
+of unknown outcome, left unmatched. The last counted write of each pull request is kept; every
+other write past 30 days is deleted.
+`GET /api/v2/merge-window/labels?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's writes,
+oldest first, and writes nothing.
 
 ## Clean groups for a train run by hand
 

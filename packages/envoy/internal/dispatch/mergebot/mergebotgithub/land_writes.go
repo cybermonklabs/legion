@@ -5,8 +5,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -15,25 +13,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// LandGrants is the secrets broker's session LandWrites takes each write's token from: the grant
-// of the write's profile, whose placeholder the call carries through the broker's airlock proxy.
-type LandGrants interface {
-	Grant(ctx context.Context, profile string) (brokertokens.Grant, error)
-}
-
 // LandWrites posts the merge-bot check with GITHUB_DISPATCH_CHECKS and merges with
 // GITHUB_MERGE_BOT_LAND, or GITHUB_MERGE_BOT_LAND_WORKFLOWS for a unit that changes a workflow
-// file. client's calls must go through the proxy with each call's grant
-// (brokertokens.Client.HTTPClient), which every write puts on its context (brokertokens.WithGrant).
+// file, each with its profile's grant from grants, the secrets broker's session. client's calls
+// must go through the proxy with each call's grant (brokertokens.Client.HTTPClient), which every
+// write puts on its context (brokertokens.Call).
 type LandWrites struct {
 	client *githubapp.Client
 	pool   *store.Pool
-	grants LandGrants
+	grants brokertokens.Granter
 }
 
 var _ mergebot.LandWrites = LandWrites{}
 
-func NewLandWrites(client *githubapp.Client, pool *store.Pool, grants LandGrants) LandWrites {
+func NewLandWrites(client *githubapp.Client, pool *store.Pool, grants brokertokens.Granter) LandWrites {
 	return LandWrites{client: client, pool: pool, grants: grants}
 }
 func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
@@ -82,7 +75,7 @@ func (w LandWrites) MergeStack(ctx context.Context, repo string, top int, head s
 	}
 	request, err := w.client.MergePullRequestAsync(call.ctx, call.grant.Placeholder, call.owner, call.name, top, head)
 	if notSent(err) {
-		return "", &mergebot.MergeNotSent{Reason: call.redact(err.Error())}
+		return "", &mergebot.MergeNotSent{Reason: call.grant.Redact(err.Error())}
 	}
 	return request, call.mergeFailure(err)
 }
@@ -156,8 +149,6 @@ func landProfile(workflows bool) string {
 	return brokertokens.GITHUB_MERGE_BOT_LAND
 }
 
-const placeholderLife = time.Hour
-
 type grantCall struct {
 	ctx         context.Context
 	owner, name string
@@ -169,43 +160,11 @@ func (w LandWrites) write(ctx context.Context, repo, profile string) (grantCall,
 	if err != nil {
 		return grantCall{}, err
 	}
-	grant, err := w.grants.Grant(ctx, profile)
+	ctx, grant, err := brokertokens.Call(ctx, w.grants, w.client, owner, profile)
 	if err != nil {
 		return grantCall{}, err
 	}
-	expires := grant.ExpiresAt
-	if expires.IsZero() {
-		expires = time.Now().Add(placeholderLife)
-	}
-	w.client.RegisterInstallationToken(grant.Placeholder, brokertokens.WriterInstallationID, expires)
-	w.client.SeeInstallation(brokertokens.WriterAppID, brokertokens.WriterInstallationID, owner)
-	return grantCall{ctx: brokertokens.WithGrant(ctx, grant), owner: owner, name: name, grant: grant}, nil
-}
-
-const redacted = "[redacted]"
-
-func (c grantCall) redact(text string) string {
-	credentials := c.grant.Credentials()
-	for _, credential := range credentials {
-		text = strings.ReplaceAll(text, credential, redacted)
-	}
-	pieces := strings.Split(text, "…")
-	for i := range len(pieces) - 1 {
-		pieces[i] = redactCredentialStart(pieces[i], credentials)
-	}
-	return strings.Join(pieces, "…")
-}
-
-func redactCredentialStart(head string, credentials []string) string {
-	for _, credential := range credentials {
-		for n := min(len(credential)-1, len(head)); n > 0; n-- {
-			if strings.HasSuffix(head, credential[:n]) {
-				head = head[:len(head)-n] + redacted
-				break
-			}
-		}
-	}
-	return head
+	return grantCall{ctx: ctx, owner: owner, name: name, grant: grant}, nil
 }
 
 func (c grantCall) failure(err error) error {
@@ -219,7 +178,7 @@ func (c grantCall) failure(err error) error {
 	case errors.Is(err, context.DeadlineExceeded):
 		end = context.DeadlineExceeded
 	}
-	return grantCallError{message: c.redact(err.Error()), end: end}
+	return grantCallError{message: c.grant.Redact(err.Error()), end: end}
 }
 
 func (c grantCall) mergeFailure(err error) error {
@@ -227,7 +186,7 @@ func (c grantCall) mergeFailure(err error) error {
 	if _, limited := githubapp.AsRateLimit(err); err != nil && !limited && errors.As(err, &status) &&
 		status.Status >= http.StatusBadRequest && status.Status < http.StatusInternalServerError &&
 		status.Status != http.StatusTooManyRequests && status.Status != http.StatusProxyAuthRequired {
-		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.redact(status.Body))}
+		return &mergebot.MergeRefusal{Reason: githubapp.StatusText(status.Status, c.grant.Redact(status.Body))}
 	}
 	return c.failure(err)
 }
