@@ -63,12 +63,8 @@ func TestReadinessFenceCoversAppliedDismissal(t *testing.T) {
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	p := readinessTestPull("MERGEABLE", "base")
-	p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{
-		map[string]any{"databaseId": 701, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z",
-			"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": "head-7"}},
-		map[string]any{"databaseId": 702, "state": "APPROVED", "submittedAt": "2026-09-03T12:01:00Z",
-			"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}},
-	}
+	// GitHub still reports APPROVED because Bob's independent approval remains.
+	// The collector must read Alice's exact review, not a list of local votes.
 	fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
 		"parameters": map[string]any{"required_approving_review_count": 1}}}
 	fake.pulls = []map[string]any{p}
@@ -436,9 +432,10 @@ func TestReadinessFenceAcceptsReplacementReviewWithoutReadingNegativeFirst(t *te
 		}
 	}
 	setOpinion := func(id int, login, at string) {
-		p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{
-			map[string]any{"id": fmt.Sprintf("review-%d", id), "databaseId": id, "state": "APPROVED", "submittedAt": at,
-				"author": map[string]any{"login": login}, "commit": map[string]any{"oid": "head-7"}},
+		p["latestOpinionatedReviews"] = map[string]any{
+			"pageInfo": map[string]any{"hasNextPage": false},
+			"nodes": []any{map[string]any{"id": fmt.Sprintf("review-%d", id), "databaseId": id, "state": "APPROVED", "submittedAt": at,
+				"author": map[string]any{"login": login}, "commit": map[string]any{"oid": "head-7"}}},
 		}
 	}
 	deliver(701, "alice", "changes_requested", "2026-09-03T12:01:00Z")
@@ -500,7 +497,8 @@ func TestReadinessFenceReadsReplacementApprovalPages(t *testing.T) {
 				"author": map[string]any{"login": "alice-renamed", "id": "user-alice"}, "commit": map[string]any{"oid": "head-7"}}
 			fake.mu.Lock()
 			fake.reviewPageHead = tc.pageHead
-			page := withReviewPage(p, windowMorePages())["latestOpinionatedReviews"].(map[string]any)
+			page := map[string]any{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "page-0"}}
+			p["latestOpinionatedReviews"] = page
 			page["nodes"] = []any{map[string]any{"databaseId": 703, "state": "APPROVED", "submittedAt": "2026-09-03T12:03:00Z",
 				"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}}}
 			if tc.pastBound {
@@ -629,8 +627,6 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			r, fake := newReadinessTestReconcile(t)
 			p := readinessTestPull("MERGEABLE", "base")
 			p["headRefOid"] = headSHA
-			reviews := p["latestOpinionatedReviews"].(map[string]any)["nodes"].([]any)
-			reviews[0].(map[string]any)["commit"] = map[string]any{"oid": headSHA}
 			p["readinessHead"] = readinessCheckRollup(headSHA, "pr-title", "COMPLETED", "SUCCESS", 100)
 			merge := p["potentialMergeCommit"].(map[string]any)
 			merge["oid"] = mergeSHA
@@ -640,6 +636,7 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 				p["readinessHead"] = readinessCheckRollup(headSHA, "pr-title", "QUEUED", "", 123)
 			}
 			fake.pulls = []map[string]any{p}
+			fake.rest[7] = windowRESTPullAt(7, "the work", "main", headSHA)
 			fake.readinessBranchRules = []any{readinessBranchRule("pr-title")}
 			primeReadiness(t, r)
 			in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(), windowRepos: []string{"acme/widgets"}, heldDurable: heldDurable{tuning: tuningFor(t)}}

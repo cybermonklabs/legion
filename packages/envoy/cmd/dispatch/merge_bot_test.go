@@ -1,20 +1,22 @@
 package main
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -34,16 +36,17 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 		t.Fatal("the boot requests bot judgements outside configured print mode")
 	}
 	head := strings.Repeat("1", 40)
+	base := strings.Repeat("b", 40)
 	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
-		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
+		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Rank: mergewindow.DeliveryRank{Known: true}}
+	mergewindowtest.SetGitHubInputs(&pr, base)
 	var passAt time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
 		t.Fatal(err)
 	}
 	for _, repo := range repos {
-		evaluator.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("b", 40),
-			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
+		evaluator.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base,
+			GitHubReadinessCompleteAt: &passAt, PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, passAt), PassAt: passAt,
 			Admissions: []mergewindow.Admission{{Number: 7, Head: head, Kind: mergewindow.Free}}})
 	}
 
@@ -56,6 +59,51 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	}
 	if group, held, err := records.LastGroup(t.Context(), "acme/gadgets"); err != nil || held {
 		t.Fatalf("the bot recorded %+v (%t, %v) for acme/gadgets, which is off; want nothing", group, held, err)
+	}
+}
+
+func TestNativeWindowFindsItsAppWithoutANumericSetting(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const appID = 4242
+	pool := storetest.Open(t).Pool
+	if _, err := pool.Exec(t.Context(), `insert into merge_window_repositories
+		(repo,default_branch,base_sha,required_checks,merge_queue,read_at,github_readiness_complete_at)
+		values($1,'main','base','{merge-window}',true,clock_timestamp(),clock_timestamp())`, repo); err != nil {
+		t.Fatal(err)
+	}
+	var reads atomic.Int64
+	url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/app" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		reads.Add(1)
+		_, _ = io.WriteString(w, `{"id":4242,"slug":"native-writer"}`)
+	}})
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.native-writer", PEM: pem}, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := mergeWindowEvaluator(bootConfig{}, pool, client, []string{repo}, &mergebot.Bot{}, delivery.NewAttributor(), nil)
+	p := mergewindow.PullRequest{Number: 7, Head: "head", BaseRef: "main"}
+	mergewindowtest.SetGitHubInputs(&p, "base")
+	p.GitHubReadiness.Rules.Required = []string{checknames.MergeWindowCheck}
+	for range 2 {
+		s, err := e.Load(t.Context(), repo, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []int64{appID, appID + 1} {
+			p.GitHubReadiness.Rules.Checks.CheckApps[checknames.MergeWindowCheck] = []int64{id}
+			if got := mergewindow.GitHubAdmission(p, "base", s.Producer, s.Admission); got.Ready != (id == appID) {
+				t.Fatalf("App %d, producer %+v: readiness %+v", id, s.Producer, got)
+			}
+		}
+	}
+	if got := reads.Load(); got != 1 {
+		t.Fatalf("the client read its GitHub App %d times, want 1", got)
 	}
 }
 
@@ -82,83 +130,6 @@ func TestMergeBotLoopStartsOnlyForConfiguredEnabledRepos(t *testing.T) {
 			startMergeBotLoop(&mergebot.Bot{Modes: row.modes}, row.repos, func() { starts++ })
 			if starts != row.starts {
 				t.Fatalf("loop launched %d times, want %d", starts, row.starts)
-			}
-		})
-	}
-}
-
-type mergeableBootTransport struct {
-	graphQL atomic.Int32
-	base    *http.Transport
-}
-
-func newMergeableBootTransport(t *testing.T) *mergeableBootTransport {
-	t.Helper()
-	base := http.DefaultTransport.(*http.Transport).Clone()
-	t.Cleanup(base.CloseIdleConnections)
-	return &mergeableBootTransport{base: base}
-}
-
-func (r *mergeableBootTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if githubtest.Path(req.URL.Path) == "/graphql" {
-		r.graphQL.Add(1)
-	}
-	return r.base.RoundTrip(req)
-}
-
-func TestMergeBotBootBarrierIsScopedToEnabledModes(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		modes   mergebot.Modes
-		barrier bool
-	}{
-		{"default off", nil, false},
-		{"every repository off", mergebot.Modes{mergewindowtest.Repo: mergebot.ModeOff, "o/other": mergebot.ModeOff}, false},
-		{"one repository print", mergebot.Modes{mergewindowtest.Repo: mergebot.ModePrint, "o/other": mergebot.ModeOff}, true},
-		{"one repository stage", mergebot.Modes{mergewindowtest.Repo: mergebot.ModeStage, "o/other": mergebot.ModeOff}, true},
-		{"one repository land", mergebot.Modes{mergewindowtest.Repo: mergebot.ModeLand, "o/other": mergebot.ModeOff}, true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			h := mergewindowtest.NewHarness(t, database)
-			head := h.Commit(h.Origin.SHA("main"), "approved head", map[string]string{"p.txt": "p\n"})
-			h.Issue("ACME-1", "ACME", 2, "M")
-			h.Open(1, "ACME-1", head, "b1", "main")
-			h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
-			h.Approve(1, head)
-			h.Settle(1, head)
-			h.Reconcile()
-			repos := []string{mergewindowtest.Repo, "o/other"}
-			since, err := mergeBotReadSince(t.Context(), database.Pool, repos, row.modes)
-			if err != nil {
-				t.Fatal(err)
-			}
-			attributor := delivery.NewAttributor().WithMergeWindow(repos).WithMergeableReadSince(since)
-			before, err := attributor.LoadWindowSnapshot(t.Context(), database.Pool, mergewindowtest.Repo, h.Clock.Now())
-			if err != nil || len(before.PullRequests) != 1 {
-				t.Fatalf("before refresh: snapshot=%+v error=%v", before, err)
-			}
-			transport := newMergeableBootTransport(t)
-			client := h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
-			reconcile := delivery.NewWindowReconcile(database.Pool, client, h.CI, repos, nil).WithMergeableReadSince(since, processes.LiveWindow)
-			if err := reconcile.Refresh(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			after, err := attributor.LoadWindowSnapshot(t.Context(), database.Pool, mergewindowtest.Repo, h.Clock.Now())
-			if err != nil || len(after.PullRequests) != 1 {
-				t.Fatalf("after refresh: snapshot=%+v error=%v", after, err)
-			}
-			reads := transport.graphQL.Load()
-			wantBefore, wantReads := mergewindow.MergeableYes, int32(0)
-			if row.barrier {
-				wantBefore, wantReads = mergewindow.MergeableUnknown, 1
-			}
-			if before.PullRequests[0].Mergeable != wantBefore || after.PullRequests[0].Mergeable != mergewindow.MergeableYes ||
-				reads != wantReads || since.IsZero() == row.barrier {
-				t.Fatalf("barrier=%t: before=%q after=%q mergeability queries=%d barrier=%v; want before=%q after=MERGEABLE queries=%d",
-					row.barrier, before.PullRequests[0].Mergeable, after.PullRequests[0].Mergeable, reads, since, wantBefore, wantReads)
 			}
 		})
 	}

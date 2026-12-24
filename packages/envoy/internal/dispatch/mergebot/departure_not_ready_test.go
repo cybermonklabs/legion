@@ -39,6 +39,21 @@ func departures(t *testing.T, r *stagingRig, id uuid.UUID) map[int]departure {
 	return got
 }
 
+// requireDepartureComment also requires a tell receipt when want is empty.
+func requireDepartureComment(t *testing.T, r *stagingRig, id uuid.UUID, number int, head, want string) {
+	t.Helper()
+	var recipient string
+	if err := r.p.QueryRow(t.Context(), `select coalesce(c.issue_key,'') from merge_bot_tells t
+		left join comments c on c.id::text=t.comment_id
+		where t.repo=$1 and t.staging=$2 and t.number=$3 and t.head=$4`,
+		stagingRepo, id, number, head).Scan(&recipient); err != nil {
+		t.Fatal(err)
+	}
+	if recipient != want {
+		t.Fatalf("comment recipient = %q; want %q", recipient, want)
+	}
+}
+
 func TestMergeBotTellsAMemberThatLeavesNotReadyAtItsStagingsEnd(t *testing.T) {
 	r := gatedLandingRig(t, gateCase{"closed", true, true, new(false)}, 1)
 	r.step(t)

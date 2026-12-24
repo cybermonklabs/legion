@@ -67,6 +67,7 @@ go_test(
         "staging_cooldown_notices_test.go",
         "staging_cooldowns_test.go",
         "staging_day_reads_test.go",
+        "staging_departure_issues_test.go",
         "staging_exclusion_index_test.go",
         "staging_exclusions_test.go",
         "staging_failed_alone_test.go",

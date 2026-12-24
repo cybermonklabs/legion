@@ -9,20 +9,33 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-func TestATransientReviewFailureIsRetried(t *testing.T) {
+func TestAReadinessObservationFailureIsRetried(t *testing.T) {
 	t.Parallel()
-	testWindowHTTPRetry(t, "/graphql", "pullRequest(number:$number)", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) windowRetryProbe {
-		fake.pulls[0] = withReviewPage(fake.pulls[0], windowMorePages())
-		fake.nextReviews = map[int][]any{7: {map[string]any{
-			"databaseId": 70, "state": "APPROVED", "submittedAt": "2026-01-02T00:00:00Z",
-			"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"},
-		}}}
-		return windowRetryProbe{verify: func() { requireWindowReview(t, r, "bob") }}
+	testWindowHTTPRetry(t, "/graphql", "p0:pullRequest(number:$n0)", func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) windowRetryProbe {
+		const repo = "acme/widgets"
+		r.ci = &windowTestCI{}
+		r.WithGitHubReadiness([]string{repo})
+		fake.readinessRepos = map[string]bool{repo: true}
+		fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+		if err := r.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return windowRetryProbe{
+			read: func() error { return r.sweepGitHubReadiness(t.Context()) },
+			verify: func() {
+				got := readGitHubReadinessTest(t, r)
+				if got["head"] != "head-7" || got["base"] != "base" ||
+					got["review"] != "APPROVED" || got["conflict"] != "MERGEABLE" {
+					t.Fatalf("#7's observation after the retry = %v", got)
+				}
+			},
+		}
 	})
 }
 
@@ -39,46 +52,12 @@ func TestWindowGitHubFactReadsRetryGatewayFailures(t *testing.T) {
 		{name: "retained-batch", path: "/graphql", query: "p0:pullRequest(number:$n0)", prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) windowRetryProbe {
 			r.WithEveryPullRequest([]string{"acme/widgets"})
 			fake.direct[7], fake.pulls = fake.pulls[0], nil
-			return windowRetryProbe{verify: func() { requireWindowReview(t, r, "alice") }}
-		}},
-		{name: "mergeability-repair", path: "/graphql", query: "{number state headRefOid baseRefName mergeable}", prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) windowRetryProbe {
-			if err := r.Pass(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			fake.mu.Lock()
-			fake.direct[7] = windowTestPull(7, "main")
-			fake.direct[7]["mergeable"] = "MERGEABLE"
-			fake.mu.Unlock()
-			return windowRetryProbe{
-				read: func() error {
-					return r.readMergeableTargets(t.Context(), windowRepo{"acme/widgets", "acme", "widgets"},
-						[]windowMergeableTarget{{repo: "acme/widgets", number: 7, head: "head-7", base: "main"}}, &windowPassCost{})
-				},
-				verify: func() {
-					if facts := windowFactsOf(t, r, 7).Facts; facts == nil || facts.Mergeable != "MERGEABLE" {
-						t.Fatalf("mergeability repair did not record the returned answer: %+v", facts)
-					}
-				},
-			}
-		}},
-		{name: "code-owners", path: "/graphql", query: "root:object", prepare: func(t *testing.T, r *WindowReconcile, _ *windowTestGitHub) windowRetryProbe {
-			var owners WindowCodeOwners
-			return windowRetryProbe{
-				read: func() (err error) {
-					owners, err = r.readCodeOwnersFile(t.Context(), windowRepo{"acme/widgets", "acme", "widgets"}, "base", &windowPassCost{})
-					return err
-				},
-				answer: func(w http.ResponseWriter) {
-					mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{
-						"root": map[string]any{"oid": "base"}, "a": map[string]any{"__typename": "Blob", "text": "* @alice"},
-					}}})
-				},
-				verify: func() {
-					if owners.Content != "* @alice" {
-						t.Fatalf("CODEOWNERS content = %q, want * @alice", owners.Content)
-					}
-				},
-			}
+			return windowRetryProbe{verify: func() {
+				p := windowFactsOf(t, r, 7)
+				if p.Head.HeadSHA != "head-7" || p.Facts == nil {
+					t.Fatalf("retained #7 was not read after the retry: %+v", p)
+				}
+			}}
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) { testWindowHTTPRetry(t, row.path, row.query, row.prepare) })
@@ -87,7 +66,6 @@ func TestWindowGitHubFactReadsRetryGatewayFailures(t *testing.T) {
 
 type windowRetryProbe struct {
 	read   func() error
-	answer func(http.ResponseWriter)
 	verify func()
 }
 
@@ -104,7 +82,8 @@ func testWindowHTTPRetry(t *testing.T, path, query string, prepare func(*testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var attempts int
-			r, fake := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
+			clock := clocktest.New(windowTestStart)
+			r, fake := windowTestReconcileWithClock(t, &windowTestCI{present: true}, false, clock)
 			var probe windowRetryProbe
 			if prepare != nil {
 				probe = prepare(t, r, fake)
@@ -120,10 +99,6 @@ func testWindowHTTPRetry(t *testing.T, path, query string, prepare func(*testing
 				attempts++
 				if attempts <= len(row.codes) {
 					w.WriteHeader(row.codes[attempts-1])
-					return true
-				}
-				if probe.answer != nil {
-					probe.answer(w)
 					return true
 				}
 				return false
@@ -149,17 +124,6 @@ func testWindowHTTPRetry(t *testing.T, path, query string, prepare func(*testing
 				probe.verify()
 			}
 		})
-	}
-}
-
-func requireWindowReview(t *testing.T, r *WindowReconcile, reviewer string) {
-	t.Helper()
-	p := windowFactsOf(t, r, 7)
-	if p.Facts == nil || slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews) {
-		t.Fatalf("#7's reviews were not read: %+v", p.Facts)
-	}
-	if !slices.ContainsFunc(p.Reviews, func(review PullRequestReview) bool { return review.Reviewer == reviewer }) {
-		t.Fatalf("#7's reviews = %+v, want the review from %s", p.Reviews, reviewer)
 	}
 }
 

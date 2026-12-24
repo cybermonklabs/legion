@@ -74,8 +74,10 @@ func newIssueLandingRig(t *testing.T, n int) (*stagingRig, *landingGitHub, *coun
 		r.group.Members = append(r.group.Members, mergebot.Member{Number: i, Head: fmt.Sprintf("head-%d", i)})
 	}
 	r.recordGroup(t)
+	publishOpenGate(t, r, "READ-1")
 	for i := range r.readiness.Snapshot.PullRequests {
 		r.readiness.Snapshot.PullRequests[i].Rank.HasIssue = true
+		r.readiness.Snapshot.PullRequests[i].Rank.IssueKey = "READ-1"
 	}
 	c := &countingLandReads{reads: map[string]int{}}
 	counting := false
@@ -83,7 +85,7 @@ func newIssueLandingRig(t *testing.T, n int) (*stagingRig, *landingGitHub, *coun
 		if counting {
 			c.count("issue")
 		}
-		return mergebot.IssueResults{Read: true}, nil
+		return acceptedIssueResults(), nil
 	}
 	_, g := passedLanding(t, r)
 	c.landingGitHub = g
@@ -97,12 +99,16 @@ const landingReadMembers = 10
 func TestMergeBotLandingReadsGrowWithTheGroupNotItsSquare(t *testing.T) {
 	r, g, c := newIssueLandingRig(t, landingReadMembers)
 	r.step(t)
-	if got := len(g.merges()); got != landingReadMembers || !landed(t, r) {
-		t.Fatalf("the group of %d did not land in one step: %d merges, staging=%+v calls=%v logs=%s", landingReadMembers, got, r.first(t), g.calls, r.logs.String())
+	if got := len(g.merges()); got != 1 || landed(t, r) {
+		t.Fatalf("the first step merged %d units before refreshing the base: staging=%+v calls=%v logs=%s", got, r.first(t), g.calls, r.logs.String())
 	}
 	reads, total := c.counted()
-	if reads["issue"] != landingReadMembers || reads["pull"] != landingReadMembers || total > 6*landingReadMembers {
-		t.Fatalf("landing a group of %d read %d times (%v), want %d issue reads, %d pull request reads and at most %d reads in all", landingReadMembers, total, reads, landingReadMembers, landingReadMembers, 6*landingReadMembers)
+	if reads["issue"] != landingReadMembers || reads["pull"] != 2 || total > 6*landingReadMembers {
+		t.Fatalf("the first landing step for %d members read %d times (%v), want %d issue reads, two pull request reads and at most %d reads in all", landingReadMembers, total, reads, landingReadMembers, 6*landingReadMembers)
+	}
+	r.landSteps(t, g, landingReadMembers-1)
+	if got := len(g.merges()); got != landingReadMembers || !landed(t, r) {
+		t.Fatalf("the group of %d did not land after refreshing each new base: %d merges, staging=%+v calls=%v logs=%s", landingReadMembers, got, r.first(t), g.calls, r.logs.String())
 	}
 }
 
@@ -128,7 +134,7 @@ func TestMergeBotLandingCountsAMergeDoneWithoutItsChangeList(t *testing.T) {
 		}
 		return nil
 	}}
-	r.step(t)
+	r.landSteps(t, g, 3)
 	want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 	if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
 		t.Fatalf("merges=%v want %v staging=%+v failure=%q logs=%s", got, want, r.first(t), landingFailure(t, r), r.logs.String())
@@ -169,7 +175,7 @@ func TestMergeBotLandingStopsAMemberThatChangesMidStep(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			r, g := newLandingRig(t)
 			row.change(r, g)
-			r.step(t)
+			r.landSteps(t, g, 3)
 			if !slices.Equal(g.applied, []int{1, 2}) || landed(t, r) || !strings.Contains(landingFailure(t, r), row.failure) {
 				t.Fatalf("merged %v, staging=%+v failure=%q, want #1 and #2 merged and the landing stopped naming %q; calls=%v logs=%s", g.applied, r.first(t), landingFailure(t, r), row.failure, g.calls, r.logs.String())
 			}

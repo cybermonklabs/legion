@@ -50,10 +50,11 @@ func (r *issueResults) at(_ context.Context, issue, _, _, _ string, _ int) (merg
 	if r.unread[issue] {
 		return mergebot.IssueResults{Read: false}, nil
 	}
+	out := mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: !r.rejected[issue]}
 	if r.failing[issue] {
-		return mergebot.IssueResults{Read: true, Failing: []string{"b-check"}}, nil
+		out.Failing = []string{"b-check"}
 	}
-	return mergebot.IssueResults{Read: true, AcceptanceRequired: r.rejected[issue]}, nil
+	return out, nil
 }
 
 func (r *issueResults) fail(issue string) {
@@ -88,7 +89,8 @@ func newVerdictRig(t *testing.T) *verdictRig {
 	attributor := delivery.NewAttributor()
 	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 		s, err := attributor.LoadEveryWindowSnapshot(ctx, h.Store.Pool, repo, now)
-		s.BotHeadChecks = bot.Modes.HeadChecksEnabled(repo)
+		s.Producer = mergebot.CheckProducer()
+		s.Admission, s.BotRoute = mergewindow.RequireHeadCIOK, true
 		return s, err
 	}
 	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, s mergewindow.Snapshot, e mergewindow.Evaluation) {
@@ -196,6 +198,59 @@ func (r *verdictRig) requireFree(t *testing.T, step string, n int) {
 	t.Helper()
 	if v, ok := r.verdict(t, n); !ok || v.Kind != mergewindow.Free {
 		t.Fatalf("%s: #%d's verdict is %+v (judged %t); want free", step, n, v, ok)
+	}
+}
+
+func testLegionWindowIgnoresStaleVerification(t *testing.T) {
+	for _, name := range []string{"required_verification_stale_design_gate", "required_verification_stale_acceptance", "required_verification_stale_result"} {
+		t.Run(name, func(t *testing.T) {
+			r := newVerdictRig(t)
+			r.issue("ACME-1", "ACME", 1, "A")
+			r.issue("ACME-2", "ACME", 2, "M")
+			head := r.h.Commit(r.base, "#1 edits s.txt", map[string]string{"s.txt": "holder\n"})
+			r.h.OpenLinked(1, "ACME-1", head, "legion/ACME-1", "main")
+			r.h.Settle(1, head)
+			r.h.Approve(1, head)
+			lower := r.open(2, "ACME-2", true, "s.txt")
+			// Keep GitHub's required check passing throughout. Only the direct issue
+			// fact changes after the control pass.
+			r.h.GitHub.PinCheck("Dispatch verification", 5341305)
+			for _, sha := range []string{head, lower} {
+				r.h.GitHub.SetHeadRollup(sha,
+					mergewindow.GitHubCheckEvidence{Name: "ci-ok", App: mergewindowtest.RequiredCheckApp, Run: 1, State: "COMPLETED", Conclusion: "SUCCESS"},
+					mergewindow.GitHubCheckEvidence{Name: "Dispatch verification", App: 5341305, Run: 2, State: "COMPLETED", Conclusion: "SUCCESS"})
+			}
+			r.h.RequireChecks("ci-ok", "Dispatch verification")
+			r.namePullRequestByDaemon(t, 1, "ACME-1", "ACME")
+			r.h.Reconcile()
+			r.pass(false)
+			r.requireHeld(t, "all direct facts pass", 2, 1)
+
+			change := func(fails bool) {
+				switch name {
+				case "required_verification_stale_design_gate":
+					r.h.Exec(`with changed as (
+						update design_gate_publications set open=$1, published_at=clock_timestamp()
+						where issue='ACME-1' returning issue
+					) insert into design_gate_changes (issue) select issue from changed`, !fails)
+				default:
+					r.results.mu.Lock()
+					if name == "required_verification_stale_acceptance" {
+						r.results.rejected["ACME-1"] = fails
+					} else {
+						r.results.failing["ACME-1"] = fails
+					}
+					r.results.mu.Unlock()
+					appendIssueEvent(t, r, "ACME-1", "result.recorded")
+				}
+			}
+			change(true)
+			r.pass(false)
+			r.requireFree(t, "direct fact revoked at the same head", 2)
+			change(false)
+			r.pass(false)
+			r.requireHeld(t, "direct fact restored at the same head", 2, 1)
+		})
 	}
 }
 
@@ -355,11 +410,12 @@ func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testin
 		t.Fatalf("want #2 present but not selected for its head branch; snapshot = %+v", snapshot.PullRequests)
 	}
 	pr := snapshot.PullRequests[index]
-	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); !take || unread != "" {
+	base := mergewindow.BaseHeads(snapshot)[pr.BaseRef]
+	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr, base); !take || unread != "" {
 		t.Fatalf("with its gate open, would take #2 = %t, unread = %q; want true and fully read", take, unread)
 	}
 	r.h.Exec(`update design_gate_publications set open = false where issue = 'ACME-1'`)
-	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr); take || unread != "" {
+	if take, unread := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, pr, base); take || unread != "" {
 		t.Fatalf("with its gate closed, would take #2 = %t, unread = %q; want false and fully read", take, unread)
 	}
 }
@@ -518,7 +574,7 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 						t.Errorf("#1 rank = %+v, want known=%t without an issue", pr.Rank, tc.known)
 					}
 					ready := mergebot.Ready(pr, mergewindow.Admission{Kind: mergewindow.Free}, mergebot.IssueResults{Read: true},
-						snapshot.RequiredChecks, snapshot.Rules.CheckApps, snapshot.DefaultBranch, snapshot.ApprovalCheck)
+						snapshot.DefaultBranch, mergewindow.BaseHeads(snapshot)[pr.BaseRef])
 					if got := string(ready.Reason); got != tc.reason || ready.Ready != (tc.reason == "") {
 						t.Errorf("#1 readiness = %+v, want reason %q", ready, tc.reason)
 					}
@@ -592,7 +648,7 @@ func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 			if at >= 0 {
 				admission = e.Admissions[at]
 			}
-			if ready := mergebot.Ready(pr, admission, mergebot.IssueResults{Read: true}, s.RequiredChecks, s.Rules.CheckApps, s.DefaultBranch, s.ApprovalCheck); ready.Ready {
+			if ready := mergebot.Ready(pr, admission, mergebot.IssueResults{Read: true}, s.DefaultBranch, mergewindow.BaseHeads(s)[pr.BaseRef]); ready.Ready {
 				t.Fatalf("the bot takes #%d, whose rank was not read: %+v", n, ready)
 			}
 		}

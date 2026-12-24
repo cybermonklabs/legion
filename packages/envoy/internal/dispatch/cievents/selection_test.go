@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 // SelectionInput gives the selection each run the record holds, field by field, and for each
@@ -83,17 +82,14 @@ func TestTheSelectionInputCarriesTheRecordsRunsAndEachNamesGap(t *testing.T) {
 	}
 }
 
-// A run Dispatch writes itself is no CI evidence: a `Legion verification` success of App 5341240,
-// the approval App, at a head does not make that name pass, though the CI checks map gives the name
-// that App: it reads absent, and SelectionInput names it written only. legion-verdict by the
-// verdict App, and the merge window's own runs by name (merge-window, Legion merge order,
-// merge-bot) by any App, are left out the same way; a run of legion-verdict by another App, and
-// every other run, stay. Mutant: the list not applied (SelectionInput keeps every run; the name
-// passes).
+// A run Dispatch writes itself is no CI evidence: legion-verdict by the verdict App, and the merge
+// window's own runs by name (merge-window, Legion merge order, merge-bot) by any App, are left out;
+// a run of legion-verdict by another App, and every other run, Legion verification included, stay.
+// Mutant: the list not applied (SelectionInput keeps every run).
 func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 	t.Parallel()
 	const legionApp, verdictApp, windowApp = 5341240, 5341241, 5341305
-	checks := DispatchChecks{VerdictAppID: "5341241", Approval: mergewindow.ApprovalCheck{Name: "Legion verification", AppID: legionApp}}
+	checks := DispatchChecks{VerdictAppID: "5341241"}
 	head := Head{Known: true, Runs: []cievidence.CheckRun{
 		successRun(1, "Legion verification", legionApp),
 		successRun(2, "merge-window", windowApp),
@@ -108,16 +104,11 @@ func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 	for _, r := range input.Runs {
 		kept = append(kept, r.ID)
 	}
-	if want := []int64{4, 5}; !reflect.DeepEqual(kept, want) {
+	if want := []int64{1, 4, 5}; !reflect.DeepEqual(kept, want) {
 		t.Errorf("SelectionInput keeps runs %v; want %v, every run Dispatch writes left out", kept, want)
 	}
-	if want := []string{"Legion merge order", "Legion verification", "merge-bot", "merge-window"}; !reflect.DeepEqual(writtenOnly, want) {
+	if want := []string{"Legion merge order", "merge-bot", "merge-window"}; !reflect.DeepEqual(writtenOnly, want) {
 		t.Errorf("SelectionInput names %v written only; want %v (legion-verdict keeps another App's run)", writtenOnly, want)
-	}
-	input.Map = cichecks.Map{Apps: map[string]int64{"Legion verification": legionApp}}
-	input.OpenCurrent, input.Repo, input.Place = false, "acme/widgets", "acme/widgets at the head"
-	if got := cichecks.Select(input, []string{"Legion verification"})["Legion verification"]; got.Case != cichecks.CaseAbsent {
-		t.Errorf("a Legion verification success of App %d reads %+v; want absent, since Dispatch writes that run", legionApp, got)
 	}
 
 	failing := successRun(12, "merge-window", windowApp)
@@ -132,8 +123,8 @@ func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 	for _, r := range mixedInput.Runs {
 		mixedKept = append(mixedKept, r.ID)
 	}
-	if want := []int64{11, 16}; !reflect.DeepEqual(mixedKept, want) {
-		t.Errorf("SelectionInput of the head with Dispatch's runs keeps runs %v; want %v: unit-tests and the other App's Legion verification", mixedKept, want)
+	if want := []int64{11, 15, 16}; !reflect.DeepEqual(mixedKept, want) {
+		t.Errorf("SelectionInput of the head with Dispatch's runs keeps runs %v; want %v: unit-tests and both Legion verification runs", mixedKept, want)
 	}
 	if want := []string{"Legion merge order", "legion-verdict", "merge-window"}; !reflect.DeepEqual(mixedWritten, want) {
 		t.Errorf("SelectionInput of the head with Dispatch's runs names %v written only; want %v", mixedWritten, want)
@@ -298,31 +289,6 @@ func successRun(id int64, name string, app int64) cievidence.CheckRun {
 	started := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
 	return cievidence.CheckRun{ID: id, AppID: app, Name: name, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess,
 		StartedAt: started, CompletedAt: started.Add(time.Minute), CheckSuiteID: id + 1000}
-}
-
-// The approval check is keyed on its settings' name and App, never on a fixed name: renamed
-// `Dispatch verification`, a run of that name by the approval App is written, and a `Legion
-// verification` run of the same App then is not; with either setting unset, as production has both
-// today, no approval run is written. Mutant: the fixed name `Legion verification` (the renamed run
-// counts; fails).
-func TestTheApprovalCheckIsKeyedOnItsSettings(t *testing.T) {
-	t.Parallel()
-	const app = 5341240
-	renamed := DispatchChecks{Approval: mergewindow.ApprovalCheck{Name: "Dispatch verification", AppID: app}}
-	if !renamed.Written(successRun(1, "Dispatch verification", app)) || renamed.Written(successRun(2, "Legion verification", app)) {
-		t.Errorf("the approval check renamed Dispatch verification: want its run of App %d written and Legion verification's not", app)
-	}
-	if renamed.Written(successRun(3, "Dispatch verification", app+1)) {
-		t.Errorf("a Dispatch verification run of another App is written; want it kept")
-	}
-	for _, unset := range []mergewindow.ApprovalCheck{{AppID: app}, {Name: "Legion verification"}, {}} {
-		checks := DispatchChecks{Approval: unset}
-		for _, name := range []string{"Legion verification", "Dispatch verification"} {
-			if checks.Written(successRun(4, name, app)) {
-				t.Errorf("the approval check %+v, with a setting unset, writes a run %q of App %d", unset, name, app)
-			}
-		}
-	}
 }
 
 // Each gap reason the record gives reads as words of its own in a name's detail, never as the bare

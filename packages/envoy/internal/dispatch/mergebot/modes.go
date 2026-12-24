@@ -68,13 +68,6 @@ func (m Modes) Of(repo string) string {
 	return ModeOff
 }
 
-// HeadChecksEnabled applies the shared window policy only while staging, landing or draining: a
-// drain finishes land's landings under land's rules.
-func (m Modes) HeadChecksEnabled(repo string) bool {
-	mode := m.Of(repo)
-	return mode == ModeStage || mode == ModeDrain || mode == ModeLand
-}
-
 func finishesLanding(mode string) bool {
 	return mode == ModeLand || mode == ModeDrain
 }

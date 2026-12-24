@@ -45,12 +45,14 @@ func TestEvaluatorPatchesNoGiveWaySummaryAlone(t *testing.T) {
 	one, two, three := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	const since, later = "GitHub not read since 2026-12-20T10:29:59Z", "GitHub not read since 2026-12-20T11:40:00Z"
 	givesWay := func(unread string, prs ...mergewindow.PullRequest) mergewindow.Snapshot {
-		return mergewindow.Snapshot{Repo: mergewindowtest.Repo, DefaultBranch: "main", BaseSHA: h.Origin.SHA("main"),
-			RequiredChecks: []string{"ci-ok"}, Unread: unread, GiveWay: true, PullRequests: prs}
+		s := windowAt(h.Origin.SHA("main"), prs...)
+		s.Repo, s.Unread, s.GiveWay = mergewindowtest.Repo, unread, true
+		return s
 	}
 	before := givesWay(since, pull(1, issueAt("ACME", 30), atHead(one)), pull(2, issueAt("ACME", 20), atHead(two)))
 	after := before
-	after.PullRequests = append(slices.Clone(before.PullRequests), pull(3, issueAt("ACME", 10), atHead(three)))
+	after.PullRequests = windowAt(before.BaseSHA, append(slices.Clone(before.PullRequests),
+		pull(3, issueAt("ACME", 10), atHead(three)))...).PullRequests
 	// The premise: #3 changes #1's and #2's summaries, and neither their conclusion nor their title.
 	for _, n := range []int{1, 2} {
 		was, _ := verdictOf(t, mergewindow.Evaluate(before, nil).Heads, n)
@@ -91,13 +93,13 @@ func TestEvaluatorPostsFreeingChangesFirst(t *testing.T) {
 	unread := func(n int) mergewindow.DeliveryRank {
 		return mergewindow.DeliveryRank{Unread: fmt.Sprintf("the Dispatch issue of #%d", n)}
 	}
-	s := mergewindow.Snapshot{Repo: mergewindowtest.Repo, DefaultBranch: "main", BaseSHA: h.Origin.SHA("main"), RequiredChecks: []string{"ci-ok"},
-		PullRequests: []mergewindow.PullRequest{
+	h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return liveWindow(repo, h.Origin.SHA("main"),
+			now,
 			pull(1, issueAt("ACME", 10), atHead(head("e")), failedChecks), pull(2, issueAt("ACME", 20), atHead(head("d")), failedChecks),
 			pull(3, issueAt("ACME", 30), atHead(head("c")), failedChecks),
-			pull(4, unread(4), atHead(head("a")), failedChecks), pull(5, unread(5), atHead(head("b")), failedChecks),
-		}}
-	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
+			pull(4, unread(4), atHead(head("a")), failedChecks), pull(5, unread(5), atHead(head("b")), failedChecks)), nil
+	}
 	spendHourBut(t, h, 2)
 	posts := func() []string {
 		var lines []string

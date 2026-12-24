@@ -78,6 +78,7 @@ go_library(
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/agentloop/protocols",
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/envoybus",

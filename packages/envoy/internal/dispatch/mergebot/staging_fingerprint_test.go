@@ -81,7 +81,7 @@ func TestStagingWaitsForItsChangedInputThenUsesTheNewFacts(t *testing.T) {
 			r.readiness.Evaluation.InputFingerprint = "new-window-input"
 			want := mergebot.StagingPassed
 			if !ready {
-				r.readiness.Snapshot.PullRequests[0].SuccessfulChecks = nil
+				observedCheck(&r.readiness.Snapshot.PullRequests[0], mergebot.CIOKCheck).Conclusion = "FAILURE"
 				want = mergebot.StagingNotReady
 			}
 			r.step(t)
@@ -107,9 +107,7 @@ func TestReplicaCatchesUpItsStagingAfterAnotherReplicaJudgesChangedInput(t *test
 		if failed {
 			for i := range snapshot.PullRequests {
 				if snapshot.PullRequests[i].Number == 1 {
-					snapshot.PullRequests[i].SuccessfulChecks = nil
-					snapshot.PullRequests[i].PassedChecks = nil
-					snapshot.PullRequests[i].FailedChecks = []string{mergebot.CIOKCheck}
+					observedCheck(&snapshot.PullRequests[i], mergebot.CIOKCheck).Conclusion = "FAILURE"
 				}
 			}
 		}
@@ -188,13 +186,14 @@ func TestACompletedStagingKeepsItsRunWhileConflictAnswersArePending(t *testing.T
 						v = verdict
 					}
 					if v != "" {
-						answers[mergewindow.ConflictKey{Base: s.BaseSHA, Head: q.Head, Protected: q.Protected}] =
+						answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] =
 							conflicts.Answer{Question: q, Method: conflicts.MethodVersion, Verdict: v}
 					}
 				}
 				old := r.readiness.Evaluation
 				r.readiness.Evaluation = mergewindow.Evaluate(*s, answers)
 				r.readiness.Evaluation.InputFingerprint = old.InputFingerprint
+				r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt = old.Judgement, old.PassAt
 			}
 			settle(tc.answer)
 			r.g.jobs[100] = greenStagingJobs()

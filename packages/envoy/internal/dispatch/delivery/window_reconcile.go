@@ -1,6 +1,12 @@
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/cistore dispatch://INFRA-7179
 package delivery
 
+// Ordinary window collection repairs the current head, stack, queue, issue links and
+// CI settlement. A shallow list reads 100 pulls per page. It keeps possible holders
+// and reads every open head on the Legion bot route. A missing or changed head row
+// is repaired through the attribution API with its pull request body and branches.
+// GitHub admission reads its own observations on a separate lease.
+
 import (
 	"cmp"
 	"context"
@@ -26,13 +32,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// WindowReconcileInterval is the period of the merge window's bounded repair pass. A pass takes
-// at most windowPassMost, which leaves windowPassMargin before the next tick.
+// WindowReconcileInterval is the ordinary repository reconcile's period.
 const WindowReconcileInterval = 5 * time.Minute
 
 const windowRulePages = 10
@@ -44,29 +48,23 @@ const windowReplayHorizon = 72 * time.Hour
 // WindowReconcile is the merge window's reconcile pass over the repositories of
 // DISPATCH_MERGE_WINDOW_REPOS.
 type WindowReconcile struct {
-	pool                *store.Pool
-	github              *githubapp.Client
-	ci                  cievents.Reader
-	legacyCI            CIRecords
-	repos               []string
-	every               []string
-	readiness           []string
-	logger              *slog.Logger
-	attributor          *Attributor
-	broker              *events.Broker
-	clock               clock.Clock
-	waiting             func(at time.Time, ok bool)
-	waitingReadiness    func()
-	fileChoosing        func()
-	rulesMu             sync.Mutex
-	rulesCache          map[string]windowRulesRead
-	approvalCheck       mergewindow.ApprovalCheck
-	selection           string
-	mergeableReadSince  time.Time
-	mergeableLiveWindow time.Duration
-	mergeableMore       bool
-	events              WindowEventFeed
-	verdictAppID        string
+	pool             *store.Pool
+	github           *githubapp.Client
+	ci               cievents.Reader
+	legacyCI         CIRecords
+	repos            []string
+	every            []string
+	readiness        []string
+	logger           *slog.Logger
+	attributor       *Attributor
+	broker           *events.Broker
+	clock            clock.Clock
+	waiting          func(at time.Time, ok bool)
+	waitingReadiness func()
+	rulesMu          sync.Mutex
+	rulesCache       map[string]windowRulesRead
+	events           WindowEventFeed
+	verdictAppID     string
 }
 
 // NewWindowReconcile builds the reconcile of repos, reading each head's checks from ci, Dispatch's
@@ -75,8 +73,7 @@ type WindowReconcile struct {
 // repos (Attributor.WithMergeWindow).
 func NewWindowReconcile(pool *store.Pool, github *githubapp.Client, ci cievents.Reader, repos []string, logger *slog.Logger) *WindowReconcile {
 	return &WindowReconcile{pool: pool, github: github, ci: ci, repos: slices.Clone(repos), logger: cmp.Or(logger, slog.Default()),
-		attributor: NewAttributor().WithMergeWindow(repos), clock: clock.Real(),
-		selection: windowPullSelection, mergeableLiveWindow: processes.LiveWindow}
+		attributor: NewAttributor().WithMergeWindow(repos), clock: clock.Real()}
 }
 
 // WithHeads has the reconcile write the head rows it writes (headRow) by the process's own
@@ -86,9 +83,6 @@ func (r *WindowReconcile) WithHeads(attributor *Attributor, broker *events.Broke
 	return r
 }
 
-// WithVerdictApp has the reconcile's view of a head's checks keep the tester and architect runs of
-// the App appID alone (DISPATCH_VERDICT_APP_ID), as contracts.ReviewerVerdictDecision says; "" keeps
-// none of them.
 func (r *WindowReconcile) WithVerdictApp(appID string) *WindowReconcile {
 	r.verdictAppID = appID
 	return r
@@ -99,34 +93,13 @@ func (r *WindowReconcile) WithLegacyCI(reader CIRecords) *WindowReconcile {
 	return r
 }
 
-// WithApprovalCheck has the reconcile read check, the deployment's approval check
-// (DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID), from GitHub's
-// check runs in the fields of each pull request's reviews (windowApprovalCheckSelection), and
-// write it with them (writePull). In a repository whose rules require it, it also reads the pull
-// requests the head's checks name a run of it for (readRetained) and those the CI intake asks a
-// read of (Refresh). Name "" reads nothing more, and asks GitHub what a reconcile without it asks.
-func (r *WindowReconcile) WithApprovalCheck(check mergewindow.ApprovalCheck) *WindowReconcile {
-	r.approvalCheck, r.selection = check, windowPullSelection
-	if check.Name != "" {
-		r.selection += " " + windowApprovalCheckSelection(check)
-	}
-	return r
-}
-
-// WithEveryPullRequest sets the repositories where the window judges every open pull request
-// that is not a draft, approved or not (Attributor.LoadEveryWindowSnapshot). A complete read
-// records each open pull request the list answers (readOpen) and reads directly each open head
-// row the list did not answer (readRetained). A bounded repair can also choose an open head row
-// with no window facts (windowRepairsDue).
-// When the list includes all of a pull request's reviews, that pull request needs no extra query
-// for its head, draft flag, mergeable answer or stack.
+// WithEveryPullRequest records all open pull requests of the named repositories,
+// where Legion can publish a verdict regardless of approval.
 func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile {
 	r.every = slices.Clone(repos)
 	return r
 }
 
-// WithGitHubReadiness records GitHub readiness for these repositories without changing
-// which pull requests the evaluator admits.
 func (r *WindowReconcile) WithGitHubReadiness(repos []string) *WindowReconcile {
 	r.readiness = slices.Clone(repos)
 	return r
@@ -153,17 +126,15 @@ func (repo windowRepo) spelledAs(nameWithOwner string) (windowRepo, error) {
 }
 
 type windowPassCost struct {
-	lane                                           githubapp.GraphQLLane
-	queries, checksUnread, queueEntriesUnread      int
-	missingPullAliases                             int
-	points                                         int64
-	openPages                                      int
-	headsWritten, headsRepaired, linkedHeadsRead   int
-	filesRead, filesCapped, filesFailed, filesLeft int
-	filesChoosing, filesLongest                    time.Duration
-	github, wait                                   time.Duration
-	requests                                       githubapp.RequestCounter
-	unread                                         map[PullRequestKey]map[string]string
+	lane                                         githubapp.GraphQLLane
+	queries, checksUnread, queueEntriesUnread    int
+	missingPullAliases                           int
+	points                                       int64
+	openPages                                    int
+	headsWritten, headsRepaired, linkedHeadsRead int
+	github, wait                                 time.Duration
+	requests                                     githubapp.RequestCounter
+	unread                                       map[PullRequestKey]map[string]string
 
 	queryShare                             time.Duration
 	readinessRules                         map[windowReadinessRuleKey]windowReadinessRuleResult
@@ -202,16 +173,11 @@ func (r *WindowReconcile) logUnread(cost *windowPassCost) {
 }
 
 const (
-	windowReconcileLease    = "merge-window-reconcile"
-	windowPassTimeout       = 4 * time.Minute
-	windowMergeableTimeout  = time.Minute
-	windowFileReadsLeast    = 35 * time.Second
-	windowFileChooseTimeout = 10 * time.Second
-	windowPassMost          = windowPassTimeout + windowFileChooseTimeout + windowFileReadsLeast
-	windowPassMargin        = WindowReconcileInterval - windowPassMost
-	windowWakeGap           = 2 * time.Second
-	windowHeadReads         = 20
-	windowLinkRetryAfter    = time.Minute
+	windowReconcileLease = "merge-window-reconcile"
+	windowPassTimeout    = 4 * time.Minute
+	windowWakeGap        = 2 * time.Second
+	windowHeadReads      = 20
+	windowLinkRetryAfter = time.Minute
 )
 
 // Run runs the reconcile until ctx ends. The ordinary repair passes and refreshes share one
@@ -226,23 +192,6 @@ const (
 //     elsewhere may be a sibling's refresh, which serves no period. While a pass is owed this
 //     process tries the pass again a gap later and makes no refresh, so no refresh of its own
 //     consumes the period either.
-//   - Between them, on each wake (the hub's on MergeWindowRefreshChannel, which a queue move, a
-//     submitted approval or request for changes, a dismissal, a writers-only read an event fenced
-//     off, an issue write that owes the window the read of a pull request whose link it changed and
-//     the CI intake's ask of a read of the approval check (CIWindow.RecordHead) notify, and
-//     which the hub also signals after each LISTEN), one Refresh under the same lease
-//     with no period. A wake during a pass or a refresh is kept, so a move a running read began
-//     too early for is read after it. A complete pass that succeeds serves every wake before it
-//     began, since it reads all a refresh reads; one that fails is followed by a refresh a gap
-//     later, and a period another process served by a refresh at once. An attempt that runs
-//     neither, its lease held elsewhere, is tried again a gap later, each try writing
-//     duty.Exclusive's skip line, as every leased woken loop's does. A refresh selects what is due
-//     from the facts rows and the reads links owe (pull_request_link_reads), so a wake whose
-//     refresh did not run is not lost, and neither is a wake no process heard. A refresh that
-//     fails is not tried again on its own. An approval it did not read has its reviews unread
-//     until a repair pass reads it; another read waits for the next wake or pass.
-//   - A stale-mergeability batch that leaves more candidates brings the next attempt one gap
-//     later, even without a wake. A repair pass due sooner takes precedence.
 //   - With readiness enabled and the event feed wired, splitReadinessWake gives each wake to
 //     the ordinary loop and a separate bounded reader under repairLeases. It repairs observed
 //     subjects without waiting for the ordinary census and never advances the coverage clock.
@@ -281,12 +230,6 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 		}
 		return due
 	}
-	next := func() time.Time {
-		if r.mergeableMore {
-			return retry()
-		}
-		return due
-	}
 	duty.RunWoken(ctx, duty.WokenLoop{
 		Wake:    wake,
 		MinGap:  windowWakeGap,
@@ -305,7 +248,7 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 					if passFailed {
 						return retry()
 					}
-					return next()
+					return due
 				}
 				if served, err := duty.PeriodServed(ctx, r.pool, windowReconcileLease, owed, WindowReconcileInterval); err != nil || !served {
 					if err != nil && ctx.Err() == nil {
@@ -316,53 +259,15 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 				owed = time.Time{}
 			}
 			if duty.Exclusive(ctx, r.logger, leases, windowReconcileLease, time.Time{}, 0, refresh) {
-				return next()
+				return due
 			}
 			return retry()
 		},
 	})
 }
 
-// Refresh first repairs stale mergeability across its repositories: at most windowMergeableReads
-// candidates, the stalest of their last read and last repair attempt first (readStaleMergeability).
-// It then reads what events and issue links left due between complete passes, in this order:
-//
-//   - directly (readDirect), with the writers-only read of every pass, each open pull request that
-//     holds an approval a review event recorded and no writers-only read has answered
-//     (recordWindowReview), so a writer's approval counts once GitHub says the reviewer can write
-//     to the repository, and an approval of an account that cannot write never does; and in the
-//     same reads, where an approval check is configured, each open pull request the CI intake
-//     asked a read of that check for
-//     (approval_check_asked_at, CIWindow.RecordHead), so a run of it counts at the refresh the
-//     ask wakes rather than at the next repair pass. The read ends each ask it took,
-//     whether it wrote, GitHub answered no pull request or it failed, and an ask it did not answer
-//     ends with the check marked unread (answerApprovalCheckAsks), which the repair pass reads
-//     (windowRepairsDue) rather than each wake. Only an ask an event's fence stamped again (writePull)
-//     or a later CI batch asked again stays due;
-//   - the merge queue, where a queue move waits for a read (pull_request_window_facts.queue_request)
-//     and no failed read holds the repository's refreshes off (queue_retry_at): readQueue's read,
-//     which answers every move recorded before it began;
-//   - each pull request an issue link owes the window a read of and whose read is due
-//     (readLinkedHeads), which an issue write that linked or unlinked it owed in its transaction
-//     (Attributor.QueueLinkedReads), at most windowHeadReads of a repository, asking for
-//     another refresh while reads it was owed are still due.
-//
-// A pull request whose reviews are unread can be selected by a bounded repair (windowRepairsDue)
-// or read on a complete pass. A failed, refused or over-limit review read is not retried on every
-// wake. A link read that GitHub refused waits windowLinkRetryAfter before a refresh asks for it
-// again, but the next repair pass can read it without waiting.
-// One deadline (windowPassTimeout, on the reconcile's clock), one pace and one log line cover the
-// whole refresh. A due query that fails, the selection of a repository's queue move and approvals,
-// marks that repository's unconfirmed approvals unread and the refresh goes on to the next
-// repository; one the refresh's end cuts short marks that repository's and every later
-// repository's. A rate limit at a read ends that repository's part of the refresh (refreshReads),
-// as it ends a complete pass's read of it (Pass), and the refresh goes on to the next repository:
-// the direct read marks each approval of its repository it did not write, and every link's read
-// it did not end stays owed. The deadline at a read ends the refresh: every unconfirmed approval
-// of the repositories after it has its reviews marked unread as well. Any other failure of one
-// read leaves the other reads to run. Every call it makes to GitHub is counted under the window's
-// caller (mergewindow.GitHubCaller). Run calls it under the lease; a caller that runs no Run, a
-// test harness, may call it directly.
+// Refresh repairs queue state and issue links. Independent readers renew GitHub
+// readiness after events and on the complete sweep's own schedule.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -372,221 +277,57 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	defer cancel()
 	var errs []error
 	var cost windowPassCost
-	var stopped []string
-	var catchUp []windowFileBatch
-	if err := r.readBoundedStaleMergeability(ctx, &cost); err != nil {
-		errs = append(errs, err)
-	}
-	for i, full := range r.repos {
+	for _, full := range r.repos {
 		repo, err := settingRepo(full)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		var queueDue bool
-		var approvals []int
 		if err := r.pool.QueryRow(ctx, `
 			select exists (select from pull_request_window_facts where repo = $1 and queue_request is not null)
-				and not exists (select from pull_request_window_facts where repo = $1 and queue_retry_at > clock_timestamp()),
-				array(select distinct r.number from pull_request_reviews r
-					where r.repo = $1 and `+unconfirmedReview+`
-						and not exists (select from pull_request_window_facts f
-							where f.repo = r.repo and f.number = r.number and $2 = any(f.unread))
-						and not exists (select from pull_request_heads h
-							where lower(h.repo) = lower(r.repo) and h.number = r.number and h.state <> 'open')
-					order by r.number)`, full, mergewindow.UnreadReviews).Scan(&queueDue, &approvals); err != nil {
+				and not exists (select from pull_request_window_facts where repo = $1 and queue_retry_at > clock_timestamp())`,
+			full).Scan(&queueDue); err != nil {
 			errs = append(errs, fmt.Errorf("merge window refresh %s: %w", full, err))
 			if ctx.Err() != nil {
-				stopped = r.repos[i:]
 				break
-			}
-			if err := r.markApprovalsUnread(ctx, &cost, fmt.Sprintf("the refresh could not select what to read: %v", err), full); err != nil {
-				errs = append(errs, fmt.Errorf("merge window approvals %s: %w", full, err))
 			}
 			continue
 		}
-		asks, err := r.approvalCheckAsks(ctx, full)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("merge window approval check reads %s: %w", full, err))
-			if ctx.Err() != nil {
-				stopped = r.repos[i:]
-				break
-			}
-		}
-		errs = append(errs, r.refreshReads(cost.requests.Observe(ctx, repo.full), repo, asks, approvals, queueDue, &catchUp, &cost)...)
+		errs = append(errs, r.refreshReads(cost.requests.Observe(ctx, repo.full), repo, queueDue, &cost)...)
 		if ctx.Err() != nil {
-			stopped = r.repos[i+1:]
 			break
 		}
 	}
-	if len(stopped) > 0 {
-		if err := r.markApprovalsUnread(ctx, &cost, fmt.Sprintf("the refresh stopped before it read them: %v", context.Cause(ctx)), stopped...); err != nil {
-			errs = append(errs, fmt.Errorf("merge window approvals left unread: %w", err))
-		}
-	}
-	errs = append(errs, r.readFileBatches(ctx, catchUp, nil, false, make(map[string]bool), &cost)...)
 	r.logUnread(&cost)
 	if requests := cost.requests.Counts(); len(requests) > 0 || cost.queries > 0 || cost.linkedHeadsRead > 0 {
 		r.logger.Info("dispatch: merge window refresh", "failed", len(errs), "queries", cost.queries, "points", cost.points,
 			"github_time", cost.github, "wait", cost.wait, "checks_unread", cost.checksUnread,
 			"queue_entries_unread", cost.queueEntriesUnread, "heads_written", cost.headsWritten,
 			"heads_repaired", cost.headsRepaired, "heads_read", cost.linkedHeadsRead, "missing_pull_aliases", cost.missingPullAliases,
-			"files_read", cost.filesRead, "files_capped", cost.filesCapped, "files_failed", cost.filesFailed, "files_left", cost.filesLeft, "requests", requests)
+			"requests", requests)
 	}
 	return errors.Join(errs...)
 }
 
-func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, asks windowApprovalCheckAsks, approvals []int, queueDue bool, catchUp *[]windowFileBatch, cost *windowPassCost) []error {
+func (r *WindowReconcile) refreshReads(ctx context.Context, repo windowRepo, queueDue bool, cost *windowPassCost) []error {
 	var errs []error
 	failed := func(what string, err error) bool {
 		errs = append(errs, fmt.Errorf("merge window %s %s: %w", what, repo.full, err))
 		_, limited := githubapp.AsRateLimit(err)
 		return limited || ctx.Err() != nil
 	}
-	var deferred []PullRequestHead
-	if direct := asks.with(approvals); len(direct) > 0 {
-		err := r.readDirect(ctx, repo, direct, cost)
-		if answerErr := r.answerApprovalCheckAsks(ctx, repo.full, asks, cost); answerErr != nil {
-			errs = append(errs, fmt.Errorf("merge window approval check reads %s: %w", repo.full, answerErr))
-		}
-		if err != nil && failed("approvals", err) {
-			return errs
-		}
-		if err := r.readApprovedFiles(ctx, repo, direct, &deferred, cost); err != nil && failed("approved pull requests' files", err) {
-			cost.filesLeft += len(deferred)
-			return errs
-		}
-	}
 	if queueDue {
 		if _, err := r.readQueue(ctx, repo, cost); err != nil && failed("queue", err) {
-			cost.filesLeft += len(deferred)
 			return errs
 		}
 	}
 	if err := r.readLinkedHeads(ctx, repo, cost, false); err != nil && failed("linked pull requests", err) {
-		cost.filesLeft += len(deferred)
 		return errs
-	}
-	if len(deferred) != 0 {
-		*catchUp = append(*catchUp, windowFileBatch{repo, deferred})
 	}
 	return errs
 }
 
-type windowApprovalCheckAsks struct {
-	numbers []int
-	at      []time.Time
-}
-
-func (asks windowApprovalCheckAsks) with(approvals []int) []int {
-	if len(asks.numbers) == 0 {
-		return approvals
-	}
-	numbers := slices.Concat(approvals, asks.numbers)
-	slices.Sort(numbers)
-	return slices.Compact(numbers)
-}
-
-func (r *WindowReconcile) approvalCheckAsks(ctx context.Context, repo string) (windowApprovalCheckAsks, error) {
-	var asks windowApprovalCheckAsks
-	if r.approvalCheck.Name == "" {
-		return asks, nil
-	}
-	rows, err := r.pool.Query(ctx, `
-		select f.number, f.approval_check_asked_at from pull_request_window_facts f
-		where f.repo = $1 and f.approval_check_asked_at is not null
-			and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state <> 'open')
-		order by f.number`, repo)
-	if err != nil {
-		return asks, err
-	}
-	var number int
-	var at time.Time
-	_, err = pgx.ForEachRow(rows, []any{&number, &at}, func() error {
-		asks.numbers, asks.at = append(asks.numbers, number), append(asks.at, at)
-		return nil
-	})
-	if err != nil {
-		return windowApprovalCheckAsks{}, err
-	}
-	return asks, nil
-}
-
-func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo string, asks windowApprovalCheckAsks, cost *windowPassCost) error {
-	if len(asks.numbers) == 0 {
-		return nil
-	}
-	causes := make(map[int]string, len(asks.numbers))
-	stored := make([]string, len(asks.numbers))
-	for i, number := range asks.numbers {
-		causes[number] = "GitHub answered no open pull request for it"
-		if failure := cost.unread[PullRequestKey{Repo: repo, Number: number}][mergewindow.UnreadReviews]; failure != "" {
-			causes[number] = "the read of it failed: " + failure
-		}
-		stored[i] = windowStoredCause(causes[number])
-	}
-	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
-	defer cancel()
-	rows, err := r.pool.Query(writeCtx, `
-		update pull_request_window_facts f set approval_check_asked_at = null, `+unreadSetOf("f.", "$4", "$5", "jsonb_build_object($6::text, asked.cause)")+`
-		from unnest($2::integer[], $3::timestamptz[], $7::text[]) as asked(number, at, cause)
-		where f.repo = $1 and f.number = asked.number and f.approval_check_asked_at = asked.at
-		returning f.number`,
-		repo, asks.numbers, asks.at, windowNames(mergewindow.UnreadApprovalCheck), windowNames(), mergewindow.UnreadApprovalCheck, stored)
-	if err != nil {
-		return err
-	}
-	marked, err := pgx.CollectRows(rows, pgx.RowTo[int])
-	for _, number := range marked {
-		cost.leftUnread(repo, number, causes[number], mergewindow.UnreadApprovalCheck)
-	}
-	return err
-}
-
-func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowPassCost, cause string, repos ...string) error {
-	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
-	defer cancel()
-	rows, err := r.pool.Query(writeCtx, `
-		with candidates as (
-			select f.repo, f.number from pull_request_window_facts f
-			where f.repo = any($1::text[]) and `+unconfirmedApproval+`
-				and not exists (select from pull_request_heads h
-					where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state <> 'open')
-		), marked as (
-			update pull_request_window_facts f set `+unreadSet("$2", "$3", "$5")+`
-			from candidates c where f.repo = c.repo and f.number = c.number
-				and (not ($4 = any(f.unread)) or f.unread_causes->>$4 is distinct from $6)
-		)
-		select repo, number from candidates`,
-		repos, windowNames(mergewindow.UnreadReviews), windowNames(), mergewindow.UnreadReviews,
-		windowCauses(cause, mergewindow.UnreadReviews), windowStoredCause(cause))
-	if err != nil {
-		return err
-	}
-	var repo string
-	var number int
-	_, err = pgx.ForEachRow(rows, []any{&repo, &number}, func() error {
-		cost.leftUnread(repo, number, cause, mergewindow.UnreadReviews)
-		return nil
-	})
-	return err
-}
-
-// Pass reads each repository, then repairs stale mergeability with what time is left, within one
-// windowPassTimeout, so the first repository of a pass has the whole budget; the repair also runs
-// at each refresh. Then it reads the changed files of each repository it read completely
-// (readPassFiles), with time of their own past that deadline, so no backlog of file lists keeps a
-// later repository from its read and no repository read leaves the file reads no time. It gives
-// the first turn to the repository whose last first turn was longest ago, from a shared record, so
-// a repository started near a deadline still gets a full first turn after a lease handoff; the file
-// reads take the same order. An attempt is recorded before its read starts and is not a complete
-// read. Where the order cannot be read, the repositories are read in configuration order. The reads
-// remain sequential and their queries use the bulk GraphQL slot. A failure does not stop
-// another unless the deadline ends. A repository
-// the deadline left unstarted is a failure of the pass, logged as not started, while file reads
-// their end left undone are none. Each repository logs its result and failed stage; the pass's line
-// counts the repositories read completely (complete); every call is counted under the window
-// caller.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
 	return r.sweep(ctx, true)
 }
@@ -625,11 +366,11 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	var prior string
 	var unknownBase *string
 	var unknownReads int64
-	codeOwnersOwed, baseMoved := true, false
+	var baseMoved bool
 	if err := r.pool.QueryRow(ctx, `
-		select base_sha, code_owners_owed, coalesce(base_moved_at >= complete_read_at, complete_read_at is null),
+		select base_sha, coalesce(base_moved_at >= complete_read_at, complete_read_at is null),
 			mergeable_unknown_base, mergeable_unknown_reads
-		from merge_window_repositories where repo = $1`, full).Scan(&prior, &codeOwnersOwed, &baseMoved, &unknownBase, &unknownReads); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		from merge_window_repositories where repo = $1`, full).Scan(&prior, &baseMoved, &unknownBase, &unknownReads); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return whole, err
 	}
 	stage = "queue"
@@ -662,29 +403,16 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	owedRead := true
 	if whole {
-		if stage, err = r.completePullRequests(ctx, repo, rules, cost); err != nil {
+		if stage, err = r.completePullRequests(ctx, repo, cost); err != nil {
 			return whole, err
 		}
 	} else {
 		stage = "repairs"
-		if owedRead, err = r.repairPullRequests(ctx, repo, r.approvalCheck.CheckMode(rules.required), cost); err != nil {
+		if owedRead, err = r.repairPullRequests(ctx, repo, cost); err != nil {
 			return whole, err
 		}
 	}
 	complete := whole
-	stage = "code owners"
-	readFile := complete || codeOwnersOwed
-	codeOwnersRead, err := r.readCodeOwners(ctx, repo, queue.base, rules, readFile, cost)
-	if err != nil {
-		return whole, err
-	}
-	stage = "prune files"
-	if err := r.pruneWindowFiles(ctx, repo); err != nil {
-		return whole, err
-	}
-	if !complete {
-		owedRead = owedRead && (codeOwnersRead || !codeOwnersOwed)
-	}
 	stage = "prune checks"
 	if _, err := r.pool.Exec(ctx, `
 		delete from pull_request_window_checks c
@@ -737,8 +465,8 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	_, err = r.pool.Exec(ctx, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
-			required_reviewers, reviews_read, private, complete_read_at, code_owners_owed)
-		values ($1, $2, $3, $4, coalesce($5, $16::timestamptz), $7::jsonb, $8, $9, $10, $11, $12, $13, true, $18, case when $15 then $16::timestamptz end, not $14)
+			required_reviewers, reviews_read, private, complete_read_at)
+		values ($1, $2, $3, $4, coalesce($5, $15::timestamptz), $7::jsonb, $8, $9, $10, $11, $12, $13, true, $17, case when $14 then $15::timestamptz end)
 		on conflict (repo) do update set default_branch = excluded.default_branch,
 			base_sha = case when merge_window_repositories.base_sha = $6 or merge_window_repositories.default_branch <> excluded.default_branch
 				then excluded.base_sha else merge_window_repositories.base_sha end,
@@ -750,20 +478,23 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			required_review_thread_resolution = excluded.required_review_thread_resolution,
 			required_reviewers = excluded.required_reviewers, reviews_read = true, private = excluded.private,
 			complete_read_at = coalesce(excluded.complete_read_at, merge_window_repositories.complete_read_at),
-			repair_passes = case when $15 then 0 else merge_window_repositories.repair_passes + 1 end,
-			mergeable_unknown_reads = case when not $15 then merge_window_repositories.mergeable_unknown_reads
-				when not $17 then 0
+			repair_passes = case when $14 then 0 else merge_window_repositories.repair_passes + 1 end,
+			mergeable_unknown_reads = case when not $14 then merge_window_repositories.mergeable_unknown_reads
+				when not $16 then 0
 				when merge_window_repositories.mergeable_unknown_base is not distinct from $3 then merge_window_repositories.mergeable_unknown_reads + 1
 				else 1 end,
-			mergeable_unknown_base = case when not $15 then merge_window_repositories.mergeable_unknown_base when $17 then $3 end,
-			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 then false else merge_window_repositories.code_owners_owed end`,
+			mergeable_unknown_base = case when not $14 then merge_window_repositories.mergeable_unknown_base when $16 then $3 end`,
 		full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
-		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
+		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers,
 		complete, queue.started, unknown, queue.private)
 	return whole, err
 }
 
-func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowRepo, rules windowRulesRead, cost *windowPassCost) (string, error) {
+func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowRepo, cost *windowPassCost) (string, error) {
+	retained, err := r.retainedPullRequests(ctx, repo, nil)
+	if err != nil {
+		return "retained pull requests before the list", err
+	}
 	stage := "open pull requests"
 	seen, err := r.readOpen(ctx, repo, cost)
 	if ctx.Err() != nil {
@@ -775,7 +506,7 @@ func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowR
 	if _, limited := githubapp.AsRateLimit(err); seen == nil || limited {
 		return stage, err
 	}
-	retainedErr := r.readRetained(ctx, repo, seen, r.approvalCheck.CheckMode(rules.required), cost)
+	retainedErr := r.readRetained(ctx, repo, seen, cost, retained...)
 	if err == nil && retainedErr != nil {
 		return "retained pull requests", retainedErr
 	}
@@ -921,99 +652,7 @@ const windowReviewArgs = `first:20,writersOnly:true`
 
 const windowReviewPageInfo = `pageInfo{hasNextPage endCursor}`
 
-const windowReviewNodes = windowReviewPageInfo + ` nodes{databaseId state submittedAt author{login} commit{oid}}`
-
-const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
-
-const windowApprovalCheckPage = 2
-
-func windowApprovalCheckSelection(check mergewindow.ApprovalCheck) string {
-	name, _ := json.Marshal(check.Name)
-	return fmt.Sprintf(`approvalCheck:commits(last:1){nodes{commit{oid checkSuites(first:%d,filterBy:{appId:%d}){pageInfo{hasNextPage} nodes{app{databaseId} commit{oid} checkRuns(first:%d,filterBy:{checkName:%s,checkType:LATEST}){pageInfo{hasNextPage} nodes{databaseId name status conclusion completedAt}}}}}}}`,
-		windowApprovalCheckPage, check.AppID, windowApprovalCheckPage, name)
-}
-
-type windowApprovalCheckAnswer struct {
-	Nodes []*struct {
-		Commit *struct {
-			OID    string `json:"oid"`
-			Suites *struct {
-				PageInfo windowPage                  `json:"pageInfo"`
-				Nodes    []*windowApprovalCheckSuite `json:"nodes"`
-			} `json:"checkSuites"`
-		} `json:"commit"`
-	} `json:"nodes"`
-}
-
-type windowApprovalCheckSuite struct {
-	App *struct {
-		DatabaseID int64 `json:"databaseId"`
-	} `json:"app"`
-	Commit *struct {
-		OID string `json:"oid"`
-	} `json:"commit"`
-	Runs *struct {
-		PageInfo windowPage `json:"pageInfo"`
-		Nodes    []*struct {
-			DatabaseID  int64      `json:"databaseId"`
-			Name        string     `json:"name"`
-			Status      string     `json:"status"`
-			Conclusion  string     `json:"conclusion"`
-			CompletedAt *time.Time `json:"completedAt"`
-		} `json:"nodes"`
-	} `json:"checkRuns"`
-}
-
-func windowApprovalCheckOf(p windowGitHubPull, check mergewindow.ApprovalCheck) (*mergewindow.ApprovalCheckRun, string) {
-	answer := p.ApprovalCheck
-	switch {
-	case p.ApprovalCheckUnread:
-		return nil, cmp.Or(p.Causes[mergewindow.UnreadApprovalCheck], "GitHub refused a part of the approval check's read")
-	case p.Head == "":
-		return nil, "GitHub answered no head"
-	case answer == nil || len(answer.Nodes) == 0 || answer.Nodes[len(answer.Nodes)-1] == nil || answer.Nodes[len(answer.Nodes)-1].Commit == nil:
-		return nil, "GitHub answered no last commit of its head branch"
-	}
-	last := answer.Nodes[len(answer.Nodes)-1].Commit
-	switch {
-	case last.OID != p.Head:
-		return nil, fmt.Sprintf("GitHub answered %s as the last commit of its head branch, not its head %s", last.OID, p.Head)
-	case last.Suites == nil:
-		return nil, "GitHub answered no check suites at its head"
-	case last.Suites.PageInfo.HasNextPage:
-		return nil, fmt.Sprintf("GitHub answered more than %d check suites of the App at its head", windowApprovalCheckPage)
-	}
-	var newest *mergewindow.ApprovalCheckRun
-	for _, suite := range last.Suites.Nodes {
-		switch {
-		case suite == nil:
-			return nil, "GitHub answered a null check suite at its head"
-		case suite.App == nil || suite.App.DatabaseID != check.AppID || suite.Commit == nil || suite.Commit.OID != p.Head:
-			continue
-		case suite.Runs == nil:
-			return nil, "GitHub answered no runs of the App's check suite at its head"
-		case suite.Runs.PageInfo.HasNextPage:
-			return nil, fmt.Sprintf("GitHub answered more than %d runs of the check in the App's check suite at its head", windowApprovalCheckPage)
-		}
-		for _, run := range suite.Runs.Nodes {
-			switch {
-			case run == nil:
-				return nil, "GitHub answered a null check run at its head"
-			case run.Name != check.Name:
-				continue
-			case run.DatabaseID <= 0:
-				return nil, "GitHub answered a run of the check with no id"
-			case newest != nil && run.DatabaseID <= newest.ID:
-				continue
-			}
-			newest = &mergewindow.ApprovalCheckRun{Head: suite.Commit.OID, AppID: suite.App.DatabaseID, ID: run.DatabaseID}
-			if run.Status == "COMPLETED" && run.Conclusion != "" && run.CompletedAt != nil {
-				newest.Conclusion, newest.CompletedAt = strings.ToLower(run.Conclusion), *run.CompletedAt
-			}
-		}
-	}
-	return newest, ""
-}
+const windowCorePullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable reviewDecision stack{number baseRefName} labels(first:100){pageInfo{hasNextPage} nodes{name}}`
 
 type windowPage struct {
 	HasNextPage bool   `json:"hasNextPage"`
@@ -1052,6 +691,8 @@ type windowStack struct {
 	BaseRef string `json:"baseRefName"`
 }
 
+// windowGitHubPull carries the fields shared by the shallow census, head
+// repair and the readiness collector. A refused stack is distinct from no stack.
 type windowGitHubPull struct {
 	Number         int             `json:"number"`
 	State          string          `json:"state"`
@@ -1066,21 +707,15 @@ type windowGitHubPull struct {
 	ReadinessBase  *struct {
 		Target windowReadinessOID `json:"target"`
 	} `json:"baseRef"`
-	ReadinessHead       json.RawMessage            `json:"readinessHead"`
-	ReadinessMerge      *windowReadinessMerge      `json:"potentialMergeCommit"`
-	Reviews             windowReviews              `json:"latestOpinionatedReviews"`
-	Stack               *windowStack               `json:"stack"`
-	StackUnread         bool                       `json:"-"`
-	ReviewsUnread       bool                       `json:"-"`
-	ApprovalCheck       *windowApprovalCheckAnswer `json:"approvalCheck"`
-	ApprovalCheckUnread bool                       `json:"-"`
-	Causes              map[string]string          `json:"-"`
-	Refused             string                     `json:"-"`
-	Labels              *windowLabels              `json:"labels"`
-}
-
-func (p windowGitHubPull) approved() bool {
-	return slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool { return v.opinion() && v.State == "APPROVED" })
+	ReadinessHead  json.RawMessage       `json:"readinessHead"`
+	ReadinessMerge *windowReadinessMerge `json:"potentialMergeCommit"`
+	Stack          *windowStack          `json:"stack"`
+	StackUnread    bool                  `json:"-"`
+	Reviews        windowReviews         `json:"latestOpinionatedReviews"`
+	ReviewsUnread  bool                  `json:"-"`
+	Causes         map[string]string     `json:"-"`
+	Refused        string                `json:"-"`
+	Labels         *windowLabels         `json:"labels"`
 }
 
 func (p *windowGitHubPull) leave(fact, cause string) {
@@ -1135,8 +770,11 @@ func (d *windowDirectRepository) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+// the most GitHub answers on one page. It leaves individual refusals unread and
+// continues processing the other subjects. The retained read retries fenced
+// possible holders. Neither list nor retained read asks for check rollups.
 func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *windowPassCost) (seen map[int]bool, err error) {
-	query := `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + r.selection + `}}}rateLimit{cost}}`
+	query := `query($owner:String!,$name:String!,$cursor:String){repository(owner:$owner,name:$name){nameWithOwner pullRequests(states:OPEN,first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{` + windowCorePullSelection + `}}}rateLimit{cost}}`
 	seen = map[int]bool{}
 	every := slices.Contains(r.every, repo.full)
 	var failed []error
@@ -1170,30 +808,25 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 				}
 				failed = append(failed, fmt.Errorf("the list's read of #%d: %s", pull.Number, pull.Refused))
 				seen[pull.Number] = true
-				marked, err := r.markUnread(ctx, answered, pull.Number, started, pull.Refused, mergewindow.UnreadState, mergewindow.UnreadReviews)
+				marked, err := r.markUnread(ctx, answered, pull.Number, started, pull.Refused, mergewindow.UnreadState)
 				if err != nil {
 					failed = append(failed, err)
 				} else if marked {
-					cost.leftUnread(answered.full, pull.Number, pull.Refused, mergewindow.UnreadState, mergewindow.UnreadReviews)
+					cost.leftUnread(answered.full, pull.Number, pull.Refused, mergewindow.UnreadState)
 				}
 				continue
 			}
 			if pull.Number <= 0 {
 				return nil, errors.New("the open pull request list returned a node that is no pull request")
 			}
-			if !every && !pull.approved() && !pull.Reviews.PageInfo.HasNextPage {
+			if review := windowReviewDecision(pull.ReviewDecision); !every &&
+				(review == "CHANGES_REQUESTED" || review == "REVIEW_REQUIRED") {
 				continue
 			}
 			wrote, err := r.readPull(ctx, answered, pull, started, cost)
 			if !wrote && err == nil {
-				var marked bool
-				err = r.pool.QueryRow(ctx, `select coalesce(bool_or($3 = any(unread)), false) from pull_request_window_facts where repo = $1 and number = $2`,
-					answered.full, pull.Number, mergewindow.UnreadReviews).Scan(&marked)
-				if err != nil {
-					err = fmt.Errorf("read whether #%d's reviews are marked unread: %w", pull.Number, err)
-				} else if marked {
-					continue
-				}
+				// An event fenced the write. The retained read may have a newer answer.
+				continue
 			}
 			seen[pull.Number] = true
 			if err == nil {
@@ -1213,51 +846,38 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, cost *w
 	}
 }
 
-func (r *WindowReconcile) readRetained(ctx context.Context, repo windowRepo, seen map[int]bool, checkMode bool, cost *windowPassCost) error {
-	statement, args := windowRetainedHead, []any{repo.full, mergewindow.UnreadReviews}
-	if checkMode {
-		statement += "\n\t\tunion " + windowCheckModeSelect("$3", "$4")
-		args = append(args, mergewindow.UnreadApprovalCheck, r.approvalCheck.Name)
-	}
-	if slices.Contains(r.every, repo.full) {
-		statement += windowRetainedOpenArm
-	}
-	rows, err := r.pool.Query(ctx, statement+windowRetainedTail, args...)
-	if err != nil {
-		return err
-	}
-	retained, err := pgx.CollectRows(rows, pgx.RowTo[int])
+// readRetained directly reads possible holders and queue entries the list did not
+// record. The Legion route also reads open head rows the list did not answer.
+func (r *WindowReconcile) readRetained(ctx context.Context, repo windowRepo, seen map[int]bool, cost *windowPassCost, beforeList ...int) error {
+	retained, err := r.retainedPullRequests(ctx, repo, beforeList)
 	if err != nil {
 		return err
 	}
 	return r.readDirect(ctx, repo, slices.DeleteFunc(retained, func(n int) bool { return seen[n] }), cost)
 }
 
-const (
-	windowRetainedHead = `
-		select number from pull_request_reviews where repo = $1 and state = 'APPROVED'
-		union select number from pull_request_window_facts where repo = $1 and (queued or $2 = any(unread))`
-	windowRetainedTail = `
+func (r *WindowReconcile) retainedPullRequests(ctx context.Context, repo windowRepo, beforeList []int) ([]int, error) {
+	statement := `select number from pull_request_window_facts where repo=$1 and
+		(queued or $2 = any(unread) or
+			(closed_head is distinct from head_sha and github_readiness->>'review' in ('APPROVED','NONE')))`
+	if slices.Contains(r.every, repo.full) {
+		statement += windowRetainedOpenArm
+	}
+	rows, err := r.pool.Query(ctx, statement+windowRetainedTail, repo.full, mergewindow.UnreadQueue, beforeList)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int])
+}
+
+const windowRetainedTail = `
+		union select unnest($3::int[])
 		except select number from pull_request_heads where lower(repo) = lower($1) and state <> 'open'
 		order by number`
-)
 
+// The Legion route publishes on every non-draft open head.
 const windowRetainedOpenArm = `
 		union select number from pull_request_heads where lower(repo) = lower($1) and state = 'open'`
-
-func windowCheckModeSelect(unread, name string) string {
-	return fmt.Sprintf(`select number from pull_request_window_facts where repo = $1 and %[1]s = any(unread)
-		union select f.number from pull_request_window_facts f
-			join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
-			where f.repo = $1 and (
-				f.approval_check_run_id is not null and (f.approval_check_head is distinct from h.head_sha or f.approval_check_name is distinct from %[2]s)
-				or exists (select from pull_request_serving_window_checks c
-					cross join jsonb_array_elements(case jsonb_typeof(c.settlement->'check_runs') when 'array' then c.settlement->'check_runs' else '[]' end) run
-					where c.repo = f.repo and c.number = f.number and c.head_sha = h.head_sha and run->>'name' = %[2]s
-						and not coalesce(f.approval_check_head = h.head_sha and f.approval_check_name = %[2]s
-							and f.approval_check_run_id = (run->>'id')::bigint
-							and f.approval_check_conclusion is not distinct from run->>'conclusion', false)))`, unread, name)
-}
 
 func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbers []int, cost *windowPassCost) error {
 	const perQuery = 20
@@ -1268,7 +888,7 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 		var declared, fields strings.Builder
 		for i, number := range batch {
 			fmt.Fprintf(&declared, ",$n%d:Int!", i)
-			fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, r.selection)
+			fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, windowCorePullSelection)
 			vars["n"+strconv.Itoa(i)] = number
 		}
 		var data windowDirectRead
@@ -1286,13 +906,12 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 		}
 		if err != nil {
 			if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
-				return errors.Join(append(failed, err, r.markReviewsUnread(ctx, repo, cost, err.Error(), numbers[start:]...))...)
+				return errors.Join(append(failed, err)...)
 			}
-			failed = append(failed, err, r.markReviewsUnread(ctx, repo, cost, err.Error(), batch...))
+			failed = append(failed, err)
 			continue
 		}
 		for i, number := range batch {
-			rest := numbers[start+i+1:]
 			alias := "p" + strconv.Itoa(i)
 			pull := data.Repository.Pulls[alias]
 			if pull == nil {
@@ -1300,23 +919,23 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 					failed = append(failed, fmt.Errorf("the direct read of #%d: %w", number, failure))
 				}
 				cause := cmp.Or(data.Repository.refusals[alias], "GitHub answered no pull request")
-				marked, err := r.markUnread(ctx, repo, number, started, cause, mergewindow.UnreadState, mergewindow.UnreadReviews)
+				marked, err := r.markUnread(ctx, repo, number, started, cause, mergewindow.UnreadState)
 				if err != nil {
-					return errors.Join(append(failed, err, r.markReviewsUnread(ctx, repo, cost, windowReadStopped(number, err), numbers[start+i:]...))...)
+					return errors.Join(append(failed, err)...)
 				}
 				if marked {
-					cost.leftUnread(repo.full, number, cause, mergewindow.UnreadState, mergewindow.UnreadReviews)
+					cost.leftUnread(repo.full, number, cause, mergewindow.UnreadState)
 				}
 				continue
 			}
 			if pull.Number != number {
 				err := fmt.Errorf("the direct read of #%d answered #%d", number, pull.Number)
-				return errors.Join(append(failed, err, r.markReviewsUnread(ctx, repo, cost, err.Error(), numbers[start+i:]...))...)
+				return errors.Join(append(failed, err)...)
 			}
 			if _, err := r.readPull(ctx, answered, *pull, started, cost); err != nil {
 				failed = append(failed, err)
 				if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
-					return errors.Join(append(failed, r.markReviewsUnread(ctx, repo, cost, windowReadStopped(number, err), rest...))...)
+					return errors.Join(failed...)
 				}
 			}
 		}
@@ -1324,73 +943,28 @@ func (r *WindowReconcile) readDirect(ctx context.Context, repo windowRepo, numbe
 	return errors.Join(failed...)
 }
 
-func windowReadStopped(number int, err error) string {
-	return fmt.Sprintf("the read stopped at #%d: %v", number, err)
-}
-
-func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo, cost *windowPassCost, cause string, numbers ...int) error {
-	if len(numbers) == 0 {
-		return nil
-	}
-	for _, number := range numbers {
-		cost.leftUnread(repo.full, number, cause, mergewindow.UnreadReviews)
-	}
-	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
-	defer cancel()
-	_, err := r.pool.Exec(writeCtx, `
-		update pull_request_window_facts set `+unreadSet("$3", "$4", "$5")+`
-		where repo = $1 and number = any($2::integer[])
-			and (not (unread && $3::text[]) or unread_causes->>$6 is distinct from $7)`,
-		repo.full, numbers, windowNames(mergewindow.UnreadReviews), windowNames(), windowCauses(cause, mergewindow.UnreadReviews),
-		mergewindow.UnreadReviews, windowStoredCause(cause))
-	return err
-}
-
+// readPull records ordinary head and stack facts and keeps the settlement for
+// direct issue checks. It does not collect eligibility votes.
 func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windowGitHubPull, started time.Time, cost *windowPassCost) (bool, error) {
-	failed := r.finishWindowReviews(ctx, repo, &p, "", cost)
 	open := p.State == "" || strings.EqualFold(p.State, "OPEN")
 	if p.Stack != nil && (p.Stack.Number <= 0 || p.Stack.BaseRef == "") {
 		p.Stack, p.StackUnread = nil, true
 		p.leave(mergewindow.UnreadStack, "GitHub answered a stack with no number or trunk")
 	}
-	var checkRun *mergewindow.ApprovalCheckRun
-	var checkAnswered bool
-	if r.approvalCheck.Name != "" {
-		var unread string
-		checkRun, unread = windowApprovalCheckOf(p, r.approvalCheck)
-		if checkAnswered = unread == ""; !checkAnswered {
-			p.leave(mergewindow.UnreadApprovalCheck, unread)
-		}
-	}
-	writeCtx := ctx
-	if p.ReviewsUnread {
-		var cancel context.CancelFunc
-		writeCtx, cancel = r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-	}
-	wrote, err := r.writePull(writeCtx, repo, p, open, started, checkRun, checkAnswered)
+	wrote, err := r.writePull(ctx, repo, p, open, started)
 	if open && wrote {
 		for fact, cause := range p.Causes {
 			cost.leftUnread(repo.full, p.Number, cause, fact)
 		}
 	}
-	if failed != nil {
-		errs := []error{failed, err, r.markReviewsUnread(ctx, repo, cost, p.Causes[mergewindow.UnreadReviews], p.Number)}
-		if _, limited := githubapp.AsRateLimit(failed); !limited && err == nil && ctx.Err() == nil {
-			errs = append(errs, r.headRow(ctx, repo, p, open, wrote, cost))
-		}
-		return wrote, errors.Join(errs...)
-	}
 	if err != nil {
-		if open {
-			err = errors.Join(err, r.markReviewsUnread(ctx, repo, cost, err.Error(), p.Number))
-		}
 		return wrote, err
 	}
 	if err := r.headRow(ctx, repo, p, open, wrote, cost); err != nil || !open {
 		return wrote, err
 	}
-	if wrote && (checkRun != nil || p.approved()) {
+	review := windowReviewDecision(p.ReviewDecision)
+	if wrote && (review == "APPROVED" || review == "NONE") {
 		return true, r.readChecks(ctx, repo, p.Number, p.Head, cost)
 	}
 	return wrote, nil
@@ -1430,16 +1004,15 @@ func (r *WindowReconcile) finishWindowReviews(ctx context.Context, repo windowRe
 }
 
 func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowRepo, number int, cursor, head string, cost *windowPassCost) (*windowGitHubPull, error) {
-	identity, nodes := "", windowReviewNodes
-	if head != "" {
-		identity, nodes = "headRefOid ", windowReadinessReviewNodes
+	if head == "" {
+		return nil, errors.New("GitHub answered no head for the review read")
 	}
 	var data struct {
 		Repository *struct {
 			Pull *windowGitHubPull `json:"pullRequest"`
 		} `json:"repository"`
 	}
-	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){`+identity+`latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+nodes+`}}}rateLimit{cost}}`,
+	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+windowReadinessReviewNodes+`}}}rateLimit{cost}}`,
 		map[string]any{"owner": repo.owner, "name": repo.name, "number": number, "cursor": cursor}, &data, cost); err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("read reviews of #%d: %w", number, err)
@@ -1449,7 +1022,7 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 	if data.Repository == nil {
 		return nil, nil
 	}
-	if p := data.Repository.Pull; head != "" && p != nil {
+	if p := data.Repository.Pull; p != nil {
 		if p.Head != head {
 			return nil, fmt.Errorf("GitHub answered reviews at head %q, not %q", p.Head, head)
 		}
@@ -1460,7 +1033,7 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 	return data.Repository.Pull, nil
 }
 
-func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p windowGitHubPull, open bool, started time.Time, checkRun *mergewindow.ApprovalCheckRun, checkAnswered bool) (wrote bool, err error) {
+func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p windowGitHubPull, open bool, started time.Time) (wrote bool, err error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -1483,33 +1056,7 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, err
 	}
 	if !older && inserted.RowsAffected() == 0 {
-		if err := notifyFencedReviewRead(ctx, tx, repo, p.Number); err != nil {
-			return false, err
-		}
-		if r.approvalCheck.Name != "" {
-			if err := askFencedApprovalCheckRead(ctx, tx, repo, p.Number); err != nil {
-				return false, err
-			}
-		}
 		return false, tx.Commit(ctx)
-	}
-	reviewsRead := !open || !p.ReviewsUnread
-	if reviewsRead {
-		if _, err := tx.Exec(ctx, `
-			delete from pull_request_reviews where repo = $1 and number = $2 and state <> 'DISMISSED'`, repo.full, p.Number); err != nil {
-			return false, err
-		}
-	}
-	if open && reviewsRead {
-		for _, review := range p.Reviews.Nodes {
-			if !review.opinion() {
-				continue
-			}
-			if err := writeWindowReview(ctx, tx, PullRequestReview{Repo: repo.full, Number: p.Number, Reviewer: review.Author.Login,
-				ReviewID: review.DatabaseID, State: review.State, CommitSHA: review.Commit.OID, SubmittedAt: review.SubmittedAt}, true); err != nil {
-				return false, err
-			}
-		}
 	}
 	var number *int
 	var trunk *string
@@ -1522,36 +1069,15 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 	if !open || !headApart {
 		clear = append(clear, mergewindow.UnreadState)
 	}
-	if reviewsRead {
-		clear = append(clear, mergewindow.UnreadReviews)
-	} else {
-		add = append(add, mergewindow.UnreadReviews)
-	}
 	if open && p.StackUnread {
 		add = append(add, mergewindow.UnreadStack)
 	} else if open {
 		clear = append(clear, mergewindow.UnreadStack)
 	}
-	checkRead := open && r.approvalCheck.Name != ""
-	answered := checkRead && checkAnswered
-	if answered {
-		clear = append(clear, mergewindow.UnreadApprovalCheck)
-	} else if checkRead {
-		add = append(add, mergewindow.UnreadApprovalCheck)
-	}
 	causes := map[string]string{}
 	for _, fact := range add {
 		if cause := p.Causes[fact]; cause != "" {
 			causes[fact] = windowStoredCause(cause)
-		}
-	}
-	var checkID, checkApp *int64
-	var checkConclusion *string
-	var checkCompleted *time.Time
-	if answered && checkRun != nil {
-		checkID, checkApp = &checkRun.ID, &checkRun.AppID
-		if checkRun.Conclusion != "" {
-			checkConclusion, checkCompleted = &checkRun.Conclusion, &checkRun.CompletedAt
 		}
 	}
 	decision := windowReviewDecision(p.ReviewDecision)
@@ -1573,25 +1099,13 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			queue_request = case when $13 then nextval('merge_window_queue_requests') else queue_request end,
 			cross_repository = coalesce($10, cross_repository),
 			closed_head = case when $14 then null else $3 end,
-			approval_check_head = case when $15 then $3 else approval_check_head end,
-			approval_check_name = case when $15 then $16 else approval_check_name end,
-			approval_check_run_id = case when $15 then $17::bigint else approval_check_run_id end,
-			approval_check_app_id = case when $15 then $18::bigint else approval_check_app_id end,
-			approval_check_conclusion = case when $15 then $19::text else approval_check_conclusion end,
-			approval_check_completed_at = case when $15 then $20::timestamptz else approval_check_completed_at end,
-			approval_check_answered = case when $15 then greatest(approval_check_answered, (
-				select max((run->>'id')::bigint) from pull_request_serving_window_checks c
-				cross join jsonb_array_elements(case jsonb_typeof(c.settlement->'check_runs') when 'array' then c.settlement->'check_runs' else '[]' end) run
-				where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.updated_at < $22 and run->>'name' = $16))
-				else approval_check_answered end,
-			approval_check_asked_at = case when $21 and approval_check_asked_at < $22 then null else approval_check_asked_at end,
-			review_decision = case when $14 then $24 else review_decision end,
+			review_decision = case when $14 then $16 else review_decision end,
 			review_decision_head = case when $14 then $3 else review_decision_head end,
-			labels = coalesce($25::text[], labels),
-			`+unreadSet("$11", "$12", "$23")+`
+			labels = coalesce($17::text[], labels),
+			`+unreadSet("$11", "$12", "$15")+`
 		from stamp where repo = $1 and number = $2`,
 		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open,
-		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started, causes, decision, p.Labels.names()); err != nil {
+		causes, decision, p.Labels.names()); err != nil {
 		return false, err
 	}
 	if err := writeWindowMergeableRead(ctx, tx, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started); err != nil {
@@ -2018,26 +1532,6 @@ func clearChecksReasons(ctx context.Context, tx pgx.Tx, repo windowRepo, number 
 	return err
 }
 
-func notifyFencedReviewRead(ctx context.Context, tx pgx.Tx, repo windowRepo, number int) error {
-	_, err := tx.Exec(ctx, `
-		select pg_notify($3, $1)
-		where exists (select from pull_request_reviews r where r.repo = $1 and r.number = $2 and `+unconfirmedReview+`)
-			and not exists (select from pull_request_window_facts where repo = $1 and number = $2 and $4 = any(unread))`,
-		repo.full, number, MergeWindowRefreshChannel, mergewindow.UnreadReviews)
-	return err
-}
-
-func askFencedApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo windowRepo, number int) error {
-	_, err := tx.Exec(ctx, `
-		with asked as (
-			update pull_request_window_facts set approval_check_asked_at = clock_timestamp()
-			where repo = $1 and number = $2 and approval_check_asked_at is not null
-			returning repo)
-		select pg_notify($3, repo) from asked`,
-		repo.full, number, MergeWindowRefreshChannel)
-	return err
-}
-
 func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, number int, started time.Time, cause string, entries ...string) (bool, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -2058,8 +1552,6 @@ func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, numbe
 		_, err = tx.Exec(ctx, `
 			update pull_request_window_facts set `+unreadSet("$3", "$4", "$5")+`, updated_at = now()
 			where repo = $1 and number = $2`, repo.full, number, windowNames(entries...), windowNames(), windowCauses(cause, entries...))
-	case slices.Contains(entries, mergewindow.UnreadReviews):
-		err = notifyFencedReviewRead(ctx, tx, repo, number)
 	}
 	if err != nil {
 		return false, err
@@ -2098,7 +1590,7 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 				return windowGraphQLRefusal(e)
 			case pull.Refused != "":
 				continue
-			case pull.Number <= 0 || refused != "stack" && refused != "approvalCheck":
+			case pull.Number <= 0 || refused != "stack":
 				pull.Refused = e.answer()
 				continue
 			}
@@ -2116,7 +1608,7 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 			switch {
 			case data.Repository.failures[alias] != nil:
 				continue
-			case pull != nil && (refused == "stack" || refused == "approvalCheck"):
+			case pull != nil && refused == "stack":
 			case len(e.Path) == 2 && pull == nil:
 				var failure error
 				if e.Type != "NOT_FOUND" {
@@ -2133,13 +1625,8 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 		default:
 			return windowGraphQLRefusal(e)
 		}
-		if refused == "stack" {
-			pull.StackUnread = true
-			pull.leave(mergewindow.UnreadStack, e.answer())
-		} else {
-			pull.ApprovalCheckUnread = true
-			pull.leave(mergewindow.UnreadApprovalCheck, e.answer())
-		}
+		pull.StackUnread = true
+		pull.leave(mergewindow.UnreadStack, e.answer())
 	}
 	return nil
 }

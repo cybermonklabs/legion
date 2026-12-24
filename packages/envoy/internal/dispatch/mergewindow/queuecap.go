@@ -211,7 +211,7 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			if h.judged[m].kind == Free {
 				freed[i] = true
 				moving = i
-				admissions = append(admissions, w.admission(i, h.head, kind, "it may already be in the merge queue: a move of it waits for a read of the queue, so it keeps its verdict"+fails))
+				admissions = w.appendAdmission(admissions, i, h.head, kind, "it may already be in the merge queue: a move of it waits for a read of the queue, so it keeps its verdict"+fails)
 			}
 		}
 		keeper, reason := -1, ""
@@ -236,8 +236,8 @@ func (w *window) admit(heads []headJudgement) []Admission {
 			if h.queued >= 0 && w.s.Bot != nil {
 				admitKind = h.judged[m].kind
 			}
-			admissions = append(admissions, w.admission(i, h.head, admitKind,
-				fmt.Sprintf("it shares its head with #%d, %s, whose check the queue cap cannot hold%s", w.prs[keeper].Number, reason, fails)))
+			admissions = w.appendAdmission(admissions, i, h.head, admitKind,
+				fmt.Sprintf("it shares its head with #%d, %s, whose check the queue cap cannot hold%s", w.prs[keeper].Number, reason, fails))
 		}
 	}
 	length, limit := len(w.s.Queue), w.s.QueueCap
@@ -377,12 +377,22 @@ func (w *window) admitAll(admissions []Admission, heads []headJudgement, candida
 // admitted is admissions with candidate c's pull requests, at head h, added as kind, for reason.
 func (w *window) admitted(admissions []Admission, h headJudgement, c capCandidate, kind VerdictKind, reason string) []Admission {
 	for _, i := range c.subjects {
-		admissions = append(admissions, w.admission(i, h.head, kind, reason))
+		admissions = w.appendAdmission(admissions, i, h.head, kind, reason)
 	}
 	return admissions
 }
 
-// admission is pull request i's entry of the admission list, at head, as kind, for reason.
+// appendAdmission separates a displayed verdict from the bot's group list.
+// A definite refusal from GitHub still gets a verdict but does not enter the
+// list. Native queue stays and their capacity accounting are unchanged.
+func (w *window) appendAdmission(out []Admission, i int, head string, kind VerdictKind, reason string) []Admission {
+	r := w.readiness[i]
+	if w.s.Bot != nil && !r.Ready && r.Unread == "" {
+		return out
+	}
+	return append(out, w.admission(i, head, kind, reason))
+}
+
 func (w *window) admission(i int, head string, kind VerdictKind, reason string) Admission {
 	r := w.readiness[i]
 	return Admission{Number: w.prs[i].Number, Head: head, Kind: kind, Reason: reason, Rank: w.admissionRank(i), Readiness: basisText(r), Since: r.Since}

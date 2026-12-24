@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
@@ -81,16 +82,17 @@ func recordGreenChecks(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	recordWindowView(t, ctx, pool, number, head, windowGreenRecord)
 }
 
+// GitHub returns current reviewDecision and ordinary state in the shallow list.
 type windowTestGitHub struct {
 	mu                   sync.Mutex
 	requests             atomic.Int64
 	reply                func(http.ResponseWriter, string, string) bool
+	recordRequest        func(*http.Request)
 	rulesETag            string
 	restRetry            bool
 	pulls                []map[string]any
 	direct               map[int]map[string]any
 	rest                 map[int]map[string]any
-	readers              map[string]bool
 	nextReviews          map[int][]any
 	spelling             string
 	base                 string
@@ -104,7 +106,6 @@ type windowTestGitHub struct {
 	readinessRuleTime    func(branch string)
 	readinessBranchRules []any
 	readinessReviewNode  map[string]any
-	approvalCheckRefused bool
 	refuseInternal       bool
 	nodeRefused          map[int]string
 	omitDirect           map[int]bool
@@ -130,11 +131,8 @@ type windowTestGitHub struct {
 	restRead             map[string]int
 	app                  *fakeGitHub
 	reviewsPastBound     bool
-	reviewsRefused       bool
-	reviewsGone          bool
 	reviewPages          int
 	reviewPageHead       string
-	holdReviews          func()
 	requestID            string
 	initialReads         map[int]int
 }
@@ -158,7 +156,7 @@ func (g *windowTestGitHub) refuseNode(pull map[string]any, field string, path ..
 		path = append(path, field)
 	}
 	refusal := g.refusal(path...)
-	if field != "latestOpinionatedReviews" {
+	if field != "reviewDecision" {
 		return nil, refusal
 	}
 	refused := maps.Clone(pull)
@@ -184,10 +182,19 @@ func (g *windowTestGitHub) nameWithOwner(variables map[string]any) string {
 func windowTestPull(number int, base string) map[string]any {
 	head := fmt.Sprintf("head-%d", number)
 	return map[string]any{"number": number, "state": "OPEN", "headRefOid": head, "headRefName": fmt.Sprintf("branch-%d", number), "baseRefName": base, "isDraft": false,
-		"stack": nil,
-		"latestOpinionatedReviews": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{
-			map[string]any{"databaseId": number, "state": "APPROVED", "submittedAt": "2026-01-01T00:00:00Z", "author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": head}},
-		}}}
+		"stack": nil, "reviewDecision": "APPROVED"}
+}
+
+// windowPullAnswer returns the fixture's mergeable field only when GitHub was asked for it.
+func windowPullAnswer(query string, pull map[string]any) map[string]any {
+	for word := range strings.FieldsFuncSeq(query, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		if word == "mergeable" {
+			return pull
+		}
+	}
+	out := maps.Clone(pull)
+	delete(out, "mergeable")
+	return out
 }
 
 var windowTestStart = time.Date(2026, 9, 3, 12, 1, 0, 0, time.UTC)
@@ -237,19 +244,21 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		rollup := strings.Contains(body.Query, "statusCheckRollup")
 		readinessRollup := strings.Contains(body.Query, "readinessHead:statusCheckRollup") ||
 			strings.Contains(body.Query, "object(oid:$oid)")
-		if reads, writers := strings.Count(body.Query, "latestOpinionatedReviews("), strings.Count(body.Query, "writersOnly:true"); reads != writers {
-			t.Errorf("the window reconcile read reviews %d times and asked for the writers' alone %d times: %s", reads, writers, body.Query)
-		}
+		reviewPage := strings.Contains(body.Query, "pullRequest(number:$number)")
 		state.mu.Lock()
 		allowRollup := state.readinessRepos[scope] && readinessRollup &&
 			!strings.Contains(body.Query, "updatedAt headRefOid headRefName")
 		readinessQueryTime := state.readinessQueryTime
-		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf, holdReviews := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf, state.holdReviews
+		allowReviews := state.readinessRepos[scope] && (readinessRollup || reviewPage)
+		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf
 		beforeList := state.beforeList
 		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
 		if rollup && !allowRollup {
 			t.Errorf("a legacy or unconfigured reconcile read asked GitHub for a check rollup: %s", scope)
+		}
+		if strings.Contains(body.Query, "approvalCheck:") || (strings.Contains(body.Query, "latestOpinionatedReviews") && !allowReviews) {
+			t.Errorf("the readiness and ordinary readers must not ask for local approval evidence: %s", body.Query)
 		}
 		if readinessQueryTime != nil {
 			readinessQueryTime(scope, body.Query)
@@ -274,11 +283,6 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		}
 		if beforeDirectOf != nil && strings.Contains(body.Query, "pullRequest(number:$n0)") {
 			beforeDirectOf(queueOf)
-		}
-		if holdReviews != nil && strings.Contains(body.Query, "pullRequest(number:$number)") {
-			holdReviews()
-			<-req.Context().Done()
-			return
 		}
 		state.mu.Lock()
 		defer state.mu.Unlock()
@@ -313,18 +317,11 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}
-		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
-			state.reviewPages++
-			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{state.refusal()}})
-			return
-		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsGone:
-			state.reviewPages++
-			data["repository"] = map[string]any{"pullRequest": nil}
 		case strings.Contains(body.Query, "pullRequest(number:$number)"):
 			state.reviewPages++
 			number, _ := body.Variables["number"].(float64)
 			page := map[string]any{"hasNextPage": false}
-			nodes := windowWritersOnly(body.Query, state.nextReviews[int(number)], state.readers)
+			nodes := state.nextReviews[int(number)]
 			if state.reviewsPastBound {
 				page = map[string]any{"hasNextPage": state.reviewPages < windowReviewPages, "endCursor": fmt.Sprintf("page-%d", state.reviewPages)}
 				nodes = []any{}
@@ -348,7 +345,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			end := min(start+100, len(state.pulls))
 			nodes := make([]any, end-start)
 			for i, pull := range state.pulls[start:end] {
-				node := windowWritersPull(body.Query, pull, state.readers)
+				node := windowPullAnswer(body.Query, pull)
 				if pull["readinessHead"] != nil {
 					node = maps.Clone(node)
 					delete(node, "readinessHead")
@@ -356,6 +353,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				if number, _ := pull["number"].(int); state.nodeRefused[number] != "" {
 					refused, refusal := state.refuseNode(node, state.nodeRefused[number], "repository", "pullRequests", "nodes", i)
 					if refused != nil {
+						// A numbered node counts even when a nullable field was refused.
 						state.initialReads[number]++
 					}
 					nodes[i], errs = refused, append(errs, refusal)
@@ -372,12 +370,6 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				nodes[0] = refused
 				errs = append(errs, state.refusal("repository", "pullRequests", "nodes", 0, "stack"))
 			}
-			if state.approvalCheckRefused && len(nodes) > 0 && nodes[0] != nil {
-				refused := maps.Clone(nodes[0].(map[string]any))
-				refused["approvalCheck"] = nil
-				nodes[0] = refused
-				errs = append(errs, state.refusal("repository", "pullRequests", "nodes", 0, "approvalCheck"))
-			}
 			data["repository"] = map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
 				"pullRequests": map[string]any{"totalCount": len(state.pulls), "pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
 		case strings.Contains(body.Query, "node(id:$id)"):
@@ -387,7 +379,8 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		case strings.Contains(body.Query, "object(oid:$oid)"):
 			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
 			data["repository"] = map[string]any{"object": map[string]any{"statusCheckRollup": state.readinessPages[key]}}
-		case state.directRefused || state.refuseDirectReads > 0 && strings.Contains(body.Query, "latestOpinionatedReviews("):
+		case state.directRefused || state.refuseDirectReads > 0 && strings.Contains(body.Query, windowCorePullSelection) &&
+			!strings.Contains(body.Query, "statusCheckRollup"):
 			if !state.directRefused {
 				state.refuseDirectReads--
 			}
@@ -411,12 +404,12 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 					if pull == nil {
 						pull = windowTestPull(n, "main")
 					}
-					refused, refusal := state.refuseNode(windowWritersPull(body.Query, pull, state.readers), field, "repository", alias)
+					refused, refusal := state.refuseNode(windowPullAnswer(body.Query, pull), field, "repository", alias)
 					repository[alias], errs = refused, append(errs, refusal)
 					continue
 				}
 				if pull, found := state.direct[n]; found {
-					repository[alias] = windowWritersPull(body.Query, pull, state.readers)
+					repository[alias] = windowPullAnswer(body.Query, pull)
 					continue
 				}
 				if strings.Contains(body.Query, "statusCheckRollup") {
@@ -537,7 +530,15 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			}
 			fake.mux.ServeHTTP(w, req)
 		},
-		Record: func(*http.Request) { state.requests.Add(1) },
+		Record: func(req *http.Request) {
+			state.requests.Add(1)
+			state.mu.Lock()
+			recordRequest := state.recordRequest
+			state.mu.Unlock()
+			if recordRequest != nil {
+				recordRequest(req)
+			}
+		},
 	}, options...)
 	r := NewWindowReconcile(pool, client, ci, repos, nil)
 	if rateClock == nil {
@@ -633,8 +634,8 @@ func TestWindowReconcileRecordsALostApproval(t *testing.T) {
 		t.Fatalf("Pass: %v", err)
 	}
 	p := windowFactsOf(t, r, 7)
-	if len(p.Reviews) != 1 || p.Reviews[0].Reviewer != "alice" || p.Reviews[0].State != "APPROVED" || p.Reviews[0].CommitSHA != "head-7" {
-		t.Fatalf("#7's reviews after the pass = %+v, want alice's approval at head-7", p.Reviews)
+	if p.Facts == nil || p.Facts.HeadSHA != "head-7" || p.Facts.GitHubReadiness != nil {
+		t.Fatalf("ordinary pass should record state, not an approval observation: %+v", p)
 	}
 	notification, err := conn.Conn().WaitForNotification(testwait.Context(t))
 	if err != nil || notification.Channel != mergewindow.MergeWindowChannel {
@@ -687,12 +688,8 @@ func TestWindowReconcileReadsFailedChecksFromTheCIRecord(t *testing.T) {
 			if got := factsRow(t, r, 7); got != want {
 				t.Fatalf("#7's facts = %s, want %s", got, want)
 			}
-			p := windowFactsOf(t, r, 7)
-			ready := mergewindow.Ready(mergewindow.PullRequest{Number: 7, Head: p.Head.HeadSHA, FactsHead: p.Facts.HeadSHA,
-				Approvals:    []mergewindow.Approval{{Reviewer: "alice", Commit: "head-7"}},
-				FailedChecks: p.Facts.FailedChecks, ChecksHead: p.Facts.ChecksHead, Unread: p.Facts.Unread}, []string{"ci-ok"}, mergewindow.ApprovalCheck{})
-			if ready.Ready || (mode == "present") != (ready.Unread == "") {
-				t.Fatalf("Ready(#7) = %+v; want not ready, with something unread unless the record was read", ready)
+			if p := windowFactsOf(t, r, 7); p.Facts == nil || p.Facts.GitHubReadiness != nil {
+				t.Fatalf("the ordinary CI record produced GitHub readiness: %+v", p)
 			}
 			ci.set(windowRecord(2, windowRecordRun{"ci-ok", 1, "failure"}, windowRecordRun{"ci-ok", 2, "success"}), true, nil)
 			if err := r.Pass(t.Context()); err != nil {
@@ -716,15 +713,11 @@ func windowAliasNumbers(variables map[string]any) []int {
 	}
 }
 
+// windowListRead counts an ordinary shallow subject. The aliased read counts separately.
 func windowListRead(node map[string]any) (int, bool) {
 	number, _ := node["number"].(int)
-	reviews, _ := node["latestOpinionatedReviews"].(map[string]any)
-	page, _ := reviews["pageInfo"].(map[string]any)
-	nodes, _ := reviews["nodes"].([]any)
-	return number, page["hasNextPage"] == true || slices.ContainsFunc(nodes, func(node any) bool {
-		review, _ := node.(map[string]any)
-		return review["state"] == "APPROVED"
-	})
+	review, _ := node["reviewDecision"].(string)
+	return number, review != "REVIEW_REQUIRED" && review != "CHANGES_REQUESTED"
 }
 
 func TestWindowReconcileReadsAStackItsEventsMissed(t *testing.T) {
@@ -863,8 +856,8 @@ func TestWindowReconcilePassReadsAnotherInstallationPastARateLimit(t *testing.T)
 			if other.Repository == nil || other.Repository.DefaultBranch != "main" || other.Repository.BaseSHA != "base" || !slices.Equal(other.Repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) {
 				t.Fatalf("acme/other's queue and rules read = %+v, want main at base requiring CodeQL and ci-ok", other.Repository)
 			}
-			if len(other.PullRequests) != 1 || len(other.PullRequests[0].Reviews) != 1 || other.PullRequests[0].Reviews[0].Reviewer != "alice" || other.PullRequests[0].Facts == nil {
-				t.Fatalf("acme/other's pull requests = %+v, want #7 with its facts and alice's approval, which ReadWindow answers once a writers-only read returned it", other.PullRequests)
+			if len(other.PullRequests) != 1 || other.PullRequests[0].Head.Number != 7 || other.PullRequests[0].Facts == nil {
+				t.Fatalf("acme/other's pull requests = %+v, want #7 with its ordinary head facts", other.PullRequests)
 			}
 			snapshot := func(repo string) mergewindow.Snapshot {
 				t.Helper()
@@ -878,8 +871,8 @@ func TestWindowReconcilePassReadsAnotherInstallationPastARateLimit(t *testing.T)
 				t.Errorf("acme/widgets' snapshot reads GitHub as %q, want it not read yet", s.Unread)
 			}
 			s := snapshot("acme/other")
-			if verdicts := mergewindow.Evaluate(s, nil).Heads; s.Unread != "" || len(verdicts) != 1 || verdicts[0].Head != "head-7" || verdicts[0].PullRequests[0].Kind != mergewindow.Free {
-				t.Fatalf("acme/other's snapshot reads GitHub as %q, its verdicts %+v; want it read and #7 judged free from that read", s.Unread, verdicts)
+			if s.Unread != "GitHub not read yet" {
+				t.Fatalf("an ordinary pass alone reported complete readiness: %+v", s)
 			}
 			requireOnlyLimit(t, r, row.scope)
 		})
@@ -895,16 +888,9 @@ func TestWindowReconcileRefreshReadsAnotherInstallationPastARateLimit(t *testing
 		t.Fatalf("the first pass: %v", err)
 	}
 	for _, repo := range repos {
-		payload := fmt.Sprintf(`{"kind":"review","action":"submitted","repo":%q,"number":"7","head_sha":"head-7","author":"bob","review_id":"77","state":"approved","commit_id":"head-7","submitted_at":"2026-01-01T00:07:00Z"}`, repo)
-		if _, err := RecordWindowEnvelope(t.Context(), r.pool, repos, payload); err != nil {
-			t.Fatal(err)
-		}
+		oweRefreshQueue(t, r, repo, 7)
 	}
 	fake.mu.Lock()
-	fake.direct[7] = windowTestPull(7, "main")
-	fake.direct[7]["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{
-		map[string]any{"databaseId": 77, "state": "APPROVED", "submittedAt": "2026-01-01T00:07:00Z", "author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}},
-	}
 	fake.limitedInstallation = 1
 	fake.mu.Unlock()
 
@@ -912,15 +898,11 @@ func TestWindowReconcileRefreshReadsAnotherInstallationPastARateLimit(t *testing
 	if _, limited := githubapp.AsRateLimit(err); !limited || !strings.Contains(err.Error(), "acme/widgets") || strings.Contains(err.Error(), "acme/other") {
 		t.Fatalf("the refresh = %v, want a rate limit naming acme/widgets alone", err)
 	}
-	var counted bool
-	if err := r.pool.QueryRow(t.Context(), `select write_access from pull_request_reviews where repo = 'acme/other' and number = 7 and reviewer = 'bob'`).Scan(&counted); err != nil || !counted {
-		t.Fatalf("bob's approval of acme/other#7: write access %t (%v), want it read writers-only past installation 1's limit", counted, err)
-	}
-	if windowReviewsUnread(t, r, "acme/other", 7) {
-		t.Fatal("acme/other#7's reviews are unread after the refresh read them")
-	}
-	if !windowReviewsUnread(t, r, "acme/widgets", 7) {
-		t.Fatal("acme/widgets#7's approval, whose read the limit stopped, is not unread")
+	for _, repo := range repos {
+		var owed bool
+		if err := r.pool.QueryRow(t.Context(), `select exists (select from pull_request_window_facts where repo=$1 and queue_request is not null)`, repo).Scan(&owed); err != nil || owed != (repo == "acme/widgets") {
+			t.Fatalf("%s queue debt=%t, want unresolved only for the limited installation: %v", repo, owed, err)
+		}
 	}
 	requireOnlyLimit(t, r, "graphql:installation:1")
 }
@@ -931,9 +913,7 @@ func TestTheDirectReadMarksOnlyThePullRequestGitHubRefused(t *testing.T) {
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
 	for _, n := range []int{20, 21} {
 		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", n, "main")
-		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, fmt.Sprintf(`{"kind":"review","action":"submitted","repo":"acme/widgets","number":"%d","head_sha":"head-%d","author":"bob","review_id":"%d","state":"approved","commit_id":"head-%d","submitted_at":"2026-01-01T00:00:00Z"}`, n, n, n, n)); err != nil {
-			t.Fatal(err)
-		}
+		seedWindowObservation(t, t.Context(), r.pool, n, fmt.Sprintf("head-%d", n))
 	}
 	fake.mu.Lock()
 	fake.pulls, fake.direct[21] = nil, windowTestPull(21, "main")
@@ -941,7 +921,7 @@ func TestTheDirectReadMarksOnlyThePullRequestGitHubRefused(t *testing.T) {
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("Pass: %v", err)
 	}
-	if got, want := factsRow(t, r, 20), "head=head-20 queued=false failed=[] checks= unread=[checks reviews state]"; got != want {
+	if got, want := factsRow(t, r, 20), "head=head-20 queued=false failed=[] checks= unread=[checks state]"; got != want {
 		t.Fatalf("#20's facts = %s, want %s", got, want)
 	}
 	if got, want := factsRow(t, r, 21), "head=head-21 queued=false failed=[] checks=head-21 unread=[]"; got != want {
@@ -955,9 +935,8 @@ func TestTheDirectReadMarksOnlyThePullRequestGitHubRefused(t *testing.T) {
 func TestAClosedPullRequestLeavesTheRetainedSet(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"30","head_sha":"head-30","author":"bob","review_id":"30","state":"approved","commit_id":"head-30","submitted_at":"2026-01-01T00:00:00Z"}`); err != nil {
-		t.Fatal(err)
-	}
+	seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 30, "main")
+	seedWindowObservation(t, t.Context(), r.pool, 30, "head-30")
 	closed := windowTestPull(30, "main")
 	closed["state"] = "MERGED"
 	fake.mu.Lock()
@@ -968,64 +947,13 @@ func TestAClosedPullRequestLeavesTheRetainedSet(t *testing.T) {
 			t.Fatalf("Pass: %v", err)
 		}
 	}
-	var reviews int
-	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where repo = 'acme/widgets' and number = 30`).Scan(&reviews); err != nil || reviews != 0 {
-		t.Fatalf("the merged #30 keeps %d reviews (%v), want none", reviews, err)
+	if p := windowOpenFactsOf(t, r, 30); p == nil || p.HeadSHA != "head-30" || p.Queued {
+		t.Fatalf("closed #30 lost its ordinary state or stayed queued: %+v", p)
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
 	if fake.directReads != 1 {
 		t.Fatalf("two passes read the merged #30 directly %d times, want once", fake.directReads)
-	}
-}
-
-func TestBothWritersKeyAReviewerByOneSpelling(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, writer, login, want string
-	}{
-		{"the intake, a bot", "intake", "legion-reviewer[bot]", "legion-reviewer"},
-		{"the intake, a person", "intake", "alice", "alice"},
-		{"the reconcile, a bot as GraphQL names it", "reconcile", "legion-reviewer", "legion-reviewer"},
-		{"the reconcile, a bot named as REST names it", "reconcile", "legion-reviewer[bot]", "legion-reviewer"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-			switch row.writer {
-			case "intake":
-				payload, err := json.Marshal(map[string]string{"kind": "review", "action": "submitted", "repo": "acme/widgets", "number": "7", "head_sha": "head-7",
-					"author": row.login, "review_id": "70", "state": "approved", "commit_id": "head-7", "submitted_at": "2026-01-01T00:00:00Z"})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, string(payload)); err != nil {
-					t.Fatal(err)
-				}
-			case "reconcile":
-				pull := windowTestPull(7, "main")
-				pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{
-					map[string]any{"databaseId": 70, "state": "APPROVED", "submittedAt": "2026-01-01T00:00:00Z", "author": map[string]any{"login": row.login}, "commit": map[string]any{"oid": "head-7"}},
-				}}
-				fake.mu.Lock()
-				fake.pulls = []map[string]any{pull}
-				fake.mu.Unlock()
-				if err := r.Pass(t.Context()); err != nil {
-					t.Fatalf("Pass: %v", err)
-				}
-			}
-			rows, err := r.pool.Query(t.Context(), `select reviewer from pull_request_reviews where repo = 'acme/widgets' and number = 7 order by reviewer`)
-			if err != nil {
-				t.Fatal(err)
-			}
-			reviewers, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(reviewers, []string{row.want}) {
-				t.Fatalf("the %s wrote %q's review under %q, want %q", row.writer, row.login, reviewers, row.want)
-			}
-		})
 	}
 }
 
@@ -1044,8 +972,8 @@ func TestAnIncompleteStackMarksOnlyItsStackUnread(t *testing.T) {
 	if !slices.Contains(p.Facts.Unread, "stack") || p.Facts.StackHead != "" || p.Facts.StackNumber != nil {
 		t.Fatalf("#7's facts after an incomplete stack = %+v, want its stack unread and none written", p.Facts)
 	}
-	if len(p.Reviews) != 1 {
-		t.Fatalf("#7's reviews = %+v, want alice's approval read beside the stack", p.Reviews)
+	if p.Facts.HeadSHA != "head-7" {
+		t.Fatalf("#7's ordinary state lost the read head: %+v", p.Facts)
 	}
 }
 
@@ -1065,8 +993,8 @@ func TestAPullRequestNoEventReachedGetsItsHeadRow(t *testing.T) {
 		t.Fatalf("Pass: %v", err)
 	}
 	p := windowFactsOf(t, r, 11)
-	if p.Head.HeadSHA != "head-11" || p.Head.BaseRef != "main" || len(p.Reviews) != 1 {
-		t.Fatalf("#11 = %+v; want its head row at head-11 on main and alice's approval", p)
+	if p.Head.HeadSHA != "head-11" || p.Head.BaseRef != "main" || p.Facts == nil {
+		t.Fatalf("#11 = %+v; want its head row at head-11 on main and ordinary state", p)
 	}
 	fake.mu.Lock()
 	reads := fake.restReadCount()
@@ -1321,117 +1249,6 @@ func TestTheQueueReadPrunesGroupsPastQueuedEntries(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTheReviewPagesOfOnePullRequestAreBounded(t *testing.T) {
-	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"review","action":"submitted","repo":"acme/widgets","number":"7","head_sha":"head-7","author":"bob","review_id":"70","state":"approved","commit_id":"head-7","submitted_at":"2026-01-01T00:00:00Z"}`); err != nil {
-		t.Fatal(err)
-	}
-	pull := windowTestPull(7, "main")
-	pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
-	fake.mu.Lock()
-	fake.pulls, fake.reviewsPastBound = []map[string]any{pull}, true
-	fake.mu.Unlock()
-	if err := r.Pass(testwait.Context(t)); err != nil {
-		t.Fatalf("Pass over a pull request with review pages past the bound: %v", err)
-	}
-	if !windowReviewsUnread(t, r, "acme/widgets", 7) {
-		t.Fatalf("#7's facts row after review pages past the bound = %q, want its reviews unread", factsRow(t, r, 7))
-	}
-	if p := windowFactsOf(t, r, 7); p.Facts == nil || !slices.Contains(p.Facts.Unread, mergewindow.UnreadReviews) {
-		t.Fatalf("#7 after review pages past the bound = %+v, want its reviews unread", p.Facts)
-	}
-	var kept int
-	if err := r.pool.QueryRow(t.Context(), `select count(*) from pull_request_reviews where number = 7 and reviewer = 'bob'`).Scan(&kept); err != nil || kept != 1 {
-		t.Fatalf("bob's review row of #7 after review pages past the bound: %d rows (%v), want it kept", kept, err)
-	}
-	fake.mu.Lock()
-	defer fake.mu.Unlock()
-	if fake.reviewPages != windowReviewPages-1 {
-		t.Fatalf("the pass read %d further pages of #7's reviews, want %d: %d pages in all", fake.reviewPages, windowReviewPages-1, windowReviewPages)
-	}
-}
-
-func TestARefusedReviewPageRecordsANewSubjectWithItsReviewsUnread(t *testing.T) {
-	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-	if _, err := r.pool.Exec(t.Context(), `delete from pull_request_heads where repo = 'acme/widgets' and number = 7`); err != nil {
-		t.Fatal(err)
-	}
-	pull := windowTestPull(7, "main")
-	pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
-	fake.mu.Lock()
-	fake.pulls, fake.reviewsRefused = []map[string]any{pull}, true
-	fake.rest[7] = map[string]any{"number": 7, "title": "seven", "html_url": "https://github.com/acme/widgets/pull/7", "state": "open", "updated_at": "2026-03-01T00:00:00Z",
-		"head": map[string]any{"ref": "branch-7", "sha": "head-7", "repo": map[string]any{"full_name": "acme/widgets"}}, "base": map[string]any{"ref": "main"}}
-	fake.mu.Unlock()
-	if err := r.Pass(t.Context()); err == nil {
-		t.Fatal("the pass whose review page GitHub refused answered no error")
-	}
-	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
-	if err != nil {
-		t.Fatal(err)
-	}
-	i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
-	if i < 0 || read.PullRequests[i].Head.HeadSHA != "head-7" || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
-		t.Fatalf("#7 after a refused review page = %+v, facts %q; want it at head-7 with its reviews unread", read.PullRequests, factsRow(t, r, 7))
-	}
-}
-
-func TestAnIncompleteReviewReadKeepsEveryListedSubject(t *testing.T) {
-	t.Parallel()
-	t.Run("deadline", func(t *testing.T) {
-		t.Parallel()
-		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-		pull := windowTestPull(7, "main")
-		pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
-		passClock := clocktest.New(time.Now())
-		ctx, cancel := passClock.WithTimeout(t.Context(), windowPassTimeout)
-		defer cancel()
-		fake.mu.Lock()
-		fake.pulls = []map[string]any{pull}
-		fake.holdReviews = func() { passClock.Advance(windowPassTimeout) }
-		fake.mu.Unlock()
-		if err := r.Pass(ctx); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("the pass whose deadline passed during a page of #7's reviews answered %v, want its deadline", err)
-		}
-		read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
-		if err != nil {
-			t.Fatal(err)
-		}
-		i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
-		if i < 0 || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
-			t.Fatalf("#7 after a page of its reviews met the pass's deadline = %+v, facts %q; want it with its reviews unread", read.PullRequests, factsRow(t, r, 7))
-		}
-	})
-	t.Run("a later subject", func(t *testing.T) {
-		t.Parallel()
-		r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-		seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
-		pull := windowTestPull(7, "main")
-		pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": "page-0"}
-		fake.mu.Lock()
-		fake.pulls, fake.reviewsRefused = []map[string]any{pull, windowTestPull(8, "main")}, true
-		fake.mu.Unlock()
-		if err := r.Pass(t.Context()); err == nil {
-			t.Fatal("the pass whose page of #7's reviews GitHub refused answered no error")
-		}
-		read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
-		if err != nil {
-			t.Fatal(err)
-		}
-		seven := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
-		if seven < 0 || read.PullRequests[seven].Facts == nil || !slices.Contains(read.PullRequests[seven].Facts.Unread, mergewindow.UnreadReviews) {
-			t.Fatalf("#7 after GitHub refused a page of its reviews = %+v, facts %q; want it with its reviews unread", read.PullRequests, factsRow(t, r, 7))
-		}
-		eight := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 8 })
-		if eight < 0 || read.PullRequests[eight].Facts == nil || slices.Contains(read.PullRequests[eight].Facts.Unread, mergewindow.UnreadReviews) {
-			t.Fatalf("#8, listed after #7, after a page of #7's reviews failed = %+v, facts %q; want its approval written and its reviews read", read.PullRequests, factsRow(t, r, 8))
-		}
-	})
-}
-
 func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "window_"+kind+".json"))
@@ -1450,7 +1267,8 @@ func windowCapture(t *testing.T, kind string) (map[string]any, json.RawMessage) 
 	return capture.Request.Variables, capture.Response
 }
 
-// If this test fails because it is brittle, delete it.
+// The ordinary reconcile reads captured GitHub answers for the open list, the queue,
+// a merged head and branch rules. This pass never collects review rows or CODEOWNERS.
 func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1458,7 +1276,6 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	_, open := windowCapture(t, "open")
 	directVariables, direct := windowCapture(t, "direct")
 	_, rules := windowCapture(t, "rules")
-	_, codeOwners := windowCapture(t, "codeowners")
 	var listed struct {
 		Data windowOpenRead `json:"data"`
 	}
@@ -1537,12 +1354,10 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			source := list["nodes"].([]any)
 			nodes := make([]any, len(source))
 			for i, node := range source {
-				nodes[i] = windowWritersPull(body.Query, node.(map[string]any), nil)
+				nodes[i] = windowPullAnswer(body.Query, node.(map[string]any))
 			}
 			list["nodes"], repository["pullRequests"], data["repository"] = nodes, list, repository
 			mustEncode(t, w, map[string]any{"data": data})
-		case strings.Contains(body.Query, "object(expression:"):
-			_, _ = w.Write(codeOwners)
 		case strings.Contains(body.Query, "pullRequest(number:$n0)"):
 			repository := map[string]any{}
 			var errs []any
@@ -1574,13 +1389,8 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		ruleResponses <- http.StatusOK
 		_, _ = w.Write(rules)
 	})
-	fake.handle("GET /repos/cybermonklabs/legion/pulls/{number}/files", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		mustEncode(t, w, map[string]any{"message": "Not Found"})
-	})
-	if _, err := pool.Exec(ctx, `
-		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
-		values ('cybermonklabs/legion', $1, 'alice', 1, 'APPROVED', 'old', now())`, merged); err != nil {
+	if _, err := pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+		values ('cybermonklabs/legion', $1, 'old', '{"head":"old","base_ref":"main","review":"APPROVED"}')`, merged); err != nil {
 		t.Fatal(err)
 	}
 	r := NewWindowReconcile(pool, fake.newTestClient(), &windowTestCI{present: true}, []string{"cybermonklabs/legion"}, nil)
@@ -1589,31 +1399,19 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 		t.Fatalf("Pass over the captured answers: %v", err)
 	}
 	for _, pull := range pulls {
-		if pull.Reviews.PageInfo.HasNextPage {
-			t.Fatalf("the captured #%d has a second page of reviews, which this test does not serve", pull.Number)
-		}
-		opinions := 0
-		for _, review := range pull.Reviews.Nodes {
-			if review.opinion() {
-				opinions++
-			}
-		}
 		var head *string
-		var reviews int
-		if err := pool.QueryRow(ctx, `
-			select (select head_sha from pull_request_window_facts where repo = 'cybermonklabs/legion' and number = $1),
-				(select count(*) from pull_request_reviews where repo = 'cybermonklabs/legion' and number = $1)`,
-			pull.Number).Scan(&head, &reviews); err != nil {
+		if err := pool.QueryRow(ctx, `select
+			(select head_sha from pull_request_window_facts where repo = 'cybermonklabs/legion' and number = $1)`,
+			pull.Number).Scan(&head); err != nil {
 			t.Fatalf("the facts of the listed #%d: %v", pull.Number, err)
 		}
-		if !pull.approved() {
-			if (head != nil && !queuedNumbers[pull.Number]) || reviews != 0 {
-				t.Fatalf("the unapproved listed #%d: head %v, %d reviews, queued %t; want no facts unless queued and no reviews", pull.Number, head, reviews, queuedNumbers[pull.Number])
+		review := windowReviewDecision(pull.ReviewDecision)
+		if !queuedNumbers[pull.Number] && (review == "REVIEW_REQUIRED" || review == "CHANGES_REQUESTED") {
+			if head != nil {
+				t.Fatalf("the shallow pass retained denied #%d at %s", pull.Number, *head)
 			}
-			continue
-		}
-		if head == nil || *head != pull.Head || reviews != opinions {
-			t.Fatalf("the approved listed #%d is recorded at %v with %d reviews, want %s with %d", pull.Number, head, reviews, pull.Head, opinions)
+		} else if head == nil || *head != pull.Head {
+			t.Fatalf("the shallow pass did not record #%d at %s: %v", pull.Number, pull.Head, head)
 		}
 	}
 	for _, entry := range queued.Data.Repository.Queue.Entries.Nodes {
@@ -1637,9 +1435,9 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if recorded.Repository == nil || !slices.Equal(recorded.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
 		t.Fatalf("the repository = %+v; want the required CodeQL, ci-ok and pr-title", recorded.Repository)
 	}
-	var left int
-	if err := pool.QueryRow(ctx, `select count(*) from pull_request_reviews where repo = 'cybermonklabs/legion' and number = $1`, merged).Scan(&left); err != nil || left != 0 {
-		t.Fatalf("the merged #%d keeps %d reviews (%v), want none", merged, left, err)
+	var closed *string
+	if err := pool.QueryRow(ctx, `select closed_head from pull_request_window_facts where repo = 'cybermonklabs/legion' and number = $1`, merged).Scan(&closed); err != nil || closed == nil || *closed == "" {
+		t.Fatalf("the merged #%d has no persisted closed head: %v, %v", merged, closed, err)
 	}
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("revalidate unchanged branch rules: %v", err)
@@ -1658,16 +1456,8 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	if got := mergewindow.BuildSnapshot(WindowSnapshotInput(reread, "cybermonklabs/legion"), time.Now()).Rules; !reflect.DeepEqual(got, wantRules) {
 		t.Fatalf("after revalidation, the snapshot's branch rules are %+v; want %+v", got, wantRules)
 	}
-	var path, content, unread string
-	var approvals int
-	var owners bool
-	if err := pool.QueryRow(ctx, `
-		select o.path, o.content, o.unread, w.required_approving_review_count, w.require_code_owner_review
-		from merge_window_code_owners o join merge_window_repositories w using (repo) where repo = 'cybermonklabs/legion'`).
-		Scan(&path, &content, &unread, &approvals, &owners); err != nil || path != ".github/CODEOWNERS" || !strings.Contains(content, "skills/ @sjawhar") || unread != "" ||
-		approvals != 1 || !owners {
-		t.Fatalf("after revalidation the code owners recorded are %s %q (unread %q) under %d approvals, code owners %t (%v); want .github/CODEOWNERS read, one approval and a code owner's review",
-			path, content, unread, approvals, owners, err)
+	if reread.Repository.Reviews.Approvals != 1 || !reread.Repository.Reviews.CodeOwners {
+		t.Fatalf("not modified rules lost captured review parameters: %+v", reread.Repository.Reviews)
 	}
 }
 
@@ -1777,8 +1567,8 @@ func TestMissingDirectAliasMarksThatPullUnread(t *testing.T) {
 	if err := r.pool.QueryRow(t.Context(), `select unread from pull_request_window_facts where repo = 'acme/widgets' and number = 8`).Scan(&unread); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(unread, []string{"reviews", "state"}) {
-		t.Fatalf("missing direct alias left facts readable: unread=%v, want [reviews state]", unread)
+	if !slices.Equal(unread, []string{mergewindow.UnreadState}) {
+		t.Fatalf("missing direct alias left facts readable: unread=%v, want [state]", unread)
 	}
 	for _, number := range []int{7, 9} {
 		if err := r.pool.QueryRow(t.Context(), `select unread from pull_request_window_facts where repo = 'acme/widgets' and number = $1`, number).Scan(&unread); err != nil {

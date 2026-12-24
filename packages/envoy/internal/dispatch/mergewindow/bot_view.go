@@ -2,7 +2,6 @@ package mergewindow
 
 import (
 	"context"
-	"slices"
 	"sync"
 )
 
@@ -15,7 +14,9 @@ type HeadRef struct {
 
 type BotView interface {
 	Facts(ctx context.Context, s Snapshot) (*BotFacts, error)
-	WouldTake(ctx context.Context, s Snapshot, pr PullRequest) (take bool, unread string)
+	// WouldTake asks whether the bot would take pr at this head and target base,
+	// without the window's own verdict. An unread answer names the missing fact.
+	WouldTake(ctx context.Context, s Snapshot, pr PullRequest, base string) (take bool, unread string)
 }
 
 type BotFacts struct {
@@ -31,17 +32,8 @@ type BotTake struct {
 	Unread string
 }
 
-func ApprovalSubject(s Snapshot, p PullRequest) bool {
-	return !p.Draft && (p.Queued || approvalEvidence(s.ApprovalCheck.CheckMode(s.RequiredChecks), p))
-}
-
-func approvalEvidence(checkMode bool, p PullRequest) bool {
-	if checkMode {
-		return checkEvidence(p)
-	}
-	return len(p.Approvals) > 0 || slices.Contains(p.Unread, UnreadReviews)
-}
-
+// botTakes asks whether the merge bot would take each pull request that may set a stack rank
+// or hold by rank. It skips repositories where the bot's facts are absent or unread.
 func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int]BotTake {
 	if e.Bot == nil || s.Bot == nil || s.Bot.Unread != "" {
 		return nil
@@ -52,6 +44,9 @@ func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int
 			asked = append(asked, i)
 		}
 	}
+	if len(asked) == 0 {
+		return nil
+	}
 	answers := make([]BotTake, len(asked))
 	slots := make(chan struct{}, takesAtOnce)
 	var wg sync.WaitGroup
@@ -59,7 +54,8 @@ func (e *Evaluator) botTakes(ctx context.Context, s Snapshot, w *window) map[int
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
-			answers[k].Take, answers[k].Unread = e.Bot.WouldTake(ctx, s, w.prs[i])
+			pr := w.prs[i]
+			answers[k].Take, answers[k].Unread = e.Bot.WouldTake(ctx, s, pr, w.bases[pr.BaseRef])
 		})
 	}
 	wg.Wait()

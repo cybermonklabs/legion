@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,27 +29,31 @@ var botRequired = []string{mergebot.CIOKCheck, "pr-title", "legion-verdict", che
 // botPassAt is the time of the window pass these tests judge.
 var botPassAt = time.Date(2026, 12, 7, 18, 0, 0, 0, time.UTC)
 
-// readyPull is #number at place on the board, ready at its head: approved there, mergeable, and
-// each of its checks a success, a run of GitHub Actions (actionsApp), the App the rules after the
-// cutover take ci-ok and pr-title from alone (cutOverRules).
+// readyPull is #number at place on the board, with passing GitHub observations
+// on its head and base.
 func readyPull(number, place int) mergewindow.PullRequest {
 	head := botHead(number)
 	priority := 2
 	own := deliveryrank.Base{Issue: fmt.Sprintf("INFRA-%d", number), Project: "INFRA",
 		Board: fmt.Sprintf("r%03d-%03d", place, number), CreatedAt: botPassAt}
-	return mergewindow.PullRequest{
-		Number: number, Head: head, FactsHead: head, HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: botBranch,
-		ChecksHead:       head,
-		Approvals:        []mergewindow.Approval{{Reviewer: "alice", Commit: head, At: botPassAt.Add(-time.Hour)}},
-		PassedChecks:     []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
-		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names", "legion-verdict"},
-		Mergeable:        mergewindow.MergeableYes,
-		CheckRuns: []mergewindow.CheckRun{{Name: mergebot.CIOKCheck, Conclusion: "success", App: actionsApp}, {Name: "pr-title", Conclusion: "success", App: actionsApp},
-			{Name: "private-names", Conclusion: "success", App: actionsApp}, {Name: "legion-verdict", Conclusion: "success", App: actionsApp}},
+	p := mergewindow.PullRequest{
+		Number: number, Head: head, HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: botBranch,
 		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: own.Issue,
 			Project: own.Project, Priority: &priority, BoardRank: own.Board,
 			Ranked: deliveryrank.Ranked{Own: own, Effective: own}},
 	}
+	setStagingGitHubInputs(&p, botBaseSHA)
+	return p
+}
+
+func observedCheck(p *mergewindow.PullRequest, name string) *mergewindow.GitHubCheckEvidence {
+	checks := p.GitHubReadiness.HeadChecks.Contexts
+	return &checks[slices.IndexFunc(checks, func(c mergewindow.GitHubCheckEvidence) bool { return c.Name == name })]
+}
+
+func removeObservedCheck(p *mergewindow.PullRequest, name string) {
+	h := p.GitHubReadiness.HeadChecks
+	h.Contexts = slices.DeleteFunc(h.Contexts, func(c mergewindow.GitHubCheckEvidence) bool { return c.Name == name })
 }
 
 func setBoardRank(p *mergewindow.PullRequest, project, board string) {
@@ -71,23 +76,28 @@ func freeAdmission(p mergewindow.PullRequest) mergewindow.Admission {
 		rank = "board rank " + p.Rank.Ranked.Own.Board
 	}
 	return mergewindow.Admission{Number: p.Number, Head: p.Head, Kind: mergewindow.Free,
-		Reason: botRepo + " has no queue cap", Rank: rank, Readiness: "approved at " + p.Head[:7]}
+		Reason: botRepo + " has no queue cap", Rank: rank, Readiness: "GitHub approved"}
+}
+
+func acceptedIssueResults(failing ...string) mergebot.IssueResults {
+	return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, Failing: failing}
 }
 
 // botInput is one pass of the window as the bot reads it: prs with an admission each, every
 // issue's results passing, and the configured maximum group size.
 func botInput(prs []mergewindow.PullRequest, size int) mergebot.Input {
+	stamp := botPassAt
 	in := mergebot.Input{
 		Repo: botRepo, ID: uuid.MustParse("019404f0-0000-7000-8000-00000000007a"), Now: botPassAt, Mode: mergebot.ModePrint,
 		Snapshot: mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA,
-			RequiredChecks: botRequired, PullRequests: prs},
+			RequiredChecks: botRequired, PullRequests: prs, GitHubReadinessCompleteAt: &stamp},
 		Evaluation: mergewindow.Evaluation{PassAt: botPassAt},
 		Results:    map[int]mergebot.IssueResults{},
 		Size:       size,
 	}
 	for _, p := range prs {
 		in.Evaluation.Admissions = append(in.Evaluation.Admissions, freeAdmission(p))
-		in.Results[p.Number] = mergebot.IssueResults{Read: true}
+		in.Results[p.Number] = acceptedIssueResults()
 	}
 	return in
 }
@@ -144,9 +154,7 @@ func TestMergeBotBuildLeavesOutAnExcludedHead(t *testing.T) {
 			}
 			in.Snapshot.PullRequests[0] = readyPull(1, 1)
 			in.Snapshot.PullRequests[0].Head = "new-head"
-			in.Snapshot.PullRequests[0].FactsHead = "new-head"
-			in.Snapshot.PullRequests[0].ChecksHead = "new-head"
-			in.Snapshot.PullRequests[0].Approvals[0].Commit = "new-head"
+			setStagingGitHubInputs(&in.Snapshot.PullRequests[0], in.Snapshot.BaseSHA)
 			in.Evaluation.Admissions[0].Head = "new-head"
 			if got := mergebot.Build(in); !reflect.DeepEqual(botMembers(got), []int{1}) {
 				t.Fatalf("new head stayed excluded: %+v", got)
@@ -184,14 +192,13 @@ func TestBuildRecordsTheJudgedHeadOnEachLeftOutRow(t *testing.T) {
 		name   string
 		change func(*mergebot.Input)
 	}{
-		{"check", func(in *mergebot.Input) { in.Snapshot.PullRequests[0].SuccessfulChecks = []string{"ci-ok", "pr-title"} }},
+		{"check", func(in *mergebot.Input) { removeObservedCheck(&in.Snapshot.PullRequests[0], "legion-verdict") }},
 		{"excluded", func(in *mergebot.Input) { in.Excluded = map[int][]string{7: {botHead(7)}} }},
 		{"waiting", func(in *mergebot.Input) { in.Evaluation.Admissions[0].Kind = mergewindow.WaitsForLayer }},
 		{"fact", func(in *mergebot.Input) { in.Snapshot.DefaultBranch = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pull := readyPull(7, 1)
-			pull.SuccessfulChecks = append(pull.SuccessfulChecks, "private-names")
 			in := botInput([]mergewindow.PullRequest{pull}, 1)
 			tc.change(&in)
 			got := mergebot.Build(in)

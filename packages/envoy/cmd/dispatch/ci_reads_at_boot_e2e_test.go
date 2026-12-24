@@ -83,26 +83,18 @@ func TestTheServerAtBootReadsNoCIOfTwoHeadsNoEventReached(t *testing.T) {
 		t.Fatalf("%s names no Postgres server: this test runs envoy-dispatch on databases of its own there", storetest.DatabaseURLEnv)
 	}
 	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		files []string
-	}{
-		{"production", []string{productionGitHubLoopsFile}},
-		{"with-approval-check", []string{productionGitHubLoopsFile, approvalCheckFile}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			bootReadsMainStep(t, len(row.files) > 1, row.files)
-		})
-	}
+	t.Run("production", func(t *testing.T) {
+		t.Parallel()
+		bootReadsMainStep(t)
+	})
 	t.Run("backfill-step", func(t *testing.T) {
 		t.Parallel()
 		bootReadsBackfillStep(t)
 	})
 }
 
-func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
-	s := newBootReadsServer(t, files)
+func bootReadsMainStep(t *testing.T) {
+	s := newBootReadsServer(t, []string{productionGitHubLoopsFile})
 	first := s.start("the first boot")
 	s.bound = bootReadsAwaitBound(t, s.lane.js, s.database.Pool)
 	s.activatedAt = bootReadsLaneControl(t, s.binary, s.database.Pool, s.databaseURL, s.natsURL, contracts.LaneActivate, 1, "boot-reads-main")
@@ -119,7 +111,7 @@ func bootReadsMainStep(t *testing.T, approvalCheck bool, files []string) {
 	s.completeRetainedRuns()
 	s.markedFlow()
 	s.readResultsAndWindow()
-	s.assert(approvalCheck)
+	s.assert()
 }
 
 type bootReadsServer struct {
@@ -558,7 +550,7 @@ func (s *bootReadsServer) readResultsAndWindow() {
 	s.readsAfterWindow = s.repairReads()
 }
 
-func (s *bootReadsServer) assert(approvalCheck bool) {
+func (s *bootReadsServer) assert() {
 	t := s.t
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
@@ -591,8 +583,6 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		var unnamed []string
 		for _, r := range requests {
 			switch {
-			case r.Kind == githubtest.GraphQLCheckSuites:
-				counts["the merge window's reads of Dispatch's own approval check"]++
 			case r.Kind == githubtest.WorkflowRuns && strings.Contains(r.Path, "/actions/workflows/"):
 				counts["the CI-results repair's listings of workflow runs"]++
 				t.Logf("the CI-results repair's listing: %s", bootReadsTarget(r))
@@ -789,19 +779,9 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
-	if approvalCheck {
-		t.Run("the merge window reads Dispatch's own approval check in its open-list queries alone", func(t *testing.T) {
-			lists, suites := s.github.approvalQueries()
-			if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n < 1 || n != lists || suites != lists {
-				t.Errorf("the fake took %d GraphQL reads of check suites, %d queries asking checkSuites, want at least one and exactly the %d open-list queries holding approvalCheck:",
-					n, suites, lists)
-			}
-		})
-		return
-	}
 	t.Run("production's merge window reads no approval check", func(t *testing.T) {
 		if n := s.github.counter.Count(githubtest.GraphQLCheckSuites); n != 0 {
-			t.Errorf("the fake took %d GraphQL reads of check suites with no approval check set", n)
+			t.Errorf("the fake took %d GraphQL reads of obsolete approval check suites", n)
 		}
 	})
 }

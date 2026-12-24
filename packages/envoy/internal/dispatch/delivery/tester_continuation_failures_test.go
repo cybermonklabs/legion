@@ -12,22 +12,29 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-func TestTesterReviewFailureClassesKeepSubjectsUnread(t *testing.T) {
+func TestReadinessRollupFailureClassesKeepSubjectsUnread(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"invalid cursor", "rate limit", "canceled continuation"} {
 		t.Run(mode, func(t *testing.T) {
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
-			pull := windowTestPull(7, "main")
+			r, fake := newReadinessTestReconcileWithClock(t, censusPacingClock{clocktest.New(windowTestStart)})
+			pull := readinessTestPull("MERGEABLE", "base")
 			cursor := "page-0"
 			if mode == "invalid cursor" {
 				cursor = ""
 			}
-			pull["latestOpinionatedReviews"].(map[string]any)["pageInfo"] = map[string]any{"hasNextPage": true, "endCursor": cursor}
+			pull["readinessHead"] = map[string]any{"commit": map[string]any{"oid": "head-7"},
+				"contexts": map[string]any{"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": true, "endCursor": cursor},
+					"nodes": []any{map[string]any{"__typename": "CheckRun", "id": "run-1", "databaseId": 1,
+						"name": "ci-ok", "status": "COMPLETED", "conclusion": "SUCCESS",
+						"checkSuite": map[string]any{"app": map[string]any{"databaseId": 15368}}}}}}
 			fake.pulls = []map[string]any{pull}
+			if err := r.Pass(t.Context()); err != nil {
+				t.Fatal(err)
+			}
 			passCtx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			continued := 0
@@ -44,7 +51,7 @@ func TestTesterReviewFailureClassesKeepSubjectsUnread(t *testing.T) {
 						t.Errorf("decode request: %v", err)
 						return
 					}
-					if strings.Contains(body.Query, "pullRequest(number:$number)") {
+					if strings.Contains(body.Query, "object(oid:$oid)") && strings.Contains(body.Query, "contexts(first:100,after:$after)") {
 						continued++
 						switch mode {
 						case "rate limit":
@@ -62,13 +69,13 @@ func TestTesterReviewFailureClassesKeepSubjectsUnread(t *testing.T) {
 				}
 				fake.app.mux.ServeHTTP(w, req)
 			}})
-			err := r.Pass(passCtx)
-			wantContinuations, wantErr := 1, true
+			err := r.sweepGitHubReadiness(passCtx)
+			wantContinuations := 1
 			if mode == "invalid cursor" {
-				wantContinuations, wantErr = 0, false
+				wantContinuations = 0
 			}
-			if (err != nil) != wantErr || continued != wantContinuations {
-				t.Fatalf("mode=%s continuations=%d want=%d pass error=%v want error=%t", mode, continued, wantContinuations, err, wantErr)
+			if err == nil || continued != wantContinuations {
+				t.Fatalf("mode=%s continuations=%d want=%d sweep error=%v; want incomplete coverage", mode, continued, wantContinuations, err)
 			}
 			t.Logf("the pass reports %s: %v", mode, err)
 			read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
@@ -76,10 +83,19 @@ func TestTesterReviewFailureClassesKeepSubjectsUnread(t *testing.T) {
 				t.Fatal(err)
 			}
 			i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
-			if i < 0 || read.PullRequests[i].Facts == nil || !slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews) {
-				t.Fatalf("approved #7 vanished after %s: ReadWindow=%+v facts=%q", mode, read.PullRequests, factsRow(t, r, 7))
+			if i < 0 || read.PullRequests[i].Facts == nil {
+				t.Fatalf("approved #7 vanished after %s: %+v", mode, read.PullRequests)
 			}
-			t.Logf("%s retains #7 with unread reviews", mode)
+			if got := read.PullRequests[i].Facts.GitHubReadiness; got != nil && got.HeadChecks != nil {
+				t.Fatalf("%s recorded a partial check rollup as read: %+v", mode, got)
+			}
+			s, err := NewAttributor().LoadEveryWindowSnapshot(t.Context(), r.pool, "acme/widgets", r.clock.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.GitHubReadinessCompleteAt != nil {
+				t.Fatalf("%s recorded a completed sweep: %v", mode, s.GitHubReadinessCompleteAt)
+			}
 		})
 	}
 }

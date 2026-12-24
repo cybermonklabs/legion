@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -25,17 +27,26 @@ func issueTellingRig(t *testing.T, key string) *stagingRig {
 			t.Fatal(err)
 		}
 	}
+	useIssueTeller(t, r)
+	r.group.Members[1].Head = strings.Repeat("b", 40)
+	r.group.Members[1].Rank = mergewindow.DeliveryRank{Known: true, HasIssue: key != "", IssueKey: key}
+	r.recordGroup(t)
+	r.readiness.Snapshot.PullRequests[1].Rank = r.group.Members[1].Rank
+	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+		return acceptedIssueResults(), nil
+	}
+	r.g.jobs[100] = redStagingJobs()
+	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets.json"))}
+	return r
+}
+
+func useIssueTeller(t *testing.T, r *stagingRig) {
+	t.Helper()
 	database := &store.Store{Pool: r.p}
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
 	r.b.Teller = api.NewMergeBotTeller(api.Deps{Store: database, Docs: documents, Events: broker})
-	r.group.Members[1].Head = strings.Repeat("b", 40)
-	r.group.Members[1].Rank.IssueKey = key
-	r.recordGroup(t)
-	r.g.jobs[100] = redStagingJobs()
-	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(stagingFile(t, "staging-failed-targets.json"))}
-	return r
 }
 
 func issueCommentBodies(t *testing.T, r *stagingRig) []string {
@@ -57,6 +68,341 @@ func issueCommentBodies(t *testing.T, r *stagingRig) []string {
 		t.Fatal(err)
 	}
 	return bodies
+}
+
+func TestMergeBotTellsTheEvaluatedIssueWhenReadinessEndsAStaging(t *testing.T) {
+	for _, phase := range []string{"staging", "landing", "held", "draft"} {
+		for _, tc := range []struct {
+			name, issue string
+			reason      mergebot.LeftOutReason
+		}{
+			{"relinked", "NEXT-1", mergebot.LeftOutIssueAcceptanceNotPassed},
+			{"cleared", "", mergebot.LeftOutNotApproved},
+		} {
+			t.Run(phase+"_"+tc.name, func(t *testing.T) {
+				r := newStagingRig(t)
+				const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+				r.group.Members = r.group.Members[:1]
+				r.group.Size = 1
+				r.group.Members[0].Head = head
+				r.group.Members[0].Rank = mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "GATE-1"}
+				r.recordGroup(t)
+				linkGate(t, r, gateCase{"open", true, true, new(true)}, 1)
+				pr := &r.readiness.Snapshot.PullRequests[0]
+				useIssueTeller(t, r)
+				if phase == "landing" {
+					startLandingRig(t, r)
+				} else {
+					r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+					r.step(t)
+					if phase == "staging" {
+						r.g.jobs[100] = greenStagingJobs()
+					}
+				}
+				staging := r.first(t)
+				if !staging.EndedAt.IsZero() || len(staging.Members) != 1 || staging.Members[0].Head != head ||
+					staging.Members[0].Rank.IssueKey != "GATE-1" || len(staging.Pushes) != 1 || staging.Pushes[0].Run == 0 {
+					t.Fatalf("want an in-flight staging of the original claim: %+v", staging)
+				}
+
+				reason := tc.reason
+				switch phase {
+				case "held":
+					reason = mergebot.LeftOutHeld
+				case "draft":
+					reason = mergebot.LeftOutDraft
+				}
+				early := phase == "held" || phase == "draft"
+				r.group.Members = nil
+				if early {
+					// Record the first hold without giving staging a turn to act on it.
+					r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Head: head, Rank: pr.Rank, Reason: reason}}
+					r.recordGroup(t)
+				}
+				// A new window evaluation sees the same head with a different claim.
+				pr.Rank.HasIssue, pr.Rank.IssueKey = tc.issue != "", tc.issue
+				if tc.issue == "" {
+					// Clearing the claim does not itself make the head unready.
+					pr.GitHubReadiness.Review = "REVIEW_REQUIRED"
+				} else {
+					publishOpenGate(t, r, tc.issue)
+					r.b.Results = func(_ context.Context, issue, _, _, _ string, _ int) (mergebot.IssueResults, error) {
+						if issue == "NEXT-1" {
+							return mergebot.IssueResults{Read: true, AcceptanceRequired: true}, nil
+						}
+						return acceptedIssueResults(), nil
+					}
+				}
+				r.readiness.Evaluation.InputFingerprint = "changed-claim"
+				r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Head: head, Rank: pr.Rank, Reason: reason}}
+				if early {
+					// Only the claim changed in the second judgement. Let the real store
+					// decide whether to write another group row.
+					if _, err := r.s.RecordGroup(t.Context(), r.nextGroup(t)); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					r.recordGroup(t)
+				}
+				r.step(t)
+				r.step(t)
+
+				got := departures(t, r, staging.ID)
+				d := got[1]
+				if len(got) != 1 || d.reason != mergebot.LeftNotReady || !strings.Contains(d.test, string(reason)) || !d.told {
+					t.Fatalf("departures = %+v; want one told departure for %s; logs: %s", got, reason, r.logs.String())
+				}
+				if d.issue != tc.issue {
+					t.Fatalf("departure issue = %q; want %q", d.issue, tc.issue)
+				}
+				requireDepartureComment(t, r, staging.ID, 1, head, tc.issue)
+			})
+		}
+	}
+}
+
+// stagedHead is the head a recipient test stages before the window reads another.
+const stagedHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+// stagedClaimRig records a group whose member number is at stagedHead with a known claim of
+// issue, linked to an open gate when it names one.
+func stagedClaimRig(t *testing.T, number int, issue string) *stagingRig {
+	t.Helper()
+	r := newStagingRig(t)
+	m := &r.group.Members[number-1]
+	m.Head = stagedHead
+	m.Rank = mergewindow.DeliveryRank{Known: true, HasIssue: issue != "", IssueKey: issue}
+	r.recordGroup(t)
+	if issue != "" {
+		linkGate(t, r, gateCase{"open", true, true, new(true)}, number)
+	}
+	useIssueTeller(t, r)
+	return r
+}
+
+// relinkAt makes the window read member number at head with the claim NEXT-1.
+func relinkAt(t *testing.T, r *stagingRig, number int, head string) {
+	t.Helper()
+	publishOpenGate(t, r, "NEXT-1")
+	pr := &r.readiness.Snapshot.PullRequests[number-1]
+	pr.Head, pr.GitHubReadiness.Head = head, head
+	pr.Rank.HasIssue, pr.Rank.IssueKey = true, "NEXT-1"
+}
+
+// requireStagedIssueDeparture records the window's new read and requires that member number of
+// staging leaves once, told and not ready for fact, to the issue it claimed at staging.
+func requireStagedIssueDeparture(t *testing.T, r *stagingRig, staging uuid.UUID, number int, issue, fact string) {
+	t.Helper()
+	r.readiness.Evaluation.InputFingerprint = "changed-head"
+	r.group.Members = nil
+	r.recordGroup(t)
+	r.step(t)
+	r.step(t)
+	got := departures(t, r, staging)
+	d := got[number]
+	if len(got) != 1 || d.reason != mergebot.LeftNotReady || !strings.Contains(d.test, fact) || !d.told {
+		t.Fatalf("departures = %+v; want one told departure for %q; logs: %s", got, fact, r.logs.String())
+	}
+	if d.issue != issue {
+		t.Fatalf("departure issue = %q; want %q", d.issue, issue)
+	}
+	requireDepartureComment(t, r, staging, number, stagedHead, issue)
+}
+
+func TestMergeBotTellsTheStagedIssueWhenALandingHeadMoves(t *testing.T) {
+	const moved = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	for _, tc := range []struct {
+		name, issue, fact string
+		number            int
+		mergedOutside     bool
+	}{
+		{"later_landing_head_moved", "GATE-1", "head changed", 2, false},
+		{"unclaimed_current_landing_head_moved", "", "head, state or base changed", 1, false},
+		{"unclaimed_replacement_merged", "", "merged outside the landing", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := stagedClaimRig(t, tc.number, tc.issue)
+			_, g := startLandingRig(t, r)
+			staging := r.first(t)
+			relinkAt(t, r, tc.number, moved)
+			g.pulls[tc.number].head = moved
+			if tc.mergedOutside {
+				g.mergeOutside(tc.number)
+			}
+			requireStagedIssueDeparture(t, r, staging.ID, tc.number, tc.issue, tc.fact)
+		})
+	}
+}
+
+func TestMergeBotTellsTheStagedIssueWhenTheConclusionDoesNotReadTheHead(t *testing.T) {
+	for _, tc := range []struct {
+		name, fact, mode string
+		read             func(t *testing.T, r *stagingRig)
+	}{
+		{"staging_head_unread", "head not read", mergebot.ModeStage, func(t *testing.T, r *stagingRig) { relinkAt(t, r, 1, "") }},
+		{"member_absent_from_window", "absent from the merge window's read", mergebot.ModeLand, func(_ *testing.T, r *stagingRig) {
+			r.readiness.Snapshot.PullRequests = slices.DeleteFunc(r.readiness.Snapshot.PullRequests,
+				func(pr mergewindow.PullRequest) bool { return pr.Number == 1 })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := stagedClaimRig(t, 1, "GATE-1")
+			r.b.Modes[stagingRepo] = tc.mode
+			r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+			r.step(t)
+			r.g.jobs[100] = greenStagingJobs()
+			staging := r.first(t)
+			tc.read(t, r)
+			requireStagedIssueDeparture(t, r, staging.ID, 1, "GATE-1", tc.fact)
+		})
+	}
+}
+
+func TestMergeBotTellsTheIssueRecordedBeforeAStagingStarts(t *testing.T) {
+	for _, tc := range []struct{ name, issue string }{
+		{"relinked_before_staging", "NEXT-1"},
+		{"cleared_before_staging", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := issueTellingRig(t, "TEST-1")
+			if tc.issue != "" {
+				publishOpenGate(t, r, tc.issue)
+			}
+			// Only the claim changes: the same member and head fail the same test.
+			m := &r.group.Members[1]
+			m.Rank.HasIssue, m.Rank.IssueKey = tc.issue != "", tc.issue
+			r.readiness.Snapshot.PullRequests[1].Rank = m.Rank
+			if _, err := r.s.RecordGroup(t.Context(), r.nextGroup(t)); err != nil {
+				t.Fatal(err)
+			}
+			r.step(t)
+			s := r.first(t)
+			if issue := s.Members[1].Rank.IssueKey; issue != tc.issue {
+				t.Fatalf("staged claim = %q; want %q", issue, tc.issue)
+			}
+			d := departures(t, r, s.ID)[m.Number]
+			if d.reason != mergebot.LeftOwnFailure || !d.told {
+				t.Fatalf("departure = %+v; want a told own-test failure; logs: %s", d, r.logs.String())
+			}
+			if d.issue != tc.issue {
+				t.Fatalf("departure issue = %q; want %q", d.issue, tc.issue)
+			}
+			requireDepartureComment(t, r, s.ID, m.Number, m.Head, tc.issue)
+		})
+	}
+}
+
+// stallStagingRun leaves the completed run of s unreadable past the stall limit.
+func stallStagingRun(t *testing.T, r *stagingRig, s mergebot.Staging) {
+	t.Helper()
+	r.b.StagingGitHub = &unreadableCompletedJobs{StagingReads: r.g}
+	r.step(t)
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes
+		set completed_at=now()-interval '31 minutes' where staging=$1`, s.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMergeBotTellsTheEvaluatedIssueAfterStagingRuns(t *testing.T) {
+	for _, ending := range []struct {
+		verdict mergebot.StagingVerdict
+		// concluded is whether the run's conclusion rereads readiness first. There an
+		// unread claim ends the staging not_ready, so only a stall reaches the
+		// ending with an unread claim.
+		concluded bool
+		arrange   func(t *testing.T, r *stagingRig, s mergebot.Staging)
+	}{
+		{mergebot.StagingLeaves, true, func(*testing.T, *stagingRig, mergebot.Staging) {}},
+		{mergebot.StagingUnknown, true, func(_ *testing.T, r *stagingRig, _ mergebot.Staging) { delete(r.g.failures, 100) }},
+		{mergebot.StagingStalled, false, stallStagingRun},
+	} {
+		for _, tc := range []struct {
+			name, claim, want string
+			moved, unread     bool
+		}{
+			{"relinked", "NEXT-1", "NEXT-1", false, false},
+			{"cleared", "", "", false, false},
+			{"moved", "NEXT-1", "TEST-1", true, false},
+			{"unread_claim", "NEXT-1", "TEST-1", false, true},
+		} {
+			if tc.unread && ending.concluded {
+				continue
+			}
+			t.Run(string(ending.verdict)+"_"+tc.name, func(t *testing.T) {
+				r := issueTellingRig(t, "TEST-1")
+				m := r.group.Members[1]
+				r.group.Members = []mergebot.Member{m}
+				r.recordGroup(t)
+				r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+				r.step(t)
+				s := r.first(t)
+				if s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
+					t.Fatalf("want a running CI run: %+v", s)
+				}
+				publishOpenGate(t, r, "NEXT-1")
+				pr := &r.readiness.Snapshot.PullRequests[1]
+				if tc.moved {
+					pr.Head = "replacement-head"
+				}
+				pr.GitHubReadiness.Head = pr.Head
+				pr.Rank.Known, pr.Rank.HasIssue, pr.Rank.IssueKey = !tc.unread, tc.claim != "", tc.claim
+				r.readiness.Evaluation.InputFingerprint = "claim-at-ending"
+				r.group.Members = nil
+				r.recordGroup(t)
+
+				teller := r.b.Teller
+				r.b.Teller = nil
+				r.g.jobs[100] = redStagingJobs()
+				ending.arrange(t, r, s)
+				r.step(t)
+				if got := r.first(t); got.Verdict != ending.verdict {
+					t.Fatalf("staging verdict = %q; want %q; logs: %s", got.Verdict, ending.verdict, r.logs.String())
+				}
+
+				// The notification may run after yet another evaluation; use the
+				// claim recorded by the ending, not the latest one at send time.
+				pr.Head, pr.GitHubReadiness.Head = m.Head, m.Head
+				pr.Rank = m.Rank
+				r.readiness.Evaluation.InputFingerprint = "claim-after-ending"
+				if _, err := r.s.RecordGroup(t.Context(), r.nextGroup(t)); err != nil {
+					t.Fatal(err)
+				}
+				r.b.Teller = teller
+				r.step(t)
+				requireDepartureComment(t, r, s.ID, m.Number, m.Head, tc.want)
+			})
+		}
+	}
+}
+
+func TestMergeBotHalfStartsWithTheIssueFromABeyondSizeJudgement(t *testing.T) {
+	for _, tc := range []struct{ name, issue string }{
+		{"relinked", "NEXT-1"},
+		{"cleared", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := issueTellingRig(t, "TEST-1")
+			m := r.group.Members[1]
+			seedStagingSplit(t, r, [][]int{{2}, {1, 3, 4}})
+			r.group.Members = r.group.Members[:1]
+			r.group.LeftOut = []mergebot.LeftOut{{Number: m.Number, Head: m.Head, Rank: m.Rank, Reason: mergebot.LeftOutBeyondSize}}
+			r.recordGroup(t)
+			r.group.LeftOut[0].Rank.HasIssue, r.group.LeftOut[0].Rank.IssueKey = tc.issue != "", tc.issue
+			if _, err := r.s.RecordGroup(t.Context(), r.nextGroup(t)); err != nil {
+				t.Fatal(err)
+			}
+			r.g.pull[m.Number] = mergebot.PullRequestState{Head: m.Head}
+			r.g.jobs[100] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+			r.step(t)
+			s := stagingForTimeout(t, r)
+			if len(s.Members) != 1 || s.Members[0].Number != m.Number {
+				t.Fatalf("want a new staging of half #%d: %+v", m.Number, s)
+			}
+			if got := s.Members[0].Rank.IssueKey; got != tc.issue {
+				t.Fatalf("staged claim = %q; want %q", got, tc.issue)
+			}
+		})
+	}
 }
 
 func TestMergeBotTellsTheIssueTheReasonTheRunAndTheTest(t *testing.T) {

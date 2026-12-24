@@ -110,7 +110,7 @@ func TestWindowChecksOrdersWithCurrentWriter(t *testing.T) {
 
 func TestWindowChecksOrdersWithCurrentWriterAndAsk(t *testing.T) {
 	t.Parallel()
-	testWindowChecksOrders(t, windowChecksWriter{name: "this build's settlement with its approval check ask", ask: true})
+	testWindowChecksOrders(t, windowChecksWriter{name: "this build's settlement with readiness invalidation", ask: true})
 }
 
 func TestWindowChecksOrdersWithPrecedingWriter(t *testing.T) {
@@ -120,7 +120,7 @@ func TestWindowChecksOrdersWithPrecedingWriter(t *testing.T) {
 
 func TestWindowChecksOrdersWithPrecedingWriterAndAsk(t *testing.T) {
 	t.Parallel()
-	testWindowChecksOrders(t, windowChecksWriter{name: "the preceding build's settlement with its approval check ask", preceding: true, ask: true})
+	testWindowChecksOrders(t, windowChecksWriter{name: "the preceding build's settlement with readiness invalidation", preceding: true, ask: true})
 }
 
 func testWindowChecksOrders(t *testing.T, w windowChecksWriter) {
@@ -195,6 +195,12 @@ func seedWindowChecksOrder(t *testing.T, before string) (*WindowReconcile, *wind
 	r, _ := newWindowTestReconcile(t, ci)
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the healthy pass before the failed read: %v", err)
+	}
+	tag, err := r.pool.Exec(t.Context(), `update pull_request_window_facts
+		set github_readiness = '{"head":"head-7","base_ref":"main","base":"base","review":"APPROVED","conflict":"MERGEABLE"}'
+		where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed the readiness record that a settlement invalidates: %v, %v", tag, err)
 	}
 	recordGreenChecks(t, t.Context(), r.pool, 7, "head-7")
 	setWindowChecksBefore(t, r, before)
@@ -312,12 +318,8 @@ func (s *windowChecksSettlement) observe() {
 
 func (s *windowChecksSettlement) hold(tx pgx.Tx) error {
 	if s.writer.ask {
-		var asked bool
-		asked, s.askErr = askWindowApprovalCheckRead(s.ctx, tx, "acme/widgets", 7, "head-7", "ci-ok",
-			cievents.RunRef{ID: 1, Name: "ci-ok", Status: "completed", Conclusion: "success"})
-		if s.askErr == nil && !asked {
-			s.askErr = errors.New("the ask of an approval check read asked nothing, so it locked no facts row")
-		}
+		s.askErr = invalidateWindowReadiness(s.ctx, tx, windowSource{repo: "acme/widgets",
+			p: map[string]string{"kind": "checks", "number": "7", "sha": "head-7"}})
 	}
 	close(s.reached)
 	if s.askErr != nil {
@@ -649,14 +651,6 @@ func assertWindowChecksState(t *testing.T, r *WindowReconcile, present, unread b
 	facts := windowOpenFactsOf(t, r, 7)
 	if slices.Contains(facts.Unread, mergewindow.UnreadChecks) != unread || facts.UnreadCauses[mergewindow.UnreadChecks] != cause {
 		t.Errorf("rendered facts %+v; want checks unread %t with reason %q", facts, unread, cause)
-	}
-	ready := windowReadinessOf(t, r, 7)
-	if unread {
-		if ready.Ready || ready.Unread != "the checks of #7 at head-7" || ready.Cause != cause {
-			t.Errorf("readiness %+v; want the checks of #7 at head-7 unread with reason %q", ready, cause)
-		}
-	} else if !ready.Ready || ready.Unread != "" || ready.Cause != "" {
-		t.Errorf("readiness %+v; want ready with nothing unread", ready)
 	}
 }
 

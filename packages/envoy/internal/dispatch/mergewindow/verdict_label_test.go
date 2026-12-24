@@ -480,16 +480,16 @@ func TestMergeWindowVerdictForEveryPullRequestResendsALabelWhenTheJudgementStops
 	labels := &answeredLabels{refusing: true}
 	h.Evaluator.CIGate, h.Evaluator.Labels = []string{"o/r"}, labels
 	held, free := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	failed := func(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci-ok"} }
 	labelled := func(p *mergewindow.PullRequest) { p.Labels = []string{mergewindow.HeldLabel} }
 	prs := map[string][]mergewindow.PullRequest{
-		"o/r": {pull(1, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1"}, atHead(held), failed, labelled)},
+		"o/r": {pull(1, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1"}, atHead(held), failedChecks, labelled)},
 	}
 	h.Evaluator.Repos = []string{"o/r", "o/q"}
 	base := h.Origin.SHA("main")
 	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
-		return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base,
-			RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
+		s := windowAt(base, prs[repo]...)
+		s.Repo = repo
+		return s, nil
 	}
 	h.GitHub.RefuseWrites(http.MethodPost, http.StatusBadGateway, 1)
 	h.Pass()
@@ -504,7 +504,7 @@ func TestMergeWindowVerdictForEveryPullRequestResendsALabelWhenTheJudgementStops
 		create trigger refuse_or_pass before insert or update on merge_window_passes for each row execute function refuse_or_pass()`); err != nil {
 		t.Fatal(err)
 	}
-	prs["o/q"] = []mergewindow.PullRequest{pull(1, issueAt("ACME", 10), atHead(free), failed)}
+	prs["o/q"] = []mergewindow.PullRequest{pull(1, issueAt("ACME", 10), atHead(free), failedChecks)}
 	h.Clock.Advance(time.Second)
 	h.Pass()
 	if got, want := labels.taken(), []string{"remove o/r #1"}; !slices.Equal(got, want) {

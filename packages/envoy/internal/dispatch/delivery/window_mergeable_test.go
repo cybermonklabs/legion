@@ -4,16 +4,34 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// If this test fails because it is brittle, delete it.
-func TestAPullRequestGitHubAnswersConflictingHoldsNothing(t *testing.T) {
+// The ordinary census preserves its exact-head conflict record for rollback.
+// The observed facts, not that record, decide readiness in the running image.
+func TestTheOrdinaryCensusKeepsConflictAnswersBoundToHeadAndBase(t *testing.T) {
 	t.Parallel()
-	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	r, fake := newWindowVerdictReconcile(t)
 	ctx := t.Context()
 	seedRankedWindowPair(t, ctx, r.pool, 60, 61, "main")
 	held := map[string]string{"head-60": windowFree(60), "head-61": "failure Held by #60"}
-	free := map[string]string{"head-60": windowFree(60), "head-61": windowFree(61)}
+	requireConflict := func(step, want string) {
+		t.Helper()
+		rows, err := readWindowPullRequests(ctx, r.pool, windowPullRequests, "acme/widgets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range rows {
+			if row.Head.Number == 60 {
+				if row.Facts == nil || row.Facts.Mergeable != want {
+					t.Fatalf("%s: ordinary conflict for #60 = %+v, want %s", step, row.Facts, want)
+				}
+				return
+			}
+		}
+		t.Fatalf("%s: no open head for #60", step)
+	}
 	requireVerdicts(t, "before GitHub answers a conflict", windowVerdicts(t, ctx, r.pool), held)
 
 	at := func(base, head string, mergeable any) map[string]any {
@@ -50,9 +68,11 @@ func TestAPullRequestGitHubAnswersConflictingHoldsNothing(t *testing.T) {
 		{"after GitHub's answer for #60 holds no mergeable", noMergeable},
 	} {
 		pass(step.name, step.high, nil)
-		requireVerdicts(t, step.name, windowVerdicts(t, ctx, r.pool), free)
+		requireConflict(step.name, mergewindow.MergeableConflicting)
+		requireVerdicts(t, step.name, windowVerdicts(t, ctx, r.pool), held)
 	}
 
+	// The list omits a possible holder. Its direct read is fenced by a later event.
 	var fenced atomic.Bool
 	fake.mu.Lock()
 	fake.direct[60] = at("main", "head-60", "MERGEABLE")
@@ -68,36 +88,33 @@ func TestAPullRequestGitHubAnswersConflictingHoldsNothing(t *testing.T) {
 	if !fenced.Load() {
 		t.Fatal("the pass did not read #60 directly, so no event fenced its read")
 	}
-	requireVerdicts(t, "after a MERGEABLE read an event fenced off", windowVerdicts(t, ctx, r.pool), free)
+	requireConflict("after a MERGEABLE read an event fenced off", mergewindow.MergeableConflicting)
 	fake.mu.Lock()
 	fake.beforeDirect = nil
 	delete(fake.direct, 60)
 	fake.mu.Unlock()
 
 	pass("MERGEABLE after the event", at("main", "head-60", "MERGEABLE"), nil)
-	requireVerdicts(t, "after GitHub answers #60 MERGEABLE", windowVerdicts(t, ctx, r.pool), held)
+	requireConflict("after GitHub answers #60 MERGEABLE", mergewindow.MergeableYes)
 
 	pass("CONFLICTING again", at("main", "head-60", "CONFLICTING"), nil)
-	requireVerdicts(t, "after GitHub answers #60 CONFLICTING again", windowVerdicts(t, ctx, r.pool), free)
+	requireConflict("after GitHub answers #60 CONFLICTING again", mergewindow.MergeableConflicting)
 
 	pass("a push no event reached", at("main", "head-60b", "UNKNOWN"), windowRESTPullAt(60, "LINK-1: the work", "main", "head-60b"))
 	if got := readHead(t, ctx, r.pool, "acme/widgets", 60); got.HeadSHA != "head-60b" || got.BaseRef != "main" {
 		t.Fatalf("#60's head row after the push = %s on %s, want head-60b on main", got.HeadSHA, got.BaseRef)
 	}
-	requireVerdicts(t, "after a push to head-60b GitHub answers UNKNOWN", windowVerdicts(t, ctx, r.pool),
-		map[string]string{"head-60b": windowFree(60), "head-61": "failure Held by #60"})
+	requireConflict("after a push to head-60b GitHub answers UNKNOWN", mergewindow.MergeableUnknown)
 
 	pass("a retarget to release", at("release", "head-60b", "CONFLICTING"), windowRESTPullAt(60, "LINK-1: the work", "release", "head-60b"))
 	if got := readHead(t, ctx, r.pool, "acme/widgets", 60); got.HeadSHA != "head-60b" || got.BaseRef != "release" {
 		t.Fatalf("#60's head row after the retarget = %s on %s, want head-60b on release", got.HeadSHA, got.BaseRef)
 	}
-	requireVerdicts(t, "after GitHub answers #60 CONFLICTING on release", windowVerdicts(t, ctx, r.pool),
-		map[string]string{"head-61": windowFree(61)})
+	requireConflict("after GitHub answers #60 CONFLICTING on release", mergewindow.MergeableConflicting)
 
 	pass("a retarget back to main", at("main", "head-60b", "UNKNOWN"), windowRESTPullAt(60, "LINK-1: the work", "main", "head-60b"))
 	if got := readHead(t, ctx, r.pool, "acme/widgets", 60); got.HeadSHA != "head-60b" || got.BaseRef != "main" {
 		t.Fatalf("#60's head row after the retarget back = %s on %s, want head-60b on main", got.HeadSHA, got.BaseRef)
 	}
-	requireVerdicts(t, "after a retarget back to main GitHub answers UNKNOWN", windowVerdicts(t, ctx, r.pool),
-		map[string]string{"head-60b": windowFree(60), "head-61": "failure Held by #60"})
+	requireConflict("after a retarget back to main GitHub answers UNKNOWN", mergewindow.MergeableUnknown)
 }

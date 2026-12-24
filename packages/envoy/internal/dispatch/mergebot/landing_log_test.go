@@ -9,7 +9,7 @@ import (
 func TestMergeBotLandingLogsEachFailureWithItsReason(t *testing.T) {
 	r, g := newLandingRig(t)
 	g.refuse[2] = "GitHub refused the merge"
-	r.step(t)
+	r.landSteps(t, g, 2)
 	staging := r.first(t).ID.String()
 	var lines []string
 	scanner := bufio.NewScanner(strings.NewReader(r.logs.String()))

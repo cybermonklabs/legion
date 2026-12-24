@@ -73,6 +73,7 @@ type pullRequestPayload struct {
 	} `json:"head"`
 	Base struct {
 		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
 		Repo struct {
 			Archived bool   `json:"archived"`
 			FullName string `json:"full_name"`

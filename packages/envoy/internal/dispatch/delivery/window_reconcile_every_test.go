@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -15,7 +16,7 @@ import (
 func windowTestUnapprovedPull(number int, base, head string) map[string]any {
 	pull := windowTestPull(number, base)
 	pull["headRefOid"] = head
-	pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}}
+	pull["reviewDecision"] = "REVIEW_REQUIRED"
 	return pull
 }
 
@@ -39,7 +40,7 @@ func windowHeadAndDraft(t *testing.T, ctx context.Context, pool *store.Pool, num
 
 func everyWindowSelection(t *testing.T, ctx context.Context, pool *store.Pool) []int {
 	t.Helper()
-	read, err := readWindow(ctx, pool, windowPullRequests, "acme/widgets", mergewindow.ApprovalCheck{}, true)
+	read, err := readWindow(ctx, pool, windowPullRequests, "acme/widgets", true)
 	if err != nil {
 		t.Fatalf("readWindow: %v", err)
 	}
@@ -67,9 +68,6 @@ func TestABotRepositorysPassReadsAnUnapprovedPullRequestNoEventReached(t *testin
 		{"a repository whose merge bot is on", func(t *testing.T) (*WindowReconcile, *windowTestGitHub) {
 			return newWindowTestReconcile(t, &windowTestCI{present: true})
 		}, true, "head=head-9b draft=true", "head-9b", "closed",
-			map[string]int{"acme/widgets#9": 1, "acme/widgets#10": 1}, 1, []int{7}},
-		{"a repository whose merge bot is on, in check mode", newApprovalCheckReconcile, true,
-			"head=head-9b draft=true", "head-9b", "closed",
 			map[string]int{"acme/widgets#9": 1, "acme/widgets#10": 1}, 1, []int{7}},
 		{"a repository whose merge bot is off", func(t *testing.T) (*WindowReconcile, *windowTestGitHub) {
 			return newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -123,4 +121,46 @@ func TestABotRepositorysPassReadsAnUnapprovedPullRequestNoEventReached(t *testin
 			}
 		})
 	}
+}
+
+func TestAnUnreadPullRequestOnAnotherTrunkHoldsNothingOnTheDefaultBranch(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedWindowRepository(t, ctx, pool)
+	seedApprovedSeven(t, ctx, pool, "head-7")
+	seedUnapprovedWindowPull(t, ctx, pool, 8)
+	seedUnapprovedWindowPull(t, ctx, pool, 9)
+	if _, err := pool.Exec(ctx, `
+		update pull_request_heads set checked_at = clock_timestamp() where repo = 'acme/widgets' and number = 7;
+		update pull_request_heads set base_ref = case number when 8 then 'release' else 'branch-8' end
+		where repo = 'acme/widgets' and number in (8, 9);
+		update pull_request_window_facts
+		set stack_head = 'head-8', stack_base = 'release', stack_number = null, stack_base_ref = null
+		where repo = 'acme/widgets' and number = 8;
+		update pull_request_window_facts
+		set stack_head = 'head-9', stack_base = 'branch-8', stack_number = 33, stack_base_ref = 'main'
+		where repo = 'acme/widgets' and number = 9`); err != nil {
+		t.Fatal(err)
+	}
+	s, err := windowAttributor().LoadEveryWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(s.PullRequests, func(p mergewindow.PullRequest) bool {
+		return p.Number == 8 && p.BaseRef == "release" && p.GitHubReadiness == nil
+	}) {
+		t.Fatalf("snapshot did not include unread #8 on release: %+v", s.PullRequests)
+	}
+	for _, head := range mergewindow.Evaluate(s, nil).Heads {
+		for _, p := range head.PullRequests {
+			if p.Number != 7 {
+				continue
+			}
+			if slices.ContainsFunc(p.Unread, func(fact string) bool { return strings.Contains(fact, "#8") }) {
+				t.Fatalf("#7 is %v on %v: #8 lands on release and holds nothing on main", p.Kind, p.Unread)
+			}
+			return
+		}
+	}
+	t.Fatal("no verdict for #7")
 }

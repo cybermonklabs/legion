@@ -75,6 +75,7 @@ type Pull struct {
 	Stack                               *PullStack
 	Approvals                           []Review
 	MoreReviewPages                     bool
+	ReviewDecision                      string
 	Mergeable                           string
 	ChangedFiles                        *int
 }
@@ -130,16 +131,17 @@ type GitHub struct {
 	checkMintRetryAfter                            time.Duration
 	checkMints                                     map[string]int
 	installations                                  map[string]int64
-	approvalCheck                                  mergewindow.ApprovalCheck
 
-	requiredChecks []string
-	codeOwners     string
-	changedFiles   func(base, head string) ([]string, error)
-	counter        *githubtest.Counter
-	graphQLQueries []string
+	requiredChecks    []string
+	requiredCheckApps map[string][]int64
+	headRollups       map[string][]mergewindow.GitHubCheckEvidence
+	mergeRollups      map[[2]string][]mergewindow.GitHubCheckEvidence
+	reviewDue         map[int]bool
+	codeOwnerReview   bool
+	counter           *githubtest.Counter
+	graphQLQueries    []string
 }
 
-// GraphQLQueries is the query of each GraphQL request the fake answered, in order.
 func (g *GitHub) GraphQLQueries() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -413,12 +415,13 @@ func (g *GitHub) recordPullRead(r *http.Request) {
 	}
 }
 
+// pullAnswer answers a REST read of a pull request or its commits. The caller holds the lock.
 func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 	number, tail, _ := strings.Cut(strings.TrimPrefix(path, "/repos/"+Repo+"/pulls/"), "/")
 	n, err := strconv.Atoi(number)
 	p, held := g.pulls[n]
 	switch {
-	case !g.servePulls || err != nil || !held || (tail != "" && tail != "commits" && tail != "files"):
+	case !g.servePulls || err != nil || !held || (tail != "" && tail != "commits"):
 		g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
 	case tail == "commits":
 		commits := make([]any, len(p.Commits))
@@ -426,20 +429,6 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 			commits[i] = map[string]any{"commit": map[string]any{"message": message, "author": map[string]any{"date": "2026-01-01T00:00:00Z"}}}
 		}
 		g.encode(w, http.StatusOK, commits)
-	case tail == "files" && g.changedFiles == nil:
-		g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
-	case tail == "files":
-		names, err := g.changedFiles(g.base, p.Head)
-		if err != nil {
-			g.t.Errorf("list the files of #%d at %s: %v", n, p.Head, err)
-			g.encode(w, http.StatusInternalServerError, map[string]any{"message": err.Error()})
-			return
-		}
-		files := make([]any, len(names))
-		for i, name := range names {
-			files[i] = map[string]any{"filename": name, "status": "modified"}
-		}
-		g.encode(w, http.StatusOK, files)
 	default:
 		headRepo := Repo
 		if p.Cross {
@@ -448,14 +437,6 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 		var changed int
 		if p.ChangedFiles != nil {
 			changed = *p.ChangedFiles
-		} else if g.changedFiles != nil {
-			names, err := g.changedFiles(g.base, p.Head)
-			if err != nil {
-				g.t.Errorf("count the files of #%d at %s: %v", n, p.Head, err)
-				g.encode(w, http.StatusInternalServerError, map[string]any{"message": err.Error()})
-				return
-			}
-			changed = len(names)
 		}
 		g.encode(w, http.StatusOK, map[string]any{
 			"number": n, "title": p.Title, "body": p.Body, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", Repo, n),
@@ -471,11 +452,12 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 // until Failed, Running, Lacks or Add gives it one; Absent and Refuse can override that record. Each
 // run Failed, Running and Lacks give is GitHub Actions', in one check suite.
 type CIRecords struct {
-	mu      sync.Mutex
-	heads   map[string]cievents.Head
-	nextRun int64
-	absent  map[string]bool
-	refused map[string]bool
+	mu       sync.Mutex
+	heads    map[string]cievents.Head
+	nextRun  int64
+	absent   map[string]bool
+	refused  map[string]bool
+	observed *GitHub
 }
 
 // Failed gives head's record the failed checks names, a record present again. Every other check
@@ -509,6 +491,7 @@ func (c *CIRecords) Add(head string, runs ...cievidence.CheckRun) {
 	record.Known = true
 	record.Generation++
 	c.heads[head], c.absent[head], c.refused[head] = record, false, false
+	c.publishRollup(head, record.Runs)
 }
 
 func (c *CIRecords) give(head, always string, names []string, named func(*cievidence.CheckRun)) {
@@ -536,6 +519,19 @@ func (c *CIRecords) give(head, always string, names []string, named func(*cievid
 	record.Runs, record.Known = runs, true
 	record.Generation++
 	c.heads[head], c.absent[head], c.refused[head] = record, false, false
+	c.publishRollup(head, runs)
+}
+
+func (c *CIRecords) publishRollup(head string, runs []cievidence.CheckRun) {
+	if c.observed == nil {
+		return
+	}
+	checks := make([]mergewindow.GitHubCheckEvidence, 0, len(runs))
+	for _, run := range runs {
+		checks = append(checks, mergewindow.GitHubCheckEvidence{Name: run.Name, App: run.AppID,
+			Run: run.ID, State: strings.ToUpper(string(run.Status)), Conclusion: strings.ToUpper(string(run.Conclusion))})
+	}
+	c.observed.SetHeadRollup(head, checks...)
 }
 
 // Absent makes head's record absent, as before any CI event of it reached Dispatch.
@@ -577,37 +573,24 @@ type headRow struct {
 // (Deliver), the reconcile (Reconcile), the evaluator (Pass) with a real conflict worker over the
 // origin fixture, and a fake GitHub that records what the evaluator posts (Posted).
 type Harness struct {
-	t             *testing.T
-	Store         *store.Store
-	Origin        *Origin
-	GitHub        *GitHub
-	CI            *CIRecords
-	Clock         *clocktest.Fake
-	Evaluator     *mergewindow.Evaluator
-	client        *githubapp.Client
-	work          string
-	mu            sync.Mutex
-	heads         map[int]*headRow
-	reviews       int
-	approvalCheck mergewindow.ApprovalCheck
-	Counter       *githubtest.Counter
-	reader        cievents.Reader
+	t         *testing.T
+	Store     *store.Store
+	Origin    *Origin
+	GitHub    *GitHub
+	CI        *CIRecords
+	Clock     *clocktest.Fake
+	Evaluator *mergewindow.Evaluator
+	client    *githubapp.Client
+	work      string
+	mu        sync.Mutex
+	heads     map[int]*headRow
+	reviews   int
+	Counter   *githubtest.Counter
+	reader    cievents.Reader
 }
 
 // Option configures a Harness NewHarness builds.
 type Option func(*Harness)
-
-// WithApprovalCheck configures check as the deployment's approval check: the reconcile reads it
-// (WindowReconcile.WithApprovalCheck), the snapshot judges approval by it
-// (Attributor.WithApprovalCheck), the CI intake's view asks reads of it (Settle), and the fake
-// GitHub answers the approval check's selection of the open list and the direct read with a run of
-// check's name by check's App at each pull request's head, completed success.
-func WithApprovalCheck(check mergewindow.ApprovalCheck) Option {
-	return func(h *Harness) {
-		h.approvalCheck = check
-		h.GitHub.approvalCheck = check
-	}
-}
 
 // CountGitHub serves the fake GitHub through a githubtest.Counter, Harness.Counter, by which every
 // client of the harness reaches it, so a test counts the reads of GitHub the window makes by kind.
@@ -640,22 +623,28 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 	origin := NewOrigin(t)
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
 	t.Cleanup(worker.Close)
-	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"}}
-	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{heads: map[string]cievents.Head{}, absent: map[string]bool{}, refused: map[string]bool{}},
+	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"},
+		requiredCheckApps: map[string][]int64{"ci-ok": {RequiredCheckApp}, checknames.MergeWindowCheck: {1}},
+		headRollups:       map[string][]mergewindow.GitHubCheckEvidence{},
+		mergeRollups:      map[[2]string][]mergewindow.GitHubCheckEvidence{}, reviewDue: map[int]bool{}}
+	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{heads: map[string]cievents.Head{}, absent: map[string]bool{}, refused: map[string]bool{}, observed: gh},
 		Clock: clocktest.Held(), heads: map[int]*headRow{}}
 	h.reader = h.CI
 	for _, option := range options {
 		option(h)
 	}
 	h.client = appClient(t, gh)
-	attributor := delivery.NewAttributor().WithApprovalCheck(h.approvalCheck)
+	attributor := delivery.NewAttributor()
 	h.Evaluator = &mergewindow.Evaluator{
 		Pool: database.Pool, GitHub: h.client, Worker: conflicts.NewClient(worker.URL, worker.Client()), Repos: []string{Repo}, Clock: h.Clock,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-			return attributor.LoadWindowSnapshot(ctx, database.Pool, repo, now)
+			s, err := attributor.LoadWindowSnapshot(ctx, database.Pool, repo, now)
+			s.Producer = mergewindow.AdmissionProducer{App: 1, Check: checknames.MergeWindowCheck}
+			return s, err
 		},
 	}
 	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, $3, now())`, Repo, origin.SHA("main"), gh.requiredChecks)
+	h.ReadGitHubSweep()
 	return h
 }
 
@@ -679,24 +668,16 @@ func (h *Harness) RequireChecks(names ...string) {
 	h.GitHub.requiredChecks = names
 	h.GitHub.mu.Unlock()
 	h.Exec(`update merge_window_repositories set required_checks = $2 where repo = $1`, Repo, names)
+	h.ReadGitHubSweep()
 }
 
-// RequireCodeOwnerReview makes the fake GitHub's rules require one approving review and a code
-// owner's review, as cybermonklabs/legion's main ruleset does, with codeOwners the base's
-// .github/CODEOWNERS at every commit. It also makes the fake answer the REST read of each pull
-// request (ServePullReads) and of its changed files: the paths the origin's git diff names from
-// the merge base of the default branch's head and the pull request's head to that head, as GitHub
-// lists them. A complete pass (Reconcile) reads the rules, the file and each pull request's files
-// at its head.
-func (h *Harness) RequireCodeOwnerReview(codeOwners string) {
+// RequireCodeOwnerReview makes the fake's rules require one approving review and a code owner's
+// review. The test supplies GitHub's resulting decision; the fake does not derive it from paths.
+func (h *Harness) RequireCodeOwnerReview() {
 	h.t.Helper()
 	h.GitHub.mu.Lock()
 	defer h.GitHub.mu.Unlock()
-	h.GitHub.codeOwners, h.GitHub.servePulls = codeOwners, true
-	h.GitHub.changedFiles = func(base, head string) ([]string, error) {
-		out, err := h.Origin.run(context.Background(), h.Origin.Repository(), nil, "diff", "-z", "--name-only", base+"..."+head)
-		return slices.DeleteFunc(strings.Split(out, "\x00"), func(name string) bool { return name == "" }), err
-	}
+	h.GitHub.codeOwnerReview, h.GitHub.servePulls = true, true
 }
 
 // Issue writes issue key of project, open, at priority (none for a negative priority) and board
@@ -830,8 +811,10 @@ func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string
 	h.mu.Unlock()
 	h.GitHub.update(n, func(p *Pull) {
 		p.Head, p.HeadRef, p.BaseRef, p.Cross = head, headRef, baseRef, headRepo != Repo
+		p.ReviewDecision, p.Mergeable = "REVIEW_REQUIRED", mergewindow.MergeableYes
 	})
 	h.Deliver(h.pr(n, "opened"))
+	h.ReadGitHub(n)
 }
 
 // Push delivers a push of pull request n to head. GitHub takes a pushed pull request out of the
@@ -841,6 +824,8 @@ func (h *Harness) Push(n int, head string) {
 	h.t.Helper()
 	if h.PushUnread(n, head) {
 		h.refresh()
+	} else {
+		h.ReadGitHub(n)
 	}
 }
 
@@ -905,6 +890,7 @@ func (h *Harness) Stack(n, number int, trunk string) {
 	payload := h.pr(n, "edited")
 	payload["stack_read"], payload["stack_number"], payload["stack_base_ref"] = "true", strconv.Itoa(number), trunk
 	h.Deliver(payload)
+	h.ReadGitHub(n)
 }
 
 // Retarget changes a pull request's base and removes it from the fake GitHub queue.
@@ -924,13 +910,12 @@ func (h *Harness) Retitle(n int, title string, labels ...string) {
 	payload := h.pr(n, "edited")
 	payload["title"], payload["labels"] = title, labels
 	h.Deliver(payload)
+	h.GitHub.update(n, func(p *Pull) { p.Title, p.Labels = title, slices.Clone(labels) })
+	h.ReadGitHub(n)
 }
 
-// Approve is alice's approval of pull request n at commit, alice an account that can write to
-// Repo. The fake GitHub holds it first, as alice's latest opinion with write access; then its
-// review event is delivered, which counts for nothing alone, since an event does not prove write
-// access; then the refresh that event requests reads the writers' reviews (refresh), and that read
-// alone makes the approval count.
+// Approve delivers alice's review, then reads the fake GitHub's review decision.
+// The event alone invalidates the previously observed decision.
 func (h *Harness) Approve(n int, commit string) {
 	h.t.Helper()
 	h.ApproveAs(n, "alice", commit)
@@ -972,9 +957,13 @@ func (h *Harness) review(n int, reviewer, commit, state string) {
 	h.GitHub.update(n, func(p *Pull) {
 		others := slices.DeleteFunc(slices.Clone(p.Approvals), func(r Review) bool { return r.Reviewer == reviewer })
 		p.Approvals = append(others, Review{Reviewer: reviewer, Commit: commit, WriteAccess: true, State: state, ID: int64(id), SubmittedAt: at})
+		p.ReviewDecision = state
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": strconv.Itoa(n), "author": reviewer, "review_id": strconv.Itoa(id),
 		"state": strings.ToLower(state), "commit_id": commit, "head_sha": commit, "submitted_at": at.Format(time.RFC3339Nano)})
+	h.GitHub.mu.Lock()
+	h.GitHub.reviewDue[n] = true
+	h.GitHub.mu.Unlock()
 }
 
 // Refresh is the reconcile's refresh (refresh) for a test that delivered events with no refresh
@@ -1016,8 +1005,10 @@ func (h *Harness) dismiss(n int, id int64, which func(Review) bool) {
 				id, reviewer = p.Approvals[i].ID, p.Approvals[i].Reviewer
 			}
 		}
+		p.ReviewDecision = "REVIEW_REQUIRED"
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "dismissed", "number": strconv.Itoa(n), "author": reviewer, "review_id": strconv.FormatInt(id, 10), "head_sha": head})
+	h.ReadGitHub(n)
 }
 
 // Settle gives head's record failed, the failed checks of pull request n at head, every other
@@ -1035,10 +1026,11 @@ func (h *Harness) Settle(n int, head string, failed ...string) {
 // (delivery.CIWindow.RecordHead).
 func (h *Harness) SettleAsRecorded(n int, head string) {
 	h.t.Helper()
-	window := delivery.CIWindow{Repos: []string{Repo}, ApprovalCheck: h.approvalCheck}
+	window := delivery.CIWindow{Repos: []string{Repo}}
 	if err := window.RecordHead(h.t.Context(), h.Store.Pool, h.CI, Repo, head); err != nil {
 		h.t.Fatalf("record the window's view of #%d at %s: %v", n, head, err)
 	}
+	h.refreshReadiness(n, head)
 }
 
 // RecordChecks writes view as the window's checks of pull request n at head, read, as the CI intake
@@ -1060,6 +1052,16 @@ func (h *Harness) RecordChecks(n int, head string, view cievents.WindowChecks) {
 		from ci_window_evidence_stamp($1, $3) stamp
 		on conflict (repo, number, head_sha) do update set settlement = excluded.settlement, failed_checks = excluded.failed_checks,
 			unread = false, updated_at = now()`, Repo, n, head, encoded, failed)
+	h.refreshReadiness(n, head)
+}
+
+func (h *Harness) refreshReadiness(n int, head string) {
+	h.GitHub.mu.Lock()
+	current, reviewDue := h.GitHub.pulls[n].Head, h.GitHub.reviewDue[n]
+	h.GitHub.mu.Unlock()
+	if !reviewDue && current == head {
+		h.ReadGitHub(n)
+	}
 }
 
 // PushMain delivers a push of the default branch from before to after, which the fake GitHub's
@@ -1108,14 +1110,18 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 }
 
 func (h *Harness) windowReconcile() *delivery.WindowReconcile {
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil).WithApprovalCheck(h.approvalCheck)
+	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil)
 }
 
 // TryReconcile is Reconcile answering the reconcile's error, for a pass a read GitHub refuses
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	return h.reconcile().Repair(h.t.Context())
+	if err := h.reconcile().Repair(h.t.Context()); err != nil {
+		return err
+	}
+	h.ReadGitHubSweep()
+	return nil
 }
 
 // Reconcile runs one pass of the window reconcile of Repo against the fake GitHub and CIRecords.
@@ -1134,11 +1140,22 @@ func (h *Harness) reconcile() *delivery.WindowReconcile {
 	return h.windowReconcile().WithEventFeed(delivery.CaughtUpWindowEventFeed())
 }
 
+// refresh runs ordinary queue and link repair, then records a targeted observation
+// for each review the harness queued. It does not advance the sweep clock.
 func (h *Harness) refresh() {
 	h.t.Helper()
 	if err := h.windowReconcile().Refresh(h.t.Context()); err != nil {
 		h.t.Fatalf("refresh the window's reads: %v", err)
 	}
+	h.GitHub.mu.Lock()
+	var due []int
+	for n := range h.GitHub.reviewDue {
+		due = append(due, n)
+	}
+	clear(h.GitHub.reviewDue)
+	h.GitHub.mu.Unlock()
+	slices.Sort(due)
+	h.ReadGitHub(due...)
 }
 
 // Pass runs one pass of the evaluator and answers when it says the next is due.
@@ -1396,16 +1413,20 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && path == "/graphql":
 		g.graphQL(w, r)
 	case r.Method == http.MethodGet && strings.HasSuffix(path, "/rules/branches/main"):
-		checks := make([]map[string]string, 0, len(g.requiredChecks))
+		checks := make([]map[string]any, 0, len(g.requiredChecks))
 		for _, name := range g.requiredChecks {
-			checks = append(checks, map[string]string{"context": name})
+			if apps := g.requiredCheckApps[name]; len(apps) != 0 {
+				for _, app := range apps {
+					checks = append(checks, map[string]any{"context": name, "integration_id": app})
+				}
+			} else {
+				checks = append(checks, map[string]any{"context": name})
+			}
 		}
 		rules := []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}}
-		if g.codeOwners != "" {
-			rules = append(rules, map[string]any{"type": "pull_request", "parameters": map[string]any{
-				"required_approving_review_count": 1, "require_code_owner_review": true, "require_last_push_approval": false,
-				"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
-		}
+		rules = append(rules, map[string]any{"type": "pull_request", "parameters": map[string]any{
+			"required_approving_review_count": 1, "require_code_owner_review": g.codeOwnerReview, "require_last_push_approval": false,
+			"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
 		g.encode(w, http.StatusOK, rules)
 	case r.Method == http.MethodPost && strings.HasSuffix(path, "/check-runs"):
 		var run struct {
@@ -1521,17 +1542,14 @@ func (g *GitHub) node(p Pull, query string) map[string]any {
 	if p.Mergeable != "" {
 		node["mergeable"] = p.Mergeable
 	}
+	if p.ReviewDecision == "NONE" {
+		node["reviewDecision"] = nil
+	} else if p.ReviewDecision != "" {
+		node["reviewDecision"] = p.ReviewDecision
+	}
 	if strings.Contains(query, "latestOpinionatedReviews(") {
 		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": p.MoreReviewPages, "endCursor": "page-1"},
 			"nodes": project(p.Approvals, strings.Contains(query, "writersOnly:true"))}
-	}
-	if g.approvalCheck.Name != "" && strings.Contains(query, "approvalCheck:") {
-		run := map[string]any{"databaseId": 9000 + p.Number, "name": g.approvalCheck.Name, "status": "COMPLETED", "conclusion": "SUCCESS",
-			"completedAt": "2026-01-01T00:00:00Z"}
-		suite := map[string]any{"app": map[string]any{"databaseId": g.approvalCheck.AppID}, "commit": map[string]any{"oid": p.Head},
-			"checkRuns": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{run}}}
-		node["approvalCheck"] = map[string]any{"nodes": []any{map[string]any{"commit": map[string]any{"oid": p.Head,
-			"checkSuites": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{suite}}}}}}
 	}
 	return node
 }
@@ -1552,6 +1570,8 @@ func labelNodes(names []string) []any {
 	return nodes
 }
 
+// queries. It also answers a search of approved open pull requests for a negative control.
+// A reviews read that asks for writers alone is answered with those reviews only.
 func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Query     string         `json:"query"`
@@ -1602,15 +1622,6 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		data["search"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": nodes}
-	case strings.Contains(body.Query, "root:object("):
-		repository := map[string]any{"root": map[string]any{"oid": body.Variables["root"]}}
-		for _, alias := range []string{"a", "b", "c"} {
-			repository[alias] = nil
-			if expression, _ := body.Variables[alias].(string); g.codeOwners != "" && strings.HasSuffix(expression, ":.github/CODEOWNERS") {
-				repository[alias] = map[string]any{"__typename": "Blob", "text": g.codeOwners, "isTruncated": false, "isBinary": false}
-			}
-		}
-		data["repository"] = repository
 	default:
 		repository := map[string]any{"nameWithOwner": Repo}
 		for i := 0; ; i++ {

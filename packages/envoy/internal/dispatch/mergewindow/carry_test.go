@@ -8,11 +8,16 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// GitHub can report approval at a later head without a new local vote. The
+// window then uses the new head's own check rollup. Changes to the paths or a
+// dismissal can change GitHub's decision without changing the local approval.
+// None of these cases asks the conflict worker to merge the base forward.
 func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -73,15 +78,15 @@ func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 		{"a required check still running", func(x *laterHead, later string) {
 			x.h.CI.Running(later, "ci-ok")
 			x.h.SettleAsRecorded(1, later)
-		}, "not ready: the required check ci-ok is still running at %s"},
+		}, "not ready: the required check ci-ok is still running"},
 		{"a required check with no run", func(x *laterHead, later string) {
 			x.h.CI.Lacks(later, "ci-ok")
 			x.h.SettleAsRecorded(1, later)
-		}, "not ready: the required check ci-ok has no passing run at %s"},
+		}, "not ready: the required check ci-ok has no run from App 15368"},
 		{"a required check failed", func(x *laterHead, later string) {
 			x.h.Settle(1, later, "ci-ok")
-		}, "not ready: the required check ci-ok failed at %s"},
-		{"no record of the checks", func(*laterHead, string) {}, "the checks of #1 at %s not read"},
+		}, "not ready: the required check ci-ok has no passing run"},
+		{"no record of the checks", func(*laterHead, string) {}, "the required checks of #1 not read"},
 	} {
 		t.Run(row.name+" at the later head", func(t *testing.T) {
 			t.Parallel()
@@ -91,14 +96,14 @@ func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 			h2 := x.h.Commit(h1, "an ordinary commit", map[string]string{"after.txt": "after\n"})
 			x.h.Push(1, h2)
 			row.settle(x, h2)
-			x.notReady(h2, strings.ReplaceAll(row.readiness, "%s", h2[:7]))
+			x.notReady(h2, row.readiness)
 		})
 	}
 
-	t.Run("a code owner's approval counts for that owner's paths", func(t *testing.T) {
+	t.Run("GitHub's code-owner decision changes after a push", func(t *testing.T) {
 		t.Parallel()
 		x := newLaterHead(t)
-		x.h.RequireCodeOwnerReview("skills/ @sjawhar\ndocs/ @bob\n")
+		x.h.RequireCodeOwnerReview()
 		h1 := x.h.Commit(x.main, "edit a skill", map[string]string{"skills/x/SKILL.md": "a skill\n"})
 		x.approvedAt("sjawhar", h1)
 		h2 := x.h.Commit(h1, "edit the skill again", map[string]string{"skills/x/SKILL.md": "a skill, edited\n"})
@@ -107,16 +112,18 @@ func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 		x.ready(h2, h1)
 		h3 := x.h.Commit(h2, "add a document", map[string]string{"docs/y.md": "a document\n"})
 		x.h.Push(1, h3)
+		x.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.ReviewDecision = "REVIEW_REQUIRED" })
 		x.h.Settle(1, h3)
-		x.notReady(h3, "not ready: no approval by an owner of docs/y.md (@bob) stands at "+h3[:7])
+		x.reviewDenial(h3, "GitHub requires a review")
 		x.h.ApproveAs(1, "bob", h3)
 		x.ready(h3, h3)
 	})
 
+	// A local approval still stands after GitHub dismisses the owner's approval.
 	t.Run("an approval that GitHub dismissed", func(t *testing.T) {
 		t.Parallel()
 		x := newLaterHead(t)
-		x.h.RequireCodeOwnerReview("skills/ @sjawhar\n")
+		x.h.RequireCodeOwnerReview()
 		h1 := x.h.Commit(x.main, "edit a skill", map[string]string{"skills/x/SKILL.md": "a skill\n"})
 		x.h.Open(1, "ACME-1", h1, "b1", "main")
 		x.h.ApproveAs(1, "alice", h1)
@@ -128,7 +135,7 @@ func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 		x.h.Settle(1, h2)
 		x.ready(h2, h1)
 		x.h.DismissOf(1, "sjawhar")
-		x.notReady(h2, "not ready: no approval by an owner of skills/x/SKILL.md (@sjawhar) stands at "+h2[:7])
+		x.reviewDenial(h2, "GitHub requires a review")
 	})
 
 	for _, row := range []struct {
@@ -137,7 +144,10 @@ func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 		approvedLater bool
 	}{
 		{"its reviewer approves", func(x *laterHead, later string) { x.h.ApproveAs(1, "bob", later) }, true},
-		{"GitHub dismisses it", func(x *laterHead, _ string) { x.h.DismissOf(1, "bob") }, false},
+		{"GitHub dismisses it", func(x *laterHead, _ string) {
+			x.h.DismissOf(1, "bob")
+			x.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.ReviewDecision = "APPROVED" })
+		}, false},
 	} {
 		t.Run("a request for changes stands across pushes until "+row.name, func(t *testing.T) {
 			t.Parallel()
@@ -147,11 +157,11 @@ func TestApprovalCountsAtEveryLaterHead(t *testing.T) {
 			x.h.ApproveAs(1, "alice", h1)
 			x.h.RequestChanges(1, "bob", h1)
 			x.h.Settle(1, h1)
-			x.notReady(h1, "not ready: changes requested by bob stand at "+h1[:7])
+			x.reviewDenial(h1, "GitHub reports changes requested")
 			h2 := x.h.Commit(h1, "an ordinary commit", map[string]string{"after.txt": "after\n"})
 			x.h.Push(1, h2)
 			x.h.Settle(1, h2)
-			x.notReady(h2, "not ready: changes requested by bob stand at "+h2[:7])
+			x.reviewDenial(h2, "GitHub reports changes requested")
 			row.ends(x, h2)
 			approved := h1
 			if row.approvedLater {
@@ -201,19 +211,48 @@ func (x *laterHead) judged(head string) mergewindowtest.PostedCheckRun {
 	return run
 }
 
+// ready requires that GitHub conferred approval at head without a new local vote.
 func (x *laterHead) ready(head, approved string) {
 	x.t.Helper()
 	run := x.judged(head)
-	if run.Conclusion != "success" || !strings.Contains(run.Summary, "; approved at "+approved[:7]+")") {
-		x.t.Fatalf("at %s the window posted %+v, want #1 free and ready on the approval of %s", head[:7], run, approved[:7])
+	if run.Conclusion != "success" || !strings.Contains(run.Summary, "; GitHub approved)") {
+		x.t.Fatalf("after the local vote at %s, the window posted %+v at %s; want #1 free and approved by GitHub", approved[:7], run, head[:7])
 	}
 }
 
 func (x *laterHead) notReady(head, readiness string) {
 	x.t.Helper()
 	run := x.judged(head)
-	if !strings.Contains(run.Summary, "#1 (") || !strings.Contains(run.Summary, "; "+readiness+")") || strings.Contains(run.Summary, "; approved at ") {
+	if !strings.Contains(run.Summary, "#1 (") || !strings.Contains(run.Summary, "; "+readiness+")") || strings.Contains(run.Summary, "; GitHub approved)") {
 		x.t.Fatalf("at %s the window posted %+v, want #1 %q", head[:7], run, readiness)
+	}
+}
+
+// A GitHub review denial is not a native publication subject. Check both the refusal
+// and the absence of a new publication without substituting the older stored vote.
+func (x *laterHead) reviewDenial(head, reason string) {
+	x.t.Helper()
+	x.h.Reconcile()
+	s, err := x.h.Evaluator.PassSnapshot(x.t.Context(), mergewindowtest.Repo, x.h.Clock.Now())
+	if err != nil {
+		x.t.Fatal(err)
+	}
+	saw := false
+	for _, p := range s.PullRequests {
+		if p.Number == 1 && p.Head == head {
+			saw = true
+			if got := mergewindow.WindowReadiness(p, x.base, s.Producer, s.Admission); got.Ready || got.Reason != reason {
+				x.t.Fatalf("readiness at %s = %+v, want %q", head, got, reason)
+			}
+		}
+	}
+	if !saw {
+		x.t.Fatalf("snapshot omitted #1 at %s", head)
+	}
+	before := len(x.h.Posted())
+	x.h.Pass()
+	if len(x.h.Posted()) != before || x.forwardMerges.Load() != 0 {
+		x.t.Fatalf("a review-denied pull request triggered a new publication or a forward merge: %v", x.h.Posted()[before:])
 	}
 }
 

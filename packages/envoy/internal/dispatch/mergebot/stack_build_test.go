@@ -16,6 +16,8 @@ func githubStack(first, n int) []mergewindow.PullRequest {
 		p.Stack, p.StackKnown = &mergewindow.StackPlace{Number: first, Trunk: botBranch}, true
 		if i > 0 {
 			p.BaseRef = prs[i-1].HeadRef
+			setStagingGitHubInputs(&p, prs[i-1].Head)
+			p.GitHubReadiness.Rules.Ref = botBranch
 		}
 		prs[i] = p
 	}
@@ -40,7 +42,9 @@ func numbers(first, last int) []int {
 }
 
 func windowRead(prs []mergewindow.PullRequest, conflicting ...[2]int) mergebot.Input {
-	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired, PullRequests: prs}
+	in := botInput(prs, 8)
+	in.Mode = mergebot.ModeStage
+	s := in.Snapshot
 	answers := mergewindow.Answers{}
 	for _, q := range mergewindow.Needed(s) {
 		verdict, files := conflicts.VerdictClean, []string(nil)
@@ -53,11 +57,7 @@ func windowRead(prs []mergewindow.PullRequest, conflicting ...[2]int) mergebot.I
 		answers[mergewindow.ConflictKey{Base: s.BaseSHA, Below: q.Below, Head: q.Head, Protected: q.Protected}] = conflicts.Answer{
 			Question: q, Verdict: verdict, Files: files, Method: conflicts.MethodVersion}
 	}
-	in := mergebot.Input{Repo: botRepo, Now: botPassAt, Mode: mergebot.ModeStage, Snapshot: s, Evaluation: mergewindow.Evaluate(s, answers),
-		Results: map[int]mergebot.IssueResults{}, Size: 8}
-	for _, p := range prs {
-		in.Results[p.Number] = mergebot.IssueResults{Read: true}
-	}
+	in.Evaluation = mergewindow.Evaluate(s, answers)
 	return in
 }
 
@@ -147,8 +147,9 @@ func TestMergeBotStackLeavesNoRoomForALowerRankedUnit(t *testing.T) {
 func TestMergeBotStackTakesNoLayerAboveALayerThatIsNotReady(t *testing.T) {
 	t.Parallel()
 	prs := append(githubStack(1, 5), plainPulls(6, 1)...)
-	prs[2].SuccessfulChecks = slices.DeleteFunc(slices.Clone(prs[2].SuccessfulChecks), func(c string) bool { return c == mergebot.CIOKCheck })
+	// The window freed this head before the required check went away.
 	in := windowPass(t, prs)
+	removeObservedCheck(&in.Snapshot.PullRequests[2], mergebot.CIOKCheck)
 	want := slices.Concat(rows(prs, mergebot.LeftOutCIOKNotPassed, 3), rows(prs, mergebot.LeftOutWaitsForLayer, 4, 5))
 	want[1].Behind, want[2].Behind = 3, 4
 	requireGroup(t, mergebot.Build(in), []int{1, 2, 6}, want)
@@ -163,7 +164,7 @@ func TestMergeBotStackALayerThatLeavesTakesEveryLayerAboveIt(t *testing.T) {
 	}{
 		{"its own failure, a conflict or a stale stack", func(in *mergebot.Input) { in.Excluded = map[int][]string{3: {botHead(3)}} }, mergebot.LeftOutLeftStaging},
 		{"not ready", func(in *mergebot.Input) {
-			in.Snapshot.PullRequests[2].SuccessfulChecks = []string{"pr-title", "legion-verdict"}
+			removeObservedCheck(&in.Snapshot.PullRequests[2], mergebot.CIOKCheck)
 		}, mergebot.LeftOutCIOKNotPassed},
 		{"held", func(in *mergebot.Input) { setKind(in, 3, mergewindow.Held) }, mergebot.LeftOutHeld},
 		{"a draft", func(in *mergebot.Input) { in.Snapshot.PullRequests[2].Draft = true }, mergebot.LeftOutDraft},
@@ -239,7 +240,7 @@ func TestMergeBotStackTakesNoPullRequestWhoseTrunkIsAnotherBranch(t *testing.T) 
 		in := windowPass(t, prs[:1])
 		in.Snapshot.PullRequests = prs
 		in.Evaluation.Admissions = append(in.Evaluation.Admissions, freeAdmission(prs[1]))
-		in.Results[2] = mergebot.IssueResults{Read: true}
+		in.Results[2] = acceptedIssueResults()
 		requireGroup(t, mergebot.Build(in), []int{1}, nil)
 	})
 	t.Run("based on another pull request's branch, in no stack, in the window", func(t *testing.T) {

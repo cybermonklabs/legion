@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -393,7 +392,7 @@ func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string
 	return true, commitWindowObservation(ctx, tx, then)
 }
 
-func recordLegacyWindowChecks(ctx context.Context, db windowDB, e windowEnvelope, check mergewindow.ApprovalCheck) (bool, error) {
+func recordLegacyWindowChecks(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
 	number, err := e.number()
 	if err != nil {
 		return false, err
@@ -402,24 +401,7 @@ func recordLegacyWindowChecks(ctx context.Context, db windowDB, e windowEnvelope
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", errWindowMalformed, err)
 	}
-	var asked bool
-	var ask func(pgx.Tx) error
-	if check.Name != "" {
-		if i := slices.IndexFunc(settlement.CheckRuns, func(run cistore.CheckRunRef) bool { return run.Name == check.Name }); i >= 0 {
-			ref := settlement.CheckRuns[i]
-			ask = func(tx pgx.Tx) (err error) {
-				event, err := cievents.Serving(ctx, tx)
-				if err != nil || event {
-					return err
-				}
-				asked, err = askWindowApprovalCheckRead(ctx, tx, e.repo, number, e.p["sha"], check.Name,
-					cievents.RunRef{ID: int64(ref.ID), Name: ref.Name, Conclusion: ref.Conclusion})
-				return err
-			}
-		}
-	}
-	wrote, err := recordLegacyWindowObservation(ctx, db, e.repo, number, e.p["sha"], settlement, ask)
-	return wrote || asked && err == nil, err
+	return recordLegacyWindowObservation(ctx, db, e.repo, number, e.p["sha"], settlement, nil)
 }
 
 func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Summary, error) {

@@ -137,12 +137,7 @@ func TestTheWindowsOrdinaryPatchesWaitForTheHalf(t *testing.T) {
 	group := h.Enqueue(2)
 	h.Pass()
 	w.require(t, "#2 in the queue, the half full", create(group, "success", mergeGroupTitle))
-	readNow := func() {
-		t.Helper()
-		if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
-			t.Fatal(err)
-		}
-	}
+	readNow := h.ReadGitHubSweep
 	h.Clock.Advance(59 * time.Minute)
 	half(1 + mergewindow.CapWaitPostsPerHour)
 	readNow()
@@ -276,6 +271,7 @@ func newTwoRepositories(t *testing.T) *twoRepositories {
 			return s, err
 		}
 		s.Repo, s.Queue, s.QueueUnread = repo, x.queues[repo], ""
+		s.Producer = mergewindow.AdmissionProducer{App: 1, Check: checknames.MergeWindowCheck}
 		s.PullRequests = slices.DeleteFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return !slices.Contains(members[repo], p.Number) })
 		return s, nil
 	}
@@ -426,12 +422,7 @@ func TestEvaluatorPostOrderRenewsNoTokenInsideAnotherReplicasMintRetry(t *testin
 	created := w.require(t, "every pull request waiting", create(heads[1], "failure", capTitle(1, 1)), create(heads[2], "failure", capTitle(2, 1)),
 		create(heads[3], "failure", capTitle(3, 1)), create(heads[4], "failure", capTitle(4, 1)))
 	first := created[slices.IndexFunc(created, func(p mergewindowtest.PostedCheckRun) bool { return p.Head == heads[1] })].Token
-	readNow := func() {
-		t.Helper()
-		if _, err := h.Store.Pool.Exec(t.Context(), `update merge_window_repositories set read_at = $1`, h.Clock.Now()); err != nil {
-			t.Fatal(err)
-		}
-	}
+	readNow := h.ReadGitHubSweep
 	h.Clock.Advance(50 * time.Minute)
 	readNow()
 	x.grow(mergewindowtest.Repo)
@@ -524,11 +515,10 @@ func TestTheEvaluatorPostsAFreeingRunBeforeHoldsThatRevokeNothing(t *testing.T) 
 	}
 }
 
-// A pull request pushed to a new head while it was queued has no run at that head: whatever the
-// recorded queue says, the window gives the new head its own verdict at once, since no run there
-// can be kept, and a merger reads no run as permission to go on. Approved and settled at the new
-// head, #3's verdict is one the cap alone decides, so only the missing run ends the keep: the cap
-// judges #3, and with its own entry still counted it waits behind #2 and #1.
+// A queued pull request that was pushed needs a verdict at its new head.
+// A passing review and settled CI do not make the pushed head current. Once
+// GitHub observes that head, the window keeps that failure until the queue
+// answers the push's move. The queue cap then decides the verdict.
 func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -542,9 +532,23 @@ func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *t
 	pushed := h.Commit(heads[3], "ACME-3 edits its file again", map[string]string{"ACME-3.txt": "again\n"})
 	h.Approve(3, pushed)
 	h.PushUnread(3, pushed)
-	h.Settle(3, pushed)
+	h.CI.Failed(pushed)
+	if err := (delivery.CIWindow{Repos: []string{mergewindowtest.Repo}}).RecordHead(t.Context(), h.Store.Pool, h.CI, mergewindowtest.Repo, pushed); err != nil {
+		t.Fatal(err)
+	}
 	h.Pass()
-	w.require(t, "#3 pushed, approved and settled before a read of the queue", create(pushed, "failure", capTitle(3, 1)))
+	w.require(t, "#3 pushed before a readiness observation of its new head",
+		create(pushed, "failure", "Not judged: the GitHub facts of #3 at its current head and base"))
+	h.ReadGitHub(3)
+	h.Pass()
+	w.require(t, "#3 observed at its new head before a read of the queue")
+	if conclusion, title, _, ok := published(t, h, pushed); !ok || conclusion != "failure" ||
+		title != "Not judged: the GitHub facts of #3 at its current head and base" {
+		t.Fatalf("the unread queue move replaced the new head's failure: found=%t, %q %q", ok, conclusion, title)
+	}
+	h.Reconcile()
+	h.Pass()
+	w.require(t, "the queue read after the push", create(heads[2], "success", freeTitle(2)), retitle(pushed, capTitle(3, 1)), patch(heads[1]))
 }
 
 // A pull request the recorded queue names keeps its published run while a dequeue of it waits for

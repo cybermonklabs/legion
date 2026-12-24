@@ -24,9 +24,7 @@ func TestMergeBotJournalsWhenEachLayerLanded(t *testing.T) {
 	t.Run("a stack merge", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		g.pending = 1
-		for range 3 {
-			r.step(t)
-		}
+		r.landSteps(t, g, 3)
 		requireLandings(t, r, g, 2, map[int]bool{2: true, 3: true})
 	})
 	t.Run("a merge outside the landing", func(t *testing.T) {
@@ -42,7 +40,7 @@ func TestMergeBotJournalsWhenEachLayerLanded(t *testing.T) {
 	t.Run("a stack whose lower layer alone merged", func(t *testing.T) {
 		r, g := newLandingRig(t, 2, 3)
 		g.pending = 5
-		r.step(t)
+		r.landSteps(t, g, 2)
 		g.mergeOutside(2)
 		g.mu.Lock()
 		for _, req := range g.requests {

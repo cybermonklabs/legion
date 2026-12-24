@@ -123,7 +123,8 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 
 func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeState) (bool, error) {
 	mode := b.Modes.Of(repo)
-	if mode == ModeDrain {
+	seen, judged := b.latest[repo]
+	if mode == ModeDrain || !judged || !b.readinessCurrent(repo, &seen) {
 		return false, nil
 	}
 	if mode == ModeLand {
@@ -235,7 +236,14 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 			staging.HalfOf = split.ID
 			halfDrops = openDrops(drops)
 		}
-		return b.Stagings.StartStaging(ctx, staging, halfDrops)
+		remaining := b.readinessRemaining(repo, &seen)
+		if remaining <= 0 {
+			return false, nil
+		}
+		start, cancel := context.WithTimeout(ctx, remaining)
+		started, err := b.Stagings.StartStaging(start, staging, halfDrops)
+		cancel()
+		return started, err
 	}
 	return false, ErrStagingHalfSelectionBudget
 }
@@ -306,9 +314,13 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
-		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s)))
+		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s), b.departureIssueChanges(s)))
 	}
 	return false, err
+}
+
+func endsStagingEarly(reason LeftOutReason) bool {
+	return reason == LeftOutHeld || reason == LeftOutDraft
 }
 
 func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
@@ -319,11 +331,13 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if found {
 		var held []StagingLeft
 		for _, left := range group.LeftOut {
-			if left.Reason != LeftOutHeld && left.Reason != LeftOutDraft {
+			if !endsStagingEarly(left.Reason) {
 				continue
 			}
 			if m, member := memberNumber(s.Members, left.Number); member {
-				held = append(held, stagingLeft(s, m, LeftNotReady, 0, string(left.Reason)))
+				departure := stagingLeft(s, m, LeftNotReady, 0, string(left.Reason))
+				departure.IssueKey = departureIssue(m, left.Head, left.Rank)
+				held = append(held, departure)
 			}
 		}
 		if len(held) > 0 {
@@ -532,12 +546,14 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			if reason == "" {
 				reason = "the failed targets do not identify a unique responsible member of this unit"
 			}
-			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.endMode(s)))
+			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.endMode(s), b.departureIssueChanges(s)))
 		}
 		return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
 	}
 }
 
+// stagingLeft starts with the staged claim. The ending uses departureIssue to
+// replace it only with a known claim at that head.
 func stagingLeft(s Staging, m Member, reason string, run int64, test string) StagingLeft {
 	return StagingLeft{Repo: s.Repo, Staging: s.ID, Number: m.Number, Head: m.Head, IssueKey: m.Rank.IssueKey, Reason: reason, Run: run, Test: test}
 }
@@ -553,7 +569,32 @@ func stagingLefts(s Staging, numbers []int, reason string, run int64, test strin
 }
 
 func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdict StagingVerdict, left []StagingLeft, halves [][]int) (bool, error) {
-	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, withLayersAbove(s, left, run), halves, b.endMode(s)))
+	left = withLayersAbove(s, left, run)
+	for i := range left {
+		if left[i].Reason == LeftNotReady {
+			// The readiness verdict already selected its claim from the read that caused it.
+			continue
+		}
+		if m, found := memberNumber(s.Members, left[i].Number); found {
+			left[i].IssueKey = b.evaluatedDepartureIssue(s.Repo, m, left[i].Head)
+		}
+	}
+	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, b.endMode(s)))
+}
+
+// departureIssueChanges records only overrides of the immutable staging rank.
+// An empty value clears a claim; an absent entry keeps the staged claim.
+func (b *Bot) departureIssueChanges(s Staging) map[int]string {
+	var changes map[int]string
+	for _, m := range s.Members {
+		if issue := b.evaluatedDepartureIssue(s.Repo, m, m.Head); issue != m.Rank.IssueKey {
+			if changes == nil {
+				changes = make(map[int]string)
+			}
+			changes[m.Number] = issue
+		}
+	}
+	return changes
 }
 
 func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {

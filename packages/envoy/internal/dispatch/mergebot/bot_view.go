@@ -42,25 +42,19 @@ type takeAnswer struct {
 	take   bool
 }
 
-// takeDigest is the digest of every input of WouldTake's answer of pr in s, apart from the
-// exclusion it checks first: the repository's bot mode, which decides whether the design gate is
-// read, the pull request's facts as the snapshot holds them, the head of its base branch, the
-// repository's required checks, default branch and approval check, and its issue's revision
-// (BotFacts.Revisions), which moves with every write of what the results read. ok is false where
-// s carries no bot facts.
-func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest) (digest [sha256.Size]byte, ok bool) {
+// takeDigest identifies a direct issue read made after GitHub admission passed.
+// The revision changes when Dispatch updates results, acceptance, or the design gate.
+// GitHub receipt times do not change the answer to a direct issue read.
+func (v View) takeDigest(s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) (digest [sha256.Size]byte, ok bool) {
 	if s.Bot == nil {
 		return digest, false
 	}
 	encoded, err := json.Marshal(struct {
-		Mode          string
-		PullRequest   mergewindow.PullRequest
-		Base          string
-		Required      []string
-		DefaultBranch string
-		ApprovalCheck mergewindow.ApprovalCheck
-		Revision      string
-	}{v.Bot.Modes.Of(s.Repo), pr, mergewindow.BaseHeads(s)[pr.BaseRef], s.RequiredChecks, s.DefaultBranch, s.ApprovalCheck, s.Bot.Revisions[pr.Number]})
+		Mode, Issue, Head, HeadRef, Base, Revision string
+		HasIssue                                   bool
+		Checks                                     SnapshotChecks
+	}{v.Bot.Modes.Of(s.Repo), pr.Rank.IssueKey, pr.Head, pr.StoredHeadRef, base, s.Bot.Revisions[pr.Number],
+		pr.Rank.HasIssue, snapshotChecks(s.Repo, pr)})
 	if err != nil {
 		return digest, false
 	}
@@ -168,29 +162,32 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // (BotFacts.Excluded). A fact Ready could not read answers unread, naming it, and so does a head
 // GitHub has not answered mergeable or conflicting: it may be ready a moment later. An answer that
 // read every fact is kept in Takes, and given again while its digest stands (takeDigest).
-func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest) (bool, string) {
+func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewindow.PullRequest, base string) (bool, string) {
 	if s.Bot != nil && slices.Contains(s.Bot.Excluded, mergewindow.HeadRef{Number: pr.Number, Head: pr.Head}) {
 		return false, ""
 	}
-	r := readyAtSnapshot(pr, nil, IssueResults{Read: true}, s)
+	r := readyBeforeIssue(pr, nil, s.DefaultBranch, base)
 	if !r.Ready {
 		return takeOf(r, pr)
 	}
 	key := takeKey{repo: s.Repo, number: pr.Number}
-	digest, cached := v.takeDigest(s, pr)
-	cached = cached && v.Takes != nil
+	var digest [sha256.Size]byte
+	var cached bool
+	if v.Takes != nil {
+		digest, cached = v.takeDigest(s, pr, base)
+	}
 	if cached {
 		if take, held := v.Takes.answer(key, digest); held {
 			return take, ""
 		}
 	}
-	results, err := v.Bot.readIssue(ctx, s.Repo, pr, pr.Head, mergewindow.BaseHeads(s)[pr.BaseRef])
+	results, err := v.Bot.readIssue(ctx, s.Repo, pr, pr.Head, base)
 	if err != nil {
 		v.Bot.log().Warn("dispatch: merge bot: read the issue's results for the merge window", "repo", s.Repo, "number", pr.Number,
 			"issue", pr.Rank.IssueKey, "head", pr.Head, "error", err)
 		return false, fmt.Sprintf("the Dispatch results of #%d's issue", pr.Number)
 	}
-	take, unread := takeOf(readyAtSnapshot(pr, nil, results, s), pr)
+	take, unread := takeOf(readyWithIssue(pr.Rank.HasIssue, results), pr)
 	if cached && unread == "" {
 		v.Takes.keep(key, digest, take)
 	}
@@ -204,8 +201,6 @@ func takeOf(r Readiness, pr mergewindow.PullRequest) (bool, string) {
 		return true, ""
 	case r.Reason == LeftOutFactNotRead:
 		return false, fmt.Sprintf("the %s of #%d", factWords(r.Fact), pr.Number)
-	case r.Reason == LeftOutNotMergeable && pr.Mergeable == mergewindow.MergeableUnknown:
-		return false, mergewindow.PendingMergeability(pr.Number)
 	}
 	return false, ""
 }

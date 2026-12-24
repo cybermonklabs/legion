@@ -15,12 +15,9 @@ import (
 // head, the checks its rules require, its open pull requests the window reads (LoadWindowSnapshot
 // in delivery), the heads of its open merge groups, its merge queue as the last read of the queue
 // found it, front first, with QueueUnread naming the queue where no read of it is recorded ("" where
-// one is), the repository's queue cap (QueueCaps.Apply; 0 for none), the deployment's approval
-// check as LoadWindowSnapshot in delivery loads it (Attributor.WithApprovalCheck; Name "" for
-// none), which with RequiredChecks decides the repository's approval source
-// (ApprovalCheck.CheckMode, Ready), and, in Unread, why its GitHub facts cannot be trusted as a
-// whole ("" when they can). GiveWay is whether GitHubReadBound has passed with no complete read
-// (BuildSnapshot, GiveWayUnreadSince): every subject not queued then gives way (GivesWay).
+// one is), the queue cap (QueueCaps.Apply), and the route's check producer.
+// Unread says why the GitHub facts cannot be trusted as a whole. After the
+// coverage bound, a native window gives way to non-queued subjects.
 // Published is, of the heads of the pull requests whose queue move waits for a read, those at
 // which a merge-window run is published (merge_window_verdicts), which a keep needs
 // (keptAsRecorded); the evaluator fills it. Rules is what the last complete read of the default
@@ -32,10 +29,11 @@ import (
 type Snapshot struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
-	Rules                        BranchRules `json:",omitzero"`
-	Private                      bool        `json:",omitempty"`
-	BotHeadChecks                bool        `json:",omitempty"`
-	ApprovalCheck                ApprovalCheck
+	Rules                        BranchRules       `json:",omitzero"`
+	Private                      bool              `json:",omitempty"`
+	Producer                     AdmissionProducer `json:",omitzero"`
+	Admission                    AdmissionPolicy   `json:",omitzero"`
+	BotRoute                     bool              `json:",omitzero"`
 	PullRequests                 []PullRequest
 	MergeGroups                  []string
 	Queue                        []QueueEntry
@@ -44,12 +42,8 @@ type Snapshot struct {
 	Unread                       string // "", "GitHub not read yet", or "GitHub not read since <time>"
 	GiveWay                      bool
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
-	// readAt is the start of the last complete read (SnapshotInput.ReadAt) that BuildSnapshot
-	// built the snapshot from, for the moment it gives way (giveWayAt).
-	readAt        *time.Time
-	Published     []string
-	Bot           *BotFacts `json:",omitempty"`
-	approvalCarry map[conflicts.ForwardMergePair]rankEligibility
+	Published                    []string
+	Bot                          *BotFacts `json:",omitempty"`
 }
 
 // BranchRules is what a complete read of a branch's rules found beside the names they require: by
@@ -213,13 +207,10 @@ const maxChain = 30
 // window holds a snapshot's pull requests in number order, with the facts and effective ranks
 // the rule reads. The evaluator uses one window for both the questions and the verdicts.
 type window struct {
-	s Snapshot
-	// checkMode is whether the snapshot's repository takes its approval from the approval check
-	// (ApprovalCheck.CheckMode), read once from the snapshot.
-	checkMode  bool
+	s          Snapshot
 	prs        []PullRequest
 	readiness  []Readiness
-	priority   []rankEligibility
+	bases      map[string]string
 	trunk      []string
 	trunkKnown []bool
 	// chain is each pull request's landing run, bottom first; nil where it is broken.
@@ -248,45 +239,33 @@ type rankSources struct {
 func newWindow(s Snapshot) *window {
 	prs := slices.Clone(s.PullRequests)
 	slices.SortFunc(prs, func(a, b PullRequest) int { return cmp.Compare(a.Number, b.Number) })
-	w := &window{s: s, checkMode: s.ApprovalCheck.CheckMode(s.RequiredChecks), prs: prs, readiness: make([]Readiness, len(prs)), priority: make([]rankEligibility, len(prs)),
+	w := &window{s: s, prs: prs, readiness: make([]Readiness, len(prs)),
 		trunk: make([]string, len(prs)), trunkKnown: make([]bool, len(prs)), chain: make([][]int, len(prs)), reach: make([]map[int]bool, len(prs)),
 		unreadLayer: make([]Readiness, len(prs)), atHead: map[string][]int{}, flying: make([]bool, len(prs))}
 	w.strictQueueUnread = make([]bool, len(prs))
 	byHeadRef := layersByHeadRef(prs)
-	required := s.RequiredChecks
-	if s.BotHeadChecks {
-		required = RequiredHeadChecks(required)
-	}
-	var approvalCheck ApprovalCheck
-	if w.checkMode {
-		approvalCheck = s.ApprovalCheck
-	}
+	w.bases = indexedBaseHeads(prs, byHeadRef, s.DefaultBranch, s.BaseSHA)
 	for i, p := range prs {
-		w.readiness[i] = ReadyWithChecks(p, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
-		if s.BotHeadChecks && !queuedAndRead(p) && w.readiness[i].Ready {
-			if name, failed := FirstUnsuccessfulCheck(p, required, s.Rules.CheckApps); failed {
+		w.readiness[i] = WindowReadiness(p, w.bases[p.BaseRef], s.Producer, s.Admission)
+		layer := w.readiness[i]
+		if p.Draft && slices.Contains(p.Unread, UnreadState) {
+			p.Draft = false
+			layer = WindowReadiness(p, w.bases[p.BaseRef], s.Producer, s.Admission)
+		}
+		if layer.Fact == UnreadReviews {
+			o := p.gitHubReadinessAt(w.bases[p.BaseRef])
+			if r := admissionChecks(p, o, s.Producer, s.Admission); r.Failed != "" {
+				layer = r
 				if QueuePlaceUnread(p) {
-					w.strictQueueUnread[i] = true
-					w.unreadLayer[i] = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
+					layer = p.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", p.Number))
 				}
-				w.readiness[i] = Readiness{Failed: name, Reason: "the required check " + name + " has no successful run at " + p.Head[:min(7, len(p.Head))]}
 			}
 		}
-		w.priority[i] = w.approvalRank(p, w.readiness[i])
-		settled := settledNotReady(p, w.readiness[i], required, s.Rules.CheckApps, approvalCheck, s.BotHeadChecks)
-		if settled {
-			w.priority[i] = rankExcluded
-		}
-		layer := w.readiness[i]
-		if p.Draft && p.stateUnread() {
-			undrafted := p
-			undrafted.Draft = false
-			layer = ReadyWithChecks(undrafted, s.RequiredChecks, required, s.Rules.CheckApps, s.ApprovalCheck)
-			settled = settledNotReady(p, layer, required, s.Rules.CheckApps, approvalCheck, s.BotHeadChecks)
-		}
-		if layer.Unread != "" && !settled && !approvalRefused(p, s.ApprovalCheck, w.checkMode) && (p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)) {
+		if layer.Unread != "" && (!p.Draft || p.Queued || QueuePlaceUnread(p)) {
 			w.unreadLayer[i] = layer
 		}
+		w.strictQueueUnread[i] = layer.Fact == UnreadQueue &&
+			(s.Admission == RequireHeadCIOK || w.readiness[i].Fact == UnreadReviews)
 		w.trunk[i], w.trunkKnown[i] = trunkOf(p, s.DefaultBranch)
 		w.chain[i], w.reach[i] = w.walk(i, byHeadRef)
 		w.atHead[p.Head] = append(w.atHead[p.Head], i)
@@ -380,7 +359,7 @@ func (w *window) mayLendUnreadRank(i int) bool {
 	if w.strictQueueUnread[i] || QueuePlaceUnread(*p) {
 		return true
 	}
-	if w.priority[i] == rankExcluded {
+	if !w.mayLendRank(i) {
 		return false
 	}
 	if w.s.Bot == nil {
@@ -531,38 +510,35 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 	return layers, reach
 }
 
-// subject is whether pull request i gets a verdict: open, not a draft, landing on the default
-// branch or a trunk not read, and, for a repository with no bot facts (Snapshot.Bot), with the
-// approval evidence its repository's mode reads (approvalEvidence) or a place in the queue. A
-// repository whose bot mode is not off judges each such pull request, ready or not (spec R12),
-// since its verdict decides whether its CI tests. In review mode a pull request whose reviews were
-// not read may hold an approval no read has returned yet, so it gets a verdict, Not judged while
-// Ready answers its reviews unread, rather than leave a head it shares to the verdicts of the
-// others alone; and its state is not read (unread), so a lower-ranked pull request whose change
-// conflicts with it gets no new success. That holds unless GitHub answers it CONFLICTING at its
-// head and base: outside the queue, Ready refuses it on that conflict before it reads its reviews
-// (ApprovalReadiness), so it holds nothing, and a lower-ranked pull request whose change conflicts
-// with it can get a success.
+// subject names the pull requests whose window publishes a verdict. The bot's window
+// publishes even for unlinked or not-ready pull requests.
 func (w *window) subject(i int) bool {
 	p := w.prs[i]
-	if !p.Queued && (p.Draft || w.s.Bot == nil && !w.approvalEvidence(p)) {
+	if w.s.Bot != nil {
+		return !p.Draft
+	}
+	if !w.mayLandOnDefault(i) {
 		return false
 	}
-	return w.mayLandOnDefault(i)
-}
-
-// approvalEvidence is whether p holds the approval evidence its repository's mode reads, or that
-// evidence was not read (the package's approvalEvidence, in w's mode).
-func (w *window) approvalEvidence(p PullRequest) bool {
-	return approvalEvidence(w.checkMode, p)
-}
-
-// checkEvidence is the approval evidence of a pull request in check mode, as a standing approval
-// at any commit is in review mode: a run of the approval check read at Head
-// (PullRequest.ApprovalCheck), whatever its App or conclusion, which Ready judges, or that check
-// not read.
-func checkEvidence(p PullRequest) bool {
-	return p.ApprovalCheck != nil || slices.Contains(p.Unread, UnreadApprovalCheck)
+	if p.Queued {
+		return true
+	}
+	if p.Draft {
+		return false
+	}
+	o := p.gitHubReadinessAt(w.bases[p.BaseRef])
+	// An unread queue can make this head a possible holder. It does not make
+	// a non-queued review denial a subject of the native check.
+	if o != nil && (o.Review == "REVIEW_REQUIRED" || o.Review == "CHANGES_REQUESTED") {
+		return false
+	}
+	if w.readiness[i].Ready || w.readiness[i].Unread != "" {
+		return true
+	}
+	// A GitHub-reviewed candidate still gets a verdict when another gate
+	// refuses it. Publication does not grant a hold or a queue place.
+	return o != nil && (o.Review == "APPROVED" ||
+		o.Review == "NONE" && o.Rules != nil && o.Rules.Reviews.Approvals == 0)
 }
 
 // mayLandOnDefault is whether pull request i lands on the default branch or a trunk not read.
@@ -578,15 +554,24 @@ func (w *window) queued(i int) bool {
 func (w *window) readyOnDefault(i int) bool {
 	return (!w.prs[i].Draft || w.queued(i)) && w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
 }
+
+// mayLendRank keeps backlog and definite refusals out of holds by rank. A
+// confirmed queued entry keeps its protection. An unread candidate may still
+// supply an unread conflict, but only a ready one can lend a rank for a hold.
+func (w *window) mayLendRank(i int) bool {
+	return (!w.prs[i].IssueBacklog || w.queued(i)) && (w.readiness[i].Ready ||
+		w.readiness[i].Unread != "" && (w.readiness[i].Fact != UnreadReviews || w.unreadLayer[i].Unread != ""))
+}
+
 func (w *window) rankReady(i int) bool {
-	return w.readiness[i].Ready && w.priority[i] == rankEligible
+	return w.readiness[i].Ready && w.mayLendRank(i)
 }
 
 // holder is whether pull request i holds lower ones: ready, landing on the default branch, for a
 // layer of a stack on a run its stack shows now (stackRun), and one the merge bot would take
 // (botTakes).
 func (w *window) holder(i int) bool {
-	return w.priority[i] == rankEligible && w.readyOnDefault(i)
+	return w.mayLendRank(i) && w.readyOnDefault(i)
 }
 
 // stackUnread is whether pull request i is a layer of a stack whose run its stack does not show
@@ -629,25 +614,15 @@ func (w *window) inFlight(i int) bool {
 }
 
 // unread is whether pull request i may hold lower ones but a fact that says so was not read:
-// its readiness names one that no fact read settles (settledNotReady), it is ready on a trunk not
-// read, it is a ready layer on the default branch whose stack shows no run now (stackUnread), or
-// the merge bot could not read whether it would take it (botUnread). A pull request with no queue
-// place and no approval evidence of its repository's mode (approvalEvidence: in review mode a
-// standing approval, in check mode a run of the approval check), neither of them unread, cannot be
-// ready, whatever else is unread; nor can one whose required check, read at its head, has not
-// passed, whatever its state, its reviews or its approval check say. A pull request that lands on
-// a known trunk other than the default branch (mayLandOnDefault) holds nothing, whatever of it is
-// unread, since were it ready it could hold no pull request there (holder), unless its queue place
-// is unread.
+// its readiness names one, it is ready on a trunk not read, it is a ready layer on the default
+// branch whose stack shows no run now (stackUnread), or the merge bot could not read whether it
+// would take it (botUnread). A draft outside the queue cannot become a holder.
 func (w *window) unread(i int) bool {
 	p := w.prs[i]
-	switch {
-	case w.priority[i] == rankExcluded, !w.mayLandOnDefault(i) && !QueuePlaceUnread(p):
+	if !w.mayLendRank(i) || !w.mayLandOnDefault(i) && !QueuePlaceUnread(p) {
 		return false
-	case w.priority[i] == rankCarryUnread:
-		return true
 	}
-	maybe := p.Queued || w.approvalEvidence(p) || QueuePlaceUnread(p)
+	maybe := !p.Draft || p.Queued || QueuePlaceUnread(p)
 	return maybe && (w.readiness[i].Unread != "" ||
 		w.readiness[i].Ready && (!w.trunkKnown[i] || w.trunk[i] == w.s.DefaultBranch && w.stackUnread(i))) || w.botUnread(i) != ""
 }
@@ -745,7 +720,7 @@ func (w *window) ask(i, x, q int, ranks []int) (byRank, ok bool) {
 		// Layers of one stack, or of another pull request's stack at i's head, do not hold one another.
 		return false, false
 	}
-	byRank = !w.inFlight(i) && w.priority[q] != rankExcluded && w.countsAgainstRun(q, ranks)
+	byRank = !w.inFlight(i) && w.mayLendRank(q) && w.countsAgainstRun(q, ranks)
 	return byRank, byRank || w.queueEntry(q) || w.inFlight(q)
 }
 
@@ -810,18 +785,13 @@ func (w *window) layerRanks(x int, runRanks []int) []int {
 // the highest the run is judged at, where a rank not read on either side may be above any: a q at
 // the run's highest effective rank counts against nothing of it.
 func (w *window) countsAgainstRun(q int, ranks []int) bool {
-	sources := w.sources[q]
-	return slices.ContainsFunc(sources.judged, func(s int) bool {
-		return (s == q || w.priority[s] != rankExcluded) && w.rankCouldHold(s, ranks)
+	return slices.ContainsFunc(w.sources[q].judged, func(s int) bool {
+		return (s == q || w.mayLendRank(s)) && w.rankCouldHold(s, ranks)
 	})
 }
 
 func (w *window) rankCouldHold(source int, ranks []int) bool {
 	return !slices.ContainsFunc(ranks, func(r int) bool { return !counts(w.prs[source].Rank, w.prs[r].Rank) })
-}
-
-func (w *window) carryFact(i int) string {
-	return fmt.Sprintf("whether the approval of #%d carries to its head", w.prs[i].Number)
 }
 
 // outranks is whether q's effective rank is above every rank of places, each read, as a hold
@@ -1049,20 +1019,23 @@ func (f *facts) merge(g facts) {
 	}
 }
 
-// A dependent names the same readiness fact and cause as the pull request it waits on, else the
-// fact the merge bot could not read of it (botUnread). One that lands on a known trunk other than
-// the default branch holds only by its unread queue place (unread), so a dependent names its queue.
+// A dependent names an unresolved stack before the head and base evidence that
+// cannot be paired without it. Otherwise it names the unread readiness, bot,
+// or queue fact.
 func (w *window) unreadFact(q int) (string, string) {
 	p := w.prs[q]
 	if w.mayLandOnDefault(q) {
+		unread := w.unread(q)
 		switch {
-		case w.priority[q] == rankCarryUnread:
-			return w.carryFact(q), ""
-		case w.unread(q) && w.readiness[q].Unread != "":
+		case unread && (!w.trunkKnown[q] || w.chain[q] == nil || w.stackUnread(q)):
+			return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
+		case unread && w.strictQueueUnread[q]:
+			return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
+		case unread && w.readiness[q].Unread != "":
 			return w.readiness[q].Unread, w.readiness[q].Cause
 		case w.botUnread(q) != "":
 			return w.botUnread(q), ""
-		case w.unread(q) || !QueuePlaceUnread(p):
+		case unread || !QueuePlaceUnread(p):
 			return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
 		}
 	}
@@ -1077,13 +1050,13 @@ func (w *window) addPeerUnread(f *facts, q question) {
 	fact, cause := w.unreadFact(q.q)
 	p := w.prs[q.q]
 	peer := false
-	if !q.queueHead && !w.queueUnread(q.q) && w.priority[q.q] != rankCarryUnread {
-		switch w.readiness[q.q].Fact {
-		case UnreadState, UnreadChecks:
-			peer = true
+	if !q.queueHead && !w.queueUnread(q.q) {
+		r := w.readiness[q.q]
+		switch r.Fact {
+		case UnreadState, UnreadChecks, unreadMergeability:
+			peer = fact == r.Unread
 		default:
-			peer = p.Rank.LinkUnread && fact != "" && fact == w.botUnread(q.q) ||
-				p.Mergeable == MergeableUnknown && fact == PendingMergeability(p.Number)
+			peer = p.Rank.LinkUnread && fact != "" && fact == w.botUnread(q.q)
 		}
 	}
 	f.addRead(fact, cause, peer)
@@ -1098,7 +1071,8 @@ func (w *window) canDeferPeerRead(i int) bool {
 		return true
 	}
 	take, answered := w.s.Bot.Takes[p.Number]
-	return p.Mergeable == MergeableYes && (!answered || take.Take)
+	o := p.gitHubReadinessAt(w.bases[p.BaseRef])
+	return o != nil && o.Conflict == MergeableYes && (!answered || take.Take)
 }
 
 func compareFacts(a, b string) int {
@@ -1138,7 +1112,7 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 	if w.queued(i) {
 		return judgement{kind: Queued}
 	}
-	if w.s.Unread != "" && !w.s.GiveWay {
+	if w.s.Unread != "" && (!w.s.GiveWay || w.s.BotRoute) {
 		return judgement{kind: NotJudged, unread: factOf(w.s.Unread, ""), subjectUnread: true}
 	}
 	if w.s.Bot != nil && w.s.Bot.Unread != "" && !w.s.GiveWay {
@@ -1215,11 +1189,6 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 			if q.byRank {
 				w.addUnreadRanks(&unread, ranks, false)
 				w.addUnreadRanks(&unread, w.sources[q.q].holds, true)
-				for _, lender := range w.sources[q.q].judged[1:] {
-					if w.priority[lender] == rankCarryUnread && w.rankCouldHold(lender, ranks) {
-						unread.add(w.carryFact(lender), "")
-					}
-				}
 			}
 			if w.holderUnread(q.q) {
 				w.addPeerUnread(&unread, q)

@@ -91,7 +91,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		connectCIIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name))...)
 		}
-		window := delivery.CIWindow{Repos: state.mergeWindow, ApprovalCheck: state.approvalCheck, VerdictAppID: boot.VerdictAppID}
+		window := delivery.CIWindow{Repos: state.mergeWindow, VerdictAppID: boot.VerdictAppID}
 		stopCIIntake, err := delivery.StartDedicatedCIIntake(ctx, connectCIIntake, database.Pool, ciIntakeLeases, state.met, window)
 		if err != nil {
 			slog.Error("dispatch: connect the CI intake to NATS", "error", err)

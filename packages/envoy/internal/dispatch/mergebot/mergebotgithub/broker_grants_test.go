@@ -58,7 +58,7 @@ func TestLandWritesTakeEachWritesProfile(t *testing.T) {
 		do            func(mergebotgithub.LandWrites) error
 	}{
 		{"post the merge-bot check", brokertokens.GITHUB_DISPATCH_CHECKS, func(w mergebotgithub.LandWrites) error {
-			_, err := w.PostCheck(t.Context(), repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"})
+			_, err := w.PostCheck(t.Context(), repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"}, nil)
 			return err
 		}},
 		{"merge a unit that changes no workflow", brokertokens.GITHUB_MERGE_BOT_LAND, func(w mergebotgithub.LandWrites) error {

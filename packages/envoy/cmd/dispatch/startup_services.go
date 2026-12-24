@@ -300,5 +300,5 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 }
 
 func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
-	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: boot.MergeWindowApprovalCheck}
+	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID}
 }

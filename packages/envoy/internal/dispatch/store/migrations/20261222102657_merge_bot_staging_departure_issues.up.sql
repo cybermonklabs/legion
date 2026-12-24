@@ -1,0 +1,9 @@
+-- The issue each member's notice tells after an unknown or stalled ending, keyed by the member's
+-- pull request number, where it is not the claim the member was staged with: the claim the
+-- latest evaluation knew at the staged head when the staging ended. An empty value tells no
+-- issue. A member with no entry tells its staged claim. mergebotstore.Store.EndUnknownStaging and
+-- EndStalledStaging write it with the verdict, and the untold-notice query reads it.
+-- Rollout: a column with a constant default, which rewrites no row and keeps every insert and
+-- update of the release before this one valid; that release never reads it, and its notices tell
+-- the staged claims.
+alter table merge_bot_stagings add column departure_issues jsonb not null default '{}'::jsonb;

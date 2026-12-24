@@ -36,8 +36,8 @@ func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T
 		heads[n] = fmt.Sprintf("%040x", n)
 		prs = append(prs, pull(n, issueAt("ACME", n), atHead(heads[n])))
 	}
-	s := window(prs...)
-	s.Repo, s.BaseSHA = mergewindowtest.Repo, strings.Repeat("b", 40)
+	s := windowAt(strings.Repeat("b", 40), prs...)
+	s.Repo = mergewindowtest.Repo
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 	needed := mergewindow.Needed(s)
 	late := needed[len(needed)-1]
@@ -110,8 +110,8 @@ func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 	for n := 1; n <= 30; n++ {
 		prs = append(prs, pull(n, issueAt("ACME", n), atHead(fmt.Sprintf("%040x", n))))
 	}
-	s := window(prs...)
-	s.Repo, s.BaseSHA = mergewindowtest.Repo, strings.Repeat("b", 40)
+	s := windowAt(strings.Repeat("b", 40), prs...)
+	s.Repo = mergewindowtest.Repo
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 	if n := len(mergewindow.Needed(s)); n <= 5*64 {
 		t.Fatalf("a pass asks %d questions, want more than five requests' worth", n)
@@ -164,7 +164,9 @@ func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 // answers nothing to. Each pass must end by itself within a bound of the wall clock, with answers,
 // and admit the top-ranked ready pull request, and every subject must be judged in one of any two
 // passes in a row. With no stall bound and no deadline, the first pass waits on the held fetch to
-// its deadline and admits none.
+// its deadline and admits none. That deadline is on the harness's fake clock, which only the test
+// moves, so such a pass never ends by itself; the wall-clock bound only has to be above a first
+// pass's own time, which with 1,026 pull requests and a cold worker is 47 to 60 s on a build node.
 func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -172,7 +174,7 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 		inFlight  = 2
 		holders   = 14
 		open      = 1026
-		passBound = time.Minute
+		passBound = 2 * time.Minute
 	)
 	gaps := []time.Duration{9, 10, 12, 9, 14, 25, 10, 11, 12, 9}
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
@@ -253,10 +255,17 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	var passBase string
 	var receivedNewBaseDuringPass bool
 	snapshot := func(at string) mergewindow.Snapshot {
-		s := window(prs...)
-		s.Repo, s.BaseSHA, s.Bot = mergewindowtest.Repo, at, bot
+		s := windowAt(at, prs...)
+		s.Repo, s.Bot = mergewindowtest.Repo, bot
 		return s
 	}
+	t.Run("no GitHub observation at the moved base leaves the subject not judged", func(t *testing.T) {
+		s := windowAt(bases[0], pull(1, issueAt("ACME", 1)))
+		s.BaseSHA = bases[1]
+		requireKind(t, evaluate(s).Heads, 1, mergewindow.NotJudged, "Not judged: the GitHub facts of #1 at its current head and base")
+		s.PullRequests[0].GitHubReadiness = nil
+		requireKind(t, evaluate(s).Heads, 1, mergewindow.NotJudged, "Not judged: the GitHub facts of #1 at its current head and base")
+	})
 	if n := len(mergewindow.Needed(snapshot(base))); n != 16281 {
 		t.Fatalf("a pass asks %d questions, want 16,281", n)
 	}

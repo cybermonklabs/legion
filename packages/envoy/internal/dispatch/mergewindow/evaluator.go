@@ -55,25 +55,26 @@ var connectionBuild = sync.OnceValue(buildversion.ConnectionBuild)
 var errPassDeadline = errors.New("merge window: the pass's deadline")
 
 type Evaluator struct {
-	Pool           *store.Pool
-	Load           func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
-	GitHub         *githubapp.Client
-	Worker         *conflicts.Client
-	Repos          []string
-	ClaimRepos     []string
-	QueueCaps      QueueCaps
-	Log            *slog.Logger
-	Clock          clock.Clock
-	Build          string
-	OnEvaluation   func(ctx context.Context, repo string, s Snapshot, e Evaluation)
-	WantsJudgement func(repo string) bool
-	OnPass         func(ctx context.Context, repo string)
-	Bot            BotView
-	CIGate         []string
-	Labels         LabelWrites
-	LabelBudget    time.Duration
-	Events         *events.Broker
-	leaseMu        sync.Mutex
+	Pool                 *store.Pool
+	Load                 func(ctx context.Context, repo string, now time.Time) (Snapshot, error)
+	GitHub               *githubapp.Client
+	Worker               *conflicts.Client
+	Repos                []string
+	ClaimRepos           []string
+	QueueCaps            QueueCaps
+	Log                  *slog.Logger
+	Clock                clock.Clock
+	Build                string
+	OnEvaluation         func(ctx context.Context, repo string, s Snapshot, e Evaluation)
+	WantsJudgement       func(repo string) bool
+	OnPass               func(ctx context.Context, repo string)
+	OnReadinessConfirmed func(repo, input string, started time.Time)
+	Bot                  BotView
+	CIGate               []string
+	Labels               LabelWrites
+	LabelBudget          time.Duration
+	Events               *events.Broker
+	leaseMu              sync.Mutex
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -446,7 +447,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		log.Error("dispatch: merge window: read the window", "error", err)
 		return
 	}
-	if s.readAt != nil {
+	if s.GitHubReadinessCompleteAt != nil {
 		m.wake = giveWayAt(s, time.Time{})
 	}
 	for _, entry := range s.Queue {
@@ -479,8 +480,8 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 	m.snapshot, m.fingerprint = s, fingerprintOf(build, s)
 	if s.GiveWay && m.token == "" {
 		since := state.watched.Truncate(time.Microsecond)
-		if s.readAt != nil {
-			since = s.readAt.Truncate(time.Microsecond)
+		if at := s.GitHubReadinessCompleteAt; at != nil {
+			since = at.Truncate(time.Microsecond)
 		}
 		if !since.Equal(state.mintGiveWaySince) {
 			m.mintGiveWaySince = since
@@ -519,6 +520,10 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 		}
 	}
 	m.state = state
+	if e.OnReadinessConfirmed != nil && m.class == classCurrent &&
+		(state.pending == "" || state.pending == m.fingerprint) && s.ReadinessCurrent(m.now) {
+		e.OnReadinessConfirmed(m.repo, m.fingerprint, *s.GitHubReadinessCompleteAt)
+	}
 }
 
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
@@ -551,11 +556,6 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		}
 	}
 	w := newWindow(s)
-	carry, carryRead := e.readApprovalCarry(workerCtx, m.repo, fetch, w)
-	if len(carry) != 0 {
-		s.approvalCarry = carry
-		w = newWindow(s)
-	}
 	if takes := e.botTakes(workerCtx, s, w); takes != nil {
 		bot := *s.Bot
 		bot.Takes = takes
@@ -606,7 +606,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked && carryRead && peerErr == nil, lending: w.stackLending(), journal: windowJournal, peerWake: peerWake}
+	p := &publication{member: m, lease: lease, all: asked && peerErr == nil, lending: w.stackLending(), journal: windowJournal, peerWake: peerWake}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
@@ -661,7 +661,6 @@ func (e *Evaluator) noChecksWrite(log *slog.Logger, repo string) {
 }
 
 func fingerprintOf(build string, s Snapshot) string {
-	s.readAt = nil
 	s.GitHubReadinessCompleteAt = nil
 	if s.QueueCap == 0 {
 		s.Queue, s.QueueUnread = nil, ""
@@ -675,8 +674,17 @@ func fingerprintOf(build string, s Snapshot) string {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
 		s.PullRequests[k].Rank.Priority = nil
-		s.PullRequests[k].GitHubReadiness = nil
 		s.PullRequests[k].Labels = nil
+		if observation := s.PullRequests[k].GitHubReadiness; observation != nil {
+			observed := *observation
+			observed.ReadAt = time.Time{}
+			if observed.Rules != nil {
+				rules := *observed.Rules
+				rules.ReadAt, rules.PolicyAt = time.Time{}, time.Time{}
+				observed.Rules = &rules
+			}
+			s.PullRequests[k].GitHubReadiness = &observed
+		}
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string
@@ -704,13 +712,16 @@ func queueStays(s Snapshot) map[string][]int {
 }
 
 func BaseHeads(s Snapshot) map[string]string {
-	layers := layersByHeadRef(s.PullRequests)
+	return indexedBaseHeads(s.PullRequests, layersByHeadRef(s.PullRequests), s.DefaultBranch, s.BaseSHA)
+}
+
+func indexedBaseHeads(prs []PullRequest, layers map[string]int, defaultBranch, base string) map[string]string {
 	heads := make(map[string]string, len(layers)+1)
 	for ref, i := range layers {
-		heads[ref] = s.PullRequests[i].Head
+		heads[ref] = prs[i].Head
 	}
-	if s.DefaultBranch != "" {
-		heads[s.DefaultBranch] = s.BaseSHA
+	if defaultBranch != "" {
+		heads[defaultBranch] = base
 	}
 	return heads
 }
@@ -1314,7 +1325,8 @@ func (e *Evaluator) post(p *publication, c change) {
 	if c.halfBound(j.named()) {
 		perMinute, perHour = CapWaitPostsPerMinute, CapWaitPostsPerHour
 	}
-	reservedAt := e.clock().Now()
+	clk := e.clock()
+	reservedAt := clk.Now()
 	reservation, due, spent, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reservedAt, perMinute, perHour)
 	if err != nil {
 		log.Error(j.logPrefix+" reserve a check-write attempt", "error", err)
@@ -1344,10 +1356,7 @@ func (e *Evaluator) post(p *publication, c change) {
 	if j.named() && c.verdict.Conclusion == "success" {
 		current, err := c.current(ctx, lease)
 		if err != nil || !current {
-			restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row.confirmed)
-			if restoreErr == nil {
-				_, restoreErr = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
-			}
+			restoreErr := j.cancelUnsent(lease, reservation, invalidate, c.row.confirmed)
 			if err != nil || restoreErr != nil {
 				p.err = errors.Join(err, restoreErr)
 				p.stop(time.Time{})
@@ -1357,7 +1366,30 @@ func (e *Evaluator) post(p *publication, c change) {
 			return
 		}
 	}
-	send, cancel := e.clock().WithDeadline(ctx, reservedAt.Add(postSendBy))
+	sendBy := reservedAt.Add(postSendBy)
+	admission := !j.named() && holdsHead && p.snapshot.BotRoute && !group &&
+		!slices.ContainsFunc(c.verdict.PullRequests, func(v PullRequestVerdict) bool { return v.Kind == Queued })
+	var sweepUntil time.Time
+	if admission {
+		if complete := p.snapshot.GitHubReadinessCompleteAt; complete != nil {
+			sweepUntil = complete.Add(GitHubReadBound)
+		}
+		if sweepUntil.Before(sendBy) {
+			sendBy = sweepUntil
+		}
+	}
+	send, cancel := clk.WithDeadline(ctx, sendBy)
+	if admission {
+		if now := clk.Now(); !now.Before(sweepUntil) {
+			cancel()
+			if err := j.cancelUnsent(lease, reservation, invalidate, c.row.confirmed); err != nil {
+				log.Error(j.logPrefix+" cancel an unsent admission", "error", err)
+			}
+			p.all = false
+			p.due = sooner(p.due, now)
+			return
+		}
+	}
 	id := c.row.id
 	if c.create {
 		id, err = e.GitHub.CreateCheckRun(send, p.token, p.owner, p.name, githubapp.CheckRunPost{
@@ -1370,7 +1402,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		err = e.GitHub.UpdateCheckRunOutput(send, p.token, p.owner, p.name, id, c.verdict.Title, c.verdict.Summary)
 	}
 	cancel()
-	at := e.clock().Now()
+	at := clk.Now()
 	limited, isLimited := githubapp.AsRateLimit(err)
 	if isLimited && limited.Held {
 		if _, releaseErr := j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id = $1/*check*/`, reservation); releaseErr != nil {

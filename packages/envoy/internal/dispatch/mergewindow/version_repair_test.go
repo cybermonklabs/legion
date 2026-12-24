@@ -115,6 +115,8 @@ func TestAnAnswerOfAnotherMethodPostsNoSuccess(t *testing.T) {
 	w.require(t, "answers of this method", retitle(x.p, "Held by #2"))
 }
 
+// request without one. The pass asks the worker nothing even if it holds an approval observation,
+// posts Not judged: GitHub not read yet, and completes without retrying until its input changes.
 func TestAnUnreadBaseAsksTheWorkerNothing(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -124,7 +126,7 @@ func TestAnUnreadBaseAsksTheWorkerNothing(t *testing.T) {
 	h.Evaluator.Worker = worker
 	p, q := fmt.Sprintf("%040x", 1), fmt.Sprintf("%040x", 2)
 	h.Evaluator.Load = func(_ context.Context, _ string, _ time.Time) (mergewindow.Snapshot, error) {
-		s := window(pull(1, issueAt("INFRA", 30), atHead(p), func(p *mergewindow.PullRequest) { p.Approvals[0].Commit = "older" }), pull(2, issueAt("INFRA", 20), atHead(q)))
+		s := window(pull(1, issueAt("INFRA", 30), atHead(p)), pull(2, issueAt("INFRA", 20), atHead(q)))
 		s.DefaultBranch, s.BaseSHA, s.Unread = "", "", "GitHub not read yet"
 		return s, nil
 	}

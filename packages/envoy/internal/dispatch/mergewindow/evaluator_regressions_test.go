@@ -44,6 +44,83 @@ func TestForeignAppRepairLogsTheForgottenRun(t *testing.T) {
 	t.Fatalf("no foreign-run repair log with repository, head, run and App id:\n%s", logged.String())
 }
 
+// admissionSendClock moves the fake clock when the evaluated verdict is about to be sent.
+// The evaluator has already reserved the write and journaled its intent at that point.
+type admissionSendClock struct {
+	*clocktest.Fake
+	sendAt time.Time
+}
+
+func (c *admissionSendClock) WithDeadline(ctx context.Context, deadline time.Time) (context.Context, context.CancelFunc) {
+	if !c.sendAt.IsZero() {
+		c.Set(c.sendAt)
+		c.sendAt = time.Time{}
+	}
+	return c.Fake.WithDeadline(ctx, deadline)
+}
+
+func TestEvaluatorDoesNotSendAdmissionAtSweepExpiry(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	for _, row := range []struct {
+		name      string
+		legion    bool
+		beforeEnd time.Duration
+		attempts  int
+	}{
+		{"Legion before deadline", true, time.Millisecond, 1},
+		{"Legion at deadline", true, 0, 0},
+		{"native window at deadline", false, 0, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			const bound = 15 * time.Minute
+			g := newGapWindow(t, bound-time.Second)
+			h := g.h
+			g.prs[0] = linked(1, "", &g.read, atHead(g.held))
+			load := h.Evaluator.Load
+			h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+				s, err := load(ctx, repo, now)
+				if row.legion {
+					s.Producer = mergewindow.AdmissionProducer{Check: checknames.MergeBotCheck, App: 7}
+					s.Admission, s.BotRoute = mergewindow.RequireHeadCIOK, true
+				}
+				return s, err
+			}
+			h.Evaluator.Worker = nil
+			c := &admissionSendClock{Fake: h.Clock}
+			h.Evaluator.Clock = c
+			sendAt := g.read.Add(bound - row.beforeEnd)
+			h.Evaluator.OnEvaluation = func(_ context.Context, _ string, _ mergewindow.Snapshot, e mergewindow.Evaluation) {
+				requireKind(t, e.Heads, 1, mergewindow.Free, freeTitle(1))
+				c.sendAt = sendAt
+			}
+
+			next := h.Pass()
+			if !c.Now().Equal(sendAt) || !c.sendAt.IsZero() {
+				t.Fatalf("the evaluated verdict did not reach the send boundary at %s", sendAt)
+			}
+			if got := h.GitHub.Attempts(); got != row.attempts {
+				t.Fatalf("at sweep age %s GitHub received %d check-write attempts, want %d", sendAt.Sub(g.read), got, row.attempts)
+			}
+			if row.attempts != 0 {
+				g.w.require(t, "the admission", create(g.held, "success", freeTitle(1)))
+				return
+			}
+			var attempts int
+			if err := h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts`).Scan(&attempts); err != nil || attempts != 0 {
+				t.Fatalf("expired unsent admission left %d reservations or journal entries, want none (read error: %v)", attempts, err)
+			}
+			if next.After(g.bound) {
+				t.Fatalf("expired admission is due to be judged again at %s, want no later than %s", next, g.bound)
+			}
+			h.Evaluator.OnEvaluation = nil
+			h.Clock.Set(g.bound)
+			h.Pass()
+			g.w.require(t, "the rejudged Legion admission", create(g.held, "failure", "Not judged: GitHub not read since "+g.read.Format(time.RFC3339)))
+		})
+	}
+}
+
 // A pass-state read failure keeps the snapshot's give-way deadline, so recovery before the
 // bound lets the next pass post the give-way there. Negative control: replacing that deadline
 // with the minute retry schedules the next pass 58 seconds after the bound.
@@ -134,9 +211,8 @@ func TestEvaluatorPostOrderCountsCappedPostsAsDeferred(t *testing.T) {
 		"o/r": {pull(1, mergewindow.DeliveryRank{}, atHead(held), failedChecks)},
 	}
 	h.Evaluator.Repos = []string{"o/r", "o/q"}
-	h.Evaluator.Load = func(_ context.Context, repo string, _ time.Time) (mergewindow.Snapshot, error) {
-		return mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base,
-			RequiredChecks: []string{"ci-ok"}, PullRequests: prs[repo]}, nil
+	h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		return liveWindow(repo, base, now, prs[repo]...), nil
 	}
 	h.GitHub.RefuseCheckMints("o/r", http.StatusBadGateway, 1)
 	h.Pass()

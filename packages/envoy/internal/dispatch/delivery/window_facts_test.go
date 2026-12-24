@@ -5,11 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -100,11 +99,11 @@ func TestReadWindowStopsTheChainAtTheDefaultBranch(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', 'base', '{}', now());
-		insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at, write_access)
-		values ('acme/widgets', 3, 'alice', 1, 'APPROVED', 'top', now(), true), ('acme/widgets', 5, 'alice', 2, 'APPROVED', 'shut', now(), true)`); err != nil {
+		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
 		t.Fatal(err)
 	}
+	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": "1", "head_sha": "fork", "base_ref": "main", "draft": "true"})
+	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": "4", "head_sha": "alone", "base_ref": "main", "draft": "true"})
 	read, err := ReadWindow(ctx, pool, "acme/widgets")
 	if err != nil {
 		t.Fatal(err)
@@ -133,9 +132,6 @@ func TestReadWindowAnswersAPullRequestWhoseStackReadFailed(t *testing.T) {
 		}
 		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(n),
 			"head_sha": sha, "head_ref": ref, "base_ref": "release", "draft": "false", "stack_read": "true"})
-		if n%2 == 1 {
-			seedWriterApproval(t, ctx, pool, n, "alice", sha)
-		}
 	}
 	if _, err := pool.Exec(ctx, `
 		update pull_request_window_facts set unread = array_append(unread, $1) where repo = 'acme/widgets' and number in (1, 2)`,
@@ -145,8 +141,8 @@ func TestReadWindowAnswersAPullRequestWhoseStackReadFailed(t *testing.T) {
 	for _, row := range []struct {
 		every bool
 		want  string
-	}{{false, "1"}, {true, "1 2"}} {
-		read, err := readWindow(ctx, pool, windowPullRequests, "acme/widgets", mergewindow.ApprovalCheck{}, row.every)
+	}{{false, "1 2"}, {true, "1 2 3 4"}} {
+		read, err := readWindow(ctx, pool, windowPullRequests, "acme/widgets", row.every)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -188,9 +184,9 @@ func TestReadWindowStepsOntoNoForksBranch(t *testing.T) {
 			t.Fatalf("seed #%d: %v", pr.number, err)
 		}
 		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(pr.number),
-			"head_sha": sha, "head_ref": pr.head, "base_ref": pr.base, "head_repo": pr.from, "draft": "false"})
+			"head_sha": sha, "head_ref": pr.head, "base_ref": pr.base, "head_repo": pr.from, "draft": strconv.FormatBool(pr.number == 10)})
 	}
-	seedWriterApproval(t, ctx, pool, 30, "alice", "head-30")
+	seedWindowObservation(t, ctx, pool, 30, "head-30")
 	if _, err := pool.Exec(ctx, `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ('acme/widgets', 'main', 'base', '{}', now())`); err != nil {
@@ -391,137 +387,40 @@ func windowCurrentChecks(t *testing.T, ctx context.Context, pool *store.Pool) st
 	return ""
 }
 
+// seedApprovedSeven writes #7's head, ordinary state, and a GitHub review observation.
 func seedApprovedSeven(t *testing.T, ctx context.Context, pool *store.Pool, head string) {
 	t.Helper()
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: head, HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
 		t.Fatal(err)
 	}
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "synchronize", "number": "7", "head_sha": head, "base_ref": "main", "draft": "false"})
-	seedWriterApproval(t, ctx, pool, 7, "alice", head)
+	seedWindowObservation(t, ctx, pool, 7, head)
 }
 
-func seedWriterApproval(t *testing.T, ctx context.Context, pool *store.Pool, number int, reviewer, commit string) {
+// seedWindowObservation supplies a reviewed, possible holder for ordinary retained-head reads.
+// Only the independent readiness-reader tests exercise the producer.
+func seedWindowObservation(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
 	t.Helper()
-	tx, err := pool.Begin(ctx)
+	observation := mergewindow.GitHubReadiness{
+		Head: head, BaseRef: "main", Base: "base", Review: "APPROVED", Conflict: "MERGEABLE",
+		Rules: &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"ci-ok"},
+			Checks: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}}}},
+		HeadChecks: &mergewindow.GitHubReadinessChecks{Commit: head, Contexts: []mergewindow.GitHubCheckEvidence{
+			{Name: "ci-ok", App: 15368, Run: 1, State: "COMPLETED", Conclusion: "SUCCESS"},
+		}},
+		MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "merge-" + head},
+	}
+	raw, err := json.Marshal(observation)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := writeWindowReview(ctx, tx, PullRequestReview{Repo: "acme/widgets", Number: number, Reviewer: reviewer, ReviewID: int64(number),
-		State: "APPROVED", CommitSHA: commit, SubmittedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, true); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
+	if _, err := pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+		values ('acme/widgets', $1, $2, $3)
+		on conflict (repo, number) do update set github_readiness = excluded.github_readiness`, number, head, raw); err != nil {
 		t.Fatal(err)
 	}
 }
 
-type readWindowQueryer struct {
-	store.Queryer
-	queries int
-	between func()
-}
-
-func (q *readWindowQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if q.queries++; q.queries == 2 {
-		q.between()
-	}
-	return q.Queryer.Query(ctx, sql, args...)
-}
-
-func TestReadWindowFilesEachReviewUnderItsOwnPullRequest(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		seven bool
-		want  string
-	}{
-		{"beside an open pull request", true, "#7 alice"},
-		{"with no pull request open in the first read", false, ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			if row.seven {
-				seedApprovedSeven(t, ctx, pool, "head-7")
-			}
-			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 8, HeadSHA: "head-8", HeadRef: "branch-8", BaseRef: "main", State: "closed"}); err != nil {
-				t.Fatal(err)
-			}
-			seedWriterApproval(t, ctx, pool, 8, "bob", "head-8")
-			q := &readWindowQueryer{Queryer: pool, between: func() {
-				if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'open' where repo = 'acme/widgets' and number = 8`); err != nil {
-					t.Error(err)
-				}
-			}}
-			read, err := ReadWindow(ctx, q, "acme/widgets")
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, p := range read.PullRequests {
-				for _, review := range p.Reviews {
-					got = append(got, fmt.Sprintf("#%d %s", p.Head.Number, review.Reviewer))
-				}
-			}
-			if strings.Join(got, ", ") != row.want {
-				t.Fatalf("ReadWindow's reviews with #8 reopened between its two reads = %q, want %q", got, row.want)
-			}
-			if q.queries < 2 {
-				t.Fatalf("ReadWindow made %d queries, so #8 never reopened between the head rows and the reviews", q.queries)
-			}
-		})
-	}
-}
-
-func TestReadWindowKeepsAnApprovalReplacedBetweenItsReads(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name   string
-		facts  bool
-		before string
-	}{
-		{"over an approval a writers-only read returned", true, "review alice 7 APPROVED head-7 writer"},
-		{"with no facts row in the first read", false, ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pool, ctx := deliveryTestPool(t)
-			if row.facts {
-				seedApprovedSeven(t, ctx, pool, "head-7")
-			} else if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "head-7", HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
-				t.Fatal(err)
-			}
-			var factsBefore bool
-			var reviewsBefore, reviewsAfter string
-			q := &readWindowQueryer{Queryer: pool, between: func() {
-				factsBefore = strings.Contains(windowRows(t, ctx, pool), "facts head=")
-				reviewsBefore = windowReviewRows(t, ctx, pool)
-				recordWindowPayload(t, ctx, pool, map[string]any{"kind": "review", "action": "submitted", "number": "7", "author": "alice", "review_id": "99",
-					"state": "approved", "commit_id": "head-7", "head_sha": "head-7", "submitted_at": "2026-01-02T00:00:00Z"})
-				reviewsAfter = windowReviewRows(t, ctx, pool)
-			}}
-			read, err := ReadWindow(ctx, q, "acme/widgets")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if q.queries < 2 || factsBefore != row.facts || reviewsBefore != row.before || reviewsAfter != "review alice 99 APPROVED head-7" {
-				t.Fatalf("the replacement did not come between ReadWindow's reads as planned: %d queries, a stored facts row before the hook %t, reviews %q before and %q after",
-					q.queries, factsBefore, reviewsBefore, reviewsAfter)
-			}
-			i := slices.IndexFunc(read.PullRequests, func(p WindowPullRequest) bool { return p.Head.Number == 7 })
-			counted := i >= 0 && slices.ContainsFunc(read.PullRequests[i].Reviews, func(r PullRequestReview) bool { return r.Reviewer == "alice" && r.State == "APPROVED" })
-			unread := i >= 0 && read.PullRequests[i].Facts != nil && slices.Contains(read.PullRequests[i].Facts.Unread, mergewindow.UnreadReviews)
-			if !counted && !unread {
-				t.Fatalf("ReadWindow with alice's approval of #7 replaced between its reads answered %+v, want #7 with her approval counted or its reviews unread", read.PullRequests)
-			}
-		})
-	}
-}
-
-// A view can arrive before the push that makes its head current. An obsolete evidence stamp
-// cannot replace the projection of current facts. ci-ok is a required check in this fixture.
-// The three check lists come from the projection, not the row's failed_checks column.
 func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 	t.Parallel()
 	ok, failed := "success", "failure"
@@ -595,8 +494,8 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 				t.Fatalf("ReadWindow answered no #7: %+v", read.PullRequests)
 			}
 			pr := windowPullRequest(read.PullRequests[i])
-			if ready := mergewindow.Ready(pr, []string{"ci-ok"}, mergewindow.ApprovalCheck{}); ready.Ready || !strings.HasPrefix(ready.Reason, "the required check ci-ok reads unread: ") {
-				t.Fatalf("Ready(#7) = %+v, want ci-ok refused as unread", ready)
+			if cause := pr.NotPassedChecks["ci-ok"]; !strings.HasPrefix(cause, "unread: ") {
+				t.Fatalf("ci-ok reads %q, want it refused as unread", cause)
 			}
 		}, "checks=h1 failed=[] passed=[] running=[] unread=false"},
 		{"a sparse legacy settlement does not drop a failure", func(t *testing.T, ctx context.Context, pool *store.Pool) {
@@ -654,8 +553,8 @@ func TestWindowUsesCurrentHeadCheckFacts(t *testing.T) {
 				t.Fatalf("ReadWindow answered no #7: %+v", read.PullRequests)
 			}
 			pr := windowPullRequest(read.PullRequests[i])
-			if ready := mergewindow.Ready(pr, []string{contracts.CIOKJob}, mergewindow.ApprovalCheck{}); ready.Ready || ready.Reason != "the required check ci-ok has no passing run at h1" {
-				t.Fatalf("Ready(#7) = %+v, want no passing ci-ok run", ready)
+			if !slices.Contains(pr.Unread, mergewindow.UnreadChecks) && len(pr.SuccessfulChecks) != 0 {
+				t.Fatalf("the recorded action-required run manufactured passing evidence: %+v", pr)
 			}
 		}, "checks=h1 failed=[] passed=[] running=[] unread=false"},
 	} {
@@ -755,7 +654,7 @@ func TestWindowSelectsOneInRepositoryLayer(t *testing.T) {
 		}
 		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(pr.number),
 			"head_sha": sha, "head_ref": pr.head, "base_ref": pr.base, "head_repo": pr.from, "draft": "false"})
-		seedWriterApproval(t, ctx, pool, pr.number, "alice", sha)
+		seedWindowObservation(t, ctx, pool, pr.number, sha)
 	}
 	read, err := ReadWindow(ctx, pool, "acme/widgets")
 	if err != nil {

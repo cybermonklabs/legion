@@ -71,6 +71,8 @@ func TestMergeBotStagingRouteRedactsAMemberOfAnUnseenProject(t *testing.T) {
 	seedPeople(t, db, "alice", "bob")
 	createTestProject(t, handler, "PRIV")
 	seedExec(t, db, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
+	seedExec(t, db, "private issue", `insert into issues(key,project_key,number,title,status,created_by,rank)
+		values ('PRIV-7','PRIV',7,'Staged issue','todo','{"kind":"user","id":"alice"}','U')`)
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	members := []mergebot.Member{{Number: 7, Head: "head-seven", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", BoardRank: "a0"}}}
 	id := stagingDayRow(t, db, "acme/widgets", day, members)
@@ -91,6 +93,40 @@ func TestMergeBotStagingRouteRedactsAMemberOfAnUnseenProject(t *testing.T) {
 		} else if rank["issue_key"] != "" || rank["project"] != "" || rank["board_rank"] != "" || left["test"] != "" || left["comment"] != "" {
 			t.Fatalf("unseen project leaked: rank=%+v left=%+v", rank, left)
 		}
+	}
+}
+
+func TestMergeBotStagingRouteUsesDepartureIssueVisibilityAfterRelink(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	seedPeople(t, db, "alice", "bob")
+	createTestProject(t, handler, "OLD", "NEXT")
+	seedExec(t, db, "independent private projects", `update projects
+		set owner=case key when 'NEXT' then 'alice' else 'bob' end, visibility='private'
+		where key in ('OLD','NEXT')`)
+	seedExec(t, db, "departure issue", `insert into issues(key,project_key,number,title,status,created_by,rank)
+		values ('NEXT-1','NEXT',1,'New issue','todo','{"kind":"user","id":"alice"}','U')`)
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{{
+		Number: 7, Head: "head-seven",
+		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "OLD-7", Project: "OLD"},
+	}})
+	seedExec(t, db, "relinked departure", `insert into merge_bot_staging_left values
+		('acme/widgets',$1,7,'head-seven','NEXT-1','not_ready',41,'issue_acceptance_not_passed')`, id)
+	seedExec(t, db, "departure tell", `insert into merge_bot_tells(repo,staging,number,head,comment_id)
+		values ('acme/widgets',$1,7,'head-seven','comment-seven')`, id)
+	for _, tc := range []struct{ login, test, comment string }{
+		{"alice", "issue_acceptance_not_passed", "dispatch://NEXT-1/comment/comment-seven"},
+		{"bob", "", ""},
+	} {
+		t.Run(tc.login, func(t *testing.T) {
+			report := botDayJSON(t, handler, "staging", tc.login, "repo=Acme/Widgets&day=2026-12-07")
+			row := report["stagings"].([]any)[0].(map[string]any)
+			left := row["left"].([]any)[0].(map[string]any)
+			if left["told"] != true || left["test"] != tc.test || left["comment"] != tc.comment {
+				t.Fatalf("departure = %+v; want told with test %q and comment %q", left, tc.test, tc.comment)
+			}
+		})
 	}
 }
 

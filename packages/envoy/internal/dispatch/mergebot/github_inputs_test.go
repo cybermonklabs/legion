@@ -1,0 +1,546 @@
+package mergebot_test
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+func TestMergeBotReadyFromGitHubInputs(t *testing.T) {
+	t.Parallel()
+	const foreignApp int64 = 42000
+	for _, tc := range mergewindowtest.GitHubInputCases() {
+		t.Run(tc.Name, func(t *testing.T) {
+			t.Parallel()
+			p := readyPull(1, 1)
+			mergewindowtest.SetGitHubInputs(&p, botBaseSHA)
+			tc.Change(&p)
+			got := mergebot.Ready(p, freeAdmission(p), acceptedIssueResults(), botBranch, botBaseSHA)
+			if got.Ready != tc.Ready {
+				t.Fatalf("Ready = %+v; want ready=%v", got, tc.Ready)
+			}
+			if tc.Failed == "ci-ok" && got.Reason != mergebot.LeftOutCIOKNotPassed {
+				t.Errorf("readiness must name ci-ok, got %+v", got)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		pins []int64
+		runs []mergewindow.GitHubCheckEvidence
+		want bool
+	}{
+		{
+			name: "own_check_missing",
+			pins: []int64{mergewindow.MergeBotApp},
+			want: true,
+		},
+		{
+			name: "own_name_wrong_app",
+			pins: []int64{foreignApp},
+			runs: []mergewindow.GitHubCheckEvidence{{Name: "merge-bot", App: foreignApp, Run: 25, State: "COMPLETED", Conclusion: "FAILURE"}},
+		},
+		{
+			name: "all_pins_must_pass",
+			pins: []int64{mergewindow.MergeBotApp, foreignApp},
+			runs: []mergewindow.GitHubCheckEvidence{{Name: "merge-bot", App: foreignApp, Run: 25, State: "COMPLETED", Conclusion: "FAILURE"}},
+		},
+		{
+			name: "other_pin_passing_beside_missing_own",
+			pins: []int64{mergewindow.MergeBotApp, foreignApp},
+			runs: []mergewindow.GitHubCheckEvidence{{Name: "merge-bot", App: foreignApp, Run: 25, State: "COMPLETED", Conclusion: "SUCCESS"}},
+			want: true,
+		},
+		{
+			name: "foreign_same_name_unpinned",
+			runs: []mergewindow.GitHubCheckEvidence{{Name: "merge-bot", App: foreignApp, Run: 25, State: "COMPLETED", Conclusion: "FAILURE"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := readyPull(1, 1)
+			required := []string{"merge-bot"}
+			pins := map[string][]int64{"merge-bot": tc.pins}
+			p.GitHubReadiness = &mergewindow.GitHubReadiness{
+				Head: p.Head, Base: botBaseSHA, BaseRef: botBranch, Review: "APPROVED", Conflict: "MERGEABLE",
+				Rules:       &mergewindow.GitHubReadinessRules{Ref: botBranch, Required: required, Checks: mergewindow.BranchRules{Read: true, CheckApps: pins}},
+				HeadChecks:  &mergewindow.GitHubReadinessChecks{Commit: p.Head, Contexts: tc.runs},
+				MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "merge-commit"},
+			}
+			got := mergebot.Ready(p, freeAdmission(p), acceptedIssueResults(), botBranch, botBaseSHA)
+			if got.Ready != tc.want {
+				t.Errorf("Ready = %+v; want ready=%v", got, tc.want)
+			}
+			if !tc.want && got.Check != "merge-bot" {
+				t.Errorf("readiness must name the foreign required check, got %+v", got)
+			}
+		})
+	}
+	t.Run("stack_prefix", func(t *testing.T) {
+		prs := githubStack(1, 3)
+		for i := range prs {
+			base := botBaseSHA
+			if i > 0 {
+				base = prs[i-1].Head
+			}
+			mergewindowtest.SetGitHubInputs(&prs[i], base)
+			prs[i].GitHubReadiness.Rules.Ref = botBranch
+		}
+		prs[1].GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "FAILURE"
+		in := botInput(prs, 4)
+		got := mergebot.Build(in)
+		if !slices.Equal(botMembers(got), []int{1}) || len(got.LeftOut) != 2 ||
+			got.LeftOut[0].Reason != mergebot.LeftOutCIOKNotPassed ||
+			got.LeftOut[1].Reason != mergebot.LeftOutWaitsForLayer {
+			t.Fatalf("the group did not stop at the first unready layer: %+v", got)
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		fail mergebot.IssueResults
+		want mergebot.LeftOutReason
+	}{
+		{"required_verification_stale_design_gate", mergebot.IssueResults{DesignGateNotOpen: true}, mergebot.LeftOutDesignGateNotOpen},
+		{"required_verification_stale_acceptance", mergebot.IssueResults{Read: true, AcceptanceRequired: true}, mergebot.LeftOutIssueAcceptanceNotPassed},
+		{"required_verification_stale_result", acceptedIssueResults("before-merge"), mergebot.LeftOutIssueResultsNotPassed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := readyPull(1, 1)
+			mergewindowtest.SetGitHubInputs(&p, botBaseSHA)
+			o := p.GitHubReadiness
+			o.Rules.Required = append(o.Rules.Required, "Dispatch verification")
+			o.Rules.Checks.CheckApps["Dispatch verification"] = []int64{5341305}
+			o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+				Name: "Dispatch verification", Run: 3, App: 5341305, State: "COMPLETED", Conclusion: "SUCCESS",
+			})
+			in := botInput([]mergewindow.PullRequest{p}, 1)
+			if got := botMembers(mergebot.Build(in)); !slices.Equal(got, []int{1}) {
+				t.Fatalf("positive direct issue facts did not admit #1: %v", got)
+			}
+			in.Results[1] = tc.fail
+			got := mergebot.Build(in)
+			if len(got.Members) != 0 || len(got.LeftOut) != 1 || got.LeftOut[0].Reason != tc.want {
+				t.Fatalf("stale Dispatch verification overrode direct issue facts: %+v", got)
+			}
+			in.Results[1] = acceptedIssueResults()
+			if got := botMembers(mergebot.Build(in)); !slices.Equal(got, []int{1}) {
+				t.Fatalf("restored direct issue facts did not admit #1: %v", got)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name, state, conclusion string
+	}{
+		{name: "pr_title_pending_after_stage", state: "IN_PROGRESS"},
+		{name: "pr_title_failed_after_stage", state: "COMPLETED", conclusion: "FAILURE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			p := &r.readiness.Snapshot.PullRequests[0]
+			run := &p.GitHubReadiness.HeadChecks.Contexts[1]
+			if run.Name != "pr-title" || run.Conclusion != "SUCCESS" {
+				t.Fatalf("passed staging did not start with a passing title check: %+v", run)
+			}
+			run.State, run.Conclusion = tc.state, tc.conclusion
+			// A definite GitHub refusal has a verdict but no fresh group admission.
+			r.readiness.Evaluation.Admissions = nil
+			r.step(t)
+			if len(g.merges()) != 0 || g.check(p.Head) == "success" || !strings.Contains(landingFailure(t, r), "pr-title") {
+				t.Fatalf("landing on same-head title regression: merges=%v, check=%q, failure=%q",
+					g.merges(), g.check(p.Head), landingFailure(t, r))
+			}
+			for _, after := range []bool{false, true} {
+				name := "before_success"
+				if after {
+					name = "after_success"
+				}
+				t.Run(name, func(t *testing.T) {
+					r, g := newLandingRigWithSize(t, 1)
+					p := r.readiness.Snapshot.PullRequests[0]
+					updated := *p.GitHubReadiness
+					checks := *updated.HeadChecks
+					checks.Contexts = slices.Clone(checks.Contexts)
+					index := slices.IndexFunc(checks.Contexts, func(check mergewindow.GitHubCheckEvidence) bool {
+						return check.Name == "pr-title"
+					})
+					if index < 0 || checks.Contexts[index].Conclusion != "SUCCESS" {
+						t.Fatal("the passed staging did not start with a passing pr-title")
+					}
+					checks.Contexts[index].State, checks.Contexts[index].Conclusion = tc.state, tc.conclusion
+					updated.HeadChecks = &checks
+					assertLandingWaitsAtPublisher(t, r, g, after, func() {
+						tag, err := r.p.Exec(t.Context(), `update pull_request_window_facts
+							set github_readiness=$3::jsonb where repo=$1 and number=1 and head_sha=$2`, stagingRepo, p.Head, updated)
+						if err != nil || tag.RowsAffected() != 1 {
+							t.Fatalf("record the same-head pr-title change: %d rows, %v", tag.RowsAffected(), err)
+						}
+					})
+				})
+			}
+		})
+	}
+}
+
+func TestLandingWaitsForGitHubInputsOnTheBaseItsFirstMergeMade(t *testing.T) {
+	r, g := newLandingRigWithSize(t, 2)
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || g.check("head-2") == "success" {
+		t.Fatalf("landing used the old base for the second unit: merges=%v, check=%q", got, g.check("head-2"))
+	}
+	if failure := landingFailure(t, r); failure != "" {
+		t.Fatalf("a stale read must wait, not reject the landing: %s", failure)
+	}
+	// An updated repository base is not evidence that #2's own observation was refreshed.
+	s := &r.readiness.Snapshot
+	s.BaseSHA = g.main
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || g.check("head-2") == "success" {
+		t.Fatalf("the current repository base hid #2's stale observation: merges=%v calls=%v", got, g.calls)
+	}
+	s.BaseSHA = "base" // landSteps now reads both the repository and #2 at the new base.
+	r.landSteps(t, g, 1)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #2 head-2"}) {
+		t.Fatalf("a fresh read did not allow the next unit: merges=%v", got)
+	}
+	if !landed(t, r) || g.commits[g.main].Tree != "tree" {
+		t.Fatalf("landing did not finish on the tested tree: staging=%+v, base=%q", r.first(t), g.main)
+	}
+}
+
+func TestLandingKeepsTheTestedStagingWhenTheNextMemberHasNoObservation(t *testing.T) {
+	r, g := newLandingRigWithSize(t, 2)
+	staged := r.first(t)
+	r.step(t)
+	want := []string{"merge #1 head-1"}
+	if got := g.merges(); !slices.Equal(got, want) {
+		t.Fatalf("control: the first merge did not move main: merges=%v", got)
+	}
+
+	s := &r.readiness.Snapshot
+	oldBase := s.BaseSHA
+	next := &s.PullRequests[1]
+	observation := next.GitHubReadiness
+	s.BaseSHA, next.GitHubReadiness = g.main, nil
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, want) || g.check("head-2") == "success" {
+		t.Fatalf("a member with no observation on the new base advanced: merges=%v calls=%v", got, g.calls)
+	}
+	if current := r.first(t); current.ID != staged.ID || current.Verdict != mergebot.StagingPassed ||
+		!current.EndedAt.IsZero() || landingFailure(t, r) != "" {
+		t.Fatalf("a missing observation did not leave the same tested staging waiting: %+v", current)
+	}
+
+	s.BaseSHA, next.GitHubReadiness = oldBase, observation
+	r.landSteps(t, g, 1)
+	if got := g.merges(); !slices.Equal(got, append(want, "merge #2 head-2")) || !landed(t, r) {
+		t.Fatalf("the new observation did not release the same tested staging: merges=%v calls=%v", got, g.calls)
+	}
+}
+
+func TestMergeBotDoesNotPostSuccessFromAnExpiredEvaluation(t *testing.T) {
+	r, g := newLandingRigWithSize(t, 2)
+	started := time.Now()
+	now := started.Add(15*time.Minute + time.Nanosecond)
+	r.b.Now = func() time.Time { return now }
+	s := &r.readiness.Snapshot
+	s.GitHubReadinessCompleteAt = &started
+	mergebot.StagingEvaluationForTest(r.b, stagingRepo, *s, r.readiness.Evaluation)
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	if len(g.merges()) != 0 || g.check("head-1") == "success" || r.first(t).Verdict != mergebot.StagingPassed {
+		t.Fatalf("an expired evaluation advanced the passed staging: merges=%v check=%q staging=%+v",
+			g.merges(), g.check("head-1"), r.first(t))
+	}
+	complete := now
+	s.GitHubReadinessCompleteAt = &complete
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+		t.Fatalf("a newly evaluated complete sweep did not restore landing: %v", got)
+	}
+}
+
+func TestMergeBotWaitsWhenARecordedEventInvalidatesItsJudgement(t *testing.T) {
+	r, g := newLandingRigWithSize(t, 2)
+	// A status event for the same head invalidates the rollup before the window
+	// evaluates the event. Its previous completed fingerprint has not changed.
+	if _, err := r.p.Exec(t.Context(), `insert into pull_request_window_facts (repo,number,head_sha,github_readiness)
+		values ($1,1,'head-1',$2)
+		on conflict (repo,number) do update set github_readiness=excluded.github_readiness`,
+		stagingRepo, r.readiness.Snapshot.PullRequests[0].GitHubReadiness); err != nil {
+		t.Fatal(err)
+	}
+	tag, err := r.p.Exec(t.Context(), `update pull_request_window_facts
+		set github_readiness=github_readiness || '{"head_checks":null}'
+		where repo=$1 and number=1 and github_readiness->'head_checks' is not null`, stagingRepo)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("did not invalidate exactly the passing head: %v, %v", tag, err)
+	}
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	if slices.Contains(g.calls, "post #1 head-1 success") || len(g.merges()) != 0 || landingFailure(t, r) != "" {
+		t.Fatalf("a same-head invalidation must wait without posting or rejecting: %v", g.calls)
+	}
+	r.step(t)
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+		t.Fatalf("fresh observation did not let the passed staging resume: %v", g.calls)
+	}
+}
+
+func TestMergeBotDoesNotPostTheNextLayerAfterCoverageExpires(t *testing.T) {
+	r, g := newLandingRigWithSize(t, 2, 1, 2)
+	start := time.Now()
+	now := start.Add(14*time.Minute + 30*time.Second)
+	r.b.Now = func() time.Time { return now }
+	r.readiness.Snapshot.GitHubReadinessCompleteAt = &start
+	g.onPost = func(p githubapp.CheckRunPost) {
+		if p.HeadSHA == "head-1" && p.Conclusion == "success" {
+			now = start.Add(15*time.Minute + time.Nanosecond)
+		}
+	}
+	r.step(t)
+	if !slices.Contains(g.calls, "post #1 head-1 success") || slices.Contains(g.calls, "post #2 head-2 success") ||
+		len(g.merges()) != 0 || g.check("head-1") != "failure" {
+		t.Fatalf("expiry between posts did not revoke only the outstanding success: %v", g.calls)
+	}
+}
+
+type gateChangePublisher struct {
+	*landingGitHub
+	change func()
+	after  bool
+}
+
+func (g *gateChangePublisher) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64, error) {
+	if post.Conclusion != "success" || g.change == nil {
+		return g.landingGitHub.PostCheck(ctx, repo, post, beforeSend)
+	}
+	change := g.change
+	g.change = nil
+	if !g.after {
+		change()
+	}
+	id, err := g.landingGitHub.PostCheck(ctx, repo, post, beforeSend)
+	if g.after && err == nil {
+		change()
+	}
+	return id, err
+}
+
+func TestLandingRefusesAClosedDesignGateAtSend(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		after bool
+	}{
+		{name: "before_success"},
+		{name: "after_success"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, g := newLandingRigWithSize(t, 1)
+			linkGate(t, r, gateCase{"open", true, true, new(true)}, 1)
+			requireDesignGateCheck(r, "Dispatch verification")
+			change := func(open bool) {
+				t.Helper()
+				tag, err := r.p.Exec(t.Context(), `with changed as (
+					update design_gate_publications set open=$1, published_at=clock_timestamp()
+					where issue='GATE-1' returning issue
+				) insert into design_gate_changes (issue) select issue from changed`, open)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("write the design gate change: rows=%d error=%v", tag.RowsAffected(), err)
+				}
+			}
+			changed := false
+			r.b.Writes = &gateChangePublisher{landingGitHub: g, after: tc.after, change: func() {
+				change(false)
+				changed = true
+			}}
+			r.step(t)
+			hasSuccess := slices.Contains(g.posts(), "post #1 head-1 success")
+			if !changed || len(g.merges()) != 0 || g.check("head-1") == "success" || hasSuccess != tc.after {
+				t.Fatalf("the closed design gate did not stop the write: changed=%t calls=%v", changed, g.calls)
+			}
+			change(true)
+			r.step(t)
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+				t.Fatalf("the restored design gate did not permit landing: %v", g.calls)
+			}
+		})
+	}
+}
+
+func TestLandingWaitsWhenAClaimChangesAtSend(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		old  string
+	}{
+		{name: "new_link"},
+		{name: "relinked", old: "OLD-1"},
+		{name: "unread_claim"},
+	} {
+		for _, after := range []bool{false, true} {
+			boundary := "before_success"
+			if after {
+				boundary = "after_success"
+			}
+			t.Run(tc.name+"/"+boundary, func(t *testing.T) {
+				r, g := newLandingRigWithSize(t, 1)
+				const url = "https://github.com/" + stagingRepo + "/pull/1"
+				publishOpenGate(t, r, "NEW-1")
+				if tc.old != "" {
+					publishOpenGate(t, r, tc.old)
+				}
+				pr := &r.readiness.Snapshot.PullRequests[0]
+				pr.Rank.HasIssue, pr.Rank.IssueKey = tc.old != "", tc.old
+				r.b.Results = func(_ context.Context, issue, _, _, _ string, _ int) (mergebot.IssueResults, error) {
+					if issue != tc.old {
+						t.Fatalf("read stale evaluation's unexpected issue %q; want %q", issue, tc.old)
+					}
+					return acceptedIssueResults(), nil
+				}
+				// A fork's body claim is used for the requested pull request, but
+				// does not place an open branch in the issue-wide revision.
+				if tag, err := r.p.Exec(t.Context(), `update merge_bot_pull_request_claims
+					set body_issue_key=$2, head_in_repo=false where repo=$1 and number=1`, stagingRepo, tc.old); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("seed #1's initial claim: %d rows, %v", tag.RowsAffected(), err)
+				}
+				change := func() {
+					t.Helper()
+					sql := `insert into issue_external_links (issue_key,url,kind) values ('NEW-1',$1,'github')`
+					arg := url
+					if tc.name == "unread_claim" {
+						sql = `update pull_request_heads set event_at=clock_timestamp() where repo=$1 and number=1`
+						arg = stagingRepo
+					}
+					if tag, err := r.p.Exec(t.Context(), sql, arg); err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("change #1's durable claim: %d rows, %v", tag.RowsAffected(), err)
+					}
+				}
+				assertLandingWaitsAtPublisher(t, r, g, after, change)
+				remove, arg := `delete from issue_external_links where issue_key='NEW-1' and url=$1`, url
+				if tc.name == "unread_claim" {
+					remove, arg = `update merge_bot_pull_request_claims c set updated_at=h.event_at
+						from pull_request_heads h where c.repo=$1 and c.number=1 and h.repo=c.repo and h.number=c.number`, stagingRepo
+				}
+				if tag, err := r.p.Exec(t.Context(), remove, arg); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("restore #1's attribution: %d rows, %v", tag.RowsAffected(), err)
+				}
+				r.step(t)
+				if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+					t.Fatalf("restoring the same claim did not permit landing: %v", g.calls)
+				}
+			})
+		}
+	}
+}
+
+func TestLandingWaitsWhenIssueEvidenceIsRevokedAtSend(t *testing.T) {
+	const issue = "GATE-1"
+	for _, gate := range []string{"acceptance", "required_result"} {
+		for _, after := range []bool{false, true} {
+			boundary := "before_success"
+			if after {
+				boundary = "after_success"
+			}
+			t.Run(gate+"/"+boundary, func(t *testing.T) {
+				unstarted := newStagingRig(t)
+				head := strings.Repeat("a", 40)
+				unstarted.group.Members[0].Head = head
+				r, g := finishLandingRig(t, unstarted, 1)
+				linkGateToPullRequest(t, r, gateCase{"open", true, true, new(true)}, 1, 0)
+				ctx := t.Context()
+				if _, err := r.p.Exec(ctx, `update issues set assignee='alice' where key=$1`, issue); err != nil {
+					t.Fatal(err)
+				}
+				actor := model.Actor{Kind: "user", ID: "alice"}
+				now := time.Now()
+				writeAcceptance := func(verdict string, at time.Time) {
+					t.Helper()
+					write := workflowstore.StepWrite{
+						ID: uuid.NewString(), Issue: issue,
+						Task: new("assignee-acceptance"), Place: new(1), Kind: new(workflowstore.StepKindStep),
+						Role: new(workflowstore.RoleAcceptance), Generation: new(int64(1)),
+						StartedAt: new(now), EndedAt: new(at), Result: new(verdict), EndCommit: new(head),
+						PullRequest: &workflowstore.StepPullRequest{Repo: stagingRepo, Number: 1},
+					}
+					if err := pgx.BeginFunc(ctx, r.p, func(tx pgx.Tx) error {
+						_, _, err := workflowstore.PutOwnAcceptance(ctx, tx, write, actor, at)
+						return err
+					}); err != nil {
+						t.Fatalf("write %s acceptance: %v", verdict, err)
+					}
+				}
+				writeAcceptance(workflowstore.ResultPassed, now)
+				var result string
+				if err := r.p.QueryRow(ctx, `with doc as (
+					insert into artifacts (issue_key,project_key,slug,name,kind,created_by)
+					values ($1,'GATE','verification-md','verification.md','doc',$2) returning id
+				) insert into check_results (issue_key,check_issue_key,check_artifact_id,check_block_id,check_version,
+					check_sha256,role,commit_sha,verdict,actor,commit_repo)
+					select $1,$1,id,'required-result',1,'words','tester',$3,'pass',$2,$4 from doc returning id::text`,
+					issue, actor, head, stagingRepo).Scan(&result); err != nil {
+					t.Fatalf("record required result: %v", err)
+				}
+				r.b.Results = func(ctx context.Context, key, requested, repo, _ string, pr int) (mergebot.IssueResults, error) {
+					step, found, err := workflowstore.AcceptanceForPR(ctx, r.p, key, repo, pr, "b1")
+					if err != nil {
+						return mergebot.IssueResults{}, err
+					}
+					accepted, passed := workflowstore.AcceptedCommit(step)
+					out := mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: found && passed && accepted == requested}
+					var recorded bool
+					err = r.p.QueryRow(ctx, `select exists (select from check_results c
+						where c.id=$1 and c.issue_key=$2 and c.commit_sha=$3 and c.verdict='pass'
+						and not exists (select from check_result_retractions r where r.result_id=c.id))`,
+						result, key, requested).Scan(&recorded)
+					if !recorded {
+						out.Failing = []string{"required-result"}
+					}
+					return out, err
+				}
+				assertLandingWaitsAtPublisher(t, r, g, after, func() {
+					if gate == "acceptance" {
+						writeAcceptance(workflowstore.ResultFailed, now.Add(time.Second))
+						return
+					}
+					if tag, err := r.p.Exec(ctx, `with event as (
+						insert into events (issue_key,seq,type,actor,payload,notify)
+						values ($1,1,'result.retracted',$2,jsonb_build_object('issue',$1::text,'result_id',$3::text),false)
+						returning seq
+					) insert into check_result_retractions (result_id,reason,actor,event_seq)
+					select $3::uuid,'the result is invalid',$2,seq from event`, issue, actor, result); err != nil || tag.RowsAffected() != 1 {
+						t.Fatalf("retract the required result: %d rows, %v", tag.RowsAffected(), err)
+					}
+				})
+				out, err := r.b.Results(ctx, issue, head, stagingRepo, "base", 1)
+				if err != nil || out.AcceptancePassed != (gate != "acceptance") ||
+					slices.Contains(out.Failing, "required-result") != (gate == "required_result") {
+					t.Fatalf("durable gate answer after revocation = %+v, %v", out, err)
+				}
+			})
+		}
+	}
+}
+
+func assertLandingWaitsAtPublisher(t *testing.T, r *stagingRig, g *landingGitHub, after bool, change func()) {
+	t.Helper()
+	changed := false
+	r.b.Writes = &gateChangePublisher{landingGitHub: g, after: after, change: func() {
+		change()
+		changed = true
+	}}
+	r.step(t)
+	head := r.readiness.Snapshot.PullRequests[0].Head
+	posted := slices.Contains(g.posts(), "post #1 "+head+" success")
+	if !changed || len(g.merges()) != 0 || g.check(head) == "success" || posted != after {
+		t.Fatalf("the committed gate change did not stop the write: changed=%t calls=%v", changed, g.calls)
+	}
+}
