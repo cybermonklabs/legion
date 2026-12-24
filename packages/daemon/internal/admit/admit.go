@@ -1969,10 +1969,15 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			err = a.clearStaleFlowHolds(ctx, tx, gate.flow)
 		}
 	}()
+	untargeted, err := a.returnUntargetedRestarts(ctx, tx, line, issues, facts, gate.flow)
+	if err != nil {
+		return 0, released, err
+	}
 	wrote, err := a.returnMembersOfRunningTrees(ctx, tx, issues, slots, facts, heldKeys, gate.flow)
 	if err != nil {
 		return 0, released, err
 	}
+	wrote = wrote || untargeted
 	if wrote {
 		if err := refreshLine(); err != nil {
 			return 0, released, err

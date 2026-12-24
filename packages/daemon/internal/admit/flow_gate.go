@@ -233,6 +233,10 @@ func (g *flowPassGate) ranksMemberRestart(issue record.Issue) bool {
 	return g.holds && reading.Limit != nil && len(reading.Reasons) == 0 && g.openings[issue.Key].Opens(issue, false)
 }
 
+func (g *flowPassGate) targets(issue record.Issue) bool {
+	return g != nil && issue.Repo != "" && g.readings[g.repository(issue.Repo)].Limit != nil
+}
+
 func (a *Admission) deferFlowRoot(ctx context.Context, tx pgx.Tx, gate *flowPassGate, root record.Issue) (bool, error) {
 	if !gate.ranksMemberRestart(root) {
 		return false, nil
@@ -241,6 +245,26 @@ func (a *Admission) deferFlowRoot(ctx context.Context, tx pgx.Tx, gate *flowPass
 		return true, nil
 	}
 	return true, a.store.SetFlowRestartOwed(ctx, tx, root.Key, true)
+}
+
+func (a *Admission) returnUntargetedRestarts(ctx context.Context, tx pgx.Tx, line []record.LineEntry, issues []record.Issue,
+	facts record.LineFacts, gate *flowPassGate,
+) (bool, error) {
+	wrote := false
+	for _, entry := range line {
+		if entry.Kind != record.LineMemberRestart || gate.targets(entry.Issue) {
+			continue
+		}
+		wrote = true
+		if err := a.store.SetFlowRestartOwed(ctx, tx, entry.Issue.Key, false); err != nil {
+			return wrote, err
+		}
+		entry.Issue.FlowRestartOwed = false
+		if err := a.startRankedMember(ctx, tx, gate, entry.Issue, issues, facts, a.now()); err != nil {
+			return wrote, err
+		}
+	}
+	return wrote, nil
 }
 
 func (a *Admission) refreshFlowOpenings(ctx context.Context, tx pgx.Tx, gate *flowPassGate, line []record.LineEntry, wrote bool) error {
