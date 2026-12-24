@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  MergeBotStagingLeftV2's reason adds failed_alone: a member of a staging that held only it, or a
+  layer of a staging that held only its stack's unit, that failed on failed-target evidence that
+  is not complete and names no member alone. It adds layer_below_left: a layer that left with the
+  layer below it, which its test names as #<number>. It also lists not_ready, which the route
+  already served.
+time: 2026-12-18T00:11:54Z
+custom:
+  Issue: pr10254

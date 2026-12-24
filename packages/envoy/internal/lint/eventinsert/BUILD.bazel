@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "eventinsert",
+    srcs = ["eventinsert.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/eventinsert",
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//packages/envoy/internal/lint/internal/program",
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/sqltext",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "eventinsert_test",
+    size = "small",
+    srcs = ["eventinsert_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":eventinsert",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

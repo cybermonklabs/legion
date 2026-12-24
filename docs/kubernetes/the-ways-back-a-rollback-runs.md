@@ -28,14 +28,6 @@ A version does not say which release added a migration: one that landed late can
 **In what order.**
 The ways back run newest first, whatever the version: in the reverse of the order the store applied the migrations, `order by applied_at desc, version desc` on `schema_version`.
 `Migrate` applies the migrations a store lacks in version order, each in a transaction of its own (`internal/store/store.go`), so this order takes the store back the way it came, and two migrations recorded at one moment come off the higher version first.
-When a rollback removes both, the way back of `20261211171401_saved_start_pull` drops its nine saved-selection columns and first-start marker (ten columns total) before `20261207052831_step_runs` folds the runs.
-The [saved-start rollback page](../rollbacks/20261211171401_saved_start_pull.md) describes the selection and first-start metadata the rollback loses; it leaves all saved text unchanged.
-When a rollback removes `20261213032308_outbox_lifecycle_pause_indexes`, the way back in its header restores the earlier predicates of the partial indexes `outbox_project_kind_due` and `outbox_pause_due` and changes no queued row.
-It runs before the way back of `20261211095539_outbox_project`, which drops the `outbox.project` column both indexes read, since the store applied it after that migration.
-When a rollback removes `20261213172834_claim_pod_replacement_hold`, first resolve every preparation while a daemon that understands it still runs, as the [replacement-preparation rollback procedure](../rollbacks/20261213172834_claim_pod_replacement_hold.md) requires.
-An older daemon does not honor the preparation.
-If the runtime's actual act cannot be resolved, retain the schema and current daemon and report the unresolved preparation rather than clear it to downgrade.
-Only after the read is empty may the daemons stop and the way back drop its three claim fields and constraint, before older ways back.
 
 **The command that prints them.**
 Run it from the root of a checkout of the release the rollback leaves, with `<tag>` the release it goes to, such as `legion-v26.95.0`, and the database as [Reaching the daemon's database by hand](reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) gives it:

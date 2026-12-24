@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The broker serves a new secret type, `userdata`: a person's own prefix, `users/<email>/`, of
+  one Cloud Storage bucket. Its value names a Google service account, the bucket and the domain of
+  its people, and `BROKER_SERVICE_ACCOUNT_SECRETS` binds it to that account. Each release mints the
+  account's token and trades it at Google's Security Token Service for a token whose Credential
+  Access Boundary holds it to the prefix of the person the releasing session acts for. A session
+  that acts for no person, and a person of another domain, get no token. The secret names its
+  `requesters`, people and groups alone, or the broker refuses it as `requesters-not-owner`.
+  The token exchange follows no redirect and keeps a finite expiry, one hour at most, even when
+  Google's expiry fields are absent.
+time: 2026-12-18T07:47:12Z
+custom:
+  Issue: INFRA-4518

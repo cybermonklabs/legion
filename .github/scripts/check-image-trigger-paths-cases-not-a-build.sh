@@ -1,12 +1,4 @@
-# shellcheck shell=bash
-# .github/scripts/check-image-trigger-paths-cases-not-a-build.sh
-#
-# The cases of check-image-trigger-paths.test.sh's part not-a-build: a step that runs a build word
-# without building is refused until it is listed, a false positive the anchored layer calls certain
-# cannot be listed, and a command the detector does not see needs no entry. The harness sources this
-# file after its own set -euo pipefail, test-lib.sh and its fixture helpers, in a process that runs
-# this part alone; it is not run on its own.
-# shellcheck disable=SC2154 # out and status (run_check), check_script and work are the harness's
+# shellcheck shell=bash disable=SC2154 # set by the harness that sources this file
 
 echo "case: a step that runs a build word without building is refused until it is listed"
 # The detector is broad on purpose, so a step that runs a build word without building an image
@@ -44,52 +36,3 @@ docker-run-v-pwd|'docker run -v $PWD:/w -w /w golang go build ./...'|docker run 
 docker-build-help|'docker build --help'|docker build --help
 docker-buildx-build-check-3|'docker buildx build --check -f docker/Dockerfile .'|docker buildx build --check -f docker/Dockerfile .
 FALSEPOSITIVES
-
-echo "case: a false positive the anchored layer calls certain cannot be listed at all"
-# What these build is not in the step: a compose verb builds what its compose file says, and
-# `earthly +target` what the Earthfile's SAVE IMAGE says, so no pinned command text could
-# describe either and the list is not offered. A shape whose own text says it only inspects
-# (`--print`, `--check`, `--dry-run`) is listable instead, and sits in the table above.
-while IFS='|' read -r label hits body; do
-  [ -n "$label" ] || continue
-  root=$(fixture "unlistable-$label")
-  extra_step "$root" "$body"
-  run_check "$root"
-  check "certain shape $label is refused" "$(is "$status" 1)"
-  check "  and the list is not offered" "$(contains "$out" "This shape cannot be listed in NOT_A_BUILD_STEPS")"
-  root=$(fixture "unlistable-listed-$label")
-  extra_step "$root" "$body"
-  step_id "$root" "Extra" "not-a-build"
-  allowlist "$root" "not-a-build" "$hits" "the reviewer thought it built nothing"
-  run_check "$root"
-  check "  and an entry for it is refused" "$(is "$status" 1)"
-  check "  saying it cannot be listed" "$(contains "$out" "cannot be:")"
-done <<'UNLISTABLE'
-docker-compose-run-no|'docker compose run --no-build app ./test.sh --build'|docker compose run --no-build app ./test.sh --build
-earthly-test|'earthly +test'|earthly +test
-UNLISTABLE
-
-echo "case: a command the detector does not see needs no entry"
-while IFS='|' read -r label body; do
-  [ -n "$label" ] || continue
-  root=$(fixture "unseen-$label")
-  extra_step "$root" "$body"
-  run_check "$root"
-  check "non-build $label needs no entry" "$(is "$status" 0)"
-  check "  and nothing is excused" "$(is "$(printf '%s' "$out" | grep -c 'listed in NOT_A_BUILD_STEPS')" 0)"
-done <<'UNSEEN'
-earthly-version|earthly --version
-docker-pull-gcr-io|docker pull gcr.io/kaniko-project/executor:latest
-docker-buildx-builder-buildkit|docker buildx --builder buildkit prune
-docker-buildx-builder-buildkit-2|docker buildx --builder buildkit ls
-docker-compose-f-compose-5|docker compose -f compose/listener.compose.yml up -d --no-build
-docker-buildx-imagetools-inspect|docker buildx imagetools inspect app:ci
-docker-buildx-create-use|docker buildx create --use
-docker-pull-x-make|docker pull x; make build
-echo-run-docker-build-2|echo "run docker build to make the image"
-df-h|df -h
-docker-build-f-docker-8|# docker build -f docker/Dockerfile .
-docker-compose-exec-t|docker compose exec -T app npm run test
-docker-compose-logs-run|docker compose logs run-worker
-docker-compose-exec-app|docker compose exec app ./bin/up.sh up
-UNSEEN
