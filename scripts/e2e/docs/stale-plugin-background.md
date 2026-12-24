@@ -5,6 +5,8 @@
   an automatic plugin-contract refresh waits for the background work a worker's process reported, refreshes that worker once the work ends, keeps the project controller's immediate refresh, serves an old plugin its re-registration, its ready and its activity reports while its refresh waits, and tells the held role's owner once a refresh is held past `worker_background_hours`, once for the hold and once more for a waiting task that no telling named, once it has waited past the limit, while the held work goes on, driven through two builds of the daemon run one after the other as external `legion start` processes under the tmux runtime, over one store, one state directory, one tmux server and one held API socket, with real Oh My Pi panes on each build's own plugins and the old build's packed plugins under a stand-in host:
   a second run of the driver builds the fixed side with a fault overlay, so the machine's activity read fails while a file exists, and holds that a failed read replaces nothing.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), a loopback PostgreSQL (`LEGION_TEST_PG_DSN`), `go`, `git`, `jj` 0.38 or later, `bun` with this checkout's `node_modules`, `tmux`, `tar`, `jq`, `awk`, `python3` and `sha256sum`; with published releases, `curl` and `npm` too
+  Runs from a checkout on a Linux host, amd64 or arm64, since the run executes each side's linux build.
+  `LEGION_OMP_PATH` is the absolute path of an executable file, the Oh My Pi every pane runs; one that is unset, not absolute or not executable is refused with exit 2.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \
@@ -63,6 +65,7 @@ The preflight refuses the run with exit 2, naming the fact, unless all of these 
 - where the fixed side's `legion version --contracts` lists the daemon API contract entry `20261130025255` (state-read-credential), the old side's lists it too.
   From that entry on, an issue's record answers only a credential of the daemon, and a plugin from before it sends none, so an old side without it would fail `host-read-record` with a 403.
   The entry's number is its place in the order that numbers it (360 in main's order), and a branch whose main base predates the entry can speak a higher contract without it, so the old side's own list decides, not a contract floor.
+  A build's `legion version --contracts` lists each contract entry it registers above `api.LastNumberedContract`, which never moves, as a line `<id> <number> <slug>`, whatever order numbers it, so an entry the old side's list lacks is one the old side does not register.
 
 `bindings.txt` keeps each side's commit or release, each binary's sha256, each `legion version` and its first contract line, and each plugin's version and integrity (npm's form, `sha512-<base64>`).
 
@@ -95,6 +98,9 @@ Each check prints one line `check <name>: pass|fail <detail>`, in the order of t
 After each run the script prints `stale plugin background <run>: first failed check: <line>` where one failed; a control arm reads the run's `checks.txt` itself.
 A race the pacing did not give prints `check <name>: void <detail>`, which the script answers with exit 2.
 So does a main run in which a wait on pass lines before the limit case ended past the fixed boot plus the limit ([below](#the-limit-case)).
+A refused input exits 2 as well, naming the fact; in release-pair mode, so does a release file or npm package the script cannot fetch.
+Every other failure, a failed check among them, exits 1.
+The last line is `stale plugin background e2e: PASS (<outcomes>) in <n>s (evidence: <dir>)`, or `stale plugin background e2e: FAIL at <check> (<outcomes>) after <n>s (evidence: <dir>)`.
 Every wait is on a fact — a store row, a log line, a file, a field of the daemon's state or of its claim listing, a publish the listener took — under the wait's own bound, and no sleep decides an order.
 From each child's flag on, the driver reads the claim's row and the processes bound to that child (its claim's Oh My Pi and the child itself, at `/proc/<pid>`) every 200 ms, so the first read that finds a process gone or a generation moved comes within 200 ms of the change; those reads stop once both have been seen.
 A relaunch is bound to a child's marker when that first read of the old Oh My Pi gone and the first read of the row at the next generation both come after the marker's time.
@@ -218,7 +224,8 @@ M, which has no child, fails at a moved generation with no observation and no wi
 Its fixed side is `HEAD` with [`lib/stale-plugin-fault-activity-read.go.txt`](../lib/stale-plugin-fault-activity-read.go.txt) written into `internal/daemon/`.
 The script points the daemon package's one wiring of the machine's activity read, `ClaimActivity: st.ClaimActivity` in `supervise.Deps`, at that file's `faultActivityRead`, whichever of the package's non-test files holds it, and refuses a tree that holds no such wiring or more than one.
 That read then fails while the file `LEGION_E2E_ACTIVITY_READ_FAULT_FILE` names exists; the driver names `activity-read-fails` in its run's own directory.
-The sweep's own claim read and every store write keep the tree's code.
+The overlay reads that variable once, at the wiring, so a daemon started without it reads the store as before.
+The sweep's own claim read, every store write and the activity route keep the tree's code.
 
 | check | driven by | read back as |
 | :--- | :--- | :--- |
@@ -230,6 +237,7 @@ The sweep's own claim read and every store write keep the tree's code.
 ## For the control arms
 
 [`stale-plugin-background-controls.sh`](./stale-plugin-background-controls.md#stale-plugin-background-controlssh) and [`stale-plugin-background-limit-controls.sh`](./stale-plugin-background-limit-controls.md#stale-plugin-background-limit-controlssh) make the main run once per arm, each with `--part main`, `--old-commit <baseline> --old-tree <dir>`, `STALE_PLUGIN_BACKGROUND_DRIVER`, and one of two flags for its fixed side.
+`--control-patch` and `--fixed-tree` each need `--part main`, and the script refuses either without it with exit 2.
 `--control-patch <file.patch>` builds the fixed side from a `git archive` of `HEAD` with that patch applied by `git apply`: a unified diff of the repository, in `git diff`'s form, of files under `packages/daemon/` alone, renaming and copying none.
 A patch that breaks that rule is refused with exit 2, naming why ([`lib/stale-plugin-control-patch.sh`](./lib/stale-plugin-control-patch.md#libstale-plugin-control-patchsh)), since the fixed side's plugins are packed from the checkout and a hunk anywhere else would never reach the run; so is a patch that does not apply cleanly to that tree, naming the patch and git's words.
 The patch is applied to the archive's files with `GIT_CEILING_DIRECTORIES` at the tree's parent, so git finds no repository above the tree, where `git apply` would skip every path outside the directory it runs in and still succeed.
@@ -248,7 +256,12 @@ GitHub is the loopback HTTPS stand-in `delivery_rank_base_live_test.go` gives an
 The daemons, their tmux runtime, the panes, the plugins and their clients, the store and the children are real.
 
 `STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `stale-plugin-background.log`, `bindings.txt`, each build's log and one subdirectory per run, which the run empties first.
+The run empties its subdirectory first so that no file of an earlier run, a child's marker above all, answers for this one.
+`stale-plugin-background.log` holds all the script prints once its arguments and `LEGION_OMP_PATH` pass, appended, so a reused evidence directory keeps earlier runs' output too.
+The script removes the run's own directory when it exits, whatever the outcome, so of the directories it makes only this evidence directory stays; the history it fetched stays in the checkout's Git, and what the build writes stays in a tree that `--old-tree` or `--fixed-tree` names.
 Each run's subdirectory keeps its transcript, `proof.log`, `checks.txt`, `bindings.txt`, `old-daemon.log` and `fixed-daemon.log`, `daemon-lines.jsonl` (each hold, pass, wake and relaunch line), `lifecycle.jsonl` (each 200 ms read, from a child's flag until the replacement it binds is seen), `rows.jsonl` (each row a check read that differs from that claim's last one), `markers/` (each child's pid file, flag and marker), `host-requests.jsonl` and `host.log`, and `dispatch-pane-requests.log`.
+`checks.txt` holds the run's `check <name>:` lines, and `old-daemon.log` and `fixed-daemon.log` are the two daemons' JSON logs.
+`host-requests.jsonl` is the host's request log, which holds no secret and no body, `host.log` is the host's stderr, and `dispatch-pane-requests.log` holds the Dispatch calls the panes made.
 For an unexpected generation at R's final wake, or of a claim with a child at the boot, `child-observations.jsonl` keeps the explicit final observation of the pinned child, including read errors.
 `interrupted-work.jsonl` exists only when that observation proves the original child ended without its marker, and is written before the named failure starts teardown.
 The main run's limit case adds `tellings.jsonl` (each `refresh-held` notice the listener took, with its topic and when the driver first read it), `pass-waits.jsonl` (when each wait on pass lines before the limit case ended, beside the fixed boot plus the limit), and, where L's generation moves in `limit-child-alive`, `limit-child-observations.jsonl` and, only for an observed end of L0 with no marker, `limit-interrupted-work.jsonl`.

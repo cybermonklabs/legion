@@ -78,9 +78,6 @@ build_daemon_driver() {
   go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${ldflags[@]}" -o "$1" ./internal/daemon
 }
 
-# fetch_head_and_main fetches the history of HEAD and of main into root with no blobs, unshallowing
-# a shallow clone: a merge order (scripts/daemon-contract-order.sh --stamp) and a merge base with
-# main read both. It answers the fetch's status, and its caller says what the failure stops.
 fetch_head_and_main() {
   local fetch=(git -C "$root" fetch --quiet --no-tags --filter=blob:none)
   if [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ]; then

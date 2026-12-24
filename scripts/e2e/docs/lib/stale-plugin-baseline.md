@@ -16,7 +16,10 @@ No output variable is assigned until selection, numeric contract reads and both 
 An empty root, empty explicit revision or wrong argument count is refused.
 
 The repair's daemon API contract entry, the stale-plugin-drain entry, is found by its slug: a file of `packages/daemon/internal/api` named `contract_<id>_stale-plugin-drain.go`, whatever its id, so a merge that gives the entry a new id needs no change to the helper and selects the same old side.
+The default selection's history read takes that name as a Git `:(glob)` pathspec, whose `*` stops at `/`; a tree's read matches it as a bash pattern, whose `*` does not.
+Both take the same files because the tree read lists only the directory's direct children (`git ls-tree` without `-r`).
 `HEAD`, the fixed side, must hold exactly one; the helper refuses a `HEAD` that holds none, which has no repair to prove, or several, a new id whose merge kept the old entry, naming each it found, before it selects an old side.
+A kept old entry counts the repair twice in `HEAD`'s contract.
 
 ## Default selection
 
@@ -43,6 +46,7 @@ The fallback is itself an ancestor of `HEAD`.
 The helper refuses a root introduction with no parent, shallow or missing history, an unreadable Git result and a failed numeric contract or stamp read.
 
 Both numeric contracts come from `scripts/daemon-contract.sh`: the greatest released contract plus the number of entry fixtures, or the earlier constant form that script supports.
+Each is the number plugin packing writes into the packed `pi-legion` manifest's `legion.daemonApiVersion` ([`lib/pack-plugin.sh`](./pack-plugin.md#libpack-pluginsh)).
 Stamp-string inequality is not a numeric contract difference.
 Both stamps come from `scripts/daemon-contract-order.sh --stamp` and are read before any daemon, driver or plugin build.
 The built binaries and installed plugin manifests still pass the entry script's separate preflight.

@@ -35,6 +35,7 @@ An `--arm` that names no arm of the table, one named twice or one with an empty 
 Whichever arms run, the `inputs` check checks every arm's control patch, and the old tree and the driver are built as for every arm.
 
 It runs by hand from a checkout with what the main script needs, or in an external build Job.
+It runs on a Linux host: the main script builds each side's `legion` for this host's linux target and runs it.
 Give a run of every arm 280 minutes: 1.5 times the expected container runtime of a passing run of the first command above, rounded up to the next five minutes; a run of fewer arms takes less.
 The reference run took 10,409 seconds of container runtime (173 minutes 29 seconds) over ten passing arms, with a script runtime of 10,291 seconds; the budget uses the whole container runtime.
 The reference run seeded no worker L; L, the limit case's role, adds one launch to the old daemon's boot wave of each arm, a minute at one wake a minute, so the expected runtime is 11,009 seconds.
@@ -79,6 +80,7 @@ The selector keeps a distinct supported lower-contract merge base only when it p
 Otherwise the baseline is the first parent of the stale-plugin-drain entry's introduction on main's first-parent history held by `HEAD`, not the entry's parent on its feature branch and not a later unrelated contract's parent.
 The script takes the selected commit's tree with `git archive` into its own directory under `TMPDIR`, and copies in from `HEAD` each daemon API contract entry `HEAD` adds over that baseline, `packages/daemon/internal/api/contract_<id>_<slug>.go`, with its fixture `packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json`.
 An entry with no fixture at `HEAD`, no entry at all or a failed Git diff fails the `history` check.
+The script reads the Git diff of the entries `HEAD` adds into a variable before its loop reads it, since a loop fed by a process substitution never sees that command fail.
 The shared old tree and the unfixed tree use that same selected SHA; no arm selects its own baseline.
 The tree then speaks `HEAD`'s contract (`scripts/daemon-contract.sh` counts the fixtures, and `HEAD`'s stamp names the entries), so the old plugin is stale on it, with the code from before the fix.
 The main script builds and packs it as it stands (`--fixed-tree`), with `HEAD`'s stamp, which numbers `HEAD`'s entries, and the script removes it once the arm has run.
@@ -145,3 +147,4 @@ The real process-lifecycle adapter uses the `e2e` build tag.
 
 `STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps `stale-plugin-background-controls.log`, this run's transcript, and one directory for each arm it makes.
 The arm's directory is the main script's `STALE_PLUGIN_BACKGROUND_EVIDENCE_DIR` for its run, so it holds that script's evidence ([`stale-plugin-background.md`](./stale-plugin-background.md#stale-plugin-backgroundsh), "What stands in, and the evidence"), its `bindings.txt` naming the fixed side's tree or control patch among it, and `output.log`, all the main script printed.
+The old tree, the driver and the unfixed tree are made in a directory of the run's own under `TMPDIR`, which the script removes on any exit; the evidence directory is kept.

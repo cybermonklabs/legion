@@ -23,16 +23,19 @@ The arms of the rest of the main run are [`stale-plugin-background-controls.sh`]
 The unit tests of the telling hold the other mutants of it, each in the focused test that fails it.
 
 Before the first arm the script selects the same pre-repair baseline as the main script through [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh).
+To select it, the script first fetches the history of `HEAD` and of `main` with no blobs (`fetch_head_and_main` of [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)), since the selection and both stamps read both.
 With `--old-commit <rev>` it takes exactly that old side instead, refused as the main script's own `--old-commit` is: an unknown revision, `HEAD` itself, an equal contract, a contract below 48, a commit that already holds the repair's contract entry or one `HEAD`'s history does not hold; an empty value or any other argument but `--arm` is refused with exit 2 before anything runs.
 It validates both numeric contracts and both stamps before any build.
 It takes the selected tree into its own directory once and builds the driver once, with `HEAD`'s stamp, and every arm's run takes both: `--old-commit <baseline> --old-tree <dir>` and `STALE_PLUGIN_BACKGROUND_DRIVER`.
 So the old side is built and packed in that one tree, at one path, and every arm after the first finds Go's build cache and `node_modules` there; each arm builds its own fixed side alone.
+The script's own directory is under `TMPDIR`, and the script removes it, the old tree and the driver with it, on any exit.
 
 Each `--arm <arm>` names one arm of the table below, and the run makes only the arms named, in the table's order, so the arms can run at once, each as a run of its own, in separate external build Jobs; with no `--arm` it makes every arm.
 An `--arm` that names no arm of the table, one named twice or one with an empty value is refused with exit 2 before anything runs.
 Whichever arms run, the `inputs` check checks every arm's control patch, and the old tree and the driver are built as for every arm.
 
 It runs by hand from a checkout with what the main script needs, or in an external build Job.
+It runs on a Linux host, since the main script builds and runs the daemon's linux target, and its driver reads the panes' children under `/proc`.
 Give a run of every arm 175 minutes: 1.5 times the measured container runtime of a passing run of the first command above, rounded up to the next five minutes; a run of fewer arms takes less.
 The passing job of run 49702646624, every arm biting at its own check, took 6,898 seconds, and 1.5 times 6,898 seconds is 10,347 seconds, 172.45 minutes, rounded up to 175.
 An arm must fail at its own check, not at a timeout; an arm that runs to the main run's own 80-minute deadline is itself no control.
@@ -66,6 +69,7 @@ Each changed block, each declaration a patch adds and each import's trailing com
 The `inputs` check refuses the run with exit 2 before anything is built, naming the patch and why, where a patch breaks the rule [`lib/stale-plugin-control-patch.sh`](./lib/stale-plugin-control-patch.md#libstale-plugin-control-patchsh) holds it to, and where it does not apply cleanly to `HEAD`'s tree, read into an index of the run's own (`git apply --cached --check`), so the checkout's own index and working tree are neither read nor written.
 A patch that does not apply was made against code `HEAD` has since moved, so the arm cannot be built as its one change.
 The remedy is to make the patch again: in a checkout of `HEAD`, make the arm's change as the table above names it, at the points the old patch's `Control arm <arm>:` comments mark, then `git diff -- packages/daemon > scripts/e2e/lib/stale-plugin-control-<arm>.patch`.
+The diff is of the daemon alone, so the patch being written is never part of it.
 
 ## How an arm is judged
 

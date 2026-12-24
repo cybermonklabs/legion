@@ -19,6 +19,7 @@ Run on amd64 Linux, from a checkout whose `HEAD` is pushed to cybermonklabs/legi
 The proof verifies kind v0.33.0 by SHA-256 and runs its digest-pinned node image ([`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_install_kind`).
 If `LEGION_E2E_KIND` names another kind binary, the proof uses that binary's default node image.
 Its cluster is the lib's, `legion-stale-no-install-<pid>`, and its Postgres and its NATS server, on [`lib/nats-image.sh`](./lib/nats-image.md#libnats-imagesh)'s image, are containers of its own on the kind network; each is deleted on any exit.
+Every `kubectl` call names the cluster's own kubeconfig and its `kind-…` context, and the driver reads the cluster through kind's internal kubeconfig with that context, so the caller's kubeconfig is never read.
 Run it on a Linux host rather than a GKE Autopilot Job, whose policy disallows privileged containers.
 
 The run takes two worker images.
@@ -26,6 +27,7 @@ The head's is `LEGION_E2E_IMAGE`, by digest, or, where it is unset, the digest t
 The older one is the newest first-parent ancestor of the head's merge base with `origin/main` whose `sha-<12 hex>` tag the registry holds, read with an anonymous pull token: not every commit of main publishes an image, so the merge base itself may have none.
 The script fetches the head's history and main's without blobs for that, as `worker-image.yaml` does, and asks at most 200 commits, the merge base first.
 A merge-queue group lands each of its pull requests as one first-parent commit and publishes an image only for the last of them, because its newer pushes cancel the release runs of the older ones, so the newest older image can be a whole group back.
+Each commit with no image costs two registry requests.
 With `--old-commit <rev>` the older one is exactly that commit instead, an ancestor of `HEAD` whose tree does not hold the repair's contract entry yet, as [`lib/stale-plugin-baseline.sh`](./lib/stale-plugin-baseline.md#libstale-plugin-baselinesh)'s `stale_plugin_before_repair` and `stale_plugin_ancestor` hold it, and the step fails where the registry holds no `sha-<12 hex>` image of it; an empty value or any other argument is refused with exit 2 before anything runs.
 Either commit still fails at the driver's seed, after its build, where its store lacks a column HEAD's seed writes or reads (below).
 A branch's head gets an image from a dispatch of `worker-image.yaml` on that branch.
@@ -34,6 +36,7 @@ The step fails where the two contracts are one, since the worker would then be n
 `images.txt` in the evidence directory names the head, its contract and image, the merge base, each commit asked that has no image, and the chosen commit, its contract, its image by digest and whether `--old-commit` gave it.
 The script reads the older commit's contract-order stamp with HEAD's `scripts/daemon-contract-order.sh --stamp`.
 It archives that commit's whole tree for the daemon module's `../envoy` replacement, the partial clone fetching the blobs it lacks from origin, and builds its `legion` with Go alone and that stamp.
+It takes those blobs through the partial clone rather than by a fetch with `--depth`, which would make the checkout shallow under the history the script read.
 Where that tree has `cmd/legiond`, it builds `legiond` beside `legion` the same way, since that tree's `legion start` runs `legiond` as its sibling.
 The build fails early unless the binary's `legion version --contracts` reports the same older contract.
 
@@ -45,6 +48,7 @@ Before boot 1 the driver migrates the store with the older commit's own store mi
 The older commit works only if its store then holds every column HEAD's seed writes or reads: one from before the HEAD migrations that add such a column, which `seedMigrations` cannot take, fails at the seed with SQLSTATE 42703, after its build.
 Boot 2's migration applies each of HEAD's migrations the store does not record, as an upgrade does, including any numbered below the older commit's newest that the older commit lacks.
 The generated store and session DSNs reach the driver's environment through the run-owned `driver.env`, written with mode `0600` and passed to Docker with `--env-file`, not as Docker argument values.
+The driver reads the store by the Postgres container's name, and hands the pods the session database and NATS by their addresses on the kind network.
 The runtime is the Agent Sandbox runtime on the cluster, built as the kind proofs build theirs (`burstableLiveRuntime`) over the daemon's own worker stream and store, with the runtime's own agent command.
 The issue's implementer runs on Claude Code (`worker_backends: {implementer: claude}`): the pod installs the image's pinned Claude Code from the npm registry at its launch and runs it under the image's `legion claude-bridge`, with the image's claude-envoy as its MCP server.
 Its model route is the deployment's own, `ANTHROPIC_API_KEY` through `provider_keys` and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env`, pointed at a stand-in of the driver's that answers every turn with one WAITING line.
@@ -92,6 +96,8 @@ The pod reaches the daemon's API through a recorder of the driver's, the `daemon
 |`verdict`|the driver exited 0 and printed its test's own `--- PASS` line ([`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh))|
 
 The driver prints each of the four as `check <name>: pass <detail>`, or `check <name>: fail <detail>` and ends there, and the script's verdict names the first of the four with no pass line.
+Each of the script's own steps prints `== <step>`, what it observed and `ok <step> (<n>s)`; the first that fails ends the run non-zero.
+The last line, printed through [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh), is `stale plugin no-install kind e2e: PASS in <n>s (evidence: <dir>)` only for a run that reached its last statement with status 0, and otherwise `stale plugin no-install kind e2e: FAIL at <step> after <n>s (evidence: <dir>)`, naming the step that failed.
 What the control stands in for lies outside the policy:
 Dispatch is the daemon package's board behind `stale-plugin-background.sh`'s front, which hands the board the daemon's own calls and answers each call of the pod's plugins (its session's answers, the open asks) 404, logging it.
 Both boots are on `dispatch_token_broker`, since a daemon with a `dispatch_url` boots on nothing else: each trades its Dispatch token at the daemon package's scratch broker, whose answers to that daemon's `whoami` and controller publication the board gives.

@@ -1,66 +1,4 @@
 #!/usr/bin/env bash
-# The no-plugin-install control on a throwaway kind cluster: a claim whose launch installs no
-# plugin, a Claude Code role in an issue pod whose plugin is the pod image's own claude-envoy, is
-# served on the older contract it registers with and is never relaunched for its plugin, by the
-# daemon of the checkout's head. A refresh that waits for a role's background work changes nothing
-# for such a claim, and this is the control that says so on a real pod.
-#
-# Boot 1 runs the older commit's own legion start as a separate process in the driver container,
-# under runtime: kubernetes with that commit's worker image and contract, on a store the driver
-# migrated with that commit's own store migrations (lib/stale-plugin-baseline.sh's
-# stale_plugin_migrations) and the HEAD migrations its seed needs (seedMigrations). Boot 2 runs HEAD
-# in-process over the same store, which its boot migrates the rest of, as an upgrade does,
-# configured with HEAD's image, and must keep the older pod. The older claude-envoy's genuine
-# initial ready is held until HEAD serves and then forwarded unchanged; no ready is synthesized. The
-# older image is the newest first-parent ancestor of the head's merge base with origin/main whose
-# ghcr.io/cybermonklabs/legion-worker:sha-<12 hex> the registry holds (main's commits do not all
-# publish one), read with an anonymous pull token, or, with --old-commit <rev>, exactly that
-# commit's image, which the registry must hold, of a commit of HEAD's history whose tree does not
-# hold the repair yet (stale_plugin_ancestor, stale_plugin_before_repair). Each side's contract is
-# what scripts/daemon-contract.sh prints for its commit, the number a build of that tree speaks. The
-# preflight fails where the two are one, and the driver fails where the head's is not the contract
-# it speaks itself. The chosen commit, its image by digest, the head's and both contracts go to
-# images.txt in the evidence directory.
-#
-# The driver stops boot 1 with its own legion stop and waits for its exit before boot 2. The pod
-# and its process stay. Each check is printed as `check <name>: pass <detail>` or
-# `check <name>: fail <detail>`, the first failure ending the run:
-#   no-install-register     the worker's one registration answered 200 under the older daemon,
-#                           whose own log names the older contract;
-#   no-install-served       HEAD answers the worker's ready and activity with 2xx, stores its
-#                           report, and delivers a marked operator task to the model;
-#   no-install-no-relaunch  across the second boot and two orphan sweeps, read by the Sandbox
-#                           runtime's image-drift warning for the worker's pod, the claim keeps
-#                           its generation and its process and registers nothing more;
-#   no-install-not-counted  the stale-plugin pass posts nothing for the claim, and the state's
-#                           claimsToRefresh reads 0 with that stale claim the project's one.
-# The sweeps are read by the drift warning because the stale-plugin pass writes its own line only
-# where it posts a claim, and it never posts one whose launch installs no plugin; the boot's
-# reconciliation writes the warning too, and a sweep writes it before its pass, so the driver
-# waits for a fourth, the third sweep's, which follows the second sweep's pass.
-# This script's own steps print `== <name>`, what they observed and `ok <name> (<s>s)`; the first
-# that fails ends the run non-zero, naming it, and the verdict names the first of the four checks
-# the driver printed no pass line for.
-#
-# Run it from a checkout on an amd64 (x86_64) Linux host whose HEAD is pushed to
-# cybermonklabs/legion, as
-#   bash scripts/e2e/stale-plugin-no-install-kind.sh [--old-commit <rev>]
-# with docker, go, git, bun, openssl, kubectl, curl, jq, zstd and a tar that supports --zstd. It
-# installs kind v0.33.0 by sha256 and makes the cluster on that release's node image
-# (lib/kind-sandbox.sh's kind_sandbox_install_kind), unless LEGION_E2E_KIND names a kind binary.
-# The head's image is LEGION_E2E_IMAGE, by digest, or, where it is unset, the digest of
-# ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of HEAD>, which a dispatch of
-# worker-image.yaml on the branch publishes. It fetches main's history and the head's,
-# without blobs, for the merge base and the contracts, then fetches the older tree's blobs to
-# build its binary.
-# The older build archives the whole tree for the daemon module's ../envoy replacement and uses
-# Go alone with the commit's contract-order stamp; its own version --contracts must agree.
-# The cluster, the Postgres and the NATS server are the
-# run's own; every kubectl call names the cluster's kubeconfig and context, so the caller's
-# kubeconfig is never read. Each is deleted on any exit; STALE_PLUGIN_NO_INSTALL_EVIDENCE_DIR
-# (default a fresh /tmp directory, kept and printed) keeps the transcript, images.txt, the driver's
-# output, both daemons' logs, both legion.yaml files, the kind broker's log, and the worker's pod
-# and its roles container's log.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -99,15 +37,9 @@ transcript_to "$evidence/transcript.log"
 # shellcheck source-path=SCRIPTDIR source=lib/stale-plugin-baseline.sh
 . "$root/scripts/e2e/lib/stale-plugin-baseline.sh"
 
-# The store's image: a Postgres pinned by digest.
 pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
-# The driver's test, and the four checks it prints, in the order it runs them.
 test_name=TestStalePluginNoInstallKindLive
 checks=(no-install-register no-install-served no-install-no-relaunch no-install-not-counted)
-# How many first-parent ancestors of the merge base are asked for an image, the merge base first.
-# Only the last commit of a merge-queue group publishes an image, because the group's newer pushes
-# cancel the release runs of its older commits, so the bound has to reach past the largest group.
-# A commit with no image costs two registry requests.
 candidates=200
 
 cluster=legion-stale-no-install-$$
@@ -123,8 +55,6 @@ note() { echo "   $*"; }
 pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
-# cleanup tears the run down and prints its last line through lib/run-verdict.sh: PASS only for a
-# run that reached run_end, the script's last statement.
 cleanup() {
   local status=$? ended
   ended=$(run_status "$status")
@@ -138,8 +68,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# head_image is the image the second boot configures: LEGION_E2E_IMAGE, or the worker image of the
-# checkout's own commit (lib/kind-sandbox.sh's kind_sandbox_worker_image).
 head_image() {
   if [ -n "${LEGION_E2E_IMAGE:-}" ]; then
     echo "$LEGION_E2E_IMAGE"
@@ -149,7 +77,6 @@ head_image() {
     fail "ghcr.io/cybermonklabs/legion-worker has no sha-${head:0:12}; set LEGION_E2E_IMAGE to the worker image of $head, by digest, or run worker-image.yaml on it"
 }
 
-# address_of CONTAINER prints CONTAINER's address on the kind network, which pods reach.
 address_of() {
   docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$1"
 }
@@ -170,9 +97,6 @@ pass
 
 begin images
 head=$(git -C "$root" rev-parse HEAD)
-# The head's history and main's, without blobs, as worker-image.yaml fetches them for
-# scripts/daemon-contract-order.sh: a checkout one commit deep has neither the merge base nor the
-# commits before it.
 fetch=(--no-tags --filter=blob:none)
 [ "$(git -C "$root" rev-parse --is-shallow-repository)" = true ] && fetch+=(--unshallow)
 git -C "$root" fetch -q "${fetch[@]}" origin "$head" '+refs/heads/main:refs/remotes/origin/main' ||
@@ -214,10 +138,6 @@ note "base $base; the older commit $old, $old_source, speaks contract $old_contr
 pass
 
 begin older-binary
-# Archive the whole tree because packages/daemon replaces github.com/sjawhar/envoy with ../envoy.
-# The history fetched above has no blobs, so the archive fetches the older tree's missing blobs
-# from origin, the partial clone's promisor remote, as stale-plugin-background.sh's archive_tree
-# does; no fetch with --depth makes the checkout shallow under the history it read.
 no_install_old_stamp=$(bash "$root/scripts/daemon-contract-order.sh" --stamp "$old") ||
   fail "could not read the contract-order stamp of $old"
 mkdir -p "$work/old-tree" "$work/old-bin"
@@ -227,9 +147,6 @@ stale_plugin_migrations "$root" "$old" "$work/old-migrations" ||
   fail "could not take the store migrations of $old; see the baseline diagnostic above"
 no_install_old_migrations=("$work/old-migrations"/*.up.sql)
 note "the store is migrated with $old's own ${#no_install_old_migrations[@]} migrations, the newest ${no_install_old_migrations[-1]##*/}"
-# The binary is named legion: a tree's `legion stop` before the daemon's control socket signals the
-# registered pid only while that process's argv[0] is named legion (registry.Alive), and otherwise
-# drops the entry and signals nothing.
 CGO_ENABLED=0 go -C "$work/old-tree/packages/daemon" build -buildvcs=false \
   -ldflags "-X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$no_install_old_stamp" \
   -o "$work/old-bin/legion" ./cmd/legion >"$evidence/build-older.log" 2>&1 ||
@@ -266,16 +183,10 @@ kind_sandbox_install_gvisor "$work"
 pass
 
 begin worker-image
-# Only the older image runs a pod: the second boot keeps the worker's pod as it stands, so the
-# head's image is configured and never pulled.
 kind_sandbox_load_image "$old_image"
 kind_sandbox_internal_kubeconfig "$work/kubeconfig-internal"
 pass
 
-# Each boot is on dispatch_token_broker: it trades its own Dispatch token at the driver's broker,
-# and its runtime.kubernetes.agent_secrets is lib/kind-broker.sh's fake broker, where it registers
-# the worker's session for its pod and the pod trades its exchange identity. The broker runs on the
-# older image's bun, the image the node holds.
 begin broker
 kind_broker_start "$root" "$work" "$old_image"
 pass
@@ -287,7 +198,6 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null || fail "Postgres $pg did not accept TCP connections within 60s"
-# The session database the pod's launcher keeps Claude Code's transcript in, apart from the store.
 docker exec "$pg" psql -q -U postgres -c 'create database sessions' || fail "could not create the session database on $pg"
 pg_address=$(address_of "$pg") && [ -n "$pg_address" ] || fail "Postgres $pg has no address on the kind network"
 note "Postgres $pg at $pg_address on the kind network: $(docker exec "$pg" postgres --version)"
@@ -310,10 +220,6 @@ note "NATS $nats ($nats_image) at $nats_address on the kind network"
 pass
 
 begin proof
-# The driver runs in a container on the kind network beside the node, its daemon and stand-ins on
-# that container's own address, which the pods reach. It reads the cluster through kind's internal
-# kubeconfig, its store by the Postgres container's name, and hands the pods the session database
-# and NATS by their addresses. Its output reaches the transcript and driver.log.
 driven=0
 (umask 077 && printf 'LEGION_E2E_STORE_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\nLEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\n' "$pg" "$pg_address" >"$work/driver.env")
 # shellcheck disable=SC2016 # expanded by the driver container's shell
@@ -350,7 +256,6 @@ for name in "${checks[@]}"; do
   pass
 done
 
-# The proof went through the broker: the older daemon registered the worker's session there.
 begin broker-registrations
 registrations=$(kind_broker_registrations)
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
