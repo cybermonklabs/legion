@@ -4,8 +4,8 @@ It must fail TestAPendingSessionStopsItsAbsenceRetirementsButNotItsWakesOrItsRet
 
 --- a/packages/envoy/internal/fanout/scan/routed.go
 +++ b/packages/envoy/internal/fanout/scan/routed.go
-@@ -232,10 +232,7 @@
- 		if !ok || st.Status != listenerwire.FanoutContextStatusRegistered || st.Revision != w.Revision {
+@@ -241,10 +241,7 @@ func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
+ 		if !p.core.RetirementOwed(w.Session, w.Context, w.Revision) {
  			continue
  		}
 -		if _, pending := p.pending[w.Session]; pending {
