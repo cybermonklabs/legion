@@ -608,8 +608,24 @@ test("slack_post to a person claims their direct message, and says so when it ca
     }
     const claims = [
       "notifications.slack.*.D00000000.message",
-      "notifications.slack.*.D00000000.thread.1700000000_000200.message",
+      "notifications.slack.*.D00000000.claim.1700000000_000200.1700000000_000200",
     ]
+    const older = ["000", "010", "020", "030", "040"].map(
+      (seconds) =>
+        `notifications.slack.*.D00000000.claim.1699999${seconds}_000000.1699999${seconds}_000000`,
+    )
+    const crowdedTopics = [...older]
+    const unfollowedTopics: string[] = []
+    const crowded: ChannelToolRuntime = {
+      ...runtime,
+      session: {
+        ...sessionWith(crowdedTopics),
+        unfollow: async (topics) => {
+          unfollowedTopics.push(...(topics ?? []))
+          return { removed: [...(topics ?? [])] }
+        },
+      },
+    }
 
     const posted = await executeEnvoyTool(runtime, "slack_post", {
       channel: "U00000000",
@@ -620,6 +636,10 @@ test("slack_post to a person claims their direct message, and says so when it ca
       text: "Ship ACME-12?",
     })
     const refused = await executeEnvoyTool(refusing, "slack_post", {
+      channel: "U00000000",
+      text: "Ship ACME-12?",
+    })
+    const cleaned = await executeEnvoyTool(crowded, "slack_post", {
       channel: "U00000000",
       text: "Ship ACME-12?",
     })
@@ -636,7 +656,14 @@ test("slack_post to a person claims their direct message, and says so when it ca
       ts: "1700000000.000200",
       claim_error: `the session does not follow ${claims.join(", ")}: the listener refused it, or the session is stopping`,
     })
-    expect(posts).toBe(3)
+    expect(cleaned).toEqual({
+      channel: "D00000000",
+      ts: "1700000000.000200",
+      claims,
+      dropped_claims: older.slice(0, 1),
+    })
+    expect(unfollowedTopics).toEqual(older.slice(0, 1))
+    expect(posts).toBe(4)
   } finally {
     slack?.stop(true)
     restore()

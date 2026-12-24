@@ -745,11 +745,10 @@ func (o *openedInterests) slackClaims(ctx context.Context, subject string) ([]co
 	if _, err := registry.CaughtUpInterest(ctx, subject); err != nil {
 		return nil, err
 	}
-	var rows []contracts.SlackClaimRow
-	for _, interest := range registry.MatchAllMachines(subject) {
-		if !interest.Stopped {
-			rows = append(rows, contracts.SlackClaimRow{SessionID: interest.SessionID, Topics: interest.Topics})
-		}
+	interests := registry.MatchAllMachines(subject)
+	rows := make([]contracts.SlackClaimRow, 0, len(interests))
+	for _, interest := range interests {
+		rows = append(rows, contracts.SlackClaimRow{SessionID: interest.SessionID, Topics: interest.Topics})
 	}
 	return rows, nil
 }

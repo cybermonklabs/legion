@@ -1,10 +1,11 @@
 kind: Added
 body: |-
   `slack_post` to a person's user id or a direct message channel claims that direct message for the
-  session: it follows `slackDirectMessageClaimTopics`, as `envoy_subscribe` does, so the listener
-  delivers the person's reply to the session's own subject. The answer adds `claims` with the
-  topics, or `claim_error` with the reason when the claim failed or the listener refused a topic;
-  the post stands either way.
+  session: it follows `slackDirectMessageClaimTopics`, as `envoy_subscribe` does, and unsubscribes
+  from its claims on that channel beyond the newest five. The listener delivers the person's reply
+  to the session's own subject. The answer adds `claims`, `dropped_claims` or
+  `claim_cleanup_error`, or `claim_error` when the claim failed or the listener refused a topic; the
+  post stands either way.
 time: 2026-12-24T18:42:32Z
 custom:
   Issue: INFRA-9936

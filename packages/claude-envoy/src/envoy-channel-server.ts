@@ -13,6 +13,7 @@ import {
   ROLE_TOPIC_PREFIX,
   SLACK_DIRECT_MESSAGE_CHANNEL_PATTERN,
   slackDirectMessageClaimTopics,
+  slackDirectMessageStaleClaims,
   zodSchemaApi,
 } from "@legion/contracts"
 import { forgetBrokerSession } from "@legion/envoy-client/broker-credential"
@@ -2516,12 +2517,20 @@ export async function executeEnvoyTool(
       if (registrationError !== undefined) return { ...result, claim_error: registrationError }
       const followed = runtime.session.topics()
       const unfollowed = topics.filter((topic) => !followed.includes(topic))
-      return unfollowed.length === 0
-        ? { ...result, claims: topics }
-        : {
-            ...result,
-            claim_error: `the session does not follow ${unfollowed.join(", ")}: the listener refused it, or the session is stopping`,
-          }
+      if (unfollowed.length > 0) {
+        return {
+          ...result,
+          claim_error: `the session does not follow ${unfollowed.join(", ")}: the listener refused it, or the session is stopping`,
+        }
+      }
+      const stale = slackDirectMessageStaleClaims(followed, posted.channel)
+      if (stale.length === 0) return { ...result, claims: topics }
+      const dropped = await runtime.session
+        .unfollow(stale)
+        .catch((error: unknown) => ({ removed: [], registrationError: messageFor(error) }))
+      return dropped.registrationError === undefined
+        ? { ...result, claims: topics, dropped_claims: dropped.removed }
+        : { ...result, claims: topics, claim_cleanup_error: dropped.registrationError }
     }
   }
 }

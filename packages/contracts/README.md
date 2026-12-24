@@ -357,7 +357,7 @@ The `slackThreadSubject` helper normalizes by replacing `.` with `_` (→ `12345
 | All threads in channel | `notifications.slack.T.C.thread.>` |
 | Notices of direct messages no session claimed | `notifications.slack.*.*.unclaimed` |
 
-`slackDirectMessageClaimTopics(channel, ts, threadTs)` names the topics `slack_post` follows after a post in a direct message: the listener reads them as the session's claim on the replies and publishes nothing on them.
+`slackDirectMessageClaimTopics(channel, ts, threadTs)` names the topics `slack_post` follows after a post in a direct message, `notifications.slack.*.{channel}.message` and `notifications.slack.*.{channel}.claim.{thread}.{post}`: the listener reads them as the session's claim on the replies and publishes nothing on them. `slackDirectMessageStaleClaims(followed, channel)` names the claims on that channel beyond the newest `SLACK_DIRECT_MESSAGE_CLAIMS_KEPT`, which `slack_post` unsubscribes from.
 
 ### Deduplication
 

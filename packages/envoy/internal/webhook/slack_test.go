@@ -223,7 +223,7 @@ func TestSlackHandlerDeliversAPersonsDirectMessageToTheSessionThatClaimsIt(t *te
 	own := `{"type":"event_callback","event_id":"EvDM2","team_id":"T01234567","event":{"type":"message","channel":"D01234567","channel_type":"im","user":"UAPPBOT01","bot_id":"B01234567","text":"Should I ship it?","ts":"1700000000.000100"}}`
 	channel := `{"type":"event_callback","event_id":"EvC1","team_id":"T01234567","event":{"type":"message","channel":"C01234567","channel_type":"channel","user":"U01234567","text":"hi","ts":"1700000000.000300"}}`
 	asker := []contracts.SlackClaimRow{{SessionID: "ses_asked", Topics: []string{
-		"notifications.slack.*.D01234567.message", "notifications.slack.*.D01234567.thread.1700000000_000100.message",
+		"notifications.slack.*.D01234567.message", "notifications.slack.*.D01234567.claim.1700000000_000100.1700000000_000100",
 	}}}
 	for _, tc := range []struct {
 		name       string

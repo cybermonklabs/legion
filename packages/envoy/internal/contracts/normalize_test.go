@@ -627,16 +627,18 @@ func TestSlackEnvelopesPublishNoDirectMessageOnASlackSubject(t *testing.T) {
 	}
 }
 
-func TestSlackDirectClaimGoesToTheThreadsPosterElseTheLatestPoster(t *testing.T) {
+func TestSlackDirectClaimGoesToTheLastPosterInTheThreadElseInTheDirectMessage(t *testing.T) {
 	t.Parallel()
 	const channel = "notifications.slack.*.D01234567.message"
-	marker := func(ts string) string { return "notifications.slack.*.D01234567.thread." + ts + ".message" }
+	claim := func(thread, post string) string {
+		return "notifications.slack.*.D01234567.claim." + thread + "." + post
+	}
 	rows := []SlackClaimRow{
-		{"ses_asked_first", []string{channel, marker("1700000000_000100")}},
-		{"ses_replied_in_its_thread", []string{channel, marker("1700000500_000000"), marker("1700000000_000100")}},
-		{"ses_posted_last", []string{channel, marker("1700001000_000000")}},
-		{"ses_other_person", []string{"notifications.slack.*.D09999999.message", "notifications.slack.*.D09999999.thread.1700002000_000000.message"}},
+		{"ses_asked", []string{channel, claim("1700000000_000100", "1700000000_000100"), claim("1700001000_000000", "1700001000_000000")}},
+		{"ses_answered_in_its_thread", []string{channel, claim("1700000000_000100", "1700000500_000000")}},
+		{"ses_other_person", []string{"notifications.slack.*.D09999999.message", "notifications.slack.*.D09999999.claim.1700002000_000000.1700002000_000000"}},
 		{"ses_every_slack_message", []string{"notifications.slack.>"}},
+		{"ses_posted_after_the_reply", []string{channel, claim("1700003000_000000", "1700003000_000000")}},
 	}
 	for _, tc := range []struct {
 		name   string
@@ -645,12 +647,14 @@ func TestSlackDirectClaimGoesToTheThreadsPosterElseTheLatestPoster(t *testing.T)
 		window time.Duration
 		want   string
 	}{
-		{"a top-level reply goes to the latest poster", map[string]any{"ts": "1700002000.000000"}, rows, SlackDirectClaimWindow, "ses_posted_last"},
-		{"a thread reply goes to the latest poster in that thread", map[string]any{"ts": "1700002000.000000", "thread_ts": "1700000000.000100"}, rows, SlackDirectClaimWindow, "ses_replied_in_its_thread"},
-		{"a reply in a thread no session posted in goes to the latest poster", map[string]any{"ts": "1700002000.000000", "thread_ts": "1700001500.000000"}, rows, SlackDirectClaimWindow, "ses_posted_last"},
-		{"a post older than the window claims nothing", map[string]any{"ts": "1700001000.000001"}, []SlackClaimRow{{"ses_old", []string{channel, marker("1700000000_000000")}}}, 1000 * time.Second, ""},
-		{"a session with no post in the channel claims nothing", map[string]any{"ts": "1700002000.000000"}, rows[3:], SlackDirectClaimWindow, ""},
-		{"equal posts go to the first session id", map[string]any{"ts": "1700002000.000000"}, []SlackClaimRow{{"ses_b", []string{marker("1700001000_000000")}}, {"ses_a", []string{marker("1700001000_000000")}}}, SlackDirectClaimWindow, "ses_a"},
+		{"a top-level reply goes to the last poster before it", map[string]any{"ts": "1700002000.000000"}, rows, SlackDirectClaimWindow, "ses_asked"},
+		{"a thread reply goes to the last poster in that thread", map[string]any{"ts": "1700002000.000000", "thread_ts": "1700000000.000100"}, rows, SlackDirectClaimWindow, "ses_answered_in_its_thread"},
+		{"a reply in a thread no session posted in goes to the last poster", map[string]any{"ts": "1700002000.000000", "thread_ts": "1700001500.000000"}, rows, SlackDirectClaimWindow, "ses_asked"},
+		{"a post older than the window claims nothing", map[string]any{"ts": "1700001000.000001"}, []SlackClaimRow{{"ses_old", []string{channel, claim("1700000000_000000", "1700000000_000000")}}}, 1000 * time.Second, ""},
+		{"a thread post older than the window claims nothing, whatever the session posted since", map[string]any{"ts": "1700002000.000000", "thread_ts": "1700000000.000100"},
+			[]SlackClaimRow{rows[1], {"ses_asked_since", []string{channel, claim("1700001900_000000", "1700001900_000000")}}}, 1000 * time.Second, "ses_asked_since"},
+		{"a session with no post in the channel before the reply claims nothing", map[string]any{"ts": "1700002000.000000"}, rows[2:], SlackDirectClaimWindow, ""},
+		{"equal posts go to the first session id", map[string]any{"ts": "1700002000.000000"}, []SlackClaimRow{{"ses_b", []string{claim("1700001000_000000", "1700001000_000000")}}, {"ses_a", []string{claim("1700001000_000000", "1700001000_000000")}}}, SlackDirectClaimWindow, "ses_a"},
 	} {
 		got, claimed := SlackDirectClaim(tc.rows, slackDirectMessageBody(tc.event), tc.window)
 		if got != tc.want || claimed != (tc.want != "") {

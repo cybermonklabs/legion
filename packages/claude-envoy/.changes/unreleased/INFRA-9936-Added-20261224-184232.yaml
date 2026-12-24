@@ -1,8 +1,9 @@
 kind: Added
 body: |-
   `slack_post` to a person's user id or a direct message channel claims that direct message for the
-  session by following `slackDirectMessageClaimTopics`, so the listener delivers the person's reply
-  to the session's own subject. The answer adds `claims` with the topics, or `claim_error` when the
+  session by following `slackDirectMessageClaimTopics`, and unfollows its claims on that channel
+  beyond the newest five, so the listener delivers the person's reply to the session's own subject.
+  The answer adds `claims`, `dropped_claims` or `claim_cleanup_error`, or `claim_error` when the
   follow failed or the session does not follow a topic after registering (the listener refused it);
   the post stands either way.
 time: 2026-12-24T18:42:32Z

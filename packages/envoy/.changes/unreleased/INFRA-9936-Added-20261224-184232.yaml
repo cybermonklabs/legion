@@ -3,14 +3,16 @@ body: |-
   The listener's Slack route delivers a person's direct message to the Legion app to one session, on
   that session's own subject. A message event in a direct message channel (`channel_type` `im`)
   goes on no Slack subject. A person's message goes, with its text and files, to
-  `notifications.agent.<session>` of the session that claims it: the session whose interest row
-  holds the latest `notifications.slack.*.<channel>.thread.<ts>.message` in the reply's thread, else
-  in the channel, no older than 72 hours, from a row the reaper has not stopped. With no claim, or
-  while the listener cannot tell, it publishes a notice without the text on
-  `notifications.slack.<team>.<channel>.unclaimed`, which a deployment hands to a controller role
-  through `ENVOY_ROLE_TOPICS`. The app's own posts, edits and deletions there publish nothing. The
-  Slack app manifest (`internal/intake/receiver/legion-app-manifest.yaml`) adds the `im:history`
-  bot scope, the `message.im` bot event and a Messages tab a person can write in.
+  `notifications.agent.<session>` of the session that claims it, read from the interest registry's
+  `notifications.slack.*.<channel>.claim.<thread>.<post>` topics, stopped sessions included: in a
+  thread, the session that posted last in that thread, else the session that posted last in the
+  direct message, counting a post only for a reply after it and within 72 hours of it. A stopped
+  Legion session is woken for it as for a direct message. With no claim, or while the listener cannot
+  tell, it publishes a notice without the text on `notifications.slack.<team>.<channel>.unclaimed`,
+  which a deployment hands to a controller role through `ENVOY_ROLE_TOPICS`. The app's own posts,
+  edits and deletions there publish nothing. The Slack app manifest
+  (`internal/intake/receiver/legion-app-manifest.yaml`) adds the `im:history` bot scope, the
+  `message.im` bot event and a Messages tab a person can write in.
 time: 2026-12-24T18:42:32Z
 custom:
   Issue: INFRA-9936

@@ -13,7 +13,7 @@ Read this when you subscribe to one of these sources or test its routing.
 
 - Reply in a thread with `slack_post`.
 
-- A `slack_post` to a person, by their user id or `D...` channel, claims their direct message for you for 72 hours: their reply comes to your own subject when it is in a thread you posted in, or when you posted there last.
+- A `slack_post` to a person, by their user id or `D...` channel, claims their direct message for you for 72 hours: their reply in that thread comes to your own subject when you posted there last, and so does a top-level reply when you posted in the direct message last. It wakes you if you have stopped.
   A `.unclaimed` notice names a direct message no session claimed, without its text: read it under `agent-secrets LEGION_SLACK_BOT_TOKEN` with `conversations.history` (`channel`, `latest` and `oldest` its `ts`, `inclusive=true`), or with `conversations.replies` (`channel`, `ts` its `thread_ts`) when it has a `thread_ts`, then answer with `slack_post`.
 
 ```text

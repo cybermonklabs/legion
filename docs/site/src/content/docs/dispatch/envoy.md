@@ -311,14 +311,17 @@ subscribes to the `message.im` bot event (its `im:history` scope), and its Messa
 not read-only, or Slack tells the person that sending messages to the app has been turned off.
 A `slack_post` to a person's user id or to a direct message channel (`D…`) claims that direct
 message for the posting session: the session follows `notifications.slack.*.<channel>.message` and
-`notifications.slack.*.<channel>.thread.<ts>.message`, with the ts of its own post and, for a reply
-in a thread, of that thread's root. The listener publishes nothing on those topics. It reads them
-from the interest registry as the session's claim, with no row the reaper has stopped and no ts
-older than 72 hours before the reply. A person's reply in a thread goes to the session with the
-latest claim in that thread; any other reply goes to the session with the latest claim in the
-channel. The listener publishes it, with its text and files, on that session's own subject,
-`notifications.agent.<session>`, which no other session reads, and a gone Legion session is woken
-for it as for a direct message. When no session claims the reply, or the listener cannot tell, as
+`notifications.slack.*.<channel>.claim.<thread>.<post>`, where `<post>` is its post's ts and
+`<thread>` the root ts of the thread it posted in, or its own ts for a new message. It keeps its five
+newest claims on each direct message and unsubscribes from older ones. The listener publishes nothing
+on those topics. It reads them from the interest registry as the session's claims, stopped sessions
+included, counting a post only for a reply that comes after it and within 72 hours of it. A person's
+reply in a thread goes to the session that posted last in that thread; any other reply, and a reply
+in a thread no session posted in within that window, goes to the session that posted last in the
+direct message. The listener publishes it, with its text and files, on that session's own subject,
+`notifications.agent.<session>`, which no other session reads, and a stopped Legion session is woken
+for it as for a direct message. A reply to a session whose issue has closed may sit unread on its
+subject. When no session claims the reply, or the listener cannot tell, as
 before its interest registry opens, it publishes a notice on
 `notifications.slack.<team>.<channel>.unclaimed`: the person, the channel, the `ts` and the
 `thread_ts`, and no text. A deployment hands those notices to a project's controller by naming

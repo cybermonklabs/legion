@@ -761,14 +761,16 @@ func SlackDirectClaim(rows []SlackClaimRow, body map[string]any, window time.Dur
 	since := replyAt - window.Microseconds()
 	var anyClaim, threadClaim slackClaim
 	for _, row := range rows {
-		latest, inThread := slackRowClaim(row.Topics, team, channel, thread)
-		if latest < since {
-			continue
-		}
-		claim := slackClaim{row.SessionID, latest}
-		anyClaim = anyClaim.later(claim)
-		if inThread {
-			threadClaim = threadClaim.later(claim)
+		for _, topic := range row.Topics {
+			posted, at, ok := slackClaimPost(topic, team, channel)
+			if !ok || at < since || at > replyAt {
+				continue
+			}
+			claim := slackClaim{row.SessionID, at}
+			anyClaim = anyClaim.later(claim)
+			if thread != "" && posted == thread {
+				threadClaim = threadClaim.later(claim)
+			}
 		}
 	}
 	for _, claim := range []slackClaim{threadClaim, anyClaim} {
@@ -819,22 +821,14 @@ func (c slackClaim) later(other slackClaim) slackClaim {
 	return c
 }
 
-func slackRowClaim(topics []string, team, channel, thread string) (latest int64, inThread bool) {
-	latest = -1
-	for _, topic := range topics {
-		tokens := strings.Split(topic, ".")
-		if len(tokens) != 7 || tokens[0] != "notifications" || tokens[1] != "slack" ||
-			(tokens[2] != "*" && tokens[2] != team) || tokens[3] != channel || tokens[4] != "thread" || tokens[6] != "message" {
-			continue
-		}
-		at, ok := slackMicros(tokens[5])
-		if !ok {
-			continue
-		}
-		latest = max(latest, at)
-		inThread = inThread || thread != "" && tokens[5] == thread
+func slackClaimPost(topic, team, channel string) (thread string, at int64, ok bool) {
+	tokens := strings.Split(topic, ".")
+	if len(tokens) != 7 || tokens[0] != "notifications" || tokens[1] != "slack" ||
+		(tokens[2] != "*" && tokens[2] != team) || tokens[3] != channel || tokens[4] != "claim" {
+		return "", 0, false
 	}
-	return latest, inThread
+	at, ok = slackMicros(tokens[6])
+	return tokens[5], at, ok
 }
 
 func slackMicros(ts string) (int64, bool) {

@@ -6775,6 +6775,7 @@ describe("envoy OMP extension", () => {
     if (tool === undefined) throw new Error("slack_post was not registered");
     return {
       tool,
+      tools: fixture.tools,
       posts,
       stop() {
         slack.stop(true);
@@ -6863,8 +6864,7 @@ describe("envoy OMP extension", () => {
 
       const claims = [
         "notifications.slack.*.D00000000.message",
-        "notifications.slack.*.D00000000.thread.1700000000_000200.message",
-        "notifications.slack.*.D00000000.thread.1700000000_000100.message",
+        "notifications.slack.*.D00000000.claim.1700000000_000100.1700000000_000200",
       ];
       expect(result.isError).not.toBe(true);
       expect(result.content[0]?.text).toBe(
@@ -6878,6 +6878,31 @@ describe("envoy OMP extension", () => {
       });
       for (const claim of claims) expect(natsState.controls.has(claim)).toBe(true);
       expect(rig.posts).toHaveLength(1);
+    } finally {
+      rig.stop();
+    }
+  });
+
+  test("slack_post to a person keeps only the newest claims on their direct message", async () => {
+    const rig = await slackPostRig({ ok: true, channel: "D00000000", ts: "1700000900.000000" });
+    try {
+      const subscribe = rig.tools.find((candidate) => candidate.name === "envoy_subscribe");
+      if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+      const older = ["100", "200", "300", "400", "500"].map(
+        (seconds) =>
+          `notifications.slack.*.D00000000.claim.1700000${seconds}_000000.1700000${seconds}_000000`
+      );
+      const otherPerson =
+        "notifications.slack.*.D09999999.claim.1700000000_000000.1700000000_000000";
+      await subscribe.execute("", { topics: [...older, otherPerson] });
+
+      const result = await rig.tool.execute("", { channel: "U00000000", text: "Ship ACME-12?" });
+
+      expect(result.details.dropped_claims).toEqual([older[0]]);
+      expect(natsState.controls.has(older[0] ?? "")).toBe(false);
+      for (const kept of [...older.slice(1), otherPerson]) {
+        expect(natsState.controls.has(kept)).toBe(true);
+      }
     } finally {
       rig.stop();
     }

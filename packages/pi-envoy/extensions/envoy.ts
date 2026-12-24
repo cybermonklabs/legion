@@ -42,6 +42,7 @@ import {
   SHELL_INPUT_CAPABILITY,
   SLACK_DIRECT_MESSAGE_CHANNEL_PATTERN,
   slackDirectMessageClaimTopics,
+  slackDirectMessageStaleClaims,
   slackTopicChannel,
   topicForms,
   topicNamesGithubKind,
@@ -7144,18 +7145,34 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             await execute(EnvoyToolOperation.subscribe, { topics }, context),
             topics
           );
-          return failure === undefined
-            ? toolSuccess(
-                `${said}; the person's reply in this direct message reaches this session`,
-                {
-                  ...details,
-                  claims: topics,
-                }
-              )
-            : toolSuccess(
-                `${said}; the person's reply in this direct message does not reach this session: ${failure}`,
-                { ...details, claim_error: failure }
-              );
+          if (failure !== undefined) {
+            return toolSuccess(
+              `${said}; the person's reply in this direct message does not reach this session: ${failure}`,
+              { ...details, claim_error: failure }
+            );
+          }
+          const held =
+            sessionID === "" && (await isSubagent(context))
+              ? subagentTopicTarget.topics.keys()
+              : followed;
+          const stale = slackDirectMessageStaleClaims(held, posted.channel);
+          let cleanup = {};
+          if (stale.length > 0) {
+            const dropped = await execute(
+              EnvoyToolOperation.unsubscribe,
+              { topics: stale },
+              context
+            );
+            const [first] = dropped.content;
+            cleanup =
+              dropped.isError === true
+                ? { claim_cleanup_error: first?.type === "text" ? first.text : stale.join(", ") }
+                : { dropped_claims: stale };
+          }
+          return toolSuccess(
+            `${said}; the person's reply in this direct message reaches this session`,
+            { ...details, claims: topics, ...cleanup }
+          );
         }
       }
     } catch (error) {
