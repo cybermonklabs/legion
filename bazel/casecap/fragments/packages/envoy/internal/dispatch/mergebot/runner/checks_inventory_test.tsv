@@ -1,5 +1,0 @@
-["TestAdmitsEvent"]	300
-["TestInventoryNamesAStaleEntry"]	300
-["TestInventoryNamesAnAddedStep"]	300
-["TestInventoryNamesAnEntryThatFailsTheGroupOnAStepThatContinues"]	300
-["TestRequiredChecksCoverEveryGroupRouteStep"]	300
