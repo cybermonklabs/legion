@@ -80,13 +80,13 @@ go_test(
         "seed_shapes_test.go",
         "seed_test.go",
         "seeded_times_test.go",
-        "stored_questions_test.go",
         "write_deliveries_lock_steps_test.go",
         "write_docs_lock_steps_test.go",
         "write_follower_lock_steps_test.go",
         "write_legion_test.go",
         "write_lock_steps_test.go",
         "write_object_nodes_lock_steps_test.go",
+        "write_stored_questions_test.go",
     ],
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
