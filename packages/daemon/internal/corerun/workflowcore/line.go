@@ -195,24 +195,17 @@ func (l line) lineSteps(project, issue string) ([]workflow.LineStep, error) {
 
 func (l line) state(issue record.Issue) workflow.TaskState {
 	if !l.planned {
-		switch {
-		case issue.OwnState == record.IssueDone:
+		switch issue.OwnState {
+		case record.IssueDone:
 			return workflow.TaskDone
-		case issue.OwnState == record.IssueVerifying:
+		case record.IssueVerifying:
 			return workflow.TaskVerifying
-		case issue.Hold != nil:
-			return workflow.TaskHeld
 		}
 		return workflow.TaskRunning
 	}
 	switch l.task.State {
-	case record.TaskHeld:
-		if l.task.HoldReason == record.HoldForChildren {
-			return workflow.TaskHeldForChildren
-		}
-		return workflow.TaskHeld
 	case record.TaskStopped:
-		return workflow.TaskHeld
+		return workflow.TaskStopped
 	case record.TaskPassed:
 		return workflow.TaskPassed
 	case record.TaskDone:
@@ -234,9 +227,6 @@ func (l line) at(issue record.Issue) int64 {
 		return l.place(l.task.Place)
 	}
 	stands := issue.Phase
-	if issue.Hold != nil {
-		stands = issue.Hold.From
-	}
 	for i, p := range l.phases {
 		if p == stands {
 			return int64(i + 1)

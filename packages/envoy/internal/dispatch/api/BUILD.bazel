@@ -20,6 +20,7 @@ go_library(
         "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/live",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
@@ -77,6 +78,7 @@ go_library(
         "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/issuelist",
+        "//packages/envoy/internal/dispatch/issuetree",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/legion/statetoken",
@@ -406,6 +408,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/lint/lockwaits",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -434,6 +437,7 @@ go_test(
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -561,7 +565,7 @@ go_test_part(
         "-test.run",
         anchored(APPEND_COST + [
             "TestAnEditPastTheDecodeCapAnswersOverHTTP",
-            "TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork",
+            "TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte",
         ]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
@@ -674,6 +678,24 @@ go_coverage_test_binary(
         "//:go_work",
     ],
     coverpkg = COUNTED_WALK_PACKAGES,
+)
+
+# keep
+go_test_part(
+    name = "api_source_guards_test",
+    size = "small",
+    of = "api_norace_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheLockFunctionsAreTheLockWaitsAnalyzersList",
+        ]),
+    ],
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
+    deadline = 60,
+    services = [],
+    shared = True,
+    tags = [],
 )
 
 # keep

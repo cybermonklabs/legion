@@ -77,7 +77,8 @@ bun_script_test(
     command = [
         "bun",
         "x",
-        "tsc",
+        "--no-install",
+        "tsgo",
         "--noEmit",
     ],
     data = _IMPORTED_TEST_FIXTURES + glob(["src/**/*.test.ts"]) + [

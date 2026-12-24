@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -179,7 +181,8 @@ func TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget(t 
 	const budget = 15 * time.Second
 	pool := isolatedOutboxPool(t)
 	handler := &slowFactHandler{delay: 20 * time.Millisecond, seen: map[intake.Fact]int{}}
-	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: quietLogger(), failed: make(chan error, 1), limits: replayLimits}
+	logged := &testlog.Buffer{}
+	w := &workflowRuntime{pool: pool, handlers: []intake.Handler{handler}, log: slog.New(slog.NewJSONHandler(logged, nil)), limits: replayLimits}
 	replayed := terminalClaims(t, "legion", 800)
 	failing := make([]supervise.Claim, 100)
 	for i := range failing {
@@ -210,10 +213,8 @@ func TestAReplayOfHundredsOfUnappliedFactsBesideLiveFailuresOutlastsItsBudget(t 
 	if took <= budget {
 		t.Fatalf("the replay took %s, within its budget of %s, so it proves nothing about outlasting it", took, budget)
 	}
-	select {
-	case err := <-w.failed:
-		t.Fatalf("a live failure failed to apply: %v", err)
-	default:
+	if unapplied := jsonLines(t, logged, terminalUnappliedLine); len(unapplied) != 0 {
+		t.Fatalf("live failures left unapplied: %+v", unapplied)
 	}
 	for _, c := range replayed {
 		var fact intake.Fact = intake.ClaimReady{Issue: c.Issue, Role: c.Role, Launch: c.Generation}

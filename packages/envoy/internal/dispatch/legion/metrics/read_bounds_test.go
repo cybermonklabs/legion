@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func pgTextArrayLiteral(values []string) string {
@@ -157,7 +158,11 @@ func writeReadBoundsBaseline(ctx context.Context, database *store.Store) error {
 			false,
 			$1::timestamptz + ((20 + s) * interval '1 minute')
 		from generate_series(1, 10) as s`, readBoundsBaseAt)
-	exec("analyze baseline", `analyze events, issue_sessions`)
+	if fillErr == nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events, issue_sessions`); err != nil {
+			fillErr = fmt.Errorf("analyze baseline: %w", err)
+		}
+	}
 	return fillErr
 }
 
@@ -306,7 +311,9 @@ func TestEachFactsReadReadsItsTablesThroughAnIndex(t *testing.T) {
 			$1::timestamptz + interval '30 minutes' + (g * interval '1 second')
 		from generate_series(1, 10000) as g`, readBoundsBaseAt)
 	exec("advance MEAS-3 last_seq", `update issues set last_seq = 10010 where key = 'MEAS-3'`)
-	exec("analyze after sibling growth", `analyze events, issue_sessions`)
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events, issue_sessions`); err != nil {
+		t.Fatalf("analyze after sibling growth: %v", err)
+	}
 
 	mainRun2 := explainMain("run2")
 	for _, spec := range specs {

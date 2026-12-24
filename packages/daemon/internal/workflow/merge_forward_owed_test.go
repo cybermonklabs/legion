@@ -215,11 +215,18 @@ func TestAMergersAskIsSentAgainAtTheReadyOfItsRetriedLaunch(t *testing.T) {
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 	asksDelivered(t, pool, 1)
-	heldByFailure(t, pool, readsAfter(2*time.Minute), "LEGION-208", claim.RoleMerger, "")
-	if got := issuePhase(t, pool); got != phase.Held {
-		t.Fatalf("after the merger's claim failed the issue is in %s, want held", got)
+	const key = "LEGION-208"
+	run := entryOf(t, pool, key, claim.RoleMerger)
+	if run.Claim == "" || run.Entry.Entry == 0 {
+		t.Fatalf("no current merger entry to retry: %+v", run)
 	}
-	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "go on"})
+	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.RestartPhase{Issue: key, Role: claim.RoleMerger, Claim: run.Claim})
+	if got := issuePhase(t, pool); got != phase.Merging {
+		t.Fatalf("the retry left the issue in %s, want merging", got)
+	}
+	if starts := roleStartsOf(t, pool, key, claim.RoleMerger); len(starts) != 1 || starts[0].Entry != run.Entry.Entry || !starts[0].ResendEntry {
+		t.Fatalf("the merger has starts %+v, want one retry of entry %d", starts, run.Entry.Entry)
+	}
 	if got := mergeForwardMessages(t, pool); len(got) != 0 {
 		t.Errorf("after the retry the merge-forward messages are %+v, want none: the retry's launch is not ready yet", got)
 	}

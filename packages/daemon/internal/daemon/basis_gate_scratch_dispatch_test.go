@@ -229,23 +229,6 @@ func (r *personHandoverRig) latestCatchUp(key string) record.Notice {
 	return caught[len(caught)-1]
 }
 
-func (r *personHandoverRig) restingMark(root, ancestor, event string) string {
-	r.t.Helper()
-	return fmt.Sprintf("%s:%d:%s:%s", root, r.record(root).Generation, ancestor, event)
-}
-
-func (r *personHandoverRig) restingTold(root, ancestor, event string) bool {
-	r.t.Helper()
-	return r.processed("resting-root-told", r.restingMark(root, ancestor, event))
-}
-
-func (r *personHandoverRig) toldResting(root, ancestor, event string) {
-	r.t.Helper()
-	if id := r.restingMark(root, ancestor, event); !r.processed("resting-root-told", id) {
-		r.t.Fatalf("the daemon recorded no resting-root notice %s to the architect of %s", id, ancestor)
-	}
-}
-
 func catchUpGate(t *testing.T, notice record.Notice) record.CatchUpGate {
 	t.Helper()
 	if notice.CatchUp == nil {
@@ -377,24 +360,12 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 			root.Key, caught, caught.Basis, c.rootVersion, c.approval.Version, parent.Key)
 	}
 
-	told := 1
-	if c.parentLive {
-		resting := r.notices(parent.Key, "resting-root")
-		if len(resting) != 1 || resting[0].Version != c.approval.Version || resting[0].Ref != "dispatch://"+parent.Key+"/spec" {
-			t.Fatalf("the resting-root notices to %s's architect = %+v, want one on version %d of dispatch://%s/spec", parent.Key, resting, c.approval.Version, parent.Key)
-		}
-		r.toldResting(root.Key, parent.Key, "opened")
-	} else {
-		told = 0
+	if !c.parentLive {
 		r.untoldAtTheLink(root, parent)
-		if resting := r.notices(parent.Key, "resting-root"); len(resting) != 0 {
-			t.Fatalf("the daemon queued resting-root notices %+v on %s, which it records in no live tree; want none", resting, parent.Key)
-		}
 		r.handovers.hold(parent.Key, 1)
 		parentGrant := r.admit(parent.Key)
 		started := r.heldStartTask(parent.Key)
-		t.Logf("%s rested on %s while it was on the backlog with no resting-root row, and %s's architect holds its start task %s of generation %d",
-			root.Key, parent.Key, parent.Key, started.ID, started.Generation)
+		t.Logf("%s's architect holds its own start task %s of generation %d", parent.Key, started.ID, started.Generation)
 		r.registerApprovedGate(parent.Key, parent.PrimaryArtifactID, c.approval.Version, parentGrant)
 	}
 	r.ready(parent.Key)
@@ -404,11 +375,6 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 		t.Fatalf("the catch-up of %s's architect lists %+v, want %s, in the workflow at admitted, among the issues it owns", parent.Key, parentCaught.CatchUp, parent.Key)
 	}
 	r.restsOn(parent.Key, root.Key, phase.Planning)
-	if standing := r.record(parent.Key).Phase; standing != phase.Admitted {
-		t.Fatalf("%s stands at %s while %s is open, want admitted: its first phase waits for its open child", parent.Key, standing, root.Key)
-	}
-	t.Logf("%s's architect was told %d time(s) that %s rests on it, its catch-up lists %s in the workflow while the record names %s resting on it, and %s waits at admitted while %s is open",
-		parent.Key, told, root.Key, parent.Key, root.Key, parent.Key, root.Key)
 
 	r.approvedByNobody(root, parent, c.ownApproval, state)
 	if c.whileOpen != nil {
@@ -416,17 +382,13 @@ func (r *personHandoverRig) readAncestorOpening(c ancestorOpening) {
 	}
 
 	r.setStatus(root.Key, "done")
-	testwait.Eventually(t, "the daemon to tell the architect of "+parent.Key+" that "+root.Key+" is done", func() bool {
-		return len(r.notices(parent.Key, "resting-root")) > told
+	testwait.Eventually(t, "the daemon to record "+root.Key+" as done", func() bool {
+		return r.record(root.Key).Status == record.DoneStatus
 	})
-	if resting := r.notices(parent.Key, "resting-root"); len(resting) != told+1 || resting[told].Ref != "dispatch://"+parent.Key+"/spec" {
-		t.Fatalf("the resting-root notices to %s's architect = %+v, want %d, the last on dispatch://%s/spec", parent.Key, resting, told+1, parent.Key)
-	}
-	r.toldResting(root.Key, parent.Key, "closed")
 	settled(t, r.d, "start the first phase of "+parent.Key+" once "+root.Key+" is done", func(s api.State) bool {
 		return s.Issues[parent.Key].Phase == phase.Planning
 	})
-	t.Logf("%s is done, %s's architect was told so, and %s plans", root.Key, parent.Key, parent.Key)
+	t.Logf("%s is done and %s plans", root.Key, parent.Key)
 }
 
 func (r *personHandoverRig) approvedByNobody(root, parent scratchIssue, ownApproval int, state api.State) {

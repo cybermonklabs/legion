@@ -80,11 +80,12 @@ func projectKeyProblem(field, value string) string {
 
 // ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token against the
 // issuer its iss names among those Dispatch trusts, and answers the name DISPATCH_OIDC_ISSUER gives
-// that issuer, empty for its one bare issuer URL, with the token's claims. *oidc.VerifierSet is the
-// one Dispatch serves with: until a token's issuer is discovered its Verify fails with an error
-// matching oidc.ErrIssuerUnavailable.
+// that issuer, empty for its one bare issuer URL, with the token's claims, decoding the verified
+// payload into each of into as well. *oidc.VerifierSet is the one Dispatch serves with: until a
+// token's issuer is discovered its VerifyClaims fails with an error matching
+// oidc.ErrIssuerUnavailable.
 type ServiceTokenVerifier interface {
-	Verify(ctx context.Context, raw string) (issuer string, claims oidc.Claims, err error)
+	VerifyClaims(ctx context.Context, raw string, into ...any) (issuer string, claims oidc.Claims, err error)
 }
 
 // AgentPublisher is what a person's targeted message is queued through when no store of the
@@ -406,6 +407,10 @@ type Deps struct {
 	// Metrics is the process's registry, which register adds the API's own gauges and counters
 	// to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
+	// Shares is the process's ledger of each caller's database time (accesslog.Shares), which
+	// every access line this package writes charges: the table's routes (routeHandler), the
+	// document socket and the live socket. Nil charges nothing, as this package's tests run.
+	Shares *accesslog.Shares
 	// AnswersLatency times each answers read this process serves, GET
 	// /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike
 	// (sessionAnswersRoute, sessionAnswersV2Route), from the moment it enters the route's handler
@@ -723,6 +728,8 @@ type DepsInput struct {
 	DispatchChecks cievents.DispatchChecks
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
+	// Shares is the process's ledger of each caller's database time; see Deps.Shares.
+	Shares *accesslog.Shares
 	// AnswersLatency times the answers reads for the keyword fill's pause; see
 	// Deps.AnswersLatency.
 	AnswersLatency *sessionanswers.Latency
@@ -897,6 +904,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
 		DispatchChecks:               input.DispatchChecks,
 		Metrics:                      input.Metrics,
+		Shares:                       input.Shares,
 		AnswersLatency:               input.AnswersLatency,
 		DashboardEntry:               input.DashboardEntry,
 		BuildCommit:                  input.BuildCommit,
@@ -1599,7 +1607,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// one clock.
 		served = timedAnswersReads(s.deps.AnswersLatency, served)
 	}
-	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger)
+	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger, s.deps.Shares)
 	// Just outside the access-log line, so the request's time on authentication is observed as
 	// its line is written, once, however many layers inside resolved its caller (timeAuth).
 	served = s.timeAuth(served)
@@ -1834,7 +1842,7 @@ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewerOf, s.writeAuthenticationError,
 			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
-		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger)
+		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
 }
 
 // liveUpgradeResolvedKey carries, on a live socket's request, the channel serveLiveSocket closes
@@ -2344,7 +2352,11 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		if actor.Owner == nil {
 			return model.Actor{}, false, errorf(apicode.Unauthorized, "invalid bearer token")
 		}
-		accesslog.Note(r.Context(), accesslog.KindToken, *actor.Owner)
+		var tokenID string
+		if actor.Credential != nil {
+			tokenID = actor.Credential.TokenID
+		}
+		accesslog.NoteToken(r.Context(), accesslog.KindToken, *actor.Owner, tokenID)
 		return actor, false, nil
 	}
 	// What is left is credentialSignIn: no Authorization header, or a blank one.
@@ -2418,6 +2430,36 @@ var (
 	personCredential         = &model.Credential{Scopes: model.Scopes}
 )
 
+// serviceTokenClaims are the verified claims beyond oidc.Claims read from a Kubernetes projected
+// service-account token to key its database-time charge: its jti, else the bound pod's uid
+// under kubernetes.io.
+type serviceTokenClaims struct {
+	JTI        string `json:"jti"`
+	Kubernetes struct {
+		Pod struct {
+			UID string `json:"uid"`
+		} `json:"pod"`
+	} `json:"kubernetes.io"`
+}
+
+// tokenID is the token's own key for database-time charging: its verified jti, else its bound
+// pod's uid, or "" when the token carries neither.
+func (c serviceTokenClaims) tokenID() string {
+	return cmp.Or(strings.TrimSpace(c.JTI), strings.TrimSpace(c.Kubernetes.Pod.UID))
+}
+
+// verifyServiceToken verifies raw with verifier and reads its registered and Kubernetes projected
+// token claims from the verified payload, with the name of the issuer that took it
+// (ServiceTokenVerifier).
+func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw string) (string, oidc.Claims, serviceTokenClaims, error) {
+	var extra serviceTokenClaims
+	issuer, claims, err := verifier.VerifyClaims(ctx, raw, &extra)
+	if err != nil {
+		return "", oidc.Claims{}, serviceTokenClaims{}, err
+	}
+	return issuer, claims, extra, nil
+}
+
 // serviceTokenActor authenticates a JWT-shaped bearer as a Kubernetes pod's
 // projected service-account token. A rejected token is a 401 of its own: it
 // never falls through to the personal-token lookup, so OIDC_TOKEN_INVALID tells
@@ -2429,7 +2471,7 @@ var (
 // subject alone, so a named issuer's token must match a listed issuer and subject even when the
 // lists are empty: two trusted clusters can run accounts of one name.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
-	issuer, claims, err := s.deps.OIDC.Verify(r.Context(), token)
+	issuer, claims, extra, err := verifyServiceToken(r.Context(), s.deps.OIDC, token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		return model.Actor{}, false, errorf(apicode.OIDCIssuerUnavailable,
 			"the service-account token issuer cannot be reached; try again in a minute")
@@ -2444,7 +2486,7 @@ func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, 
 		return model.Actor{}, false, errorf(apicode.OIDCTokenInvalid,
 			"service-account token rejected (%s)", reason)
 	}
-	accesslog.Note(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject))
+	accesslog.NoteToken(r.Context(), accesslog.KindService, serviceCaller(issuer, claims.Subject), extra.tokenID())
 	lists := s.serviceSubjectLists()
 	if !servesServiceToken(r.Context(), lists[:], issuer, claims.Subject) {
 		return model.Actor{}, false, errServiceTokenOffItsRoute

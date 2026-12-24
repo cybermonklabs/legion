@@ -246,21 +246,20 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 }
 
 var silencedTree = map[record.HeldReason]bool{
-	record.HeldRootMergeRead:       true,
-	record.HeldTreeClosed:          false,
-	record.HeldTreeParked:          false,
-	record.HeldLabelOff:            false,
-	record.HeldAncestry:            false,
-	record.HeldRootAwaitingPerson:  true,
-	record.HeldDesignGate:          true,
-	record.HeldDispatchBlocker:     true,
-	record.HeldChildrenFirst:       true,
-	record.HeldAwaitingChildren:    true,
-	record.HeldChildrenBeforeRetro: false,
-	record.HeldTaskStopped:         false,
-	record.HeldCloseWaits:          true,
-	record.HeldAtWork:              false,
-	record.HeldUnclassified:        false,
+	record.HeldRootMergeRead:      true,
+	record.HeldTreeClosed:         false,
+	record.HeldTreeParked:         false,
+	record.HeldLabelOff:           false,
+	record.HeldAncestry:           false,
+	record.HeldRootAwaitingPerson: true,
+	record.HeldDesignGate:         true,
+	record.HeldDispatchBlocker:    true,
+	record.HeldChildrenFirst:      true,
+	record.HeldAwaitingChildren:   true,
+	record.HeldTaskStopped:        false,
+	record.HeldCloseWaits:         true,
+	record.HeldAtWork:             false,
+	record.HeldUnclassified:       false,
 }
 
 func silences(word record.HeldReason) bool { return silencedTree[word] }

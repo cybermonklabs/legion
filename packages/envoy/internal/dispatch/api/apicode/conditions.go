@@ -102,6 +102,12 @@ var (
 )
 
 var (
+	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
+	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
+	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
+)
+
+var (
 	PodViewNotConfigured = Condition{"pod view project configured without pod locations"}
 	PodSeriesUnreadable  = Condition{"pods' series unreadable in Cloud Monitoring"}
 )
