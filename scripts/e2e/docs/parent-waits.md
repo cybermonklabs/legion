@@ -37,7 +37,8 @@ the script starts none.
 The DSN's host must be loopback: `prerequisites` refuses one that is not with exit 2, before the driver is built and before the broker starts.
 Each of the nineteen runs gets a fresh broker and JetStream store, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
 The script builds one `-tags e2e` test binary and hands it to all nineteen runs through `live_daemon_proof`'s `DRIVER` argument.
-Bazel runs each of the eight parts as a test of its own, `//scripts:parent_waits_<part>_test` with `-` as `_` (`scripts/e2e/lib/proofs.bzl`'s `PARENT_WAITS_PARTS`), each small with a 60-second deadline.
+Bazel runs each of the nine parts as a test of its own, `//scripts:parent_waits_<part>_test` with `-` as `_` (`scripts/e2e/lib/proofs.bzl`'s `PARENT_WAITS_PARTS`), each small with a 60-second deadline.
+`testing-echoes` runs the three echo-ordering cases that do not restart a daemon; `restart-late-testing-echo` runs the late echo across a restart on its own.
 Each of those tests sets `PARENT_WAITS_DECLARED_PARTS` to that list, and the script exits 2 when it differs from the script's own parts, so a part added to one list and not the other fails every part's test.
 `bash scripts/e2e/parent-waits.sh --list-parts` lists the parts; pass one name as the sole argument to run that part by hand.
 `TestParentWaitsLive` runs the four-step released-child case.
@@ -172,7 +173,9 @@ Its child assertion requires done, unchanged generation, and testing observed at
 The done write and its echo follow, with the same parent checks afterwards.
 
 The retry case answers the boot's first child-history read at `after=1` with HTTP 503.
-The boot leaves C out and records its retry obligation; the actual refresher then reads the listing and history successfully while C is still verifying and the unrelated delivery remains held.
+The boot leaves C out and records its retry obligation.
+Once the unrelated delivery is held, the test waits for the refresher to arm its first retry and advances only the refresher's clock to that deadline.
+The actual retry then reads the listing and history successfully while C is still verifying and the unrelated delivery remains held.
 The admission-held log, the retry's successful post-commit log and at least two child-history HTTP requests establish that this is the retry's prepared snapshot.
 The close and release ordering is otherwise identical to the boot case.
 The request-count assertion follows the child outcome and `parentKeeps`, so a source gate that skips the read can still reach its close/release failure rather than stop on instrumentation.
@@ -188,10 +191,12 @@ The `retry-after-close-person` and `retry-after-close-echo` runs restart while C
 The daemon's testing at 2 is in HTTP history alone, and the person run also retains a genuine user's `in_progress` at 3 and `testing` at 4 there; the listing shows C at the last of them.
 No unrelated delivery is held: the stopped consumer stands caught up (`dispatchCaughtUp`), so the retry's listing applies rather than waiting for the consumer.
 The test's HTTP server answers C's history read at `after=1` with HTTP 503 `DATABASE_UNAVAILABLE` until the test restores it.
-The boot logs its server-error line for C, leaves C out of admission and owes C the retry after the boot, whose first pass runs 30 seconds after the refresher starts.
-Only after that line does the test release C's close read.
+The boot logs its server-error line for C, leaves C out of admission and owes C a retry.
+The retry uses the production 30-second delay on the same test-controlled refresher clock as `held-retry-listing`, without waiting for wall time.
+The test waits for the boot's error line before releasing C's close read.
 The done-write barrier then proves the real checks close committed before that first pass: C is done on checks at generation 1, still showing `retro` at 1, Dispatch has not received done, and the daemon has logged no retry pass's post-commit line.
-The test then restores the history read and waits for the first retry pass's post-commit line, not for C's sequence, a second history read or the parent's hold.
+The test then restores the history read, waits for the refresher to arm the retry and advances its clock to the deadline.
+It waits for the first retry pass's post-commit line, not for C's sequence, a second history read or the parent's hold.
 The done write stays held through the outcome assertions, because the stand-in would list C as done at the listing's sequence once it lands.
 The close moved no applied sequence, so the retry still owes C its read, and C's preparation reads its history as a committed done/done record's does.
 In the person run, the outcome assertion starting `the retry after the checks close did not apply the person's testing round trip` requires `testing` at 4 at unchanged generation 1, and a real admission pass must then hold R on C.

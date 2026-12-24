@@ -133,6 +133,7 @@ _DEADLINES = {"large": 840, "medium": 280, "small": 60}
 PARENT_WAITS_PARTS = [
     "released-and-closed",
     "testing-echoes",
+    "restart-late-testing-echo",
     "restart-histories",
     "held-boot",
     "held-retry",

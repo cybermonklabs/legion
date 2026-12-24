@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-parts=(released-and-closed testing-echoes restart-histories held-boot held-retry retry-person retry-echo mirror-reads)
+parts=(released-and-closed testing-echoes restart-late-testing-echo restart-histories held-boot held-retry retry-person retry-echo mirror-reads)
 part=${1:-}
 if [[ $# -eq 1 && $part == --list-parts ]]; then
   printf '%s\n' "${parts[@]}"
@@ -80,7 +80,7 @@ parent_case testing-echoes testing-echo-before-close 'testing echo before close'
 parent_case testing-echoes late-testing-echo 'late testing echo' parent-waits-late-echo TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive
 parent_case testing-echoes reopen-before-close-echo 'reopen before close echo' parent-waits-reopen TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive
 parent_case released-and-closed closed-root-child 'closed root child' parent-waits-root-child TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive
-parent_case testing-echoes restart-late-testing-echo 'restart late testing echo' parent-waits-restart-echo TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive
+parent_case restart-late-testing-echo restart-late-testing-echo 'restart late testing echo' parent-waits-restart-echo TestARestartBeforeTheLateTestingEchoKeepsTheParentsTaskLive
 parent_case restart-histories restart-caught-up-listing 'restart caught up listing' parent-waits-restart-listing TestACaughtUpRestartListingOfTheDaemonsTestingKeepsTheParentsTaskLive
 parent_case restart-histories restart-person-move 'restart person move' parent-waits-restart-person TestACaughtUpRestartListingOfAPersonsMoveHoldsTheParentLive
 parent_case restart-histories restart-person-roundtrip 'restart person round trip' parent-waits-restart-person-roundtrip TestACaughtUpRestartListingOfAPersonsRoundTripHoldsTheParentLive
