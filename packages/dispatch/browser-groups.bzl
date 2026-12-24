@@ -1007,6 +1007,7 @@ BROWSER_SPLIT_SPECS = {
         "shards": [
             2188,
             2189,
+            2190,
         ],
     },
     "e2e/scroll-box-names.e2e.ts": {
@@ -1014,6 +1015,7 @@ BROWSER_SPLIT_SPECS = {
         "shards": [
             2186,
             2187,
+            2191,
         ],
     },
     "e2e/table-controls-interactions.e2e.ts": {
