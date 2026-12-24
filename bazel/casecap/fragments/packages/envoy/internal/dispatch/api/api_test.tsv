@@ -384,7 +384,6 @@
 ["TestAFastBrowserClockNeitherHidesNorUncountsTheNextReply"]	300
 ["TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute"]	300
 ["TestAFencedWriteAfterAStepWriteLands"]	300
-["TestAFetchTheCutInterruptedIsNotKept"]	300
 ["TestAFileMissingAtACommitIsReadOnceAndEveryOtherMissIsReadAgain"]	300
 ["TestAFileNamedDecisionsMdOnAnIssueIsRefusedBeforeItsObjectIsWritten"]	300
 ["TestAFileReadItsClientClosedIsLoggedAs499"]	300
@@ -906,7 +905,6 @@
 ["TestAReadAtACutCountsAgainACountStampedByAnotherRule"]	300
 ["TestAReadAtACutGivesTheDocumentAsItStood"]	300
 ["TestAReadAtAnotherRepositorysHeadIsNotDerivedThere"]	300
-["TestAReadCutShortKeepsWhatItFetchedForEveryProcess"]	300
 ["TestAReadInsideAReadOnlyTransactionStoresNoTree"]	300
 ["TestAReadMarkDeletesTheRowsOfRepliesItPasses"]	300
 ["TestAReadMarkRunsOnlyAsThePersonWhoPressedIt"]	300
@@ -1124,7 +1122,6 @@
 ["TestAResultsDryRunAnswersOneLineUnderBothVersions"]	300
 ["TestAResultsDryRunAnswersTheLineAndRecordsNothing"]	300
 ["TestAResultsDryRunJudgesALinkedCommitAsTheRecordDoes"]	300
-["TestAResultsReadAsksGitHubNothingOnceItsCallerHasGone"]	300
 ["TestAResultsReadReadsThroughNeitherAnUnseenRepositoryNorAKnownHead"]	300
 ["TestAResultsReadUsesItsOwnAnswerWhenTheStoreFails"]	300
 ["TestAResultsTokenOfAPrivateProjectWritesItsResultsByItsList"]	300
@@ -2207,7 +2204,6 @@
 ["TestCallerTextThatIsNotUTF8IsRefused"]	300
 ["TestCancelledBranchApplicationDiscardsACompletedFetch"]	300
 ["TestCancelledClaimedDiscoveryReleasesTheClaimImmediately"]	300
-["TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers"]	300
 ["TestChangingBlockAskReplacesTheAnswerItsTextAnswers"]	300
 ["TestCheckBranchesSchemaServesNamesAndRefusesInvalidValues"]	300
 ["TestCheckRepositoryApplicabilityRoundTrips"]	300
