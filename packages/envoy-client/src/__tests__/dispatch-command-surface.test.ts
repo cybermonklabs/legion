@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
@@ -64,6 +65,28 @@ afterAll(() => {
 });
 
 const config = { url: "http://dispatch.test", credential: bearerCredential("secret") };
+
+const makeWorkDirectory = temporaryDirectories("dispatch-work-surface");
+const WORK_PATH = "/api/v2/issues/CORE-1/work-record";
+const WORK_READ = { run_epoch: 1, mode_epoch: 1, expected_record_revision: 4 };
+const WORK_FILES: Readonly<Record<string, unknown>> = {
+  "decision.json": { ...WORK_READ, obligation_ids: [], actions: [] },
+  "delivery.json": {
+    ...WORK_READ,
+    verification_version: 2,
+    delivers: "repository",
+    pull_requests: [{ repo: "acme/widgets", number: 12, task_id: "compile" }],
+  },
+};
+
+function workFixture(tool: string): { readonly cwd: string; readonly env: Record<string, string> } {
+  if (!tool.startsWith("dispatch_work_")) return { cwd: "/workspace", env: {} };
+  const cwd = makeWorkDirectory();
+  for (const [file, body] of Object.entries(WORK_FILES)) {
+    writeFileSync(path.join(cwd, file), JSON.stringify(body));
+  }
+  return { cwd, env: { DISPATCH_STATE_DIR: cwd } };
+}
 
 const exec: ExecFn = async (file, args) => {
   if (file === "jj" && args.join(" ") === "git remote list") {
@@ -155,6 +178,34 @@ function answerFor(
       return response({ deploy: deployBody() }, 201);
     case "GET /api/v1/deploys":
       return response({ repo: "acme/widgets", deploys: [deployBody()] });
+    case `GET ${WORK_PATH}`:
+      return response({
+        issue_key: "CORE-1",
+        revision: 9,
+        run_epoch: 1,
+        mode: "a2",
+        mode_epoch: 1,
+        record_revision: 4,
+        custodian: SESSION,
+        decisions: [],
+        session_requests: [],
+        reports: [],
+        obligations: [],
+        delivery_set: null,
+        finalized: [],
+        close_basis: null,
+      });
+    case `POST ${WORK_PATH}/decisions`:
+    case `PUT ${WORK_PATH}/delivery-set`:
+      return response({
+        request_id: UUID,
+        request_kind: method === "PUT" ? "delivery_set" : "work_decision",
+        answer: "committed",
+        reason: null,
+        current_revision: 10,
+        record_revision: 5,
+        result: method === "PUT" ? { verification_version: 2 } : { decision_id: UUID, actions: [] },
+      });
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
     case "GET /api/v2/merge-bot/shadow":
@@ -645,6 +696,7 @@ test("every write reports recipients", async () => {
           !pathname.includes("/markdown/") &&
           !pathname.endsWith("/related") &&
           !pathname.endsWith("/delivery-rank") &&
+          !pathname.startsWith(`${WORK_PATH}/`) &&
           !pathname.endsWith("/dry-run");
         if (!records) return answer;
         storesWork = true;
@@ -663,11 +715,10 @@ test("every write reports recipients", async () => {
       const result = await executeDispatchTool({
         tool: call.tool,
         args: call.args,
-        cwd: "/workspace",
+        ...workFixture(call.tool),
         host: "omp",
         sessionId: SESSION,
         config,
-        env: {},
         exec,
         fetchImpl: fetchImpl as typeof fetch,
         writeRetry: writeRetry(),
@@ -710,12 +761,11 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
   const run = await executeDispatchTool({
     tool,
     args,
-    cwd: "/workspace",
+    ...workFixture(tool),
     host: "omp",
     sessionId: SESSION,
     sessionTitle: "Record the command surface",
     config,
-    env: {},
     exec,
     fetchImpl: fetchImpl as typeof fetch,
     writeRetry: writeRetry(),

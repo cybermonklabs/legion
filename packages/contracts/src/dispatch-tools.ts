@@ -636,6 +636,8 @@ const READ_MESSAGE_RULE =
   "message stands alone: it names the conversation, so name no issue, project, artifact, or ref with it.";
 const READ_HISTORY_RULE =
   "history reads each body an edit or the delete of one post replaced, so it needs a ref naming one comment or one issue message: message stands alone and names a whole conversation, which keeps no history of its own.";
+const READ_JSON_RULE =
+  "json prints one issue's record, so it needs issue and no project, artifact, ref, message, events or all_events.";
 
 const DISPATCH_OWNER_RULES: readonly string[] = [
   DOCUMENT_OWNER_RULE,
@@ -652,12 +654,25 @@ function readProblem(value: unknown): string | undefined {
     readonly artifact?: unknown;
     readonly ref?: unknown;
     readonly history?: unknown;
+    readonly json?: unknown;
+    readonly events?: unknown;
+    readonly all_events?: unknown;
   };
   const historyKept = input.history !== true || typeof input.ref === "string";
+  const jsonKept =
+    input.json !== true ||
+    (typeof input.issue === "string" &&
+      input.project === undefined &&
+      input.artifact === undefined &&
+      input.ref === undefined &&
+      input.message === undefined &&
+      input.events === undefined &&
+      input.all_events !== true);
   if (typeof input.message !== "string") {
     return brokenParts([
       [readOwner.check(value), READ_OWNER_RULE],
       [historyKept, READ_HISTORY_RULE],
+      [jsonKept, READ_JSON_RULE],
     ]);
   }
   const alone =
@@ -668,15 +683,39 @@ function readProblem(value: unknown): string | undefined {
   return brokenParts([
     [alone, READ_MESSAGE_RULE],
     [historyKept, READ_HISTORY_RULE],
+    [jsonKept, READ_JSON_RULE],
   ]);
 }
 
+const READ_RULES = `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE} ${READ_JSON_RULE}`;
+
 const readValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => readProblem(value) === undefined,
-  message: `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
-  refusal: (value) =>
-    readProblem(value) ?? `${READ_OWNER_RULE} ${READ_MESSAGE_RULE} ${READ_HISTORY_RULE}`,
+  message: READ_RULES,
+  refusal: (value) => readProblem(value) ?? READ_RULES,
 };
+
+const REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const REQUEST_ID_RULE = "request_id is a lowercase UUID, such as the one an earlier call printed.";
+
+const requestIdValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => {
+    const { request_id } = value as { readonly request_id?: unknown };
+    return (
+      request_id === undefined ||
+      (typeof request_id === "string" && REQUEST_ID_PATTERN.test(request_id))
+    );
+  },
+  message: REQUEST_ID_RULE,
+};
+
+const WORK_REQUEST_ANSWER =
+  "It prints Dispatch's answer as JSON: request_id, request_kind, answer (committed or refused), reason, current_revision, record_revision and result. " +
+  "A refused answer exits 1, and its reason names why.";
+
+const WORK_REQUEST_ID =
+  "The request id is the Idempotency-Key: a new UUID unless request_id names one. If no answer arrives, the error prints the request id; " +
+  "the same call with that request_id gets the answer Dispatch stored, and a changed body under it is refused with KEY_REUSED.";
 
 const COMPONENTS_RULE = "components mode explicit names ids, and mode none names a reason.";
 
@@ -3038,6 +3077,12 @@ export const dispatchToolSpecs = [
       OWNER_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
+      json: z
+        .boolean()
+        .describe(
+          "Print the issue's record as JSON, with its run_epoch, mode and mode_epoch, and without its event log. Use it with issue alone."
+        )
+        .optional(),
       project: z.string().describe("Project key owning the document.").optional(),
       artifact: z
         .string()
@@ -3434,6 +3479,83 @@ export const dispatchToolSpecs = [
         )
         .optional(),
     }),
+  },
+  {
+    name: "dispatch_work_read",
+    example: { issue: "CORE-1" },
+    description:
+      "Print an issue's work record as JSON: the issue revision, run_epoch, mode, mode_epoch, record_revision, " +
+      "custodian, decisions, session requests, reports, obligations, delivery set, finalized pull requests and close basis. " +
+      "A decision, a delivery set and a close each name the epochs and the record revision they read here.",
+    arguments: (z) => ({ issue: z.string().describe("Issue key, such as CORE-1.") }),
+    strict: true,
+  },
+  {
+    name: "dispatch_work_decide",
+    example: { issue: "CORE-1", file: "decision.json" },
+    description:
+      "Send one architect decision on an A2 issue's work record. The file holds the decision as JSON: run_epoch, " +
+      "mode_epoch and expected_record_revision from dispatch work read, the obligation_ids it decides, and its actions " +
+      "(session_request or close). The command sends the file unchanged. " +
+      `${WORK_REQUEST_ANSWER} ${WORK_REQUEST_ID}`,
+    arguments: (z) => ({
+      issue: z.string().describe("Issue key, such as CORE-1."),
+      file: z.string().describe("Path to the decision JSON; - reads the dispatch command's stdin."),
+      request_id: z
+        .string()
+        .describe(
+          "The request id, a lowercase UUID; give the one an earlier call printed to send that request again."
+        )
+        .optional(),
+    }),
+    validation: requestIdValidation,
+    strict: true,
+  },
+  {
+    name: "dispatch_work_delivery_set",
+    example: { issue: "CORE-1", file: "delivery.json" },
+    description:
+      "Set an A2 issue's complete delivery set. The file holds it as JSON: run_epoch, mode_epoch and " +
+      "expected_record_revision from dispatch work read, verification_version (the approved verification version), " +
+      "delivers (repository or no_repository_change) and pull_requests, each {repo, number, task_id}. " +
+      "The command sends the file unchanged. " +
+      `${WORK_REQUEST_ANSWER} ${WORK_REQUEST_ID}`,
+    arguments: (z) => ({
+      issue: z.string().describe("Issue key, such as CORE-1."),
+      file: z
+        .string()
+        .describe("Path to the delivery set JSON; - reads the dispatch command's stdin."),
+      request_id: z
+        .string()
+        .describe(
+          "The request id, a lowercase UUID; give the one an earlier call printed to send that request again."
+        )
+        .optional(),
+    }),
+    validation: requestIdValidation,
+    strict: true,
+  },
+  {
+    name: "dispatch_work_close",
+    example: { issue: "CORE-1", result: "verified" },
+    description:
+      "Close an A2 issue as verified. The command reads the work record and sends one close decision at its epochs " +
+      "and record revision. It keeps that body per request id in the Dispatch state directory, so the same command " +
+      "with the printed request_id sends the same request again and reads no new revision. " +
+      "Dispatch refuses the close with close_basis_unmet while the close basis does not hold; dispatch work read lists each unmet condition. " +
+      `${WORK_REQUEST_ANSWER} ${WORK_REQUEST_ID}`,
+    arguments: (z) => ({
+      issue: z.string().describe("Issue key, such as CORE-1."),
+      result: z.enum(["verified"]).describe("The close result: verified."),
+      request_id: z
+        .string()
+        .describe(
+          "The request id, a lowercase UUID; give the one an earlier close printed to send that close again."
+        )
+        .optional(),
+    }),
+    validation: requestIdValidation,
+    strict: true,
   },
   {
     name: "dispatch_project",

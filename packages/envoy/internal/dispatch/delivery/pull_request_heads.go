@@ -458,7 +458,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		return headWritten{}, err
 	}
 	var finalized []model.Event
-	if outcome := finalizedOutcome(head, stateBefore); applied && outcome != "" {
+	if outcome := finalizedOutcome(head, stateBefore); outcome != "" && (applied || outcome == finalizedLeftQueue) {
 		if finalized, err = finalizePullRequest(ctx, tx, broker, head, outcome); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
@@ -2664,7 +2664,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
-		leftQueue: payload["action"] == "dequeued",
+		leftQueue: leftTheQueue(payload),
 	})
 }
 

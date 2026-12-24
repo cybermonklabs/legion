@@ -19,6 +19,10 @@ const (
 	finalizedLeftQueue      = "left_queue"
 )
 
+func leftTheQueue(payload map[string]string) bool {
+	return payload["action"] == "dequeued" && payload["reason"] != "MERGE" && payload["reason"] != "ALREADY_MERGED"
+}
+
 func headStateBefore(ctx context.Context, tx pgx.Tx, repo string, number int) (string, error) {
 	var state string
 	err := tx.QueryRow(ctx, `select state from pull_request_heads where repo = $1 and number = $2`, repo, number).Scan(&state)
@@ -70,6 +74,9 @@ func finalizePullRequest(ctx context.Context, tx pgx.Tx, broker *events.Broker, 
 	var written []model.Event
 	if issue.Mode == workrecord.ModeA2 {
 		source := fmt.Sprintf("%s#%d:%s:%s", head.Repo, head.Number, outcome, commit)
+		if outcome == finalizedLeftQueue {
+			source = fmt.Sprintf("%s:%d", source, receivedAt(ctx).UnixMilli())
+		}
 		id, opened, err := workrecord.OpenObligation(ctx, tx, broker, issue, workrecord.ObligationPullRequestFinalized, workrecord.SourcePullRequest, source)
 		if err != nil {
 			return nil, err

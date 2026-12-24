@@ -63,6 +63,12 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   myInbox: (client) => client.myInbox(AT),
   credentialPending: (client) => client.credentialPending(),
   createProject: (client) => client.createProject({ key: "DSP", name: "Dispatch" } as never),
+  setProjectDefaultMode: (client) => client.setProjectDefaultMode("DSP", "a2"),
+  workRecord: (client) => client.workRecord("DSP-1"),
+  decideWork: (client) =>
+    client.decideWork("DSP-1", '{"actions":[]}', "00000000-0000-4000-8000-000000000001"),
+  setDeliverySet: (client) =>
+    client.setDeliverySet("DSP-1", '{"pull_requests":[]}', "00000000-0000-4000-8000-000000000002"),
   listProjects: (client) => client.listProjects(),
   listArchitectureSources: (client) => client.listArchitectureSources("DSP"),
   syncArchitectureSources: (client) => client.syncArchitectureSources("DSP"),

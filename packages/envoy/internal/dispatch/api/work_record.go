@@ -158,17 +158,15 @@ func (s *server) putWorkDeliverySet(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) getRuntimeHandle(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	var handle engineevent.EngineRuntimeHandle
 	var raw []byte
-	err = s.deps.Store.Pool.QueryRow(ctx, `select a.issue_key, a.action_id::text, a.run_epoch, a.mode_epoch, a.payload
+	err := s.deps.Store.Pool.QueryRow(ctx, `select a.issue_key, a.action_id::text, a.run_epoch, a.mode_epoch, a.payload
 		from work_actions a where a.runtime_handle = $1`, r.PathValue("handle")).
 		Scan(&handle.IssueKey, &handle.RequestID, &handle.RunEpoch, &handle.ModeEpoch, &raw)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !provesIssueDaemon(actor.Credential, handle.IssueKey) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, r, apicode.IssueNotFound, "no such runtime handle")
 		return
 	}

@@ -153,8 +153,8 @@ func TestASessionRequestCommitsOnceWithItsEvent(t *testing.T) {
 	if got := decodeBody[engineevent.EngineRuntimeHandle](t, resolved); got.RequestID != action || got.Brief != "Implement the change." {
 		t.Fatalf("the handle resolved to %+v, want the request's brief", got)
 	}
-	requireTaken(t, "the architect cannot resolve the handle",
-		rig.send(t, http.MethodGet, "/api/v2/runtime-handles/"+handle, engineArchitectToken, "", nil), http.StatusNotFound)
+	requireTaken(t, "a handle Dispatch does not hold",
+		rig.send(t, http.MethodGet, "/api/v2/runtime-handles/rh_"+uuid.NewString(), engineDaemonToken, "", nil), http.StatusNotFound)
 }
 
 func TestAnEngineRequestIsRefusedByItsFences(t *testing.T) {

@@ -466,4 +466,18 @@ export const WRITE_ROWS = {
       )
       .nullable(),
   }),
+  engineAnswer: z.looseObject({
+    request_id: z.string(),
+    answer: z.string(),
+    reason: z.string().nullable(),
+  }),
+  projectDefaultMode: writeObject({
+    key: z.string(),
+    name: z.string(),
+    default_mode: z.enum(["a1", "a2"]),
+  }),
 } satisfies Record<string, z.ZodType>;
+
+export type EngineRequestAnswer = z.output<typeof WRITE_ROWS.engineAnswer>;
+
+export type ProjectDefaultMode = z.output<typeof WRITE_ROWS.projectDefaultMode>;

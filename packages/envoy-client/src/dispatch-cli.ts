@@ -1,16 +1,18 @@
 import { readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import type { RequestCredential } from "./bearer";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
+  BODY_FILE_TOOLS,
   commandHelp,
   commandName,
   commandNamePattern,
   commandsHelp,
   type ParsedCommand,
+  PROJECT_UPDATE_COMMAND,
   parseCommand,
 } from "./dispatch-command";
 import { sendApiCall } from "./dispatch-commands/api";
@@ -29,6 +31,7 @@ import {
 } from "./dispatch-commands/host-session";
 import { isJobResult, jobResultCommand, type ResultBound } from "./dispatch-commands/job-result";
 import { loginCommand } from "./dispatch-commands/login";
+import { projectUpdateCommand } from "./dispatch-commands/projects";
 import {
   documentBytesRefusal,
   documentFieldRefusal,
@@ -44,7 +47,7 @@ import {
   type ExecuteDispatchToolInput,
   executeDispatchTool,
 } from "./dispatch-execute";
-import { unstorableBytes } from "./dispatch-file-text";
+import { fileTextBytes, unstorableBytes } from "./dispatch-file-text";
 import {
   DispatchClient,
   DispatchWriteLandedError,
@@ -132,6 +135,10 @@ function stateWriteFailed(problem: string): string {
 const WHOLE_JSON_TOOLS: ReadonlySet<string> = new Set([
   "dispatch_config",
   "dispatch_delivery_rank",
+  "dispatch_work_read",
+  "dispatch_work_decide",
+  "dispatch_work_delivery_set",
+  "dispatch_work_close",
 ]);
 
 const TOKEN_EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1_000;
@@ -434,10 +441,34 @@ export async function runDispatchCli(
     if (read.kind === "refused") return refuse(messageFor(read.refusal), REFUSED, parsed.tool);
     if (read.kind === "passed") pathBytes = read.bytes;
   }
+  const bodyFile = Object.hasOwn(BODY_FILE_TOOLS, parsed.tool) ? parsed.args.file : undefined;
+  if (typeof bodyFile === "string") {
+    try {
+      pathBytes = fileTextBytes(
+        io.readText(bodyFile === "-" ? bodyFile : resolve(io.cwd, bodyFile))
+      );
+    } catch (error) {
+      return refuse(
+        new ToolInputError(
+          parsed.tool,
+          [`--file could not read ${bodyFile === "-" ? "stdin" : bodyFile}: ${messageFor(error)}`],
+          { aboutAFlag: false }
+        ).message,
+        USAGE,
+        parsed.tool
+      );
+    }
+  }
 
   if (job) return await jobResultCommand(parsed, env, io, print, refuse);
 
-  const hostless = command?.hostless !== undefined && ledgerHost() === undefined;
+  const isProjectUpdate = parsed.tool === PROJECT_UPDATE_COMMAND;
+  if (isProjectUpdate && parsed.dryRun) {
+    print(JSON.stringify(parsed.args, null, 2));
+    return OK;
+  }
+  const hostless =
+    (isProjectUpdate || command?.hostless !== undefined) && ledgerHost() === undefined;
   const privateReservation =
     parsed.tool === "dispatch_api" &&
     parsed.args.method === "POST" &&
@@ -561,6 +592,17 @@ export async function runDispatchCli(
   if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
   const { config } = resolved;
   const fetchImpl = dispatchFetch(config.credential);
+  if (isProjectUpdate) {
+    const client = new DispatchClient(config.url, config.credential, fetchImpl, {
+      userAgent: io.userAgent,
+    });
+    try {
+      print((await projectUpdateCommand(parsed.args, client)).text);
+      return OK;
+    } catch (error) {
+      return refuse(messageFor(error), REFUSED, parsed.tool);
+    }
+  }
   const callFields = (): Pick<
     ExecuteDispatchToolInput,
     "cwd" | "host" | "sessionId" | "sessionTitle" | "config" | "env" | "fetchImpl" | "userAgent"

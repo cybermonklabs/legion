@@ -1,12 +1,17 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type DispatchToolSpec,
   dispatchToolSchema,
   dispatchToolSpecs,
+  IDEMPOTENCY_KEY_HEADER,
   zodSchemaApi,
 } from "@legion/contracts";
 import { z } from "zod";
-import { fakeDispatchFetch } from "../../test/fake-dispatch";
+import { type FakeDispatchCall, fakeDispatchFetch } from "../../test/fake-dispatch";
+import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
@@ -22,8 +27,10 @@ import {
 import { hostlessTools } from "../dispatch-commands/table";
 import { executeDispatchTool } from "../dispatch-execute";
 import { NotUtf8Error } from "../dispatch-file-text";
+import { DISPATCH_WRITE_RETRY, type DispatchWriteRetry } from "../dispatch-http";
 import {
   architectureSource,
+  issueBody,
   projectBody,
   specSourceBody,
 } from "./dispatch-command-surface-responses";
@@ -399,7 +406,7 @@ describe("the dispatch command surface", () => {
   // If this test fails because it is brittle, delete it.
   test("dispatch --help lists every command as a row, and an unknown command's refusal names each", () => {
     const outside = COMMANDS_OUTSIDE_THE_SPECS.map(({ name }) => name);
-    expect(outside).toEqual(["proxy", "login", "envoy-credential"]);
+    expect(outside).toEqual(["proxy", "login", "envoy-credential", "project-update"]);
     const names = [...dispatchToolSpecs.map((spec) => commandName(spec.name)), ...outside];
     const rows = commandsHelp(hostlessTools)
       .split("\n")
@@ -1421,6 +1428,173 @@ function run(tool: string, args: Record<string, unknown>, answer: () => Response
   });
   return { result, requests: dispatch.calls };
 }
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function instantRetry(): DispatchWriteRetry {
+  let clock = 0;
+  return {
+    ...DISPATCH_WRITE_RETRY,
+    pause: async (ms) => {
+      clock += ms;
+    },
+    now: () => clock,
+  };
+}
+
+describe("engine work commands", () => {
+  const work = "/api/v2/issues/CORE-1/work-record";
+  const record = {
+    issue_key: "CORE-1",
+    revision: 9,
+    run_epoch: 2,
+    mode: "a2",
+    mode_epoch: 3,
+    record_revision: 4,
+    custodian: "session-1",
+    decisions: [],
+    session_requests: [],
+    reports: [],
+    obligations: [],
+    delivery_set: null,
+    finalized: [],
+    close_basis: null,
+  };
+  const committed = (key: string | null) => ({
+    request_id: key,
+    request_kind: "work_decision",
+    answer: "committed",
+    reason: null,
+    current_revision: 10,
+    record_revision: 5,
+    result: { decision_id: key, actions: [] },
+  });
+
+  test("work read prints the work record as JSON", async () => {
+    const { result, requests } = run("dispatch_work_read", { issue: "CORE-1" }, () =>
+      Response.json(record)
+    );
+    expect(JSON.parse((await result).text)).toEqual(record);
+    expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([`GET ${work}`]);
+  });
+
+  test("issue JSON read prints the recorded mode and epochs without reading the event log", async () => {
+    const issue = { ...issueBody("CORE-1"), mode: "a2", mode_epoch: 2, run_epoch: 3 };
+    const { result, requests } = run("dispatch_read", { issue: issue.key, json: true }, () =>
+      Response.json(issue)
+    );
+    expect(JSON.parse((await result).text)).toEqual(issue);
+    expect(
+      requests
+        .map((call) => `${call.method} ${call.url.pathname}`)
+        .filter((call) => call !== "GET /api/v1/whoami")
+    ).toEqual(["GET /api/v1/issues/CORE-1"]);
+  });
+
+  test("work close keeps its body per request id, so a retry resends the same bytes without reading the record again", async () => {
+    const state = mkdtempSync(join(tmpdir(), "dispatch-close-"));
+    let reachable = false;
+    const posts: FakeDispatchCall[] = [];
+    const dispatch = fakeDispatchFetch({
+      handler: (call) => {
+        switch (`${call.method} ${call.url.pathname}`) {
+          case `GET ${work}`:
+            return Response.json({
+              ...record,
+              record_revision: record.record_revision + posts.length,
+            });
+          case `POST ${work}/decisions`:
+            posts.push(call);
+            if (!reachable) throw new TypeError("fetch failed");
+            return Response.json(committed(call.headers.get(IDEMPOTENCY_KEY_HEADER)));
+          default:
+            throw new Error(`unexpected ${call.method} ${call.url.pathname}`);
+        }
+      },
+    });
+    const invoke = (args: Record<string, unknown>) =>
+      executeDispatchTool({
+        tool: "dispatch_work_close",
+        args,
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "session-1",
+        config,
+        env: { DISPATCH_STATE_DIR: state },
+        fetchImpl: keyedLayer(dispatch.fetchImpl) as typeof fetch,
+        writeRetry: instantRetry(),
+      });
+    try {
+      const failure: unknown = await invoke({ issue: "CORE-1", result: "verified" }).catch(
+        (error: unknown) => error
+      );
+      const key = posts[0]?.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "";
+      expect(key).toMatch(UUID);
+      expect(String(failure)).toContain(`--request-id ${key}`);
+      const first = posts[0]?.body ?? "";
+      expect(JSON.parse(first)).toEqual({
+        run_epoch: 2,
+        mode_epoch: 3,
+        expected_record_revision: 4,
+        obligation_ids: [],
+        actions: [{ action_id: expect.stringMatching(UUID), kind: "close", result: "verified" }],
+        actor: { kind: "session", id: "session-1" },
+      });
+      reachable = true;
+      const answered = await invoke({ issue: "CORE-1", result: "verified", request_id: key });
+      expect(answered.refused).toBe(false);
+      expect(JSON.parse(answered.text)).toMatchObject({ request_id: key, answer: "committed" });
+      expect(new Set(posts.map((call) => call.body))).toEqual(new Set([first]));
+      expect(new Set(posts.map((call) => call.headers.get(IDEMPOTENCY_KEY_HEADER)))).toEqual(
+        new Set([key])
+      );
+      expect(dispatch.calls.filter((call) => call.method === "GET")).toHaveLength(1);
+    } finally {
+      rmSync(state, { recursive: true });
+    }
+  });
+
+  test("work decide that gets no answer names the request id to retry with", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "dispatch-decide-"));
+    const keys: (string | null)[] = [];
+    const dispatch = fakeDispatchFetch({
+      handler: (call) => {
+        keys.push(call.headers.get(IDEMPOTENCY_KEY_HEADER));
+        throw new TypeError("fetch failed");
+      },
+    });
+    try {
+      await Bun.write(join(cwd, "decision.json"), '{"actions":[]}');
+      const failure: unknown = await executeDispatchTool({
+        tool: "dispatch_work_decide",
+        args: { issue: "CORE-1", file: "decision.json" },
+        cwd,
+        host: "omp",
+        sessionId: "session-1",
+        config,
+        env: {},
+        fetchImpl: keyedLayer(dispatch.fetchImpl) as typeof fetch,
+        writeRetry: instantRetry(),
+      }).catch((error: unknown) => error);
+      expect(keys[0]).toMatch(UUID);
+      expect(new Set(keys)).toEqual(new Set([keys[0]]));
+      expect(String(failure)).toContain(`--request-id ${keys[0]}`);
+    } finally {
+      rmSync(cwd, { recursive: true });
+    }
+  });
+
+  test("a request id that is no UUID is refused before any request", async () => {
+    const { result, requests } = run(
+      "dispatch_work_close",
+      { issue: "CORE-1", result: "verified", request_id: "retry-1" },
+      () => Response.json(record)
+    );
+    const failure: unknown = await result.catch((error: unknown) => error);
+    expect(String(failure)).toContain("request_id");
+    expect(requests).toEqual([]);
+  });
+});
 
 describe("proven sessions in config and project listings", () => {
   test("set sends PUT with the acting session", async () => {
