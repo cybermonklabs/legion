@@ -586,27 +586,6 @@ func TestATaskAnInterruptionTookBackReachesTheResumedSessionUnderAKeyOfItsOwn(t 
 	wantTaskSettled(h, "row-1", "the end of the turn that took the card of the last relaunch")
 }
 
-// A run Oh My Pi ends before its first request to the provider — a cost cap, no route — writes no
-// answer of a model. A turn that took the task and ended with none left the task unworked, so the
-// task is kept and published again after the ladder's wait under a key of its own, as after a
-// provider error, rather than retired as done.
-func TestATurnThatTookTheTaskAndGotNoAnswerKeepsIt(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t)
-	h.silentTurns = true
-	h.reach(StateReady)
-	event := publishedTask(h, "row-1")
-	h.must(StreamTurnStart{Claim: testToken})
-	h.must(StreamCardTaken{Claim: testToken, EventID: event})
-	h.must(StreamTurnEnd{Claim: testToken})
-	wantTaskUnsettled(h, "row-1", false, "a turn that took the task and got no answer of a model")
-	h.advance(promptRetryDelay(1))
-	sent := h.tasks.all()
-	if last := sent[len(sent)-1]; len(sent) != 2 || last.DedupeKey != "row-1."+event || last.EventID == "" {
-		t.Fatalf("published %+v after the ladder's wait, want row-1 again under a key of its own, stored as a message of its own", sent)
-	}
-}
-
 // A relaunch resumes the session, so the holder of the claim's role is the same, and the task the
 // relaunched process is sent carries a sentence the first copy did not (what the relaunch ended).
 // A repeat under the first key would show the holder the first copy's text, so the task goes under

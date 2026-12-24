@@ -74,6 +74,12 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
     }
     return { claimed: Promise.resolve() };
   }
+  const ready: ReadyInput = {
+    claimToken: claim.claimToken,
+    sessionId: host.registration.sessionId,
+    secret: claim.secret,
+    generation: claim.generation,
+  };
   try {
     await host.afterRegister?.(claim);
     host.setCapability({
@@ -86,12 +92,6 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
       generation: claim.generation,
       promptAgents: claim.promptAgents,
     });
-    const ready: ReadyInput = {
-      claimToken: claim.claimToken,
-      sessionId: host.registration.sessionId,
-      secret: claim.secret,
-      generation: claim.generation,
-    };
     await callReadyWithRetry("claims/ready", () => daemon.ready(ready), host);
     host.onRoleRegained(async (role, reason) => {
       if (role !== claim.claimToken) return;
@@ -112,7 +112,7 @@ export async function bootLegionClaim(host: LegionClaimHost): Promise<LegionClai
     if (host.signal?.aborted !== true) stopAfterRegistration(host, claim.claimToken, error);
     return { claimed: Promise.resolve() };
   }
-  return { claimed: claimReadyRole(host, claim.claimToken, claim.replaces) };
+  return { claimed: claimReadyRole(host, claim.claimToken, claim.replaces, () => daemon.ready(ready)) };
 }
 
 function stopAfterRegistration(host: LegionClaimHost, role: string, error: unknown): void {
@@ -125,7 +125,8 @@ function stopAfterRegistration(host: LegionClaimHost, role: string, error: unkno
 async function claimReadyRole(
   host: LegionClaimHost,
   role: string,
-  replaces: string | undefined
+  replaces: string | undefined,
+  ready: () => Promise<void>
 ): Promise<void> {
   if (host.signal?.aborted) return;
   try {
@@ -136,6 +137,16 @@ async function claimReadyRole(
     });
   } catch (error) {
     if (!host.signal?.aborted) stopAfterRegistration(host, role, error);
+    return;
+  }
+  if (host.signal?.aborted) return;
+  try {
+    await callReadyWithRetry("claims/ready after the role claim", ready, host);
+  } catch (error) {
+    if (host.signal?.aborted) return;
+    host.log(
+      `claims/ready after the claim of role ${role} failed; the daemon's queued task stays undelivered until the plugin asks for it, the next regain or boot: ${messageFor(error)}`
+    );
   }
 }
 

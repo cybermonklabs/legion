@@ -820,11 +820,11 @@ each `tick`, and its `todo` on the controller's own hold comes with a comment th
 ## An agent keeps failing
 
 **A model provider error does not stop the issue.** The task is kept when the turn that took it
-ended on a provider error or with no answer of a model: the daemon sends the same task to the same
+ended on a provider error that its session recorded: the daemon sends the same task to the same
 session again after 30 seconds, then 60, then 120, doubling to at most 10 minutes between sends,
 with no attempt limit and no new session. Each such turn logs the warning `supervise: the turn that
-took the task ended in a provider error or with no answer of a model; the task is kept and
-published again after the ladder's wait`, with the `delivery` and the `attempt`, then `supervise:
+took the task ended in a provider error; the task is kept and published again after the ladder's
+wait`, with the `delivery` and the `attempt`, then `supervise:
 this provider error can clear; the task goes to the same session again after a wait`, with the
 attempt, the `wait` and the `cause`, and, once the wait is over, `supervise: the wait after a
 provider error is over; the task goes again`. The task goes again as an Envoy message of its own,
@@ -837,13 +837,13 @@ next model of its fallback chain that is not cooling
 ([Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged));
 a 429, a 408, a 401, a 403, a 5xx and an error the provider answered no status for are sent again
 too: a credential error is the fleet's rather than this claim's work, so it climbs the ladder like
-any other and the `provider-errors` notice at six (below) is what tells a person. A turn that got
-no answer of a model keeps its task the same way. Such a turn is a run that Oh My Pi ended before
-its first request: at the session's cost cap (`session.maxCost`, `cost_cap`), where the next send
-after a person raises the cap goes through, or because no model the session may use can serve it
-(`no_route`: each model of the chain is above the effort cap or held back by spent usage or a
-usage reserve). pi-legion reports such a run as refused with no status and no code, so a clean
-report does not end the run of errors before the notice at six. A newer
+any other and the `provider-errors` notice at six (below) is what tells a person. A run that Oh My
+Pi ended before its first request records no provider error: at the session's cost cap
+(`session.maxCost`, `cost_cap`), or because no model the session may use can serve it (`no_route`:
+each model of the chain is above the effort cap or held back by spent usage or a usage reserve).
+pi-legion reports such a run as refused with no status and no code, so it counts in the claim's run
+of provider-error turns and a clean report does not end that run before the notice at six. The
+task such a turn took is not sent again: its turn ends the task as any other end does. A newer
 task for that claim replaces the one the error took back and is sent at once, so it does not wait
 out a ladder that reaches ten minutes a step; while that claim's session is being compacted it
 waits for the compaction's end instead, as everything the claim is owed does. An update round
@@ -2046,24 +2046,24 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   On a `ready` or `idle` claim the card came between runs, so the take opens the task's turn and
   writes a `supervise: a turn started` line that names the delivery; on a `working` claim the take
   is in the turn that reads the task. The first end after the take of a run that is the last of its
-  turn ends the task's turn: the task is done, or kept where that turn ended on a provider error or
-  with no answer of a model
+  turn ends the task's turn: the task is done, or kept where that turn ended on a provider error
   ([An issue is held](#an-issue-is-held)). Nothing to do.
 - **`supervise: the agent took an Envoy card that names no task this claim waits on`** at Info,
   with `eventID=` and `delivery=` (the pending task, empty for none), is a card of another
   message, such as a notice, a peer's message or a task the claim holds no more, or any card the
   agent takes once its pending task is taken. It settles nothing. Nothing to do.
 - **`supervise: the task was not published; the delivery waits`** at Warn, with `delivery=` and
-  `error=`, is a publish the listener refused because no live session holds the role (`no live
-  session holds the role`) or stored for another session (`the listener stored the task for
+  `error=`, is a publish the listener refused: no live session holds the role (`no live session
+  holds the role`), it stored the task for another session (`the listener stored the task for
   session "<holder>", not the claim's session "<session>"`), as in the seconds between a fresh
-  launch's ready and its plugin's claim of the role. Such a send is charged nothing. The task keeps
-  its id. The daemon does not repeat the refused publish on a timer: the next probe of the claim
+  launch's ready and its plugin's claim of the role, or it refused the message itself. Such a send
+  is charged nothing. The task keeps its id. The daemon does not repeat a refused publish on a
+  timer, even one that follows a publish whose outcome was unknown: the next probe of the claim
   (`probe_interval_seconds`) publishes the task again, or the plugin's ask for its task between
   turns gets it, whichever comes first.
 - **`supervise: the task publish outcome is unknown; the delivery waits`** at Warn, with
-  `delivery=` and `error=`, is any other publish that did not end in a stored task: the listener
-  refused it, the publish got no answer, or its answer could not be read. The listener may have
+  `delivery=` and `error=`, is any other publish that did not end in a stored task: the publish got
+  no answer, or its answer could not be read. The listener may have
   stored it. Such a send is charged nothing. The task keeps its id and its key: the daemon
   publishes it again under the same key after 1 second, doubling the wait each time up to
   `probe_interval_seconds`, until the listener answers. That answer names the copy the listener
@@ -2074,8 +2074,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   whose session reads its tasks from Envoy cards. The daemon waits for a compatible process
   without publishing the task or charging the claim. An issue pod made below that contract gets
   an update round that replaces the pod; a plugin refresh alone cannot update its image.
-- **`supervise: the turn that took the task ended in a provider error or with no answer of a model;
-  the task is kept and published again after the ladder's wait`** at Warn, with `delivery=` and
+- **`supervise: the turn that took the task ended in a provider error; the task is kept and
+  published again after the ladder's wait`** at Warn, with `delivery=` and
   `attempt=`, is a task kept for its next attempt ([An issue is held](#an-issue-is-held)). Nothing
   to do.
 - **`supervise: the pending task was taken by a turn, so the newer task takes its place`** at
@@ -2145,7 +2145,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 
 - **`supervise: the take of the task that told the agent what became of its earlier work was
   undone; the next task tells it again`** at Info, with the `delivery`, is the turn
-  that took that task ending on a provider error or with no answer of a model. Such a turn may have
+  that took that task ending on a provider error. Such a turn may have
   failed at its first model call, so the agent may not have read the sentence. The record is untold
   again, and the task sent again carries the sentence.
   Nothing to do.

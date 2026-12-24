@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -64,30 +63,15 @@ func (s *releaseStoppedClaims) contains(token claim.Token) bool {
 	return stopped
 }
 
-func (r *outbox) releaseComingBack(ctx context.Context, held supervise.ClaimView) (bool, error) {
+func (r *outbox) releaseComingBack(held supervise.ClaimView) bool {
 	if held.ProjectReleased() || !r.releaseStopped.contains(held.Token) {
-		return false, nil
+		return false
 	}
 	if supervise.IsStarting(held.State) {
-		return true, nil
-	}
-	if supervise.SaidReady(held.State) {
-		if held.Session == "" {
-			return true, nil
-		}
-		if r.notices == nil {
-			return false, fmt.Errorf("read the release-stopped role %s: no Envoy publisher", held.Token)
-		}
-		holder, state, err := r.notices.RoleHolder(ctx, string(held.Token))
-		if err != nil {
-			return false, fmt.Errorf("read the Envoy holder of release-stopped role %s: %w", held.Token, err)
-		}
-		if holder != held.Session || state != notify.StateLive {
-			return true, nil
-		}
+		return true
 	}
 	r.releaseStopped.settled(held.Token)
-	return false, nil
+	return false
 }
 
 func (s *releaseStoppedClaims) settled(token claim.Token) {
@@ -111,8 +95,8 @@ func (r *outbox) awaitsBootStart(ctx context.Context, held supervise.ClaimView, 
 }
 
 func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) (bool, error) {
-	if waits, err := r.releaseComingBack(ctx, held); waits || err != nil {
-		return waits, err
+	if r.releaseComingBack(held) {
+		return true, nil
 	}
 	if !held.ProjectReleased() {
 		return false, nil

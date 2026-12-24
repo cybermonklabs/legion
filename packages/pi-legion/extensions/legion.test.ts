@@ -1504,6 +1504,22 @@ async function waitForRoleClaim(pane: ClaimPane): Promise<void> {
   await until("the boot to claim its Envoy role", claimed);
 }
 
+async function waitForClaimedReady(pane: ClaimPane): Promise<void> {
+  await waitForRoleClaim(pane);
+  const readyAfterClaim = (): boolean => {
+    const claim = pane.requests.findIndex(
+      (request) =>
+        isRoleSetPath(request.path) &&
+        typeof request.body === "object" &&
+        request.body !== null &&
+        "role" in request.body &&
+        request.body.role === pane.claimToken
+    );
+    return pane.requests.slice(claim + 1).some((request) => request.path === "/legion/v1/claims/ready");
+  };
+  await until("the boot to tell the daemon ready again once it holds its role", readyAfterClaim);
+}
+
 const daemonRequests = <T extends { readonly path: string }>(requests: readonly T[]) =>
   requests.filter((request) => request.path.startsWith("/legion/"));
 
@@ -1974,6 +1990,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       sessionFile: rootFile,
     });
     expect(root.tools.find((tool) => tool.name === "legion")).toBeDefined();
+    await waitForClaimedReady(root);
     const requestsAfterRoot = root.requests.length;
 
     const subagent = await createPi();
@@ -2403,6 +2420,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           return undefined;
         },
       });
+      await waitForClaimedReady(booted);
       const legionTool = booted.tools.find((tool) => tool.name === "legion");
       if (legionTool === undefined) throw new Error("the worker has no legion tool");
       return {
@@ -4613,13 +4631,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         expect(readyPosts()).toBe(failed);
         jest.advanceTimersByTime(1);
         await turn();
-        expect(readyPosts()).toBe(failed + 1);
+        expect(readyPosts()).toBeGreaterThanOrEqual(failed + 1);
       }
       await booting;
     } finally {
       jest.useRealTimers();
     }
-    expect(readyPosts()).toBe(3);
+    await until("the ready after the role claim", () => readyPosts() === 4);
     expect(recovered.exits).toEqual([]);
   });
 
@@ -4797,6 +4815,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       });
       pane.activeTools.push(...MEASURED_TOOLS);
       await pane.start();
+      await waitForClaimedReady(pane);
       return {
         pane,
         calls,
@@ -4833,6 +4852,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           (request) => request.path === "/legion/v1/claims/ready"
         )
       ).toEqual([
+        {
+          path: "/legion/v1/claims/ready",
+          body: {
+            claimToken: session.pane.claimToken,
+            sessionId: "ses_capability_due",
+            secret: session.pane.registration.secret,
+            generation: session.pane.registration.generation,
+          },
+        },
         {
           path: "/legion/v1/claims/ready",
           body: {
@@ -5136,8 +5164,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const session = await capabilitySession({
         sessionId: "ses_capability_refused",
         ready: (attempt) => {
-          if (attempt === 2) return Response.json({ error: "claim is suspended" }, { status: 409 });
-          if (attempt === 3) throw new Error("connection refused");
+          if (attempt === 3) return Response.json({ error: "claim is suspended" }, { status: 409 });
+          if (attempt === 4) throw new Error("connection refused");
           return new Response(null, { status: 204 });
         },
       });
@@ -5280,7 +5308,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const session = await capabilitySession({
         sessionId: "ses_capability_hung",
         ready: (attempt) =>
-          attempt === 2
+          attempt === 3
             ? Promise.withResolvers<Response>().promise
             : new Response(null, { status: 204 }),
       });

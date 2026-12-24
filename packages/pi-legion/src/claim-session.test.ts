@@ -164,7 +164,7 @@ function pane(
   return { claim, context, claims, exits, exited: exited.promise, reached: reached.promise };
 }
 
-it("starts claiming the Envoy role during pane boot, with no agent turn", async () => {
+it("starts claiming the Envoy role during pane boot, with no agent turn, and says ready again once it holds it", async () => {
   const steps: string[] = [];
   const { claim, context, claims } = pane({
     ready: () => {
@@ -180,7 +180,7 @@ it("starts claiming the Envoy role during pane boot, with no agent turn", async 
   await claim.bootstrap(context);
 
   expect(claims).toEqual(["legion-legion-legion-208-architect"]);
-  expect(steps).toEqual(["ready answered", "claimed legion-legion-legion-208-architect"]);
+  expect(steps).toEqual(["ready answered", "claimed legion-legion-legion-208-architect", "ready answered"]);
 });
 
 describe("a claim whose session's stop has begun", () => {

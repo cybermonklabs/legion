@@ -1418,6 +1418,9 @@ func (d *Delivery) credit(news []byte) {
 
 func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 	p := m.claim.Pending
+	if m.turnsDelivery == p.ID {
+		m.turnsDelivery = ""
+	}
 	cleared, handshakeMoved := m.takeBackConfirmation(p)
 	if !read {
 		p.DeliveredAt = time.Time{}

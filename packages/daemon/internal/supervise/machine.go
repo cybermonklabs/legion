@@ -642,7 +642,6 @@ type Machine struct {
 	cards                 []seenCard
 	runStopReason         string
 	runEnded              bool
-	answeredSinceTake     bool
 	recoverable           string
 	asked                 askedTask
 	askConfirmed          string
@@ -786,7 +785,6 @@ func (m *Machine) build(c Claim) {
 	m.carryPending = false
 	m.published, m.lapsed, m.cards, m.runStopReason, m.runEnded = "", "", nil, "", false
 	m.unknownPublishKey = ""
-	m.answeredSinceTake = false
 	m.completedTask = ""
 	m.workAdvance = WorkAdvance{}
 	m.restoredTurn, m.unansweredAsks = false, 0

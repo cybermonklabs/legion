@@ -1149,13 +1149,13 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	var rejected notify.ErrMessageRefused
 	knownRefusal := errors.Is(r.Err, notify.ErrNoHolder) || workerEventUnavailable || errors.As(r.Err, &refusedByHolder) ||
 		errors.As(r.Err, &denied) || errors.As(r.Err, &rejected)
-	unknown := m.publishOutcomeUnknown(*p)
-	if knownRefusal && !unknown {
-		m.recoverable = p.ID
+	definite := knownRefusal || holderRefused
+	if definite {
+		m.unknownPublishKey, m.recoverable = "", p.ID
 	}
 	level := slog.LevelWarn
 	message := "supervise: the task publish outcome is unknown; the delivery waits"
-	if holderRefused {
+	if definite {
 		message = "supervise: the task was not published; the delivery waits"
 	}
 	if workerEventUnavailable {
@@ -1170,10 +1170,8 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 			"delivery", r.DeliveryID, "error", err)
 	}
 	switch {
-	case unknown || (!knownRefusal && !holderRefused && !errors.Is(r.Err, errNoTaskPublisher)):
+	case !definite && !errors.Is(r.Err, errNoTaskPublisher):
 		m.unknownPublishKey, m.lapsed = taskKey(*p), ""
-		m.armPublishRetry(p.ID)
-	case workerEventUnavailable:
 		m.armPublishRetry(p.ID)
 	default:
 		m.resetPublishRetry()
@@ -1275,11 +1273,9 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 		m.runContinues()
 		return nil
 	}
-	p := m.claim.Pending
-	unansweredTake := p != nil && !p.ConfirmedAt.IsZero() && m.turnsDelivery == p.ID && m.askConfirmed != p.ID && !m.answeredSinceTake
-	result := classifyTaskTurnEnd(m.runStopReason, unansweredTake)
+	result := classifyTaskTurnEnd(m.runStopReason)
 	m.cardsEnded()
-	m.runStopReason, m.runEnded, m.answeredSinceTake = "", false, false
+	m.runStopReason, m.runEnded = "", false
 	m.clearTurnUndo()
 	m.endTurn()
 	m.asked = askedTask{}

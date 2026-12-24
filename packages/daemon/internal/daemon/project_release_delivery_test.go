@@ -54,15 +54,11 @@ type releaseDeliveryRig struct {
 
 type releaseDeliveryListener struct {
 	holderPublisher
-	lookupErr   error
-	holderState string
+	lookupErr error
 }
 
 func (l *releaseDeliveryListener) RoleHolder(ctx context.Context, role string) (string, string, error) {
 	holder, state, err := l.holderPublisher.RoleHolder(ctx, role)
-	if holder != "" && l.holderState != "" {
-		state = l.holderState
-	}
 	if l.lookupErr != nil {
 		err = l.lookupErr
 	}
@@ -211,8 +207,6 @@ func (r *releaseDeliveryRig) nobodyHolds(t *testing.T, kept, ended bool, when st
 	}
 }
 
-// holds the role's topic and a publish would be refused. The first retry after the listener sees
-// the ready claim's own session hold the role publishes to it, without a turn starting. It is then
 func TestADeliveryHeldThroughAProjectReleaseReachesItsClaimAfterItsStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range releaseDeliveries {
@@ -318,9 +312,7 @@ func (r *releaseDeliveryRig) ready(t *testing.T, machine *supervise.Machine, hel
 	}
 }
 
-// Ready and a turn both leave a resumed notice pending until Envoy reports the claim's own session
-// as the live holder. A wrong holder could take the notice if the outbox published too soon.
-func TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady(t *testing.T) {
+func TestADeliveryHeldThroughAProjectReleaseGoesOnceTheClaimSaysItIsReadyWithNoHolderRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range releaseDeliveries {
 		t.Run(tc.name, func(t *testing.T) {
@@ -328,50 +320,21 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForTheRoleAfterTheClaimIsReady(
 			rig := newReleaseDeliveryRig(t, stored)
 			machine := rig.supervise(t, stored)
 			topic := notify.RoleTopicPrefix + string(stored.Token)
-			rig.publisher.setAbsent(topic)
 			rig.comeUp(t, machine, stored)
+			rig.holdRole(stored.Token, stored.Session)
+			rig.publisher.lookupErr = errors.New("the release read the role's holder")
 			rig.ready(t, machine, stored)
 			rig.enqueue(t, tc.payload(stored.Token))
 
-			rig.waits(t, "while the ready claim has no holder")
-			_, lastError, _ := outboxRowState(t, rig.pool, "LEGION-208")
-			if !strings.Contains(lastError, "after the start the daemon's boot gives a claim the project release stopped") {
-				t.Fatalf("the row waits with %q, want the wait for a start after the project release", lastError)
-			}
-
-			rig.holdRole(stored.Token, "ses_other")
-			rig.waits(t, "while the wrong session holds the role")
-
-			rig.holdRole(stored.Token, stored.Session)
-			rig.publisher.holderState = notify.StateUnresponsive
-			rig.waits(t, "while the correct holder is unresponsive")
-			rig.publisher.holderState = ""
-
-			rig.publisher.lookupErr = errors.New("listener unavailable")
-			rig.run(t)
-			if attempts, _ := rig.publisher.snapshot(); attempts != 0 {
-				t.Fatalf("after the holder lookup failed: %d publish attempts, want none", attempts)
-			}
-			if _, lastError, present := outboxRowState(t, rig.pool, "LEGION-208"); !present || !strings.Contains(lastError, "listener unavailable") {
-				t.Fatalf("after the holder lookup failed: the row is present=%t with %q, want it pending with the listener error", present, lastError)
-			}
-			rig.publisher.lookupErr = nil
-
-			rig.holdRole(stored.Token, "ses_other")
-			if err := machine.Handle(t.Context(), supervise.StreamTurnStart{Claim: stored.Token}); err != nil || machine.View().State != supervise.StateWorking {
-				t.Fatalf("start a turn before the session holds its role: %v, state %s", err, machine.View().State)
-			}
-			rig.waits(t, "after a turn starts while the wrong session holds the role")
-
-			rig.holdRole(stored.Token, stored.Session)
 			rig.run(t)
 			attempts, delivered := rig.publisher.snapshot()
 			if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].holder != stored.Session {
-				t.Fatalf("with the correct live holder during the turn: %d publish attempts delivered %+v, want one publish to %s for %s",
-					attempts, delivered, topic, stored.Session)
+				_, lastError, _ := outboxRowState(t, rig.pool, "LEGION-208")
+				t.Fatalf("once the claim said it is ready: %d publish attempts delivered %+v (row error %q), want one publish to %s for %s",
+					attempts, delivered, lastError, topic, stored.Session)
 			}
 			if left := outboxRows(t, rig.pool); left != 0 {
-				t.Fatalf("with the correct live holder: outbox rows left = %d, want the row finished", left)
+				t.Fatalf("once the claim said it is ready: outbox rows left = %d, want the row finished", left)
 			}
 		})
 	}
@@ -408,9 +371,8 @@ func TestAMergeQueueRemovalHeldThroughAProjectReleaseWaitsForTheBootsStart(t *te
 	rig.register(t, machine, stored)
 	rig.waits(t, "while the claim is registered")
 
-	rig.ready(t, machine, stored)
-	rig.waits(t, "while the ready claim has no holder")
 	rig.holdRole(stored.Token, stored.Session)
+	rig.ready(t, machine, stored)
 	rig.run(t)
 	attempts, delivered := rig.publisher.snapshot()
 	if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].keep ||
@@ -478,9 +440,8 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForItsClaimAcrossARestart(t *te
 			rig.register(t, machine, stored)
 			rig.waits(t, "in the second boot, while the claim the first boot started is registered")
 
-			rig.ready(t, machine, stored)
-			rig.waits(t, "in the second boot, while the ready claim has no holder")
 			rig.holdRole(stored.Token, stored.Session)
+			rig.ready(t, machine, stored)
 			rig.run(t)
 			attempts, delivered := rig.publisher.snapshot()
 			if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic {
@@ -493,9 +454,7 @@ func TestADeliveryHeldThroughAProjectReleaseWaitsForItsClaimAcrossARestart(t *te
 	}
 }
 
-// Neither an old ready nor a recorded turn proves that the session took the Envoy role before
-// the daemon restarted. The new boot checks with Envoy before publishing to a restored claim.
-func TestADeliveryHeldThroughAProjectReleaseChecksTheHolderAfterARestart(t *testing.T) {
+func TestADeliveryHeldThroughAProjectReleaseGoesToARestoredClaimWithNoHolderRead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range releaseDeliveries {
 		for _, state := range []supervise.ClaimState{supervise.StateReady, supervise.StateWorking} {
@@ -512,11 +471,10 @@ func TestADeliveryHeldThroughAProjectReleaseChecksTheHolderAfterARestart(t *test
 				rig.boot(t, held)
 				rig.supervise(t, held)
 				topic := notify.RoleTopicPrefix + string(held.Token)
-				rig.publisher.setAbsent(topic)
+				rig.holdRole(held.Token, held.Session)
+				rig.publisher.lookupErr = errors.New("the release read the role's holder")
 				rig.enqueue(t, tc.payload(held.Token))
 
-				rig.waits(t, "after restart with no holder")
-				rig.holdRole(held.Token, held.Session)
 				rig.run(t)
 				attempts, delivered := rig.publisher.snapshot()
 				if attempts != 1 || len(delivered) != 1 || delivered[0].topic != topic || delivered[0].holder != held.Session {

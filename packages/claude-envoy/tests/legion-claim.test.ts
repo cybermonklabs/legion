@@ -159,7 +159,7 @@ test.each(["project folder", "transcript"] as const)(
 )
 
 // If this test fails because it is brittle, delete it.
-test("registers once the transcript exists, claims the claim token's role soft, says ready, and says it again on a regain", async () => {
+test("registers once the transcript exists, claims the claim token's role soft, says ready, says it again once the role is held, and again on a regain", async () => {
   const configDir = await tempDir()
   const registered = await daemonFixture("register.json")
   const { posted, fetch } = daemonAnswering((path) =>
@@ -230,6 +230,7 @@ test("registers once the transcript exists, claims the claim token's role soft, 
       },
     },
     { path: "/legion/v1/claims/ready", body: ready },
+    { path: "/legion/v1/claims/ready", body: ready },
   ])
   expect(setRoles).toEqual([
     {
@@ -256,7 +257,7 @@ test("registers once the transcript exists, claims the claim token's role soft, 
   expect(lines).toEqual([])
 
   await regain?.("some-other-role", "reclaimed")
-  expect(posted).toHaveLength(2)
+  expect(posted).toHaveLength(3)
   await regain?.(String(registered["claimToken"]), "reregistered")
   expect(posted.at(-1)).toEqual({ path: "/legion/v1/claims/ready", body: ready })
   expect(lines).toEqual([
@@ -430,6 +431,7 @@ test("a claim that landed logs each of the listener's warnings about it on the p
   expect(posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
     "/legion/v1/claims/ready",
+    "/legion/v1/claims/ready",
   ])
 })
 
@@ -576,6 +578,7 @@ test("a claim refused by a standing claim under this session's own id is asked a
   expect(remembered).toEqual([token])
   expect(posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
+    "/legion/v1/claims/ready",
     "/legion/v1/claims/ready",
   ])
   expect(stops).toBe(0)
@@ -798,6 +801,7 @@ test("in a pod whose launcher keeps the transcript, the registration waits for t
   expect(posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
     "/legion/v1/claims/ready",
+    "/legion/v1/claims/ready",
   ])
   expect(posted[0]?.body["ompSessionFile"]).toBe(transcript)
 })
@@ -807,6 +811,7 @@ test("a pane no launcher keeps registers once the transcript exists, waiting for
   await booted
   expect(posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
+    "/legion/v1/claims/ready",
     "/legion/v1/claims/ready",
   ])
   expect(posted[0]?.body["ompSessionFile"]).toBe(transcript)
@@ -872,6 +877,7 @@ test("a Claude pane claims its Envoy role during boot without submitting a promp
 
   expect(pane.posted.map(({ path }) => path)).toEqual([
     "/legion/v1/claims/register",
+    "/legion/v1/claims/ready",
     "/legion/v1/claims/ready",
   ])
 

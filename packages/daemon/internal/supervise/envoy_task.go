@@ -42,17 +42,13 @@ func replacesTask(replaced string) string {
 
 type seenCard struct {
 	eventID  string
-	answered bool
+	delivery string
 	result   taskTurnResult
 }
 
-const seenCardsKept = 8
-
-func (m *Machine) noteCard(eventID string) {
-	m.cards = append(m.cards, seenCard{eventID: eventID})
-	if len(m.cards) > seenCardsKept {
-		m.cards = slices.Delete(m.cards, 0, len(m.cards)-seenCardsKept)
-	}
+func (m *Machine) noteCard(eventID, delivery string) {
+	m.cards = slices.DeleteFunc(m.cards, func(card seenCard) bool { return card.delivery != delivery })
+	m.cards = append(m.cards, seenCard{eventID: eventID, delivery: delivery})
 }
 
 func (d *Delivery) cardNamesIt(eventID string) bool {
@@ -61,7 +57,7 @@ func (d *Delivery) cardNamesIt(eventID string) bool {
 
 func (m *Machine) cardOfTask(p *Delivery) (seenCard, bool) {
 	for _, card := range m.cards {
-		if p.cardNamesIt(card.eventID) {
+		if card.delivery == p.ID && p.cardNamesIt(card.eventID) {
 			return card, true
 		}
 	}
@@ -86,9 +82,9 @@ const (
 	taskTurnCompleted
 )
 
-func classifyTaskTurnEnd(stopReason string, unansweredTake bool) taskTurnResult {
+func classifyTaskTurnEnd(stopReason string) taskTurnResult {
 	switch {
-	case stopReason == stopReasonError || unansweredTake:
+	case stopReason == stopReasonError:
 		return taskTurnRetry
 	case stopReason == stopReasonAborted:
 		return taskTurnAborted
@@ -101,15 +97,7 @@ func (m *Machine) cardsEnded() {
 	for i := range m.cards {
 		card := &m.cards[i]
 		if card.result == taskTurnOpen {
-			card.result = classifyTaskTurnEnd(m.runStopReason, !card.answered)
-		}
-	}
-}
-
-func (m *Machine) cardsAnswered() {
-	for i := range m.cards {
-		if m.cards[i].result == taskTurnOpen {
-			m.cards[i].answered = true
+			card.result = classifyTaskTurnEnd(m.runStopReason)
 		}
 	}
 }
@@ -205,7 +193,7 @@ func cardTaken(m *Machine, ctx context.Context, ev Event) error {
 	case p.cardNamesIt(c.EventID):
 		return m.takeTask(ctx, seenCard{eventID: c.EventID})
 	case p.Prompted && p.EventID == "", m.send != nil && m.send.id == p.ID:
-		m.noteCard(c.EventID)
+		m.noteCard(c.EventID, p.ID)
 		return nil
 	}
 	m.log.Info("supervise: the agent took an Envoy card that names no task this claim waits on", "eventID", c.EventID, "delivery", pendingID(p))
@@ -234,10 +222,9 @@ func (m *Machine) takeTask(ctx context.Context, card seenCard) error {
 		}
 		return m.endTaskTurn(ctx, card.result)
 	case m.claim.State == StateWorking:
-		m.turnsDelivery, m.answeredSinceTake = p.ID, card.answered
+		m.turnsDelivery = p.ID
 		return confirm(ctx)
 	}
-	m.answeredSinceTake = card.answered
 	m.claim.State = StateWorking
 	m.startTurn(p.ID)
 	m.turnStartRead = false
@@ -268,7 +255,7 @@ func (m *Machine) endTaskTurn(ctx context.Context, result taskTurnResult) error 
 
 func (m *Machine) taskErrored(ctx context.Context) error {
 	p := m.claim.Pending
-	m.log.Warn("supervise: the turn that took the task ended in a provider error or with no answer of a model; the task is kept and published again after the ladder's wait",
+	m.log.Warn("supervise: the turn that took the task ended in a provider error; the task is kept and published again after the ladder's wait",
 		"delivery", p.ID, "attempt", p.ProviderErrorRetries+1)
 	p.renewPublishKey()
 	m.lapsed = p.ID
@@ -302,7 +289,7 @@ func (e errOtherHolder) Error() string {
 }
 
 func cardBeforeReady(m *Machine, _ context.Context, ev Event) error {
-	m.noteCard(ev.(StreamCardTaken).EventID)
+	m.noteCard(ev.(StreamCardTaken).EventID, pendingID(m.claim.Pending))
 	return nil
 }
 

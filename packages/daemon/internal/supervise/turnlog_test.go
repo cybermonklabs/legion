@@ -257,3 +257,30 @@ func TestASecondRunUnderACompactionClosesTheFirstInTheLog(t *testing.T) {
 		t.Errorf("two runs under a compaction with no agent_end between wrote %d start lines and %d end lines, want 2 and 1", s-startsBefore, e-endsBefore)
 	}
 }
+
+func TestATurnWhoseTaskWasTakenBackEndsNamingNoTask(t *testing.T) {
+	t.Parallel()
+	h, _ := promptNoTurnTook(t)
+	if asked, err := h.m.AskTask(h.ctx, h.claim(), askedDelivery.Generation, askedDelivery.Phase, nil); err != nil || asked.DeliveryID != askedDelivery.ID {
+		t.Fatalf("AskTask = %+v, %v; want %s", asked, err, askedDelivery.ID)
+	}
+	if err := h.m.AskCarried(h.ctx, h.claim(), askedDelivery.ID); err != nil {
+		t.Fatalf("AskCarried: %v", err)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(RequestTurnOutcome{Claim: h.token, Generation: h.claim().Generation, Sequence: 1, Refused: true,
+		HTTPStatus: 429, Message: "rate limited", Unprompted: true, Carried: askedDelivery.ID})
+	if p := h.pending(); p.ID != askedDelivery.ID || !p.ConfirmedAt.IsZero() {
+		t.Fatalf("after the refused report in the turn the claim holds %+v, want %s taken back", p, askedDelivery.ID)
+	}
+	h.must(StreamTurnEnd{Claim: h.token})
+	ended := h.records.of(endedLine)
+	if len(ended) == 0 {
+		t.Fatalf("%q was never written, want the turn's end", endedLine)
+	}
+	for _, r := range ended {
+		if got, ok := r.attr("delivery"); ok {
+			t.Fatalf("%q carries delivery %v after the turn's task was taken back, want none", endedLine, got)
+		}
+	}
+}

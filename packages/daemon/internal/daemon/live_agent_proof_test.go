@@ -44,7 +44,7 @@ import (
 
 const liveOmpPathEnv = "LEGION_OMP_PATH"
 
-const providerErroredMessage = "supervise: the turn that took the task ended in a provider error or with no answer of a model; the task is kept and published again after the ladder's wait"
+const providerErroredMessage = "supervise: the turn that took the task ended in a provider error; the task is kept and published again after the ladder's wait"
 
 const providerErrorReportMessage = "supervise: a turn that ran no prompt of the daemon's ended in a provider error"
 

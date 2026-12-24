@@ -15,8 +15,6 @@ func answered(m *Machine, _ context.Context, ev Event) error {
 	a := ev.(StreamAnswered)
 	m.answer.Store(&sessionAnswer{Answer: Answer{Model: a.Model}, session: m.claim.Session})
 	m.runStopReason = a.StopReason
-	m.answeredSinceTake = true
-	m.cardsAnswered()
 	return nil
 }
 

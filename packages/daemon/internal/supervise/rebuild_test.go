@@ -380,7 +380,6 @@ var rebuildFields = map[string]string{
 	"cards":                 built,
 	"runStopReason":         built,
 	"runEnded":              built,
-	"answeredSinceTake":     built,
 	"recoverable":           built,
 	"unsaved":               built,
 	"owedWrite":             built,

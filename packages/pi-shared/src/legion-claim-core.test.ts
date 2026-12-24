@@ -107,7 +107,7 @@ async function settledOnFakeClock<T>(work: Promise<T>): Promise<T> {
   return work;
 }
 
-test("boot claims the role after claims/ready answers, without a first turn", async () => {
+test("boot claims the role after claims/ready answers and tells the daemon ready again once it holds it, without a first turn", async () => {
   const { host, steps, lines, capabilities, regain } = claimHost({
     overrides: {
       afterRegister: async (claim) => {
@@ -140,10 +140,11 @@ test("boot claims the role after claims/ready answers, without a first turn", as
   ]);
 
   await booted.claimed;
+  expect(steps.slice(6)).toEqual([`claims/ready ${readyBody()}`]);
 
   await regain()?.("some-other-role", "reclaimed");
   await regain()?.(claimToken, "reregistered");
-  expect(steps.slice(6)).toEqual([`claims/ready ${readyBody()}`]);
+  expect(steps.slice(7)).toEqual([`claims/ready ${readyBody()}`]);
   expect(lines).toEqual([`re-ran claims/ready after role ${claimToken} was reregistered`]);
 });
 
@@ -289,6 +290,7 @@ for (const status of OUTAGES) {
       `claims/ready ${readyBody()}`,
       "onRoleRegained",
       `claimRole ${claimToken}`,
+      `claims/ready ${readyBody()}`,
     ]);
   });
 }
@@ -596,24 +598,24 @@ test("a regain whose claims/ready fails after the host's signal aborted writes n
     const { host, steps, lines, regain } = claimHost({
       ready: () => {
         readies += 1;
-        if (readies === 1) return new Response(null, { status: 204 });
+        if (readies <= 2) return new Response(null, { status: 204 });
         if (stops) stopping.abort();
         return Response.json({ error: "the daemon is restarting" }, { status: 503 });
       },
       overrides: { signal: stopping.signal },
     });
     const booted = await bootLegionClaim(host);
-    await settledOnFakeClock(Promise.resolve(regain()?.(claimToken, "reclaimed")));
     await booted.claimed;
+    await settledOnFakeClock(Promise.resolve(regain()?.(claimToken, "reclaimed")));
     return { readies: steps.filter((step) => step.startsWith("claims/ready")), lines };
   };
 
   const stopped = await failingRegain(true);
-  expect(stopped.readies).toHaveLength(2);
+  expect(stopped.readies).toHaveLength(3);
   expect(stopped.lines).toEqual([]);
 
   const control = await failingRegain(false);
-  expect(control.readies).toHaveLength(4);
+  expect(control.readies).toHaveLength(5);
   expect(control.lines).toHaveLength(4);
   expect(control.lines.at(-1)).toStartWith(
     `claims/ready after role ${claimToken} was reclaimed failed;`
@@ -627,23 +629,23 @@ test("a regain whose claims/ready answers after the host's signal aborted writes
     const { host, steps, lines, regain } = claimHost({
       ready: () => {
         readies += 1;
-        if (stops && readies === 2) stopping.abort();
+        if (stops && readies === 3) stopping.abort();
         return new Response(null, { status: 204 });
       },
       overrides: { signal: stopping.signal },
     });
-    await bootLegionClaim(host);
+    await (await bootLegionClaim(host)).claimed;
     await regain()?.(claimToken, "reclaimed");
     await regain()?.(claimToken, "reregistered");
     return { readies: steps.filter((step) => step.startsWith("claims/ready")), steps, lines };
   };
 
   const stopped = await twoRegains(true);
-  expect(stopped.readies).toHaveLength(2);
+  expect(stopped.readies).toHaveLength(3);
   expect(stopped.lines).toEqual([]);
 
   const control = await twoRegains(false);
-  expect(control.readies).toHaveLength(3);
+  expect(control.readies).toHaveLength(4);
   expect(control.lines).toEqual([
     `re-ran claims/ready after role ${claimToken} was reclaimed`,
     `re-ran claims/ready after role ${claimToken} was reregistered`,

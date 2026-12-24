@@ -95,8 +95,6 @@ func TestEveryWorkerEventWriteIsBounded(t *testing.T) {
 // A task whose intent the lane cannot record is not published, and its failure is the store's:
 // logged under its own line at Warn, or at Info where the daemon's own stop cut the lane's write
 // short, never as a publish whose outcome is unknown, charged nothing, with the task still owed.
-// The daemon retries it itself, after the publish retry's wait: the retry's intent names the same
-// send the failed one did, and once the lane holds it the task is published.
 func TestATaskTheLaneCannotRecordIsNotPublishedAndIsTheStores(t *testing.T) {
 	unrecorded := storeFailureLines{
 		failed:  "supervise: the worker lane did not record the task; the task was not published",
@@ -166,7 +164,10 @@ func TestATaskTheLaneCannotRecordIsNotPublishedAndIsTheStores(t *testing.T) {
 			mu.Lock()
 			failing = false
 			mu.Unlock()
-			h.advance(time.Second)
+			if h.armed(TimerPublishRetry) {
+				t.Fatal("the publish retry is armed after the lane failed to record the task, want no timer: the task was not sent, so this is no transport silence")
+			}
+			h.observe(runtime.Alive)
 			h.wantPrompts(1)
 			retried := intents()
 			if len(retried) != 2 || retried[1].Send != failed[0].Send {

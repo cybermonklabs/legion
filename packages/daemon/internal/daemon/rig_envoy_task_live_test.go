@@ -35,7 +35,7 @@ const (
 	envoyRelaunchPublishedLine = "supervise: the task was published to the claim's role"
 	envoyRelaunchLaunchedLine  = "supervise: launched"
 	envoyRelaunchTookLine      = "supervise: the agent took the task from its Envoy card"
-	envoyRelaunchKeptLine      = "supervise: the turn that took the task ended in a provider error or with no answer of a model; the task is kept and published again after the ladder's wait"
+	envoyRelaunchKeptLine      = "supervise: the turn that took the task ended in a provider error; the task is kept and published again after the ladder's wait"
 	envoyRelaunchEndedLine     = "supervise: the relaunch ended work the agent had running"
 )
 
