@@ -276,7 +276,6 @@ _DISPATCH_TEST_PARTS = [
             check = "//packages/envoy/scripts:hold_bound_verdicts",
             deadline = 60,
             env = {
-                "DISPATCH_TEST_HOLD_BOUND_DIVISOR": "16",
                 "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
             },
             services = ["postgres"],
@@ -284,6 +283,7 @@ _DISPATCH_TEST_PARTS = [
                 "cpu:16",
                 "exclusive-if-local",
             ],
+            x_defs = {"github.com/sjawhar/envoy/cmd/dispatch.holdBoundDivisorBuild": "16"},
         ),
     ),
     dict(

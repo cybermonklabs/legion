@@ -33,15 +33,21 @@ import (
 
 const holdBoundDivisorEnv = "DISPATCH_TEST_HOLD_BOUND_DIVISOR"
 
+// Only the short Bazel target links a divisor into this test binary.
+var holdBoundDivisorBuild string
+
 func holdBoundScale(t *testing.T) clock.DurationScale {
 	t.Helper()
-	raw := os.Getenv(holdBoundDivisorEnv)
+	if _, set := os.LookupEnv(holdBoundDivisorEnv); set {
+		t.Fatalf("Unset %s for a real-clock run. Only Bazel's dispatch_hold_bounds_test can select a shorter clock.", holdBoundDivisorEnv)
+	}
+	raw := holdBoundDivisorBuild
 	if raw == "" {
 		return 0
 	}
 	divisor, err := strconv.ParseUint(raw, 10, 16)
 	if err != nil || divisor < 2 {
-		t.Fatalf("%s must be an integer of at least two, got %q", holdBoundDivisorEnv, raw)
+		t.Fatalf("the short hold-bound test's linked divisor must be an integer of at least two, got %q", raw)
 	}
 	t.Logf("hold-bound test intervals divided by %d", divisor)
 	return clock.DurationScale(divisor)
@@ -85,8 +91,8 @@ func TestHoldBoundDefaultSweepKeepsTheDeployedInterval(t *testing.T) {
 // fails the row, and so does a probe answered with neither 200 nor the credential's MEMBERSHIP_HELD
 // refusal. A probe answered after its 8 seconds is neither admitted nor refused. Every run logs
 // each credential's jitter, largest gap and last recorded admission, and each row prints exactly one
-// line `BOUND ROW VERDICT: <PASS|FAIL|INCONCLUSIVE> <row name>` when it ends, however it ends:
-// INCONCLUSIVE only when INCONCLUSIVE is the row's only problem.
+// line `BOUND ROW VERDICT: <PASS|FAIL|INCONCLUSIVE> <row name> scale=<real|1/N>` when it ends.
+// A row reports INCONCLUSIVE only when it found no other failure.
 func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 	scale := holdBoundScale(t)
 	if scale != 0 {
@@ -103,7 +109,7 @@ func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 		{name: "first request after lapse", email: rigBob, googleWait: 8 * time.Second, bound: 55 * time.Second, alreadyLapsed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			row := newBoundRow(t)
+			row := newBoundRow(t, scale)
 			r := newBoundRig(t, scale)
 			p := boundCredentials(r, tc.email)
 			reads := boundReads(r, p)
@@ -156,13 +162,13 @@ func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 // INCONCLUSIVE. Ada's session route at the broker and her personal token at Dispatch are probed by
 // TestAHoldIsAppliedWithinTheBound's pass rule.
 func TestAHoldIsAppliedWithinTheBoundByThePass(t *testing.T) {
-	t.Run("worst schedule", testHoldBoundWorstSchedule)
-	t.Run("compiled default sweep", testHoldBoundCompiledDefaultSweep)
+	scale := holdBoundScale(t)
+	t.Run("worst schedule", func(t *testing.T) { testHoldBoundWorstSchedule(t, scale) })
+	t.Run("compiled default sweep", func(t *testing.T) { testHoldBoundCompiledDefaultSweep(t, scale) })
 }
 
-func testHoldBoundCompiledDefaultSweep(t *testing.T) {
-	newBoundRow(t)
-	scale := holdBoundScale(t)
+func testHoldBoundCompiledDefaultSweep(t *testing.T, scale clock.DurationScale) {
+	newBoundRow(t, scale)
 	google := newProcessGoogle(t)
 	broker := newBrokerStandIn(t)
 	database := storetest.Open(t)
@@ -197,9 +203,8 @@ func testHoldBoundCompiledDefaultSweep(t *testing.T) {
 		rigAda, limit, google.Refreshes()-before)
 }
 
-func testHoldBoundWorstSchedule(t *testing.T) {
-	verdict := newBoundRow(t)
-	scale := holdBoundScale(t)
+func testHoldBoundWorstSchedule(t *testing.T, scale clock.DurationScale) {
+	verdict := newBoundRow(t, scale)
 	r := newBoundRig(t, scale)
 	ada := boundCredentials(r, rigAda)
 	var ahead, signedOut []string
@@ -218,6 +223,10 @@ func testHoldBoundWorstSchedule(t *testing.T) {
 		// start window for real PostgreSQL work. The measured gaps between
 		// claims were 50–53ms (47ms issuer wait plus about 3–6ms for the rest).
 		// The measured run claimed Ada with about 380ms to spare.
+		// These short rows check for regressions on each PR, not as a substitute
+		// for real-clock c-bound. The shorter waits give the 17 refreshes about
+		// 4.25s of extra room at real scale. A 16s cutoff can therefore pass here,
+		// although the real row's 17 one-second waits cannot fit in 16s.
 		issuerWait = 750 * time.Millisecond
 	}
 	r.google.DelayTokenOn(boundIssuerClock{Clock: clock.Real(), arrivals: arrivals}, scale.Duration(issuerWait))
@@ -849,12 +858,13 @@ func newBoundRig(t *testing.T, scale clock.DurationScale) *credentialsRig {
 
 type boundRow struct {
 	t       *testing.T
+	scale   clock.DurationScale
 	mu      sync.Mutex
 	reasons []string
 }
 
-func newBoundRow(t *testing.T) *boundRow {
-	row := &boundRow{t: t}
+func newBoundRow(t *testing.T, scale clock.DurationScale) *boundRow {
+	row := &boundRow{t: t, scale: scale}
 	t.Cleanup(row.verdict)
 	return row
 }
@@ -882,7 +892,11 @@ func (r *boundRow) verdict() {
 			t.Errorf("INCONCLUSIVE: %s", reason)
 		}
 	}
-	fmt.Printf("BOUND ROW VERDICT: %s %s\n", verdict, t.Name())
+	scale := "real"
+	if r.scale > 1 {
+		scale = fmt.Sprintf("1/%d", r.scale)
+	}
+	fmt.Printf("BOUND ROW VERDICT: %s %s scale=%s\n", verdict, t.Name(), scale)
 }
 
 func pollBoundReads(t *testing.T, admissions *boundAdmissions, email string, start, firstSlot time.Time, bound time.Duration, reads []boundRead, scale clock.DurationScale) (inconclusive []string) {
