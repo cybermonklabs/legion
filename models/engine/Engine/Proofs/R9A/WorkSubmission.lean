@@ -134,6 +134,7 @@ private theorem nativeWorkFrame {s t : RuleRunner.State} {p event} (move : RuleR
   case workerDueSource => cases ‹WorkerDueSource.Step _ _ _ _ _ _ _›; exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
   case drain => cases ‹NativeDrain.Step _ _ _ _ _ _› <;> first
     | exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
+    | (cases ‹Option Nat› <;> exact unchanged rfl rfl (fun _ _ impossible => by cases impossible))
     | contradiction
   case dutyInput =>
     cases ‹NativeDuties.DutyIntake _ _ _ _ _ _ _ _ _ _› <;> try (cases ‹NativeDuties.Duty› <;> exact unchanged rfl rfl (fun _ _ no => by cases no))
@@ -173,7 +174,7 @@ private theorem workFrameAt (r : Runner Original) (n : Nat) :
     rw [same, label]
     exact unchanged rfl rfl (fun _ _ impossible => by cases impossible)
 
-private theorem freshWorkId (r : Runner Original) (boot : Boots r) (n : Nat) :
+theorem freshWorkId (r : Runner Original) (boot : Boots r) (n : Nat) :
     ∃ id, (fleet (r.state n)).workRequests id = none ∧ (fleet (r.state n)).workReplies id = none := by
   have finite : ∃ cap, ∀ id ≥ cap, (fleet (r.state n)).workRequests id = none ∧ (fleet (r.state n)).workReplies id = none := by
     induction n with
@@ -199,7 +200,7 @@ private theorem freshWorkId (r : Runner Original) (boot : Boots r) (n : Nat) :
   obtain ⟨cap, empty⟩ := finite
   exact ⟨cap, empty cap (Nat.le_refl _)⟩
 
-private theorem enqueueEnabled (s : RuleRunner.State) (duty : DispatchDuty) (id : Nat)
+theorem enqueueEnabled (s : RuleRunner.State) (duty : DispatchDuty) (id : Nat)
     (ready : duty.effect.ready (world s)) (fresh : (fleet s).workRequests id = none)
     (unanswered : (fleet s).workReplies id = none) (unique : (fleet s).work.uniqueDecisionTransport duty)
     (keep : s.keepsMode s.fleet) (quiet : s.native.pendingInput = none)
@@ -277,6 +278,8 @@ theorem workSubmission (r : Runner Original) (boot : Boots r) (temporal : Tempor
   have written := (workFrameAt r m).enqueued id duty fired
   exact stranded ⟨m + 1, Nat.le_trans later (Nat.le_succ m), Or.inl ⟨id, written⟩⟩
 
+#print axioms freshWorkId
+#print axioms enqueueEnabled
 #print axioms workSubmission
 
 end Engine.V7.Contracts.Proofs.R9A

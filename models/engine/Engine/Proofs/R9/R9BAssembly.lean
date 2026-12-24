@@ -1,4 +1,5 @@
 import Engine.Proofs.R9.KeepPersonWait
+import Engine.Proofs.R9.AdmittedDrainService
 import Engine.Proofs.R9.ParentProgress
 import Engine.Proofs.R9.R9C
 import Engine.Proofs.R9.WakeDrainService
@@ -46,5 +47,14 @@ theorem r9BOfExactServices (r : Runner Original) (input : InputTrace) (boot : Bo
   · exact Or.inr (Or.inr (Or.inl disposition))
 
 #print axioms r9BOfExactServices
+
+/-- The audited admitted-drain theorem supplies both wake and Working
+service on the same fitted run. Only silent replacement remains. -/
+theorem r9BOfSilentReplacement (r : Runner Original) (input : InputTrace) (boot : Boots r)
+    (causal : CausalInputs r input) (service : Temporal r)
+    (silent : SilentReplacement r (project r input)) : r9B r (project r input) :=
+  r9BOfExactServices r input boot causal service (admittedDrainService r input boot causal service) silent
+
+#print axioms r9BOfSilentReplacement
 
 end Engine.V7.Contracts.Proofs.R9
