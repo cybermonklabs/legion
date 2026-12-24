@@ -199,7 +199,13 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 		if err != nil {
 			return nil, err
 		}
-		if !hidden {
+		if hidden {
+			continue
+		}
+		if record, recorded, err = hold.shownRecord(record, recorded); err != nil {
+			return nil, err
+		}
+		if recorded {
 			candidates[id] = candidate{entry: entry, record: record}
 			probed = append(probed, id)
 		}

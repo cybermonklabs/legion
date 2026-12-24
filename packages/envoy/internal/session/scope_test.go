@@ -498,7 +498,9 @@ func TestAKnownScopeIsRecordedOnlyByTheWriteThatStampedIt(t *testing.T) {
 			t.Errorf("%s: the record's scope reads recorded %t with projects %v, want recorded %v", what, record.ScopeRecorded(), record.ScopeProjects(), want)
 		}
 	}
-	if err := register(t, known, scoped(sessionID, person, []string{"PUB"})); err != nil {
+	registered := scoped(sessionID, person, []string{"PUB"})
+	registered.Topics = []string{"notifications.team.changed", "notifications.team.left"}
+	if err := register(t, known, registered); err != nil {
 		t.Fatalf("record the registration: %v", err)
 	}
 	requireScope("control: the registration", read("the registration's record"), []string{"PUB"})

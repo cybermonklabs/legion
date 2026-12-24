@@ -68,7 +68,7 @@ func TestKnownSessionsKeepThePrincipalAWriteDoesNotCarry(t *testing.T) {
 		}
 	}
 
-	if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.first"}, Principal: person}); err != nil {
+	if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.first", "notifications.team.second"}, Principal: person}); err != nil {
 		t.Fatalf("record the registration: %v", err)
 	}
 	requirePrincipal(t, "a registration on a person's credential", person)

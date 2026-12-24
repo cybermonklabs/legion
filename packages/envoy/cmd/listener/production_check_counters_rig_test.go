@@ -94,9 +94,9 @@ func newProductionCounterRig(t *testing.T, client *bus.Client) *productionCounte
 		session.WithKnownSessionTimers(r.knownClock),
 		session.WithKnownSessionCounters(r.counters.knownSessions()),
 		session.WithKnownSessionBucketWrap(r.knownWrites.wrap),
-		session.WithKnownSessionTouches(session.KnownSessionTouches{Sessions: func() []session.ListedSession {
+		session.WithKnownSessionTouches(session.KnownSessionTouches{Sessions: func() []session.ListEntry {
 			now := r.stamp.Now().UnixMilli()
-			return []session.ListedSession{{SessionID: "ses_counter", Entry: session.SessionEntry{UpdatedAt: now, CredentialAt: now}}}
+			return []session.ListEntry{{SessionID: "ses_counter", SessionEntry: session.SessionEntry{UpdatedAt: now, CredentialAt: now}}}
 		}, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
 	var err error
 	r.interests, err = r.client.JS().KeyValue(bus.InterestBucket)

@@ -635,6 +635,7 @@ go_test(
         "jetstream_twins_test.go",
         "kept_role_unsent_test.go",
         "key_taken_header_test.go",
+        "known_record_one_registration_test.go",
         "known_session_handoff_test.go",
         "known_session_hook_test.go",
         "known_session_test.go",

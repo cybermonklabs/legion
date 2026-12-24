@@ -121,8 +121,8 @@ func TestTheListenersKnownTouchesAreTheSessionsOfItsMachineThatHaveNotGone(t *te
 	var ids []string
 	for _, listed := range touches.Sessions() {
 		ids = append(ids, listed.SessionID)
-		if listed.Entry.UpdatedAt != heartbeats[listed.SessionID] {
-			t.Errorf("machine touch lists %s with heartbeat %d; want its entry's %d", listed.SessionID, listed.Entry.UpdatedAt, heartbeats[listed.SessionID])
+		if listed.UpdatedAt != heartbeats[listed.SessionID] {
+			t.Errorf("machine touch lists %s with heartbeat %d; want its entry's %d", listed.SessionID, listed.UpdatedAt, heartbeats[listed.SessionID])
 		}
 	}
 	slices.Sort(ids)

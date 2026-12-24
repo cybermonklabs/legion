@@ -26,12 +26,12 @@ type knownTouchRig struct {
 	kv     nats.KeyValue
 }
 
-func heartbeatingAt(clk *knownClock, ids ...string) func() []ListedSession {
-	return func() []ListedSession {
-		listed := make([]ListedSession, 0, len(ids))
+func heartbeatingAt(clk *knownClock, ids ...string) func() []ListEntry {
+	return func() []ListEntry {
+		listed := make([]ListEntry, 0, len(ids))
 		for _, id := range ids {
 			now := clk.Now().UnixMilli()
-			listed = append(listed, ListedSession{SessionID: id, Entry: SessionEntry{UpdatedAt: now, CredentialAt: now}})
+			listed = append(listed, ListEntry{SessionID: id, SessionEntry: SessionEntry{UpdatedAt: now, CredentialAt: now}})
 		}
 		return listed
 	}
@@ -44,10 +44,10 @@ func newKnownTouchRig(t *testing.T, ids ...string) knownTouchRig {
 
 func newKnownTouchRigOn(t *testing.T, conn *nats.Conn, ids ...string) knownTouchRig {
 	t.Helper()
-	return newKnownTouchRigListing(t, conn, func(clk *knownClock) func() []ListedSession { return heartbeatingAt(clk, ids...) })
+	return newKnownTouchRigListing(t, conn, func(clk *knownClock) func() []ListEntry { return heartbeatingAt(clk, ids...) })
 }
 
-func newKnownTouchRigListing(t *testing.T, conn *nats.Conn, listing func(clk *knownClock) func() []ListedSession) knownTouchRig {
+func newKnownTouchRigListing(t *testing.T, conn *nats.Conn, listing func(clk *knownClock) func() []ListEntry) knownTouchRig {
 	t.Helper()
 	clk := &knownClock{at: time.Now().Truncate(time.Millisecond)}
 	timers := clocktest.New(clk.Now())
@@ -406,10 +406,10 @@ func TestATouchMovesTheLastSeenOfARecordOnlyWhereTheRecordsScopeCoversTheRegistr
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const id = "ses_touch_scope"
-			r := newKnownTouchRigListing(t, setupHeldNATS(t).Conn, func(clk *knownClock) func() []ListedSession {
-				return func() []ListedSession {
+			r := newKnownTouchRigListing(t, setupHeldNATS(t).Conn, func(clk *knownClock) func() []ListEntry {
+				return func() []ListEntry {
 					now := clk.Now().UnixMilli()
-					return []ListedSession{{SessionID: id, Entry: SessionEntry{UpdatedAt: now, Projects: row.projects, BrokerToken: true, CredentialAt: now}}}
+					return []ListEntry{{SessionID: id, SessionEntry: SessionEntry{UpdatedAt: now, Projects: row.projects, BrokerToken: true, CredentialAt: now}}}
 				}
 			})
 			record := KnownSession{

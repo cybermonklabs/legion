@@ -43,6 +43,11 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string,
 		if sessionID == sender {
 			return
 		}
+		if from == knownSessionRecords {
+			if _, followed := d.registry.Cached(sessionID); followed {
+				return
+			}
+		}
 		if _, dup := counted[sessionID]; dup || !judged.keeps(sessionID, topics) {
 			return
 		}

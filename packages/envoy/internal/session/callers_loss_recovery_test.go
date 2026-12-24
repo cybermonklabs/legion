@@ -65,35 +65,35 @@ func (r *sessionLossRig) lose(t *testing.T, subject string, call func() error) e
 // If this test fails because it is brittle, delete it.
 func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"clearPrincipal", "writeWithin create", "writeWithin keep update", "writeWithin admission update", "touch", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
+	for _, name := range []string{"clearPrincipal", "RecordWithin create", "RecordWithin keep update", "recordRegistration update", "touch", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newSessionLossRig(t)
 			const sessionID = "ses_caller_loss"
-			if name == "clearPrincipal" || name == "writeWithin create" || name == "writeWithin keep update" || name == "writeWithin admission update" || name == "touch" {
+			if name == "clearPrincipal" || name == "RecordWithin create" || name == "RecordWithin keep update" || name == "recordRegistration update" || name == "touch" {
 				known := openKnownOn(t, r.client.Connection(), time.Now)
 				known.StopWatch()
-				record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.first"}, Principal: "service-one", PrincipalRecorded: true}
-				if name != "writeWithin create" {
+				record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.first", "notifications.next"}, Principal: "service-one", PrincipalRecorded: true}
+				if name != "RecordWithin create" {
 					if err := register(t, known, record); err != nil {
 						t.Fatal(err)
 					}
 				}
 				record.Topics = []string{"notifications.next"}
-				call := func() error { return known.writeWithin(r.ctx, record, false, nil, registrationNaming(), nil) }
+				call := func() error { return known.RecordWithin(r.ctx, record, registrationNaming(), nil) }
 				switch name {
 				case "clearPrincipal":
 					call = func() error { _, err := known.AdmitRegistration(r.ctx, sessionID, "service-two", nil, nil); return err }
-				case "writeWithin admission update":
+				case "recordRegistration update":
 					admission, err := known.AdmitRegistration(r.ctx, sessionID, record.Principal, nil, nil)
 					if err != nil {
 						t.Fatal(err)
 					}
-					call = func() error { return known.writeWithin(r.ctx, record, false, &admission, SessionEntry{}, nil) }
+					call = func() error { return known.recordRegistration(r.ctx, admission, record, nil) }
 				case "touch":
 					touchedAt := time.Now().Add(knownSessionTouchAge + time.Minute)
 					call = func() error {
-						return known.touch(r.ctx, known.watch(), ListedSession{SessionID: sessionID, Entry: SessionEntry{UpdatedAt: touchedAt.UnixMilli(), CredentialAt: touchedAt.UnixMilli()}}, touchedAt)
+						return known.touch(r.ctx, known.watch(), ListEntry{SessionID: sessionID, SessionEntry: SessionEntry{UpdatedAt: touchedAt.UnixMilli(), CredentialAt: touchedAt.UnixMilli()}}, touchedAt)
 					}
 					if err := r.lose(t, "$KV."+bus.KnownSessionBucket+"."+sessionID, call); !errors.Is(err, bus.ErrRequestLostWithConnection) {
 						t.Fatalf("touch answered %v, want the loss", err)

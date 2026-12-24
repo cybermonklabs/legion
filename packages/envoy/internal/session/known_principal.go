@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/store"
 )
 
 var ErrKnownSessionsUnavailable = errors.New("session: the known-session store does not answer: its bucket is not open")
@@ -51,7 +50,7 @@ func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission 
 		return ErrKnownSessionsUnavailable
 	}
 	record.markRegistration()
-	err := s.writeWithin(ctx, record, true, &admission, SessionEntry{}, sent)
+	err := s.recordRegistration(ctx, admission, record, sent)
 	if err == nil || errors.Is(err, ErrPrincipalUnrecorded) || errors.Is(err, ErrKnownSessionsUnavailable) {
 		return err
 	}
@@ -63,7 +62,7 @@ func (s *KnownSessions) RecordRegistrationAgainWithin(writeCtx, readCtx context.
 		return ErrKnownSessionsUnavailable
 	}
 	record.markRegistration()
-	err := s.writeWithin(writeCtx, record, true, &admission, SessionEntry{}, sent)
+	err := s.recordRegistration(writeCtx, admission, record, sent)
 	switch {
 	case err == nil || errors.Is(err, ErrKnownSessionsUnavailable):
 		return err
@@ -201,36 +200,17 @@ func (s *KnownSessions) AdmitRegistration(ctx context.Context, sessionID, princi
 
 func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, stored bus.LeaderEntry, sent kvchunk.Sent) (uint64, error) {
 	kv, epoch := watcher.Handle()
-	value, layout, revision, err := kvchunk.Read(ctx, kv, sessionID, stored.Value, stored.Revision)
-	damaged := errors.Is(err, kvchunk.ErrDamaged)
+	held, err := readStored(ctx, knownHeld{kv: kv, epoch: epoch}, sessionID, stored)
 	switch {
-	case damaged:
-		value, layout, revision = stored.Value, kvchunk.Layout{}, stored.Revision
-	case err != nil:
+	case errors.Is(err, errKnownUndecodable):
+		return 0, fmt.Errorf("decode the record: %w", err)
+	case err != nil && !errors.Is(err, kvchunk.ErrDamaged):
 		return 0, fmt.Errorf("read the record whole: %w", err)
-	}
-	if revision != stored.Revision {
+	case held.revision != stored.Revision:
 		return 0, fmt.Errorf("the record was written again after its read at revision %d", stored.Revision)
 	}
-	var record KnownSession
-	var unknown map[string]json.RawMessage
-	if damaged {
-		err = json.Unmarshal(value, &record)
-	} else {
-		unknown, err = store.DecodeKeeping(value, &record, knownSessionKeys)
-	}
-	if err != nil {
-		return 0, fmt.Errorf("decode the record: %w", err)
-	}
-	record.SessionID = sessionID
-	record.Principal, record.PrincipalRecorded = "", false
-	buf, err := store.EncodeKeeping(record, unknown)
-	if err != nil {
-		return 0, err
-	}
-	written, err := s.writeRecord(ctx, watcher, kv, epoch, sessionID, record, buf, unknown, layout, func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
-		return kv.UpdateWithin(ctx, sessionID, value, stored.Revision)
-	}, sent)
+	held.record.SessionID = sessionID
+	written, _, err := s.write(ctx, watcher, sessionID, held, knownWrite{kind: knownUnadmitted}, sent)
 	if err != nil {
 		return 0, err
 	}

@@ -559,7 +559,7 @@ type sessionScope struct {
 }
 
 func entryScope(entry session.SessionEntry) sessionScope {
-	return sessionScope{projects: entry.Projects, known: len(entry.Projects) > 0 || entry.CredentialRecorded()}
+	return sessionScope{projects: entry.Projects, known: entry.ScopeRecorded()}
 }
 
 func recordScope(record session.KnownSession) sessionScope {
@@ -646,6 +646,17 @@ func (h *privateHold) hidesStoppedRecord(known *session.KnownSessions, sessionID
 		scopes = []sessionScope{{}}
 	}
 	return h.hidesScope(scopes...)
+}
+
+func (h *privateHold) shownRecord(record session.KnownSession, recorded bool) (session.KnownSession, bool, error) {
+	if !recorded {
+		return session.KnownSession{}, false, nil
+	}
+	hidden, err := h.hidesScope(recordScope(record))
+	if err != nil || hidden {
+		return session.KnownSession{}, false, err
+	}
+	return record, true, nil
 }
 
 func (h *privateHold) hidesSession(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {

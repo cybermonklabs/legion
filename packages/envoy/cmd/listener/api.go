@@ -710,6 +710,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		case errors.Is(err, nats.ErrKeyNotFound):
 			known, recorded = d.known.Get(targetSession)
 			hidden, hideErr = hold.hidesStoppedRecord(d.known, targetSession, target, known, recorded, false)
+			if !hidden && hideErr == nil {
+				known, recorded, hideErr = hold.shownRecord(known, recorded)
+			}
 		}
 		if hidden {
 			hideErr = errHiddenAgent
@@ -1677,6 +1680,11 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			if scope == nil {
 				known, recorded = d.known.Get(sessionID)
 				if hidden, err := hold.hidesStoppedRecord(d.known, sessionID, entry, known, recorded, false); writeHiddenPrivateSession(w, sessionID, hidden, err) {
+					return
+				}
+				var err error
+				if known, recorded, err = hold.shownRecord(known, recorded); err != nil {
+					writePrivateHoldError(w, err)
 					return
 				}
 			}

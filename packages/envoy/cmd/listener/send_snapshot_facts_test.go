@@ -579,6 +579,7 @@ func TestAnInterestChangeWritesOntoAKnownRecordOnlyARegistrationItsScopeCovers(t
 				subscribe := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"title":%q,"capabilities":["steer"],"topics":[%q,%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, target, title, kept, dropped)
 				requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/subscribe", subscribe), http.StatusOK, "the registration of "+target+" under "+registration.project)
 				public := publicSnapshot(target, rig.harness.sessionClock.Now().Add(-20*time.Minute).UnixMilli())
+				public.Topics = []string{kept, dropped}
 				putSnapshotRecord(t, rig, public)
 				unsubscribe := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, dropped)
 				requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the interest change of "+target)
@@ -612,18 +613,18 @@ func TestAnInterestChangeWritesOntoAKnownRecordOnlyARegistrationItsScopeCovers(t
 					}
 				}
 				if !registration.covered {
-					if shown.Title != public.Title || !slices.Equal(shown.Capabilities, public.Capabilities) || !slices.Equal(shown.Topics, public.Topics) || shown.LastSeen != public.LastSeen {
-						t.Errorf("GET %s answered title %q, capabilities %v, topics %v, last_seen %d; want the public record's %q, %v, %v, %d, nothing of the registration under PRIV: %s",
-							view.path, shown.Title, shown.Capabilities, shown.Topics, shown.LastSeen, public.Title, public.Capabilities, public.Topics, public.LastSeen, got.Body.String())
+					if shown.Title != public.Title || !slices.Equal(shown.Capabilities, public.Capabilities) || !slices.Equal(shown.Topics, []string{kept}) || shown.LastSeen != public.LastSeen {
+						t.Errorf("GET %s answered title %q, capabilities %v, topics %v, last_seen %d; want the public record's %q, %v, [%s] without the unsubscribed %s, and %d, nothing of the registration under PRIV: %s",
+							view.path, shown.Title, shown.Capabilities, shown.Topics, shown.LastSeen, public.Title, public.Capabilities, kept, dropped, public.LastSeen, got.Body.String())
 					}
 					return
 				}
 				if changed.LastSeen <= public.LastSeen {
 					t.Fatalf("the interest change of a registration under PUB left the record's last_seen at %d; want it moved past %d", changed.LastSeen, public.LastSeen)
 				}
-				if shown.Title != title || !slices.Equal(shown.Capabilities, []string{"steer"}) || !slices.Contains(shown.Topics, kept) || slices.Contains(shown.Topics, dropped) || shown.LastSeen != changed.LastSeen {
-					t.Errorf("GET %s answered title %q, capabilities %v, topics %v, last_seen %d; want the registration's %q, [steer], topics with %s and without %s, and the interest change's %d: %s",
-						view.path, shown.Title, shown.Capabilities, shown.Topics, shown.LastSeen, title, kept, dropped, changed.LastSeen, got.Body.String())
+				if shown.Title != public.Title || !slices.Equal(shown.Capabilities, public.Capabilities) || !slices.Contains(shown.Topics, kept) || slices.Contains(shown.Topics, dropped) || shown.LastSeen != changed.LastSeen {
+					t.Errorf("GET %s answered title %q, capabilities %v, topics %v, last_seen %d; want the record's own %q, %v, topics with %s and without %s, and the interest change's %d: %s",
+						view.path, shown.Title, shown.Capabilities, shown.Topics, shown.LastSeen, public.Title, public.Capabilities, kept, dropped, changed.LastSeen, got.Body.String())
 				}
 			})
 		}

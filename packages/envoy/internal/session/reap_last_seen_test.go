@@ -112,7 +112,7 @@ func newReapHeartbeatRig(t *testing.T, chunked bool) *reapHeartbeatRig {
 	r.counter = r.met.NewCounter("envoy_known_session_reap_writes_total", "Known-record bucket writes sent by the session reaper.")
 	r.registry = reapingRegistry(t, r.client, &clock{}, WithSessionClock(stamp.Now), WithSessionLogger(slog.New(slog.NewTextHandler(r.logs, nil))), WithSessionBucketWrap(r.deletes.wrap))
 	r.known = openKnownOn(t, r.client.Conn, stamp.Now, WithKnownSessionTimers(clocktest.New(stamp.Now())), WithKnownSessionBucketWrap(r.knownWrites.wrap),
-		WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []ListedSession { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
+		WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []ListEntry { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
 	r.knownRows = rawKnown(t, r.client.Conn)
 	var err error
 	r.entries, err = r.client.JS().KeyValue(bus.SessionBucket)
@@ -251,7 +251,7 @@ func TestAKnownRecordWithALaterLastSeenIsNotWritten(t *testing.T) {
 
 func TestAHeartbeatGoesIntoAKnownRecordOnlyWhereTheRecordsScopeCoversItsRegistration(t *testing.T) {
 	t.Parallel()
-	changed := []string{"notifications.team.changed"}
+	changed := []string{"notifications.team.scope", "notifications.team.changed"}
 	writers := []struct {
 		name  string
 		write func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error
@@ -286,9 +286,9 @@ func TestAHeartbeatGoesIntoAKnownRecordOnlyWhereTheRecordsScopeCoversItsRegistra
 				client := setupNATS(t)
 				stamp := clocktest.New(time.Now().Truncate(time.Millisecond))
 				known := openKnownOn(t, client.Conn, stamp.Now, WithKnownSessionTimers(clocktest.New(stamp.Now())),
-					WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []ListedSession { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
+					WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []ListEntry { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
 				record := KnownSession{
-					SessionID: "ses_heartbeat_scope", Title: "scoped record", Topics: []string{"notifications.team.scope"},
+					SessionID: "ses_heartbeat_scope", Title: "scoped record", Topics: changed,
 					LastSeen: stamp.Now().Add(-time.Hour).UnixMilli(), Principal: "owner@example.com", PrincipalRecorded: true,
 				}
 				if row.recordScope != nil {

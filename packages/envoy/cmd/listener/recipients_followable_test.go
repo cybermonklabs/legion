@@ -73,6 +73,19 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 				if store == "interest row" {
 					storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, row.topics...)
 				} else {
+					if row.held {
+						interests, err := rig.harness.client.JS().KeyValue(bus.InterestBucket)
+						if err != nil {
+							t.Fatalf("open the interest bucket: %v", err)
+						}
+						if err := interests.Delete(sessionID); err != nil {
+							t.Fatalf("delete the interest row the claim wrote for %s: %v", sessionID, err)
+						}
+						waitFor(t, "the registry to drop the interest row the claim wrote for "+sessionID, func() bool {
+							_, followed := rig.harness.registry.Cached(sessionID)
+							return !followed
+						})
+					}
 					if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: row.topics}, session.SessionEntry{}, nil); err != nil {
 						t.Fatalf("write %s's known-session record naming %v: %v", sessionID, row.topics, err)
 					}

@@ -130,6 +130,10 @@ func (e SessionEntry) CredentialRecorded() bool {
 	return e.CredentialAt != 0 && e.CredentialAt == e.UpdatedAt
 }
 
+func (e SessionEntry) ScopeRecorded() bool {
+	return len(e.Projects) > 0 || e.CredentialRecorded()
+}
+
 type TmuxPlace = listenerwire.TmuxPlace
 
 const DeliveryConsumer = "consumer"
