@@ -283,7 +283,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	from := s.standsAt()
 	if from == phase.Merging {
-		if err := e.endRetroBesideMerge(ctx, tx, issue, record.RetroEndRestart); err != nil {
+		if err := e.endRetroBesideMerge(ctx, tx, issue, s.Task(), record.RetroEndRestart); err != nil {
 			return err
 		}
 	}

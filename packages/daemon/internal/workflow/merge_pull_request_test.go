@@ -10,9 +10,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 type mergingIssue struct {
@@ -96,6 +98,38 @@ func (m mergingIssue) assertVerifyingOnB(t *testing.T) {
 	}
 	if check := productionCheck(t, m.pool, "LEGION-209"); check != nil {
 		t.Fatalf("LEGION-209 has the production check %+v at its entry into verifying, want none before a read", check)
+	}
+}
+
+func TestAnEarlyPullRequestMergeFinishesOnlyItsTask(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Merging)
+	merge := record.TaskPlace{Kind: record.PlaceMerge}
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: merge},
+		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-2"}, state: record.TaskRunning, place: stepPlace(1)})
+	branch := claim.IssueBranch(root.Key)
+	seedTaskBranch(t, pool, root.Key, "a", branch)
+	seedTaskBranch(t, pool, root.Key, "b", branch+".b")
+	seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.GitHubRepo, Branch: branch + ".b", Base: root.DefaultBranch,
+		State: record.PullRequestOpen, Number: 45, HeadSHA: "head-b", Failing: []string{}})
+	engine := noCheckEngine()
+	merged := ownMergedFact()
+	merged.MergedAt = stepClock
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "merged-a", merged, engine, admissionStub{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustTake(t, "early merge", result)
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskDone, merge)
+	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
+	if got := storedIssue(t, pool, root.Key); got.Phase == phase.Verifying || got.Status == record.DoneStatus {
+		t.Fatalf("the issue moved to %s (%s) while task b still ran", got.Phase, got.Status)
+	}
+	if reads := issueOutboxOf(t, pool, root.Key, string(record.OutboxKindCloseRead)); len(reads) != 0 {
+		t.Fatalf("the early merge requested issue close reads while task b still ran: %v", reads)
 	}
 }
 
@@ -325,11 +359,10 @@ func mergeLands(t *testing.T, m mergingIssue) bool {
 
 func mergingAt(t *testing.T, m mergingIssue) (*record.PullRequest, string) {
 	t.Helper()
-	var pr *record.PullRequest
-	var why string
+	var at MergeAt
 	m.on(t, func(ctx context.Context, tx pgx.Tx, _, _ record.Issue) (err error) {
-		_, pr, why, err = MergingAt(ctx, m.engine.store, tx, "LEGION-209", func(repo string) string { return repo }, 45, "head-b")
+		at, err = MergingAt(ctx, m.engine.store, tx, "LEGION-209", func(repo string) string { return repo }, 45, "head-b")
 		return err
 	})
-	return pr, why
+	return at.PullRequest, at.Left
 }

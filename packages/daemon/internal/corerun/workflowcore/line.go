@@ -61,11 +61,10 @@ func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {
 		return []line{{steps: record.TodaysSteps, phases: phase.Order}}
 	}
-	merging, one := stored.MergingTask()
 	lines := make([]line, len(stored.Tasks))
 	for i, task := range stored.Tasks {
 		steps := stored.Steps[task.Task]
-		merges := task.Task == merging || !one && (task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro)
+		merges := stored.TaskMerges(task.Task)
 		phases := record.Line(steps, merges)
 		if merges && stored.RetroBesideMerge {
 			phases = append(record.Line(steps, false), phase.Merging)
@@ -225,6 +224,9 @@ func (l line) state(issue record.Issue) workflow.TaskState {
 func (l line) at(issue record.Issue) int64 {
 	if l.planned {
 		return l.place(l.task.Place)
+	}
+	if issue.OwnState == record.IssueVerifying {
+		return l.after(phase.Merging)
 	}
 	stands := issue.Phase
 	for i, p := range l.phases {

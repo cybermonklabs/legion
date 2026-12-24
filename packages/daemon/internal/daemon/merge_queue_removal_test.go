@@ -52,6 +52,46 @@ const (
 
 const dequeueRetry = 20 * time.Millisecond
 
+func TestMergeQueueReadSelectsTheMergerOfTheNamedTask(t *testing.T) {
+	t.Parallel()
+	const key, token = "CAPTURE-1", claim.Token("legion-capture-capture-1-merger-2")
+	pool := isolatedOutboxPool(t)
+	seedTasks(t, pool, []string{"a", "b"}, "b",
+		openOn(86, "legion/CAPTURE-1", "head-a"),
+		openOn(87, "legion/CAPTURE-1.b", "head-b"))
+	writeRecords(t, pool, func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		if _, err := tx.Exec(ctx, `update plan_tasks set merges = case when task in ('a', 'b') then true end
+			where issue = $1 and generation = 1`, key); err != nil {
+			return err
+		}
+		place := record.TaskPlace{Kind: record.PlaceMerge}
+		for _, task := range []string{"a", "b"} {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, key, 1, task), place, record.TaskRunning); err != nil {
+				return err
+			}
+		}
+		now := time.Now().UTC()
+		_, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "b"), place, record.RunStart{
+			Claim: token, StartedAt: now, Entry: record.RunEntry{Entry: 1},
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: "b", Kind: record.PlaceMerge, Role: "merger", Generation: 1, StartedAt: &now}
+			},
+		})
+		return err
+	})
+
+	out := &outbox{pool: pool, records: record.NewStore()}
+	repoOf := func(repo string) string { return repo }
+	b, err := out.mergingAt(t.Context(), key, repoOf, 87, "head-b")
+	if err != nil || b.Left != "" || b.Task != "b" || b.Merger != token || b.PullRequest == nil || b.PullRequest.Number != 87 {
+		t.Fatalf("queue of #87 reads %+v, %v; want task b's run and %s", b, err, token)
+	}
+	a, err := out.mergingAt(t.Context(), key, repoOf, 86, "head-a")
+	if err != nil || a.Left != "" || a.Task != "a" || a.Merger != "" {
+		t.Fatalf("queue of #86 reads %+v, %v; want task a with no running merger", a, err)
+	}
+}
+
 func TestADequeuedPullRequestReachesItsMerger(t *testing.T) {
 	t.Parallel()
 	rig := newDequeueRig(t)

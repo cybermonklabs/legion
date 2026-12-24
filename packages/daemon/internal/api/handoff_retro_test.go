@@ -291,6 +291,7 @@ func TestAnUnratedCompletionAfterItsRetrosReportIsAPhaseCompletion(t *testing.T)
 		rated.Commit = headSHA
 		completion(t, h.complete(rated))
 		want := ratedReport(key, implementer.token, run)
+		want.Task = "a"
 		if got := facts.recorded(); !oneRetroReport(got, want) {
 			t.Fatalf("step 4: facts = %#v, want the one report %#v and no phase completion", got, want)
 		}
@@ -315,6 +316,7 @@ func TestAnUnratedCompletionAfterARetroReportWaitsForTheSameRunsReturnedPhaseTas
 		t.Fatalf("the record of %s run %d after the report = %+v, want the retro ended by its report", key, run, retro)
 	}
 	wantReport := ratedReport(key, implementer.token, run)
+	wantReport.Task = "a"
 	if got := facts.recorded(); !oneRetroReport(got, wantReport) {
 		t.Fatalf("facts after the rated report = %#v, want the one report %#v", got, wantReport)
 	}

@@ -264,8 +264,7 @@ func (r issueRecords) implementing() (record.StepPlace, bool) {
 	if !found || task.StepWait != record.StepWaitNone {
 		return record.StepPlace{}, false
 	}
-	merging, _ := r.plan.MergingTask()
-	at, _ := record.StandingOfTask(*r.issue, task, record.Line(r.plan.Steps[task.Task], task.Task == merging))
+	at, _ := record.StandingOfTask(*r.issue, task, record.Line(r.plan.Steps[task.Task], r.plan.TaskMerges(task.Task)))
 	return task.Place.StepPlace(task.Task), at == phase.Implementing
 }
 
@@ -279,8 +278,10 @@ func judgedTask(stored *record.StoredPlan, implementer, named string) (record.Pl
 	if task, ok := stored.TaskOf(implementer); ok {
 		return task, true
 	}
-	merging, _ := stored.MergingTask()
-	return stored.TaskOf(merging)
+	if merging := stored.MergingTasks(); len(merging) == 1 {
+		return stored.TaskOf(merging[0])
+	}
+	return record.PlanTask{}, false
 }
 
 func implementerTask(issue record.Issue, runs []record.Run) string {
@@ -302,8 +303,7 @@ func implementerDecides(stored *record.StoredPlan, named string) bool {
 	if stored == nil || named != "" {
 		return false
 	}
-	merging, _ := stored.MergingTask()
-	return slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.Task != merging })
+	return len(stored.Tasks) > 1 || len(stored.Tasks) == 1 && !stored.TaskMerges(stored.Tasks[0].Task)
 }
 
 func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, key, named string) (issueRecords, error) {

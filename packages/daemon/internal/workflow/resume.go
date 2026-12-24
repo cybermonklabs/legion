@@ -406,7 +406,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if issue.Phase != phase.Verifying || issue.Merge.Complete() {
 			continue
 		}
-		pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
+		pr, err := e.newestMergeOfRun(ctx, tx, *issue, nil)
 		if err != nil {
 			return err
 		}

@@ -20,11 +20,17 @@ func PhaseFinished(ctx context.Context, store record.Store, renames ghrepo.Renam
 	return pr != nil, err
 }
 
-func phaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, at phase.Phase) (*record.PullRequest, error) {
+func phaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key, task string, at phase.Phase) (*record.PullRequest, error) {
 	if at != phase.Merging {
 		return nil, nil
 	}
-	pr, err := store.MergePullRequestRow(ctx, tx, key)
+	var pr *record.PullRequest
+	var err error
+	if task == "" {
+		pr, err = store.MergePullRequestRow(ctx, tx, key)
+	} else {
+		pr, err = store.MergeRunPullRequestRowOfTask(ctx, tx, key, task)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -35,11 +41,28 @@ func phaseFinishedByRun(ctx context.Context, store record.Store, renames ghrepo.
 	if at != phase.Merging {
 		return nil, nil
 	}
-	pr, err := store.MergeRunPullRequestRow(ctx, tx, key)
-	if err != nil {
+	rows, err := store.MergeRunPullRequestRows(ctx, tx, key)
+	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	return mergeFinishedBy(ctx, store, renames, tx, key, pr)
+	issue, err := store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return nil, err
+	}
+	p, err := store.Plan(ctx, tx, key, issue.Generation)
+	if err != nil || len(rows) < len(p.MergingTasks()) {
+		return nil, err
+	}
+	newest := &rows[0]
+	for i := range rows {
+		if !record.IssueMerged(&rows[i]) {
+			return nil, nil
+		}
+		if record.CompareMergeTimes(&rows[i], newest) > 0 {
+			newest = &rows[i]
+		}
+	}
+	return mergeFinishedBy(ctx, store, renames, tx, key, newest)
 }
 
 func mergeFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, pr *record.PullRequest) (*record.PullRequest, error) {
@@ -127,7 +150,7 @@ func unpromptedPhaseWorker(issue, root record.Issue, gate record.TreeGate, role 
 func PhaseWorkerOwedTurn(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, issue record.Issue, current phase.Phase,
 	row record.PhaseRow,
 ) (bool, error) {
-	finished, err := phaseFinishedByRun(ctx, store, renames, tx, issue.Key, current)
+	finished, err := phaseFinishedBy(ctx, store, renames, tx, issue.Key, row.StepTask, current)
 	if err != nil || finished != nil {
 		return false, err
 	}

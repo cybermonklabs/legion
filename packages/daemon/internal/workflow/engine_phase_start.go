@@ -87,21 +87,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		merge = linkedMerge
 	}
 	closes := record.MergedInMerging(merge, move.into)
-	standing := closes
 	if closes {
-		holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
-		if err != nil {
-			return err
-		}
-		linkHolds := len(holds) > 0
-		if !linkHolds {
-			if linkHolds, err = e.awaitsBoot(ctx, tx); err != nil {
-				return err
-			}
-		}
-		standing = !linkHolds
-	}
-	if standing {
 		if linkedMerge == nil {
 			err = e.startStandingStep(ctx, tx, s, pull)
 		} else if step, ok := standingStep(s); ok {
@@ -118,7 +104,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 		}
 	}
 	if w.RetroBesideMerge && move.into == phase.Merging {
-		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, standing); err != nil {
+		if err := e.giveRetroBesideMerge(ctx, tx, s, pr, closes); err != nil {
 			return err
 		}
 	}

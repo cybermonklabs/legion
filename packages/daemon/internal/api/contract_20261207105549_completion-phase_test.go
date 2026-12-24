@@ -124,8 +124,18 @@ func (f *completionRecords) RunOfEntry(_ context.Context, _ pgx.Tx, _ string, _ 
 	return f.run, true, f.reading("entry run")
 }
 
-func (f *completionRecords) NewestRetroAfterClose(_ context.Context, _ pgx.Tx, _ string) (*record.RunRetro, error) {
-	return f.retro, f.reading("retro")
+func (f *completionRecords) RetroOfAgent(_ context.Context, _ pgx.Tx, issue string, generation uint64, agent claim.Token) (*record.RunRetro, error) {
+	if r := f.retro; r != nil && r.Issue == issue && r.Generation == generation && r.Agent == agent {
+		return r, f.reading("retro")
+	}
+	return nil, f.reading("retro")
+}
+
+func (f *completionRecords) RetroOfTask(_ context.Context, _ pgx.Tx, key record.TaskRetroKey) (*record.RunRetro, error) {
+	if r := f.retro; r != nil && r.Key() == key {
+		return r, f.reading("retro")
+	}
+	return nil, f.reading("retro")
 }
 
 func completionShapeRecords(state State, claims []supervise.Claim) (record.Store, []supervise.Claim) {

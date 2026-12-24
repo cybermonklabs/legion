@@ -339,6 +339,16 @@ func (w *workflowRuntime) assignedReviewPR(ctx context.Context, tx pgx.Tx, issue
 	if err != nil || assignment == nil {
 		return selected, false, err
 	}
+	if selected == nil || selected.Number != assignment.Number || !strings.EqualFold(selected.Repo, assignment.Repo) {
+		held, err := w.records.Issue(ctx, tx, issue)
+		if err != nil || held == nil {
+			return selected, false, err
+		}
+		planned, err := w.records.Plan(ctx, tx, issue, held.Generation)
+		if err != nil || len(planned.MergingTasks()) > 1 {
+			return selected, false, err
+		}
+	}
 	assignedPR := assignment.PullRequest()
 	return &assignedPR, true, nil
 }

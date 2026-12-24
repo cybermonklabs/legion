@@ -224,10 +224,11 @@ func TestMergeQueueReadDoneJudgesTheIssuesMergingPhase(t *testing.T) {
 				if tc.otherPull {
 					otherPullPremises(t, tx, m, child, pr, run)
 				}
-				_, _, left, err := MergingAt(ctx, m.engine.store, tx, key, func(string) string { return pr.Repo }, pr.Number, pr.HeadSHA)
+				at, err := MergingAt(ctx, m.engine.store, tx, key, func(string) string { return pr.Repo }, pr.Number, pr.HeadSHA)
 				if err != nil {
 					return err
 				}
+				left := at.Left
 				if (left == "") != tc.wantNotice {
 					t.Errorf("consumer judges #%d with merge run %s/%s on %s at entry %d: %q; want delivery %t",
 						pr.Number, run.Ref.Task().String(), run.Ref.Kind(), run.Claim, run.Entry.Entry, left, tc.wantNotice)

@@ -72,6 +72,13 @@ func (e *Engine) openCheckWithSeq(ctx context.Context, tx pgx.Tx, issue record.I
 		}
 	}
 	task, err := e.mergingTask(ctx, tx, issue)
+	if err == nil && merge.Number > 0 {
+		if pr, readErr := e.pullRequest(ctx, tx, merge.Repo, merge.Number); readErr != nil {
+			return readErr
+		} else if pr != nil && pr.Task != "" {
+			task = pr.Task
+		}
+	}
 	if err != nil {
 		return err
 	}

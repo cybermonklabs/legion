@@ -98,7 +98,7 @@ The daemon is one pipeline, and each stage has one home:
   a retry after a lost answer advances nothing twice, and a retry with another report of a completion the workflow took is refused (`HANDOFF_RETRY_CHANGED`).
 
 - The plan is the issue's `plan.md`.
-  It may hold several tasks, but one task needs every other task, directly or through the tasks it needs, and only that task's work merges.
+  More than one task may deliver a separate pull request, and its delivery advances that task without waiting for independent work.
   Legion refuses a task that names an owner or is a part of another task, so it starts no sub-owner.
   A built-in tester, reviewer or acceptance step follows the implementer that opens its pull request.
   A custom check can omit implementation when it reads one input and does not merge the issue's work.
@@ -111,7 +111,7 @@ The daemon is one pipeline, and each stage has one home:
   For a task with implementation, the daemon records the input revisions and names them in the implementation brief.
   The implementer prepares the branch on origin and merges those revisions.
   A custom check without implementation reads its pinned input in the issue's working copy without preparing a task branch.
-  An input's own last pass lets a dependent task start but does not make the input done.
+  An input's own last pass can start a step that attests it; another task that needs an input delivered separately waits for its merge.
   In a task without implementation, each testing or review step records the input commits it reads.
   In a task with implementation, those steps attest only that task's own work.
   A failed attestation sends back only the work it names that has not reached its protected base.

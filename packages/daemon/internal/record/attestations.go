@@ -103,6 +103,16 @@ func (p *StoredPlan) PlanAttesters() map[string][]PlanAttester {
 	return attesters
 }
 
+func (p *StoredPlan) RequiresMergedNeed(task, need string) bool {
+	if !p.TaskMerges(need) {
+		return false
+	}
+	if !p.TaskAttestations || p.Implements(task) {
+		return true
+	}
+	return !slices.ContainsFunc(p.Steps[task], AttestingStep)
+}
+
 func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -111,6 +121,12 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 	inputs := make(map[string]string, len(row.Needs))
 	for _, id := range slices.Concat(row.Needs, p.ImplementationInputs(task)) {
 		need, ok := p.TaskOf(id)
+		if p.RequiresMergedNeed(task, id) {
+			if !ok || need.State != TaskDone || need.Place.Kind != PlaceMerge {
+				return nil, false
+			}
+			continue
+		}
 		if !ok || !need.State.StepsPassed() || need.PassedHead == "" {
 			return nil, false
 		}

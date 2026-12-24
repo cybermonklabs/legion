@@ -20,9 +20,13 @@ func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.releaseVerifying()
 	st.settleAttestations()
+	for i := range st.s.Tasks {
+		st.takeStandingMerge(st.s.Tasks[i])
+	}
 	st.endOverRuns(nil)
 	st.returnLacking()
 	st.resumeLegacyStarts()
+	st.finishIssueAfterMerge()
 	return st.s, st.effects
 }
 
@@ -189,7 +193,7 @@ func stepStanding(t Task) (int64, bool) {
 
 func (st *stepping) endedInStep(r OpenRun, settled int) bool {
 	return r.Generation == st.s.Generation && slices.ContainsFunc(st.effects[:settled], func(e Effect) bool {
-		return e.Kind == EffectEndStep && e.Step.Task == r.Task && e.Step.Place == r.Place
+		return (e.Kind == EffectEndStep || e.Kind == EffectTakeMerge) && e.Step.Task == r.Task && e.Step.Place == r.Place
 	})
 }
 

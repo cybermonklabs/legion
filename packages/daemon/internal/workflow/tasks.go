@@ -13,7 +13,11 @@ import (
 
 func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
 	for _, need := range task.Needs {
-		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {
+		row, ok := stored.TaskOf(need)
+		if !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {
+			return false
+		}
+		if stored.RequiresMergedNeed(task.Task, need) && (row.State != record.TaskDone || row.Place.Kind != record.PlaceMerge) {
 			return false
 		}
 	}

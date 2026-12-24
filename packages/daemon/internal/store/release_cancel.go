@@ -305,30 +305,25 @@ func retellWakesOf(ctx context.Context, tx pgx.Tx, project, issue string, claims
 }
 
 type issueStanding struct {
-	run        IssueRun
-	phase      phase.Phase
-	live       bool
-	retroOnly  bool
-	retroRun   uint64
-	retroAgent claim.Token
-	checks     map[claim.Role]time.Time
+	run       IssueRun
+	phase     phase.Phase
+	live      bool
+	retroOnly bool
+	retros    map[claim.Token]uint64
+	checks    map[claim.Role]time.Time
 }
 
 func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (issueStanding, error) {
 	var tree string
-	var generation, treeGeneration, retroRun int64
-	var issuePhase, status, rootPhase, rootStatus, retroAgent string
+	var generation, treeGeneration int64
+	var issuePhase, status, rootPhase, rootStatus string
 	var lingering, rootLingering, retroHolds, checkOpen bool
 	err := tx.QueryRow(ctx, `select i.tree, i.generation, i.tree_generation, i.phase, i.status, i.linger_until is not null,
-		root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`, `+checkHoldsPod+`,
-		coalesce(open_retro.generation, 0), coalesce(open_retro.agent, '')
+		root.phase, root.status, root.linger_until is not null, `+string(retroHoldsPod)+`, `+checkHoldsPod+`
 		from issues i join issues root on root.key = i.tree
-		left join lateral (select generation, agent from run_retros
-			where issue = i.key and opened_at is not null and ended_at is null
-			order by generation desc limit 1) open_retro on true
 		where i.key = $1`, issue).Scan(
 		&tree, &generation, &treeGeneration, &issuePhase, &status, &lingering, &rootPhase, &rootStatus, &rootLingering,
-		&retroHolds, &checkOpen, &retroRun, &retroAgent)
+		&retroHolds, &checkOpen)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return issueStanding{}, nil
 	}
@@ -341,8 +336,28 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 	own.RetroHolds, own.CheckOpen = retroHolds, checkOpen
 	live := pods.InWorkflowNotLingering(own, root, outOfWorkflow)
 	run := IssueRun{Tree: tree, Generation: uint64(generation), TreeGeneration: uint64(treeGeneration)}
-	standing := issueStanding{run: run, phase: phase.Phase(issuePhase), live: live, retroOnly: retroHolds && !ordinary,
-		retroRun: uint64(retroRun), retroAgent: claim.Token(retroAgent)}
+	standing := issueStanding{run: run, phase: phase.Phase(issuePhase), live: live, retroOnly: retroHolds && !ordinary}
+	if retroHolds {
+		rows, err := tx.Query(ctx, `select agent, max(generation) from retro_lifecycles
+			where issue = $1 and opened_at is not null and ended_at is null group by agent`, issue)
+		if err != nil {
+			return issueStanding{}, err
+		}
+		defer rows.Close()
+		standing.retros = make(map[claim.Token]uint64)
+		for rows.Next() {
+			var agent claim.Token
+			var generation int64
+			if err := rows.Scan(&agent, &generation); err != nil {
+				return issueStanding{}, err
+			}
+			standing.retros[agent] = uint64(generation)
+		}
+		if err := rows.Err(); err != nil {
+			return issueStanding{}, err
+		}
+		rows.Close()
+	}
 	if checkOpen && !ordinary {
 		rows, err := tx.Query(ctx, `select distinct on (role) role, opened_at from production_checks
 			where issue = $1 and closed_at is null and not look_open order by role, opened_at`, issue)
@@ -368,16 +383,15 @@ func resumeStanding(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow 
 
 func (s issueStanding) retroMarks(r releasedClaimRow, wake DroppedWake) DroppedWake {
 	wake.CheckOpenedAt = s.checks[r.role]
-	if r.token == s.retroAgent {
+	retroRun := s.retros[r.token]
+	if retroRun != 0 {
 		wake.CheckOpenedAt = time.Time{}
 	}
 	if !s.retroOnly {
 		wake.RetroWake = false
 		return wake
 	}
-	if r.token == s.retroAgent {
-		wake.RetroRun = s.retroRun
-	}
+	wake.RetroRun = retroRun
 	return wake
 }
 

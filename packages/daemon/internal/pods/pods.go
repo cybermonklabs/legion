@@ -36,7 +36,7 @@ func secondsInterval(d time.Duration) string {
 }
 
 func RetroWakeHoldsSQL(root, now string) string {
-	return `exists (select 1 from run_retros rw where rw.tree = ` + root + ` and rw.opened_at is not null
+	return `exists (select 1 from retro_lifecycles rw where rw.tree = ` + root + ` and rw.opened_at is not null
 		and (rw.ended_at is null or rw.ended_at >= ` + now + ` - ` + string(retroWakeInterval) + `))`
 }
 

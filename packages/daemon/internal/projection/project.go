@@ -318,8 +318,8 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			waitPR := roundPullRequest(set, merge)
 			view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, waitPR, merge), waitPR)
 		} else {
-			var merging string
-			var merges, mergingRead bool
+			var singleMerge string
+			var mergeRead bool
 			view.Tasks = make([]api.TaskView, len(tasks))
 			for i := range tasks {
 				task := &tasks[i]
@@ -328,16 +328,16 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 					shown := &view.Tasks[i]
 					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
 				}
-				if view.Tasks[i].MergeWait != nil || view.Tasks[i].Wait == string(record.StepWaitVerifying) {
-					if !mergingRead {
-						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
-						mergingRead = true
+				if !mergeRead && (view.Tasks[i].MergeWait != nil || view.Tasks[i].Wait == string(record.StepWaitVerifying)) {
+					if merging := (&record.StoredPlan{Tasks: tasks}).MergingTasks(); len(merging) == 1 {
+						singleMerge = merging[0]
 					}
+					mergeRead = true
 				}
-				if view.Tasks[i].Wait == string(record.StepWaitVerifying) && merges {
-					view.Tasks[i].WaitsFor = &api.AgentStepView{Task: merging}
+				if view.Tasks[i].Wait == string(record.StepWaitVerifying) && singleMerge != "" {
+					view.Tasks[i].WaitsFor = &api.AgentStepView{Task: singleMerge}
 				}
-				if view.Tasks[i].MergeWait != nil && merges && task.Task == merging {
+				if view.Tasks[i].MergeWait != nil && task.Task == singleMerge {
 					view.MergeWait = view.Tasks[i].MergeWait
 				}
 			}

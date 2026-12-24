@@ -262,11 +262,13 @@ Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
 This release refuses every join written with `+`, through the same plan check used by the
 project loader for `default_steps`. The grammar and stored plans retain their join marks.
-A plan can name several tasks and their `needs`. A task starts after its inputs pass their own
-steps. The implementation brief lists the input commits. The implementer merges them into the
-task's branch, pushes the result, and opens the pull request. Use the repository's default branch
-unless the task text names another base.
-The task that merges and any task that joins several inputs need an `implementer`, even when their
+A plan can name several tasks and their `needs`.
+A task with `merges="true"` delivers a separate pull request, even if another task needs it.
+A task with `merges="false"` does not deliver separately; otherwise a top-level task with changes to deliver merges separately if no other task needs it.
+One task can merge while another task of the issue is still running.
+A task that needs a separate merge starts after that merge, unless it runs a check that must attest the prerequisite before it merges.
+The implementation brief lists unmerged input commits to join.
+A task that needs its own pull request, and any task that joins several inputs, needs an `implementer`, even when its
 other steps are custom pass/fail checks.
 A task with one input that does not merge the issue can run a custom check without a pull request.
 The check inspects the input in the issue's working copy. In `handoff_complete`, give `report`
@@ -961,7 +963,7 @@ records the merge, whether the merger's completion arrived before that or after 
 A task with a pull request of its own must wait for that pull request to merge.
 If the task has no implementation step and no pull request of its own, a linked merge can satisfy that wait.
 The daemon can take that linked merge when the task enters `merging` or when the merge arrives.
-The issue moves to `verifying` once no linked pull request holds it.
+The issue moves to `verifying` after its last task finishes and no linked pull request holds it.
 During startup, the daemon waits until it has read the issue's links.
 [The close](#the-close) says what it waits for.
 

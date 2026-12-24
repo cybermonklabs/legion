@@ -162,6 +162,7 @@ type PlanTask struct {
 	BlockText         string
 	Needs             []string
 	Merges            bool
+	DoesNotMerge      bool
 	StepsByDefault    bool
 	State             TaskState
 	StoppedReason     string
@@ -336,50 +337,46 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 	return p.Tasks[at], true
 }
 
-func sinksOf(tasks []PlanTask) []string {
-	shape := make([]plan.Task, len(tasks))
-	for i, row := range tasks {
-		shape[i] = plan.Task{ID: row.Task, Needs: row.Needs}
+func (p *StoredPlan) TaskMerges(id string) bool {
+	if p == nil {
+		return false
 	}
-	return plan.Sinks(shape)
+	i := slices.IndexFunc(p.Tasks, func(task PlanTask) bool { return task.Task == id })
+	if i < 0 {
+		return false
+	}
+	task := &p.Tasks[i]
+	needed := !task.Merges && !task.DoesNotMerge &&
+		slices.ContainsFunc(p.Tasks, func(other PlanTask) bool { return slices.Contains(other.Needs, id) })
+	return plan.TaskMerges(task.Block(), needed)
+}
+
+func (p *StoredPlan) MergingTasks() []string {
+	if p == nil {
+		return nil
+	}
+	needed := make(map[string]bool, len(p.Tasks))
+	for i := range p.Tasks {
+		for _, id := range p.Tasks[i].Needs {
+			needed[id] = true
+		}
+	}
+	var merges []string
+	for i := range p.Tasks {
+		task := &p.Tasks[i]
+		if plan.TaskMerges(task.Block(), needed[task.Task]) {
+			merges = append(merges, task.Task)
+		}
+	}
+	slices.Sort(merges)
+	return merges
 }
 
 func (p *StoredPlan) MergingTask() (string, bool) {
-	if p == nil {
-		return "", false
+	if tasks := p.MergingTasks(); len(tasks) == 1 {
+		return tasks[0], true
 	}
-	return MergingTaskOf(p.Tasks)
-}
-
-func MergingTaskOf(tasks []PlanTask) (string, bool) {
-	sinks := sinksOf(tasks)
-	if len(sinks) == 1 {
-		return sinks[0], true
-	}
-	merging := ""
-	for _, task := range tasks {
-		if !slices.Contains(sinks, task.Task) {
-			continue
-		}
-		switch {
-		case task.Place.Kind == PlaceMerge && merging == "":
-			merging = task.Task
-		case task.Place.Kind == PlaceMerge, task.State != TaskDone && task.State != TaskLeft:
-			return "", false
-		}
-	}
-	return merging, merging != ""
-}
-
-func CanCarryPlan(p *StoredPlan, keepsProgress bool) bool {
-	if p == nil || len(p.Tasks) < 2 {
-		return true
-	}
-	if !keepsProgress {
-		return len(sinksOf(p.Tasks)) <= 1
-	}
-	_, merges := MergingTaskOf(p.Tasks)
-	return merges
+	return "", false
 }
 
 func (p StoredPlan) Implements(id string) bool {
@@ -464,11 +461,12 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 
 func (t *PlanTask) Block() plan.Task {
 	return plan.Task{
-		ID:      t.Task,
-		BlockID: t.BlockID,
-		Needs:   t.Needs,
-		Merges:  t.Merges,
-		Text:    t.BlockText,
+		ID:           t.Task,
+		BlockID:      t.BlockID,
+		Needs:        t.Needs,
+		Merges:       t.Merges,
+		DoesNotMerge: t.DoesNotMerge,
+		Text:         t.BlockText,
 	}
 }
 
@@ -608,13 +606,17 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		if needs == nil {
 			needs = []string{}
 		}
+		var merges any = task.Merges
+		if task.DoesNotMerge {
+			merges = nil
+		}
 		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
 			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves, block_id)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
 			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default,
 			block_id = coalesce(nullif(excluded.block_id, ''), plan_tasks.block_id)`,
-			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
+			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, merges,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
 			task.Counts.Pass, moves, task.BlockID); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
@@ -1012,12 +1014,13 @@ type planTaskScan struct {
 	moves            []byte
 	startReadmission []byte
 	inputs           []byte
+	merges           *bool
 }
 
 func (s *planTaskScan) targets() []any {
 	task := &s.read
 	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs,
-		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
+		&s.merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &s.moves,
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
@@ -1031,6 +1034,11 @@ func (s *planTaskScan) task() (PlanTask, error) {
 	task := s.read
 	task.Generation = uint64(s.generation)
 	task.ID = TaskID{issue: task.Issue, generation: task.Generation, id: task.Task}
+	if s.merges == nil {
+		task.DoesNotMerge = true
+	} else {
+		task.Merges = *s.merges
+	}
 	if len(task.Needs) == 0 {
 		task.Needs = nil
 	}

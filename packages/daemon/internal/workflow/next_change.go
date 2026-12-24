@@ -332,11 +332,11 @@ func (e *Engine) changeDue(issue record.Issue, view closeView) (time.Time, bool)
 }
 
 func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
-	if err != nil || pr == nil {
-		return true, err
+	pulls, err := e.store.MergeRunPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return false, err
 	}
-	return e.followedMerge(issue, pr), nil
+	return !slices.ContainsFunc(pulls, func(pr record.PullRequest) bool { return !e.followedMerge(issue, &pr) }), nil
 }
 
 func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
@@ -513,7 +513,7 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 	if err != nil {
 		return nil, err
 	}
-	issue.MergerCompletionOwed = entry.Entry.Task != "" && !merger.Completed()
+	issue.MergerCompletionOwed = issue.MergerCompletionOwed || entry.Entry.Task != "" && !merger.Completed()
 	s.issue = issue
 	return ended, nil
 }

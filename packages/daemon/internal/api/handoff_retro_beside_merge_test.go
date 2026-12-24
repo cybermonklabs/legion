@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func runRetroRow(t *testing.T, h *harness, key string, run uint64) record.RunRetro {
@@ -115,6 +116,7 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 			}
 			completion(t, h.complete(req))
 			want := ratedReport(key, implementer.token, run)
+			want.Task = "a"
 			if got := facts.recorded(); !oneRetroReport(got, want) {
 				t.Fatalf("facts = %#v, want the one report %#v", got, want)
 			}
@@ -182,7 +184,39 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
+func TestARetroHandoffForTaskBDoesNotReportTaskA(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, key, phase.Merging)
+	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
+	generation := issueGeneration(t, h, key)
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.MarkRunStarted(ctx, tx, key, generation, key, retroStepStartedAt.Add(-time.Hour), true); err != nil {
+			return err
+		}
+		for i, task := range []string{"a", "b"} {
+			retro := record.TaskRetroKey{Issue: key, Generation: generation, Task: task}
+			if err := records.OpenTaskRetro(ctx, tx, retro, key, retroStepStartedAt,
+				retroStepStartedAt.Add(time.Minute), retroStepStartedAt.Add(time.Hour), implementer.token, int64(i+1)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	implementer.worksTask(t, supervise.RequestDeliver{Task: retroTaskOf(key), PlanTask: "b",
+		ID: "outbox:retro:b", Generation: generation, RetroRun: supervise.RetroRun(generation)})
+	completion(t, h.complete(retroReportBy(implementer.grant(t))))
+	want := ratedReport(key, implementer.token, generation)
+	want.Task = "b"
+	if got := facts.recorded(); !oneRetroReport(got, want) {
+		t.Fatalf("retro handoff recorded %#v, want only the report of task b", got)
+	}
+}
+
 func TestTheRefusalOfAnOlderRetroNamesItsTaskAfterTheNextGenerationRuns(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

@@ -369,7 +369,7 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 			if tc.oldInputs == legacyConflict {
 				opening = "Continue old title. Issue: LEGION-208. " + tc.opening + steps
 			}
-			w := walkOfTask(issue.Key, stored, stored.Tasks[1], "b")
+			w := walkOfTask(issue.Key, stored, stored.Tasks[1])
 			w.Place = tc.place
 			told, err := planToldOf(issue, stored, "b")
 			if err != nil {

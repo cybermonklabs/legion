@@ -29,6 +29,8 @@ type Engine interface {
 		fresh bool) (bool, error)
 	EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, to phase.Phase, handoff record.PhaseRow,
 		movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
+	TakeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, task, repo string, number int, final bool) error
+	EnterMergedVerification(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	CloseHeld(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
 	TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Issue) error
 	RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, head, text string) error

@@ -552,6 +552,9 @@ func planToldOf(issue record.Issue, stored *record.StoredPlan, task string) (pla
 		if len(inputs) == 0 && !stored.TaskAttestations && len(of.Needs) != 0 {
 			told.inputRefs = make(map[string]string, len(of.Needs))
 			for _, id := range of.Needs {
+				if stored.RequiresMergedNeed(task, id) {
+					continue
+				}
 				if need, ok := stored.TaskOf(id); ok {
 					told.inputRefs[id] = "refs/heads/" + need.BranchOf(issue.Key)
 				}

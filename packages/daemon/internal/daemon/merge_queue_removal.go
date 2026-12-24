@@ -23,15 +23,16 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 	if r.readPullRequest == nil || r.applyMergeability == nil || r.mergeStateWait == nil {
 		return errors.New("merge-queue read executor has no read of a pull request from GitHub")
 	}
-	_, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
+	at, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 	if err != nil {
 		return err
 	}
-	if left != "" {
+	if at.Left != "" {
 		r.log.Info("outbox merge-queue read finished: the issue left merging at that head",
-			"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head, "why", left)
+			"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head, "why", at.Left)
 		return nil
 	}
+	pr := at.PullRequest
 	attempt := row.Attempts + 1
 	bounded, cancel := context.WithTimeout(ctx, issueRead)
 	_, pull, failed := r.readPullRequest(bounded, *pr)
@@ -78,21 +79,21 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 	if r.supervisor == nil {
 		return errors.New("merge-queue removal executor has no claim supervisor")
 	}
-	token, err := r.workerToken(ctx, row.Issue, claim.RoleMerger)
-	if err != nil {
-		return err
-	}
-	issue, pr, left, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
+	at, err := r.mergingAt(ctx, row.Issue, payload.RepoOf, payload.Number, payload.Head)
 	if err != nil {
 		return err
 	}
 	attributes := []any{"row", row.ID, "issue", row.Issue, "pullRequest", payload.Number, "head", payload.Head, "unread", payload.Unread}
-	if left != "" {
-		r.log.Info("outbox merge-queue removal finished undelivered: the issue left merging at that head", append(attributes, "why", left)...)
+	if at.Left != "" {
+		r.log.Info("outbox merge-queue removal finished undelivered: the issue left merging at that head", append(attributes, "why", at.Left)...)
 		return nil
 	}
-	return r.deliverHeld(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
-		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
+	what := "the merge-queue removal of " + row.Issue
+	if at.Merger == "" {
+		return wait.Errorf("%s waits for the start of task %s's merger: no merge run of that task is open", what, at.Task)
+	}
+	return r.deliverHeld(ctx, row, heldMessage{issue: *at.Issue, phase: phase.Merging, token: at.Merger, role: claim.RoleMerger,
+		what: what, message: payload.Message(row.Issue, at.PullRequest.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired",
 		delivered:  "outbox merge-queue removal delivered to the merger"})
 }
@@ -213,19 +214,17 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 	return nil
 }
 
-func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRepo string) string, number int, head string) (record.Issue, *record.PullRequest, string, error) {
-	var issue *record.Issue
-	var pr *record.PullRequest
-	var left string
-	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+func (r *outbox) mergingAt(ctx context.Context, key string, repoOf func(issueRepo string) string, number int, head string) (workflow.MergeAt, error) {
+	var at workflow.MergeAt
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		issue, pr, left, err = workflow.MergingAt(ctx, r.records, tx, key, repoOf, number, head)
+		at, err = workflow.MergingAt(ctx, r.records, tx, key, repoOf, number, head)
 		return err
 	}); err != nil {
-		return record.Issue{}, nil, "", fmt.Errorf("read the merging phase of %s: %w", key, err)
+		return workflow.MergeAt{}, fmt.Errorf("read the merge of %s's pull request %d: %w", key, number, err)
 	}
-	if issue == nil {
-		return record.Issue{}, nil, "the issue is not recorded", nil
+	if at.Issue == nil {
+		at.Left = "the issue is not recorded"
 	}
-	return *issue, pr, left, nil
+	return at, nil
 }

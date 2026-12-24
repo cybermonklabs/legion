@@ -66,8 +66,8 @@ func TestMergedGateTable(t *testing.T) {
 		{name: "merged_unread_moves", start: mergedGateAt(nil, PullRequestMerged, merged), task: 1,
 			want:  Task{State: TaskVerifying, At: 2},
 			kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}},
-		{name: "merged_gate_asks_no_read", start: mergedGateShut(PullRequestMerged), task: 1,
-			want: mergedGateM(nil, PullRequestMerged), whole: true, kinds: []EffectKind{}},
+		{name: "merged_with_open_sibling_asks_no_read", start: mergedGateShut(PullRequestMerged), task: 1,
+			want: Task{State: TaskDone, At: 2}, kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}},
 		{name: "open_gate_asks_read", start: mergedGateShut(PullRequestOpen), task: 1,
 			want: mergedGateM(nil, PullRequestOpen), whole: true, kinds: []EffectKind{EffectReadInputs},
 			also: func(t *testing.T, effects []Effect) {

@@ -215,14 +215,6 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, key string, g
 	if err != nil {
 		return err
 	}
-	var merged bool
-	if at == phase.Merging {
-		merge, err := store.MergeRunPullRequestRow(ctx, tx, key)
-		if err != nil {
-			return err
-		}
-		merged = MergedInMerging(merge, at)
-	}
 	var waitIssue *Issue
 	waitIssueRead := false
 	for i := range claims {
@@ -270,7 +262,20 @@ func FillIdleClaimsAt(ctx context.Context, store Store, tx pgx.Tx, key string, g
 			row, _ := StepRowOf(rows, run.Role, run.Ref.Task().String(), run.Ref.Place().Place)
 			claims[i].RowEntry, claims[i].RowCompleted = run.Entry.Entry, row.Completed()
 		}
-		claims[i].MergedInMerging = merged
+		claims[i].MergedInMerging = false
+		if found && run.Role == claim.RoleMerger && run.Ref.Generation() == generation && run.Ref.Kind() == PlaceMerge {
+			merge, err := store.PullRequestRowOfRun(ctx, tx, run.Ref)
+			if err != nil {
+				return err
+			}
+			claims[i].MergedInMerging = MergedInMerging(merge, phase.Merging)
+		} else if !found && at == phase.Merging && claims[i].Role == claim.RoleMerger {
+			merge, err := store.MergeRunPullRequestRow(ctx, tx, key)
+			if err != nil {
+				return err
+			}
+			claims[i].MergedInMerging = MergedInMerging(merge, at)
+		}
 	}
 	return nil
 }

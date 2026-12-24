@@ -17,23 +17,17 @@ func TestThePlanRefusalsSayWhy(t *testing.T) {
 	accepting := func(starts int64) record.StepEntry {
 		return record.StepEntry{Place: record.StepPlace{Task: "a", Kind: "step", Place: 2}, Starts: starts}
 	}
-	running := plan.RunningTaskChanged("a")
-	if want := (plan.Refusal{Task: "a", Reason: "task a is running, so a later version can change only its text."}); running != want {
-		t.Fatalf("RunningTaskChanged(a) = %+v, want %+v", running, want)
-	}
-	reasons := []plan.Refusal{
-		{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."},
-		running,
+	reasons := []plan.Refusal{{Task: "build", Reason: "the author did not supply the build input"}, {Task: "check", Reason: "the run has no check to execute"}}
+	got := PlanRefused(reasons)
+	if got.Status != http.StatusConflict || !reflect.DeepEqual(got.Reasons, reasons) ||
+		!strings.Contains(got.Message, reasons[0].Reason) || !strings.Contains(got.Message, reasons[1].Reason) {
+		t.Fatalf("plan refusal lost its issues: %+v", got)
 	}
 	for _, tc := range []struct {
 		name string
 		got  *Refusal
 		want Refusal
 	}{
-		{"a refused plan", PlanRefused(reasons), Refusal{Status: http.StatusConflict, Code: "PLAN_REFUSED",
-			Message: "Legion refused this plan and recorded nothing: the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. " +
-				"This release of Legion does not carry it out yet. task a is running, so a later version can change only its text.",
-			Reasons: reasons}},
 		{"a version that removes a task with implementation work", PlanRefused([]plan.Refusal{TaskWorkRemoved("b",
 			[]string{"the branch legion/LEGION-208.b", "pull request #2", "a run of step 1"})}), Refusal{Status: http.StatusConflict, Code: "PLAN_REFUSED",
 			Message: "Legion refused this plan and recorded nothing: task b has implementation work (the branch legion/LEGION-208.b, pull request #2, a run of step 1), " +

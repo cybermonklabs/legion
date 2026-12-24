@@ -1172,7 +1172,7 @@ func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) 
 
 func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
-	s, err := e.mergingScope(ctx, tx, issue)
+	s, err := e.verifyingScope(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
@@ -1209,6 +1209,19 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return err
 	}
 	return e.leave(ctx, tx, written, "done", "Legion (the checks of its goal passed)")
+}
+
+func (e *Engine) verifyingScope(ctx context.Context, tx pgx.Tx, issue record.Issue) (TaskScope, error) {
+	rows, err := e.store.MergeRunPullRequestRows(ctx, tx, issue.Key)
+	if err != nil {
+		return TaskScope{}, err
+	}
+	for _, pr := range rows {
+		if e.snapshotNames(issue, pr.Repo, pr.Number) {
+			return pullRequestScope(ctx, e.store, tx, issue, pr)
+		}
+	}
+	return e.mergingScope(ctx, tx, issue)
 }
 
 func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
@@ -1486,18 +1499,21 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 }
 
 func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
-	row, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
-	if err != nil || !record.IssueMerged(row) {
+	rows, err := e.store.MergeRunPullRequestRows(ctx, tx, issue.Key)
+	if err != nil || len(rows) == 0 {
 		return false, err
 	}
 	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return false, err
 	}
-	if ownMergeOfRun(row, issue, run) {
-		return true, nil
+	for i := range rows {
+		row := &rows[i]
+		if record.IssueMerged(row) && (ownMergeOfRun(row, issue, run) || e.snapshotNames(issue, row.Repo, row.Number)) {
+			return true, nil
+		}
 	}
-	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, row, nil), "the close of the issue") != nil, nil
+	return false, nil
 }
 
 func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fact intake.DispatchIssue) error {

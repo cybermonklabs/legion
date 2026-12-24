@@ -206,10 +206,8 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 		}
 	}
 	if given.recorded && given.stored != nil {
-		if merging, ok := given.stored.MergingTask(); ok && !slices.Equal(plan.Sinks(fact.Plan.Tasks), []string{merging}) {
-			if err := e.endRetroBesideMerge(ctx, tx, *given.issue, record.RetroEndMergeMoved); err != nil {
-				return writtenVersion{}, err
-			}
+		if err := e.adjustChangedMerges(ctx, tx, *given.issue, given.stored, fact.Plan, given.taskDiff); err != nil {
+			return writtenVersion{}, err
 		}
 	}
 	if len(removed) > 0 {
@@ -226,6 +224,47 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	e.logOnCommit(ctx, "workflow: an owner's plan is taken", "issue", fact.Issue, "generation", fact.Generation, "version", fact.Plan.Version,
 		"document", fact.Plan.ArtifactID, "given_by", fact.GivenBy, "changed", given.changed, "text_only", given.textOnly)
 	return written, nil
+}
+
+func (e *Engine) adjustChangedMerges(ctx context.Context, tx pgx.Tx, issue record.Issue, before *record.StoredPlan, next plan.Plan, diff plan.TaskChanges) error {
+	merging := plan.Merging(next.Tasks)
+	for _, task := range before.Tasks {
+		if diff.Removes(task.Task) || diff.Replaces(task.Task) || task.State == record.TaskDone || task.State == record.TaskLeft {
+			continue
+		}
+		was, will := before.TaskMerges(task.Task), slices.Contains(merging, task.Task)
+		switch {
+		case !was && will && task.State == record.TaskPassed:
+			if err := e.store.MoveTask(ctx, tx, task.ID, task.Place, record.TaskRunning); err != nil {
+				return err
+			}
+			now := e.now()
+			if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, task.Task, record.StepWaitAttestation, &now); err != nil {
+				return err
+			}
+		case was && !will:
+			if err := e.endRetroBesideMerge(ctx, tx, issue, task.Task, record.RetroEndMergeMoved); err != nil {
+				return err
+			}
+			if task.Place.Kind != record.PlaceMerge && task.Place.Kind != record.PlaceRetro || task.State == record.TaskStopped {
+				continue
+			}
+			if err := e.nameEnd(ctx, issue, standing{place: task.Place.StepPlace(task.Task)}, stepStopped); err != nil {
+				return err
+			}
+			state := record.TaskDone
+			if before.TaskAttestations && slices.ContainsFunc(next.Tasks, func(other plan.Task) bool {
+				return slices.Contains(other.Needs, task.Task)
+			}) {
+				state = record.TaskPassed
+			}
+			last := record.TaskPlace{Kind: record.PlaceStep, Position: len(before.Steps[task.Task])}
+			if err := e.store.MoveTask(ctx, tx, task.ID, last, state); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (e *Engine) afterVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion, written writtenVersion) error {
@@ -350,7 +389,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 			}
 		}
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockID: blockID, BlockText: task.Text, Needs: task.Needs, Merges: task.Merges,
+			BlockID: blockID, BlockText: task.Text, Needs: task.Needs, Merges: task.Merges, DoesNotMerge: task.DoesNotMerge,
 			StepsByDefault: !task.NamesSteps() && task.Owner == "", State: record.TaskWaiting})
 		if !given.writesAnew(task.ID) {
 			steps = append(steps, given.stored.Steps[task.ID]...)

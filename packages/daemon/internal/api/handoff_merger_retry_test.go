@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -184,6 +186,119 @@ func TestAMergersMergeReportOfAnAlreadyClosedIssueReadsNothingFromGitHub(t *test
 		t.Fatalf("the late report answered %d %s, want 409 CHECK_LOOK_NOT_SERVED", answer.Code, answer.Body)
 	}
 	mergeReportLeftTheRecord(t, h, merger, before, asked, 0)
+}
+
+func TestAMergeReportUsesTheMergersOwnRunNotItsSibling(t *testing.T) {
+	t.Parallel()
+	h, _, _ := statusHarness(t)
+	const key, repo = "LEGION-234", "acme/widgets"
+	ctx := t.Context()
+	records := record.NewStore()
+	token, err := claim.NewToken(testProject, key, claim.RoleMerger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedTwoMergeRuns(t, h, key, repo, token, false)
+	srv := &server{pool: h.store.Pool(), records: records, project: testProject}
+	pos, err := srv.handoffPosition(ctx, key, claim.RoleMerger, token, nil, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", nil)
+	response := httptest.NewRecorder()
+	pr, own, ok := srv.reportedPullRequest(response, req, pos, defectHead, MergedPullRequestReport{Repo: repo, Number: 42, MergeCommit: theMergeCommit})
+	if !ok || !own || pr.Number != 42 {
+		t.Fatalf("merger's report of #42 uses %+v, own %t, accepted %t; want its run's #42", pr, own, ok)
+	}
+	response = httptest.NewRecorder()
+	_, _, ok = srv.reportedPullRequest(response, req, pos, defectHead, MergedPullRequestReport{Repo: repo, Number: 41, MergeCommit: theMergeCommit})
+	if ok || response.Code != http.StatusConflict {
+		t.Fatalf("merger's report of its sibling's #41 accepted %t (status %d), want refusal", ok, response.Code)
+	}
+}
+
+func TestAMergerCanCompleteItsTakenTaskWhileASiblingStillMerges(t *testing.T) {
+	t.Parallel()
+	const key, repo = "LEGION-234", "acme/widgets"
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	merger := untaskedClaim(t, h, key, claim.RoleMerger)
+	seedTwoMergeRuns(t, h, key, repo, merger.token, true)
+	if at := issuePhaseOf(t, h, key); at != phase.Merging {
+		t.Fatalf("before the report the issue phase is %s, want merging for task a", at)
+	}
+	merger.worksTask(t, supervise.RequestDeliver{Task: "Merge pull request #42.", PlanTask: "b", ID: "outbox:merge-b",
+		Generation: 1, Phase: phase.Merging, Entry: 1})
+	completion(t, h.complete(HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged task b", Commit: defectHead}))
+	got := facts.recorded()
+	if len(got) != 1 {
+		t.Fatalf("the late merger completion recorded %#v, want one fact", got)
+	}
+	if fact, ok := got[0].(intake.HandoffComplete); !ok || fact.Task != "b" || fact.Entry != 1 {
+		t.Fatalf("the late merger completed %#v, want entry 1 of task b only", got[0])
+	}
+	if at := issuePhaseOf(t, h, key); at != phase.Merging {
+		t.Fatalf("issue phase after reporting b = %s, want merging for its sibling a", at)
+	}
+}
+
+func seedTwoMergeRuns(t *testing.T, h *harness, key, repo string, token claim.Token, tookB bool) {
+	t.Helper()
+	ctx, records := t.Context(), record.NewStore()
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue := record.Issue{Key: key, Tree: key, Project: testProject, Repo: repo, GitHubRepo: repo, DefaultBranch: "main",
+			Generation: 1, Phase: phase.Merging, Status: "in_progress"}
+		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Merging}); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		place := record.TaskPlace{Kind: record.PlaceMerge}
+		tasks := []record.PlanTask{
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work a", Merges: true, State: record.TaskRunning, Place: place},
+			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Work b", Merges: true, State: record.TaskRunning, Place: place},
+		}
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key,
+			Source: record.PlanSourceOwner, GivenAt: now}
+		if err := records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
+			return err
+		}
+		for i, task := range tasks {
+			id := storedTaskID(t, tx, records, key, 1, task.Task)
+			branch, err := records.AssignTaskBranch(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			pr := record.PullRequest{Issue: key, Repo: repo, Branch: branch,
+				Base: "main", Number: 41 + i, HeadSHA: defectHead, State: record.PullRequestOpen, Generation: 1}
+			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+				return err
+			}
+			if task.Task == "b" {
+				run, err := records.StartRun(ctx, tx, id, place, record.RunStart{Claim: token, StartedAt: now,
+					Entry: record.RunEntry{Entry: 1, Task: "Merge pull request #42.", Given: "Merge pull request #42."},
+					Record: func(record.StepRef) record.StepRecord {
+						return record.StepRecord{Task: "b", Kind: record.PlaceMerge, Role: "merger", Generation: 1, StartedAt: &now}
+					}})
+				if err != nil {
+					return err
+				}
+				if tookB {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+						return err
+					}
+					if err := records.MoveTask(ctx, tx, id, place, record.TaskDone); err != nil {
+						return err
+					}
+					pr.State, pr.MergeSHA, pr.MergedAt, pr.MergedAsOwn = record.PullRequestMerged, theMergeCommit, now, true
+					if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return records.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{{Repo: repo, Number: 41}})
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func mergerHoldingItsUnreadMergeTask(t *testing.T) (*harness, []intake.Handler, liveClaim) {

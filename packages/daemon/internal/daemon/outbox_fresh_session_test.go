@@ -583,7 +583,7 @@ func TestANoAgentStartThatMustActWaitsOnItsRolesStepAndActsWhenTheIssueHasMovedP
 	}
 }
 
-func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
+func TestAStartOfALeftIssueLeavesBothRetrosUnstartedClaimsAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -599,13 +599,19 @@ func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the retro claim: %v", err)
 	}
+	const siblingToken claim.Token = "legion-legion-legion-208-implementer-2"
+	sibling, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: siblingToken, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
+		Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+	if err != nil {
+		t.Fatalf("create the sibling retro claim: %v", err)
+	}
 	other, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: otherToken, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
 		Role: claim.RoleTester, State: supervise.StateQueued}, "")
 	if err != nil {
 		t.Fatalf("create the other claim: %v", err)
 	}
-	if !retro.Claim().Unstarted() || !other.Claim().Unstarted() {
-		t.Fatalf("the claims are not both unstarted: retro=%s other=%s", retro.Claim().State, other.Claim().State)
+	if !retro.Claim().Unstarted() || !sibling.Claim().Unstarted() || !other.Claim().Unstarted() {
+		t.Fatalf("the claims are not all unstarted: first retro=%s second retro=%s other=%s", retro.Claim().State, sibling.Claim().State, other.Claim().State)
 	}
 	started := time.Now().UTC().Truncate(time.Microsecond)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -615,7 +621,11 @@ func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 		if err := records.MarkRetroStarted(ctx, tx, issue.Key, 1, started); err != nil {
 			return err
 		}
-		return records.OpenRetroAfterClose(ctx, tx, issue.Key, 1, issue.Tree, started, started.Add(time.Hour), retroToken, 0)
+		if err := records.OpenRetroAfterClose(ctx, tx, issue.Key, 1, issue.Tree, started, started.Add(time.Hour), retroToken, 0); err != nil {
+			return err
+		}
+		return records.OpenTaskRetro(ctx, tx, record.TaskRetroKey{Issue: issue.Key, Generation: 1, Task: "b"}, issue.Tree,
+			started, started.Add(time.Minute), started.Add(time.Hour), siblingToken, 1)
 	}); err != nil {
 		t.Fatalf("open the retro after the close: %v", err)
 	}
@@ -632,6 +642,9 @@ func TestAStartOfALeftIssueLeavesARetrosUnstartedClaimAlone(t *testing.T) {
 	}
 	if c := retro.Claim(); c.State == supervise.StateRetired {
 		t.Fatalf("the retro's unstarted claim was retired, want it left alone")
+	}
+	if c := sibling.Claim(); c.State == supervise.StateRetired {
+		t.Fatalf("the sibling retro's unstarted claim was retired, want it left alone")
 	}
 	if c := other.Claim(); c.State != supervise.StateRetired {
 		t.Fatalf("the plain unstarted claim is %s, want it retired", c.State)
