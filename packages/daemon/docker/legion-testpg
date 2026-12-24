@@ -95,7 +95,7 @@ need_dsn() {
 }
 
 serving() {
-	PGCONNECT_TIMEOUT=5 psql -X -w -tAq "$LEGION_TEST_PG_DSN" -c 'select 1' > /dev/null 2>&1
+	[ "$(PGCONNECT_TIMEOUT=5 psql -X -w -tAq "$LEGION_TEST_PG_DSN" -c "select has_parameter_privilege('deadlock_timeout', 'SET')" 2> /dev/null)" = t ]
 }
 
 listening() {
