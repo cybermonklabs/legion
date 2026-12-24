@@ -558,6 +558,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"deploys.program":               {meets: "deploys_program_check", literal: "'dispatch'"},
 	"deploys.source":                {meets: "deploys_source_check", literal: "'route'"},
 	"design_gates.step":             {meets: "design_gates_step_check", literal: "'spec'"},
+	"dispatch_write_population_receipts.event_id": {meets: "dispatch_write_population_receipts_event_id_fkey", literal: "(select min(id) from events)"},
 	"embedding_window_states.kind":  {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
 	"embeddings.kind":               {meets: "embeddings_kind_check", literal: "'issue'"},
 	"embeddings_write_counts.class": {meets: "embeddings_write_counts_class_check", literal: "'insert'"},

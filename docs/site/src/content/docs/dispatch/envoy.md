@@ -338,7 +338,7 @@ The records wake no session, and a session's Envoy plugin shows them only to a L
 A session receives the records of a project it holds and no other, as it receives an issue's events.
 A record can reach a reader twice, since the outbox sends a failed send again, and the records of one run can arrive out of order, since each write's record is sent on its own: keep one copy per event `id`, and take a run's newest write by event `id`, which rises with the order the run's writes committed in.
 An event past the largest message the bus takes, as a plan of thousands of tasks can be, goes out as Dispatch's stand-in: its payload holds only the payload's short fields (the record's `id`, `issue` and `changed` among them) and `payload_omitted: true`, and the event keeps its `id`.
-A reader that needs the rest reads it from `GET /api/v1/events/log?after=<id - 1>&limit=1`, which serves every row of the log whatever owns it, with `issue_key` null and the issue in `payload.issue`.
+A reader that needs the rest reads it from `GET /api/v1/events/log?after=<id - 1>&limit=1`, which serves the run record with `issue_key` null and the issue in `payload.issue`.
 An agent that wants a run's state reads `GET /api/v2/issues/<KEY>/steps`.
 
 Each build says whether it publishes the records: its `notifications.dispatch.server.started` announcement carries `emits`, `["step.recorded", "plan.recorded"]` for a build with these events, and `emits_fields`, the fields the build adds to events that existed before it, each `<event type>:<field>`, and Dispatch stores both lists in the build's row of `server_build_announcements`.
@@ -346,6 +346,16 @@ A row without the lists is a build that publishes neither event and adds no fiel
 While a release rolls, a process of the release before that holds the outbox reads a record row as a row with no owner and settles it unpublished, so the writes it settles reach no message; after a rollback it settles so every record row the newer build wrote and had not yet published.
 A build is announced only once every process serves it, so the writes of a roll forward come before the newer build's `announced_at`, and those of a rollback after the `announced_at` of the build rolled back from.
 A reader that needs every write therefore reads from `server_build_announcements`, which outlives any bus message, which builds publish the records, and takes the writes around each change of build from the step and plan tables.
+
+When Dispatch has an event store whose NATS consumer reads the record subject, its outbox certifies the preceding closed UTC day for each public project it can enumerate completely.
+It publishes the receipt only on `notifications.dispatch.record.<PROJECT>.coverage.project.dispatch_write_population_verified`.
+The receipt names no issue or document and does not reach Dispatch's Inbox or live event feed.
+The body gives the half-open interval, the number of owned events, two SHA-256 digests of their membership and actor evidence, and an expiry 35 days after the interval ends.
+No body of an observed event, actor identity or list of event IDs is in the receipt.
+A missing receipt does not mean zero events, and the reader verifies both digests against its own copy before it uses a receipt.
+Dispatch leaves a project-day unverified if its log is not closed, its scope is unknown, the read fails, or it has more than 400,000 owned events.
+Dispatch rechecks the project's visibility before sending and does not send a queued receipt if the project is no longer public.
+A change to private does not recall a receipt the notification stream already accepted while the project was public.
 
 All of them are kept in the stream. Some are also delivered straight to an agent:
 

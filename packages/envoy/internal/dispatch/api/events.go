@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -34,6 +35,8 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
+
+const omitCoverageReceipts = ` and e.type <> '` + events.WritePopulationVerified + `'`
 
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
@@ -295,7 +298,7 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
 	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
+		where e.id > $1 and e.id <= $2`+omitCoverageReceipts+`
 		order by e.id asc limit $3
 	`, after, through, limit)
 }

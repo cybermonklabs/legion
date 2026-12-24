@@ -545,12 +545,14 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	// this hold, and are stopped and waited for before it goes back (startIntentWork). passLost
 	// is closed by a pass whose fence was refused: the hold is another's, and the loop gives it up.
 	passLost, stopIntentWork := o.startIntentWork(ctx, hold)
+	stopWritePopulationWork := o.startWritePopulationWork(ctx, hold)
 	var end holdEnd
 	if o.deps.Publisher == nil {
 		end = o.serveRelayOnly(ctx, hold, passLost)
 	} else {
 		end = o.serve(ctx, hold, passLost)
 	}
+	stopWritePopulationWork()
 	stopIntentWork()
 	returned := o.holdTime().Now()
 	o.hold.Store(nil)

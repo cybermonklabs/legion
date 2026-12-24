@@ -237,6 +237,11 @@ func eventOwnerKey(e model.Event) (string, error) {
 			return recordOwnerKey(e.Type, model.StepRecordedEventType, payload.Issue)
 		case model.PlanRecordedEventPayload:
 			return recordOwnerKey(e.Type, model.PlanRecordedEventType, payload.Issue)
+		case DispatchWritePopulationRecord:
+			if e.Type == WritePopulationVerified && payload.Pending && e.Actor.Kind == "system" {
+				return WritePopulationVerified, nil
+			}
+			return "", fmt.Errorf("coverage record requires a pending ownerless system event")
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -361,7 +366,7 @@ func Quiet(e model.Event) bool {
 		"user_thread_state.updated", "decision.kept", "priority.updated",
 		"project.access_changed", "access_group.changed", "issue.role_holders_changed", "project.controller_changed",
 		"deploy.written", "merge_bot.group_recorded", "merge_window.stack_lending_changed", model.GitHubRepositoryInvalidatedEvent,
-		model.StepRecordedEventType, model.PlanRecordedEventType:
+		model.StepRecordedEventType, model.PlanRecordedEventType, WritePopulationVerified:
 		return true
 	case "ask.edited":
 		if quietAskEdit(e.Payload) {

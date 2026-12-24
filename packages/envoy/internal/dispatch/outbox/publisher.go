@@ -91,6 +91,10 @@ type Deps struct {
 	// Listen dials the outbox's LISTEN connection (pglisten.Listener.Dial): cmd/dispatch passes
 	// store.Pool.Listener.
 	Listen func(ctx context.Context) (*pgx.Conn, error)
+	// CoverageStore enables the leased write-population receipt pass on the application's database.
+	CoverageStore *store.Pool
+	// CoverageReady checks that the existing copier's durable reads the receipt lane.
+	CoverageReady func(context.Context) error
 	// StoodBy runs each time a standby tries to take the publisher hold and finds it
 	// held by another process. Nil calls nothing.
 	StoodBy func()
@@ -1241,7 +1245,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		if event.failure != nil || event.owner == "" {
 			continue
 		}
-		item, err := envelope(event.event, event.slug, event.record)
+		item, err := envelopeWithActorEvidence(event.event, event.slug, event.record, event.userActNull)
 		if err == nil {
 			if err = item.Validate(); err != nil {
 				err = fmt.Errorf("validate envelope: %w", err)
@@ -2206,6 +2210,10 @@ func topicPayload(payload any) (any, error) {
 // instead, whether that session is a destination of its own or the holder a role route reaches
 // (destinations.addSession, roleFallbackKey, destination.dedupeKey).
 func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
+	return envelopeWithActorEvidence(event, slug, record, false)
+}
+
+func envelopeWithActorEvidence(event model.Event, slug string, record *recordIssue, userActNull bool) (contracts.Envelope, error) {
 	carried := event
 	var err error
 	carried.Payload, err = topicPayload(event.Payload)
@@ -2215,10 +2223,24 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 	if record != nil {
 		carried.IssueKey, carried.Project = &record.key, record.project
 	}
-	payload, err := json.Marshal(struct {
+	type quietEvent struct {
 		model.Event
 		Quiet bool `json:"quiet"`
-	}{Event: carried, Quiet: events.Quiet(event)})
+	}
+	body := quietEvent{Event: carried, Quiet: events.Quiet(event)}
+	var payload []byte
+	if userActNull {
+		type actorWithNullAct struct {
+			model.Actor
+			Act *model.ActorAct `json:"act"`
+		}
+		payload, err = json.Marshal(struct {
+			quietEvent
+			Actor actorWithNullAct `json:"actor"`
+		}{quietEvent: body, Actor: actorWithNullAct{Actor: carried.Actor}})
+	} else {
+		payload, err = json.Marshal(body)
+	}
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("encode event: %w", err)
 	}

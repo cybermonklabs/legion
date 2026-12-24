@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -44,6 +45,12 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.Metrics = met
+		if startup.boot.ClickHouse.Enabled() {
+			deps.CoverageStore = database.Pool
+			deps.CoverageReady = func(ctx context.Context) error {
+				return natsClient.ClickHouseDurableCovers(ctx, outbox.WritePopulationFilter())
+			}
+		}
 	}
 	running := outbox.New(deps)
 	if natsClient != nil {

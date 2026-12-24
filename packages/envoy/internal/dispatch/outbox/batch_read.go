@@ -16,6 +16,7 @@ import (
 
 type pendingEvent struct {
 	event        model.Event
+	userActNull  bool
 	owner        string
 	due          bool
 	nextAttempt  *time.Time
@@ -102,6 +103,7 @@ const readBatchSQL = `
 	select e.id, coalesce(i.last_seq, ar.last_seq, p.last_seq, 0),
 	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
 	       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, e.attempt_count,
+	       e.actor @> '{"kind":"user","act":null}'::jsonb,
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
@@ -150,6 +152,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.event.CreatedAt,
 			&payload,
 			&item.attempts,
+			&item.userActNull,
 			&destinations,
 			&refused,
 			&item.slug,

@@ -45,6 +45,7 @@ go_library(
         "role_expiry_notices.go",
         "role_undelivered_notes.go",
         "send_answer.go",
+        "write_population.go",
         "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
@@ -175,6 +176,7 @@ go_test(
         "unpinned_role_settled_mention_test.go",
         "unpinned_role_unresolved_test.go",
         "window_test.go",
+        "write_population_test.go",
         "write_recipients_test.go",
     ],
     # Every test but the rows that run alone (ALONE), which outbox_alone_test runs, and the reader

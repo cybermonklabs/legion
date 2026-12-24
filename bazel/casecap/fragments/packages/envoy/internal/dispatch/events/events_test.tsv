@@ -24,6 +24,9 @@
 ["TestConcurrentAppendsKeepOwnerSequencesDense"]	300
 ["TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID"]	300
 ["TestDerivedEventSequencesAndOwnerRowsMatchTheRowsAppended"]	300
+["TestDispatchWritePopulationBoundsTheSelectedProject"]	60
+["TestDispatchWritePopulationReadsTheClosedDay"]	60
+["TestDispatchWritePopulationRefusesAnUnprovedDay"]	60
 ["TestEventCursorCheckReadsOneLogWhenTheLogIsResetMidCheck"]	300
 ["TestEventCursorCheckReadsTheNewestEventAndTheCursorsRow"]	300
 ["TestEventIDSequenceCachesOneValue"]	300

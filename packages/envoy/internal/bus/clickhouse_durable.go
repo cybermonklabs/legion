@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -37,6 +38,22 @@ func ClickHouseDurableConfig() nats.ConsumerConfig {
 		MaxAckPending:  10000,
 		AckWait:        60 * time.Second,
 	}
+}
+
+// ClickHouseDurableCovers verifies that the existing copier's filters cover the given subject pattern.
+func (c *Client) ClickHouseDurableCovers(ctx context.Context, pattern string) error {
+	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
+	defer cancel()
+	info, err := c.JS().ConsumerInfo(Stream, ClickHouseDurable, nats.Context(ctx))
+	if err != nil {
+		return fmt.Errorf("read the event store copier: %w", err)
+	}
+	filter, filters := info.Config.FilterSubject, info.Config.FilterSubjects
+	if filter == "" && len(filters) == 0 || contracts.FilterCovers(filter, pattern) ||
+		slices.ContainsFunc(filters, func(filter string) bool { return contracts.FilterCovers(filter, pattern) }) {
+		return nil
+	}
+	return fmt.Errorf("the event store copier does not read %s", pattern)
 }
 
 func (c *Client) EnsureClickHouseDurable(ctx context.Context) error {

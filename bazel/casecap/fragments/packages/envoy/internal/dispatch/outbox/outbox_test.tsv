@@ -219,6 +219,9 @@
 ["TestCommentRouteSuppressionAppliesOnlyToTheCreationRoute"]	300
 ["TestCommentRouteSuppressionFollowsTheResolvedHolder"]	300
 ["TestDeliveredToIsAPointFactTheFenceDoesNotDrop"]	300
+["TestDispatchWritePopulationActorEvidenceReachesNATS"]	60
+["TestDispatchWritePopulationReceiptOutbox"]	60
+["TestDispatchWritePopulationVisibilityWhileAReceiptIsInFlight"]	60
 ["TestEnvelopePayloadStatesWhetherTheEventIsQuiet"]	300
 ["TestEveryDenialNamesItsDestination"]	300
 ["TestHeldFallbackCopiesReadTheRuleAtMostOncePerPendingDelay"]	300
