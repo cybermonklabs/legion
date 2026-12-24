@@ -585,7 +585,21 @@ for n in $(seq 1 "$BROKER_COUNT"); do
 done
 for n in $(seq 1 "$BROKER_COUNT"); do
   await "broker $n" "${BROKER_LOGS[n]}" '"message":"airlock proxy listening"' "${BROKER_PIDS[n]}"
-  await "broker $n's intermediate" "${BROKER_LOGS[n]}" '"message":"proxy intermediate"' "${BROKER_PIDS[n]}"
+  AWAITING="broker $n's intermediate from dev-airlock-stands' CA stand (see ${BROKER_LOGS[n]})"
+  until grep -q '"message":"proxy intermediate"' "${BROKER_LOGS[n]}" 2>/dev/null; do
+    if ! kill -0 "${BROKER_PIDS[n]}" 2>/dev/null; then
+      AWAITING=""
+      echo "dev-airlock: broker $n exited during startup (see ${BROKER_LOGS[n]})" >&2
+      exit 1
+    fi
+    if ! kill -0 "$STANDS_PID" 2>/dev/null; then
+      AWAITING=""
+      echo "dev-airlock: dev-airlock-stands exited during startup (see $STANDS_LOG)" >&2
+      exit 1
+    fi
+    sleep 0.5
+  done
+  AWAITING=""
   BROKER_API_ADDRS[n]="$(logged_addr 'broker listening' "${BROKER_LOGS[n]}")"
   BROKER_PROXY_ADDRS[n]="$(logged_addr 'airlock proxy listening' "${BROKER_LOGS[n]}")"
   if [ -z "${BROKER_API_ADDRS[n]}" ] || [ -z "${BROKER_PROXY_ADDRS[n]}" ]; then

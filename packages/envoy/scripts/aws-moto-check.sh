@@ -13,7 +13,7 @@ awaiting_moto=""
 cleanup() {
   if [ -n "$awaiting_moto" ]; then
     echo "aws-moto-check.sh: stopped while waiting for moto to answer:" >&2
-    cat "$work/moto.log" >&2
+    cat "$work/moto.log" >&2 || true
   fi
   if [ -n "$moto_pid" ]; then
     kill "$moto_pid" 2>/dev/null || true
@@ -23,10 +23,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+: >"$work/moto.log"
 MOTO_ACCOUNT_ID=111122223333 uvx --from 'moto[server]==5.2.5' moto_server -H 127.0.0.1 -p 0 >"$work/moto.log" 2>&1 &
 moto_pid=$!
 
-url=""
 awaiting_moto=true
 while :; do
   port="$(sed -n 's|^ \* Running on http://127\.0\.0\.1:\([1-9][0-9]*\)$|\1|p' "$work/moto.log" | head -n 1)"

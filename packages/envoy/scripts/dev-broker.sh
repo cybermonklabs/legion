@@ -180,7 +180,7 @@ if [ -z "${DEV_BROKER_POSTGRES_URL:-}" ]; then
   pg_ready=(docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U postgres)
   AWAITING="$POSTGRES_CONTAINER to accept connections over TCP"
   until "${pg_ready[@]}" >/dev/null 2>&1; do
-    if [ "$(docker container inspect -f '{{.State.Running}}' "$POSTGRES_CONTAINER" 2>/dev/null)" = false ]; then
+    if [ "$(docker container inspect -f '{{.State.Running}}' "$POSTGRES_CONTAINER" 2>/dev/null)" != true ]; then
       AWAITING=""
       echo "dev-broker: $POSTGRES_CONTAINER stopped before it accepted connections" >&2
       exit 1
@@ -460,15 +460,6 @@ KUBERNETES_SERVICE_HOST='' \
 "$BROKER_BIN" > >(trap '' TERM INT; exec tee -a "$BROKER_LOG" >&2) 2>&1 &
 BROKER_PID=$!
 
-die_if_broker_exited() {
-  if ! kill -0 "$BROKER_PID" 2>/dev/null; then
-    AWAITING=""
-    echo "dev-broker: broker exited during startup" >&2
-    wait "$BROKER_PID" || true
-    exit 1
-  fi
-}
-
 await_logged_addr() {
   await "$1" "$BROKER_LOG" "\"message\":\"$2\"" "$BROKER_PID"
   LOGGED_ADDR="$(jq -Rnr --arg message "$2" '[inputs | fromjson? | select(.message == $message) | .addr][0] // empty' "$BROKER_LOG" 2>/dev/null || true)"
@@ -497,7 +488,12 @@ fi
 
 AWAITING="the broker to answer /healthz at $PUBLIC_URL (see $BROKER_LOG)"
 until curl -sf "${PUBLIC_URL}/healthz" >/dev/null 2>&1; do
-  die_if_broker_exited
+  if ! kill -0 "$BROKER_PID" 2>/dev/null; then
+    AWAITING=""
+    echo "dev-broker: broker exited during startup" >&2
+    wait "$BROKER_PID" || true
+    exit 1
+  fi
   if [ -n "$API_FRONT_PID" ] && ! kill -0 "$API_FRONT_PID" 2>/dev/null; then
     AWAITING=""
     echo "dev-broker: the broker's front exited during startup (see $API_FRONT_LOG)" >&2
