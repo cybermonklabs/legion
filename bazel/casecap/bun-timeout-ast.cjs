@@ -11,6 +11,10 @@ const mockRoots = new Set(["mock", "jest", "vi"]);
 const unknownMock = (api) => /^(?:mock|jest|vi)\.unknown(?:\.|$)/.test(api ?? "");
 const loaderApi = (api) => /^bun\.(?:plugin|unknown)(?:\.|$)/.test(api ?? "");
 const retry = new Set(["retry", "repeat", "repeats"]);
+const globalObjects = new Set(["globalThis", "global", "self"]);
+const memberAlias = (value, member) =>
+  value === "*" ? (member === "default" ? "*" : (member ?? "unknown")) : `${value}.${member ?? "unknown"}`;
+
 
 function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrappers = []) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
@@ -48,6 +52,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
   let directEval = false;
   const unmodeledImports = new Set();
   const mocks = [];
+  const virtualModules = [];
   let transformsModules = false;
   const sites = [];
   const index = (map, key, node) => key && map.set(key, [...(map.get(key) ?? []), node]);
@@ -87,13 +92,12 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       return name ? aliases.get(name) : expr.text === "Bun" ? "bun" : globals.has(expr.text) ? expr.text : undefined;
     }
     if (propertyAccess(expr)) {
+      const receiver = ts.skipOuterExpressions(expr.expression);
+      const member = memberName(expr);
+      if (ts.isIdentifier(receiver) && !symbol(receiver)?.declarations?.length && globalObjects.has(receiver.text))
+        return member === "Bun" || member === null ? "bun" : undefined;
       const left = callee(expr.expression);
-      const right = memberName(expr);
-      return left
-        ? left === "*"
-          ? (right ?? "unknown")
-          : `${left}.${right ?? "unknown"}`
-        : undefined;
+      return left ? memberAlias(left, member) : undefined;
     }
     if (ts.isCallExpression(expr)) {
       const target = ts.skipOuterExpressions(expr.expression);
@@ -149,13 +153,13 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
               aliases.set(symbol(item.name), "bun.plugin");
         }
       }
-      if (name === "bun:test" && !node.importClause?.isTypeOnly) {
-        const binding = node.importClause?.namedBindings;
-        if (binding && ts.isNamespaceImport(binding)) aliases.set(symbol(binding.name), "*");
-        if (binding && ts.isNamedImports(binding)) {
-          for (const item of binding.elements)
+      if (name === "bun:test" && clause && !clause.isTypeOnly) {
+        if (clause.name) aliases.set(symbol(clause.name), "*");
+        if (bindings && ts.isNamespaceImport(bindings)) aliases.set(symbol(bindings.name), "*");
+        if (bindings && ts.isNamedImports(bindings)) {
+          for (const item of bindings.elements)
             if (!item.isTypeOnly)
-              aliases.set(symbol(item.name), simple(item.propertyName ?? item.name));
+              aliases.set(symbol(item.name), memberAlias("*", simple(item.propertyName ?? item.name)));
         }
       }
       if (name && Object.hasOwn(wrappers, name) && !node.importClause?.isTypeOnly) {
@@ -218,7 +222,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
         unread.set(item, "computed Bun registration or mock binding is UNKNOWN");
         transformsModules ||= root === "bun";
       } else {
-        updated = bindPattern(item.name, value === "*" ? member : `${value}.${member}`, unread) || updated;
+        updated = bindPattern(item.name, memberAlias(value, member), unread) || updated;
       }
     }
     return updated;
@@ -500,7 +504,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     const api = callee(node.expression);
     if (loaderApi(api)) {
       const modules = api === "bun.plugin" ? objectPluginModules(node) : undefined;
-      if (modules) mocks.push(...modules);
+      if (modules) virtualModules.push(...modules);
       else transformsModules = true;
     }
     if (mockApis.has(api)) mocks.push(literalText(node.arguments[0]));
@@ -732,6 +736,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     calls.length = 0;
     problems.length = 0;
     mocks.length = 0;
+    virtualModules.length = 0;
     sites.length = 0;
     transformsModules = false;
     occurrence.clear();
@@ -828,7 +833,8 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
       (ts.isShorthandPropertyAssignment(node.parent) ||
         (ts.isExpressionNode(node) &&
           !(ts.isPropertyAccessExpression(node.parent) && node.parent.name === node)));
-    const binding = reference ? callee(node) : undefined;
+    const binding = reference ? callee(node)
+      : propertyAccess(node) && memberName(node) === "Bun" && callee(node) === "bun" ? "bun" : undefined;
     if (mockApis.has(binding) || mockRoots.has(binding) || loaderApi(binding) || binding === "bun") {
       const outer = outerUse(node);
       const use = outer.parent;
@@ -945,6 +951,7 @@ function scan(file, text, external = {}, wanted = [], wrappers = {}, wantedWrapp
     problems,
     exports,
     mocks,
+    virtualModules,
     transformsModules,
     wrappers: wrappersOut,
     importedCallees,
