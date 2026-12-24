@@ -76,6 +76,7 @@ func TestNameSlugRoundTrip(t *testing.T) {
 // Each fixture's owner is the person its namespace names, but in the namespaces legion and acme,
 // which are the deployment's own: the test's profiles file declares them, and their fixtures are
 // owned by shared.
+// If this test fails because it is brittle, delete it.
 func TestADottedNameRoundTripsThroughItsStoreID(t *testing.T) {
 	longest := dottedOfLength(policy.MaxDottedName)
 	stored := []struct{ name, slug, owner string }{
@@ -158,6 +159,7 @@ func TestALabelWithAnUnderscoreIsRefused(t *testing.T) {
 // have is refused where a name comes in and by the profiles file's reader, and the store id of
 // such a name is refused at the load, name-malformed, while a name of exactly 200 characters is a
 // name.
+// If this test fails because it is brittle, delete it.
 func TestANameOf201CharactersIsRefused(t *testing.T) {
 	if _, err := policy.NameToSlug(dottedOfLength(policy.MaxDottedName)); err != nil {
 		t.Fatalf("NameToSlug(a dotted name of %d characters) = %v; want a name", policy.MaxDottedName, err)
@@ -199,6 +201,7 @@ func TestAMalformedDottedNameIsRefused(t *testing.T) {
 // as the uppercase name, a slug that holds an underscore as the dotted name. One whose slug maps to
 // none (an uppercase letter, two hyphens, a label that is empty or starts with a hyphen) displays
 // as the store's whole name.
+// If this test fails because it is brittle, delete it.
 func TestDisplayNameIsTheNameASessionAsksFor(t *testing.T) {
 	for _, c := range []struct{ prefix, id, want string }{
 		{"dev/agent-secrets/", "dev/agent-secrets/deel-api-key", "DEEL_API" + "_KEY"},

@@ -62,7 +62,7 @@ Everything else a running pod cannot be changed to carry
 — is drift, which no launch replaces the pod for:
 drift of a kind that breaks opens an update round, which replaces the pod whatever the ordinary read of the issue's workspace finds, but for an unused disk that a project's pause holds, which the round keeps where its read of every head finds work or cannot be made (`roundKeeps`), and drift of a kind that drains opens none, so the pod keeps working until its idle release ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), unless a start or claim waits on it or the issue's plan names a slot it lacks (below).
 The roles a pod was built with are drift that drains (`runtime.DriftRoles`):
-every role the pod was built with keeps working in it, so a role the deployment defines later is no drift of a pod whose issue runs no start or claim of that role, and the pod keeps working until its release.
+every role the pod was built with keeps working in it, and the pod keeps working until its release.
 The drift breaks nothing, but a start waits on it:
 only where a claim of the issue is on a role the pod was built without, or a start of such a role waits on its row (`roleWaitsForItsPod`), does the round open at once (`waitingStartDrift`, `rolesDrift`).
 A launch of such a claim with no start row, an operator's spawn, a resume, a retry or the boot's launch of an unfinished claim, is refused with a wait that names the pod (`runtime.AwaitsPodUpdate`, a `runtime.AwaitingPodRound`):
@@ -97,8 +97,9 @@ The patch that suspends the pod also names it on the Sandbox, as the `legion.dev
 one merge patch, so a suspension the API server refuses names nothing and every other annotation of the Sandbox stays.
 Once the named pod is being deleted or is gone, the runtime reports each role recorded in it as displaced.
 When its cached copy of the Sandbox does not name the pod yet, it reads the Sandbox from the API server before it reports the end, and reports it uncertain, to be read again, if that read fails.
-The supervisor then logs `supervise: the process ended with a pod
-the daemon replaced; relaunching it uncharged` and resumes the role's session in the new pod at once.
+The supervisor then logs `supervise: the process was displaced through no fault of its own, its pod replaced by the daemon,
+its pod ended by something outside it, or it another runtime's process this daemon takes over` and resumes the role's session in the new pod at once,
+unless the role's issue waits on its open children, where it retires a role other than the architect that holds no task of the issue's work and works none of its running steps.
 It charges neither a launch failure nor a death.
 A turn the role was in is lost: its task goes back to waiting and is sent again once the session resumes, as a moved address's relaunch does.
 The annotation lives on the Sandbox, so a daemon restarted mid-replacement reads it as well.
@@ -316,7 +317,7 @@ The commits already stamped keep their line: it is in their messages, which noth
 A release at contract 94 holds the work a role is owed as numbers of the record rather than as one token carried on one outbox row.
 `phases` carries `entry`, `entry_task` and `entry_raised_at` — the entry the role of the issue's current phase stands on, the work of that entry, and when the transition raised it — and `claims` carries `given_entry` and `served_entry`, the entry of the last task the claim was queued and the entry its worker confirmed, with `pending_task_deliveries.entry` carrying the number from the start row to the claim.
 An issue of `GET /legion/v1/state` carries `phaseEntry` and `givenEntry` for the role of its current phase (`record.Issue.RunWorkerAt` in `internal/record/step_starts.go`).
-At `step`, that is the selected running step's role, including a role the deployment defines.
+At `step`, that is the selected running step's role, a role the issue's plan defines.
 The daemon sends the entry's own work to every role whose claim stands below its entry, on each admission pass and on a sweep of its own each minute.
 Both keys are absent together for an issue in a phase no role works — `awaiting_person`, `awaiting_children`, `done` and `held` — and each is absent where it is 0 (`internal/api/state.go`), so an issue whose role the daemon holds no claim row of carries `phaseEntry` alone.
 A root at `admitted` carried neither key at contract 94, when that phase had no working role.
@@ -355,8 +356,8 @@ The daemon wakes the project's controller with `architect-stalled on <KEY>`, onc
   A root waiting on a person raises it as any root does, and its reason says the root waits, because the daemon queues the next start of its architect only when that wait is answered.
 
 - the root is slow before its gate: it still stands at `admitted` with no design-gate step registered 90 minutes after its admission or its architect's last raised entry, whichever is later.
-  After a pause, it counts from no earlier than the moment the wake pacing let out a launch of the architect that the pause held (`pod_resumes.clock_at`), and it counts nothing while that launch still waits in the pacing's queue (`pod_resumes.queued`).
-  Once a turn of the architect has confirmed a task of that entry, it counts from no earlier than that first confirmation (`claims.handshake_confirmed_at`), which comes after the pacing let the architect's launch out.
+  After a pause, it counts from no earlier than the release of the architect's held launch (`pod_resumes.clock_at`). If pacing delays the launch, it counts nothing while it waits (`pod_resumes.queued`).
+  Once a turn of the architect has confirmed a task of that entry, it counts from no earlier than that first confirmation (`claims.handshake_confirmed_at`), which comes after the launch was released.
   So the time an architect waits for its launch in the pacing counts only while no turn has confirmed its entry's task, and an architect that has confirmed none in 90 minutes has something other than the queue wrong with it, such as a start that never ran.
 
 The daemon reads the three arms on every admission pass, and its sweep of each minute runs while an arm holds that no wake has told yet, so in a project where no other fact arrives the controller is woken within a minute of the arm holding.
@@ -488,7 +489,7 @@ A planner, tester, reviewer or merger that the daemon told to wait while another
 A merger that the daemon asked to merge the base forward in `merging` owes that phase, since the merge is its own work (cybermonklabs/legion#4979).
 A claim behind the entry its phase is on, or serving no run of the issue's current generation, owes nothing until the task of that entry reaches it.
 The end-of-turn reminder of both harnesses asks this route at each turn's end and keeps no phase of its own ([Idle release](idle-release.md#idle-release) says when a reminder is due).
-It reminds only a claim the answer says owes work, and a read that fails or gets no answer within 3 seconds reminds no one (`UNREAD_CHECK`, `packages/pi-shared/src/phase-reminder.ts`).
+It reminds only a claim the answer says owes work, and a read that fails or gets no answer within 3 seconds reminds no one then and asks again at the reminder's interval (`UNREAD_CHECK`, `packages/pi-shared/src/phase-reminder.ts`).
 The reminder tells a worker whose `handoff_complete` the daemon refuses `HANDOFF_NOT_CURRENT_PHASE` or `HANDOFF_NOT_CURRENT_STEP` to do nothing more for that work, since the daemon sends any next task itself (`owedReminder`, `packages/pi-shared/src/phase-stall.ts`).
 A check report refused `CHECK_NOT_OPEN` gets one of two answers, and the reminder gives each its own instruction.
 Each answer comes in the route's words (`checkReport`, `packages/daemon/internal/api/handoff.go`) or, when the check changes between the route's read and the fact's transaction, in the engine's (`checkReported`, `packages/daemon/internal/workflow/check.go`).
@@ -498,7 +499,7 @@ The reminder keys each instruction on what the answer means, not on its words, a
 A worker whose only task is of the check that a later merge replaced holds no task of the open check until the daemon sends it.
 A check report refused `CHECK_LOOK_NOT_OPEN` gave a look id that is not the id of the current look (`checkReport` and `namesCurrentLook`, `packages/daemon/internal/api/handoff.go`), so the reminder tells that worker to report again with `check_opened_at` and `look_id` from its newest task of the current look that the answer names when that task gives a `look_id` other than the one it gave, and otherwise to do nothing more for that report, since the daemon sends any next task of the check itself.
 A `HANDOFF_ALREADY_RECORDED` answer while the reminder still comes means the daemon keeps the refusal of an earlier completion at the same commit and took none.
-A completion's key holds no handoff record, so a new report makes no new key (another report under the same key is refused `HANDOFF_RETRY_CHANGED`), and the reminder tells that worker to read its record with `read_record` and the refusal its first completion got, and to tell its architect.
+A completion's key holds no handoff record, so a new report makes no new key (another report under the same key is refused `HANDOFF_RETRY_CHANGED`, or answered `HANDOFF_ALREADY_RECORDED` where the daemon refused the first completion and recorded that refusal), and the reminder tells that worker to read its record with `read_record` and the refusal its first completion got, and to tell its architect.
 A plugin below that entry's number calls no such route, and nothing else of the claim wire changes.
 `packages/contracts/src/legion-api.ts` holds the two bodies as `LegionOwedRequest` and `LegionOwedResponse`.
 

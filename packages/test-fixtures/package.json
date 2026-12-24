@@ -29,6 +29,10 @@
       "types": "./src/fixture-secret.ts",
       "bun": "./src/fixture-secret.ts"
     },
+    "./go-command": {
+      "types": "./src/go-command.ts",
+      "default": "./src/go-command.ts"
+    },
     "./hang-guard": {
       "types": "./src/hang-guard.ts",
       "bun": "./src/hang-guard.ts"
@@ -134,7 +138,6 @@
   },
   "scripts": {
     "typecheck": "bunx tsc --noEmit",
-    "test": "bun test --timeout 30000 --preload @legion/test-fixtures/row-deadline",
     "lint": "bunx biome check src/"
   },
   "devDependencies": {

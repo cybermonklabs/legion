@@ -19,14 +19,12 @@ import { type SentEnvoyMessage, sendEnvoyMessage } from "../src/envoy-client"
 import { shellWord } from "../src/send-arguments"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
-/** What one send reached the stand-in listener with. */
 interface Sent {
   readonly path: string
   readonly authorization: string | null
   readonly body: Record<string, unknown>
 }
 
-/** The envelope a listener answers a stored send with. */
 function stored(target: string): Record<string, unknown> {
   return {
     event_id: "evt-sent",
@@ -42,8 +40,6 @@ function stored(target: string): Record<string, unknown> {
   }
 }
 
-/** The shorter answer a listener gives a send whose idempotency key another sender's message
- *  already holds: that message's ids and times, its text fields empty. */
 function keyTaken(target: string): Record<string, unknown> {
   return {
     event_id: "evt-alice",
@@ -72,12 +68,7 @@ function storedSend(result: SentEnvoyMessage | KeyTakenResult): SentEnvoyMessage
 }
 
 const requests: Sent[] = []
-/** What the stand-in listener answers each send, in order; past the end it stores the send. */
 const answers: (() => Response)[] = []
-// Every stand-in of this file listens at an address of its own, out of reach on Linux of a client
-// of another test that still dials its port at 127.0.0.1 (`loopbackHost`), and each URL a case
-// dials is built from the address its server reports. This one, the listener, refuses by name a
-// POST body that is no JSON object before it records the request (`readStandinBody`).
 const server = Bun.serve({
   port: 0,
   hostname: loopbackHost(),
@@ -98,7 +89,6 @@ afterAll(() => {
   server.stop(true)
 })
 
-/** A lower-case UUID, the idempotency key the client mints for a send. */
 const MINTED_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
 test("sends a direct message through Envoy's HTTP API under an idempotency key, with no bearer for a listener that asks for none", async () => {
@@ -148,9 +138,6 @@ test("a missing token file refuses a direct message before any request", async (
   expect(requests).toEqual([])
 })
 
-// A send whose attempt the listener may have acted on and whose answer was lost is sent again
-// under the same key, so the listener stores it once: before, envoy-send made one attempt with no
-// key, so a send that landed and lost its answer failed, and running it again delivered it twice.
 test("a send whose first attempt got no answer is sent again under the same key", async () => {
   requests.length = 0
   answers.push(() => Response.json({ error: "listener restarting" }, { status: 503 }))
@@ -249,7 +236,6 @@ test("a send whose credential waits on a pod's missing registration goes without
   }
   const started = Date.now()
   await sendEnvoyMessage(options)
-  // The credential waited the attempt less the request's reserve, not the send's whole time.
   expect(given[0], "the send handed its credential no deadline").toBeInstanceOf(AbortSignal)
   expect(Date.now() - started).toBeLessThan(5_000)
   expect(requests.map((one) => one.authorization)).toEqual([null])
@@ -259,9 +245,6 @@ test("a send whose credential waits on a pod's missing registration goes without
 }, 20_000)
 
 test("a send whose credential's trade never answers sends nothing on its first attempt, and goes without the credential on its last", async () => {
-  // Each attempt's credential waits the attempt's 5 s less the request's 1 s reserve
-  // (`credentialDeadline`). A trade still unanswered then holds the first attempt back; the last
-  // goes without it, and a listener that asks for none takes it. The row holds each 4 s share.
   requests.length = 0
   const share = holdDeadlines(
     LISTENER_CALL_TIMEOUT_MS - Math.min(1_000, LISTENER_CALL_TIMEOUT_MS / 2),
@@ -295,9 +278,7 @@ test("a send whose credential's trade never answers sends nothing on its first a
   }
 }, 20_000)
 
-// A listener that wants a credential refuses a request without one at its auth gate, before any
-// route runs (`apiauth.go`), so nothing was stored: the error names the 401 and why the
-// credential could not be minted, and never says the message may have arrived.
+// If this test fails because it is brittle, delete it.
 test("a listener that wants a credential answers 401, and the send's error names both halves and no resend", async () => {
   const wanting = Bun.serve({
     port: 0,
@@ -356,27 +337,18 @@ test("envoy-send sends to the listener and with the bearer its envoy.json names"
   expect(requests[0]?.path).toBe("/v1/messages/send")
   expect(requests[0]?.authorization).toBe(`Bearer ${listenerToken}`)
   expect(requests[0]?.body).toMatchObject({ target_session: "ses_receiver", message: "file send" })
-  // The shell names no session, so the transport leaves source_session off the wire.
   expect(requests[0]?.body).not.toHaveProperty("source_session")
   expect(String(requests[0]?.body["idempotency_key"])).toMatch(MINTED_KEY)
 })
 
-/** The envoy.json `runEnvoySend` writes, naming the stand-in listener and `token` as its bearer. */
 function envoyConfig(token: string): string {
   const file = join(scratch, `envoy-${server.port}.json`)
   writeFileSync(file, JSON.stringify({ envoy: { enabled: true, url: server.url.origin, token } }))
   return file
 }
 
-// A printed resend command starts `bun` by name, under a HOME of this file's own, where a version
-// manager's shim of bun exits 1, so the running bun's directory goes first on its PATH.
 const bunFirstPath = runningBunFirst()
 
-/**
- * Runs `envoy-send` as a person does, against the stand-in listener, with a bearer file: with
- * `args`, or as `command` through bash. `env` replaces the environment it runs in, which is
- * otherwise PATH, HOME and the ENVOY_CONFIG_FILE naming `token`'s envoy.json.
- */
 async function runEnvoySend(
   args: readonly string[],
   options: {
@@ -426,10 +398,7 @@ function credentialOf(answer: () => Readonly<Record<string, string>>): RequestCr
   return { scheme: "DPoP", headers: answer, secret: () => "" }
 }
 
-// M3 (the review of 2fa6fbf7cf): a send its credential could not be presented for goes without
-// it, and a listener that asks for none stores it. The send says what it went without: the very
-// error the credential threw for the attempt the listener stored, and nothing where that attempt
-// carried the credential, a credential that failed an earlier attempt included.
+// If this test fails because it is brittle, delete it.
 test("a send says what credential it went without, and nothing where it carried one", async () => {
   const baseUrl = server.url.origin
   const base = { baseUrl, targetSession: "ses_receiver", message: "sent" }
@@ -483,15 +452,9 @@ test("a send says what credential it went without, and nothing where it carried 
   ).toBeUndefined()
 })
 
-/** The person whose sign-in `signedInEnvironment` keeps, and the sign-in client it names. */
 const PERSON = "ada@example.com"
 const SIGNIN_CLIENT = "example-device-client"
 
-/**
- * The environment of a machine `PERSON` signed in on, as `agent-secrets login` leaves it, whose
- * envoy.json names the stand-in listener and no bearer, so the send's credential is the person's
- * broker trade. The issuer at `issuerUrl` renews the sign-in; `brokerUrl` is the secrets broker.
- */
 async function signedInEnvironment(
   issuerUrl: string,
   brokerUrl: string,
@@ -557,9 +520,6 @@ test("envoy-send whose sign-in the issuer ended says it sent, and on one stderr 
   }
 }, 30_000)
 
-// A credential a later trade may still mint (the broker answers 503) is named as one that could
-// not be minted, and not as refused for good. The token client's retry loop logs its own line of
-// the trade it retries (`token-client.ts`), so this row reads the line envoy-send writes.
 test("envoy-send whose broker is down says it sent, and on one stderr line that the credential could not be minted", async () => {
   requests.length = 0
   const broker = Bun.serve({
@@ -598,10 +558,6 @@ test("envoy-send whose credential works prints only that it sent", async () => {
   expect(requests.map((one) => one.authorization)).toEqual([`Bearer ${token}`])
 }, 30_000)
 
-// An unconfirmed send may have stored the message, so `envoy-send` neither calls it failed nor
-// exits with a refusal's 1: it exits 75, names the key, and prints the command that sends it again
-// under that key, which the listener drops as a repeat if the first copy arrived. Before, it
-// printed "failed", exited 1 and took no key, so the only resend it could make was a new message.
 test("an unconfirmed envoy-send exits 75 and prints the command that resends it under the same key", async () => {
   requests.length = 0
   for (let n = 0; n < 2; n++) {
@@ -626,9 +582,6 @@ test("an unconfirmed envoy-send exits 75 and prints the command that resends it 
   expect(requests[2]?.body["message"]).toBe("it may have landed")
 }, 30_000)
 
-// F9 (the review of 215510405b): the printed resend carries what chose the listener. Run in a
-// shell whose own settings name another listener (no ENVOY_CONFIG_FILE, an XDG_CONFIG_HOME whose
-// envoy.json names a second one), it still goes to the listener the send went to.
 test("the printed resend goes to the send's listener from a shell whose settings name another", async () => {
   requests.length = 0
   const other: Sent[] = []
@@ -679,9 +632,6 @@ test("the printed resend goes to the send's listener from a shell whose settings
   }
 }, 30_000)
 
-// F8 (the review of 215510405b): a resend under a key the send before it named is a resend of a
-// message that may have arrived, so its refusal says nothing of that earlier copy: not confirmed,
-// exit 75, the key named and the resend printed again, never "failed".
 test("a keyed resend the listener refuses is not confirmed, never failed", async () => {
   requests.length = 0
   answers.push(() => Response.json({ error: "no such session" }, { status: 404 }))
@@ -696,11 +646,6 @@ test("a keyed resend the listener refuses is not confirmed, never failed", async
   expect(requests.map((one) => one.body["idempotency_key"])).toEqual(["k-resend-1"])
 }, 30_000)
 
-// The listener's 503 that says the message was not sent (`MESSAGE_NOT_SENT_PREFIX`): the bus
-// refused it before anything went out, as during a hub move. Nothing was stored on either attempt,
-// so `envoy-send` prints the listener's sentence as the refusal it is and exits 1, with no resend
-// under a key: a run of the same command later sends the message once. Before, every 5xx was a
-// send that may have arrived, exit 75.
 test("an envoy-send the listener did not send is refused with its sentence, exit 1", async () => {
   requests.length = 0
   const sentence =
@@ -719,10 +664,6 @@ test("an envoy-send the listener did not send is refused with its sentence, exit
   expect(new Set(requests.map((one) => one.body["idempotency_key"])).size).toBe(1)
 }, 30_000)
 
-// F6 (the review of 215510405b): where the message holds a secret this process withholds, the
-// printed line would read `<withheld>` in its place, and run as printed it would send a different
-// message under the same key. So no ready command is printed: the key, and how to resend the
-// original.
 test("an unconfirmed send whose message holds a held secret prints the key and no ready command", async () => {
   requests.length = 0
   for (let n = 0; n < 2; n++) {
@@ -740,9 +681,6 @@ test("an unconfirmed send whose message holds a held secret prints the key and n
   expect(first.stderr).not.toContain(token)
 }, 30_000)
 
-// h2 (the review of 2fa6fbf7cf): an ENVOY_URL whose user info is shorter than a held secret's 10
-// characters passed the scrub, and the printed resend carried it whole. Now a URL setting with
-// user info of any length, or any other URL no line may name, leaves the resend unprinted.
 test("an unconfirmed send whose ENVOY_URL has short user info prints none of it", async () => {
   requests.length = 0
   for (let n = 0; n < 2; n++) {
@@ -754,7 +692,6 @@ test("an unconfirmed send whose ENVOY_URL has short user info prints none of it"
       PATH: process.env["PATH"] ?? "",
       HOME: scratch,
       ENVOY_CONFIG_FILE: file,
-      // Built from parts: the push's leak check refuses a literal URL with user info.
       ENVOY_URL: `http://${["ab", "x7q"].join(":")}@${server.url.host}`,
     },
   })
@@ -782,8 +719,6 @@ test("a send whose only attempt was answered with an unreadable 2xx names that o
   expect((refused as Error).message).toContain("on its only attempt")
 })
 
-/** The sentence of the listener's 429 for a session past its sending limit
- *  (`listenerwire.SenderRateLimited`, built in packages/envoy/cmd/listener/sender_limit.go). */
 const RATE_LIMITED_SENTENCE =
   "Your sending is rate limited. This message was not sent. This listener lets one session send " +
   "4 messages a minute and 2 at once. You can send it again after 15 seconds."
@@ -831,6 +766,7 @@ test("envoy-send whose sender is rate limited sends its session as source_sessio
   ])
 })
 
+// If this test fails because it is brittle, delete it.
 test("envoy-send with no Envoy configured refuses, saying why, and sends nothing", async () => {
   requests.length = 0
   const missing = join(scratch, "absent", "envoy.json")

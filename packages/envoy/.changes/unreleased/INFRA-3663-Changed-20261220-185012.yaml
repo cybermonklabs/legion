@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  Envoy's in-process NATS servers run nats-server 2.15.4 built from release
+  `release/v2.15/2026-12-21.1` of the fork sjawhar/nats-server (9e6ca93e): the module replaces
+  nats-server with the fork at `v2.0.0-20261221025907-9e6ca93e0c1f`, and the nats-server the
+  end-to-end scripts and the load test's stack build is that module too. Main also builds,
+  pushes and attests the nats-hub image (`//bazel/images/nats-hub`), for the clustered hub: the
+  official `nats:2.15.4-alpine` image with its nats-server replaced by the release's. The
+  release fixes stalls of interest-retention streams with many consumers: a consumer delete, the
+  interest checks at start, on a leader change and on a switch to interest retention, and a
+  file-store removal of a block not in memory. It fixes a loss too: after a consumer reset, an
+  interest check could remove messages the consumer still needed. It also closes a WebSocket
+  connection after a failed upgrade, and closes monitoring connections idle for 5 seconds. It does
+  not yet fix a consumer that drains a large backlog, which still makes publishes fail under
+  interest retention, so the notification stream stays on limits retention.
+time: 2026-12-20T18:50:12Z
+custom:
+  Issue: INFRA-3663
