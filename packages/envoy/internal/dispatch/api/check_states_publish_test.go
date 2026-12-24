@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"maps"
@@ -316,9 +315,8 @@ console.log("parsed " + payloads.length);`)
 // by a document version, a head moved by delivery.UpsertPullRequestHead, a CI run concluded in
 // Dispatch's CI record, success or cancelled, by a batch of the CI lane, which marks the issue
 // itself (check_states_owe_commit), two runs of the check's job in one attempt of one suite that
-// concluded apart, a check CI proves added after its run ended success, failure or cancelled, a
-// new head whose CI run already ended success, and a read of the record that failed, which
-// publishes unknown for read_failed and leaves one mark for a later read. An ordinary check added
+// concluded apart, a check CI proves added after its run ended success, failure or cancelled, and a
+// new head whose CI run already ended success. An ordinary check added
 // is TestAVersionThatAddsACheckShowsAFollowerNoStateOfNoResult's, and a check removed, which
 // publishes the head's new set of checks in the set form, is
 // TestAVersionThatRemovesACheckShowsAFollowerOnlyAHeadItMadeReady's. It fails at a settler that
@@ -471,18 +469,6 @@ func TestEachKindOfChangePublishesTheNewState(t *testing.T) {
 		events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
 		wantEvents(t, "k3 at the new head H1", events, stateWant{"k3", eachHeadH1, "yes", ""})
 		wantQuiet(t, "k3 at the new head H1", events, false)
-	})
-	t.Run("a read that failed", func(t *testing.T) {
-		t.Parallel()
-		rig := newCheckStatesRig(t, checkStatesWithCI)
-		rig.settler.evidence = failingCIReader{err: errors.New("the CI record's tables do not answer")}
-		writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
-		began := databaseNow(t, rig.database.Pool)
-		events := eventsOfCheck(settleOwed(t, rig), "k3", eachHeadH1)
-		ended := databaseNow(t, rig.database.Pool)
-		wantEvents(t, "a read of the record that failed", events, stateWant{"k3", eachHeadH1, "unknown", "read_failed"})
-		marks := marksHeld(t, rig.database, rig.issue)
-		wantRetryDuring(t, marks, began, ended, rig.settler.schedule.retry)
 	})
 }
 

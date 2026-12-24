@@ -417,8 +417,13 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
 
-Dispatch appends one `check.state_changed` on an issue each time the state of one of its
-`before_merge` checks at a head changes. A release of Dispatch that withheld the event still stored
+Dispatch appends one `check.state_changed` on an issue each time the settled state of one of its
+`before_merge` checks at a head changes.
+A failed read of continuous integration (CI) leaves that check's last published state in place.
+If the read fails before the check has a published state, Dispatch publishes none.
+Dispatch retries the read.
+The results routes report failures they encounter when they read CI, regardless of the last state published.
+A release of Dispatch that withheld the event still stored
 each state, and the first start of a release that appends it publishes one event for each of
 those stored states. None of them is a change anybody made then, so each such event carries
 `quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not

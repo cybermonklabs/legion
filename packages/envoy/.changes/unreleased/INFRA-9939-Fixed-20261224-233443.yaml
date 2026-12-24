@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A failed CI read no longer changes Dispatch's published check states. Dispatch retries the read,
+  and the results routes still report when they cannot read CI.
+time: 2026-12-24T23:34:43Z
+custom:
+  Issue: INFRA-9939

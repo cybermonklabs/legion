@@ -68,6 +68,9 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 			}
 		}
 	}
+	if err != nil && !errors.Is(err, cistore.ErrRecordOverflowed) {
+		return nil, expiries, fmt.Errorf("read the listener CI record of %s at %s: %w", head.repo, head.sha, err)
+	}
 	record := cistore.MergeStates(states...)
 	answers := map[string]checkStateCI{}
 	for _, check := range head.checks {
@@ -111,10 +114,7 @@ func legacyCheckStatesCI(ctx context.Context, reader delivery.CIRecords, head ch
 			answers[check.BlockID] = checkStateCI{ci: ci, result: result}
 		}
 	}
-	if errors.Is(err, cistore.ErrRecordOverflowed) {
-		err = nil
-	}
-	return answers, expiries, err
+	return answers, expiries, nil
 }
 
 func (c *checkStatesSettler) recordLegacyCIExpiry(ctx context.Context, computed *checkStatesComputed, head checkStateHead, expiries map[int]legacyHeadExpiry) error {
