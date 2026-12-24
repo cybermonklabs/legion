@@ -1115,7 +1115,7 @@ func main() {
 	consumer := bus.ListenerDurable(cfg.MachineID)
 	if _, err := listenerDurable(starting, client, consumer, nil); durableRefused(err) {
 		logger.Error(durableRefusedLine, slog.String("error", err.Error()))
-		client.Conn.Close()
+		client.CloseConnection()
 		os.Exit(1)
 	} else if err != nil {
 		logger.Warn("durable consumer check failed; the subscribe retries it", slog.String("consumer", consumer), slog.String("error", err.Error()))
@@ -1174,7 +1174,7 @@ func main() {
 		if webhookCfg.GitHub.CILane {
 			if err := ensureCIEventsStream(starting, client.APIRequester(), client.StreamsOperatorMade(), client.StartHangGuard(), logger); err != nil {
 				logger.Error(webhook.CILaneEnvVar+"=on: the CI events stream cannot be read or made: "+err.Error(), slog.String("error", err.Error()))
-				client.Conn.Close()
+				client.CloseConnection()
 				os.Exit(1)
 			}
 			ciLane = client
@@ -1393,7 +1393,7 @@ func main() {
 	lane, err := startRoleLane(cfg, edge, coreNATSDeliveryHandler(deliveryConfig), roleForwards, met, logger, start)
 	if err != nil {
 		start.stepFailed(logger, "core role subscription failed", err, os.LookupEnv)
-		client.Conn.Close()
+		client.CloseConnection()
 		os.Exit(1)
 	}
 	met.NewGaugeFunc("envoy_role_forwards_outstanding", "Role forwards queued behind their holder or waiting for their outcome", func() int64 {
@@ -1418,7 +1418,7 @@ func main() {
 	if err := startConsumerNaming(cfg.HostListener, delivery.consumers, client, met, logger, converted); err != nil {
 		logger.Error("session consumer naming refuses the start: "+err.Error(), slog.String("error", err.Error()))
 		delivery.close()
-		client.Conn.Close()
+		client.CloseConnection()
 		os.Exit(1)
 	}
 	durableCtx, durableCancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
@@ -1431,7 +1431,7 @@ func main() {
 	if err != nil {
 		logger.Error("session relay reply subscription failed: no relayed frame could be answered", slog.String("error", err.Error()))
 		delivery.close()
-		client.Conn.Close()
+		client.CloseConnection()
 		os.Exit(1)
 	}
 	relays.setLog(relayLog)
@@ -1443,7 +1443,7 @@ func main() {
 			logger.Error("relay socket connection failed: an edge listener serves its sessions' sockets on it", slog.String("error", err.Error()))
 			relays.stop(context.Background())
 			delivery.close()
-			client.Conn.Close()
+			client.CloseConnection()
 			os.Exit(1)
 		}
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
@@ -1720,7 +1720,7 @@ func openSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, cl
 	delivery, err := startSessionDelivery(cfg, inactiveThreshold, client, logger, edge, start)
 	if err != nil {
 		start.stepFailed(logger, "session consumer connection failed: every session is delivered through a consumer of its own", err, lookup)
-		client.Conn.Close()
+		client.CloseConnection()
 		exit(1)
 	}
 	return delivery, err

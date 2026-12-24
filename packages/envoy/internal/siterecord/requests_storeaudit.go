@@ -87,13 +87,28 @@ func registerConnection(conn *nats.Conn, transport Transport) *connection {
 }
 
 // followRefusal registers on its own goroutine, since StatusChanged takes nats.go's connection
-// lock. CLOSED and DRAINING_PUBS are both final for publishes, so the first one is enough.
+// lock. CLOSED and DRAINING_PUBS are both final for publishes, so the first one starts the refusal.
+// CLOSED also drops each request still open on the connection, since no reply can reach it now.
 func (c *connection) followRefusal() {
 	statuses := c.conn.StatusChanged(nats.CLOSED, nats.DRAINING_PUBS)
-	if _, open := <-statuses; open {
+	defer c.conn.RemoveStatusListener(statuses)
+	for status := range statuses {
 		c.refusing.Store(true)
+		if status == nats.CLOSED {
+			dropOpen(c)
+			return
+		}
 	}
-	c.conn.RemoveStatusListener(statuses)
+}
+
+func dropOpen(c *connection) {
+	requests.Lock()
+	defer requests.Unlock()
+	for _, r := range requests.open {
+		if r.connection == c {
+			terminalLocked(r, "dropped")
+		}
+	}
 }
 
 func (c *connection) source() Source {
@@ -496,6 +511,18 @@ func Denied(conn *nats.Conn) {
 	scheduleFence(c, c.source().Socket, true)
 }
 
+// Closing fences, on conn's newest socket, each request of conn that nats.go has sent and that
+// still waits for its reply, and returns once the fence ends: a close or an exit that then cuts the
+// wait off leaves the request confirmed by the PONG. A request it cannot prove sent stays open, and
+// the close drops it.
+func Closing(conn *nats.Conn) {
+	if conn == nil || os.Getenv(sitesVariable) == "" {
+		return
+	}
+	c := connectionFor(conn)
+	fence(c, c.source().Socket, true)
+}
+
 func eligibleCandidates(c *connection, socket any, parked map[uint64]bool) []*candidate {
 	requests.Lock()
 	defer requests.Unlock()
@@ -518,23 +545,28 @@ func scheduleFence(c *connection, socket any, inspectParked bool) {
 	if c == nil || c.conn == nil || socket == nil {
 		return
 	}
-	go func() {
-		var parked map[uint64]bool
-		if inspectParked {
-			parked = parkedRequests(allStacks())
-		}
-		batch := eligibleCandidates(c, socket, parked)
-		if len(batch) == 0 {
-			return
-		}
-		if c.transport.Timeout <= 0 {
-			finishFence(c, batch, nats.ErrBadTimeout)
-			return
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), c.transport.Timeout)
-		defer cancel()
-		finishFence(c, batch, c.conn.FlushWithContext(ctx))
-	}()
+	go fence(c, socket, inspectParked)
+}
+
+func fence(c *connection, socket any, inspectParked bool) {
+	if c == nil || c.conn == nil || socket == nil {
+		return
+	}
+	var parked map[uint64]bool
+	if inspectParked {
+		parked = parkedRequests(allStacks())
+	}
+	batch := eligibleCandidates(c, socket, parked)
+	if len(batch) == 0 {
+		return
+	}
+	if c.transport.Timeout <= 0 {
+		finishFence(c, batch, nats.ErrBadTimeout)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), c.transport.Timeout)
+	defer cancel()
+	finishFence(c, batch, c.conn.FlushWithContext(ctx))
 }
 
 // finishFence reads the socket only after the PONG, since a flush begun while nats.go reconnects

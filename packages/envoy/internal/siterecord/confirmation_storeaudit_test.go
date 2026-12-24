@@ -675,6 +675,40 @@ func TestALegacyCallHeldAtTheGatePastItsWaitConfirmsNothing(t *testing.T) {
 	}
 }
 
+// TestAClosingFenceConfirmsTheRequestTheCloseCutsOff: the server refuses a traced STREAM.NAMES and
+// answers nothing, so the call waits parked after its publish when the connection closes, as a
+// process's own wait does when it stops or exits. Closing fences it on its socket before the
+// close, so the close that ends the wait leaves it confirmed. A request opened but not sent when
+// Closing runs has nothing that proves it sent: the fence leaves it open, and the close drops it.
+// It fails where only a reply or a later fence confirms a request, where Closing takes a request it
+// cannot prove sent, and where the close leaves a request open.
+func TestAClosingFenceConfirmsTheRequestTheCloseCutsOff(t *testing.T) {
+	path := recorderFile(t)
+	uri := startRefusing(t)
+	conn, _ := tracedConnection(t, uri, asUser(uri, "reader"), nats.ErrorHandler(quiet))
+	js := tracedContext(t, conn)
+	returned := make(chan error, 1)
+	go func() {
+		_, err := js.StreamNameBySubject("refused", nats.Context(testwait.Context(t)))
+		returned <- err
+	}()
+	testwait.Until(t, "the refused request to park after its publish", func() (int, bool) {
+		parked := len(parkedRequests(allStacks()))
+		return parked, parked == 1
+	})
+	unsent := Raw(testwait.Context(t), conn, "$JS.API.STREAM.INFO.S")
+	Closing(conn)
+	conn.Close()
+	if err := testwait.Receive(t, "the cut-off request to return", returned); !errors.Is(err, nats.ErrConnectionClosed) {
+		t.Fatalf("the cut-off request returned %v, want the closed connection's error", err)
+	}
+	candidates, ends := awaitEnded(t, path)
+	if len(candidates) != 2 || candidates[0].Subject != "$JS.API.STREAM.NAMES" || ends[candidates[0].ID] != "confirmed" ||
+		candidates[1].ID != unsent.candidate.id || ends[candidates[1].ID] != "dropped" {
+		t.Fatalf("candidates %+v ending %v, want the parked STREAM.NAMES confirmed and the unsent STREAM.INFO dropped", candidates, ends)
+	}
+}
+
 // awaitHeld waits for a request to reach the gate of the record file at path: the gate's lock file
 // exists once the first request has checked the gate.
 func awaitHeld(t *testing.T, path string) {

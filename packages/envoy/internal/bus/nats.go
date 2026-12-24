@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/siterecord"
 )
 
 type ConnectOption interface{ apply(*connectOpts) }
@@ -1619,6 +1620,7 @@ func (c *Client) Close() {
 	}
 	c.subscriptionsMu.Unlock()
 	c.stop()
+	siterecord.Closing(c.Connection())
 	c.mu.Lock()
 	if c.Conn != nil {
 		c.noteConnection(c.Conn, false)
@@ -1627,6 +1629,15 @@ func (c *Client) Close() {
 	}
 	c.mu.Unlock()
 	c.awaitKeeper()
+}
+
+// CloseConnection closes c's NATS connection alone, with none of Close's stops, as a start that
+// exits after a failure does. The store audit's recorder first fences the requests still waiting
+// on it (siterecord.Closing).
+func (c *Client) CloseConnection() {
+	conn := c.Connection()
+	siterecord.Closing(conn)
+	conn.Close()
 }
 
 func (c *Client) Drain(timeout time.Duration) error {
@@ -1659,6 +1670,7 @@ func (c *Client) Drain(timeout time.Duration) error {
 	c.runDrainHooks(conn, deadline)
 	closed := conn.StatusChanged(nats.CLOSED)
 	defer conn.RemoveStatusListener(closed)
+	siterecord.Closing(conn)
 	if err := conn.Drain(); err != nil {
 		return err
 	}
