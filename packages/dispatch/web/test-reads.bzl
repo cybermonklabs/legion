@@ -22,6 +22,7 @@ WEB_READS = WEB_WIDE_READS | {
     "../test-fixtures/src/remove-trees.ts": [],
     "../test-fixtures/src/row-clock.ts": [],
     "../test-fixtures/src/temporary-directories.ts": [],
+    "../test-fixtures/src/timer-record.ts": [],
     "web/src/__tests__/pmdoc-fixtures.ts": [
         _PMDOC + "fixtures.json",
         _PMDOC + "task-form-live.json",

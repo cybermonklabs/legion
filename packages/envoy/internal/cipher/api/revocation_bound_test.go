@@ -112,7 +112,7 @@ type presentation struct {
 	err error
 }
 
-func TestARevokedTokenIsLastAcceptedWithinTenSecondsWithCipherOneSecondAhead(t *testing.T) {
+func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveAtOnce(t *testing.T) {
 	revokedTokenIsLastAcceptedWithinTenSeconds(t, 0)
 }
 
@@ -124,9 +124,6 @@ func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArrive4900Millise
 	revokedTokenIsLastAcceptedWithinTenSeconds(t, 4900*time.Millisecond)
 }
 
-// revokedTokenIsLastAcceptedWithinTenSeconds runs with Cipher one second ahead and each answer
-// arriving delay after the broker gave it. Its callers are not parallel: it measures the
-// ten-second bound on the wall clock.
 func revokedTokenIsLastAcceptedWithinTenSeconds(t *testing.T, delay time.Duration) {
 	b := newHoldBroker(t)
 	access, gate := secondGate(b.testServer, b.dispatch.URL, &brokerAccount{bearer: b.dispatch.Token})
