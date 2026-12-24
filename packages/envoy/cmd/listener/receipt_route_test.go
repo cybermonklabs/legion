@@ -3,7 +3,6 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"testing"
 	"time"
 
@@ -103,9 +102,6 @@ func TestADaemonsRolePublishToALiveHolderOwesItsReceiptInTheForward(t *testing.T
 			}
 			want := bus.KeptReceipt{}
 			if row.owes {
-				if row.bounded {
-					msgID = "bounded:" + strconv.FormatInt(bound.UnixMilli(), 10) + ":" + msgID
-				}
 				want = bus.KeptReceipt{ID: "envoy.receipt." + row.role + "." + msgID, Key: row.key, Role: row.role}
 			}
 			if got := bus.KeepOf(forward.Header).Receipt; got != want {

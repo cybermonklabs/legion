@@ -111,7 +111,7 @@ func TestTheCloseOfTheLastRecordedPullRequestReadsTheBranchAgain(t *testing.T) {
 					}
 					const text = "The architect took the notice."
 					topic := "notifications.legion." + r.cfg.Project + ".reports"
-					key := listenerwire.RoleReceiptKey(role, "publish."+sent.DedupeKey+":notifications.agent."+architect.session, 0)
+					key := listenerwire.RoleReceiptKey(role, "publish."+sent.DedupeKey+":notifications.agent."+architect.session)
 					data, err := json.Marshal(listenerwire.Envelope{
 						Source: "envoy", Topic: topic, EventID: key, SourceEventID: sent.DedupeKey,
 						DedupeKey: key, SourceDedupeKey: sent.DedupeKey, IssuedAt: time.Now().UnixMilli(),

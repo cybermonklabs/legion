@@ -520,7 +520,7 @@ func TestUpdateAskPublishesToAndReachesTheNamedKeyedClaim(t *testing.T) {
 		t.Fatalf("store credited %v before either claim took its ask", reached)
 	}
 	for _, sent := range publisher.publishes() {
-		reportTakingSession(t, runner, sent, strings.TrimPrefix(sent.topic, notify.RoleTopicPrefix), bound.UnixMilli())
+		reportTakingSession(t, runner, sent, strings.TrimPrefix(sent.topic, notify.RoleTopicPrefix))
 	}
 	if ran := runDue(t, runner, time.Now().UTC()); ran != 2 {
 		t.Fatalf("rows run = %d, want both taken asks to finish", ran)

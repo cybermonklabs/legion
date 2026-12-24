@@ -1603,13 +1603,12 @@ const (
 )
 
 type NoticeReport struct {
-	Kind       string
-	Role       string
-	Session    string
-	Key        string
-	At         time.Time
-	Report     string
-	TakeBefore int64
+	Kind    string
+	Role    string
+	Session string
+	Key     string
+	At      time.Time
+	Report  string
 }
 
 func (NoticeReport) namedIssue() (string, bool) { return "", false }

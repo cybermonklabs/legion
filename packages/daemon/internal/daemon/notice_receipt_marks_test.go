@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -27,15 +26,13 @@ import (
 func TestARunningProjectReleaseCreditsOnlyATakeAndKeepsRefusalsOnTheirIssue(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		err      error
-		late     bool
-		ordinary bool
+		name string
+		err  error
+		late bool
 	}{
 		{name: "the listener stores the ask"},
 		{name: "the listener refuses the ask", err: notify.ErrMessageRefused{Status: http.StatusRequestEntityTooLarge, Message: "the message is too large"}},
 		{name: "the take is too late", late: true},
-		{name: "ordinary receipt after an old listener moves the ask", ordinary: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const issue, text = "LEGION-208", "Push your work before this project release."
@@ -76,22 +73,13 @@ func TestARunningProjectReleaseCreditsOnlyATakeAndKeepsRefusalsOnTheirIssue(t *t
 			outputs.requireCount(t, issue, 0)
 			wrong := published[0]
 			wrong.topic = notify.RoleTopicPrefix + string(mustClaimToken(t, issue, claim.RoleTester))
-			reportTakingSession(t, runner, wrong, "ses-tester", bound.UnixMilli())
+			reportTakingSession(t, runner, wrong, "ses-tester")
 			if err := runner.execute(t.Context(), row); !errors.Is(err, wait.ErrWaiting) || len(reached) != 0 {
 				t.Fatalf("the other role's take credited %v and returned %v, want no credit and a pending ask", reached, err)
 			}
-			if tc.ordinary {
-				for _, deadline := range []int64{0, bound.UnixMilli() - 1, bound.UnixMilli() + 1} {
-					reportTakingSession(t, runner, published[0], "ses-later-holder", deadline)
-					if err := runner.execute(t.Context(), row); !errors.Is(err, wait.ErrWaiting) || len(reached) != 0 {
-						t.Fatalf("a receipt naming deadline %d credited %v and returned %v; want the ask still waiting for deadline %d", deadline, reached, err, bound.UnixMilli())
-					}
-				}
-				return
-			}
 			if tc.late {
 				runner.now = func() time.Time { return bound.Add(time.Second) }
-				reportTakingSession(t, runner, published[0], "ses-implementer", bound.UnixMilli())
+				reportTakingSession(t, runner, published[0], "ses-implementer")
 				if err := runner.execute(t.Context(), row); err != nil {
 					t.Fatalf("finish the untaken ask at the release bound: %v", err)
 				}
@@ -102,7 +90,7 @@ func TestARunningProjectReleaseCreditsOnlyATakeAndKeepsRefusalsOnTheirIssue(t *t
 				}
 				return
 			}
-			replayBoundedReceipt(t, runner, published[0], "ses-implementer", bound.UnixMilli())
+			replayTakeReceipt(t, runner, published[0], "ses-implementer")
 			if err := runner.execute(t.Context(), row); err != nil {
 				t.Fatalf("finish the taken ask: %v", err)
 			}
@@ -113,7 +101,7 @@ func TestARunningProjectReleaseCreditsOnlyATakeAndKeepsRefusalsOnTheirIssue(t *t
 	}
 }
 
-func replayBoundedReceipt(t *testing.T, runner *outbox, sent outboxPublish, session string, deadline int64) {
+func replayTakeReceipt(t *testing.T, runner *outbox, sent outboxPublish, session string) {
 	t.Helper()
 	role, ok := strings.CutPrefix(sent.topic, notify.RoleTopicPrefix)
 	if !ok {
@@ -122,7 +110,7 @@ func replayBoundedReceipt(t *testing.T, runner *outbox, sent outboxPublish, sess
 	project := runner.dispatchProject
 	topic := "notifications.legion." + project + ".reports"
 	at := runner.now()
-	key := listenerwire.RoleReceiptKey(role, "publish."+sent.key+":notifications.agent."+session, deadline)
+	key := listenerwire.RoleReceiptKey(role, "publish."+sent.key+":notifications.agent."+session)
 	data, err := json.Marshal(listenerwire.Envelope{
 		Source: "envoy", Topic: topic, EventID: "bounded-release-take", SourceEventID: "release-ask",
 		DedupeKey: key, SourceDedupeKey: sent.key, IssuedAt: at.UnixMilli(),
@@ -258,17 +246,14 @@ func TestAnOwnerStepOnItsIssueIsNotQueuedAgain(t *testing.T) {
 	}
 }
 
-func reportTakingSession(t *testing.T, r *outbox, sent outboxPublish, session string, deadlines ...int64) {
+func reportTakingSession(t *testing.T, r *outbox, sent outboxPublish, session string) {
 	t.Helper()
 	role, ok := strings.CutPrefix(sent.topic, notify.RoleTopicPrefix)
 	if !ok {
 		t.Fatalf("not a role topic: %s", sent.topic)
 	}
 	report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: role, Session: session, Key: sent.key, At: r.now()}
-	if len(deadlines) != 0 {
-		report.TakeBefore = deadlines[0]
-	}
-	id := "take/" + sent.key + "/" + role + "/" + strconv.FormatInt(report.TakeBefore, 10)
+	id := "take/" + sent.key + "/" + role
 	if _, err := intake.ApplyFact(t.Context(), r.pool, "envoy", id, report, noticeReports{r: r}); err != nil {
 		t.Fatalf("apply the matching take: %v", err)
 	}

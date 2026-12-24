@@ -645,7 +645,7 @@ With `connected_only: true` and `keep: false`, a Legion daemon publishing under 
 can set `take_before` to an absolute time in Unix milliseconds. Envoy does not wake a session
 for that message or copy it to a new holder. It sends the message only before that time and
 reports a take only when the holder's session acknowledges the message. The receipt names the
-original request key and deadline. HTTP `200` confirms storage, not a take.
+original request key. HTTP `200` confirms storage, not a take.
 A send or a role publish that no live session takes can go to a stopped Legion agent's daemon
 instead. Where the Legion agent registry names the target session (for a role, the role's newest
 session) and the answering record of its project last said it answers, the listener hands the

@@ -90,8 +90,8 @@ The release does five things, in this order:
 
    - A role that said it is ready takes its Envoy topic only at its session's first turn, or 30 seconds after it said so, and the release holds every task that would start that turn, so the ask can find no session on the topic.
      The daemon retries until a session holds the topic or the bound comes. The ask never wakes a role.
-     The take receipt must name the original ask and its deadline. Neither storing the ask, a role's reply, nor a receipt without that deadline counts. The pod's line lists the intended recipients while it waits and drops those without a matching take by the bound.
-     The listener does not deliver the ask after the bound or copy it to a later holder. If an older listener copies an ask, its receipt does not name the deadline and does not count.
+     The take receipt must name the original ask. Neither storing the ask nor a role's reply counts. The pod's line lists the intended recipients while it waits and drops those without a matching take by the bound.
+     The listener does not deliver the ask after the bound or copy it to a later holder. An older listener can copy an ask to a later holder, and that holder's receipt counts as a take.
      If Envoy refuses the ask or no session takes it by the bound, the daemon posts it once on the issue for the architect. That post does not count as a take.
      If no session takes an ask by the bound, the release leaves the pod even if a role replied. The pod's line names no asked role and gives the reason `the ask reached no session of its running roles by the bound`.
      An answer that comes after the bound changes nothing, and the pod's line keeps the bound.

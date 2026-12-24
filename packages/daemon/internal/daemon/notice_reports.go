@@ -52,7 +52,7 @@ func (r *outbox) applyNoticeReport(ctx context.Context, tx pgx.Tx, report intake
 			}
 			attempt := run.Attempts[x.ID]
 			if report.Kind == intake.NoticeReportTaken &&
-				(core.Time(report.TakeBefore) != x.Deadline || (x.Deadline != 0 || attempt.TrackSession) && report.Session == "") {
+				(x.Deadline != 0 || attempt.TrackSession) && report.Session == "" {
 				continue
 			}
 			affected = append(affected, x.ID)

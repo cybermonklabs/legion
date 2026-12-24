@@ -1408,7 +1408,7 @@ func owedReceipt(role, msgID, key string, item contracts.Envelope, keep bus.Keep
 	if _, daemon := daemonReports(item, keep); !daemon || bus.ClassifyKeptCopyFor(item, keep.For) != bus.KeptCopySession {
 		return bus.KeptReceipt{}
 	}
-	return bus.KeptReceipt{ID: listenerwire.RoleReceiptKey(role, msgID, keep.TakeBefore), Key: key, Role: role}
+	return bus.KeptReceipt{ID: listenerwire.RoleReceiptKey(role, msgID), Key: key, Role: role}
 }
 
 func keptRoleReceipt(owed bus.KeptReceipt, item contracts.Envelope, holder string, storedAt, took time.Time) (contracts.Envelope, string, bool) {

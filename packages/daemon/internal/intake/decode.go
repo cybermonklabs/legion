@@ -252,15 +252,10 @@ func decodeNoticeReport(data []byte, subject, project string, now func() time.Ti
 		at = limit
 	}
 	var session string
-	var takeBefore int64
 	if kind == NoticeReportTaken {
-		forward, deadline, ok := listenerwire.ParseRoleReceiptSuffix(suffix)
-		if !ok {
-			return decoded, nil
-		}
-		takeBefore, session = deadline, noticeTakingSession(forward)
+		session = noticeTakingSession(suffix)
 	}
-	decoded.Fact = NoticeReport{Kind: kind, Role: role, Session: session, Key: envelope.SourceDedupeKey, At: at, Report: envelope.EventID, TakeBefore: takeBefore}
+	decoded.Fact = NoticeReport{Kind: kind, Role: role, Session: session, Key: envelope.SourceDedupeKey, At: at, Report: envelope.EventID}
 	return decoded, nil
 }
 
