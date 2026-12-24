@@ -41,6 +41,7 @@ const releaseBeforeProcesses = `server_processes
 	where not exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)`
 
 func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *testing.T) {
+	defer upkeepStep(t, "TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource")()
 	previous := openPreviousBuild(t)
 	db := storetest.OpenFrom(t, "upkeep previous schema "+previous.dir, func(url string) error {
 		migrateInOrder(t, url, laneStep{previous.executable(), "boot"})
@@ -113,6 +114,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 }
 
 func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
+	defer upkeepStep(t, "TestARollbackToTheReleaseBeforeKeepsEveryItem")()
 	b := newTwoBuilds(t)
 	if _, current := twoBuildCurrentSource(t); b.build.commit == current {
 		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
@@ -251,6 +253,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 }
 
 func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
+	defer upkeepStep(t, "TestADeadMarkOfTheHeadStaysFailedAfterARollback")()
 	b := newTwoBuilds(t)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
@@ -297,6 +300,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 }
 
 func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
+	defer upkeepStep(t, "TestTheActivationReconcilesTheQueueWithTheOldShape")()
 	b := newTwoBuilds(t)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
@@ -371,6 +375,7 @@ func TestTheActivationReconcilesTheQueueWithTheOldShape(t *testing.T) {
 }
 
 func TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime(t *testing.T) {
+	defer upkeepStep(t, "TestAWindowTheReleaseBeforeStoredKeepsItsWriteTime")()
 	b := newTwoBuilds(t)
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
@@ -588,6 +593,7 @@ func TestAColdStartOnTheDroppedSchemaEmbedsASeededQueueOnlyItem(t *testing.T) {
 }
 
 func testSeededColdStart(t *testing.T, dropped bool) {
+	defer upkeepStep(t, "testSeededColdStart")()
 	t.Helper()
 	db := storetest.Open(t)
 	if dropped {
@@ -681,6 +687,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 }
 
 func requireBothUpkeepRoutesNotFilled(t *testing.T, p *dispatchProcess) {
+	defer upkeepStep(t, "requireBothUpkeepRoutesNotFilled")()
 	t.Helper()
 	for _, path := range upkeepCoveragePaths {
 		answer := p.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
@@ -691,6 +698,7 @@ func requireBothUpkeepRoutesNotFilled(t *testing.T, p *dispatchProcess) {
 }
 
 func requireEarlierUpkeep(t *testing.T, db *store.Store) {
+	defer upkeepStep(t, "requireEarlierUpkeep")()
 	t.Helper()
 	if !upkeepSQLBool(t, db, `select exists (select from `+releaseBeforeProcesses+`)`) {
 		t.Skip("this lane uses the head as both builds; the case needs the release before's queue protocol")
@@ -698,6 +706,7 @@ func requireEarlierUpkeep(t *testing.T, db *store.Store) {
 }
 
 func ageOutEarlierUpkeep(t *testing.T, db *store.Store) {
+	defer upkeepStep(t, "ageOutEarlierUpkeep")()
 	t.Helper()
 	if upkeepSQLBool(t, db, `select exists (select from `+releaseBeforeProcesses+`)`) {
 		t.Fatal("the release before still has a process row after shutdown")
@@ -706,6 +715,7 @@ func ageOutEarlierUpkeep(t *testing.T, db *store.Store) {
 }
 
 func waitForUpkeepGate(t *testing.T, db *store.Store, want bool) {
+	defer upkeepStep(t, "waitForUpkeepGate")()
 	t.Helper()
 	testwait.Eventually(t, fmt.Sprintf("the upkeep gate to be on=%t", want), func() bool {
 		gate, err := upkeep.ReadGate(t.Context(), db.Pool)
@@ -723,6 +733,7 @@ func ownUpkeepMarks(t *testing.T, db *store.Store) []int64 {
 }
 
 func requireNoUpkeepMarks(t *testing.T, db *store.Store) {
+	defer upkeepStep(t, "requireNoUpkeepMarks")()
 	t.Helper()
 	if marks := standingUpkeepMarks(t, db); len(marks) != 0 {
 		t.Fatalf("the worker left marks of its own sources:\n%s", strings.Join(marks, "\n"))
@@ -751,12 +762,14 @@ func standingUpkeepMarks(t *testing.T, db *store.Store) []string {
 }
 
 func waitForNoUpkeepMarks(t *testing.T, db *store.Store) {
+	defer upkeepStep(t, "waitForNoUpkeepMarks")()
 	t.Helper()
 	upkeepWaitFor(t, db, "the worker to drain its marks", `select not exists(select from search_upkeep_marks where source=any($1))`, upkeep.OwnSources)
 	requireNoUpkeepMarks(t, db)
 }
 
 func waitForNoOwnerOwedWindows(t *testing.T, db *store.Store) {
+	defer upkeepStep(t, "waitForNoOwnerOwedWindows")()
 	t.Helper()
 	upkeepWaitFor(t, db, "the head's block index to owe no owner blocks or windows", `select
 		not exists (select from document_block_versions where version is null or windows_owed_at is not null)
@@ -766,6 +779,7 @@ func waitForNoOwnerOwedWindows(t *testing.T, db *store.Store) {
 }
 
 func requireQueueAgreesWithOldShape(t *testing.T, db *store.Store) {
+	defer upkeepStep(t, "requireQueueAgreesWithOldShape")()
 	t.Helper()
 	rows, err := db.Pool.Query(t.Context(), `select coalesce(e.kind, q.kind), coalesce(e.id, q.id),
 		coalesce(e.content_hash || ' ' || coalesce(e.project_key, '') || ' dead=' || e.dead::text, 'absent'),
@@ -838,6 +852,7 @@ func readUpkeepItems(t *testing.T, tx pgx.Tx, shape upkeepShape) (map[upkeepItem
 }
 
 func requireUpkeepItemsMatchSource(t *testing.T, db *store.Store, shape upkeepShape) map[upkeepItem]upkeepItemState {
+	defer upkeepStep(t, "requireUpkeepItemsMatchSource")()
 	t.Helper()
 	tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	upkeepRequire(t, err)
@@ -895,6 +910,7 @@ func requireUpkeepItemsMatchSource(t *testing.T, db *store.Store, shape upkeepSh
 }
 
 func requireUpkeepItemsSame(t *testing.T, before, after map[upkeepItem]upkeepItemState, except ...string) {
+	defer upkeepStep(t, "requireUpkeepItemsSame")()
 	t.Helper()
 	items := map[upkeepItem]bool{}
 	for item := range before {
@@ -920,6 +936,7 @@ func requireUpkeepItemsSame(t *testing.T, before, after map[upkeepItem]upkeepIte
 }
 
 func requireUpkeepItemsKept(t *testing.T, before, after map[upkeepItem]upkeepItemState, except ...string) {
+	defer upkeepStep(t, "requireUpkeepItemsKept")()
 	t.Helper()
 	excepted := func(item upkeepItem) bool {
 		owner, _, _ := strings.Cut(item.id, "#")
@@ -966,6 +983,7 @@ func upkeepWindows(t *testing.T, db *store.Store, shape upkeepShape) map[string]
 }
 
 func requireUpkeepWindowsKept(t *testing.T, before, after map[string][]string, touched ...string) {
+	defer upkeepStep(t, "requireUpkeepWindowsKept")()
 	t.Helper()
 	var differences []string
 	for owner, windows := range before {
@@ -979,17 +997,20 @@ func requireUpkeepWindowsKept(t *testing.T, before, after map[string][]string, t
 }
 
 func prepareUpkeepProject(t *testing.T, db *store.Store, p *dispatchProcess) {
+	defer upkeepStep(t, "prepareUpkeepProject")()
 	t.Helper()
 	waitForUpkeepGate(t, db, true)
 	prepareUpkeepProjectWithoutGate(t, p)
 }
 
 func prepareUpkeepProjectWithoutGate(t *testing.T, p *dispatchProcess) {
+	defer upkeepStep(t, "prepareUpkeepProjectWithoutGate")()
 	t.Helper()
 	p.call(t, http.MethodPost, "/api/v1/projects", `{"key":"UPKP","name":"Upkeep rollout"}`, http.StatusCreated)
 }
 
 func createUpkeepIssue(t *testing.T, p *dispatchProcess, title string) model.Issue {
+	defer upkeepStep(t, "createUpkeepIssue")()
 	t.Helper()
 	var issue model.Issue
 	body, err := json.Marshal(map[string]any{"project": upkeepFixtureProject, "title": title, "spec": "The first specification.", "force": true})
@@ -1002,16 +1023,19 @@ func createUpkeepIssue(t *testing.T, p *dispatchProcess, title string) model.Iss
 }
 
 func upkeepTitle(t *testing.T, p *dispatchProcess, key, title string) {
+	defer upkeepStep(t, "upkeepTitle")()
 	t.Helper()
 	p.call(t, http.MethodPatch, "/api/v1/issues/"+key, fmt.Sprintf(`{"title":%q}`, title), http.StatusOK)
 }
 
 func upkeepVersion(t *testing.T, p *dispatchProcess, key, body string) {
+	defer upkeepStep(t, "upkeepVersion")()
 	t.Helper()
 	p.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", fmt.Sprintf(`{"name":"spec.md","content":%q}`, body), http.StatusCreated)
 }
 
 func recordUpkeepHandoff(t *testing.T, p *dispatchProcess, key string) {
+	defer upkeepStep(t, "recordUpkeepHandoff")()
 	t.Helper()
 	answer := p.send(t, http.MethodPost, "/api/v1/issues/"+key+"/handoffs/implement",
 		`{"actor":{"kind":"session","id":"upkeep-fixture"},"body":"{\"what\":\"Completed work\"}"}`, upkeepAgent())
@@ -1041,6 +1065,7 @@ func upkeepSQLBool(t *testing.T, db *store.Store, sql string, args ...any) bool 
 }
 
 func upkeepWaitFor(t *testing.T, db *store.Store, what, sql string, args ...any) {
+	defer upkeepStep(t, "upkeepWaitFor")()
 	t.Helper()
 	testwait.Eventually(t, what, func() bool { return upkeepSQLBool(t, db, sql, args...) })
 }
@@ -1050,6 +1075,7 @@ func upkeepBlockIndexWake() map[string]string {
 }
 
 func waitForBlockIndex(t *testing.T, db *store.Store, what, sql string, args ...any) {
+	defer upkeepStep(t, "waitForBlockIndex")()
 	t.Helper()
 	testwait.Eventually(t, what, func() bool {
 		if upkeepSQLBool(t, db, sql, args...) {
@@ -1061,6 +1087,7 @@ func waitForBlockIndex(t *testing.T, db *store.Store, what, sql string, args ...
 }
 
 func waitForUpkeepDeath(t *testing.T, db *store.Store, table, key string) {
+	defer upkeepStep(t, "waitForUpkeepDeath")()
 	t.Helper()
 	testwait.Eventually(t, "the embedder to mark "+key+" dead", func() bool {
 		if upkeepSQLBool(t, db, `select exists(select from `+table+` where kind='issue' and id=$1 and dead)`, key) {
@@ -1091,6 +1118,7 @@ func upkeepAgent() http.Header {
 }
 
 func assertUpkeepRoutes(t *testing.T, db *store.Store, source string, ps ...*dispatchProcess) {
+	defer upkeepStep(t, "assertUpkeepRoutes")()
 	t.Helper()
 	tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	upkeepRequire(t, err)
@@ -1110,6 +1138,7 @@ func assertUpkeepRoutes(t *testing.T, db *store.Store, source string, ps ...*dis
 }
 
 func upkeepModel(t *testing.T, reject string) (map[string]string, *atomic.Int64) {
+	defer upkeepStep(t, "upkeepModel")()
 	t.Helper()
 	calls := new(atomic.Int64)
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1165,6 +1194,7 @@ type heldCall struct {
 }
 
 func heldUpkeepModel(t *testing.T) *heldModel {
+	defer upkeepStep(t, "heldUpkeepModel")()
 	t.Helper()
 	return heldUpkeepModelOf(t, func(texts []string) bool {
 		return slices.ContainsFunc(texts, func(text string) bool { return strings.Contains(text, heldUpkeepWord) })
@@ -1172,6 +1202,7 @@ func heldUpkeepModel(t *testing.T) *heldModel {
 }
 
 func heldUpkeepModelOf(t *testing.T, held func(texts []string) bool) *heldModel {
+	defer upkeepStep(t, "heldUpkeepModelOf")()
 	t.Helper()
 	m := &heldModel{released: make(chan struct{})}
 	m.open = sync.OnceFunc(func() { close(m.released) })
@@ -1226,11 +1257,13 @@ func (m *heldModel) holds(text string) bool {
 }
 
 func (m *heldModel) awaitHeld(t *testing.T, what, text string) {
+	defer upkeepStep(t, "awaitHeld")()
 	t.Helper()
 	testwait.Until(t, what, func() (*heldModel, bool) { return m, m.holds(text) })
 }
 
 func (m *heldModel) release(t *testing.T, whose string) {
+	defer upkeepStep(t, "release")()
 	t.Helper()
 	m.open()
 	m.mu.Lock()
@@ -1266,11 +1299,13 @@ type upkeepHead struct {
 }
 
 func startTaggedCurrent(t *testing.T, b *twoBuilds, env map[string]string, tag string) *dispatchProcess {
+	defer upkeepStep(t, "startTaggedCurrent")()
 	t.Helper()
 	return b.executable.start(t, b.databaseURL(t)+"&"+upkeepProcessSetting+"="+tag, b.options(env))
 }
 
 func recordUpkeepStores(t *testing.T, db *store.Store) {
+	defer upkeepStep(t, "recordUpkeepStores")()
 	t.Helper()
 	upkeepExec(t, db, `create table test_upkeep_stores (kind text, id text, content_hash text,
 			stored_at timestamptz not null default clock_timestamp());
@@ -1289,6 +1324,7 @@ type upkeepRelease struct {
 }
 
 func requireEachUpkeepItemStoredOnce(t *testing.T, db *store.Store, releases []upkeepRelease) {
+	defer upkeepStep(t, "requireEachUpkeepItemStoredOnce")()
 	t.Helper()
 	type item struct{ kind, id string }
 	stores := map[item][]string{}
@@ -1328,17 +1364,20 @@ func requireEachUpkeepItemStoredOnce(t *testing.T, db *store.Store, releases []u
 }
 
 func readUpkeepState(t *testing.T, db *store.Store) (marking, activated bool) {
+	defer upkeepStep(t, "readUpkeepState")()
 	t.Helper()
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select marking, activated_at is not null from search_upkeep_state where id`).Scan(&marking, &activated))
 	return marking, activated
 }
 
 func holdHeadUpkeepRecount(t *testing.T, db *store.Store) {
+	defer upkeepStep(t, "holdHeadUpkeepRecount")()
 	t.Helper()
 	holdUpkeepSessionLock(t, db, "hashtext($1)", "search-upkeep-recount")
 }
 
 func holdUpkeepSessionLock(t *testing.T, db *store.Store, keys string, args ...any) (uint32, func()) {
+	defer upkeepStep(t, "holdUpkeepSessionLock")()
 	t.Helper()
 	conn, err := db.Pool.Acquire(t.Context())
 	upkeepRequire(t, err)
@@ -1356,6 +1395,7 @@ func holdUpkeepSessionLock(t *testing.T, db *store.Store, keys string, args ...a
 }
 
 func seededUpkeepSnapshot(t *testing.T, db *store.Store, edited ...string) map[string]json.RawMessage {
+	defer upkeepStep(t, "seededUpkeepSnapshot")()
 	t.Helper()
 	var result string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select coalesce(jsonb_object_agg(kind || ':' || id, to_jsonb(i)), '{}')::text
@@ -1373,6 +1413,7 @@ func seededUpkeepSnapshot(t *testing.T, db *store.Store, edited ...string) map[s
 }
 
 func requireSeededUpkeepSnapshot(t *testing.T, before, after map[string]json.RawMessage) {
+	defer upkeepStep(t, "requireSeededUpkeepSnapshot")()
 	t.Helper()
 	for item, old := range before {
 		if got := after[item]; string(got) != string(old) {
@@ -1392,5 +1433,25 @@ func requireBooting(t *testing.T, process *dispatchProcess) {
 	case <-process.Exited:
 		t.Fatalf("Dispatch exited during its boot. %s", process.exitCause())
 	default:
+	}
+}
+
+func upkeepStep(t *testing.T, what string) func() {
+	start := time.Now()
+	return func() {
+		t.Logf("STEP %s %.2fs at %s", what, time.Since(start).Seconds(), time.Now().Format("15:04:05.000"))
+	}
+}
+
+func upkeepStopLog(t *testing.T, p *dispatchProcess) {
+	lines := strings.Split(strings.TrimRight(p.Output.String(), "\n"), "\n")
+	if len(lines) > 25 {
+		lines = lines[len(lines)-25:]
+	}
+	for _, line := range lines {
+		if len(line) > 220 {
+			line = line[:220]
+		}
+		t.Logf("STOPLOG %s", line)
 	}
 }
