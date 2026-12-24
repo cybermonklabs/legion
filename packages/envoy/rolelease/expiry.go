@@ -380,7 +380,9 @@ func ReplacePendingNonce(read LeaseRead, project, nonce string) (*Batch, *Pendin
 // ClearPendingNotice is the compare-and-set that clears project's pending notice, only while the
 // slot still holds that notice, and only once its gap marker and its sender notice are stored:
 // the marker of the notice's reason, an expiry marker naming its sequence or a lost marker naming
-// none, and the notice under its NoticeMsgID, or no notice for a record already settled.
+// none, or the current-history lost marker that a recovery stored at the notice's sequence for an
+// original that vanished, and the notice under its NoticeMsgID, or no notice for a record already
+// settled.
 func ClearPendingNotice(read LeaseRead, project string, notice PendingNotice, p NoticeProgress) (*Batch, error) {
 	r, err := read.activeRecord()
 	if err != nil {
@@ -395,7 +397,8 @@ func ClearPendingNotice(read LeaseRead, project string, notice PendingNotice, p 
 		gap, seq = native.GapKindLost, ""
 	}
 	switch m := p.Marker; {
-	case m == nil || headerValue(m.Headers, native.HeaderGapKind) != gap || headerValue(m.Headers, native.HeaderGapSeq) != seq:
+	case m == nil || !(m.Sequence == notice.Sequence && headerValue(m.Headers, native.HeaderGapKind) == native.GapKindLost && headerValue(m.Headers, native.HeaderGapSeq) == "") &&
+		(headerValue(m.Headers, native.HeaderGapKind) != gap || headerValue(m.Headers, native.HeaderGapSeq) != seq):
 		return nil, fmt.Errorf("%w: the %s marker of %s is not stored", ErrRecordState, gap, notice.PublicationID)
 	case !(p.Start.Read && p.Start.Settled) && (p.Notice == nil || p.Notice.MsgID != NoticeMsgID(notice.PublicationID, notice.Nonce)):
 		return nil, fmt.Errorf("%w: the notice %s is not stored", ErrRecordState, NoticeMsgID(notice.PublicationID, notice.Nonce))

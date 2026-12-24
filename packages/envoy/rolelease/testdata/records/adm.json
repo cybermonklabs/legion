@@ -89,22 +89,27 @@
     {
       "name": "control-started",
       "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"control\":{\"state\":\"started\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"owner\":{\"kind\":\"session\",\"identity\":\"agent-1\",\"session\":\"ses_02sender\"},\"scope\":[\"INFRA\",\"LEGION\"],\"role\":\"INFRA.reviewer\",\"attempt_id\":\"attempt-1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"executor\":\"conn-17\",\"started_at\":\"2026-12-24T17:33:03.762298000Z\"}}"
+      "value": "{\"control\":{\"state\":\"started\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"owner\":{\"kind\":\"session\",\"identity\":\"agent-1\",\"session\":\"ses_02sender\"},\"scope\":[\"INFRA\",\"LEGION\"],\"role\":\"INFRA.reviewer\",\"attempt_id\":\"attempt-1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"started_by\":{\"kind\":\"listener\",\"identity\":\"listener-17\",\"process\":\"proc-17\"},\"started_at\":\"2026-12-24T17:33:03.762298000Z\"}}"
     },
     {
       "name": "control-done",
       "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"control\":{\"state\":\"done\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"owner\":{\"kind\":\"session\",\"identity\":\"agent-1\",\"session\":\"ses_02sender\"},\"scope\":[\"INFRA\",\"LEGION\"],\"role\":\"INFRA.reviewer\",\"attempt_id\":\"attempt-1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"executor\":\"conn-17\",\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"result\":\"{\\\"released\\\":true}\"}}"
+      "value": "{\"control\":{\"state\":\"done\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"owner\":{\"kind\":\"session\",\"identity\":\"agent-1\",\"session\":\"ses_02sender\"},\"scope\":[\"INFRA\",\"LEGION\"],\"role\":\"INFRA.reviewer\",\"attempt_id\":\"attempt-1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"started_by\":{\"kind\":\"listener\",\"identity\":\"listener-17\",\"process\":\"proc-17\"},\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"result\":\"{\\\"released\\\":true}\"}}"
     },
     {
       "name": "control-effect_unknown",
       "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"control\":{\"state\":\"effect_unknown\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"owner\":{\"kind\":\"session\",\"identity\":\"agent-1\",\"session\":\"ses_02sender\"},\"scope\":[\"INFRA\",\"LEGION\"],\"role\":\"INFRA.reviewer\",\"attempt_id\":\"attempt-1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"executor\":\"conn-17\",\"started_at\":\"2026-12-24T17:33:03.762298000Z\"}}"
+      "value": "{\"control\":{\"state\":\"effect_unknown\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"owner\":{\"kind\":\"session\",\"identity\":\"agent-1\",\"session\":\"ses_02sender\"},\"scope\":[\"INFRA\",\"LEGION\"],\"role\":\"INFRA.reviewer\",\"attempt_id\":\"attempt-1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"started_by\":{\"kind\":\"listener\",\"identity\":\"listener-17\",\"process\":\"proc-17\"},\"started_at\":\"2026-12-24T17:33:03.762298000Z\"}}"
     },
     {
       "name": "control-never_executed",
       "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
       "value": "{\"control\":{\"state\":\"never_executed\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"owner\":{\"kind\":\"session\",\"identity\":\"agent-1\",\"session\":\"ses_02sender\"},\"scope\":[\"INFRA\",\"LEGION\"],\"role\":\"INFRA.reviewer\",\"attempt_id\":\"attempt-1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"closed_by\":\"aaaaaaaabbbbbbbbccccccccdddddddd\"}}"
+    },
+    {
+      "name": "control-done-after-a-close",
+      "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"control\":{\"state\":\"done\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"owner\":{\"kind\":\"session\",\"identity\":\"agent-1\",\"session\":\"ses_02sender\"},\"scope\":[\"INFRA\",\"LEGION\"],\"role\":\"INFRA.reviewer\",\"attempt_id\":\"attempt-1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"started_by\":{\"kind\":\"listener\",\"identity\":\"listener-17\",\"process\":\"proc-17\"},\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"result\":\"{\\\"released\\\":true}\",\"closed_by\":\"aaaaaaaabbbbbbbbccccccccdddddddd\"}}"
     },
     {
       "name": "move-canonical-connected-only",
@@ -266,7 +271,7 @@
     {
       "name": "both-kinds",
       "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"send\":{\"state\":\"stored\",\"publication_id\":\"pub-1\",\"stated_sender\":\"ses_02sender\",\"sender\":{\"kind\":\"session\",\"route\":\"listener\"},\"caller\":{\"kind\":\"session\",\"identity\":\"agent-1\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"project\":\"INFRA\",\"path\":\"canonical\",\"copy\":{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":88,\"stored_at\":\"2026-12-24T17:33:02.762298000Z\"},\"created_at\":\"2026-12-24T17:33:01.762298000Z\",\"wake_pending\":true,\"wake_id\":\"5555555566666666777777778888888a\"},\"control\":{\"state\":\"started\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"owner\":{\"kind\":\"session\",\"identity\":\"agent-1\",\"session\":\"ses_02sender\"},\"scope\":[\"INFRA\",\"LEGION\"],\"role\":\"INFRA.reviewer\",\"attempt_id\":\"attempt-1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"executor\":\"conn-17\",\"started_at\":\"2026-12-24T17:33:03.762298000Z\"}}"
+      "value": "{\"send\":{\"state\":\"stored\",\"publication_id\":\"pub-1\",\"stated_sender\":\"ses_02sender\",\"sender\":{\"kind\":\"session\",\"route\":\"listener\"},\"caller\":{\"kind\":\"session\",\"identity\":\"agent-1\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"project\":\"INFRA\",\"path\":\"canonical\",\"copy\":{\"stream_id\":\"0123456789abcdef0123456789abcdef\",\"sequence\":88,\"stored_at\":\"2026-12-24T17:33:02.762298000Z\"},\"created_at\":\"2026-12-24T17:33:01.762298000Z\",\"wake_pending\":true,\"wake_id\":\"5555555566666666777777778888888a\"},\"control\":{\"state\":\"started\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"owner\":{\"kind\":\"session\",\"identity\":\"agent-1\",\"session\":\"ses_02sender\"},\"scope\":[\"INFRA\",\"LEGION\"],\"role\":\"INFRA.reviewer\",\"attempt_id\":\"attempt-1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"started_by\":{\"kind\":\"listener\",\"identity\":\"listener-17\",\"process\":\"proc-17\"},\"started_at\":\"2026-12-24T17:33:03.762298000Z\"}}"
     },
     {
       "name": "started-without-executor",
@@ -274,24 +279,54 @@
       "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"INFRA\",\"LEGION\"],\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"state\":\"started\"}}"
     },
     {
+      "name": "executor-without-start-claim",
+      "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"INFRA\",\"LEGION\"],\"started_by\":{\"identity\":\"listener-17\",\"kind\":\"listener\",\"process\":\"proc-17\"},\"state\":\"dispatched\"}}"
+    },
+    {
+      "name": "executor-of-no-caller-kind",
+      "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"INFRA\",\"LEGION\"],\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"started_by\":{\"identity\":\"listener-17\",\"kind\":\"robot\",\"process\":\"proc-17\"},\"state\":\"started\"}}"
+    },
+    {
+      "name": "executor-without-process",
+      "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"INFRA\",\"LEGION\"],\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"started_by\":{\"identity\":\"listener-17\",\"kind\":\"listener\"},\"state\":\"started\"}}"
+    },
+    {
+      "name": "executor-with-an-empty-process",
+      "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"INFRA\",\"LEGION\"],\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"started_by\":{\"identity\":\"listener-17\",\"kind\":\"listener\",\"process\":\"\"},\"state\":\"started\"}}"
+    },
+    {
+      "name": "listener-executor-with-a-session",
+      "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"INFRA\",\"LEGION\"],\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"started_by\":{\"identity\":\"listener-17\",\"kind\":\"listener\",\"process\":\"proc-17\",\"session\":\"ses_01holder\"},\"state\":\"started\"}}"
+    },
+    {
+      "name": "executor-connection-in-place-of-identity",
+      "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+      "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"executor\":\"conn-17\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"INFRA\",\"LEGION\"],\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"started_by\":{\"identity\":\"listener-17\",\"kind\":\"listener\",\"process\":\"proc-17\"},\"state\":\"started\"}}"
+    },
+    {
       "name": "done-without-start",
       "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"executor\":\"conn-17\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"INFRA\",\"LEGION\"],\"state\":\"done\"}}"
+      "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"INFRA\",\"LEGION\"],\"started_by\":{\"identity\":\"listener-17\",\"kind\":\"listener\",\"process\":\"proc-17\"},\"state\":\"done\"}}"
     },
     {
       "name": "never-executed-with-start",
       "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"closed_by\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"executor\":\"conn-17\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"INFRA\",\"LEGION\"],\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"state\":\"never_executed\"}}"
+      "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"closed_by\":\"aaaaaaaabbbbbbbbccccccccdddddddd\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"INFRA\",\"LEGION\"],\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"started_by\":{\"identity\":\"listener-17\",\"kind\":\"listener\",\"process\":\"proc-17\"},\"state\":\"never_executed\"}}"
     },
     {
       "name": "scope-out-of-order",
       "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"executor\":\"conn-17\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"LEGION\",\"INFRA\"],\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"state\":\"started\"}}"
+      "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"LEGION\",\"INFRA\"],\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"started_by\":{\"identity\":\"listener-17\",\"kind\":\"listener\",\"process\":\"proc-17\"},\"state\":\"started\"}}"
     },
     {
       "name": "short-command-digest",
       "key": "adm.3.c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
-      "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"executor\":\"conn-17\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"INFRA\",\"LEGION\"],\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"state\":\"started\"}}"
+      "value": "{\"control\":{\"attempt_id\":\"attempt-1\",\"command\":\"{\\\"op\\\":\\\"release\\\",\\\"role\\\":\\\"INFRA.reviewer\\\"}\",\"command_digest\":\"d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d\",\"dispatched_at\":\"2026-12-24T17:33:02.762298000Z\",\"owner\":{\"identity\":\"agent-1\",\"kind\":\"session\",\"session\":\"ses_02sender\"},\"role\":\"INFRA.reviewer\",\"scope\":[\"INFRA\",\"LEGION\"],\"started_at\":\"2026-12-24T17:33:03.762298000Z\",\"started_by\":{\"identity\":\"listener-17\",\"kind\":\"listener\",\"process\":\"proc-17\"},\"state\":\"started\"}}"
     },
     {
       "name": "key-id-hash-uppercase",

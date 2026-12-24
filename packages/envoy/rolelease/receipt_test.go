@@ -524,6 +524,14 @@ func (w *s2World) receipt(ctx context.Context, req rolelease.ReceiptRequest, hel
 	return rolelease.ReceiptDecision{}, errors.New("the receipt reached no answer")
 }
 
+func (w *s2World) receive(ctx context.Context, m s2Msg) error {
+	d, err := w.receipt(ctx, w.req(m), true)
+	if err == nil && d.Outcome != rolelease.ReceiptCommitted {
+		err = fmt.Errorf("the receipt of %s answers %q", m.pub, d.Outcome)
+	}
+	return err
+}
+
 func (w *s2World) help(ctx context.Context, req rolelease.ReceiptRequest, d rolelease.ReceiptDecision) (bool, error) {
 	switch d.Help {
 	case rolelease.HelpComplete:
@@ -620,12 +628,28 @@ func (w *s2World) step() error {
 }
 
 func (w *s2World) startRead(pub string) rolelease.NoticeStart {
+	record, err := w.admissionOf(pub)
+	return rolelease.NoticeStartOf(record, err)
+}
+
+func (w *s2World) admissionOf(pub string) (rolelease.SendRecord, error) {
 	key, ok := w.byPub[pub]
 	if !ok {
-		return rolelease.NoticeStartOf(rolelease.SendRecord{}, rolelease.ErrNotFound)
+		return rolelease.SendRecord{}, rolelease.ErrNotFound
 	}
-	record, _, err := w.record(key)
-	return rolelease.NoticeStartOf(record, err)
+	info, err := rolelease.ParseKey(key)
+	if err != nil {
+		return rolelease.SendRecord{}, err
+	}
+	found, _, ok, err := rolelease.FindAdmission(context.Background(), w.leases, info.Generation, info.IDHash)
+	switch {
+	case err != nil:
+		return rolelease.SendRecord{}, err
+	case !ok:
+		return rolelease.SendRecord{}, fmt.Errorf("no generation of the chain from %s holds a record: %w", key, rolelease.ErrNotFound)
+	}
+	record, _, err := w.record(found)
+	return record, err
 }
 
 func (w *s2World) digestOf(ctx context.Context, seq uint64) native.PublicationDigest {
@@ -640,7 +664,7 @@ func (w *s2World) noticeDigest(ctx context.Context, n rolelease.PendingNotice) n
 	if n.Sequence > 0 {
 		return w.digestOf(ctx, n.Sequence)
 	}
-	record, _, err := w.record(w.byPub[n.PublicationID])
+	record, err := w.admissionOf(n.PublicationID)
 	if err != nil {
 		return native.PublicationDigest{}
 	}
@@ -665,10 +689,8 @@ func (w *s2World) findMarker(ctx context.Context, project string, n rolelease.Pe
 }
 
 func (w *s2World) noticeForm(pub string) (string, string, string) {
-	if key, ok := w.byPub[pub]; ok {
-		if record, _, err := w.record(key); err == nil && record.SenderKind == rolelease.CallerDaemon && record.Notice != nil {
-			return s2DaemonTopic, "daemon", record.Notice.DedupeKey
-		}
+	if record, err := w.admissionOf(pub); err == nil && record.SenderKind == rolelease.CallerDaemon && record.Notice != nil {
+		return s2DaemonTopic, "daemon", record.Notice.DedupeKey
 	}
 	return s2NoticeTopic, "session", pub
 }
@@ -813,7 +835,7 @@ func (w *s2World) drainFrom(ctx context.Context, project string, start rolelease
 
 func (w *s2World) deadLetterInput(project string, refusal rolelease.PendingRefusal) rolelease.DeadLetterInput {
 	return rolelease.DeadLetterInput{
-		Role: recRole, Project: project, StreamID: w.state(project).StreamID, Refusal: refusal,
+		Role: recRole, Project: project, Refusal: refusal,
 		Routing: native.DeadLetterSenderRouting{SessionID: recSender, Subject: s3Origin},
 	}
 }

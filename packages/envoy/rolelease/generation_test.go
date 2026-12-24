@@ -244,8 +244,18 @@ func highestOtherGeneration(t testing.TB, b *leasetest.Bucket, generation uint64
 	return highest
 }
 
+func atGeneration(a *rolelease.Active, generation uint64) *rolelease.Active {
+	a.Pair.Generation = generation
+	for _, state := range a.Projects {
+		if state.Owner != nil {
+			state.Owner.Pair = a.Pair
+		}
+	}
+	return a
+}
+
 func fullActive(generation uint64) *rolelease.Active {
-	pair := rolelease.Pair{Generation: generation - 1, Count: 41}
+	pair := rolelease.Pair{Generation: generation, Count: 41}
 	return &rolelease.Active{
 		Holder: &rolelease.Holder{
 			Session: recSession, ClientInstanceID: "proc-1", LivePushContext: keyHash64,
@@ -265,7 +275,7 @@ func fullActive(generation uint64) *rolelease.Active {
 				Retention: &rolelease.RetentionDescriptor{From: 400, Through: 480, StreamID: leaseStream, RangeID: keyHash64},
 			},
 			"OTHER": {Handled: 3, StreamID: leaseStream, Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: "pub-9", Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce, Holder: "ses-earlier", Pair: rolelease.Pair{Generation: generation - 1, Count: 40},
+				PublicationID: "pub-9", StreamID: leaseStream, Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce, Holder: "ses-earlier", Pair: rolelease.Pair{Generation: generation - 1, Count: 40},
 			}}},
 		},
 	}
@@ -324,8 +334,11 @@ func TestGenerationMoveHandlesLeaseVariants(t *testing.T) {
 			for _, role := range []string{recRole, "INFRA.author"} {
 				source, _ := leaseAt(t, w.b, from, role)
 				copied, ok := leaseAt(t, w.b, to, role)
-				if !ok || !reflect.DeepEqual(copied.Active, source.Active) {
-					return fmt.Errorf("the move carries %s as %+v, want its Active value %+v unchanged", role, copied.Active, source.Active)
+				if !ok || copied.Active.Pair != (rolelease.Pair{Generation: to, Count: source.Active.Pair.Count}) {
+					return fmt.Errorf("the move carries %s at pair %+v, want generation %d with the count %d kept", role, copied.Active.Pair, to, source.Active.Pair.Count)
+				}
+				if want := atGeneration(source.Active, to); !reflect.DeepEqual(copied.Active, want) {
+					return fmt.Errorf("the move carries %s as %+v, want its Active value %+v at generation %d", role, copied.Active, want, to)
 				}
 			}
 			return nil
@@ -461,7 +474,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			if highest := highestOtherGeneration(t, b, h.copy.Body.Generation); highest >= h.copy.Body.Generation {
 				return fmt.Errorf("epoch order: the move serves generation %d while a key names %d", h.copy.Body.Generation, highest)
 			}
-			if lease, ok := leaseAt(t, b, 8, recRole); !ok || lease.Active.Pair != (rolelease.Pair{Generation: 7, Count: 3}) {
+			if lease, ok := leaseAt(t, b, 8, recRole); !ok || lease.Active.Pair != (rolelease.Pair{Generation: 8, Count: 3}) {
 				return fmt.Errorf("the move to 8 carries %+v", lease.Active)
 			}
 
@@ -559,7 +572,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 			for _, role := range []string{recRole, "INFRA.author"} {
 				putLease(t, b, rolelease.Lease{Generation: 5, Role: role, Active: heldActive(5, 2, 30)})
 			}
-			putLease(t, b, rolelease.Lease{Generation: 6, Role: recRole, Active: heldActive(5, 2, 30)})
+			putLease(t, b, rolelease.Lease{Generation: 6, Role: recRole, Active: heldActive(6, 2, 30)})
 			putStamp(t, b, rolelease.MovingStamp(6, "41"))
 			obj := leasetest.NewGenerationObject()
 			advanced(obj, 7)
@@ -624,7 +637,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 
 			key, _ := rolelease.LeaseKey(7, recRole)
 			entry, _ := b.Peek(key)
-			value, _ := rolelease.EncodeLease(rolelease.Lease{Generation: 7, Role: recRole, Active: heldActive(6, 1, 12)})
+			value, _ := rolelease.EncodeLease(rolelease.Lease{Generation: 7, Role: recRole, Active: heldActive(7, 1, 12)})
 			ack, err := applyMoveBatch(ctx, b, rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteReceipt}, rolelease.UpdateOp(key, value, entry.Revision)))
 			if err != nil {
 				return err
@@ -804,7 +817,7 @@ func TestRoleLeaseGenerationOrdersRestoreAndEmptyRecreation(t *testing.T) {
 				return err
 			}
 			source, _ := leaseAt(t, b, from, recRole)
-			if copied, ok := leaseAt(t, b, to, recRole); !ok || !reflect.DeepEqual(copied.Active, source.Active) {
+			if copied, ok := leaseAt(t, b, to, recRole); !ok || !reflect.DeepEqual(copied.Active, atGeneration(source.Active, to)) {
 				return fmt.Errorf("the lease's evidence is not carried whole: %+v", copied.Active)
 			}
 			for key, value := range carried {

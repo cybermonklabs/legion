@@ -347,8 +347,8 @@ func DecideReceipt(read LeaseRead, req ReceiptRequest, evidence CopyEvidence, sc
 		return derefDecision(ended), err
 	}
 	seq := req.Sequence
-	if refusal := c.state.Pending; refusal != nil && refusal.Refusal != nil && refusal.Refusal.Sequence <= seq &&
-		(refusal.Refusal.Sequence == seq || refusal.Refusal.Sequence > c.state.SettledThrough()) {
+	if slot := c.state.Pending; slot != nil && slot.Refusal != nil && slot.Refusal.movesTo() <= seq &&
+		(slot.Refusal.movesTo() == seq || slot.Refusal.movesTo() > c.state.SettledThrough()) {
 		return ReceiptDecision{Outcome: ReceiptRetry, Help: HelpDrain, Scan: scan}, nil
 	}
 	if seq <= c.state.SettledThrough() || c.state.Retention.Covers(seq) {

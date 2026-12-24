@@ -385,12 +385,32 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 					}
 				}
 				rebase := func() error {
-					info, _ := w.mailbox.Info(ctx)
-					batch, err := rolelease.RebaseDescriptor(w.read(), recProject, info, w.subjectCopies(ctx, w.mailbox, s2Subject(recProject)))
+					info, err := w.mailbox.Info(ctx)
 					if err != nil {
 						return err
 					}
-					return w.apply(ctx, batch)
+					basis, err := rolelease.CaptureRecovery(w.lease().Generation, info, true, time.Now())
+					if err != nil {
+						return err
+					}
+					for range 3 {
+						marker, batch, err := rolelease.RebaseDescriptor(w.read(), recProject, basis, w.subjectCopies(ctx, w.mailbox, s2Subject(recProject)))
+						switch {
+						case err != nil:
+							return err
+						case marker != nil:
+							if _, err := w.mailbox.Publish(ctx, *marker); err != nil {
+								return err
+							}
+						case batch != nil:
+							if err := w.apply(ctx, batch); err != nil {
+								return err
+							}
+						default:
+							return nil
+						}
+					}
+					return errors.New("the rebase did not finish in 3 steps")
 				}
 				if err := rebase(); err != nil {
 					return err
@@ -399,19 +419,15 @@ func TestRoleRetentionDescriptorCompactsOnlyEligiblePrefix(t *testing.T) {
 					return err
 				}
 				w.mailbox.Restore(early, s2BelowStream)
-				if err := rebase(); !errors.Is(err, rolelease.ErrRecordState) {
-					return fmt.Errorf("a rebase onto a history that ends below %d with no loss marker answered %v", through, err)
-				}
-				lost := native.Headers{{Name: native.HeaderMarker, Value: native.MarkerGap}, {Name: native.HeaderGapKind, Value: native.GapKindLost}}
-				if _, err := w.mailbox.Publish(ctx, rolelease.Publish{Subject: s2Subject(recProject), MsgID: "loss-marker", Headers: lost}); err != nil {
-					return err
-				}
+				tail := w.lastOn(ctx, w.mailbox, s2Subject(recProject))
 				if err := rebase(); err != nil {
 					return err
 				}
+				lost := w.lastOn(ctx, w.mailbox, s2Subject(recProject))
 				return errors.Join(
-					s2Expect(w.state(recProject).Retention.StreamID == s2BelowStream, "the rebase after the loss marker left %+v", w.state(recProject).Retention),
-					s2Descriptor(w, recProject, 0, through),
+					s2Expect(tail < through && lost == tail+1, "the history below %d ends at %d and its lost marker is at %d", through, tail, lost),
+					s2Expect(w.state(recProject).Retention.StreamID == s2BelowStream, "the rebase onto the shorter history left %+v", w.state(recProject).Retention),
+					s2Descriptor(w, recProject, 0, lost),
 					s2Expect(len(w.journal.Notices()) == notices, "the restores sent %d more notices", len(w.journal.Notices())-notices),
 				)
 			})

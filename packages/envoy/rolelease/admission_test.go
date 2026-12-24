@@ -78,12 +78,22 @@ func controlRecord(state rolelease.ControlState) rolelease.ControlRecord {
 	case rolelease.ControlDispatched:
 		r.DispatchedAt = recAt(time.Second)
 	case rolelease.ControlStarted, rolelease.ControlEffectUnknown:
-		r.DispatchedAt, r.Executor, r.StartedAt = recAt(time.Second), "conn-17", recAt(2*time.Second)
+		r.DispatchedAt, r.StartedBy, r.StartedAt = recAt(time.Second), controlExecutor(), recAt(2*time.Second)
 	case rolelease.ControlDone:
-		r.DispatchedAt, r.Executor, r.StartedAt, r.Result = recAt(time.Second), "conn-17", recAt(2*time.Second), `{"released":true}`
+		r.DispatchedAt, r.StartedBy, r.StartedAt, r.Result = recAt(time.Second), controlExecutor(), recAt(2*time.Second), `{"released":true}`
 	case rolelease.ControlNeverExecuted:
 		r.DispatchedAt, r.ClosedBy = recAt(time.Second), recActivation
 	}
+	return r
+}
+
+func controlExecutor() *rolelease.ExecutorIdentity {
+	return &rolelease.ExecutorIdentity{Kind: rolelease.CallerListener, Identity: "listener-17", Process: "proc-17"}
+}
+
+func controlDoneAfterClose() rolelease.ControlRecord {
+	r := controlRecord(rolelease.ControlDone)
+	r.ClosedBy = recActivation
 	return r
 }
 
@@ -329,6 +339,49 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 			}
 			return nil
 		}},
+		{"control-start-identity", func(creationCodec) error {
+			closed := controlDoneAfterClose()
+			data, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Control: &closed})
+			if err != nil {
+				return fmt.Errorf("a late result over a move's effect-unknown close: %w", err)
+			}
+			if got, err := rolelease.DecodeAdmissionRecord(key, data); err != nil || !reflect.DeepEqual(*got.Control, closed) {
+				return fmt.Errorf("the done record over a close decodes as %+v, %v", got.Control, err)
+			}
+			started, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Control: new(controlRecord(rolelease.ControlStarted))})
+			if err != nil {
+				return err
+			}
+			executor := map[string]any{"kind": "listener", "identity": "listener-17", "process": "proc-17"}
+			refused := map[string]rolelease.ControlRecord{}
+			for _, state := range []rolelease.ControlState{rolelease.ControlAdmitted, rolelease.ControlDispatched, rolelease.ControlNeverExecuted} {
+				r := controlRecord(state)
+				r.StartedBy = controlExecutor()
+				refused["an executor on a record that is "+string(state)] = r
+			}
+			for name, r := range refused {
+				if _, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Control: &r}); recDecodeError(err, rolelease.KindAdmission) != nil {
+					return fmt.Errorf("%s: %v", name, recDecodeError(err, rolelease.KindAdmission))
+				}
+			}
+			for name, value := range map[string][]byte{
+				"a won start claim with no executor":    recSet(t, started, "control.started_by", recDelete),
+				"an executor of no caller kind":         recSet(t, started, "control.started_by.kind", "robot"),
+				"an executor with no identity":          recSet(t, started, "control.started_by.identity", recDelete),
+				"an executor with no process":           recSet(t, started, "control.started_by.process", recDelete),
+				"an executor with an empty process":     recSet(t, started, "control.started_by.process", ""),
+				"a listener executor with a session":    recSet(t, started, "control.started_by.session", recSession),
+				"a session executor with no session":    recSet(t, recSet(t, started, "control.started_by.kind", "session"), "control.started_by.session", recDelete),
+				"an executor whose session is no id":    recSet(t, recSet(t, started, "control.started_by.kind", "session"), "control.started_by.session", "ses.17 with a dot"),
+				"an executor on a dispatched record":    recSet(t, recSet(t, recSet(t, started, "control.state", "dispatched"), "control.started_at", recDelete), "control.started_by", executor),
+				"the executor connection of the record": recSet(t, started, "control.executor", "conn-17"),
+			} {
+				if _, err := rolelease.DecodeAdmissionRecord(key, value); recDecodeError(err, rolelease.KindAdmission) != nil {
+					return fmt.Errorf("%s: %v", name, recDecodeError(err, rolelease.KindAdmission))
+				}
+			}
+			return nil
+		}},
 	}
 	faults := []recFault[creationCodec]{
 		{"reset-creation-time-on-generation-copy", "creation-time-kept", creationCodec{decodeDecision: real.decodeDecision,
@@ -368,6 +421,8 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 			data, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Control: &control})
 			admissions.valid("control-"+string(state), key, data, err)
 		}
+		doneAfterClose, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Control: new(controlDoneAfterClose())})
+		admissions.valid("control-done-after-a-close", key, doneAfterClose, err)
 		storedValue := encodeSend(t, key, storedSend())
 		controlValue, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Control: new(controlRecord(rolelease.ControlStarted))})
 		if err != nil {
@@ -397,7 +452,13 @@ func TestLegacyActionCreationTimeAndDecisionCodecsAreStrict(t *testing.T) {
 		admissions.malformed("keep-deadline-on-an-import-anchor", key, string(recSet(t, forms["imported-read-unknown"], "send.import_anchor.keep_until", rolelease.FormatFixedTime(recAt(72*time.Hour)))))
 		admissions.malformed("keep-deadline-in-seconds", key, string(recSet(t, forms["legacy-keep-bound-copy"], "send.copy.keep_until", "2026-12-27T17:33:01Z")))
 		admissions.malformed("both-kinds", key, strings.Replace(string(storedValue), `}}`, `},"control":`+strings.TrimSuffix(strings.TrimPrefix(string(controlValue), `{"control":`), `}`)+`}`, 1))
-		admissions.malformed("started-without-executor", key, string(recSet(t, controlValue, "control.executor", recDelete)))
+		admissions.malformed("started-without-executor", key, string(recSet(t, controlValue, "control.started_by", recDelete)))
+		admissions.malformed("executor-without-start-claim", key, string(recSet(t, recSet(t, recSet(t, controlValue, "control.state", "dispatched"), "control.started_at", recDelete), "control.started_by", map[string]any{"kind": "listener", "identity": "listener-17", "process": "proc-17"})))
+		admissions.malformed("executor-of-no-caller-kind", key, string(recSet(t, controlValue, "control.started_by.kind", "robot")))
+		admissions.malformed("executor-without-process", key, string(recSet(t, controlValue, "control.started_by.process", recDelete)))
+		admissions.malformed("executor-with-an-empty-process", key, string(recSet(t, controlValue, "control.started_by.process", "")))
+		admissions.malformed("listener-executor-with-a-session", key, string(recSet(t, controlValue, "control.started_by.session", recSession)))
+		admissions.malformed("executor-connection-in-place-of-identity", key, string(recSet(t, controlValue, "control.executor", "conn-17")))
 		admissions.malformed("done-without-start", key, string(recSet(t, recSet(t, controlValue, "control.state", "done"), "control.started_at", recDelete)))
 		admissions.malformed("never-executed-with-start", key, string(recSet(t, recSet(t, controlValue, "control.state", "never_executed"), "control.closed_by", recActivation)))
 		admissions.malformed("scope-out-of-order", key, string(recSet(t, controlValue, "control.scope", []any{"LEGION", "INFRA"})))

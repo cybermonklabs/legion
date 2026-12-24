@@ -1264,6 +1264,68 @@ func TestSuccessionExpires72HoursAfterLastEligibleMessage(t *testing.T) {
 			}
 			return nil
 		}},
+		{"crash-after-the-link-delete-and-the-checkpoint", func(impl succImpl) error {
+			ctx := context.Background()
+			w := newSuccWorld()
+			w.principal(succPrincipal, "ses_c", "ses_b")
+			if err := w.link("ses_c", "ses_b", w.t0); err != nil {
+				return err
+			}
+			key := rolelease.SuccessionLinkKey("ses_c", "ses_b")
+			read, err := w.read(impl, w.at(72))
+			if err != nil {
+				return err
+			}
+			sweep, err := impl.sweep(w, read)
+			if err != nil {
+				return err
+			}
+			if len(sweep.Deletes) != 1 {
+				return fmt.Errorf("the sweep at hour 72 deletes %d links, want one", len(sweep.Deletes))
+			}
+			w.links.LoseNextAnswer()
+			if _, err := w.links.Apply(ctx, sweep.Deletes[0]); !errors.Is(err, rolelease.ErrAnswerLost) {
+				return fmt.Errorf("the link delete whose answer was lost answers %v", err)
+			}
+			if read, err = w.read(impl, w.at(73)); err != nil {
+				return err
+			}
+			again, err := impl.sweep(w, read)
+			if err != nil {
+				return err
+			}
+			entry, _ := w.links.Peek(key)
+			chain, err := w.chain(impl, "ses_c", w.at(73))
+			if err != nil {
+				return err
+			}
+			pass := rolelease.SuccessionPass{SourceReads: []time.Time{w.at(80)}, CompletedAt: w.at(81), Complete: true}
+			checkpoint, found, err := w.checkpointEntry()
+			if err != nil {
+				return err
+			}
+			batch, ok, err := impl.checkpoint(w, checkpoint, found, pass)
+			if err != nil || !ok {
+				return fmt.Errorf("the complete pass's checkpoint decides a write %t, %v", ok, err)
+			}
+			w.links.LoseNextAnswer()
+			if _, err := w.links.Apply(ctx, batch); !errors.Is(err, rolelease.ErrAnswerLost) {
+				return fmt.Errorf("the checkpoint write whose answer was lost answers %v", err)
+			}
+			covered, err := w.coveredThrough()
+			if err != nil {
+				return err
+			}
+			if checkpoint, found, err = w.checkpointEntry(); err != nil {
+				return err
+			}
+			_, rewrite, err := impl.checkpoint(w, checkpoint, found, pass)
+			return errors.Join(err, w.wantEnded(chain),
+				s2Expect(len(again.Deletes) == 0 && entry.Deleted, "after the delete's lost answer the link is deleted %t and the restarted sweep deletes %d links", entry.Deleted, len(again.Deletes)),
+				s2Expect(covered.Equal(w.at(80)), "after the checkpoint's lost answer the coverage is at %s, want hour 80", w.hours(covered)),
+				s2Expect(!rewrite, "the restarted pass decides another checkpoint write over the landed one"),
+			)
+		}},
 		{"links-created-during-a-pass", func(impl succImpl) error {
 			w := newSuccWorld()
 			w.principal(succPrincipal, "ses_b1", "ses_c1", "ses_b2", "ses_c2")

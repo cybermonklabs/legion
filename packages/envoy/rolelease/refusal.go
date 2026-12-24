@@ -48,7 +48,7 @@ func DecideRefusal(read LeaseRead, req RefusalRequest, evidence CopyEvidence, sc
 	}
 	state := c.state
 	state.Pending = &PendingSlot{Refusal: &PendingRefusal{
-		PublicationID: c.publication, Sequence: seq, Reason: req.Reason, Nonce: newNonce(),
+		PublicationID: c.publication, StreamID: c.stream, Sequence: seq, Reason: req.Reason, Nonce: newNonce(),
 		Holder: req.Receipt.Session, Pair: req.Receipt.Pair,
 	}}
 	next := c.r.Lease.Active.clone()
@@ -62,14 +62,13 @@ func DecideRefusal(read LeaseRead, req RefusalRequest, evidence CopyEvidence, sc
 }
 
 // DeadLetterInput is what a recipient refusal's role dead-letter record holds beside the pending
-// refusal, whose holder and pair it names: the role and project, the mailbox stream identity of
-// the refused copy, and the sender's routing. It holds no payload.
+// refusal, whose holder and pair it names and whose refused copy's stream identity and sequence it
+// records: the role and project and the sender's routing. It holds no payload.
 type DeadLetterInput struct {
-	Role     string
-	Project  string
-	StreamID string
-	Refusal  PendingRefusal
-	Routing  native.DeadLetterSenderRouting
+	Role    string
+	Project string
+	Refusal PendingRefusal
+	Routing native.DeadLetterSenderRouting
 }
 
 func (in DeadLetterInput) record() (native.DeadLetter, string, error) {
@@ -92,7 +91,7 @@ func (in DeadLetterInput) record() (native.DeadLetter, string, error) {
 		DeadLetterHolder: &native.DeadLetterHolder{
 			Holder: in.Refusal.Holder, HolderGeneration: in.Refusal.Pair.Generation, HolderEpoch: in.Refusal.Pair.Count,
 		},
-		MailboxStreamID: in.StreamID,
+		MailboxStreamID: in.Refusal.StreamID,
 		Reason:          native.DeadLetterReason{Kind: in.Refusal.Reason},
 		SenderRouting:   in.Routing,
 	}, subject, nil
@@ -176,7 +175,7 @@ func NextRefusalStep(state ProjectState, p RefusalProgress) RefusalStep {
 		return RefusalNone
 	case p.DeadLetter == nil:
 		return RefusalStoreDeadLetter
-	case state.Handled < state.Pending.Refusal.Sequence:
+	case state.Handled < state.Pending.Refusal.movesTo():
 		return RefusalMovePosition
 	case p.Start.Read && p.Start.Settled, p.Notice != nil:
 		return RefusalClear
@@ -184,6 +183,13 @@ func NextRefusalStep(state ProjectState, p RefusalProgress) RefusalStep {
 		return RefusalHold
 	}
 	return RefusalPublishNotice
+}
+
+func (r PendingRefusal) movesTo() uint64 {
+	if r.Evidence.Sequence > 0 {
+		return r.Evidence.Sequence
+	}
+	return r.Sequence
 }
 
 func refusalCase(read LeaseRead, project string, refusal PendingRefusal) (RoleRecord, ProjectState, bool, error) {
@@ -196,14 +202,16 @@ func refusalCase(read LeaseRead, project string, refusal PendingRefusal) (RoleRe
 }
 
 // MoveRefusedPosition is step 3 of a recipient refusal: the compare-and-set that moves project's
-// handled position past the refused copy, only while the slot still holds the refusal and only
-// after deadLetter, the stored same-copy record naming the refusal's reason, holder and pair,
-// exists. It drops an input owner and a descriptor that the position passes, as a receipt does,
-// and keeps the slot. It is the one position move that no handled receipt makes, and it earns no
-// delivery credit.
+// handled position past the refused copy, or past the refusal's evidence marker where a recovery
+// recorded one, never to the refused copy's old sequence, only while the slot still holds the
+// refusal and only after deadLetter, the stored same-copy record naming the refusal's reason,
+// holder and pair, exists. It drops an input owner and a descriptor that the position passes, as a
+// receipt does, and keeps the slot. It is the one position move that no handled receipt makes,
+// and it earns no delivery credit.
 func MoveRefusedPosition(read LeaseRead, project string, refusal PendingRefusal, deadLetter *MailboxCopy) (*Batch, error) {
 	r, state, pending, err := refusalCase(read, project, refusal)
-	if err != nil || !pending || state.Handled >= refusal.Sequence {
+	to := refusal.movesTo()
+	if err != nil || !pending || state.Handled >= to {
 		return nil, err
 	}
 	if deadLetter == nil {
@@ -215,11 +223,11 @@ func MoveRefusedPosition(read LeaseRead, project string, refusal PendingRefusal,
 		stored.DeadLetterHolder == nil || *stored.DeadLetterHolder != holder {
 		return nil, fmt.Errorf("%w: the stored record at %d is not the refusal's dead letter", ErrRecordState, deadLetter.Sequence)
 	}
-	state.Handled = refusal.Sequence
-	if state.Retention != nil && refusal.Sequence > state.Retention.Through {
+	state.Handled = to
+	if state.Retention != nil && to > state.Retention.Through {
 		state.Retention = nil
 	}
-	if state.Owner != nil && state.Owner.Sequence <= refusal.Sequence {
+	if state.Owner != nil && state.Owner.Sequence <= to {
 		state.Owner = nil
 	}
 	next := r.Lease.Active.clone()
@@ -236,8 +244,8 @@ func ClearRefusal(read LeaseRead, project string, refusal PendingRefusal, p Refu
 		return nil, err
 	}
 	switch {
-	case state.Handled < refusal.Sequence:
-		return nil, fmt.Errorf("%w: the position has not moved past %d", ErrRecordState, refusal.Sequence)
+	case state.Handled < refusal.movesTo():
+		return nil, fmt.Errorf("%w: the position has not moved past %d", ErrRecordState, refusal.movesTo())
 	case !(p.Start.Read && p.Start.Settled) && (p.Notice == nil || p.Notice.MsgID != NoticeMsgID(refusal.PublicationID, refusal.Nonce)):
 		return nil, fmt.Errorf("%w: the notice %s is not stored", ErrRecordState, NoticeMsgID(refusal.PublicationID, refusal.Nonce))
 	}

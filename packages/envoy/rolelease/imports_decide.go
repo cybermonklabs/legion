@@ -107,6 +107,42 @@ func (d ImportDecision) ImportedRecord(record SendRecord) SendRecord {
 	return record
 }
 
+// Batch is the move's import of the group and of its canonical target's SEND record, stored at
+// key, the record's admission key in the group's generation that the import driver supplies: one
+// ordinary atomic batch that creates the group, the target's index key and the record that
+// ImportedRecord makes of record, each only where its key holds no value. Like every write of the
+// move before its commit, the imported record has no effect until the commit.
+func (d ImportDecision) Batch(key string, record SendRecord) (Batch, error) {
+	group, err := keyOf(KindImportGroup, d.GroupKey)
+	if err != nil {
+		return Batch{}, err
+	}
+	admission, err := keyOf(KindAdmission, key)
+	if err != nil {
+		return Batch{}, err
+	}
+	imported := d.ImportedRecord(record)
+	switch {
+	case admission.Generation != group.Generation:
+		return Batch{}, fmt.Errorf("%w: the record's key %s is not of the group's generation %d", ErrInvalidRequest, key, group.Generation)
+	case imported.Role != d.Group.Role:
+		return Batch{}, fmt.Errorf("%w: the record is of role %q, the group of %q", ErrInvalidRequest, imported.Role, d.Group.Role)
+	}
+	groupValue, err := EncodeImportGroup(d.GroupKey, d.Group)
+	if err != nil {
+		return Batch{}, err
+	}
+	index, err := IndexWrite(key, imported, *imported.Copy)
+	if err != nil {
+		return Batch{}, err
+	}
+	value, err := EncodeAdmissionRecord(key, AdmissionRecord{Send: &imported})
+	if err != nil {
+		return Batch{}, err
+	}
+	return NewBatch(LeaseBucket, []WriteKind{WriteMoveImport}, CreateOp(d.GroupKey, groupValue), index.Ops[0], CreateOp(key, value)), nil
+}
+
 // RetirementRequest is the retirement of legacy SEND P, stored at Key and read at Revision, to the
 // durable canonical target that the import bound: the activation-aware read of the role's lease,
 // the committed import group that holds P's copy among its occurrences, and Target, the

@@ -113,7 +113,7 @@ func (w *s3World) openControl(ctx context.Context, n int, started bool) error {
 		return err
 	}
 	_, read, _ = w.admission(s3Key(n))
-	if _, batch, err = w.impl.claimStart(s3Key(n), read, "conn-1", time.Now().UTC()); err != nil {
+	if _, batch, err = w.impl.claimStart(s3Key(n), read, ctlExecutor("conn-1"), time.Now().UTC()); err != nil {
 		return err
 	}
 	return w.apply(ctx, batch)
@@ -745,7 +745,7 @@ func s3MoveFaults(real s3Impl) []recFault[s3Impl] {
 					return nil, err
 				}
 				c := *r.Control
-				c.State, c.Executor, c.StartedAt, c.ClosedBy = rolelease.ControlNeverExecuted, "", time.Time{}, d.ActivationID
+				c.State, c.StartedBy, c.StartedAt, c.ClosedBy = rolelease.ControlNeverExecuted, nil, time.Time{}, d.ActivationID
 				value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Control: &c})
 				b := rolelease.NewBatch(rolelease.LeaseBucket, []rolelease.WriteKind{rolelease.WriteControlClose}, rolelease.UpdateOp(key, value, read.Revision))
 				return &b, err
@@ -917,7 +917,7 @@ func s3MoveFaults(real s3Impl) []recFault[s3Impl] {
 func TestCloseAndStartClaimHaveOneWinner(t *testing.T) {
 	real := realS3()
 	start := func(w *s3World, ctx context.Context, read rolelease.Entry) error {
-		_, batch, err := w.impl.claimStart(s3Key(1), read, "conn-1", time.Now().UTC())
+		_, batch, err := w.impl.claimStart(s3Key(1), read, ctlExecutor("conn-1"), time.Now().UTC())
 		if err != nil {
 			return err
 		}
@@ -1010,7 +1010,7 @@ func TestCloseAndStartClaimHaveOneWinner(t *testing.T) {
 			}
 		})},
 		{"start-ignores-the-closed-state", "closed-state", s3With(real, func(i *s3Impl) {
-			i.claimStart = func(key string, read rolelease.Entry, executor string, at time.Time) (rolelease.ControlRecord, rolelease.Batch, error) {
+			i.claimStart = func(key string, read rolelease.Entry, executor rolelease.ExecutorIdentity, at time.Time) (rolelease.ControlRecord, rolelease.Batch, error) {
 				r, err := rolelease.DecodeAdmissionRecord(key, read.Value)
 				if err == nil && r.Control.ClosedBy != "" {
 					r.Control.State, r.Control.ClosedBy = rolelease.ControlDispatched, ""

@@ -469,6 +469,43 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 				return s3Check(err, s3Answer(answer, s3StoredAnswer()), s3Expect(len(w.mailbox.Stored()) == 1, "%d copies", len(w.mailbox.Stored())))
 			})
 		}},
+		{"purge-after-the-answer-window", func(impl s3Impl) error {
+			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+				refusal := rolelease.RoleSendAnswer{Outcome: rolelease.OutcomeRefused, Reason: string(rolelease.ReasonUnclaimed)}
+				unclaimed, err := w.newSend(ctx, s3Key(1), s3Admission(daemon, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil), s3Send("pub-old"))
+				if err != nil {
+					return err
+				}
+				stored, err := w.newSend(ctx, s3Key(2), s3Admission(session, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil), s3Send("pub-2"))
+				if err != nil {
+					return err
+				}
+				held := s3Admission(daemon, rolelease.ModeOrdinary, rolelease.AuthorityLease, s3HolderIn(rolelease.HolderLive))
+				time.Sleep(rolelease.AnswerWindow - time.Hour)
+				inside, err := purgeAdmissions(ctx, w.leases, s3Gen, recRole, w.impl.purge)
+				if err != nil {
+					return err
+				}
+				kept, err := w.newSend(ctx, s3Key(1), held, s3Send("pub-old"))
+				if err != nil {
+					return err
+				}
+				time.Sleep(time.Hour)
+				past, err := purgeAdmissions(ctx, w.leases, s3Gen, recRole, w.impl.purge)
+				if err != nil {
+					return err
+				}
+				still, err := w.newSend(ctx, s3Key(2), s3Admission(session, rolelease.ModeOrdinary, rolelease.AuthorityLease, nil), s3Send("pub-2"))
+				if err != nil {
+					return err
+				}
+				fresh, err := w.newSend(ctx, s3Key(1), held, s3Send("pub-old"))
+				return s3Check(err, s3Answer(unclaimed, refusal), s3Answer(stored, s3StoredAnswer()),
+					s3Expect(inside == 0, "the purge removed %d records inside the answer window", inside), s3Answer(kept, refusal),
+					s3Expect(past == 1, "the purge removed %d records past the window, want the refused one and not the stored one", past),
+					s3Answer(still, s3StoredAnswer()), s3Answer(fresh, s3StoredAnswer()))
+			})
+		}},
 	}
 	freshCopies := s3With(real, func(i *s3Impl) {
 		i.sendCopy = s3FreshCopyID(rolelease.SendCopy)
@@ -505,6 +542,11 @@ func TestRoleSendOutcomeIsStableFor72Hours(t *testing.T) {
 				return rolelease.StoredCopy{}, false, nil
 			}
 		})},
+		{"purge-before-replay-expiry", "purge-after-the-answer-window", s3With(real, func(i *s3Impl) {
+			i.purge = func(key string, read rolelease.Entry, index *rolelease.Entry, lease rolelease.LeaseRead, now time.Time) (rolelease.Batch, error) {
+				return rolelease.PurgeSendRecord(key, read, index, lease, now.Add(rolelease.AnswerWindow))
+			}
+		})},
 	}
 	recRunRows(t, real, rows, faults)
 }
@@ -522,7 +564,7 @@ func (w *s3World) generationMoves(ctx context.Context, from, to uint64) error {
 	obj := leasetest.NewGenerationObject()
 	for g := from + 1; g <= to; g++ {
 		advanced(obj, g)
-		if err := newHelper(w.leases, obj, realMove).run(ctx, actID(int(g))); err != nil {
+		if err := newHelper(w.leases, obj, realMove.with(func(s *moveSteps) { s.copy = w.impl.moveCopy })).run(ctx, actID(int(g))); err != nil {
 			return fmt.Errorf("the move to generation %d: %w", g, err)
 		}
 	}

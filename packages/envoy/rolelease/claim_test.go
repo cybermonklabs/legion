@@ -42,7 +42,7 @@ func clProjects() map[string]rolelease.ProjectState {
 		clOther: {
 			Handled: 7, Floor: 9, StreamID: leaseStream, ExposedThrough: 12, UncertainThrough: 3,
 			Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: "pub-10", Sequence: 10, Reason: "not mine", Nonce: leaseNonce, Holder: "ses-earlier", Pair: clPair(1),
+				PublicationID: "pub-10", StreamID: leaseStream, Sequence: 10, Reason: "not mine", Nonce: leaseNonce, Holder: "ses-earlier", Pair: clPair(1),
 			}},
 		},
 	}
@@ -462,11 +462,24 @@ func expireDueCopy(r *claimRig, project string, seq uint64) error {
 	return err
 }
 
-func copyToGeneration(r *claimRig, generation uint64) {
-	lease := r.lease()
-	lease.Generation = generation
-	r.put(lease)
-	r.key, _ = lease.Key()
+func copyToGeneration(r *claimRig, generation uint64) error {
+	ctx := context.Background()
+	listing, err := r.bucket.List(ctx)
+	if err != nil {
+		return err
+	}
+	from := r.lease().Generation
+	plan, err := rolelease.MoveCopy(rolelease.GenerationCopy{Body: rolelease.GenerationBody{Generation: generation, RecoveryID: rolelease.BootstrapRecoveryID, State: rolelease.GenerationMoving, From: &from}}, listing.LastSequence, listing, time.Now())
+	if err != nil {
+		return err
+	}
+	for _, batch := range plan.Batches {
+		if _, err := r.bucket.Apply(ctx, batch); err != nil {
+			return err
+		}
+	}
+	r.key, err = rolelease.LeaseKey(generation, r.lease().Role)
+	return err
 }
 
 func wantOutcome[O ~string](what string, got, want O) error {
@@ -2002,7 +2015,9 @@ func generationCopyKeepsTheBase(ops leaseOps) error {
 	if err != nil {
 		return err
 	}
-	copyToGeneration(r, clGen+1)
+	if err := copyToGeneration(r, clGen+1); err != nil {
+		return err
+	}
 	if got := time.Time(r.lease().Active.Holder.HandBack.AgeBase); !got.Equal(base) {
 		return fmt.Errorf("the generation copy holds the base %s; want %s", got, base)
 	}
@@ -2468,7 +2483,9 @@ func epochChangesOnlyWithHolder(ops leaseOps) error {
 		seen = append(seen, after)
 	}
 	r.bucket.Restore(restore)
-	copyToGeneration(r, clGen+1)
+	if err := copyToGeneration(r, clGen+1); err != nil {
+		return err
+	}
 	d, err := r.claim(hardClaim("ses-e", "proc-e", 6))
 	if err != nil {
 		return err

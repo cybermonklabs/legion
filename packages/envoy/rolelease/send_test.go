@@ -138,8 +138,10 @@ type s3Impl struct {
 	decideMoveCtl    func(rolelease.MoveInput, rolelease.ControlRecord) (rolelease.MoveDecision, error)
 	applyMoveCtl     func(string, rolelease.Entry, rolelease.MoveDecision) (*rolelease.Batch, error)
 	admitSuperseding func(string, rolelease.Entry, rolelease.ControlRequest) (rolelease.ControlRecord, rolelease.Batch, error)
-	claimStart       func(string, rolelease.Entry, string, time.Time) (rolelease.ControlRecord, rolelease.Batch, error)
+	claimStart       func(string, rolelease.Entry, rolelease.ExecutorIdentity, time.Time) (rolelease.ControlRecord, rolelease.Batch, error)
 	recordMove       func(*s3World, context.Context, string, rolelease.MoveDecision) error
+	purge            purgeFunc
+	moveCopy         func(rolelease.GenerationCopy, uint64, rolelease.Listing, time.Time) (rolelease.CopyPlan, error)
 }
 
 func realS3() s3Impl {
@@ -173,6 +175,8 @@ func realS3() s3Impl {
 		admitSuperseding: rolelease.AdmitSupersedingControl,
 		claimStart:       rolelease.ClaimControlStart,
 		recordMove:       s3RecordWithImport,
+		purge:            rolelease.PurgeSendRecord,
+		moveCopy:         rolelease.MoveCopy,
 	}
 }
 
@@ -1176,6 +1180,7 @@ func s3NL6(impl s3Impl) error {
 		}},
 		{"deadline", func(ctx context.Context, w *s3World) error {
 			send := s3Legacy("pub-1", rolelease.ActionKeep)
+			send.Mode = rolelease.ModeConnectedOnly
 			record, _, err := rolelease.AdmitLegacyAction(s3Key(1), send, nil)
 			if err != nil {
 				return err
@@ -1189,14 +1194,17 @@ func s3NL6(impl s3Impl) error {
 				return a
 			}
 			var errs []error
+			first := decide(rolelease.CauseCreation, record.CreatedAt, true)
+			errs = append(errs, s3Expect(first != nil && first.Mode == rolelease.ModeConnectedOnly && first.Deadline.Equal(deadline), "the first request is %+v, want one carrying connected_only and %s", first, deadline))
 			before := decide(rolelease.CausePass, deadline.Add(-time.Millisecond), true)
-			errs = append(errs, s3Expect(before != nil && before.Deadline.Equal(deadline), "at the deadline less 1ms the request is %+v, want one carrying %s", before, deadline))
+			errs = append(errs, s3Expect(before != nil && before.Deadline.Equal(deadline) && before.Mode == rolelease.ModeConnectedOnly, "at the deadline less 1ms the request is %+v, want one carrying connected_only and %s", before, deadline))
 			for _, at := range []time.Time{deadline, deadline.Add(time.Millisecond)} {
 				errs = append(errs, s3Expect(decide(rolelease.CausePass, at, true) == nil, "a request was sent at %s, at or after the deadline", at))
 			}
 			for n := range 12 {
 				at := record.CreatedAt.Add(s3StoreTimeout + time.Duration(n)*time.Minute)
-				errs = append(errs, s3Expect(decide(rolelease.CausePass, at, true) != nil, "the minute pass stopped re-executing after %d executions", n))
+				again := decide(rolelease.CausePass, at, true)
+				errs = append(errs, s3Expect(again != nil && again.Mode == rolelease.ModeConnectedOnly && again.Deadline.Equal(deadline), "re-execution %d of the minute pass is %+v, want one carrying connected_only and %s", n, again, deadline))
 			}
 			errs = append(errs,
 				s3Expect(decide(rolelease.CausePass, record.CreatedAt.Add(time.Hour), false) == nil, "the pass re-executed while legacyRoleRoute is false"),
@@ -1244,6 +1252,15 @@ func s3NL6Faults(real s3Impl) []recFault[s3Impl] {
 				a, err := rolelease.DecideExecution(r, c)
 				if a != nil {
 					a.Deadline = time.Time{}
+				}
+				return a, err
+			}
+		})},
+		{"re-execute-under-the-default-mode", "NL6", s3With(real, func(i *s3Impl) {
+			i.decideExecution = func(r rolelease.SendRecord, c rolelease.ExecutionContext) (*rolelease.ExecutorAction, error) {
+				a, err := rolelease.DecideExecution(r, c)
+				if a != nil && c.Cause == rolelease.CausePass {
+					a.Mode = rolelease.ModeOrdinary
 				}
 				return a, err
 			}
@@ -1497,6 +1514,31 @@ func TestEveryPathToStoredWritesTheIndexKeyFirst(t *testing.T) {
 				return errors.New("the receipt did not commit")
 			})
 		}},
+		{"generation-copy", func(impl s3Impl) error {
+			return s3Bubble(impl, func(ctx context.Context, w *s3World) error {
+				if _, err := w.send(ctx, s3Key(1), s3Send("pub-1"), ""); err != nil {
+					return err
+				}
+				before := len(w.journal.Landed())
+				if err := w.generationMoves(ctx, s3Gen, s3Gen+1); err != nil {
+					return err
+				}
+				key := rolelease.AdmissionKey(s3Gen+1, s3ID(1))
+				record, _, err := w.record(key)
+				if err != nil {
+					return err
+				}
+				var order []string
+				for _, l := range w.journal.Landed()[before:] {
+					order = append(order, l.Keys...)
+				}
+				index, stored := slices.Index(order, rolelease.IndexKey(s3Gen+1, record.Role, record.Project, record.Copy.Sequence)), slices.Index(order, key)
+				return s3Check(
+					s3Expect(record.State == rolelease.SendStored, "the copied record is %s", record.State),
+					s3Expect(index >= 0 && index < stored, "the move landed the index key at write %d and the stored record at write %d", index, stored),
+				)
+			})
+		}},
 	}
 	storedFirst := s3With(real, func(i *s3Impl) {
 		i.stepFour = func(w *s3World, ctx context.Context, key string, copy rolelease.StoredCopy, stop string) (rolelease.SendCondition, error) {
@@ -1524,6 +1566,19 @@ func TestEveryPathToStoredWritesTheIndexKeyFirst(t *testing.T) {
 		{"stored-before-index", "retry", storedFirst},
 		{"stored-before-index", "pass", storedFirst},
 		{"stored-before-index", "receipt", storedFirst},
+		{"copy-the-stored-record-before-its-index", "generation-copy", s3With(real, func(i *s3Impl) {
+			i.moveCopy = func(copy rolelease.GenerationCopy, movingAck uint64, listing rolelease.Listing, at time.Time) (rolelease.CopyPlan, error) {
+				plan, err := rolelease.MoveCopy(copy, movingAck, listing, at)
+				var batches []rolelease.Batch
+				for _, b := range plan.Batches {
+					for n := len(b.Ops) - 1; n >= 0; n-- {
+						batches = append(batches, rolelease.NewBatch(b.Bucket, b.Kinds, b.Ops[n]))
+					}
+				}
+				plan.Batches = batches
+				return plan, err
+			}
+		})},
 	}
 	recRunRows(t, real, rows, faults)
 }

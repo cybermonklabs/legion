@@ -121,9 +121,10 @@ func ClaimControlDispatch(key string, read Entry, at time.Time) (ControlRecord, 
 }
 
 // ClaimControlStart is the executor-start claim at the record's revision read: it moves a dispatched
-// record to started with its executor connection, so one claim permits one legacy act. It refuses a
-// record that a move closed.
-func ClaimControlStart(key string, read Entry, executor string, at time.Time) (ControlRecord, Batch, error) {
+// record to started with the verified identity of the executor that wins it, so one claim permits
+// one legacy act. It refuses a start that states no executor instance, and a record that a move
+// closed.
+func ClaimControlStart(key string, read Entry, executor ExecutorIdentity, at time.Time) (ControlRecord, Batch, error) {
 	record, op, err := startClaim(key, read, executor, at)
 	if err != nil {
 		return ControlRecord{}, Batch{}, err
@@ -131,7 +132,10 @@ func ClaimControlStart(key string, read Entry, executor string, at time.Time) (C
 	return record, NewBatch(LeaseBucket, []WriteKind{WriteControlStart}, op), nil
 }
 
-func startClaim(key string, read Entry, executor string, at time.Time) (ControlRecord, KeyOp, error) {
+func startClaim(key string, read Entry, executor ExecutorIdentity, at time.Time) (ControlRecord, KeyOp, error) {
+	if executor.Process == "" {
+		return ControlRecord{}, KeyOp{}, fmt.Errorf("%w: the start states no executor instance", ErrInvalidRequest)
+	}
 	record, err := readControl(key, read)
 	if err != nil {
 		return ControlRecord{}, KeyOp{}, err
@@ -142,7 +146,7 @@ func startClaim(key string, read Entry, executor string, at time.Time) (ControlR
 	case record.State != ControlDispatched:
 		return ControlRecord{}, KeyOp{}, fmt.Errorf("%w: the record is %s", ErrControlClaimed, record.State)
 	}
-	record.State, record.Executor, record.StartedAt = ControlStarted, executor, at
+	record.State, record.StartedBy, record.StartedAt = ControlStarted, &executor, at
 	op, err := controlOp(key, read.Revision, record)
 	return record, op, err
 }
@@ -214,7 +218,9 @@ type ControlClaim struct {
 
 // ControlStart is the input of DecideControlStart: the role's head as read (nil when absent) at its
 // revision (0 when absent), every operation key of the role, the cap N_ctl that the role service
-// supplies, the new operation, and for a caller-visible CONTROL its admission record.
+// supplies, the new operation with its executor connection, the verified identity of the executor
+// that asks for the start, and for a caller-visible CONTROL its admission record, whose start claim
+// records that identity.
 type ControlStart struct {
 	Generation   uint64
 	Role         string
@@ -223,6 +229,7 @@ type ControlStart struct {
 	Operations   []LiveOperation
 	NCtl         uint64
 	Operation    ControlOperation
+	Identity     ExecutorIdentity
 	Claim        *ControlClaim
 }
 
@@ -290,7 +297,7 @@ func DecideControlStart(s ControlStart) (Batch, error) {
 	}
 	ops = append([]KeyOp{headOp, CreateOp(opKey, value)}, ops...)
 	if s.Operation.Kind == ControlOperationCaller {
-		claim, err := controlClaimOp(s.Claim, s.Operation)
+		claim, err := controlClaimOp(s.Claim, s.Operation, s.Identity)
 		if err != nil {
 			return Batch{}, err
 		}
@@ -299,7 +306,7 @@ func DecideControlStart(s ControlStart) (Batch, error) {
 	return NewBatch(LeaseBucket, []WriteKind{WriteControlStart}, ops...), nil
 }
 
-func controlClaimOp(claim *ControlClaim, operation ControlOperation) (KeyOp, error) {
+func controlClaimOp(claim *ControlClaim, operation ControlOperation, executor ExecutorIdentity) (KeyOp, error) {
 	if claim == nil {
 		return KeyOp{}, fmt.Errorf("%w: a caller-visible CONTROL starts with its admission record", ErrControlClaimed)
 	}
@@ -310,13 +317,15 @@ func controlClaimOp(claim *ControlClaim, operation ControlOperation) (KeyOp, err
 	if info.IDHash != operation.ID {
 		return KeyOp{}, fmt.Errorf("%w: operation %s names another record than %s", ErrControlClaimed, operation.ID, claim.Key)
 	}
-	_, op, err := startClaim(claim.Key, claim.Read, operation.Executor, claim.At)
+	_, op, err := startClaim(claim.Key, claim.Read, executor, claim.At)
 	return op, err
 }
 
 // ControlResultInput is the input of DecideControlResult: the role's head as read, the operation's
-// key as read (nil when a reset already deleted it), a caller-visible CONTROL's admission record,
-// and the executor connection and result of the answer.
+// key as read (nil when a reset, a drain or a generation change already removed it), a
+// caller-visible CONTROL's admission record, which after a generation change is the new
+// generation's copy, and the answer's executor connection, the identity of its executor with the
+// instance id that the answer states, the attempt it answers and its result.
 type ControlResultInput struct {
 	Generation   uint64
 	Role         string
@@ -325,13 +334,18 @@ type ControlResultInput struct {
 	Operation    *LiveOperation
 	Claim        *ControlClaim
 	Executor     string
+	Identity     ExecutorIdentity
+	AttemptID    string
 	Result       string
 }
 
 // DecideControlResult is a real result's batch: the delete of the operation key with the head
 // compare-and-set that lowers open, and a caller-visible CONTROL's record moved to done. Only the
-// executor that started the operation gives it. A record that already holds its result answers it
-// again with no write (nil), and refuses another one.
+// connection that started the operation deletes its key, and the record takes the result only when
+// the answer names the record's attempt and comes from the executor instance that won its start
+// claim, with its verified kind and identity, also after the key is gone and over a move's
+// effect-unknown close. A record that already holds its result answers it again with no write
+// (nil), and refuses another one.
 func DecideControlResult(in ControlResultInput) (*Batch, error) {
 	var ops []KeyOp
 	if in.Claim != nil {
@@ -340,14 +354,12 @@ func DecideControlResult(in ControlResultInput) (*Batch, error) {
 			return nil, err
 		}
 		switch {
-		case record.Executor != in.Executor:
-			return nil, fmt.Errorf("%w: executor %q is not the started executor %q", ErrControlResult, in.Executor, record.Executor)
+		case record.StartedBy == nil || *record.StartedBy != in.Identity || record.AttemptID != in.AttemptID:
+			return nil, fmt.Errorf("%w: executor %+v answering attempt %q did not win the start claim of attempt %q", ErrControlResult, in.Identity, in.AttemptID, record.AttemptID)
 		case record.State == ControlDone && record.Result == in.Result:
 			return nil, nil
 		case record.State == ControlDone:
 			return nil, fmt.Errorf("%w: the record already holds its result", ErrControlResult)
-		case record.ClosedBy != "":
-			return nil, fmt.Errorf("%w: a move closed the record", ErrControlClosed)
 		case record.State != ControlStarted && record.State != ControlEffectUnknown:
 			return nil, fmt.Errorf("%w: the record is %s", ErrRecordState, record.State)
 		}

@@ -2,6 +2,7 @@ package rolelease_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -214,6 +215,7 @@ func TestAdapterCutCASPreservesCanonicalLeaseState(t *testing.T) {
 		{"holder-transition", holderTransitionPreservesUncertainty},
 		{"non-claiming-path-cut", nonClaimingPathAcrossACut},
 		{"non-claiming-path-holder-change", nonClaimingPathAcrossAHolderChange},
+		{"crash-after-the-cut-and-a-boundary-step", crashAfterTheCutAndABoundaryStep},
 	}, []recFault[leaseOps]{
 		{"ignore the expected side sequence", "cut-checks", clWith(func(o *leaseOps) { o.cut = cutIgnoringTheSideSequence })},
 		{"use the adapter barrier as handled progress", "barrier-is-no-progress", clWith(func(o *leaseOps) { o.cut = cutAdvancingHandledToTheBarrier })},
@@ -283,6 +285,39 @@ func endBefore(phase rolelease.BoundaryPhase) func(r *claimRig, read rolelease.L
 		}
 		return clReal().boundary(r, read, req)
 	}
+}
+
+func crashAfterTheCutAndABoundaryStep(ops leaseOps) error {
+	r := newClaimRig(ops)
+	r.put(clHeld(clHolder("ses-a", "proc-a", 1, time.Now()), 4))
+	cut := cutTo(clPair(4), rolelease.SideRoleService, 0, rolelease.SideListener, 50)
+	r.bucket.LoseNextAnswer()
+	if _, err := r.cut(cut); !errors.Is(err, rolelease.ErrAnswerLost) {
+		return fmt.Errorf("the cut whose answer was lost answers %v", err)
+	}
+	landed := r.bucket.LastSequence()
+	again, err := r.cut(cut)
+	if err != nil {
+		return err
+	}
+	a := r.lease().Active
+	if again.Outcome != rolelease.CutAlready || r.bucket.LastSequence() != landed || a.Side != rolelease.SideListener || a.SideSeq != 1 || !a.LegacyConservative {
+		return fmt.Errorf("after the cut's lost answer the restarted cut answers %q and the lease holds side %s, sequence %d, conservative %t; want already_cut over one landed cut", again.Outcome, a.Side, a.SideSeq, a.LegacyConservative)
+	}
+	gate := rolelease.BoundaryRequest{ID: keyHash32, Step: rolelease.BoundaryCloseGate}
+	r.bucket.LoseNextAnswer()
+	if _, err := r.boundary(gate); !errors.Is(err, rolelease.ErrAnswerLost) {
+		return fmt.Errorf("the boundary step whose answer was lost answers %v", err)
+	}
+	landed = r.bucket.LastSequence()
+	step, err := r.boundary(gate)
+	if err != nil {
+		return err
+	}
+	if b := r.lease().Active.PendingBoundary; step.Outcome != rolelease.BoundaryAlready || r.bucket.LastSequence() != landed || b == nil || b.Phase != rolelease.BoundaryGateClosed {
+		return fmt.Errorf("after the gate's lost answer the restarted step answers %q and the lease holds boundary %+v; want already over the closed gate", step.Outcome, b)
+	}
+	return nil
 }
 
 func cutChecksPairSideAndSequence(ops leaseOps) error {

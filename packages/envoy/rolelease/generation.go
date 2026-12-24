@@ -115,14 +115,16 @@ type CopyPlan struct {
 // MoveCopy decides step 3 from one leader listing of the keys of the source generation, the
 // copy's from, and of the move's generation, accepted only where its last sequence is at least
 // movingAck, the acknowledged sequence of step 2's moving stamp. It carries each Active lease
-// whole, its pair and ClaimedAt included; each unsettled SEND record (accepting, stored or
-// uncertain) and every CONTROL record byte for byte, a stored canonical or converted record with
-// the index key derived from it, first in the record's batch; and the import groups and the
-// coverage record of each role whose lease it carries. It carries no Activating value, no ctl key,
-// no index key of the source and no settled or terminal SEND record. It writes fwd.<generation>
-// with the count of the copied open legacy-form forwards, never the source's stored count: an
-// unswitched record takes at as its barrier, and a switched one keeps its switch. A malformed
-// source key or value refuses the whole copy.
+// whole, ClaimedAt included, with the generation of its pair and of its input owners' pair set to
+// the move's generation and the count kept, so no pair granted before the move is served after
+// it; each unsettled SEND record (accepting, stored or uncertain) and every CONTROL record byte
+// for byte, a stored canonical or converted record with the index key derived from it, first in
+// the record's batch; and the import groups and the coverage record of each role whose lease it
+// carries. It carries no Activating value, no ctl key, no index key of the source and no settled
+// or terminal SEND record. It writes fwd.<generation> with the count of the copied open
+// legacy-form forwards, never the source's stored count: an unswitched record takes at as its
+// barrier, and a switched one keeps its switch. A malformed source key or value refuses the whole
+// copy.
 func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, at time.Time) (CopyPlan, error) {
 	if err := checkMoveCopy(copy); err != nil {
 		return CopyPlan{}, err
@@ -169,6 +171,12 @@ func MoveCopy(copy GenerationCopy, movingAck uint64, listing Listing, at time.Ti
 		}
 		carried[lease.Role] = true
 		lease.Generation = to
+		lease.Active.Pair.Generation = to
+		for _, state := range lease.Active.Projects {
+			if state.Owner != nil {
+				state.Owner.Pair = lease.Active.Pair
+			}
+		}
 		key, err := lease.Key()
 		if err != nil {
 			return CopyPlan{}, err
