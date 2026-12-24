@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"runtime"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -72,6 +73,26 @@ func TestAKnownRowKeepsEveryFieldOfItsRecord(t *testing.T) {
 	other.Scope = NewKnownScope(record.Principal, []string{"PRIV"})
 	if newKnownRow(other, kvchunk.Layout{}).session().Scope == first.session().Scope {
 		t.Errorf("control: a row of another scope shares the first scope's copy")
+	}
+	for _, pair := range []struct{ held, later []string }{
+		{nil, []string{}},
+		{[]string{"INFRA", "PRIV"}, []string{"INFRA\x00PRIV"}},
+	} {
+		const principal = "shared-key@example.com"
+		held := newKnownRow(KnownSession{SessionID: "ses_held", LastSeen: 1, Scope: NewKnownScope(principal, pair.held)}, kvchunk.Layout{})
+		later := KnownSession{SessionID: "ses_later", LastSeen: 1, Scope: NewKnownScope(principal, pair.later)}
+		want, err := json.Marshal(later)
+		if err != nil {
+			t.Fatalf("encode the record: %v", err)
+		}
+		got, err := json.Marshal(newKnownRow(later, kvchunk.Layout{}).session())
+		if err != nil {
+			t.Fatalf("encode the row's record: %v", err)
+		}
+		if string(got) != string(want) {
+			t.Errorf("a row of projects %#v, made while a row of %#v stands, encodes as %s, want its record's %s", pair.later, pair.held, got, want)
+		}
+		runtime.KeepAlive(held)
 	}
 }
 

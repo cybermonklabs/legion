@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"runtime"
 	"slices"
-	"strings"
+	"strconv"
 	"sync"
 	"unique"
 	"weak"
@@ -83,14 +83,27 @@ func (r knownRow) stored() kvchunk.Layout {
 	return r.extra.layout
 }
 
+// knownScopeKey names a scope by all that a row's copy of it holds, so a row shares a copy only
+// with rows whose scope equals its own. listed tells an empty list, which the scope encodes as [],
+// from none, which it encodes as null (knownScopeWire): a row given the other's copy would encode
+// differently from its own record. Each project is quoted, so no two lists make one key.
 type knownScopeKey struct {
 	principal, projects string
+	listed              bool
+}
+
+func scopeKey(scope *KnownScope) knownScopeKey {
+	var projects []byte
+	for _, project := range scope.projects {
+		projects = strconv.AppendQuote(projects, project)
+	}
+	return knownScopeKey{principal: scope.principal, projects: string(projects), listed: scope.projects != nil}
 }
 
 var sharedExtras sync.Map
 
 func sharedScopeExtra(scope *KnownScope) *knownRowExtra {
-	key := knownScopeKey{principal: scope.principal, projects: strings.Join(scope.projects, "\x00")}
+	key := scopeKey(scope)
 	if held, ok := sharedExtras.Load(key); ok {
 		if extra := held.(weak.Pointer[knownRowExtra]).Value(); extra != nil {
 			return extra
