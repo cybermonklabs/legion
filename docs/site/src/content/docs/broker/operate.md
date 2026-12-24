@@ -2917,7 +2917,7 @@ only after a restart: renew it, then roll the pods, before the old one ends.
 
 The port serves the same grants as the cleartext port but carries only bound hosts, and only as
 tunnels: a `CONNECT` to a host no grant of the enrollment binds, and every plain-HTTP request, is
-refused 403 (`HOST_NOT_BOUND`, or `MINTED_HOST_ONLY` for a minted capability's request to another
+refused 403 (`HOST_NOT_BOUND`, or `MINTED_GRANT_HOST_ONLY` for a minted capability's request to another
 host), before anything is dialled. So the actor's egress policy
 stays its only allowlist, and a command an actor runs with released secrets reaches through its
 proxy variables only grant-bound hosts over HTTPS ([Concepts](/legion/broker/concepts/)).
