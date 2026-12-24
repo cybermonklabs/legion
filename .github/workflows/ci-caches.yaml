@@ -43,7 +43,7 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # go-daemon: the e2e vet on both legs, and the test and race builds on the x86_64 leg.
+  # go-daemon: the e2e vet on both legs, and the test build on the x86_64 leg.
   # why: .github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg
   daemon:
     if: (inputs.only || 'all') == 'all'
@@ -95,14 +95,11 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone; the test binaries are compiled, never run, and the race build's
-      # reader is forced_order_daemon_test in ci.yaml's test-x86_64 legs
+      # The x86_64 leg alone; the test binaries are compiled, never run
       # (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
-      - name: Build the daemon module's test binaries and race build
+      - name: Build the daemon module's test binaries
         if: runner.arch == 'X64'
-        run: |
-          go test -c -o /dev/null ./...
-          go test -c -o /dev/null -race ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
+        run: go test -c -o /dev/null ./...
         working-directory: packages/daemon
 
       # why: .github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips

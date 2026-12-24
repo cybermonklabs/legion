@@ -31,6 +31,14 @@ import {
   renewEnrollment,
   tokenLogin,
 } from "./fake-broker-launcher";
+import {
+  emptyPaneState,
+  type PaneState,
+  paneTradeRefusal,
+  registerPaneSession,
+  releasePaneSession,
+  subjectTokenTypePaneSession,
+} from "./fake-broker-pane";
 import { fakeBrokerAnswer, fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
 import { harnessPorts } from "./harness-ports";
 
@@ -65,6 +73,7 @@ interface FakeBrokerState {
   pending: FakePendingRequest[];
   signIns: FakeSignIn[];
   exchange: ExchangeState;
+  pane: PaneState;
   launcher: LauncherState;
 }
 
@@ -79,6 +88,7 @@ function emptyState(): FakeBrokerState {
     pending: [],
     signIns: [],
     exchange: emptyExchangeState(),
+    pane: emptyPaneState(),
     launcher: emptyLauncherState(),
   };
 }
@@ -251,6 +261,8 @@ async function tradeAnswer(request: Request): Promise<Response> {
       { status: 400 }
     );
   }
+  const paneRefused = await paneTradeRefusal(state.pane, form, key);
+  if (paneRefused !== undefined) return paneRefused;
   const pod = await podTrade(exchangeConfig, state.exchange, form, key);
   if (pod !== undefined) return pod;
   const session = form.get("session") ?? "";
@@ -347,7 +359,10 @@ const server = Bun.serve({
         response_types_supported: [],
         token_endpoint_auth_methods_supported: ["none"],
         dpop_signing_alg_values_supported: ["ES256"],
-        subject_token_types_supported: ["urn:ietf:params:oauth:token-type:access_token"],
+        subject_token_types_supported: [
+          subjectTokenTypePaneSession,
+          "urn:ietf:params:oauth:token-type:access_token",
+        ],
       });
     }
     if (request.method === "POST" && url.pathname === "/v1/oauth/introspect") {
@@ -356,6 +371,12 @@ const server = Bun.serve({
     }
     if (request.method === "POST" && url.pathname === "/v1/oauth/token") {
       return tradeAnswer(request);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/oauth/exchange/pane-sessions") {
+      return registerPaneSession(state.pane, request);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/oauth/exchange/pane-sessions/release") {
+      return releasePaneSession(state.pane, request);
     }
     if (
       exchangeConfig !== undefined &&

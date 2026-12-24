@@ -1,5 +1,6 @@
-import { mkdirSync, rmSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, resolve } from "node:path";
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_HISTORY_PROBE,
@@ -2089,6 +2090,7 @@ const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
+const renderedTools = renderDispatchTools();
 
 const outputs = [
   {
@@ -2116,7 +2118,7 @@ const outputs = [
     rendered: renderBlockSchemaGo(blockSchema),
     language: "go",
   },
-  ...Object.entries(renderDispatchTools()).map(([name, rendered]) => ({
+  ...Object.entries(renderedTools).map(([name, rendered]) => ({
     path: resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec", name),
     rendered,
     language: "go" as const,
@@ -2181,41 +2183,52 @@ const outputs = [
   },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 
+function formatGo(gofmt: string, files: readonly string[]): void {
+  const formatted = Bun.spawnSync({
+    cmd: [gofmt, "-w", ...files],
+    stderr: "inherit",
+    stdout: "inherit",
+  });
+  if (formatted.exitCode !== 0) throw new Error("gofmt failed");
+}
+
+const checkOnly = process.argv.includes("--check");
+
 const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");
-if (!process.argv.includes("--check")) {
+if (!checkOnly) {
   mkdirSync(toolDirectory, { recursive: true });
 }
 const expectedTools = new Set(
-  Object.keys(renderDispatchTools()).map((name) => resolve(toolDirectory, name))
+  Object.keys(renderedTools).map((name) => resolve(toolDirectory, name))
 );
 for (const name of new Bun.Glob("dispatch_tool*_generated.go").scanSync(toolDirectory)) {
   const path = resolve(toolDirectory, name);
   if (expectedTools.has(path)) continue;
-  if (process.argv.includes("--check")) {
+  if (checkOnly) {
     throw new Error(`${path} is stale: remove it with bun run gen:go`);
   }
   rmSync(path);
 }
 const fmt = Bun.which("gofmt");
 
-if (process.argv.includes("--check")) {
+if (checkOnly) {
   if (fmt === null) {
     throw new Error("gen-go --check needs gofmt: the committed Go files are gofmt-formatted");
   }
-  for (const { path, rendered, language } of outputs) {
-    let expected = rendered;
-    if (language === "go") {
-      const gofmt = Bun.spawnSync({
-        cmd: [fmt],
-        stdin: new TextEncoder().encode(rendered),
-        stderr: "inherit",
-      });
-      if (gofmt.exitCode !== 0) {
-        throw new Error("gofmt failed");
-      }
-      expected = gofmt.stdout.toString();
+  const scratch = mkdtempSync(resolve(tmpdir(), "contracts-gofmt-"));
+  try {
+    const goFiles = new Map<string, string>();
+    for (const [index, { path, rendered, language }] of outputs.entries()) {
+      if (language !== "go") continue;
+      const file = resolve(scratch, `${index}-${basename(path)}`);
+      await Bun.write(file, rendered);
+      goFiles.set(path, file);
     }
-    if (expected !== (await Bun.file(path).text())) {
+    formatGo(fmt, [...goFiles.values()]);
+    for (const { path, rendered } of outputs) {
+      const file = goFiles.get(path);
+      const expected = file === undefined ? rendered : await Bun.file(file).text();
+      if (expected === (await Bun.file(path).text())) continue;
       Bun.spawnSync({
         cmd: ["diff", "-u", path, "-"],
         stdin: new TextEncoder().encode(expected),
@@ -2225,29 +2238,22 @@ if (process.argv.includes("--check")) {
       console.error(
         `${path} is stale: run \`bun run gen:go\` in packages/contracts and commit the result.`
       );
-      process.exit(1);
+      process.exitCode = 1;
+      break;
     }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
-  process.exit(0);
-}
+} else {
+  for (const { path, rendered } of outputs) {
+    mkdirSync(dirname(path), { recursive: true });
+    await Bun.write(path, rendered);
+  }
 
-for (const { path, rendered } of outputs) {
-  mkdirSync(dirname(path), { recursive: true });
-  await Bun.write(path, rendered);
-}
-
-if (fmt) {
-  const gofmt = Bun.spawnSync({
-    cmd: [
+  if (fmt) {
+    formatGo(
       fmt,
-      "-w",
-      ...outputs.filter(({ language }) => language === "go").map(({ path }) => path),
-    ],
-    stderr: "inherit",
-    stdout: "inherit",
-  });
-
-  if (gofmt.exitCode !== 0) {
-    throw new Error("gofmt failed");
+      outputs.filter(({ language }) => language === "go").map(({ path }) => path)
+    );
   }
 }
