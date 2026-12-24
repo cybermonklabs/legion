@@ -122,6 +122,9 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 		if err == nil {
 			held, err = level.scan(rows, owners, keys)
 		}
+		if err == nil && len(held) > 0 && ZZOwnerLocked != nil {
+			ZZOwnerLocked(owners)
+		}
 		if err != nil {
 			return nil, level.failed(owners, err)
 		}
@@ -134,6 +137,9 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 	}
 	results := q.SendBatch(ctx, batch)
 	held, err := level.waitFor(results, owners, keys)
+	if err == nil && len(held) > 0 && ZZOwnerLocked != nil {
+		ZZOwnerLocked(owners)
+	}
 	if err != nil {
 		_ = results.Close()
 		return nil, level.failed(owners, err)
