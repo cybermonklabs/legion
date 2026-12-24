@@ -1,8 +1,16 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useMemo } from "react";
+import {
+  closestCenter,
+  DndContext,
+  MouseSensor,
+  TouchSensor,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 
 import { api } from "../../api/client";
-import type { Json200, Op } from "../../api/paths";
 import type { IssueSummary } from "../../api/types";
 import {
   DataTable,
@@ -11,7 +19,6 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { IssueRow } from "../../components/list/IssueRow";
 import { QueryError } from "../../components/QueryError";
 import { ShowMore } from "../../components/ShowMore";
 import { useTableLayout } from "../../components/table-layout";
@@ -24,8 +31,16 @@ import {
   ISSUE_LINK_ATTRIBUTE,
   ISSUE_ROW_ATTRIBUTE,
 } from "../project/issues-table-model";
-import { useKeymapScope } from "../shell/keymap";
+import { type RankDestination, useRankMove } from "../rank-move/useRankMove";
+import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
+import {
+  distinctIssues,
+  type IssuesAcrossPageData,
+  listMoveCache,
+  openRankedIssuesKey,
+} from "./list-move-cache";
+import { RankedIssueRow } from "./RankedIssueRow";
 
 const PAGE_SIZE = 100;
 const COLUMNS = ["status", "key", "title", "project", "labels", "claim", "created"] as const;
@@ -55,6 +70,8 @@ const NO_MOVES: ReadonlySet<string> = new Set();
 const ignoreTableChange = () => {};
 
 function IssuesAcrossTable({
+  move,
+  moveError,
   issues,
   hasMore,
   loadingMore,
@@ -62,6 +79,8 @@ function IssuesAcrossTable({
   onLoadMore,
   total,
 }: {
+  move: (intent: { key: string; destination: RankDestination }) => void;
+  moveError: string | undefined;
   issues: readonly IssueSummary[];
   hasMore: boolean;
   loadingMore: boolean;
@@ -105,6 +124,49 @@ function IssuesAcrossTable({
     state: TABLE_STATE,
     viewKey: "open-rank",
   });
+  const keyboardRow = useRef<{ row: HTMLElement; key: string; from: number } | null>(null);
+  const focusedRow = () => {
+    const row = document.activeElement?.closest<HTMLElement>(`[${ISSUE_ROW_ATTRIBUTE}]`);
+    return row && layout.scrollRef.current?.contains(row) ? row : undefined;
+  };
+  const moveFocused = (direction: number) => {
+    const row = focusedRow();
+    const key = row?.getAttribute(ISSUE_ROW_ATTRIBUTE);
+    if (row === undefined || key == null) return;
+    const index = issues.findIndex((issue) => issue.key === key);
+    if (index < 0 || !issues[index + direction]) return;
+    keyboardRow.current = { row, key, from: index };
+    move({ key, destination: (_shown, from) => from + direction });
+  };
+  useKeymap("project", [
+    {
+      id: "issues-move-down",
+      keys: "Shift+J",
+      label: "Move issue down",
+      when: () => !!focusedRow(),
+      run: () => moveFocused(1),
+    },
+    {
+      id: "issues-move-up",
+      keys: "Shift+K",
+      label: "Move issue up",
+      when: () => !!focusedRow(),
+      run: () => moveFocused(-1),
+    },
+  ]);
+  useLayoutEffect(() => {
+    const waiting = keyboardRow.current;
+    if (waiting === null || issues[waiting.from]?.key === waiting.key) return;
+    keyboardRow.current = null;
+    if (document.activeElement === waiting.row || document.activeElement === document.body) {
+      model.focusRow(waiting.key);
+    }
+  }, [issues, model.focusRow]);
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } })
+  );
+  const dragKeys = useMemo(() => issues.map(({ key }) => key), [issues]);
   const lastDrawn = model.virtualizer.getVirtualItems().at(-1)?.index;
   useEffect(() => {
     if (
@@ -126,34 +188,49 @@ function IssuesAcrossTable({
           {total} {total === 1 ? "open issue" : "open issues"} in board order.
         </p>
       </div>
-      <DataTable
-        empty="No open issues."
-        fillColumn="title"
-        filterCounts={NO_COUNTS}
-        label="Issues across projects"
-        model={model}
-        noun={{
-          group: { one: "group", many: "groups" },
-          line: { one: "row", many: "rows" },
-          many: "issues",
-          one: "issue",
+      {moveError === undefined ? null : <p role="alert">{moveError}</p>}
+      <DndContext
+        collisionDetection={closestCenter}
+        sensors={sensors}
+        onDragEnd={({ active, over }) => {
+          if (over === null || active.id === over.id) return;
+          move({
+            key: String(active.id),
+            destination: (shown) => shown.findIndex(({ key }) => key === over.id),
+          });
         }}
-        onOpenFilterChange={ignoreTableChange}
-        openFilter={undefined}
-        renderGroup={() => null}
-        renderRow={({ index, measure, row }) => (
-          <IssueRow
-            allIn={issues.length === total}
-            busy={false}
-            index={index}
-            measure={measure}
-            moved={NO_MOVES}
-            onStartNext={undefined}
-            row={row}
+      >
+        <SortableContext items={dragKeys} strategy={verticalListSortingStrategy}>
+          <DataTable
+            empty="No open issues."
+            fillColumn="title"
+            filterCounts={NO_COUNTS}
+            label="Issues across projects"
+            model={model}
+            noun={{
+              group: { one: "group", many: "groups" },
+              line: { one: "row", many: "rows" },
+              many: "issues",
+              one: "issue",
+            }}
+            onOpenFilterChange={ignoreTableChange}
+            openFilter={undefined}
+            renderGroup={() => null}
+            renderRow={({ index, measure, row }) => (
+              <RankedIssueRow
+                allIn={issues.length === total}
+                busy={false}
+                index={index}
+                measure={measure}
+                moved={NO_MOVES}
+                onStartNext={undefined}
+                row={row}
+              />
+            )}
+            scrollTestId="issues-across-scroll"
           />
-        )}
-        scrollTestId="issues-across-scroll"
-      />
+        </SortableContext>
+      </DndContext>
       {moreError === undefined ? (
         <ShowMore fetching={loadingMore} hasMore={hasMore} onFetch={onLoadMore} />
       ) : (
@@ -171,9 +248,9 @@ function IssuesAcrossTable({
 export function IssuesAcrossPage(): ReactNode {
   useDocumentTitle("Issues · Dispatch");
   const issues = useInfiniteQuery({
-    getNextPageParam: (page: Json200<Op<"/api/v2/issues", "get">>) => page.next_cursor,
+    getNextPageParam: (page: IssuesAcrossPageData) => page.next_cursor,
     initialPageParam: undefined as string | undefined,
-    queryKey: ["issues-across", "open-rank"],
+    queryKey: openRankedIssuesKey,
     queryFn: ({ pageParam }) =>
       api.get(
         "/api/v2/issues",
@@ -184,14 +261,12 @@ export function IssuesAcrossPage(): ReactNode {
     staleTime: 0,
   });
   const { fetchNextPage } = issues;
-  const loadMore = useCallback(() => void fetchNextPage({ cancelRefetch: false }), [fetchNextPage]);
-  const rows = useMemo(() => {
-    const byKey = new Map<string, IssueSummary>();
-    for (const page of issues.data?.pages ?? []) {
-      for (const issue of page.items ?? []) byKey.set(issue.key, issue);
-    }
-    return [...byKey.values()];
-  }, [issues.data]);
+  const client = useQueryClient();
+  const { move, error: moveError, pending } = useRankMove("all", listMoveCache(client));
+  const loadMore = useCallback(() => {
+    if (!pending) void fetchNextPage({ cancelRefetch: false });
+  }, [fetchNextPage, pending]);
+  const rows = useMemo(() => distinctIssues(issues.data), [issues.data]);
   const total = issues.data?.pages.at(-1)?.total;
 
   return (
@@ -216,6 +291,8 @@ export function IssuesAcrossPage(): ReactNode {
           issues={rows}
           loadingMore={issues.isFetchingNextPage}
           moreError={issues.isFetchNextPageError ? issues.error : undefined}
+          move={move}
+          moveError={moveError}
           onLoadMore={loadMore}
           total={total}
         />

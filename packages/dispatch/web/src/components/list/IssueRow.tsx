@@ -1,5 +1,5 @@
 import type { Row } from "@tanstack/react-table";
-import type { ReactNode } from "react";
+import type { ComponentPropsWithoutRef, ReactNode } from "react";
 
 import type { IssueSummary } from "../../api/types";
 import { selectedCardBg } from "../../theme/classes";
@@ -29,6 +29,7 @@ export function IssueRow<TItem extends IssueRowItem>({
   moved,
   onStartNext,
   row,
+  rowProps,
 }: {
   /** Whether every issue of the listing is in, which Start next waits for (the issue table's
    *  `AllInContext`). */
@@ -43,6 +44,7 @@ export function IssueRow<TItem extends IssueRowItem>({
    *  (`rowActions`, `IssuesTable`) - which draws no cell for it. */
   onStartNext: ((key: string) => void) | undefined;
   row: Row<TItem>;
+  rowProps?: Pick<ComponentPropsWithoutRef<"tr">, "onMouseDown" | "onTouchStart" | "style">;
 }): ReactNode {
   const { issue, queue } = row.original;
   const changed = moved.has(issue.key);
@@ -57,6 +59,7 @@ export function IssueRow<TItem extends IssueRowItem>({
       data-moved={changed || undefined}
       ref={measure}
       tabIndex={-1}
+      {...rowProps}
     >
       <DataTableCells
         cellClass={(cell) => (row.depth > 0 && cell.column.id === "select" ? "pl-6" : "")}
