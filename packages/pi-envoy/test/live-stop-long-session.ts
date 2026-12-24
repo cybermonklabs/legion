@@ -128,10 +128,41 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
       loopTimer,
       loopTimerExtension(join(import.meta.dir, "loop-timer.ts"), blocksFile)
     );
+    const startedAt = performance.now();
     const session = await startLongSession(LONG_SESSION_STEPS, [loopTimer]);
+    const readyAt = performance.now();
+    console.error(`tester-timing startLongSession=${Math.round(readyAt - startedAt)}ms`);
+    const changes: string[] = [];
+    let polling = true;
+    let factAt = 0;
+    const poller = (async () => {
+      let last = "";
+      while (polling) {
+        const now = session.host.screen();
+        if (now !== last) {
+          const rows = now.split("\n");
+          const endRow = rows.findIndex((line) => line.includes(STORED_HISTORY_END));
+          const nonEmpty = rows.filter((line) => line.trim() !== "").length;
+          changes.push(`+${Math.round(performance.now() - readyAt)}ms rows=${rows.length} nonEmpty=${nonEmpty} endRow=${endRow} fact=${factAt === 0 ? "no" : "yes"}`);
+          last = now;
+        }
+        await Bun.sleep(10);
+      }
+    })();
     await session.observe("the terminal's draw of the stored history to reach its end", () =>
       session.host.screen().includes(STORED_HISTORY_END)
     );
+    factAt = performance.now();
+    const atFact = session.host.screen().split("\n");
+    const endAt = atFact.findIndex((line) => line.includes(STORED_HISTORY_END));
+    console.error(`tester-draw fact at +${Math.round(factAt - readyAt)}ms after ready; rows=${atFact.length}; endRow=${endAt}`);
+    console.error(`tester-draw rows after the end at the fact: ${JSON.stringify(atFact.slice(endAt).map((line) => line.slice(0, 90)))}`);
+    await Bun.sleep(3000);
+    polling = false;
+    await poller;
+    const after = session.host.screen().split("\n");
+    console.error(`tester-draw rows after the end 3 s later: ${JSON.stringify(after.slice(after.findIndex((line) => line.includes(STORED_HISTORY_END))).map((line) => line.slice(0, 90)))}`);
+    console.error(`tester-draw changes (${changes.length}): ${changes.join(" | ")}`);
     const sends: { readonly body: string; readonly id: Promise<string> }[] = [];
     const sendNow = (body: string) => {
       const id = session.send(body);
