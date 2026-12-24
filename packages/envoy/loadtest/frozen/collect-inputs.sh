@@ -3,8 +3,10 @@
 # (INPUTS_SOURCE, default /legion/scratch/tmp/i7290, the path relative to it) into inputs/<path>, so
 # that a commit of this directory runs the frozen set with nothing else of that tree; with no path,
 # every path inputs/SOURCES names, again. inputs/SOURCES keeps one line a file, "<path> <sha256 of the
-# source when collected> <sha256 of the copy>". The two differ only for make-clag.sh, whose one
-# scratch path, the legion-remote-test.sh it runs, is made the copy beside it in inputs/.
+# source when collected> <sha256 of the copy>". The two differ for make-clag.sh, whose one scratch
+# path, the legion-remote-test.sh it runs, is made the copy beside it in inputs/, and for
+# step2-m9/page/cpagefz.sh, whose copy runs the awaited-save inventory that its source does not, so
+# collecting it again drops that step.
 # An input with a committed source of record (record below, a blob of REPO_GIT) must be that file
 # byte for byte: a source that is not stops the run before anything is copied. --check copies
 # nothing and holds the inputs/ copies of those inputs to their records.

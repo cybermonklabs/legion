@@ -3,6 +3,13 @@
 # $RT_SECOND_ROOT. Adapted from INFRA-6776's lib.sh, corpus.sh, browser.sh, cbrowser.sh and
 # savepid.py (copies in ../jobs6776-copy/) and from cpage4b.sh, to INFRA-7290's names and specs.
 #
+# Before anything is built, the awaited-save inventory (the AwaitedSaveInventory block of
+# packages/dispatch/e2e/__tests__/awaited-saves.test.ts, run by package.json's test:harness) runs
+# once at the root: it fails for a write site of either issue page that the awaited-save table does
+# not name, so a Job whose table misses an act measures nothing. Its line names its result, its
+# test count, the frozen head and the measuring commit; the record (analyze/cpage.sh) reads no
+# c-page result of a Job without its PASS line.
+#
 # PostgreSQL is a cluster of this container's own (the browser image's PostgreSQL 18 with pgvector
 # and pg_textsearch, CI's settings, pg_stat_statements), so the statement log the first-save rule
 # reads (each statement with its backend pid) is in this pod.
@@ -15,6 +22,8 @@
 #
 # Inputs (the caller's preamble):
 #   HEAD_SHA, BASE_SHA
+#   FROZEN_HEAD  the frozen head that HEAD_SHA, the c-page harness (the measuring commit), is
+#                built on
 #   CTL_SERVER   lines "<name> <sha> <own|head>": a server control, the head's packages/envoy with
 #                that commit's changes laid over it; own gives it a template of its own
 #   CTL_WEB      lines "<name> <sha>": a web control, the head's web app with that commit's changes
@@ -35,7 +44,7 @@ fail() {
   echo "$P-FAILED $*"
   exit 1
 }
-: "${HEAD_SHA:?}" "${BASE_SHA:?}" "${PLAN:?}"
+: "${HEAD_SHA:?}" "${BASE_SHA:?}" "${FROZEN_HEAD:?}" "${PLAN:?}"
 case ${POOL_IDLE:=harness} in
   production) export DISPATCH_TEST_POOL_IDLE= ;;
   harness) ;;
@@ -61,6 +70,24 @@ say "TOOLS $(go version) bun $(bun --version) node $(node --version) $(postgres 
 say "CPUS nproc=$(nproc) cpu.max=$(cat /sys/fs/cgroup/cpu.max 2> /dev/null) $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2)"
 BASE_NEWEST=$(find "$BASE_ROOT/packages/envoy/internal/dispatch/store/migrations" -name '*.up.sql' -printf '%f\n' | sort | tail -1 | cut -d_ -f1)
 say "BASE_NEWEST $BASE_NEWEST"
+
+# ---- the awaited-save inventory ----------------------------------------------------------------
+(cd "$HEAD_ROOT" && bun install --frozen-lockfile) > "$W/bun-install.log" 2>&1 || {
+  tail -n 40 "$W/bun-install.log"
+  fail "bun install in $HEAD_ROOT"
+}
+(cd "$HEAD_ROOT/packages/dispatch" && bun run test:harness e2e/__tests__/awaited-saves.test.ts -t '^AwaitedSaveInventory ') \
+  > "$W/inventory.log" 2>&1
+inventory=$?
+passed=$(sed -nE 's/^ *([0-9]+) pass$/\1/p' "$W/inventory.log" | tail -n 1)
+failed=$(sed -nE 's/^ *([0-9]+) fail$/\1/p' "$W/inventory.log" | tail -n 1)
+if [ "$inventory" = 0 ] && [ "${passed:-0}" -gt 0 ]; then
+  say "AWAITED-SAVE-INVENTORY PASS $passed tests frozen_head=$FROZEN_HEAD measuring=$HEAD_SHA"
+else
+  say "AWAITED-SAVE-INVENTORY FAIL exit=$inventory passed=${passed:-none} failed=${failed:-none} frozen_head=$FROZEN_HEAD measuring=$HEAD_SHA"
+  grep -vE '^\s+at |^\s*$' "$W/inventory.log" | head -120 | cut -c1-600 | sed "s|^|$P-AWAITED-SAVE-INVENTORY-LOG \| |"
+  fail "the awaited-save inventory at $HEAD_SHA"
+fi
 
 # ---- PostgreSQL --------------------------------------------------------------------------------
 initdb -D "$W/pg" -U postgres --auth=trust -E UTF8 --locale-provider=icu --icu-locale=en-US --locale=C.UTF-8 --no-sync \

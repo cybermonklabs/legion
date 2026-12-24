@@ -3,12 +3,13 @@
 # v25cn, v25it, v25in, v25w10c, v25w10i) as fzsubmit.sh renders it, written to $OUT; creates
 # nothing. Its preamble is M9's (fz-M9-<line>.pre: the line's plan, made by prepare-H.py and
 # prepare-v25.sh) with HEAD_SHA set to CPAGE_HEAD (the c-page harness at the frozen head), BASE_SHA
-# to BASE, and each control's commit to the one CPAGE_CONTROLS names ("ctl<n> <commit>" lines).
+# to BASE, FROZEN_HEAD to HEAD, and each control's commit to the one CPAGE_CONTROLS names
+# ("ctl<n> <commit>" lines).
 # render/cpage.sh shard|ctl7 renders the queue's two Bazel lines: the first-drawing row in
 # e2e_full_shard_32 and control 7's query, as submit-hx-shard18.sh and ctl7-query-hx.sh do with DRY=1.
 set -euo pipefail
 line=${1:?usage: cpage.sh <line>|shard|ctl7}
-: "${OUT:?OUT names the Job file}" "${CPAGE_HEAD:?}" "${BASE:?}" "${CPAGE_CONTROLS:?CPAGE_CONTROLS names the control commits}" "${CPAGE_POOL_IDLE:?CPAGE_POOL_IDLE is production or harness}"
+: "${OUT:?OUT names the Job file}" "${HEAD:?}" "${CPAGE_HEAD:?}" "${BASE:?}" "${CPAGE_CONTROLS:?CPAGE_CONTROLS names the control commits}" "${CPAGE_POOL_IDLE:?CPAGE_POOL_IDLE is production or harness}"
 case $CPAGE_POOL_IDLE in production | harness) ;; *) echo "cpage.sh: CPAGE_POOL_IDLE is production or harness, not $CPAGE_POOL_IDLE" >&2; exit 1 ;; esac
 frozen=$(cd "$(dirname "$0")/.." && pwd)
 dir=${CPAGE_DIR:-$frozen/inputs/step2-m9/page}
@@ -51,6 +52,7 @@ awk -v head="$CPAGE_HEAD" -v base="$BASE" -v controls="$CPAGE_CONTROLS" '
   }' "$template" > "$pre"
 grep -q "^HEAD_SHA=$CPAGE_HEAD\$" "$pre" && grep -q "^BASE_SHA=$BASE\$" "$pre" || { echo "cpage.sh: $pre names no HEAD_SHA or BASE_SHA" >&2; exit 1; }
 echo "POOL_IDLE=$CPAGE_POOL_IDLE" >> "$pre"
+echo "FROZEN_HEAD=$HEAD" >> "$pre"
 bash -n "$dir/cpagefz.sh"
 payload=$(cat "$pre" "$dir/kept-settle.sh" "$dir/cpagefz.sh" | gzip -9 | base64 -w0)
 cmd="run=\$(mktemp) && echo $payload | base64 -d | gunzip > \"\$run\" && bash \"\$run\""
