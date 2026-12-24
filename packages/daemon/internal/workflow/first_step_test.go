@@ -281,3 +281,37 @@ func TestAnA2IssueWithNoPlanDoesNotCreateDefaultSteps(t *testing.T) {
 		t.Fatalf("the default path stored a plan or started a planner for %s: %+v", root.Key, standing.plan)
 	}
 }
+
+func TestFirstPhaseDoesNotTellAnA2ChildsParentItStartedLegacyWork(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"a1", "a2"} {
+		t.Run(mode, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRootIssue(t, pool, "LEGION-208", phase.Admitted, 1)
+			child := root
+			child.Key, child.Title, child.Rank, child.Parent = "LEGION-209", "child", "V", &root.Key
+			seedIssue(t, pool, child)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				_, err := record.PutEngineIssue(t.Context(), tx, record.EngineIssue{
+					IssueKey: child.Key, Project: child.Project, Status: "in_progress",
+					Mode: mode, ModeEpoch: 1, RunEpoch: 1, Revision: 1, AppliedEventSeq: 1,
+				})
+				return err
+			})
+			firstStep(t, pool, engine, child.Key)
+			var notices int
+			if err := pool.QueryRow(t.Context(), `select count(*) from outbox
+				where issue = $1 and kind = 'notice' and payload->>'kind' = 'child-status'`, child.Key).Scan(&notices); err != nil {
+				t.Fatal(err)
+			}
+			want := 0
+			if mode == "a1" {
+				want = 1
+			}
+			if notices != want {
+				t.Fatalf("first phase for the %s child wrote %d legacy child-start notices, want %d", mode, notices, want)
+			}
+		})
+	}
+}
