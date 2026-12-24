@@ -63,6 +63,7 @@ type bootConfig struct {
 	SignInDomain                  string
 	NATSDisabled                  bool
 	NATSReplicas                  int
+	MachineID                     string
 	TestHooksEnabled              bool
 	TestCutoverHoldDirectory      string
 	BlockIndexTestWake            bool

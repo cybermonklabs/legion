@@ -611,7 +611,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	}{
 		{"listener", natsgrant.Listener("m"), "", []string{"_INBOX.>"}},
 		{"listener host", natsgrant.ListenerHost("m"), "", []string{"_INBOX.>"}},
-		{"dispatch", natsgrant.Dispatch("m"), "", []string{"_INBOX.>"}},
+		{"dispatch", natsgrant.Dispatch("m"), natsgrant.DispatchOutboxInbox("m"), []string{"_INBOX.>"}},
 		{"host", natsgrant.Host("m"), "", []string{"_INBOX.>"}},
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
 		{"session pattern", natsgrant.SessionPattern(), "", nil},
@@ -650,7 +650,12 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 				"%s's prefix %q is not under the reply root %q", row.name, row.prefix, natsgrant.ReplyRoot)
 			require.True(t, natsserver.SubjectMatchesFilter(reply, export),
 				"the reply root's export %s does not reach %s's reply %q", export, row.name, reply)
-			require.True(t, subscribes(t, row.grant, subscription),
+			plain := row.grant
+			plain.Subscribe = nil
+			for _, entry := range row.grant.Subscribe {
+				plain.Subscribe = append(plain.Subscribe, strings.Fields(entry)[0])
+			}
+			require.True(t, subscribes(t, plain, subscription),
 				"%s's grant does not admit its own inbox's subscription %q", row.name, subscription)
 		})
 	}

@@ -50,7 +50,7 @@ func TestAnAcknowledgedSendIsObservedInTheSendHistogram(t *testing.T) {
 	defer cancel()
 	registry := metrics.New()
 	startup := startupState{
-		ctx: ctx, boot: bootConfig{OutboxLaneWindow: 200}, natsClient: client,
+		ctx: ctx, boot: bootConfig{OutboxLaneWindow: 200}, outboxClient: &outboxConnection{Client: client, changed: make(chan struct{})},
 		database: database, broker: events.NewBroker(), met: registry, serving: make(chan struct{}),
 	}
 	startup.startOutbox(startup.openOutboxPools())

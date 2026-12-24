@@ -26,6 +26,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 
 	boot, env, envoyConfig := state.boot, state.env, state.envoyConfig
 	var natsClient *bus.Client
+	var outboxClient *outboxConnection
 	var presence *streamPresence
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
@@ -46,9 +47,24 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			natsClient.Close()
 			state.exitBoot()
 		}
-		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
 		presence = newStreamPresence(streamState)
 		go presence.follow(state.ctx, natsClient, clk, logger)
+		outboxClient, err = dialOutbox(envoyConfig.Envoy.NatsURLs, env.lookup, boot.MachineID)
+		if err != nil {
+			slog.Error("dispatch: connect the outbox's NATS connection", "error", err)
+			natsClient.Close()
+			state.exitBoot()
+		}
+		go outboxClient.watch(state.ctx, clk)
+		closeNATS = func() {
+			outboxClosed := make(chan struct{})
+			go func() {
+				defer close(outboxClosed)
+				closeNATSOnExit(clk, "outbox", outboxClient.Close)
+			}()
+			closeNATSOnExit(clk, "publisher", natsClient.Close)
+			<-outboxClosed
+		}
 	}
 
 	if _, err := startPprof(state.ctx, boot.PprofAddr); err != nil {
@@ -85,6 +101,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 	state.natsClient = natsClient
+	state.outboxClient = outboxClient
 	state.presence = presence
 	state.agentStream = agentStream
 	state.agentPublisher = agentPublisher

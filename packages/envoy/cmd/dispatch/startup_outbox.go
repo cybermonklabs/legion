@@ -33,7 +33,7 @@ func (startup *startupState) openOutboxPools() *store.Pool {
 }
 
 func (startup *startupState) startOutbox(outboxPool *store.Pool) {
-	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
+	ctx, outboxClient, database := startup.ctx, startup.outboxClient, startup.database
 	broker, met := startup.broker, startup.met
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
@@ -47,13 +47,15 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"envoy_dispatch_outbox_windows_total",
 		"Runs of one lane's topic publishes the outbox handed to a JetStream fast batch, by outcome: batch (the batch covered the run whole), stopped (the batch stopped or went unanswered part-way, some of it sent) or one_at_a_time (none of it sent: the stream or its server takes no fast batch, or a refusal came before the first send)",
 	)
-	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
+	deps := outbox.Deps{Store: &store.Store{Pool: outboxPool}}
 	deps.Broker, deps.Listen = broker, database.Pool.Listener
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
 	deps.LaneWindow = startup.boot.OutboxLaneWindow
-	if natsClient != nil {
-		deps.Publisher = natsClient
-		deps.KeptLanes = natsClient
+	if outboxClient != nil {
+		holders := roles.NewBuckets(outboxClient.Client, startup.boot.RoleHolderWindows)
+		deps.RoleClaims, deps.Sessions = holders, holders
+		deps.Publisher = outboxClient
+		deps.KeptLanes = outboxClient
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
@@ -61,10 +63,10 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.Windows = outboxWindows
 		sends := met.NewHistogram("envoy_dispatch_outbox_send_seconds",
 			"Seconds from each acknowledged send's hand-off to NATS to its answer, a fast batch's first message and its commit each one send", outboxSendBuckets)
-		natsClient.ObserveAcknowledgedSends(func(d time.Duration) { sends.Observe(d.Seconds()) })
+		outboxClient.ObserveAcknowledgedSends(func(d time.Duration) { sends.Observe(d.Seconds()) })
 	}
 	running := outbox.New(deps)
-	if natsClient != nil {
+	if outboxClient != nil {
 		startup.outboxPublisher = running
 	}
 	stopped := make(chan struct{})

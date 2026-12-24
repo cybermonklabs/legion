@@ -698,6 +698,19 @@ func DispatchReservedDurables() []string {
 	return append(DispatchDurables(), bus.DispatchCIDurable, bus.DispatchMergeBotRunnerDurable)
 }
 
+// DispatchOutboxInbox is the inbox prefix of the one connection envoy-dispatch's outbox sends on,
+// for the Dispatch whose user holds Dispatch(machineID) (cmd/dispatch's dispatch-outbox client,
+// bus.WithInboxPrefix), so every answer its sends wait for arrives under it: the stream's
+// acknowledgement of each topic send and role forward, a fast batch's flow acknowledgements and
+// commit, and the answers to that connection's JetStream API calls. It is Dispatch's reply prefix,
+// ReplyRoot.dispatch.<machine id in the listener's spelling>, then the token outbox, which no
+// session reply takes. So it lies outside _INBOX., where a session's grant publishes, and only
+// Dispatch's own grant names a subject under it: no session can answer there in place of the
+// stream.
+func DispatchOutboxInbox(machineID string) string {
+	return ReplyRoot + ".dispatch." + bus.ListenerSpelling(machineID) + ".outbox"
+}
+
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
 // beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
 // Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener
@@ -719,7 +732,14 @@ func DispatchReservedDurables() []string {
 // envoy-dispatch's own start owns no stream. This user reads no consumer but Dispatch's durables and
 // its listener's, so that start is refused the read of the first other consumer it lists, and
 // returns the refusal.
-// Subscribe: every session's agent stream frames, and the document-room subjects.
+// Subscribe: every session's agent stream frames, the document-room subjects, and Dispatch's reply
+// prefix, ReplyRoot.dispatch.<machine id in the listener's spelling>.>, under which its outbox
+// connection takes its inbox (DispatchOutboxInbox).
+//
+// The infra that gives envoy-dispatch its machine id and the broker and hubs that serve that
+// subscribe reach a stack before or with a Dispatch release whose outbox connection takes
+// DispatchOutboxInbox: under a grant without it the server refuses that connection's
+// subscriptions, and that Dispatch reports itself not ready and its outbox sends nothing.
 //
 // Dispatch's CI intake creates dispatch-ci itself with action create (bus.Client.CreateCIDurable).
 // The create of several filter subjects uses no filter token in its subject. The intake never
@@ -795,9 +815,10 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+	replies := ReplyRoot + ".dispatch." + bus.ListenerSpelling(machineID) + ".>"
 	return Permissions{
 		Publish:     publish,
-		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
+		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", replies),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	}
 }
@@ -1391,9 +1412,10 @@ func declaredConsumerCalls(store topology.Store) []string {
 // a prefix for each client: a push or ordered consumer's deliveries and a stream's republish are
 // published inside JetStream's account and reach a client only through a subject that account
 // exports. A request's reply needs no export, since it comes back through the service import's
-// response mapping. The operator's prefix (OperatorInbox) and the measurement job's moved one
-// (MeasureInbox) are under it. The listener, Dispatch and the Legion daemon still use nats.go's
-// _INBOX. (Listener, ListenerHost, Host, Dispatch and Daemon subscribe _INBOX.>), and the edge
+// response mapping. The operator's prefix (OperatorInbox), the measurement job's moved one
+// (MeasureInbox) and that of Dispatch's outbox connection (DispatchOutboxInbox) are under it. The
+// listener, Dispatch's other connections and the Legion daemon still use nats.go's _INBOX.
+// (Listener, ListenerHost, Host, Dispatch and Daemon subscribe _INBOX.>), and the edge
 // listener its own machine's prefix, _INBOX_envoy_edge_<machine id> (EdgeInboxPrefix), the
 // machine id in the listener's spelling (bus.ListenerSpelling): a dotted id is one token, each dot
 // as %2E. Until each moves under the root, such a render exports those prefixes as well: _INBOX.>

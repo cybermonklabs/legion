@@ -26,6 +26,7 @@ const notificationStreamName = bus.Stream
 
 type natsHealth struct {
 	client   *bus.Client
+	outbox   *outboxConnection
 	presence *streamPresence
 }
 
@@ -49,7 +50,7 @@ func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metr
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads))
-	readyzPath.HandleFunc(mux, readyzHandler(database, release))
+	readyzPath.HandleFunc(mux, readyzHandler(database, release, nats.outbox))
 	livezPath.HandleFunc(mux, livez)
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)
@@ -194,6 +195,16 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			connected := nats.client.Connected()
 			natsOK = &connected
 		}
+		var outboxOK *bool
+		var outboxRefused *string
+		if nats.outbox != nil {
+			connected := nats.outbox.Client.Connected()
+			outboxOK = &connected
+			if err := nats.outbox.refusal(); err != nil {
+				refusal := err.Error()
+				outboxRefused = &refusal
+			}
+		}
 		var signInOK, serviceTokensOK *bool
 		if issuers.signIn != nil {
 			discovered := issuers.signIn.Discovered()
@@ -222,6 +233,8 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			OK              bool               `json:"ok"`
 			DB              bool               `json:"db"`
 			NATS            *bool              `json:"nats"`
+			OutboxNATS      *bool              `json:"outbox_nats"`
+			OutboxRefused   *string            `json:"outbox_inbox_refused"`
 			MissingStreams  []string           `json:"missing_streams"`
 			Files           *bool              `json:"files"`
 			SignIn          *bool              `json:"signin"`
@@ -235,7 +248,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			// kept for one release: decisions-step
 			DecisionsStepOwed *int64 `json:"decisions_step_owed,omitempty"`
 		}{
-			OK: ok, DB: databaseOK, NATS: natsOK, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
+			OK: ok, DB: databaseOK, NATS: natsOK, OutboxNATS: outboxOK, OutboxRefused: outboxRefused, MissingStreams: missingStreams, Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
 			// kept for one release: decisions-step

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/weborigin"
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -107,6 +108,14 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid(outboxLaneWindowSetting, err)
 	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
 	problems.invalid(bus.ReplicasEnvVar, err)
+	boot.MachineID = strings.TrimSpace(env.get(machineIDSetting))
+	switch {
+	case boot.NATSDisabled:
+	case boot.MachineID == "":
+		problems.add(machineIDSetting, "required", errors.New(machineIDSetting+" is required while NATS is on: it is the machine id that keys Dispatch's NATS grant, under which the outbox's connection takes its inbox"))
+	case !natsgrant.MachineIDToken(boot.MachineID):
+		problems.invalid(machineIDSetting, errors.New(machineIDSetting+" holds a wildcard, a space or a control character, so it names no machine a NATS grant is built for"))
+	}
 	if problems.stop() {
 		return boot
 	}
