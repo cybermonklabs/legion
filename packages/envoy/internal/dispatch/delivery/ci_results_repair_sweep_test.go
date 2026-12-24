@@ -1,7 +1,10 @@
 package delivery
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,6 +141,83 @@ func TestAPassListsAtMostCIResultsPagesPerPassPages(t *testing.T) {
 	floor := start.Add(ReconcileInterval - CIResultsSweepReach)
 	if next := runs.windows(asked); len(next) == 0 || !next[0].since.After(floor) {
 		t.Fatalf("the second pass asked for %v, want windows from where the first pass's sweep stopped, after %s", next, floor)
+	}
+}
+
+// listingsOf counts the requests that listed the runs of workflow file of repository.
+func listingsOf(h *harness, repository, file string) int {
+	want := "/repos/" + repository + "/actions/workflows/.github/workflows/" + file + "/runs"
+	listed := 0
+	for _, request := range h.github.received() {
+		escaped, _, _ := strings.Cut(request.url, "?")
+		if path, err := url.PathUnescape(escaped); err == nil && strings.EqualFold(path, want) {
+			listed++
+		}
+	}
+	return listed
+}
+
+// TestEveryRepositoryIsListedThoughThePageCapEndsEachPass: with more default repositories than
+// CIResultsPagesPerPass pages reach in one pass, each pass starts at the repository after the one
+// where the last pass stopped, so a repository late in the order is listed again within a few
+// passes rather than never.
+func TestEveryRepositoryIsListedThoughThePageCapEndsEachPass(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	start := time.Now().UTC().Truncate(time.Second)
+	advance := h.clockAt(start)
+	newCIResultsRuns(t, h)
+	repositories := []string{rowRepository}
+	for i := 1; i <= 11; i++ {
+		name := fmt.Sprintf("acme/r%02d", i)
+		h.github.setRepository(name, name, int64(5000+i))
+		h.projectDefault(name)
+		repositories = append(repositories, name)
+	}
+
+	for pass := range 6 {
+		if pass > 0 {
+			advance(ReconcileInterval)
+		}
+		h.pass()
+	}
+	for _, repository := range repositories {
+		if listed := listingsOf(h, repository, "ci-results.yaml"); listed < 3 {
+			t.Errorf("six passes listed the ci-results.yaml runs of %s %d times, want at least 3: its recent listing and later ones", repository, listed)
+		}
+	}
+}
+
+// TestAWorkflowListingAnswered404IsSkippedForCIResultsMissingWorkflowWait: a repository without a
+// CI-results workflow answers 404 to its listing, and a pass asks for that listing again only once
+// CIResultsMissingWorkflowWait has passed, so a repository that adds the workflow is listed again
+// within that time.
+func TestAWorkflowListingAnswered404IsSkippedForCIResultsMissingWorkflowWait(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	start := time.Now().UTC().Truncate(time.Second)
+	advance := h.clockAt(start)
+	newCIResultsRuns(t, h)
+	push := "/repos/" + rowRepository + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs"
+	h.github.answerStatus(push, http.StatusNotFound)
+
+	h.pass()
+	if listed := listingsOf(h, rowRepository, "ci-results-push.yaml"); listed != 1 {
+		t.Fatalf("the first pass listed ci-results-push.yaml %d times, want 1: its 404 makes the sweep skip it", listed)
+	}
+	advance(ReconcileInterval)
+	h.pass()
+	if listed := listingsOf(h, rowRepository, "ci-results-push.yaml"); listed != 1 {
+		t.Fatalf("two passes listed ci-results-push.yaml %d times, want 1", listed)
+	}
+	if listed := listingsOf(h, rowRepository, "ci-results.yaml"); listed < 2 {
+		t.Fatalf("two passes listed ci-results.yaml %d times, want at least 2: only the 404 listing is skipped", listed)
+	}
+	h.github.answerStatus(push, 0)
+	advance(CIResultsMissingWorkflowWait)
+	h.pass()
+	if listed := listingsOf(h, rowRepository, "ci-results-push.yaml"); listed < 2 {
+		t.Fatalf("a pass %s after the 404 listed ci-results-push.yaml %d times in all, want it listed again", CIResultsMissingWorkflowWait, listed)
 	}
 }
 

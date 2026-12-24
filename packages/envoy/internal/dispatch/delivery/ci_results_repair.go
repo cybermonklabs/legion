@@ -76,8 +76,19 @@ const CIResultsReadsPerPass = 100
 // a pass would otherwise spend its whole share of the pass's bound on listing pages; with the cap,
 // the delivery reconcile's passes spend at most 12 times this an hour on listings. The pages the cap
 // leaves are the next pass's: a sweep goes on from its own position, and the watermark from the
-// last window the pass finished.
+// last window the pass finished. A pass the cap ends makes the next pass start at the repository
+// after the last one it listed, so every default repository is listed within as many passes as
+// there are default repositories.
 const CIResultsPagesPerPass = 20
+
+// CIResultsMissingWorkflowWait is how long a pass leaves a repository's listing of one CI-results
+// workflow unasked after GitHub answered it 404, the workflow or the App's installation missing
+// from the repository. A repository that adds the workflow is listed again within it. Its runs'
+// workflow_run events still reach the intake meanwhile, and the sweep, which reaches back
+// CIResultsSweepReach, lists any run the repair should read once the wait ends. An hour is the
+// period at which a pass already checks which default repositories the App is missing from
+// (AppCheckInterval).
+const CIResultsMissingWorkflowWait = time.Hour
 
 // CIResultsSweepInterval is how often a listing sweeps, starting at CIResultsSweepReach ago rather
 // than at its watermark (readRunsOf): a re-run of a run keeps the run's creation time, so a later
