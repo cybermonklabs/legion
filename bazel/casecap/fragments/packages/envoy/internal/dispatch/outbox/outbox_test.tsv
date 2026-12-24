@@ -57,7 +57,6 @@
 ["TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions"]	300
 ["TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce"]	300
 ["TestAPublishFailureThatEndsTheAttemptIsCountedOnce"]	300
-["TestAPublishedEventIsWrittenOnce"]	300
 ["TestARecordFromAProcessThatLostTheHoldWritesNoBackOff"]	300
 ["TestARecordOfAKeptDeliverysEndIsPrunedOnceItIsPastItsRetention"]	300
 ["TestARecordShapedEventOfAnotherTypeIsNotARecord"]	300
