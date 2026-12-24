@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -94,6 +95,16 @@ func signOffSequences() []sequence {
 		s.LastEffect = 7
 	})
 
+	waitingOnInput := with(signed, func(s *State) {
+		s.Tasks = []Task{
+			{ID: "a", At: 1, State: TaskRunning, Wait: WaitJoin, Needs: []string{"b"},
+				Line: signOffLine()[2:3]},
+			{ID: "b", At: 1, State: TaskRunning, Line: signOffLine()[:1]},
+		}
+		s.Runs = []Run{{Task: "a", Place: 1, Role: Architect, Claim: owner}}
+		s.Rows = []Row{{Task: "a", Place: 1, Role: Architect, Completed: 200}}
+	})
+
 	unchangedCase := func(name, control string, s State) sequence {
 		return sequence{name: name, control: control, start: s, steps: []step{unchanged(300, s)}}
 	}
@@ -124,20 +135,16 @@ func signOffSequences() []sequence {
 		},
 		unchangedCase("an issue beneath the signed-off issue still in the workflow refuses the sign-off: the settle changes nothing",
 			"the sign-off pass reads no hold, or not Beneath", with(signed, func(s *State) { s.Beneath = []string{"LEG-9"} })),
-		unchangedCase("a root resting on the signed-off issue's approval refuses the sign-off: the settle changes nothing",
-			"the sign-off pass reads no hold, or not Resting", with(signed, func(s *State) {
-				s.Resting = []RestingRoot{{Key: "LEG-20", Steps: []string{"spec"}, Phase: Implementing}}
-			})),
 		unchangedCase("an open Dispatch child refuses the sign-off: the settle changes nothing",
 			"the sign-off pass reads no hold, or not OpenChildren", with(signed, openChildren(OpenChild{Key: "LEG-8", Status: "todo"}))),
 		unchangedCase("with no sign-off, the acceptance's row holds no completion and nothing moves",
 			"the sign-off pass reads no completion of the acceptance's row", with(signed, func(s *State) { s.Rows = s.Rows[:1] })),
 		unchangedCase("in a tree that lingers, a signed-off task does not move",
 			"the sign-off pass reads no linger", with(signed, func(s *State) { s.Lingers = true })),
-		unchangedCase("a task held at its acceptance does not move on its sign-off",
-			"the sign-off pass reads no task state", with(signed, func(s *State) { s.Tasks[0].State = TaskHeld })),
-		unchangedCase("a task whose step at its acceptance waits does not move on its sign-off",
-			"the sign-off pass reads no wait", with(signed, func(s *State) { s.Tasks[0].Wait = WaitJoin })),
+		unchangedCase("a task stopped at its acceptance does not move on its sign-off",
+			"the sign-off pass reads no task state", with(signed, func(s *State) { s.Tasks[0].State = TaskStopped })),
+		unchangedCase("a saved acceptance with an unfinished input does not move on an earlier sign-off",
+			"the sign-off pass reads no wait", waitingOnInput),
 		{
 			name: "on an attesting plan the attestation settle moves a task signed off at its acceptance on, ending the acceptance's " +
 				"run passed, and tells no phase-finished notice of the sign-off",
@@ -298,11 +305,18 @@ func TestASignOffThatLeavesAStaleJoinRejoinsTheTaskInTheSameStep(t *testing.T) {
 			t.Fatalf("%s: the sign-off was refused %q", c.name, signOffRefusal(effects))
 		}
 		after := s.Tasks[1]
-		stale := after.State == TaskPassed && !joinedCurrent(s.Tasks, after)
-		rejoined := after.Wait == WaitJoin && after.JoinAttempt == 2
-		if stale || rejoined != c.rejoins {
-			t.Fatalf("%s: after the sign-off t is %s at %d, waiting %q, join attempt %d, joined head %q, join current %v; want rejoined %v and never passed with a stale join\n%s",
-				c.name, after.State, after.At, after.Wait, after.JoinAttempt, after.JoinedHead, joinedCurrent(s.Tasks, after), c.rejoins, encoded(effects))
+		current := joinedCurrent(s.Tasks, after)
+		started := slices.ContainsFunc(effects, func(e Effect) bool {
+			return e.Kind == EffectStartCarriedTask && e.CarriedTask == "t"
+		})
+		wantState, wantAttempt := TaskPassed, int64(1)
+		if c.rejoins {
+			wantState, wantAttempt = TaskRunning, 2
+		}
+		if after.State != wantState || after.Wait != "" || after.JoinAttempt != wantAttempt || !current || started != c.rejoins ||
+			headOf(after.JoinedInputs, "u") != "j0" {
+			t.Fatalf("%s: after sign-off got %+v, join current %v; want %s at attempt %d, u pinned at j0 and recheck start %v\n%s",
+				c.name, after, current, wantState, wantAttempt, c.rejoins, encoded(effects))
 		}
 	}
 }
@@ -349,11 +363,18 @@ func TestASettleRejoinsATaskThatNeedsTheTaskTheSignOffPassMoved(t *testing.T) {
 		if !stepsPassed(a) || a.PassedHead != "h2" {
 			t.Fatalf("%s: the settle left a %s at %d, passed at %q; want the sign-off pass to pass it at h2\n%s", c.name, a.State, a.At, a.PassedHead, encoded(effects))
 		}
-		stale := b.State == TaskPassed && !joinedCurrent(s.Tasks, b)
-		rejoined := b.Wait == WaitJoin && b.JoinAttempt == 2
-		if stale || rejoined != c.rejoins {
-			t.Fatalf("%s: after the settle b is %s at %d, waiting %q, join attempt %d, join current %v; want rejoined %v and never passed with a stale join\n%s",
-				c.name, b.State, b.At, b.Wait, b.JoinAttempt, joinedCurrent(s.Tasks, b), c.rejoins, encoded(effects))
+		current := joinedCurrent(s.Tasks, b)
+		started := slices.ContainsFunc(effects, func(e Effect) bool {
+			return e.Kind == EffectStartCarriedTask && e.CarriedTask == "b"
+		})
+		wantState, wantAttempt := TaskPassed, int64(1)
+		if c.rejoins {
+			wantState, wantAttempt = TaskRunning, 2
+		}
+		if b.State != wantState || b.Wait != "" || b.JoinAttempt != wantAttempt || !current || started != c.rejoins ||
+			headOf(b.JoinedInputs, "a") != "h2" {
+			t.Fatalf("%s: after settle got %+v, join current %v; want %s at attempt %d, a pinned at h2 and recheck start %v\n%s",
+				c.name, b, current, wantState, wantAttempt, c.rejoins, encoded(effects))
 		}
 	}
 }

@@ -923,6 +923,66 @@ test("a plan role's completion sends its verdict and the commit it stands on, an
   });
 });
 
+test("a custom check without a pull request can report the input head without its task copy", async () => {
+  const head = "a".repeat(40);
+  const report = JSON.stringify({ head, summary: "Checked the recorded input." });
+  for (const mode of [
+    "no pull request",
+    "pull request arrived during the check",
+    "prepared copy",
+  ]) {
+    const prepared = mode === "prepared copy";
+    const { ops, posted } = runtime(
+      checker,
+      stateAtPhase("step", {
+        tasks: [
+          {
+            id: "b",
+            state: "running",
+            phase: "step",
+            role: "checker",
+            claim: checker.claimToken,
+            branch: "legion/LEGION-208.b",
+            ...(mode === "no pull request"
+              ? {}
+              : { pullRequest: { repo: "acme/widgets", number: 7 } }),
+          },
+        ],
+      }),
+      { completionPhases: { [checker.claimToken]: "step" } }
+    );
+    const standing = "b".repeat(40);
+    const pane: PhaseOpRuntime = {
+      ...ops,
+      handoffReport: (issue, role, given) =>
+        findHandoffReport({
+          ...issue,
+          role,
+          env: ops.env ?? {},
+          jj: async () => {
+            if (!prepared) throw new Error("the read-only task copy was not created");
+            return standing;
+          },
+          ...(given === undefined ? {} : { report: given }),
+        }),
+    };
+    await expect(
+      executePhaseOp(pane, {
+        op: "handoff_complete",
+        summary: "Checked.",
+        verdict: "pass",
+        ...(prepared ? {} : { report }),
+      })
+    ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+    expect(posted.at(-1)).toEqual({
+      grantId: "grant-for-one-command",
+      summary: "Checked.",
+      verdict: "pass",
+      commit: prepared ? standing : head,
+    });
+  }
+});
+
 test("request_backward_move sends return_to as returnTo", async () => {
   const { ops, routes, posted } = runtime(checker, stateAtPhase("step"));
   await expect(
@@ -2234,16 +2294,10 @@ test("a failed claim carries its cause", async () => {
     record: Record<string, unknown>;
   };
   expect(answered.record).toEqual(golden.issues["LEGION-210"]);
-  const held = answered.record as {
-    heldFrom?: string;
-    holdReason?: string;
+  const issue = answered.record as {
     workers: Record<string, { claim: { failure?: Record<string, unknown> } }>;
   };
-  expect(held.workers.implementer?.claim.failure).toEqual(failure);
-  expect({ heldFrom: held.heldFrom, holdReason: held.holdReason }).toEqual({
-    heldFrom: "implementing",
-    holdReason: "escalated",
-  });
+  expect(issue.workers.implementer?.claim.failure).toEqual(failure);
 
   const state = await ops.daemon.state(ops.claim);
   expect(state.issues["LEGION-210"] as unknown).toEqual(golden.issues["LEGION-210"]);

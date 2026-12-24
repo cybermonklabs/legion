@@ -27,7 +27,8 @@ order by started_at;
 
 ### Define completion and recovery
 
-Define shows the meaning in the popover as the model writes it. The popover shows the saved definition or the reason for failure when the model finishes.
+Define shows the meaning in the popover as the model writes it.
+The popover shows the saved definition or the reason for failure when the model finishes.
 The page waits up to 145 s and sends no further requests for the Define after it ends.
 A second press of the same words in the same place and document version joins the Define still pending instead of sending another write.
 
@@ -35,17 +36,32 @@ A `5xx` carrying Dispatch's `INTERNAL` or `DEFINE_NO_MODEL` code ends the Define
 An unknown or uncoded proxy `5xx` does not establish that Dispatch refused the Define: its process may have committed the definition before its answer was lost.
 After such an answer, a send that got no answer, a `408`, a `429` or a `409 KEY_IN_FLIGHT`, the page sends the Define again under the same `Idempotency-Key`, within the original page bound.
 
-The server allows 150 s from the start of the request. This includes the initial reads and transaction and any model attempts. A test process can shorten the bound with `DISPATCH_TEST_DEFINE_BOUND`.
-If the first transaction exceeds the time left, PostgreSQL stops its statement and the transaction rolls back. The model does not run unless this transaction commits.
+The server allows 150 s from the start of the request.
+This includes the initial reads and transaction and any model attempts.
+A test process can shorten the bound with `DISPATCH_TEST_DEFINE_BOUND`.
+If the first transaction exceeds the time left, PostgreSQL stops its statement and the transaction rolls back.
+The model does not run unless this transaction commits.
 
-`POST /definitions` answers `201` with the saved request in state `defining`. Its transaction stores the definition, its use, and the idempotency key's recovery point together.
-`GET /definitions/{id}/stream` sends the draft as it changes. Only the requester can read it, and only while they can still read the subject. Dispatch stops sending drafts if access ends or the document that holds the words is deleted. The same check applies to the result and the list of definitions.
-The page clears the old draft and reconnects if the stream drops. After an end or five quiet seconds, it also checks `GET /definitions/{id}` for `defined` or `failed`. It retries temporary errors without closing the live stream. A read from an older server without a state cannot finish a request that was already pending.
+`POST /definitions` answers `201` with the saved request in state `defining`.
+Its transaction stores the definition, its use, and the idempotency key's recovery point together.
+`GET /definitions/{id}/stream` sends the draft as it changes.
+Only the requester can read it, and only while they can still read the subject.
+Dispatch stops sending drafts if access ends or the document that holds the words is deleted.
+The same check applies to the result and the list of definitions.
+The page clears the old draft and reconnects if the stream drops.
+After an end or five quiet seconds, it also checks `GET /definitions/{id}` for `defined` or `failed`.
+It retries temporary errors without closing the live stream.
+A read from an older server without a state cannot finish a request that was already pending.
 
-A keyed repeat reads the same definition. It does not create a second row or use. A repeat, the stream, or the delivery sweep can claim a stopped run and start a new attempt.
-A worker's claim expires after 15 s without a heartbeat. The worker can no longer change the definition once a new worker claims it.
+A keyed repeat reads the same definition.
+It does not create a second row or use.
+A repeat, the stream, or the delivery sweep can claim a stopped run and start a new attempt.
+A worker's claim expires after 15 s without a heartbeat.
+The worker can no longer change the definition once a new worker claims it.
 Before it sends another model call, the worker checks that the person can still read the subject and that it is in the same project.
-The model worker and the delivery sweep use the same claim before sending a side question. Only its owner settles the send. If the process stops, the claim expires and a later worker can retry with the same delivery key.
+The model worker and the delivery sweep use the same claim before sending a side question.
+Only its owner settles the send.
+If the process stops, the claim expires and a later worker can retry with the same delivery key.
 After three stopped attempts, or when less than 30 s remains at recovery, the result is `the definition did not finish`.
 
 A model call that ends with a provider error status gives the failure `the model gave no definition: the model's provider answered <status> <words>`, such as `429 Too Many Requests` or `500 Internal Server Error`: the final status's number and its HTTP words, and never the provider's own text, which can hold its address or a credential.
