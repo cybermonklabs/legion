@@ -189,7 +189,7 @@ import {
 } from "../test/stand-in-host";
 
 useExtensionHarness();
-restoreEnvironment(["ENVOY_ASK_NUDGE"]);
+restoreEnvironment(["ENVOY_ASK_NUDGE", "LEGION_SESSION_ATTEMPT"]);
 beforeEach(() => {
   delete process.env.ENVOY_ASK_NUDGE;
 });
@@ -25364,6 +25364,104 @@ describe("envoy OMP extension", () => {
         .map((published) => new TextDecoder().decode(published.data))
     ).toContain("received");
   });
+
+  for (const local of ["replacement", "missing"] as const) {
+    test(`fences stale engine turns on a reused transcript (${local})`, async () => {
+      const retired = "00000000-0000-4000-8000-000000000012";
+      const replacement = "00000000-0000-4000-8000-000000000013";
+      if (local === "replacement") process.env.LEGION_SESSION_ATTEMPT = replacement;
+      else delete process.env.LEGION_SESSION_ATTEMPT;
+      const session = "ses_reused_engine_transcript";
+      const subject = `notifications.agent.${session}`;
+      const daemon = "legion-daemon:TEST";
+      const firstText = "Begin the work described under Your work in your session instructions.";
+      const wakeText = "Your wait ended. Read your work record in Dispatch.";
+      const { agent, context, fixture } = await bootDirectSession(`engine-turn-fence-${local}`, {
+        sessionID: session,
+        idle: () => true,
+      });
+      const direct = (
+        id: string,
+        key: string,
+        summary: string,
+        sender = daemon,
+        recipient = session
+      ) => {
+        agent.push(
+          JSON.stringify({
+            event_id: id,
+            source: "agent",
+            source_session: sender,
+            source_event_id: `sent-${id}`,
+            topic: subject,
+            dedupe_key: `agent.${recipient}.${key}`,
+            issued_at: 1,
+            payload_summary: summary,
+            trace_id: `trace-${id}`,
+          }),
+          `_INBOX.${id}`
+        );
+      };
+      direct("stale-first", `engine-first-turn:${retired}`, firstText);
+      direct("stale-wake", `engine-wait:${retired}:after:report`, wakeText);
+      direct("matching-first", `engine-first-turn:${replacement}`, firstText);
+      direct("matching-wake", `engine-wait:${replacement}:after:report`, wakeText);
+      direct(
+        "peer",
+        `engine-wait:${retired}:after:report`,
+        "the peer's direct message",
+        "ses_peer"
+      );
+      direct(
+        "lookalike",
+        `engine-first-turn:${retired}`,
+        "a sender with a similar name",
+        "legion-daemon:TEST:peer"
+      );
+      direct("other-key", `engine-first-turn:${retired}`, "a different key", daemon, "ses_other");
+      direct("ordinary", "daemon-note", "the ordinary message after all engine turns");
+      await until("the ordinary message after the engine turns", () =>
+        fixture.messages.some((message) =>
+          message.includes("the ordinary message after all engine turns")
+        )
+      );
+
+      const cards = fixture.deliveries
+        .map(({ options, ...card }) => ({ message: { role: "custom", ...card }, options }))
+        .filter(({ message }) => writtenCardIdentity(message) !== undefined);
+      const accepted = [
+        ...(local === "replacement" ? ["matching-first", "matching-wake"] : []),
+        "peer",
+        "lookalike",
+        "other-key",
+        "ordinary",
+      ];
+      const settledWithoutWriting = natsState.published
+        .filter(({ data }) => new TextDecoder().decode(data) === "done")
+        .map(({ subject }) => subject);
+      for (const { message } of cards) {
+        await fixture.handlers.get("message_end")?.({ message }, context);
+      }
+      const recorded = fixture.entries
+        .filter((entry) => entry.customType === REPLAY_DELIVERED_ENTRY)
+        .map((entry) => entry.data);
+      expect(recorded).toContainEqual(expect.objectContaining({ event_id: "ordinary" }));
+      expect(cards.map(({ message }) => writtenCardIdentity(message)?.event_id)).toEqual(accepted);
+      expect(fixture.userMessages).toEqual([]);
+      const skipped =
+        local === "replacement"
+          ? ["stale-first", "stale-wake"]
+          : ["stale-first", "stale-wake", "matching-first", "matching-wake"];
+      for (const id of skipped) expect(settledWithoutWriting).toContain(`_INBOX.${id}`);
+      expect(recorded).toEqual(accepted.map((id) => expect.objectContaining({ event_id: id })));
+      if (local === "replacement") {
+        expect(cards[0]?.message.content).toContain(firstText);
+        expect(cards[1]?.message.content).toContain(wakeText);
+        expect(cards[0]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
+        expect(cards[1]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
+      }
+    });
+  }
 
   test("injects one publish once when two followed subscriptions both carry it", async () => {
     globalThis.fetch = standInFetch(async (input, init) =>

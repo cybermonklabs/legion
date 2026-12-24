@@ -69,7 +69,8 @@ func assertEngineWake(t *testing.T, ctx context.Context, w *workflowRuntime, wai
 	t.Helper()
 	type sentWake struct {
 		Target        string `json:"target_session"`
-		Source        string `json:"source_session"`
+		Source        string `json:"source"`
+		SourceSession string `json:"source_session"`
 		Text          string `json:"message"`
 		ID            string `json:"idempotency_key"`
 		ConnectedOnly bool   `json:"connected_only"`
@@ -135,8 +136,8 @@ func assertEngineWake(t *testing.T, ctx context.Context, w *workflowRuntime, wai
 		t.Fatalf("sent %d wakes, want one", len(requests))
 	}
 	sent := <-requests
-	if sent.Target != wait.SessionID || sent.Source != "legion-daemon:TEST" || !sent.ConnectedOnly ||
-		sent.ID != "engine-wait:"+wait.AttemptID+":"+wait.ID || sent.Text == "" {
+	if sent.Target != wait.SessionID || sent.Source != "agent" || sent.SourceSession != "legion-daemon:TEST" || !sent.ConnectedOnly ||
+		sent.ID != "engine-wait:"+wait.AttemptID+":"+wait.ID || sent.Text != "Your wait ended. Read your work record in Dispatch." {
 		t.Fatalf("wrong exact-session wake: %d requests, %+v", len(requests), sent)
 	}
 	if len(facts) != 2 {

@@ -36,6 +36,7 @@ import {
   normalizeSubscriptionTopic,
   type OpenAsk,
   type OpenAsksResponse,
+  PROJECT_KEY_PATTERN,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
   ROLE_TOPIC_PREFIX,
@@ -68,6 +69,7 @@ import {
   type DeliveryClaim,
   type DeliveryReplyArgs,
   type DispatchDelivery,
+  type InboundEnvelope,
   inboundTimestamp,
   postDeliveryReply,
   type RenderInboundResult,
@@ -590,6 +592,41 @@ const ClaimIdentitySchema = DedupeIdentitySchema.extend({
   source: DedupeIdentitySchema.shape.source.catch(undefined),
   source_event_id: DedupeIdentitySchema.shape.source_event_id.catch(undefined),
 });
+
+const DAEMON_SESSION_PREFIX = "legion-daemon:";
+const ENGINE_TURN_SEND_KEY =
+  /^engine-(first-turn|wait):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::([\s\S]+))?$/;
+
+function engineTurnAttempt(
+  envelope: InboundEnvelope | undefined,
+  session: string,
+  subject: string
+): string | undefined {
+  if (
+    envelope?.source !== "agent" ||
+    envelope.role !== undefined ||
+    envelope.topic !== subject ||
+    subject !== legacyAgentSubject(session)
+  ) {
+    return undefined;
+  }
+  const sender = envelope.source_session;
+  if (sender === undefined || !sender.startsWith(DAEMON_SESSION_PREFIX)) return undefined;
+  const project = sender.slice(DAEMON_SESSION_PREFIX.length);
+  if (project !== goTrimSpace(project) || !PROJECT_KEY_PATTERN.test(project)) return undefined;
+
+  const prefix = `agent.${session}.`;
+  const key = envelope.dedupe_key;
+  if (key === undefined || !key.startsWith(prefix)) return undefined;
+  const sendKey = key.slice(prefix.length);
+  const match = ENGINE_TURN_SEND_KEY.exec(sendKey);
+  if (match === null || match[0] !== sendKey) return undefined;
+  const [, kind, attempt, wait] = match;
+  if (kind === "wait" ? wait === undefined || goTrimSpace(wait) === "" : wait !== undefined) {
+    return undefined;
+  }
+  return attempt;
+}
 
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
 
@@ -2299,6 +2336,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const subject = relayed.subject;
     const raw = relayed.data;
     let rendered = renderFrame(raw, session, subject);
+    const attempt = engineTurnAttempt(rendered.envelope, session, subject);
+    if (attempt !== undefined && attempt !== process.env.LEGION_SESSION_ATTEMPT) {
+      relayed.done();
+      owner.delivery.persist();
+      return;
+    }
     const dedupeIdentity = ClaimIdentitySchema.safeParse(rendered.envelope);
     const identity = dedupeIdentity.success ? dedupeIdentity.data : undefined;
     const btw = !rendered.skip && rendered.delivery?.mode === "btw" ? rendered.delivery : undefined;
