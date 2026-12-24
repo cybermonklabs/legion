@@ -261,6 +261,7 @@ go_test_part(
     args = [
         "-test.run",
         anchored(PREPUSH_BOUND_TESTS),
+        "-test.parallel=18",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/daemon:files_docker_all",

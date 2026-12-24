@@ -867,7 +867,10 @@ filegroup(
             "exclusive-if-local",
             "x86_64",
         ],
-        tools = ["playwright_firefox" if project == "stub-firefox" else "playwright_webkit"],
+        tools = [
+            "node",
+            "playwright_firefox" if project == "stub-firefox" else "playwright_webkit",
+        ],
     )
     for project, specs in _STUB_ENGINE_SPECS.items()
 ]

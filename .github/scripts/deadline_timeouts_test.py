@@ -145,6 +145,10 @@ class DeadlineTimeoutsTest(unittest.TestCase):
                       "ci-leg.sh runs it under", out)
         status, out, _ = self.run_check([rule("//a:image", deadline=1200, timeout="eternal", wrapper=1200)])
         self.assertEqual(status, 0, out)
+        status, out, _ = self.run_check([rule("//a:image", deadline=1500, timeout="eternal", wrapper=1500)],
+                                        ci_leg=self.CI_LEG.replace("--test_timeout=1200", '--test_"timeout" 1200'))
+        self.assertEqual(status, 1, out)
+        self.assertIn("//a:image: its deadline of 1500 s is longer than the --test_timeout=1200", out)
 
     def test_an_image_step_target_is_held_to_the_seconds_deadline_sh_runs_it_under(self):
         # The step's --test_timeout=1200 bounds Bazel, not deadline.sh: a macro that cuts a deadline to
@@ -183,6 +187,10 @@ class DeadlineTimeoutsTest(unittest.TestCase):
                                         ci_leg="SMOKE_IMAGE_TARGET=//a:image\n")
         self.assertEqual(status, 2)
         self.assertIn("builds no image with one --test_timeout value", err)
+        status, _, err = self.run_check([rule("//a:held_test", deadline=60, timeout="short")],
+                                        ci_leg=self.CI_LEG + "t=--test_timeout=3600\n")
+        self.assertEqual(status, 2)
+        self.assertIn("'t=--test_timeout=3600' is a --test_timeout form this check does not read", err)
 
     def test_an_unreadable_deadline_fails_as_unreadable(self):
         for tags in (["deadline:900", "deadline:60"], ["deadline:soon"], ["deadline:0"]):

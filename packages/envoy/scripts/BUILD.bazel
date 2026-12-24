@@ -9,6 +9,7 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
 load(":hooked_binaries.bzl", "hooked_test_binaries")
+load(":lastseqfault.bzl", "lastseqfault_tests")
 
 exports_files(
     [
@@ -438,65 +439,63 @@ hooked_test_binaries(
     packages = ["./cmd/listener/"],
 )
 
-# keep
-harness_test(
-    name = "lastseqfault_test",
-    timeout = "long",
-    src = "forced-order.sh",
-    args = [
-        "-C",
-        "packages/envoy",
-        "-binaries",
-        "$(rootpath :lastseqfault_binaries)",
-        "-tests",
-        "TestLastSeqFault",
-        "-timeout",
-        "12m",
-        "./internal/lastseqfault/",
+_LASTSEQFAULT_AFTER_LANDING = [
+    "leader-copy/before-reads/envoy",
+    "leader-copy/before-reads/planted-success",
+    "leader-copy/after-reads/envoy",
+    "leader-copy/after-reads/planted-success",
+    "every-copy/before-reads/envoy",
+    "every-copy/before-reads/planted-success",
+    "every-copy/after-reads/envoy",
+    "every-copy/after-reads/planted-success",
+    "transient/envoy",
+    "transient/planted-no-gate",
+    "transient/faulted-read",
+]
+
+_LASTSEQFAULT_BEFORE_LANDING = [
+    "leader-copy/after-reads/envoy",
+    "leader-copy/after-reads/planted-success",
+    "every-copy/after-reads/envoy",
+    "every-copy/after-reads/planted-success",
+    "transient/envoy",
+    "transient/planted-no-gate",
+    "transient/faulted-read",
+]
+
+lastseqfault_tests(
+    name = "lastseqfault",
+    binaries = ":lastseqfault_binaries",
+    cases = {
+        "TestLastSeqFaultTheRoleClaim": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheRoleClaimBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
+    },
+    data = ["//packages/envoy/internal/lastseqfault:all_files"],
+    outside = [
+        "TestLastSeqFaultTheRoleClaim/every-copy/before-reads/envoy",
+        "TestLastSeqFaultTheRoleClaim/every-copy/before-reads/planted-success",
+        "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/envoy",
+        "TestLastSeqFaultTheRoleClaimBeforeLanding/every-copy/after-reads/planted-success",
     ],
-    checkout = True,
-    data = [
-        ":all_files",
-        ":lastseqfault_binaries",
-        "//packages/envoy/internal/lastseqfault:all_files",
-    ],
-    deadline = 900,
-    env = {"LASTSEQFAULT_REQUIRE": "1"},
-    tags = [
-        "merge-group-placement",
-        "no-sandbox",
-    ],
+    package = "./internal/lastseqfault/",
 )
 
-# keep
-harness_test(
-    name = "lastseqfault_listener_test",
-    timeout = "long",
-    src = "forced-order.sh",
-    args = [
-        "-C",
-        "packages/envoy",
-        "-binaries",
-        "$(rootpath :lastseqfault_listener_binaries)",
-        "-tests",
-        "TestLastSeqFault",
-        "-timeout",
-        "12m",
-        "./cmd/listener/",
-    ],
-    checkout = True,
+lastseqfault_tests(
+    name = "lastseqfault_listener",
+    binaries = ":lastseqfault_listener_binaries",
+    cases = {
+        "TestLastSeqFaultTheHandoverRecord": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheHandoverRecordInFlight": _LASTSEQFAULT_BEFORE_LANDING,
+        "TestLastSeqFaultTheKeptRoleCursor": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheKeptRoleCursorBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
+        "TestLastSeqFaultTheTakeoverRecord": _LASTSEQFAULT_AFTER_LANDING,
+        "TestLastSeqFaultTheTakeoverRecordInFlight": _LASTSEQFAULT_BEFORE_LANDING,
+    },
     data = [
-        ":all_files",
-        ":lastseqfault_listener_binaries",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/internal/lastseqfault:all_files",
     ],
-    deadline = 900,
-    env = {"LASTSEQFAULT_REQUIRE": "1"},
-    tags = [
-        "merge-group-placement",
-        "no-sandbox",
-    ],
+    package = "./cmd/listener/",
 )
 
 # keep

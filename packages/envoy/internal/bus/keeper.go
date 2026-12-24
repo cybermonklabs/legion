@@ -28,6 +28,10 @@ func WithPullClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.pullClock = c })
 }
 
+func WithPullExpires(d time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.pullExpires = d })
+}
+
 func withKeeperStepGuard(guard time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keeperStepGuard = guard })
 }
