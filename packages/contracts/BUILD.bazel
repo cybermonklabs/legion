@@ -87,6 +87,7 @@ bun_script_test(
         "schemas/block-schema.schema.json",
         "schemas/dispatch-frame.schema.json",
         "schemas/envelope.schema.json",
+        "schemas/role-claim.schema.json",
         "scripts/dispatch-frame-corpus.ts",
         "scripts/gen-envelope.ts",
         ":srcs",

@@ -132,12 +132,15 @@ body: |-
   sends the receipts it owes, hands the mailbox over once no copy of it is with
   the host and no receipt is pending, and retires only then, and only then
   does the new one read the mailbox and send its receipts. The session's end
-  still retires both at once.
+  still retires both at once. The end and a suspension start no other work,
+  and close the connection only once every host call already made has
+  returned and every position write already permitted is durable.
   `Session.Send` stores a session's own send under a publication id of 128
   random bits that every retry keeps (`Session.NewPublicationID`), so a lost
   acknowledgement's retry is answered duplicate and the stream keeps one copy.
   Its own duplicate settles `uncertain`, preserving the original charge even
-  when the earlier settlement never reached catch-up;
+  when the earlier settlement never reached catch-up, and so does the resend
+  of an attempt whose outcome was uncertain and whose settle got no answer;
   it reserves an agent's send with the catch-up service's sender budget before
   it publishes, publishes nothing when the reservation goes unanswered or is
   answered unavailable, returns the sender's empty budget as a retryable

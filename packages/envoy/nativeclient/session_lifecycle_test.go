@@ -163,7 +163,7 @@ func TestTheFakeHostTakesOnlyTheRecoverysChallengeReportDuringAHandle(t *testing
 					return err
 				})
 			}
-			if _, err := h.Handle(context.Background(), nativeclient.Copy{MailboxSubject: mailbox}); err != nil {
+			if _, err := h.Handle(t.Context(), nativeclient.Copy{MailboxSubject: mailbox}); err != nil {
 				t.Fatal(err)
 			}
 			if got := len(h.violations) > 0; got != tc.violation {

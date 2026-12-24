@@ -510,8 +510,9 @@ func TestLibsVProtocolAnInheritedRefusalTheIntakeRefusesStaysPending(t *testing.
 
 // A predecessor page of four copies larger than a one-frame buffer: each attempt keeps the prefix it
 // holds, the host handles it, and the next attempt asks for the same page from the progress it
-// reports, until every copy is handled. Catches: a page whose whole buffered size must fit before
-// any copy makes durable progress.
+// reports, until every copy is handled. An attempt that ends with no new prefix, as a break in its
+// chain does, asks again from the same progress, so each change of progress is one prefix.
+// Catches: a page whose whole buffered size must fit before any copy makes durable progress.
 func TestLibsVProtocolInheritedPageLargerThanBufferResumesEachHandledPrefix(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, false)
@@ -528,12 +529,21 @@ func TestLibsVProtocolInheritedPageLargerThanBufferResumesEachHandledPrefix(t *t
 	r.hostShown(0, copyLine(seqs[0], 1), copyLine(seqs[1], 2), copyLine(seqs[2], 3), copyLine(seqs[3], 4))
 	r.awaitView(s, "bounded inherited page and own read complete", func(v nativeclient.ContextView) bool { return v.Held != "" && !v.Reading })
 	requests := inheritedRequests(t, tap, r.ctx)
-	if len(requests) < 4 {
+	var progress []native.ProgressReport
+	for i, req := range requests {
+		if i > 0 && req.From != "" {
+			t.Fatalf("attempt %d named a predecessor to go on from: %+v", i, req)
+		}
+		if len(progress) == 0 || !slices.Equal(progress[len(progress)-1], req.Progress) {
+			progress = append(progress, req.Progress)
+		}
+	}
+	if len(progress) < 4 {
 		t.Fatalf("large page made no bounded prefix progress: %+v", requests)
 	}
 	for i := 1; i < 4; i++ {
-		if requests[i].From != "" || !slices.Equal(requests[i].Progress, native.ProgressReport{{Session: inheritedP, LastSeq: seqs[i-1]}}) {
-			t.Fatalf("prefix %d resumed from wrong progress: %+v", i, requests[i])
+		if !slices.Equal(progress[i], native.ProgressReport{{Session: inheritedP, LastSeq: seqs[i-1]}}) {
+			t.Fatalf("prefix %d resumed from wrong progress %+v; every request: %+v", i, progress[i], requests)
 		}
 	}
 	inheritedTailReports(t, r, tap, inheritedP, seqs[3])
