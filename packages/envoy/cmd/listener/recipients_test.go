@@ -415,7 +415,7 @@ func watchJetStreamAPI(t *testing.T, uri string, conn *natsgo.Conn, subjects ...
 	}
 	probe := &jetStreamAPIProbe{messages: make(chan *natsgo.Msg, 1<<16), prefix: jetStreamInboxPrefix(t, conn)}
 	done := t.Context().Done()
-	watcher := testnats.Connect(t, uri)
+	watcher := forced1541Watch(t, uri, probe.prefix)
 	t.Cleanup(watcher.Close)
 	subscription, err := watcher.Subscribe(jetStreamAPISubjects, func(msg *natsgo.Msg) {
 		if !strings.HasPrefix(msg.Reply, probe.prefix) || !slices.ContainsFunc(subjects, func(subject string) bool { return subjectMatches(subject, msg.Subject) }) {
