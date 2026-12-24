@@ -25,13 +25,7 @@ tool_harness_test(
         ".github/actions/private-names-release-notes/action.yml",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
-        ".github/workflows/dispatch-grant-backfill.yaml",
-        ".github/workflows/image-candidate.yaml",
-        ".github/workflows/release.yaml",
-        ".github/workflows/release-envoy-infra.yaml",
-        ".github/workflows/release-envoy-listener.yaml",
-        ".github/workflows/release-tree-tested.yaml",
-    ],
+    ] + glob([".github/workflows/*.y*ml"]),
     tools = ["pyyaml"],
 )
 

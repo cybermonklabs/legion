@@ -74,7 +74,7 @@ aws_version=<aws version>
 archive=pulumi-resource-aws-v$aws_version-<os>-<arch>.tar.gz
 gh release download "envoy-infra-aws-v$aws_version" --repo cybermonklabs/legion --pattern "$archive"
 gh attestation verify "$archive" --repo cybermonklabs/legion \
-  --cert-identity https://github.com/cybermonklabs/legion/.github/workflows/release-envoy-infra.yaml@refs/heads/main \
+  --cert-identity-regex '^https://github\.com/cybermonklabs/legion/\.github/workflows/(release-aws-provider|release-envoy-infra)\.yaml@refs/heads/main$' \
   --source-ref refs/heads/main --deny-self-hosted-runners
 pulumi plugin install resource aws "$aws_version" \
   --server 'https://github.com/cybermonklabs/legion/releases/download/envoy-infra-aws-v${VERSION}' \
@@ -82,6 +82,10 @@ pulumi plugin install resource aws "$aws_version" \
 ```
 
 Keep the single quotes: Pulumi fills in `${VERSION}` with the AWS plugin's version.
+
+`release-aws-provider.yaml` publishes the provider's releases. The releases published before it
+existed came from `release-envoy-infra.yaml`, so the identity accepts either workflow, read from
+`main` and no other.
 
 See [the corrected AWS provider's consumer contract](../README.md#the-consumer-contract) for how to select that build in your stack.
 

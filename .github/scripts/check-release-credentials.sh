@@ -1,157 +1,8 @@
 #!/usr/bin/env bash
-# The release workflows keep every credential away from the code the releases are built from. Each
-# release is built by a build job, which runs the dependencies' code (install, pack, build, test,
-# smoke) and holds no write scope and no secret, and published by a publish job, which holds the
-# credentials and runs no dependency code: only release-push.sh, git, gh, jq, sha256sum, skopeo,
-# npm view and npm publish and a handful of pinned actions, with no cache restored and the deploy
-# key only in the env of the steps that push. (release.yaml's one publish job publishes the
-# packages of its four build jobs, one after another.)
-# This check pins that shape, so a later edit cannot undo it quietly:
-#
-# 1. A credentialed job — one whose `permissions` grants contents, id-token, attestations,
-#    actions or packages: write (the workflow's `permissions` when the job declares none, as GitHub
-#    gives it; actions: write can start, re-run and cancel runs, and packages: write pushes to
-#    every package the repository may write), or whose text anywhere, the workflow's
-#    `env:` included, names the deploy key, `secrets.DEPLOY_KEY` or by index
-#    `secrets['DEPLOY_KEY']`, in any casing (GitHub resolves `secrets.deploy_key` too) —
-#    (a) runs no dependency code, (b) uses only the actions on CREDENTIALED_USES below, (c) sets
-#    `cache-mode: none`, and (d) names the deploy key only as `DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`
-#    (the dot form) in the step-level `env:` of a step whose `run:` calls a push command
-#    (PUSH_COMMANDS: `release-push.sh push-tag`, which pushes a release's tag, or `push-pin`, which
-#    force-moves the branch release-pin), as a command and through the checkout's own copy
-#    (behind `$GITHUB_WORKSPACE/`, as below), and runs nothing but those, `release-push.sh tag`
-#    (KEY_COMMANDS) and an `echo` of `::warning::` lines; the workflow's `env:` reaches every job,
-#    so the key there is never allowed.
-# 2. A build job — one that runs dependency code — holds none of those five write scopes and no
-#    `secrets` reference but `secrets.GITHUB_TOKEN`, in its own text or the workflow's `env:` (so
-#    no deploy key, by dot or by index, no other secret and no `toJSON(secrets)`), declares
-#    `permissions` of its own when the workflow declares none (a job with neither runs under
-#    whatever the repository grants, which this check cannot read), carries no
-#    `continue-on-error:` (GitHub reports such a job as a success to the jobs that need it, failed
-#    tripwire and all), and its last step is exactly `run: .github/scripts/release-push.sh
-#    no-credential`, with no `if:` and no `continue-on-error:`, under bash or sh (its `shell:`,
-#    else the job's `defaults.run.shell`, else the workflow's; a `cat {0}` there would print the
-#    tripwire instead of running it): no condition or error tolerance, on the step or on the job,
-#    can gate the tripwire away or let its failure pass, and a shell is what runs it. (A build
-#    that fails before it reaches the tripwire publishes nothing anyway: its publish job needs it.)
-# 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
-#    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
-#    a later step.
-# 4. Main pushes and main dispatches share one production queue. The packages workflow calls
-#    both other publishers with the successful intake's pin, only their existing scopes, and
-#    exactly the release Environment secrets their jobs read, each passed by its own name (an
-#    Environment secret a call does not pass is an empty string in the called job). The intake
-#    checks the exact main ref before reading release receipts. It needs no Environment, secret,
-#    checkout, cache or artifact.
-# 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
-#    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
-#    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
-#    own. GitHub gives an `if:` that calls no status function an implicit `success()`, false
-#    whenever any job upstream through `needs`, at any distance, was skipped (actions/runner#491),
-#    so with a skippable ancestor that implicit `success()` decides, whatever the condition says
-#    (an explicit `success()` is the implicit one); `always()` turns that gating off, and then a
-#    failed or skipped X is read through its empty outputs (`'' != 'true'` is true) unless its
-#    result is tested. A job with no `if:` is not checked: skipped with its upstream is then
-#    GitHub's plain, visible behaviour. The job-level `if:` only: a step's implicit `success()` is
-#    over the job's own earlier steps, not over `needs`. A string literal is text (`'always()'`
-#    calls nothing), the context and functions are case-insensitive, and `needs['x'].outputs` is
-#    `needs.x.outputs`. This is what skipped legion_publish, a job release.yaml had then, in run
-#    38822866387, the first on the build/publish split: its `if:` read legion_build's outputs
-#    behind an implicit `success()` that envoy_plugin_publish, four jobs upstream, had already
-#    made false.
-# 6. A job with a step whose `run:` calls `release-push.sh`, at any path or none, has an
-#    `actions/checkout` before that step. The script is in the checkout and nowhere else, so
-#    without one the step exits 127 and the job carries on: that is what left every legion
-#    release's "## Worker image" section unwritten until release.yaml's worker_image_release,
-#    a job that checked nothing out, got its checkout.
-# 8. A step that starts publishing a build job's output waits for that output's private-name check.
-#    A names job maps secrets.PRIVATE_NAME_TERMS and checks the output of each job it needs.
-#    In any other job, a step whose `if:` tests `needs.<build>.result ==
-#    'success'` for such a build, as a conjunction (no `||`), is the first step of that package's
-#    chain, since every later step of it reads the step before it: that `if:` also tests
-#    `needs.<names job>.result == 'success'`. Else a finding of the names job publishes anyway.
-#    An `if:` that joins packages with `||`, such as the setup-node step that serves every npm
-#    publish, is no step of one package and is not read. A names job also brings in, through its
-#    steps and the local composite actions they use at any depth (read as the paragraph below
-#    says), only the remote actions on CREDENTIALED_USES, so no third-party action runs beside the
-#    term list; a local action this check cannot read is refused.
-# 9. A job of image-candidate.yaml (which pushes a branch run's image archive as data)
-#    checks out nothing, since no code of that run may run where its credentials are.
-#    Its `if:` holds each of these as a top-level conjunct with no top-level `||`:
-#    `github.event.workflow_run.head_repository.full_name ==
-#    github.repository` (a fork's run is never pushed),
-#    `github.event.workflow_run.head_branch != github.event.repository.default_branch` (the default
-#    branch publishes through its release, never as a candidate), and
-#    `github.event.workflow_run.event == 'workflow_dispatch'` (only a dispatch's run builds the
-#    branch head the candidate's tag names: a pull request's run builds the merge ref, and a merge
-#    group's or a push's run is no candidate). The terms are compared as
-#    written, with whitespace collapsed, a `${{ }}` around the whole and the parentheses around
-#    the whole or a conjunct dropped; their order and any other conjunct decide nothing.
-#    An if: holding a `${{` is refused unless it is one `${{ }}` from its first character to its
-#    last as YAML reads it: GitHub reads any other such text, a block scalar's trailing newline
-#    after the `}}` or a quoted `${{` in a condition written whole among them, as a string that
-#    is true whatever it holds, or not at all. A `${{` or `}}` left in the expression outside a
-#    single-quoted literal is refused too. The split into top-level terms is
-#    workflow_conditions.py's, beside this script.
-#
-# "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
-# step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
-# `run:` runs under — its `shell:`, else the job's `defaults.run.shell`, else the workflow's, else
-# bash — is not bash or sh (a body under python, pwsh, node or cmd is a program this check cannot
-# read), or when a word in command position of its `run:` is one of DEPENDENCY_COMMANDS, is `npm`
-# with any subcommand but those on NPM_ALLOWED (view, and publish of a `.tgz` named right after
-# it), is `docker` with one of DOCKER_DEPENDENCY (build, run, compose, exec) or a long form on
-# DOCKER_DEPENDENCY_LONG (`docker container run`, `docker image build`, `docker buildx build`, …),
-# past docker's global options (`--config /tmp/c`, `-H tcp://x`, `-D`), is a path with a
-# `scripts/` or `out/` component (`./scripts/x`, `../../scripts/x`, `out/x`,
-# `"$GITHUB_WORKSPACE/out/x"`), other than one of the two repository shell scripts
-# NOT_DEPENDENCY_SCRIPTS names (.github/scripts/release-push.sh and
-# .github/scripts/check-private-names.sh) run from the checkout, or is `release-push.sh
-# fold-notes`, at any path or none (`.github/scripts/release-push.sh fold-notes`), which runs
-# changie: release-push.sh's other commands are not dependency code, and fold-notes is. A command
-# runs one of the two from the checkout only when its word is the script's path behind
-# `$GITHUB_WORKSPACE/` (or `${GITHUB_WORKSPACE}/`): a bare or `./` path, a `../` in front, or a
-# path from another directory names whatever file sits there once a working-directory or a `cd`
-# earlier in the `run:` has moved the shell, which this check cannot follow, so it is dependency
-# code. check-private-names.sh is not dependency code: it sources nothing, and runs bash builtins
-# and dirname, mktemp, rm, git (ls-files), grep, find, sort, xargs, env, sh, tr, cat and wc, all
-# the runner's own. The names jobs run it through .github/actions/private-names-packed-plugin
-# or .github/actions/private-names-release-notes.
-# The classification is of a command a step runs, never of a word a comment or another command's
-# argument holds: a script named only that way is no exemption. A step whose `uses:` is a local
-# action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's
-# steps are read as a job's steps are (each `run:` under its own `shell:`), and any other kind of
-# action, or one this check cannot read, runs dependency code. Each step's walk reads each local
-# action folder once, so a cycle ends and nesting costs one read per action; a folder or an action
-# file outside the checkout, resolved as the runner resolves it (`..` removed as text, then every
-# symbolic link followed), is one this check cannot read and never reads. Command position is found
-# by `.github/scripts/shell_commands.py#commands_of`, whose docstring gives the rules it reads a
-# `run:` by, as bash does: comments, quotes, line joins, substitutions, redirections, the
-# assignments and keywords before a command, and an interpreter, `-c` or `eval` looked through. A
-# variable in command position (`"$tool" build`), a command behind `xargs` or `nohup`, or a program
-# not on the list passes here; the job-level tripwire (`release-push.sh no-credential`) and review
-# hold the rest.
-#
-# What this check is for, so it is held to the right bar: it pins the release workflows' shape
-# against drift — a later well-meant edit that puts dependency code, a cache or a credential in the
-# wrong job, or loosens a checkout — not against someone editing a workflow file to hide a command
-# from it, who could as well remove this check from ci.yaml. The build/publish split is
-# the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
-# variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
-# debug run`) is accepted on that ground.
-# Scope: the production workflow, its intake and two publishers, dispatch-grant-backfill.yaml
-# and image-candidate.yaml. Rules 1–3 and 6 read jobs with steps. Rule 4 separately checks the
-# intake job and calling edges. Rule 5 reads job conditions, with and without steps.
-#
-# Run from anywhere: .github/scripts/check-release-credentials.sh
-# CI runs it as //.github/scripts:check_release_credentials, and its tests as
-# //.github/scripts:check_release_credentials_test, each in a test leg of ci.yaml.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-# The caller's PYTHONPATH stays after this directory: a Bazel target's declared PyYAML is there
-# (bazel/tools/defs.bzl).
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import json
 import os
@@ -188,6 +39,8 @@ LineLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _mapp
 RELEASE = Path(".github/workflows/release.yaml")
 LISTENER = Path(".github/workflows/release-envoy-listener.yaml")
 INFRA = Path(".github/workflows/release-envoy-infra.yaml")
+PROVIDER = Path(".github/workflows/release-aws-provider.yaml")
+PROVIDER_BUILD = Path(".github/workflows/aws-provider.yaml")
 CANDIDATE = Path(".github/workflows/image-candidate.yaml")
 TREE = Path(".github/workflows/release-tree-tested.yaml")
 BACKFILL = Path(".github/workflows/dispatch-grant-backfill.yaml")
@@ -224,7 +77,7 @@ KEY_STEP = (
     "push-pin and an echo of ::warning:: lines"
 )
 # The workflows this check reads, in this order: a workflow joins the check here.
-WORKFLOWS = [RELEASE, LISTENER, INFRA, BACKFILL, CANDIDATE, TREE]
+WORKFLOWS = [RELEASE, LISTENER, INFRA, PROVIDER, BACKFILL, CANDIDATE, TREE]
 # A secret other than GITHUB_TOKEN, which a build job must not hold: `secrets.X` or `secrets['X']`
 # for any X but GITHUB_TOKEN, `toJSON(secrets)` (the context and functions are case-insensitive,
 # as are secret names), or a bare `secrets` inside a `${{ … }}` expression (`${{ secrets }}`,
@@ -992,6 +845,7 @@ def check_production() -> None:
         RELEASE: {"push", "workflow_dispatch"},
         LISTENER: {"workflow_call", "workflow_dispatch"},
         INFRA: {"workflow_call"},
+        PROVIDER: {"workflow_dispatch"},
         TREE: {"workflow_call"},
     }.items():
         if path not in loaded:
@@ -1000,8 +854,39 @@ def check_production() -> None:
         if set(triggers_of(doc)) != events:
             problem(path, doc.lines.get("on", 1),
                     f"producer may only declare these triggers: {', '.join(sorted(events))}")
-        if path != RELEASE and "concurrency" in doc:
+        if path not in (RELEASE, PROVIDER) and "concurrency" in doc:
             problem(path, doc.lines["concurrency"], "a nested publisher or intake must not take another workflow slot")
+
+    if PROVIDER in loaded:
+        doc, jobs = loaded[PROVIDER]
+        concurrency = doc.get("concurrency") or {}
+        group = (
+            "${{ github.ref == 'refs/heads/main' && "
+            "'release-aws-provider' || format('release-aws-provider-ignored-{0}', github.run_id) }}"
+        )
+        if (not isinstance(concurrency, Mapping) or " ".join(str(concurrency.get("group", "")).split()) != group
+                or concurrency.get("cancel-in-progress") is not False or "queue" in concurrency):
+            problem(PROVIDER, doc.lines.get("concurrency", 1),
+                    "the AWS provider's release must use release-aws-provider with cancel-in-progress: false and the default pending slot")
+        if found := required_job(PROVIDER, "ref", "must check the exact main ref before any other job"):
+            job, line = found
+            steps = job.get("steps")
+            first = steps[0] if isinstance(steps, list) and steps and isinstance(steps[0], Mapping) else {}
+            ref_lines = str(first.get("run", "")).splitlines()
+            wanted_lines = ('test "$GITHUB_REF" = refs/heads/main',
+                            f'test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/{PROVIDER}@refs/heads/main"')
+            if (needs_of(job) or job.get("permissions") != {} or "if" in first or "continue-on-error" in first
+                    or any(wanted not in ref_lines for wanted in wanted_lines)):
+                problem(PROVIDER, line, "the AWS provider's release must check the exact main ref and its own workflow file first, with no permissions")
+
+            def after_ref(name: str, seen: frozenset = frozenset()) -> bool:
+                job = jobs.get(name)
+                needs = needs_of(job) if isinstance(job, Mapping) else []
+                return "ref" in needs or any(after_ref(n, seen | {name}) for n in needs if n not in seen)
+
+            for name in jobs:
+                if name != "ref" and not after_ref(name):
+                    problem(PROVIDER, jobs.lines.get(name, 1), f"job '{name}' must run after the main ref check")
 
     if LISTENER in loaded:
         required_job(LISTENER, "release_publish", "must publish the tested Listener release")
@@ -1025,8 +910,9 @@ def check_production() -> None:
         for name, file, cap, keys in (
             ("listener", LISTENER, {"actions", "attestations", "contents", "id-token", "packages"},
              ("DEPLOY_KEY", "PRIVATE_NAME_TERMS")),
-            # packages: release-envoy-infra.yaml's nats_hub_publish pushes the nats-hub image.
-            ("infra", INFRA, {"attestations", "contents", "id-token", "packages"}, ("DEPLOY_KEY",)),
+            # packages: release-envoy-infra.yaml's nats_hub_publish pushes the nats-hub image;
+            # actions: its aws-provider-dispatch starts release-aws-provider.yaml.
+            ("infra", INFRA, {"actions", "attestations", "contents", "id-token", "packages"}, ("DEPLOY_KEY",)),
         ):
             if not (found := required_job(RELEASE, name, "must publish inside release-production")):
                 continue
@@ -1052,6 +938,20 @@ def check_production() -> None:
                 if any(uses.endswith(f"/{file}") for file in (LISTENER, INFRA)) and not (
                         other == RELEASE and name in {"listener", "infra"}):
                     problem(other, other_jobs.lines.get(name, 1), f"job '{name}' bypasses the production release group")
+
+    for path in sorted(Path(".github/workflows").glob("*.y*ml")):
+        if path == PROVIDER:
+            continue
+        try:
+            doc = yaml.load(path.read_text(), Loader=LineLoader)
+        except (OSError, yaml.YAMLError) as error:
+            problem(path, 1, f"cannot be read to check that it does not build the AWS provider: {error}")
+            continue
+        jobs = doc.get("jobs") if isinstance(doc, Mapping) else None
+        for name, job in (jobs.items() if isinstance(jobs, Mapping) else []):
+            if isinstance(job, Mapping) and str(job.get("uses", "")).split("@", 1)[0].endswith(f"/{PROVIDER_BUILD}"):
+                problem(path, jobs.lines.get(name, 1),
+                        f"job '{name}' builds the AWS provider outside release-aws-provider.yaml's queue")
 
     if TREE in loaded and (found := required_job(TREE, "check", "must prove the release source")):
         doc, jobs = loaded[TREE]

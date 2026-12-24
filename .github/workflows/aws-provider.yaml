@@ -5,8 +5,8 @@ name: AWS provider
 # .github/envoy-infra-targets.json builds that target's plugin archive from the tree the source
 # archive records, one verify job per target runs that binary on a runner of its own platform, and
 # assemble hands the six files over as the aws-provider-assets artifact.
-# release-envoy-infra.yaml calls it when its aws-provider job decides to build, on main and on a
-# branch's workflow_dispatch; only main's run publishes what it hands over. No pull request runs it.
+# release-aws-provider.yaml calls it on main when its aws-provider job decides to build or finish a
+# release. No pull request runs it.
 # No job holds more than the read of the repository.
 on:
   workflow_call:
