@@ -32,7 +32,12 @@ import {
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "./daemon-client";
-import { type HandoffReporter, type StepCopy, stepCopy, taskReportStepCopy } from "./handoff-record";
+import {
+  type HandoffReporter,
+  type StepCopy,
+  stepCopy,
+  taskReportStepCopy,
+} from "./handoff-record";
 
 export interface ClaimCapability {
   readonly sessionID: string;
@@ -63,7 +68,8 @@ export function isPhaseOp(op: string): op is PhaseOp {
 }
 
 function namesCheck(args: Readonly<Record<string, unknown>>): boolean {
-  return args["check_opened_at"] !== undefined;
+  const { check_opened_at: openedAt } = args;
+  return openedAt !== undefined;
 }
 
 const requiredString = (op: PhaseOp, field: string) => {
@@ -795,9 +801,11 @@ export async function executePhaseOp(
       return readBuild(runtime);
     case "submit_review": {
       const { comments, pull_request: pullRequest } = args;
-      // biome-ignore lint/complexity/useLiteralKeys: claude-envoy disallows dot access on ProcessEnv.
-      const head =
-        pullRequest === undefined ? (runtime.env ?? process.env)["LEGION_REVIEW_HEAD"] : args.head;
+      let head = args.head;
+      if (pullRequest === undefined) {
+        const { LEGION_REVIEW_HEAD: configured } = runtime.env ?? process.env;
+        head = configured;
+      }
       if (pullRequest === undefined && (head === undefined || !/^[0-9a-f]{40}$/.test(head))) {
         throw new Error(
           "submit_review requires LEGION_REVIEW_HEAD, the full 40-character lower-case commit your review pane read. Use the review pane that supplies legion review-read."

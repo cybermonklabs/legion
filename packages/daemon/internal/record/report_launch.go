@@ -16,13 +16,14 @@ type ReportLaunch struct {
 	Session     string
 	BindingID   string
 	TaskContext []byte
+	Retired     bool
 }
 
-const reportLaunchColumns = `issue, run::text, launch, claim, role, session, binding_id::text, task_context`
+const reportLaunchColumns = `issue, run::text, launch, claim, role, session, binding_id::text, task_context, retired`
 
 func scanReportLaunch(row pgx.Row) (ReportLaunch, error) {
 	var launch ReportLaunch
-	err := row.Scan(&launch.Issue, &launch.Run, &launch.Launch, &launch.Claim, &launch.Role, &launch.Session, &launch.BindingID, &launch.TaskContext)
+	err := row.Scan(&launch.Issue, &launch.Run, &launch.Launch, &launch.Claim, &launch.Role, &launch.Session, &launch.BindingID, &launch.TaskContext, &launch.Retired)
 	return launch, err
 }
 
@@ -60,7 +61,7 @@ func ChooseReportLaunch(ctx context.Context, tx pgx.Tx, launch ReportLaunch) (Re
 		returning `+reportLaunchColumns+`, given`, launch.Issue, launch.Run, launch.Launch, launch.Claim, launch.Role, launch.Session, launch.BindingID, launch.TaskContext)
 	var got ReportLaunch
 	var given bool
-	err := row.Scan(&got.Issue, &got.Run, &got.Launch, &got.Claim, &got.Role, &got.Session, &got.BindingID, &got.TaskContext, &given)
+	err := row.Scan(&got.Issue, &got.Run, &got.Launch, &got.Claim, &got.Role, &got.Session, &got.BindingID, &got.TaskContext, &got.Retired, &given)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ReportLaunch{}, false, nil
 	}
@@ -77,9 +78,19 @@ func GivenReportLaunch(ctx context.Context, tx pgx.Tx, run string) (ReportLaunch
 	return launch, err == nil, err
 }
 
-func ActiveReportLaunches(ctx context.Context, tx pgx.Tx, claim string) ([]ReportLaunch, error) {
+func ReadReportLaunch(ctx context.Context, tx pgx.Tx, run string, number uint64) (ReportLaunch, bool, error) {
+	row := tx.QueryRow(ctx, `select `+reportLaunchColumns+` from workflow_report_launches
+		where run=$1 and given and ($2::bigint = 0 or launch=$2) order by launch desc limit 1`, run, number)
+	launch, err := scanReportLaunch(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ReportLaunch{}, false, nil
+	}
+	return launch, err == nil, err
+}
+
+func RelaunchReportLaunches(ctx context.Context, tx pgx.Tx, claim string, generation uint64) ([]ReportLaunch, error) {
 	rows, err := tx.Query(ctx, `select `+reportLaunchColumns+` from workflow_report_launches
-		where claim=$1 and given and not retired order by launch`, claim)
+		where claim=$1 and given and (not retired or launch=$2) order by launch`, claim, generation)
 	if err != nil {
 		return nil, err
 	}
@@ -112,6 +123,8 @@ func KeepReportReturn(ctx context.Context, tx pgx.Tx, issue, receipt string) (bo
 type RunReportRead struct {
 	Run     string `json:"run"`
 	Receipt string `json:"receipt,omitempty"`
+	Launch  uint64 `json:"launch,omitempty"`
+	Cancel  bool   `json:"cancel,omitempty"`
 }
 
 func (RunReportRead) OutboxKind() OutboxKind { return OutboxKindReportRead }

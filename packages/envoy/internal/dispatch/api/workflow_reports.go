@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 type runReportReturnInput struct {
@@ -326,7 +328,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	input.Summary = pmdoc.LineFeeds(input.Summary)
-	receipt, err := workflowstore.MatchingRunReport(ctx, write.tx, write.issue, write.run, launch.Number, input.Facts)
+	receipt, err := workflowstore.MatchingStandingRunReport(ctx, write.tx, write.issue, write.run, launch.Number, input.Facts)
 	if err == nil {
 		return receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID})
 	}
@@ -344,7 +346,7 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	if latest != launch || launch.Retired {
 		return nil, errReportStale
 	}
-	if refused := report.Validate(run.Role, !builtInReportRole(run.Role), input.Facts); refused != nil {
+	if refused := report.Validate(run.Role, !slices.Contains(legionclaim.Roles, run.Role), input.Facts); refused != nil {
 		return nil, errorf(apicode.RunReportInput, "%s", refused.Message)
 	}
 	if _, err := workflowstore.StandingRunReportState(ctx, write.tx, write.issue, write.run); err == nil {
@@ -383,15 +385,6 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	write.events = events
 	return receipt, nil
-}
-
-func builtInReportRole(role string) bool {
-	switch role {
-	case "architect", "planner", "implementer", "tester", "reviewer", "merger":
-		return true
-	default:
-		return false
-	}
 }
 
 func (s *server) getRunReport(w http.ResponseWriter, r *http.Request) {

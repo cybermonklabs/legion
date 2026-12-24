@@ -9,7 +9,6 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -28,9 +27,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
@@ -47,13 +48,41 @@ const (
 	handoffWrongPullHead = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 )
 
-//nolint:paralleltest // startRig restores the operator's process environment.
-func TestHandoffReportSurvivesDaemonOutageLive(t *testing.T) {
-	for _, name := range []string{liveOmpPathEnv, testenvoy.PinnedListenerEnv, rigGrantsEnv} {
+func requireHandoffReportInputs(t *testing.T, setup string, names ...string) {
+	t.Helper()
+	for _, name := range names {
 		if os.Getenv(name) == "" {
-			t.Skipf("%s is unset; run %s", name, handoffReportScript)
+			t.Fatalf("%s is unset; see %s", name, setup)
 		}
 	}
+}
+
+func requireHandoffReportRigInputs(t *testing.T) {
+	t.Helper()
+	if os.Getenv(rigRunEnv) == "" {
+		t.Skipf("run %s to start the live rig", handoffReportScript)
+	}
+	// TestMain removes LEGION_OMP_PATH until the live fixture restores it.
+	fixtureenv.Live(t)
+	requireHandoffReportInputs(t, handoffReportScript, liveOmpPathEnv, testenvoy.PinnedListenerEnv, rigGrantsEnv, "LEGION_TEST_PG_DSN")
+}
+
+//nolint:paralleltest // The live fixture restores the process environment.
+func TestHandoffReportFirstImplementerLive(t *testing.T) {
+	requireHandoffReportRigInputs(t)
+	p := newHandoffReportLive(t, true)
+	p.boot()
+	pane, _, run, _ := p.initialTurn(true)
+	p.assertStillImplementing(pane, run)
+
+	// The held response would ask the pane to complete; end the pane before releasing it at cleanup.
+	p.rig.d.stop()
+	p.rig.rt.killProcessGroup(pane.locator)
+}
+
+//nolint:paralleltest // startRig restores the operator's process environment.
+func TestHandoffReportSurvivesDaemonOutageLive(t *testing.T) {
+	requireHandoffReportRigInputs(t)
 	if !t.Run("outage", func(t *testing.T) {
 		p := newHandoffReportLive(t, true)
 		p.boot()
@@ -85,7 +114,7 @@ func TestHandoffReportSurvivesDaemonOutageLive(t *testing.T) {
 	}
 	t.Run("returned-report", func(t *testing.T) {
 		p := newHandoffReportLive(t, true)
-		correction := p.model.arm("not at this completion's commit", p.input("The reported implementation is now on the open pull request."), true)
+		correction := p.model.arm("not at this completion's commit", p.input(handoffReportSummary), true)
 		t.Cleanup(correction.release)
 		p.boot()
 		pane, session, run, binding := p.initialTurn(true)
@@ -109,7 +138,7 @@ func TestHandoffReportSurvivesDaemonOutageLive(t *testing.T) {
 		p.setPullHead(p.head)
 		p.complete(correction)
 		p.awaitTesting(0)
-		corrected := p.requireReceipt(run.ID, session, binding.Launch, "The reported implementation is now on the open pull request.", "applied")
+		corrected := p.requireReceipt(run.ID, session, binding.Launch, handoffReportSummary, "applied")
 		if corrected.ID == returned.ID || p.reportWrites.Load() != 2 || p.legacyWrites.Load() != 0 {
 			t.Fatalf("correction: receipt %s (returned %s), %d Dispatch report requests and %d daemon completion requests", corrected.ID, returned.ID, p.reportWrites.Load(), p.legacyWrites.Load())
 		}
@@ -132,7 +161,8 @@ func TestHandoffReportSurvivesDaemonOutageLive(t *testing.T) {
 		first := p.requireReceipt(firstRun.ID, session, binding.Launch, handoffReportSummary, "applied")
 		handoffTaskReport(t, fail)
 
-		gate := &handoffBindingGate{session: session, previous: firstRun.ID, arrived: make(chan handoffBinding, 1), release: make(chan struct{})}
+		gate := &handoffBindingGate{session: session, previous: firstRun.ID, arrived: make(chan handoffBinding, 1),
+			release: make(chan struct{}), forwarded: make(chan error, 1)}
 		p.lateBinding.Store(gate)
 		defer gate.open()
 		p.complete(fail)
@@ -141,6 +171,9 @@ func TestHandoffReportSurvivesDaemonOutageLive(t *testing.T) {
 		case held = <-gate.arrived:
 		case <-time.After(handoffReportWait):
 			t.Fatal("Dispatch did not answer a binding for the second implementation on the original session")
+		}
+		if held.status/100 != 2 || held.launch < 1 || held.session != session {
+			t.Fatalf("Dispatch did not accept the second binding: %+v", held)
 		}
 		stale.awaitReached(t, handoffReportWait)
 		if got := handoffTaskReport(t, stale); got != nil {
@@ -152,14 +185,21 @@ func TestHandoffReportSurvivesDaemonOutageLive(t *testing.T) {
 			t.Fatalf("reused session's second run = %s, held binding for %s, first run = %s", second.ID, held.run, firstRun.ID)
 		}
 		gate.open()
-		p.awaitBinding(held)
+		select {
+		case err := <-gate.forwarded:
+			if err != nil {
+				t.Fatalf("forward the late binding reply to the daemon: %v", err)
+			}
+		case <-time.After(handoffReportWait):
+			t.Fatal("the late binding reply did not finish writing to the daemon")
+		}
 		directBefore, legacyBefore := p.reportWrites.Load(), p.legacyWrites.Load()
 		stale.input["task_report"] = p.first.input["task_report"]
 		stale.release()
 		if answer := stale.awaitResult(t, handoffReportWait); !answer.isError || p.lastReportRun.Load() != firstRun.ID ||
-			p.reportWrites.Load() != directBefore+1 || p.legacyWrites.Load() != legacyBefore {
-			t.Fatalf("stale task identity: error=%t answer=%q, last report run=%v; want refusal of one direct call for %s and no legacy call",
-				answer.isError, answer.text, p.lastReportRun.Load(), firstRun.ID)
+			p.lastReportStatus.Load() != http.StatusConflict || p.reportWrites.Load() != directBefore+1 || p.legacyWrites.Load() != legacyBefore {
+			t.Fatalf("stale task identity: error=%t answer=%q, last report run=%v status=%d; want one conflict for %s and no legacy call",
+				answer.isError, answer.text, p.lastReportRun.Load(), p.lastReportStatus.Load(), firstRun.ID)
 		}
 		again.awaitReached(t, handoffReportWait)
 		p.assertStillImplementing(pane, second)
@@ -221,6 +261,7 @@ func TestHandoffReportSurvivesDaemonOutageLive(t *testing.T) {
 
 //nolint:paralleltest // startRig restores the operator's process environment.
 func TestHandoffReportNeedsDaemonOnBaselineLive(t *testing.T) {
+	requireHandoffReportRigInputs(t)
 	p := newHandoffReportLive(t, false)
 	p.boot()
 	pane, session, run, _ := p.initialTurn(false)
@@ -255,7 +296,9 @@ type handoffReportLive struct {
 	githubUnavailable atomic.Bool
 	offlineReads      atomic.Int64
 	reportWrites      atomic.Int64
+	offlineWrites     atomic.Int64
 	lastReportRun     atomic.Value
+	lastReportStatus  atomic.Int64
 	legacyWrites      atomic.Int64
 	receiptClient     *http.Client
 	receiptToken      string
@@ -271,6 +314,7 @@ type handoffBindingGate struct {
 	session, previous string
 	arrived           chan handoffBinding
 	release           chan struct{}
+	forwarded         chan error
 	once              sync.Once
 }
 
@@ -350,6 +394,17 @@ func (g *handoffRequestGate) serve(w http.ResponseWriter, req *http.Request, dis
 
 func newHandoffReportLive(t *testing.T, bound bool) *handoffReportLive {
 	t.Helper()
+	p := newHandoffReportRig(t, bound, rigModelStandin)
+	p.model = newCompletionStandin(t, rigModelProvider, runtime.BackendOmp)
+	pointFirstMessageModel(t, p.rig, p.model.url)
+	p.first = p.model.arm("Phase: implementing.", p.input(handoffReportSummary), true)
+	t.Cleanup(p.first.release)
+	p.seedFirstImplementation("Implement and test the change.")
+	return p
+}
+
+func newHandoffReportRig(t *testing.T, bound bool, model rigModel) *handoffReportLive {
+	t.Helper()
 	if name := os.Getenv(liveDaemonLogEnv); name != "" {
 		dir := filepath.Join(filepath.Dir(name), filepath.Base(t.Name()))
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -357,7 +412,7 @@ func newHandoffReportLive(t *testing.T, bound bool) *handoffReportLive {
 		}
 		t.Setenv(liveDaemonLogEnv, filepath.Join(dir, "daemon.log"))
 	}
-	r := startRig(t, rigOptions{script: handoffReportScript, model: rigModelStandin, dispatch: true})
+	r := startRig(t, rigOptions{script: handoffReportScript, model: model, dispatch: true})
 	const title = "The worker can finish while Legion is stopped"
 	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": title}, nil)
 	dispatchCall(t, r.scratch.base, http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]string{"repo": liveRepo}, nil)
@@ -382,20 +437,33 @@ func newHandoffReportLive(t *testing.T, bound bool) *handoffReportLive {
 	}))
 	t.Cleanup(githubFront.Close)
 	r.githubAPI = githubFront.URL
-	p.model = newCompletionStandin(t, rigModelProvider, runtime.BackendOmp)
-	pointFirstMessageModel(t, r, p.model.url)
-	p.first = p.model.arm("Phase: implementing.", p.input(handoffReportSummary), true)
-	t.Cleanup(p.first.release)
-	p.seedFirstImplementation()
 	return p
 }
 
-func (p *handoffReportLive) seedFirstImplementation() {
+func (p *handoffReportLive) seedFirstImplementation(taskText string) {
 	r, t := p.rig, p.rig.t
 	t.Helper()
+	var document struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+		Version struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	p.dispatch.user(http.MethodPost, "/api/v1/issues/"+p.key+"/artifacts", map[string]string{
+		"name":    "plan.md",
+		"content": ":::plan_task{#default steps=\"implementer tester reviewer\"}\n" + taskText + "\n:::\n",
+	}, http.StatusCreated, &document)
+	if document.Artifact.ID == "" || document.Version.Number != 1 {
+		t.Fatalf("upload of %s's plan returned artifact %q version %d, want a new document", p.key, document.Artifact.ID, document.Version.Number)
+	}
 	listed := p.dispatch.issue(p.key)
-	engine := workflow.New(r.records, engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
-	roles := plan.BuiltinRoles()
+	cfg := engineConfig(r.cfg, "", nil)
+	// Record that the run began before its first launch, not on an unknown historical profile.
+	cfg.ReadTotals = (&workflowRuntime{}).readTotals
+	engine := workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)
+	roles := stepplan.BuiltinRoles()
 	steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
 		{Issue: p.key, Generation: 1, Task: "default", Position: 1, Role: "implementer", Type: roles["implementer"].Type},
 		{Issue: p.key, Generation: 1, Task: "default", Position: 2, Role: "tester", Type: roles["tester"].Type},
@@ -410,10 +478,10 @@ func (p *handoffReportLive) seedFirstImplementation() {
 		if err != nil {
 			return err
 		}
-		version := record.PlanVersion{Issue: p.key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+		version := record.PlanVersion{Issue: p.key, Generation: 1, Version: document.Version.Number, ArtifactID: document.Artifact.ID,
 			Source: record.PlanSourceOwner, GivenBy: r.token(p.key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
-		tasks := []record.PlanTask{{Issue: p.key, Generation: 1, Task: "default", PlanVersion: 1,
-			BlockText: "Implement and test the change.", State: record.TaskWaiting}}
+		tasks := []record.PlanTask{{Issue: p.key, Generation: 1, Task: "default", PlanVersion: document.Version.Number,
+			BlockText: taskText, State: record.TaskWaiting}}
 		if err := r.records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
@@ -474,8 +542,13 @@ func (p *handoffReportLive) installProxies() {
 	p.cleanupAfterPanes(daemonFront.Close)
 	p.rig.rt.daemonURL = daemonFront.URL
 
+	prefix := "/api/v2/issues/" + p.key + "/runs/"
 	dispatch := reportReverseProxy(t, p.rig.scratch.base)
 	dispatch.ModifyResponse = func(resp *http.Response) error {
+		if resp.Request.Method == http.MethodPut && strings.HasPrefix(resp.Request.URL.Path, prefix) &&
+			strings.HasSuffix(resp.Request.URL.Path, "/report") {
+			p.lastReportStatus.Store(int64(resp.StatusCode))
+		}
 		if held, ok := resp.Request.Context().Value(handoffReportBindingKey{}).(handoffReportBinding); ok {
 			held.binding.status = resp.StatusCode
 			select {
@@ -490,12 +563,15 @@ func (p *handoffReportLive) installProxies() {
 		}
 		return nil
 	}
-	prefix := "/api/v2/issues/" + p.key + "/runs/"
 	dispatchFront := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if rest, ok := strings.CutPrefix(r.URL.Path, prefix); ok && r.Method == http.MethodPut {
 			if run, report := strings.CutSuffix(rest, "/report"); report {
 				p.lastReportRun.Store(run)
+				p.lastReportStatus.Store(0)
 				p.reportWrites.Add(1)
+				if p.stopped.Load() {
+					p.offlineWrites.Add(1)
+				}
 			} else if gate := p.lateBinding.Load(); gate != nil {
 				if run, number, ok := strings.Cut(rest, "/launches/"); ok && run != gate.previous {
 					var req struct {
@@ -524,6 +600,16 @@ func (p *handoffReportLive) installProxies() {
 			}
 		}
 		dispatch.ServeHTTP(w, r)
+		if held, ok := r.Context().Value(handoffReportBindingKey{}).(handoffReportBinding); ok {
+			err := r.Context().Err()
+			if err == nil {
+				err = http.NewResponseController(w).Flush()
+			}
+			select {
+			case held.gate.forwarded <- err:
+			default:
+			}
+		}
 	}))
 	p.cleanupAfterPanes(dispatchFront.Close)
 	p.rig.scratch.acceptProofsAt(dispatchFront.URL)
@@ -586,31 +672,64 @@ func handoffTaskReport(t *testing.T, call *paneCall) *handoffReportIdentity {
 func (p *handoffReportLive) initialTurn(bound bool) (*localPane, string, stepRecordRead, *handoffReportIdentity) {
 	t := p.rig.t
 	t.Helper()
-	run := p.openImplementerRun()
+	var readyRun string
 	var launch int
 	if bound {
-		p.rig.await("the daemon to acknowledge the implementer's binding before ready", handoffReportWait, func() bool {
-			worker, found := p.rig.heldClaim(p.implementer)
-			if !found || worker.Session == "" {
-				return false
-			}
-			launch = p.readyLaunch(run.ID, worker.Session)
-			return launch > 0
-		})
-		close(p.ready)
+		readyRun, launch = p.releaseReadyAfterBinding()
 	}
 	p.first.awaitReached(t, handoffReportWait)
-	pane := p.rig.rt.current(p.implementer)
-	session := p.rig.claim(p.implementer).Session
-	if pane == nil || !pane.running() || session == "" {
-		t.Fatalf("implementer task has no live pane and registered session: %q", session)
-	}
+	pane, session, run := p.originalImplementer()
 	binding := handoffTaskReport(t, p.first)
-	if bound && (binding == nil || binding.Run != run.ID || binding.Launch != launch || binding.Phase != string(phase.Implementing)) {
-		t.Fatalf("the delivered task did not bind %s's open run %s at launch %d for session %s", p.key, run.ID, launch, session)
+	if bound && (readyRun != run.ID || binding == nil || binding.Run != run.ID || binding.Launch != launch || binding.Phase != string(phase.Implementing)) {
+		t.Fatalf("the delivered task did not bind %s's open run %s at launch %d for session %s: daemon acknowledged run %s, task carried %+v",
+			p.key, run.ID, launch, session, readyRun, binding)
 	}
 	if !bound && binding != nil {
 		t.Fatal("baseline tool was given a report identity; run the baseline proof on the unpatched tree")
+	}
+	return pane, session, run, binding
+}
+
+func (p *handoffReportLive) releaseReadyAfterBinding() (string, int) {
+	p.rig.t.Helper()
+	var run string
+	var launch int
+	p.rig.await("the daemon to acknowledge the implementer's binding before ready", handoffReportWait, func() bool {
+		worker, found := p.rig.heldClaim(p.implementer)
+		if !found || worker.Session == "" {
+			return false
+		}
+		rec := p.rig.daemon.firstAfter(0, func(rec loggedRecord) bool {
+			return rec.Message == "report binding ready" && rec.Attrs["issue"] == p.key &&
+				rec.Attrs["session"] == worker.Session && rec.Attrs["launch"] == float64(worker.Generation)
+		})
+		if rec == nil {
+			return false
+		}
+		run, _ = rec.Attrs["run"].(string)
+		launch = int(worker.Generation)
+		return run != ""
+	})
+	close(p.ready)
+	return run, launch
+}
+
+func (p *handoffReportLive) originalImplementer() (*localPane, string, stepRecordRead) {
+	t := p.rig.t
+	t.Helper()
+	var held api.OperatorClaim
+	p.rig.await("the implementer's live claim to confirm the held task", handoffReportWait, func() bool {
+		var found bool
+		held, found = p.rig.heldClaim(p.implementer)
+		return found && held.State == "working" && held.Pending != nil && held.Pending.Phase == phase.Implementing && held.Pending.ConfirmedAt != nil
+	})
+	pane := p.rig.rt.current(p.implementer)
+	if pane == nil || !pane.running() || held.Session == "" || held.Locator == nil || held.Locator.Incarnation != pane.locator.Incarnation {
+		t.Fatalf("the registered implementer claim %s in session %q does not name the live pane", held.Token, held.Session)
+	}
+	run := p.openImplementerRun()
+	if run.Agent != string(held.Token) || held.Issue != p.key {
+		t.Fatalf("Dispatch's open run %s names agent %q, want the working claim %s of %s", run.ID, run.Agent, held.Token, p.key)
 	}
 	if run.Attempt != 1 || len(p.rig.rt.LaunchesOf(p.implementer)) != 1 || p.rig.rt.current(p.tester) != nil || len(p.dispatch.handoffs(p.key)) != 0 {
 		t.Fatal("fixture did not begin with one implementer pane, no tester and no handoff")
@@ -619,32 +738,10 @@ func (p *handoffReportLive) initialTurn(bound bool) (*localPane, string, stepRec
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.receiptToken = sharedScratchBroker().mint(session, p.rig.cfg.Project, false, keyThumbprint(t, key))
+	p.receiptToken = sharedScratchBroker().mint(held.Session, p.rig.cfg.Project, false, keyThumbprint(t, key))
 	p.receiptClient = &http.Client{Timeout: 10 * time.Second, Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
-	t.Logf("implementer pane %d, session %s, open run %s", pane.pid, session, run.ID)
-	return pane, session, run, binding
-}
-
-func (p *handoffReportLive) awaitBinding(held handoffBinding) {
-	t := p.rig.t
-	t.Helper()
-	if held.status/100 != 2 || held.run == "" || held.launch < 1 || held.session == "" {
-		t.Fatalf("Dispatch did not accept the binding: %+v", held)
-	}
-	p.rig.await("the daemon to record Dispatch's binding reply for "+held.run, handoffReportWait, func() bool {
-		return p.readyLaunch(held.run, held.session) == held.launch
-	})
-}
-
-func (p *handoffReportLive) readyLaunch(run, session string) int {
-	rec := p.rig.daemon.firstAfter(0, func(rec loggedRecord) bool {
-		return rec.Message == "report binding ready" && rec.Attrs["issue"] == p.key && rec.Attrs["run"] == run && rec.Attrs["session"] == session
-	})
-	if rec == nil {
-		return 0
-	}
-	launch, _ := strconv.Atoi(fmt.Sprint(rec.Attrs["launch"]))
-	return launch
+	t.Logf("implementer pane %d, session %s, open run %s", pane.pid, held.Session, run.ID)
+	return pane, held.Session, run
 }
 
 func (p *handoffReportLive) stopDaemon(pane *localPane) {
@@ -695,9 +792,20 @@ func (p *handoffReportLive) assertStillImplementing(pane *localPane, run stepRec
 	t := p.rig.t
 	t.Helper()
 	stored := readIssue(t, p.rig.st.Pool(), p.key)
-	if stored == nil || stored.Phase != phase.Implementing || (run.Attempt == 1 && p.rig.rt.current(p.tester) != nil) ||
-		p.rig.rt.current(p.implementer) != pane || !pane.running() || p.openImplementerRun().ID != run.ID {
-		t.Fatalf("the issue advanced or a pane was replaced before run %s of %s was applied", run.ID, p.key)
+	if stored == nil {
+		t.Fatalf("the daemon store has no issue %s for run %s", p.key, run.ID)
+	}
+	if stored.Phase != phase.Implementing {
+		t.Fatalf("%s advanced to %s before run %s was applied", p.key, stored.Phase, run.ID)
+	}
+	if run.Attempt == 1 && p.rig.rt.current(p.tester) != nil {
+		t.Fatalf("the tester started before run %s of %s was applied", run.ID, p.key)
+	}
+	if p.rig.rt.current(p.implementer) != pane || !pane.running() {
+		t.Fatalf("implementer pane %d ended or was replaced before run %s of %s was applied", pane.pid, run.ID, p.key)
+	}
+	if got := p.openImplementerRun(); got.ID != run.ID {
+		t.Fatalf("Dispatch's open implementation of %s changed from run %s to %s before application", p.key, run.ID, got.ID)
 	}
 }
 

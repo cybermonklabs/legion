@@ -96,6 +96,7 @@ The daemon is one pipeline, and each stage has one home:
 - Handoffs are Dispatch records, not commits, so the branch carries only work.
   A task message with a Dispatch binding gives its worker the exact run and launch to report, even while the daemon is down.
   The legacy completion route remains for unbound tasks; a bound legacy completion and a direct report use one Dispatch receipt and one workflow transition.
+  For unbound completions, the daemon writes the handoff using the completion's key and refuses a retry that changes the report (`HANDOFF_RETRY_CHANGED`).
   A first delivery does not wait on Dispatch, but a bound replacement waits until Dispatch can retire the old launch or provide its report.
   A temporary evidence outage leaves the report accepted, and a refusal the worker can address returns it to that same session.
 

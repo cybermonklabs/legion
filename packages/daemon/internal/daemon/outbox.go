@@ -868,6 +868,9 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 }
 
 func messageRefused(kind record.OutboxKind, err error) bool {
+	if kind == record.OutboxKindAgentMessage {
+		return errors.Is(err, notify.ErrRefused)
+	}
 	var refused notify.ErrMessageRefused
 	return kind.WaitsForRole() && errors.As(err, &refused)
 }
@@ -941,6 +944,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.removeWorkspace(ctx, row, value)
 	case record.RoleMessage:
 		return r.roleMessage(ctx, row, value)
+	case record.AgentMessage:
+		return r.sendReportReturn(ctx, row, value)
 	case record.GatedStepsPublish:
 		return r.publishGatedSteps(ctx, value)
 	case record.ProjectControllerPublish:

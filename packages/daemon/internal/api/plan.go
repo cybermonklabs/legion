@@ -396,7 +396,7 @@ func (s *server) stopTask(w http.ResponseWriter, r *http.Request) {
 	if answer.status < 400 {
 		if err := s.cancelTaskReports(r.Context(), req.Issue, req.Task); err != nil {
 			s.logRequestFailure(r, err, "api: retire the stopped task's report launch", "issue", req.Issue, "task", req.Task)
-			s.writeFailure(w, r, http.StatusBadGateway, "REPORT_RETIRE_UNCONFIRMED", "the daemon stopped the task, but Dispatch has not confirmed the retirement of its report launch; send the same stop again")
+			s.writeFailure(w, r, http.StatusBadGateway, "REPORT_RETIRE_UNCONFIRMED", "the daemon stopped the task and will retry retiring its report launch; Dispatch has not confirmed retirement yet")
 			return
 		}
 	}

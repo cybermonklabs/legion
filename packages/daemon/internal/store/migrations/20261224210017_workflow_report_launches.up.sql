@@ -6,6 +6,7 @@
 --
 -- begin;
 -- delete from outbox where kind = 'report_read';
+-- delete from outbox where kind = 'agent_message' and payload ? 'report';
 -- update outbox set payload = payload - 'reportable'
 --   where kind = 'step_record' and payload ? 'reportable';
 -- update step_starts set record = record - 'reportable' where record ? 'reportable';
@@ -31,7 +32,7 @@ create table workflow_report_launches (
 
 create index workflow_report_launches_current
     on workflow_report_launches (claim, launch desc)
-    where given and not retired;
+    where given;
 
 create table workflow_report_return_notices (
     issue text not null references issues(key) on delete cascade,

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -32,17 +33,20 @@ const (
 
 //nolint:paralleltest // the two-tree harness needs fixtureenv.Live's process environment.
 func TestV34LegacyHandoffWorksAgainstNewDispatchLive(t *testing.T) {
-	fixtureenv.Live(t)
-	input := loadTwoTreeInputs(t)
-	if input == nil {
-		t.Skip("scripts/e2e/docs/handoff-report-v34.md supplies the two-tree input and signed release archive")
+	const setup = "scripts/e2e/docs/handoff-report-v34.md"
+	const inputEnv = "LEGION_E2E_TWO_TREE_INPUT"
+	if os.Getenv(inputEnv) == "" && os.Getenv(liveDaemonLogEnv) == "" {
+		t.Skipf("%s supplies the two-tree input and signed release archive", setup)
 	}
+	fixtureenv.Live(t)
+	requireHandoffReportInputs(t, setup, inputEnv, liveOmpPathEnv, liveNATSURLEnv, "LEGION_TEST_PG_DSN")
+	input := loadTwoTreeInputs(t)
 	if input.Server.Ref != legacyReportTag || input.Server.Commit != legacyReportCommit || input.Server.Tree != legacyReportTree ||
 		input.Client.Commit == legacyReportCommit || input.Old != nil || input.ViaSupport || input.Backend != "omp" ||
 		input.Controls["twoTree"] != "" || input.Controls["rollback"] != "" || os.Getenv("LEGION_E2E_TWO_TREE_MODE") != "" {
 		t.Fatal("need the declared v34.1.0 release server, a different current checkout, and no pairing substitution or rollback")
 	}
-	dir := filepath.Dir(os.Getenv("LEGION_E2E_TWO_TREE_INPUT"))
+	dir := filepath.Dir(os.Getenv(inputEnv))
 	released := verifiedV34HandoffBuild(t, input.Server, dir)
 	input.Old = &released
 	r := newLateCompletionLive(t, runtime.BackendOmp, input, "v34-direct-to-new-dispatch", "")

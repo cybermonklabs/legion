@@ -830,11 +830,15 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	if got := decodeBody[receipt](t, recovered); !replayed(recovered) || got != accepted {
 		t.Fatalf("recovered receipt = %+v, replayed = %t, want %+v", got, replayed(recovered), accepted)
 	}
-	tag, err := rig.database.Pool.Exec(t.Context(),
-		`update request_keys set created_at = now() - interval '25 hours' where idempotency_key = $1`, key)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("expire the lost answer's request key: %v (%d rows)", err, tag.RowsAffected())
+	expireReportKey := func(key string) {
+		t.Helper()
+		tag, err := rig.database.Pool.Exec(t.Context(),
+			`update request_keys set created_at = now() - interval '25 hours' where idempotency_key = $1`, key)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("expire the report's request key: %v (%d rows)", err, tag.RowsAffected())
+		}
 	}
+	expireReportKey(key)
 	repeated := wantStatus(t, "retry the lost answer after the HTTP key expires", writeReport(path, report, key), http.StatusOK)
 	if got := decodeBody[receipt](t, repeated); replayed(repeated) || got != accepted {
 		t.Fatalf("retried receipt = %+v, replayed = %t, want the first receipt from durable storage: %+v", got, replayed(repeated), accepted)
@@ -900,37 +904,52 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		daemon.send(t, http.MethodPut, returnPath, returnBody), http.StatusOK)
 	returned := accepted
 	returned.Status, returned.Reason = "returned", reason
-	if got := decodeBody[receipt](t, wantStatus(t, "retry the returned report under its original HTTP key", writeReport(path, report, key), http.StatusOK)); got != returned {
-		t.Fatalf("returned receipt = %+v, want %+v", got, returned)
+	replay := wantStatus(t, "retry the returned report under its original HTTP key", writeReport(path, report, key), http.StatusOK)
+	if got := decodeBody[receipt](t, replay); !replayed(replay) || got != returned {
+		t.Fatalf("receipt under the original key = %+v, replayed = %t, want %+v", got, replayed(replay), returned)
 	}
 	if got := decodeBody[receipt](t, wantStatus(t, "read the returned receipt", readReport(path), http.StatusOK)); got != returned {
 		t.Fatalf("current receipt after the return = %+v, want %+v", got, returned)
 	}
-	corrected := withFields(report, map[string]any{"summary": "Open pull request ready for review"})
-	direct := reportRequest(worker, "reporting-worker", path, corrected, "")
+	retryKey := uuid.NewString()
+	direct := reportRequest(worker, "reporting-worker", path, report, retryKey)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- rig.serve(direct) }()
-	forwarded := wantStatus(t, "the daemon forwards the same corrected report",
-		daemon.send(t, http.MethodPut, path, withFields(corrected, map[string]any{"session": session})), http.StatusOK)
-	next := decodeBody[receipt](t, wantStatus(t, "the worker corrects the returned report", <-answered, http.StatusOK))
+	forwarded := wantStatus(t, "the daemon forwards the same facts after the return",
+		daemon.send(t, http.MethodPut, path, withFields(report, map[string]any{"session": session})), http.StatusOK)
+	retried := wantStatus(t, "the worker resubmits the same facts under a new key", <-answered, http.StatusOK)
+	next := decodeBody[receipt](t, retried)
+	if replayed(retried) || next.ID == "" || next.ID == accepted.ID || next.Issue != issue || next.Run != current ||
+		next.Launch != 2 || next.Session != session || next.Summary != accepted.Summary || next.Commit != commit ||
+		next.Body != reportBody || next.HandoffID == "" || next.HandoffID == accepted.HandoffID ||
+		next.HandoffVersion != 3 || next.Status != "accepted" || next.Reason != "" {
+		t.Fatalf("resubmission receipt = %+v, replayed = %t, want a new accepted receipt with the same facts and handoff version 3", next, replayed(retried))
+	}
 	if got := decodeBody[receipt](t, forwarded); got != next {
-		t.Fatalf("daemon and worker submitted the same correction but got different receipts: %+v and %+v", got, next)
+		t.Fatalf("daemon and worker resubmitted the same facts but got different receipts: %+v and %+v", got, next)
 	}
-	if next.ID == "" || next.ID == accepted.ID || next.Run != current || next.Launch != 2 ||
-		next.Session != session || next.Summary != "Open pull request ready for review" || next.Status != "accepted" || next.Reason != "" {
-		t.Fatalf("corrected receipt = %+v, want a new receipt for the current launch", next)
+	replay = wantStatus(t, "replay the original HTTP key while its replacement stands", writeReport(path, report, key), http.StatusOK)
+	if got := decodeBody[receipt](t, replay); !replayed(replay) || got != returned {
+		t.Fatalf("original receipt after resubmission = %+v, replayed = %t, want %+v", got, replayed(replay), returned)
 	}
-	if got := decodeBody[receipt](t, wantStatus(t, "retry the returned report after its replacement", writeReport(path, report, ""), http.StatusOK)); got != returned {
-		t.Fatalf("retry of the returned receipt after correction = %+v, want %+v", got, returned)
+	if got := decodeBody[receipt](t, wantStatus(t, "read the new accepted receipt", daemon.send(t, http.MethodGet, path, nil), http.StatusOK)); got != next {
+		t.Fatalf("current receipt after resubmission = %+v, want %+v", got, next)
 	}
-	if got := decodeBody[receipt](t, wantStatus(t, "read the corrected report", daemon.send(t, http.MethodGet, path, nil), http.StatusOK)); got != next {
-		t.Fatalf("current receipt after correction = %+v, want %+v", got, next)
+	var reports, currentAcceptances int
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select count(*), count(*) filter (where state = 'accepted')
+		from workflow_run_reports where issue_key = $1 and run_id = $2
+	`, issue, current).Scan(&reports, &currentAcceptances); err != nil {
+		t.Fatalf("count the run's reports: %v", err)
+	}
+	if reports != 2 || currentAcceptances != 1 {
+		t.Fatalf("stored receipts = %d with %d accepted, want two with one accepted", reports, currentAcceptances)
 	}
 	if got := reportEvents(); got != 2 {
-		t.Fatalf("crossed submissions of the correction left %d acceptance events, want two total", got)
+		t.Fatalf("crossed resubmissions left %d acceptance events, want two total", got)
 	}
 	if got := readHandoff(next.HandoffID); got.Author.ID != session {
-		t.Fatalf("the corrected handoff was credited to %q, want the worker %q", got.Author.ID, session)
+		t.Fatalf("the new handoff was credited to %q, want the worker %q", got.Author.ID, session)
 	}
 	blocked := decodeBody[struct {
 		Receipt receipt `json:"receipt"`
@@ -955,10 +974,14 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		readReport(runPath(current)+"/reports/"+accepted.ID), http.StatusOK)); got != returned {
 		t.Fatalf("earlier receipt after replacement = %+v, want %+v", got, returned)
 	}
-	if got := decodeBody[receipt](t, wantStatus(t, "retry the applied receipt after its launch ended",
-		writeReport(path, corrected, ""), http.StatusOK)); got != applied {
-		t.Fatalf("applied receipt after replacement = %+v, want %+v", got, applied)
+	expireReportKey(retryKey)
+	repeated = wantStatus(t, "retry the applied receipt after its launch ended and its HTTP key expired",
+		writeReport(path, report, retryKey), http.StatusOK)
+	if got := decodeBody[receipt](t, repeated); replayed(repeated) || got != applied {
+		t.Fatalf("applied receipt after replacement and key expiration = %+v, replayed = %t, want %+v", got, replayed(repeated), applied)
 	}
+	wantStatus(t, "refuse new facts from the replaced launch",
+		writeReport(path, withFields(report, map[string]any{"summary": "Different report"}), uuid.NewString()), http.StatusConflict)
 	replacementPath := runPath(replacement) + "/report"
 	replacementReport := withFields(report, map[string]any{"launch": 1, "binding_id": replacementBinding})
 	cancelledReceipt := decodeBody[receipt](t, wantStatus(t, "accept the replacement run's report",

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -350,13 +351,46 @@ func TestDirectAndLegacyHandoffsShareOneDaemonCompletion(t *testing.T) {
 	req := HandoffCompleteRequest{GrantID: f.tester.grant(t), Summary: receipt.Summary,
 		Verdict: receipt.Verdict, Commit: receipt.Commit, Report: receipt.Body}
 
-	completion(t, f.h.complete(req))
-	firstStart := f.assertApplied(t)
-
-	f.consume(t, report.Applied)
-	if replayStart := f.assertApplied(t); replayStart != firstStart {
-		t.Fatalf("receipt replay changed the reviewer start from %d to %d", firstStart, replayStart)
+	forwarded, confirm := make(chan struct{}), make(chan struct{})
+	f.dispatch.onSubmit = func() {
+		close(forwarded)
+		<-confirm
 	}
+	defer func() {
+		select {
+		case <-confirm:
+		default:
+			close(confirm)
+		}
+	}()
+	legacy := make(chan *httptest.ResponseRecorder, 1)
+	go func() { legacy <- f.h.complete(req) }()
+	select {
+	case <-forwarded:
+	case answer := <-legacy:
+		t.Fatalf("legacy completion never submitted the bound report: %d %s", answer.Code, answer.Body)
+	case <-time.After(10 * time.Second):
+		t.Fatal("legacy completion did not forward the report")
+	}
+	attempted := make(chan struct{})
+	direct := make(chan error, 1)
+	go func() {
+		close(attempted)
+		unlock := f.locks.Lock(receipt.Issue)
+		defer unlock()
+		got, reason, err := f.completer(t.Context(), f.dispatch.launch, receipt)
+		if got != report.Applied || reason != "" || err != nil {
+			err = fmt.Errorf("direct receipt consumption = %q, %q, %v; want applied", got, reason, err)
+		}
+		direct <- err
+	}()
+	<-attempted
+	close(confirm)
+	completion(t, <-legacy)
+	if err := <-direct; err != nil {
+		t.Fatal(err)
+	}
+	f.assertApplied(t)
 }
 
 func TestAnAcceptedReportCannotAdvanceAStoppedTask(t *testing.T) {
@@ -400,6 +434,25 @@ func TestAnAcceptedReportCannotAdvanceAStoppedTask(t *testing.T) {
 		}
 		f.assertNoExtraLegacyHandoff(t)
 	})
+	t.Run("Dispatch unavailable during stop", func(t *testing.T) {
+		f := newBoundReportFixture(t)
+		f.dispatch.cancelErr = fmt.Errorf("Dispatch is unavailable")
+		launch := f.dispatch.launch
+		architect := newLiveClaim(t, f.h, launch.Issue, claim.RoleArchitect)
+		stopped := stopTask(f.h, architect.grant(t), launch.Issue, f.task)
+		if stopped.Code != http.StatusBadGateway {
+			t.Fatalf("stop without Dispatch = %d %s, want the local stop with remote retirement still pending", stopped.Code, stopped.Body)
+		}
+		var pending int
+		if err := f.h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox
+			where issue = $1 and kind = 'report_read' and payload->>'run' = $2
+			and (payload->>'launch')::bigint = $3 and payload->>'cancel' = 'true'`,
+			launch.Issue, launch.Run, launch.Launch).Scan(&pending); err != nil || pending != 1 {
+			t.Fatalf("queued retirement for the stopped launch = %d, %v; want one durable retirement", pending, err)
+		}
+		f.consume(t, "")
+		assertIssuePhase(t, f.h, phase.Held)
+	})
 }
 
 type boundReportFixture struct {
@@ -407,17 +460,20 @@ type boundReportFixture struct {
 	tester    liveClaim
 	task      string
 	dispatch  *boundReportDispatch
+	locks     *issuelock.Locks
 	completer ReportCompleter
 }
 
 func newBoundReportFixture(t *testing.T) boundReportFixture {
 	t.Helper()
 	board := &boundReportDispatch{}
+	locks := &issuelock.Locks{}
 	var complete ReportCompleter
 	h, _, _ := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()}, func(opts *Options) {
 		board.Client = opts.Dispatch
 		opts.Dispatch = board
+		opts.IssueLocks = locks
 		complete = NewReportCompleter(*opts)
 	})
 	_, tester := enterTesting(t, h)
@@ -454,7 +510,7 @@ func newBoundReportFixture(t *testing.T) boundReportFixture {
 		HandoffID: "00000000-0000-4000-8000-000000000003", HandoffVersion: 1, Status: report.Accepted,
 		Facts: report.Facts{Summary: "tests pass", Verdict: "pass", Commit: headSHA, Body: tester.report("test", 1)},
 	}
-	f := boundReportFixture{h: h, tester: tester, task: run.Ref.Task().String(), dispatch: board, completer: complete}
+	f := boundReportFixture{h: h, tester: tester, task: run.Ref.Task().String(), dispatch: board, locks: locks, completer: complete}
 	if starts := f.reviewerStarts(t); len(starts) != 0 {
 		t.Fatalf("reviewer starts before the receipt is consumed = %v, want none", starts)
 	}
@@ -518,8 +574,10 @@ func (f boundReportFixture) assertNoExtraLegacyHandoff(t *testing.T) {
 type boundReportDispatch struct {
 	dispatch.Client
 	dispatch.RunReports
-	launch  record.ReportLaunch
-	receipt report.Receipt
+	launch    record.ReportLaunch
+	receipt   report.Receipt
+	onSubmit  func()
+	cancelErr error
 }
 
 func (d *boundReportDispatch) SubmitRunReport(_ context.Context, issue, run string, got report.Submission) (report.Receipt, error) {
@@ -530,6 +588,9 @@ func (d *boundReportDispatch) SubmitRunReport(_ context.Context, issue, run stri
 		got.Body != facts.Body || got.ReturnTo != nil || len(got.FailedTasks) != 0 {
 		return report.Receipt{}, fmt.Errorf("unexpected report submission for %s/%s: %+v", issue, run, got)
 	}
+	if d.onSubmit != nil {
+		d.onSubmit()
+	}
 	return d.receipt, nil
 }
 
@@ -537,7 +598,7 @@ func (d *boundReportDispatch) CancelReportLaunch(_ context.Context, issue, run s
 	if want := d.launch; issue != want.Issue || run != want.Run || launch != want.Launch {
 		return fmt.Errorf("unexpected cancellation of %s/%s launch %d", issue, run, launch)
 	}
-	return nil
+	return d.cancelErr
 }
 
 func givenReportLaunchForTest(ctx context.Context, h *harness, run string) (record.ReportLaunch, bool, error) {

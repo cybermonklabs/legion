@@ -97,6 +97,8 @@ const runReportRows = `
 	where r.issue_key = $1 and r.run_id = $2
 `
 
+const standingRunReportRows = runReportRows + ` and r.state <> 'returned'`
+
 func scanRunReport(row pgx.Row) (report.Receipt, error) {
 	var receipt report.Receipt
 	var launch int64
@@ -116,7 +118,7 @@ func LatestRunReport(ctx context.Context, q store.Queryer, issue, run string) (r
 }
 
 func StandingRunReport(ctx context.Context, q store.Queryer, issue, run string) (report.Receipt, error) {
-	return scanRunReport(q.QueryRow(ctx, runReportRows+` and r.state <> 'returned'`, issue, run))
+	return scanRunReport(q.QueryRow(ctx, standingRunReportRows, issue, run))
 }
 
 func StandingRunReportState(ctx context.Context, q store.Queryer, issue, run string) (string, error) {
@@ -126,8 +128,8 @@ func StandingRunReportState(ctx context.Context, q store.Queryer, issue, run str
 	return state, err
 }
 
-func MatchingRunReport(ctx context.Context, q store.Queryer, issue, run string, launch int64, facts report.Facts) (report.Receipt, error) {
-	return scanRunReport(q.QueryRow(ctx, runReportRows+`
+func MatchingStandingRunReport(ctx context.Context, q store.Queryer, issue, run string, launch int64, facts report.Facts) (report.Receipt, error) {
+	return scanRunReport(q.QueryRow(ctx, standingRunReportRows+`
 		and r.launch = $3 and r.summary = $4 and r.verdict = $5 and r.commit_id = $6
 		and r.return_to is not distinct from $7 and r.failed_tasks = coalesce($8::text[], '{}')
 		and coalesce(h.body, '') = $9

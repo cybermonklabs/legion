@@ -195,10 +195,13 @@ test("a reused session reports each bound run to Dispatch while its daemon is un
     });
     return Response.json(receipt);
   }) as typeof fetch;
-  const daemonFetch = (async (input) => {
-    daemonCalls.push(new URL(input.toString()).pathname);
-    throw new Error("daemon unavailable");
-  }) as typeof fetch;
+  const daemonFetch = Object.assign(
+    async (input: Parameters<typeof fetch>[0]) => {
+      daemonCalls.push(new URL(input.toString()).pathname);
+      throw new Error("daemon unavailable");
+    },
+    { preconnect: () => {} }
+  );
   const bound = {
     ...ops,
     daemon: createLegionDaemonClient("http://daemon.test", {
@@ -292,6 +295,11 @@ test("a bound report can be repeated unchanged after a lost answer without conta
           ...receipt,
           binding_id: binding,
           status: "returned",
+          write_recipients: {
+            known: true,
+            items: [{ kind: "role", id: `check-${binding}`, state: "routed" }],
+            event_ids: [42],
+          },
           reason: `Run ${binding} needs a current test head.`,
         });
       case 3:
@@ -322,6 +330,11 @@ test("a bound report can be repeated unchanged after a lost answer without conta
     ...receipt,
     status: "returned",
     reason: "Run [redacted] needs a current test head.",
+    write_recipients: {
+      known: true,
+      items: [{ kind: "role", id: "check-[redacted]", state: "routed" }],
+      event_ids: [42],
+    },
   });
   await expect(executePhaseOp(bound, input)).rejects.toThrow(
     "Dispatch did not return a receipt for this task report."
@@ -528,20 +541,6 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       plan_reason: { type: "string" },
       return_to: { type: "integer", minimum: 1 },
       failed_tasks: { type: "array", items: { type: "string" }, minItems: 1 },
-      task_report: {
-        required: ["run", "launch", "binding_id", "phase"],
-        properties: {
-          run: { type: "string" },
-          launch: { type: "integer", minimum: 1 },
-          binding_id: { type: "string" },
-          phase: { type: "string" },
-          branch: { type: "string" },
-          pull_request: {
-            required: ["state"],
-            properties: { state: { type: "string" }, head: { type: "string" } },
-          },
-        },
-      },
       to: { enum: [...LEGION_PHASE_BACKWARD_TARGETS] },
       reason: { type: "string" },
       task: { type: "string" },

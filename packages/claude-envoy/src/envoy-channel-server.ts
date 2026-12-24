@@ -2671,7 +2671,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
         env: process.env,
         handoffReport: paneHandoffReport(process.env),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
-        dispatch: () => userTurnDispatchClient(identity, configFile, DISPATCH_IN_PROCESS_DEADLINE_MS),
+        dispatch: () =>
+          userTurnDispatchClient(identity, configFile, DISPATCH_IN_PROCESS_DEADLINE_MS),
       }
       const answer = await answerLegionTool(
         legionRuntime,

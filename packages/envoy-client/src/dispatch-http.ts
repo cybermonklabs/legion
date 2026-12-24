@@ -2585,28 +2585,19 @@ export class DispatchClient {
           "Send the same handoff_complete call again to get its receipt."
       );
     }
-    const receipt = parsed.data;
-    for (const field of [
-      "id",
-      "issue",
-      "run",
-      "session",
-      "summary",
-      "body",
-      "verdict",
-      "commit",
-      "reason",
-      "handoff_id",
-    ] as const) {
-      const value = receipt[field];
-      if (value !== undefined) receipt[field] = redact(value);
-    }
-    if (receipt.failed_tasks !== undefined) {
-      for (const [index, task] of receipt.failed_tasks.entries()) {
-        receipt.failed_tasks[index] = redact(task);
+    const redactValues = (fields: Record<string, unknown>): void => {
+      for (const field in fields) {
+        if (!Object.hasOwn(fields, field)) continue;
+        const value = fields[field];
+        if (typeof value === "string") {
+          fields[field] = redact(value);
+        } else if (value !== null && typeof value === "object") {
+          redactValues(value as Record<string, unknown>);
+        }
       }
-    }
-    return receipt;
+    };
+    redactValues(parsed.data);
+    return parsed.data;
   }
 
   async writeHandoff(

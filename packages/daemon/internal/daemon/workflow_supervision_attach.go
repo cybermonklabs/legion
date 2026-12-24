@@ -73,8 +73,8 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.completeReport = api.NewReportCompleter(api.Options{
-		Supervisor: supervision.supervisor, Pool: w.pool, Record: w.records, Handlers: w.handlers,
-		Project: w.projectID, Dispatch: w.dispatch, Completions: w.runner,
+		Pool: w.pool, Record: w.records, Handlers: w.handlers,
+		Project: w.projectID, Completions: w.runner,
 		Tokens: w.apps, GitHubAPI: w.githubAPI, StreamPoint: w.streamAt, Log: w.log,
 		RepositoryRenames: supervision.cfg.RepositoryRenames, Serving: w.repositories.serving,
 		HandoffCompleted: w.handoffCompleted, WorkingCopyArg: w.engine.WorkingCopyArg,
