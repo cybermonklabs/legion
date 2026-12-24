@@ -245,8 +245,14 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if stoppedAtAcceptance(s) {
 		return ownerStopped, nil
 	}
-	if _, ok := ownersAcceptance(s); !ok && !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return ownerElsewhere, nil
+	if _, ok := ownersAcceptance(s); !ok {
+		running, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps)
+		if err != nil {
+			return ownerLeft, err
+		}
+		if !claim.IsTreeRoot(issue.Key, issue.Tree) || !running {
+			return ownerElsewhere, nil
+		}
 	}
 	owner, err := record.OwnerClaim(issue)
 	if err != nil {
@@ -256,7 +262,7 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return ownerLeft, err
 	}
-	if architectStartQueued(run, phase.Accepting) {
+	if architectStartQueued(run, s.at()) {
 		return ownerStartQueued, nil
 	}
 	start, err := e.childArchitectStart(ctx, tx, issue)

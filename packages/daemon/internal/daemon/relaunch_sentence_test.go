@@ -339,20 +339,12 @@ func TestAFailedRootArchitectsNextSessionHearsItsFailure(t *testing.T) {
 	if rows := waiting(); rows != 1 {
 		t.Fatalf("the failed root architect's worker-died left %d rows once the outbox first ran it, want it waiting for the next session", rows)
 	}
-	clock := rig.sup.deps.Clock.(*hourClock)
-	now := clock.Now()
-	var held time.Time
-	clock.mu.Lock()
-	for _, timer := range clock.timers {
-		if !timer.stopped && timer.due.After(now.Add(time.Minute)) && (held.IsZero() || timer.due.Before(held)) {
-			held = timer.due
-		}
+	held := rig.machine.View().WakeWaiting
+	if held == nil || held.Kind != supervise.WakeLaunchHeld {
+		t.Fatalf("the failed root architect's start left the wait %+v, want its launch held", held)
 	}
-	clock.mu.Unlock()
-	if held.IsZero() {
-		t.Fatal("the failed root architect's start armed no hold of its launch")
-	}
-	clock.passTheHold(held)
+	rig.sup.deps.Clock.(*hourClock).passTheHold(held.At)
+	testwait.Returns(t, "the machine's decisions in flight to end", rig.machine.Wait)
 	rig.runDueRows()
 	if relaunched := rig.claim(); relaunched.Generation <= failed.Generation || relaunched.Locator == nil {
 		t.Fatalf("the failed root architect = %+v once its launch hold passed, want a new launch: its failure queues its start", relaunched)

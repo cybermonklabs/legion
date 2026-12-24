@@ -1123,7 +1123,7 @@ A failed worker does not change its issue's phase. The claim's `state` is `faile
 limit, the architect receives `worker-restarts-stopped` and can use `escalate` to ask the
 controller for a retry after the cause is fixed.
 A root's architect that failed (`architect.state` is `failed` on the root) is started again by
-the daemon while its issue runs: the daemon queues a start of it and retries that start on its
+the daemon while it runs the root's tree: the daemon queues a start of it and retries that start on its
 backoff. Its `worker-died`, with the failure, goes to the architect's own role and not to the
 controller.
 A child's own architect

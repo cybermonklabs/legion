@@ -372,6 +372,50 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	}
 }
 
+func TestAFailedArchitectAwayFromItsAcceptanceStartsAgainOnlyAsTheRootOfARunningTree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		seed   func(t *testing.T, pool *pgxpool.Pool) record.Issue
+		starts int
+	}{
+		{name: "a root at todo beside an operator's tree on its key", starts: 0, seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+				Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 2, Status: "todo", Rank: "U", HandedOver: true, LastDispatchSeq: 1}
+			seedAt(t, pool, root, phase.Admitted)
+			seedOperatorTree(t, pool, root.Key)
+			return root
+		}},
+		{name: "the root of a running tree", starts: 1, seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			root := stepRoot(t, pool, phase.Planning)
+			seedAt(t, pool, root, phase.Planning)
+			return root
+		}},
+		{name: "a child away from its acceptance in a running tree", starts: 0, seed: func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			root := stepRoot(t, pool, phase.Implementing)
+			seedAt(t, pool, root, phase.Implementing)
+			return stepChild(t, pool, "LEGION-209", phase.Implementing, nil)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			failed := tc.seed(t, pool)
+			if got := issueAt(t, pool, failed.Key); got != failed.Phase {
+				t.Fatalf("UNKNOWN: %s was seeded at %s and stands at %s", failed.Key, failed.Phase, got)
+			}
+			applyOwned(t, pool, stepEngine(nil), "architect-failed",
+				intake.ClaimFailed{Issue: failed.Key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
+			if died := noticesOf(t, pool, failed.Key, "worker-died"); len(died) != 1 {
+				t.Fatalf("UNKNOWN: the failure of %s's architect told %+v, want one worker-died", failed.Key, died)
+			}
+			if starts := roleStartsOf(t, pool, failed.Key, claim.RoleArchitect); len(starts) != tc.starts {
+				t.Fatalf("the failure of %s's architect queued the starts %+v, want %d", failed.Key, starts, tc.starts)
+			}
+		})
+	}
+}
+
 func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 	t.Parallel()
 	t.Run("the stop of the child's task", func(t *testing.T) {

@@ -1445,11 +1445,12 @@ that. When a phase worker runs out of a budget, its claim fails without holding 
 The workflow core owes the worker another start until `launch_failure_limit` failed attempts of
 the same run. At the limit, the architect receives `worker-restarts-stopped` and can escalate to
 the controller for a retry.
-When a root's architect runs out while its issue runs, the daemon queues a start of it as it records
-the failure, and the outbox retries that start on its backoff until a launch takes.
+When a root's architect runs out while the daemon runs its tree, the daemon queues a start of it as
+it records the failure, and the outbox retries that start on its backoff until a launch takes.
 The architect's next session receives the `worker-died`, with the failure; the controller is told
 nothing.
-A child's architect that runs out holds nothing. The architect above it is told and takes
+A child's architect that runs out holds nothing.
+The architect above it is told and takes
 the child's notices. The daemon starts the child's architect again, with fresh budgets, at the
 child's next phase start.
 [Troubleshooting](/legion/legion/troubleshooting/) shows how to see each of these.
