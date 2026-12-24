@@ -1398,12 +1398,7 @@ func writeFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string,
 	if err != nil {
 		return fmt.Errorf("read the session's interests: %w", err)
 	}
-	return d.known.RecordWithin(ctx, session.KnownSession{
-		SessionID:    sessionID,
-		Title:        entry.Title,
-		Capabilities: entry.Capabilities,
-		Topics:       topics,
-	}, entry, sent)
+	return d.known.RecordWithin(ctx, session.KnownSession{SessionID: sessionID, Topics: topics}, entry, sent)
 }
 
 type sessionLocks struct {

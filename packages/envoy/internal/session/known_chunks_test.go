@@ -101,7 +101,7 @@ func newMarkerRig(t *testing.T, deny ...string) markerRig {
 	}
 	replaced := 0
 	for _, label := range []string{"first", "second"} {
-		if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_marked", Topics: kvchunktest.Topics(label, 400)}, registrationNaming(), nil); err != nil {
+		if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: "ses_known_marked", Topics: kvchunktest.Topics(label, 400)}); err != nil {
 			t.Fatalf("record the %s record: %v", label, err)
 		}
 		if label == "first" {
@@ -265,7 +265,7 @@ func TestTheChunkMarkerPassLeavesARecordsOwnMarker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the bucket: %v", err)
 	}
-	if err := rig.known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_deleted", Topics: []string{"notifications.team.deleted"}}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), rig.known, KnownSession{SessionID: "ses_known_deleted", Topics: []string{"notifications.team.deleted"}}); err != nil {
 		t.Fatalf("record the session to delete: %v", err)
 	}
 	if err := kv.Delete("ses_known_deleted"); err != nil {
@@ -360,7 +360,7 @@ func TestAKnownSessionRecordPastTheMaxPayloadIsStoredInChunksAndAnsweredWhole(t 
 	known := openKnownOn(t, conn, stillNow())
 	topics := kvchunktest.Topics("wide", 600)
 
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_wide", Title: "wide", Topics: topics}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: "ses_known_wide", Title: "wide", Topics: topics}); err != nil {
 		t.Fatalf("record a known session of %d topics past the max payload: %v", len(topics), err)
 	}
 	requireKnownTopics(t, "the writer's store", known, "ses_known_wide", topics)
@@ -398,7 +398,7 @@ func TestAKnownSessionRecordUnderTheMaxPayloadIsStoredWholeAsBefore(t *testing.T
 	conn := kvchunktest.SmallPayloadNATS(t)
 	known := openKnownOn(t, conn, stillNow())
 	topics := kvchunktest.Topics("narrow", 10)
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_narrow", Topics: topics}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: "ses_known_narrow", Topics: topics}); err != nil {
 		t.Fatalf("record a known session of %d topics: %v", len(topics), err)
 	}
 	kv := rawKnown(t, conn)
@@ -422,13 +422,13 @@ func TestAKnownSessionRewriteThatShrinksOrGrowsLeavesNoStaleChunk(t *testing.T) 
 	kv := rawKnown(t, conn)
 	wide, narrow := kvchunktest.Topics("wide", 400), kvchunktest.Topics("narrow", 10)
 
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_shrink", Topics: wide}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: "ses_known_shrink", Topics: wide}); err != nil {
 		t.Fatalf("record the chunked record: %v", err)
 	}
 	if len(kvchunktest.LiveChunkKeys(t, kv)) == 0 {
 		t.Fatal("the record past the max payload was stored with no chunk")
 	}
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_shrink", Topics: narrow}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: "ses_known_shrink", Topics: narrow}); err != nil {
 		t.Fatalf("shrink the record: %v", err)
 	}
 	if chunks := kvchunktest.LiveChunkKeys(t, kv); len(chunks) != 0 {
@@ -436,12 +436,12 @@ func TestAKnownSessionRewriteThatShrinksOrGrowsLeavesNoStaleChunk(t *testing.T) 
 	}
 	requireKnownTopics(t, "the store after the shrink", known, "ses_known_shrink", narrow)
 
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_shrink", Topics: wide}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: "ses_known_shrink", Topics: wide}); err != nil {
 		t.Fatalf("grow the record again: %v", err)
 	}
 	grown := kvchunktest.LiveChunkKeys(t, kv)
 	more := kvchunktest.Topics("more", 500)
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_shrink", Topics: more}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: "ses_known_shrink", Topics: more}); err != nil {
 		t.Fatalf("grow the record further: %v", err)
 	}
 	further := kvchunktest.LiveChunkKeys(t, kv)
@@ -486,7 +486,7 @@ func TestAKnownSessionWriteStoppedAtAnyStepLeavesTheOldRecordAndItsChunksCollect
 	kv := rawKnown(t, conn)
 	legacy := known.watch().KV().Legacy()
 	old := kvchunktest.Topics("old", 400)
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_crashed", Topics: old}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: "ses_known_crashed", Topics: old}); err != nil {
 		t.Fatalf("record the old record: %v", err)
 	}
 	served := kvchunktest.LiveChunkKeys(t, kv)
@@ -502,7 +502,7 @@ func TestAKnownSessionWriteStoppedAtAnyStepLeavesTheOldRecordAndItsChunksCollect
 		}}},
 	} {
 		useKnownKV(t, known, stopped.kv)
-		err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_crashed", Topics: kvchunktest.Topics(stopped.label, 300)}, registrationNaming(), nil)
+		err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: "ses_known_crashed", Topics: kvchunktest.Topics(stopped.label, 300)})
 		if err == nil {
 			t.Fatalf("a write stopped %s answered success", stopped.step)
 		}
@@ -630,7 +630,7 @@ func TestAChunkedKnownSessionRecordWithAMissingChunkIsNoRecordNotAPartialOne(t *
 	t.Parallel()
 	conn := kvchunktest.SmallPayloadNATS(t)
 	known := openKnownOn(t, conn, stillNow())
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_damaged", Topics: kvchunktest.Topics("damaged", 400)}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: "ses_known_damaged", Topics: kvchunktest.Topics("damaged", 400)}); err != nil {
 		t.Fatalf("record the record: %v", err)
 	}
 	kv := rawKnown(t, conn)
@@ -660,7 +660,7 @@ func TestAForgedKnownSessionManifestIsNoRecordAndTheNextWriteReplacesIt(t *testi
 		t.Fatalf("a store that read the bucket afresh answered a record of %d topics for a forged manifest", len(record.Topics))
 	}
 	topics := kvchunktest.Topics("replacing", 10)
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_forged", Topics: topics}, registrationNaming(), nil); err != nil {
+	if err := register(t, known, KnownSession{SessionID: "ses_known_forged", Topics: topics}); err != nil {
 		t.Fatalf("the write over the forged manifest: %v", err)
 	}
 	testwait.Until(t, "a store that read the bucket afresh to answer the record that replaced it", func() (int, bool) {
@@ -675,7 +675,7 @@ func TestAKnownSessionWriteOverACopiedManifestLeavesTheOwnersChunks(t *testing.T
 	known := openKnownOn(t, conn, stillNow())
 	kv := rawKnown(t, conn)
 	topics := kvchunktest.Topics("owner", 400)
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_owner", Topics: topics}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: "ses_known_owner", Topics: topics}); err != nil {
 		t.Fatalf("record the owner: %v", err)
 	}
 	head, err := kv.Get("ses_known_owner")
@@ -690,7 +690,7 @@ func TestAKnownSessionWriteOverACopiedManifestLeavesTheOwnersChunks(t *testing.T
 		_, ok := known.cached("ses_known_copy")
 		return ok, ok
 	})
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_copy", Topics: []string{"notifications.team.copy"}}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: "ses_known_copy", Topics: []string{"notifications.team.copy"}}); err != nil {
 		t.Fatalf("the write over the copy: %v", err)
 	}
 	if live := kvchunktest.LiveChunkKeys(t, kv); !slices.Equal(live, chunks) {
@@ -698,7 +698,7 @@ func TestAKnownSessionWriteOverACopiedManifestLeavesTheOwnersChunks(t *testing.T
 	}
 	requireKnownTopics(t, "a store that read the bucket afresh", openKnownOn(t, conn, stillNow()), "ses_known_owner", topics)
 
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: "ses_known_owner", Topics: kvchunktest.Topics("again", 400)}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: "ses_known_owner", Topics: kvchunktest.Topics("again", 400)}); err != nil {
 		t.Fatalf("the owner's rewrite: %v", err)
 	}
 	for _, key := range kvchunktest.LiveChunkKeys(t, kv) {
@@ -717,12 +717,12 @@ func TestAKnownSessionWriteFromACopyBehindTheBucketDeletesOnlyChunksNoHeadNames(
 	other.StopWatch()
 	kv := rawKnown(t, conn)
 
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: kvchunktest.Topics("g0", 400)}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: sessionID, Topics: kvchunktest.Topics("g0", 400)}); err != nil {
 		t.Fatalf("record G0 from listener A: %v", err)
 	}
 	g0 := kvchunktest.HeadLayout(t, kv, sessionID)
 	known.StopWatch()
-	if err := other.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: kvchunktest.Topics("g1", 400)}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), other, KnownSession{SessionID: sessionID, Topics: kvchunktest.Topics("g1", 400)}); err != nil {
 		t.Fatalf("record G1 from listener B: %v", err)
 	}
 	g1 := kvchunktest.HeadLayout(t, kv, sessionID)
@@ -735,7 +735,7 @@ func TestAKnownSessionWriteFromACopyBehindTheBucketDeletesOnlyChunksNoHeadNames(
 	}
 
 	topics := kvchunktest.Topics("g2", 400)
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: topics}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: sessionID, Topics: topics}); err != nil {
 		t.Fatalf("record G2 from listener A's copy behind the bucket: %v", err)
 	}
 	g2 := kvchunktest.HeadLayout(t, kv, sessionID)
@@ -771,7 +771,7 @@ func TestAnEarlierBuildReadsAChunkedKnownSessionRecordAsTheSameSession(t *testin
 		registered = append(registered, fmt.Sprintf("notifications.dispatch.issue.K-0.t%04d-%s", i, strings.Repeat("x", 270)))
 	}
 	record := KnownSession{SessionID: "ses_known_overlap", Title: "overlap", Capabilities: []string{"steer"}, Topics: registered}
-	if err := known.RecordWithin(testwait.Context(t), record, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, record); err != nil {
 		t.Fatalf("record the session: %v", err)
 	}
 	head, err := rawKnown(t, conn).Get("ses_known_overlap")

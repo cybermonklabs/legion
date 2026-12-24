@@ -708,11 +708,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		case err == nil:
 			hidden, hideErr = hold.hidesScope(entryScope(target))
 		case errors.Is(err, nats.ErrKeyNotFound):
-			known, recorded = d.known.Get(targetSession)
-			hidden, hideErr = hold.hidesStoppedRecord(d.known, targetSession, target, known, recorded, false)
-			if !hidden && hideErr == nil {
-				known, recorded, hideErr = hold.shownRecord(known, recorded)
-			}
+			known, recorded, hidden, hideErr = hold.stoppedRecord(d.known, targetSession, target, false)
 		}
 		if hidden {
 			hideErr = errHiddenAgent
@@ -1435,15 +1431,12 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
-			if !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
-				continue
-			}
 			hidden, err := hold.hidesScope(entryScope(entry.SessionEntry))
 			if err != nil {
 				writePrivateHoldError(w, err)
 				return
 			}
-			if hidden {
+			if hidden || !strings.Contains(entry.Dir, dirFilter) || !strings.Contains(entry.Title, titleFilter) {
 				continue
 			}
 			shown, err := scope.showsConfirmed(ctx, sessions, entry.SessionID, entry.SessionEntry)
@@ -1678,13 +1671,9 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			var known session.KnownSession
 			var recorded bool
 			if scope == nil {
-				known, recorded = d.known.Get(sessionID)
-				if hidden, err := hold.hidesStoppedRecord(d.known, sessionID, entry, known, recorded, false); writeHiddenPrivateSession(w, sessionID, hidden, err) {
-					return
-				}
+				var hidden bool
 				var err error
-				if known, recorded, err = hold.shownRecord(known, recorded); err != nil {
-					writePrivateHoldError(w, err)
+				if known, recorded, hidden, err = hold.stoppedRecord(d.known, sessionID, entry, false); writeHiddenPrivateSession(w, sessionID, hidden, err) {
 					return
 				}
 			}

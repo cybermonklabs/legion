@@ -163,6 +163,8 @@ The three share one module, which pins their dependency versions, and one image;
   An answer built from a record shows the record's fields only to a reader the record's own scope shows them to, whichever registration decides whether the session is shown, and a session's interest row, while it has one, decides which publishes count it as a recipient in place of its record.
   Two Dispatch processes write the bucket at once with no lease; a write that deleted a key reads the private projects again, lists the bucket after that read, and puts each key of that read the bucket lacks, so a project private at a write's last read holds its key once that write and every write that deleted it before that read have ended.
 
+- A list's directory and title filters judge only a session the private-project rule shows the reader, so no answer tells whether a hidden session matches them.
+
 - A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.
   Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.
   The package imports neither NATS nor Pulumi, so a recovery runs it, through `envoy-infra roles generation`, with neither the store nor the role service up.

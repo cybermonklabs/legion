@@ -44,12 +44,12 @@ func TestKnownSessionsAnswerByIDAndByTopic(t *testing.T) {
 	t.Parallel()
 	known := openKnown(t, time.Now)
 	topics := []string{"notifications.agent.ses_known", "notifications.team.deploy-squad"}
-	if err := known.RecordWithin(context.Background(), KnownSession{
+	if err := seedRecord(context.Background(), known, KnownSession{
 		SessionID:    "ses_known",
 		Title:        "a known session",
 		Capabilities: []string{"aside"},
 		Topics:       topics,
-	}, registrationNaming(), nil); err != nil {
+	}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	record, ok := known.Get("ses_known")
@@ -75,7 +75,7 @@ func TestKnownSessionsTouchKeepsTheRecordAndMovesLastSeen(t *testing.T) {
 	clock := &knownClock{at: time.Now()}
 	known := openKnown(t, clock.Now)
 	topics := []string{"notifications.team.deploy-squad"}
-	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: "ses_touch", Topics: topics}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(context.Background(), known, KnownSession{SessionID: "ses_touch", Topics: topics}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	first, _ := known.Get("ses_touch")
@@ -158,12 +158,7 @@ func TestARewriteOfAKnownSessionRecordKeepsANewerBuildsKeys(t *testing.T) {
 
 	storeNewer("written by a newer build again")
 	clock.set(clock.Now().Add(time.Second))
-	if err := known.RecordWithin(context.Background(), KnownSession{
-		SessionID:    sessionID,
-		Title:        "its topics changed through this build",
-		Capabilities: []string{"aside"},
-		Topics:       []string{"notifications.team.newer"},
-	}, registrationNaming(), nil); err != nil {
+	if err := known.RecordWithin(context.Background(), KnownSession{SessionID: sessionID}, registrationNaming(), nil); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	requireKept("RecordWithin")
@@ -205,10 +200,10 @@ func TestKnownSessionsAnswerNoRecordPastTheRetention(t *testing.T) {
 		}}))
 	delivered := cache.holdApply(t, "ses_old")
 	delivered.open()
-	if err := known.RecordWithin(context.Background(), KnownSession{
+	if err := seedRecord(context.Background(), known, KnownSession{
 		SessionID: "ses_old",
 		Topics:    []string{"notifications.team.deploy-squad"},
-	}, registrationNaming(), nil); err != nil {
+	}); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	testwait.Eventually(t, "the watcher to deliver ses_old's write back to the copy", func() bool {
@@ -323,7 +318,7 @@ func TestAStoreWhoseFirstScanTimedOutOpensOnlyOnceItsRescanCompletes(t *testing.
 	filling := openKnownOn(t, client.Conn, time.Now)
 	ctx := testwait.Context(t)
 	for _, id := range ids {
-		if err := filling.RecordWithin(ctx, KnownSession{SessionID: id, Topics: []string{topic}}, registrationNaming(), nil); err != nil {
+		if err := seedRecord(ctx, filling, KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
@@ -456,7 +451,7 @@ func TestAFailedMoveToARecoveredConnectionIsRepairedByTheStore(t *testing.T) {
 	awaitKnown(t, 60*time.Second, "the repaired store did not report its bucket open", known.Opened)
 	const repaired = "ses_after_the_repair"
 	const topic = "notifications.team.repaired-move"
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: repaired, Topics: []string{topic}}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: repaired, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, topic); !slices.Equal(got, []string{repaired}) {
@@ -557,7 +552,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	filling := openKnownFillingStore(t, grant.URL, seed)
 	ctx := testwait.Context(t)
 	for _, id := range held {
-		if err := filling.RecordWithin(ctx, KnownSession{SessionID: id, Topics: []string{topic}}, registrationNaming(), nil); err != nil {
+		if err := seedRecord(ctx, filling, KnownSession{SessionID: id, Topics: []string{topic}}); err != nil {
 			t.Fatalf("write the record of %s: %v", id, err)
 		}
 	}
@@ -621,7 +616,7 @@ func TestAFailedMoveDuringTheFirstReadOfALateOpenIsRepairedByTheStore(t *testing
 	}
 	const written = "ses_after_the_late_repair"
 	const writtenTopic = "notifications.team.late-open-written"
-	if err := known.RecordWithin(ctx, KnownSession{SessionID: written, Topics: []string{writtenTopic}}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(ctx, known, KnownSession{SessionID: written, Topics: []string{writtenTopic}}); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, writtenTopic); !slices.Equal(got, []string{written}) {
@@ -678,7 +673,7 @@ func TestAWatchThatEndsBeforeTheFirstReadOfALateOpenIsRepairedByTheStore(t *test
 	awaitKnown(t, 60*time.Second, "the store did not repair the watch that ended before its first read", known.Opened)
 	const written = "ses_after_the_ended_watch"
 	const topic = "notifications.team.ended-watch"
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: written, Topics: []string{topic}}, registrationNaming(), nil); err != nil {
+	if err := seedRecord(testwait.Context(t), known, KnownSession{SessionID: written, Topics: []string{topic}}); err != nil {
 		t.Fatalf("record through the repaired store: %v", err)
 	}
 	if got := matchedIDs(known, topic); !slices.Equal(got, []string{written}) {

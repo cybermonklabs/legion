@@ -25,6 +25,17 @@ func sourceRegistrations(source *listenerSource) map[string]session.Registration
 	return maps.Clone(source.registrations)
 }
 
+func registerKnown(t *testing.T, known *session.KnownSessions, sessionID string) {
+	t.Helper()
+	admission, err := known.AdmitRegistration(testwait.Context(t), sessionID, "", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := known.RecordRegistrationWithin(testwait.Context(t), admission, session.KnownSession{SessionID: sessionID}, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTheCensusSourceSnapshotsRegistrationsBeforeFollowingChanges(t *testing.T) {
 	t.Parallel()
 	client := bustest.HeldClient(t, testnats.URL(t))
@@ -244,13 +255,9 @@ func TestACachedKnownRecordPastTheRetentionGetsNoCensusRow(t *testing.T) {
 			if err := known.WaitForCacheReady(testwait.Context(t)); err != nil {
 				t.Fatal(err)
 			}
-			if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: "ses_lagging"}, session.SessionEntry{}, nil); err != nil {
-				t.Fatal(err)
-			}
+			registerKnown(t, known, "ses_lagging")
 			clock.advance(time.Hour)
-			if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: "ses_kept"}, session.SessionEntry{}, nil); err != nil {
-				t.Fatal(err)
-			}
+			registerKnown(t, known, "ses_kept")
 			caughtUp(t, known)
 			cache := &callbackCache{rows: map[string]session.Registration{
 				"ses_lagging": {AdmissionToken: token("a"), MachineID: "gke"},

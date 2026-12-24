@@ -191,24 +191,15 @@ func listedWithoutEntry(ctx context.Context, d *listenerDeps, hold *privateHold,
 		if state != session.Gone {
 			continue
 		}
-		record, recorded := d.known.Get(id)
-		if !recorded || !strings.Contains(record.Title, title) {
-			continue
-		}
-		hidden, err := hold.hidesStoppedRecord(d.known, id, entry, record, recorded, false)
+		record, recorded, _, err := hold.stoppedRecord(d.known, id, entry, true)
 		if err != nil {
 			return nil, err
 		}
-		if hidden {
+		if !recorded || !strings.Contains(record.Title, title) {
 			continue
 		}
-		if record, recorded, err = hold.shownRecord(record, recorded); err != nil {
-			return nil, err
-		}
-		if recorded {
-			candidates[id] = candidate{entry: entry, record: record}
-			probed = append(probed, id)
-		}
+		candidates[id] = candidate{entry: entry, record: record}
+		probed = append(probed, id)
 	}
 	probeCtx, cancel := d.clk().WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
 	defer cancel()

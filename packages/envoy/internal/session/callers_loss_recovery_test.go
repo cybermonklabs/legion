@@ -65,19 +65,17 @@ func (r *sessionLossRig) lose(t *testing.T, subject string, call func() error) e
 // If this test fails because it is brittle, delete it.
 func TestEverySessionBucketCallLostWithItsConnectionIsRecoveredByItsNextCaller(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"clearPrincipal", "RecordWithin create", "RecordWithin keep update", "recordRegistration update", "touch", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
+	for _, name := range []string{"clearPrincipal", "RecordWithin keep update", "recordRegistration update", "touch", "streamState", "applyMaxAge", "deleteGone", "judgeGone", "readLatest"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newSessionLossRig(t)
 			const sessionID = "ses_caller_loss"
-			if name == "clearPrincipal" || name == "RecordWithin create" || name == "RecordWithin keep update" || name == "recordRegistration update" || name == "touch" {
+			if name == "clearPrincipal" || name == "RecordWithin keep update" || name == "recordRegistration update" || name == "touch" {
 				known := openKnownOn(t, r.client.Connection(), time.Now)
 				known.StopWatch()
 				record := KnownSession{SessionID: sessionID, Topics: []string{"notifications.first", "notifications.next"}, Principal: "service-one", PrincipalRecorded: true}
-				if name != "RecordWithin create" {
-					if err := register(t, known, record); err != nil {
-						t.Fatal(err)
-					}
+				if err := register(t, known, record); err != nil {
+					t.Fatal(err)
 				}
 				record.Topics = []string{"notifications.next"}
 				call := func() error { return known.RecordWithin(r.ctx, record, registrationNaming(), nil) }

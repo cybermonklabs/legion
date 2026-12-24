@@ -40,6 +40,14 @@ func register(t *testing.T, known *KnownSessions, record KnownSession) error {
 	return known.RecordRegistrationWithin(testwait.Context(t), admission, record, nil)
 }
 
+func seedRecord(ctx context.Context, known *KnownSessions, record KnownSession) error {
+	watcher := known.watch()
+	if watcher == nil {
+		return nil
+	}
+	return known.writeOverLeader(ctx, watcher, record.SessionID, "seed", knownWrite{kind: knownRegistration, record: record}, nil)
+}
+
 func registrationNaming(projects ...string) SessionEntry {
 	return SessionEntry{UpdatedAt: 1, CredentialAt: 1, Projects: projects}
 }

@@ -648,15 +648,18 @@ func (h *privateHold) hidesStoppedRecord(known *session.KnownSessions, sessionID
 	return h.hidesScope(scopes...)
 }
 
-func (h *privateHold) shownRecord(record session.KnownSession, recorded bool) (session.KnownSession, bool, error) {
-	if !recorded {
-		return session.KnownSession{}, false, nil
+func (h *privateHold) stoppedRecord(known *session.KnownSessions, sessionID string, entry session.SessionEntry, recordedOnly bool) (record session.KnownSession, recorded, hidden bool, err error) {
+	record, recorded = known.Get(sessionID)
+	if !recorded && recordedOnly {
+		return session.KnownSession{}, false, false, nil
 	}
-	hidden, err := h.hidesScope(recordScope(record))
-	if err != nil || hidden {
-		return session.KnownSession{}, false, err
+	if hidden, err = h.hidesStoppedRecord(known, sessionID, entry, record, recorded, false); err != nil || hidden || !recorded {
+		return session.KnownSession{}, false, hidden, err
 	}
-	return record, true, nil
+	if hidden, err = h.hidesScope(recordScope(record)); err != nil || hidden {
+		return session.KnownSession{}, false, false, err
+	}
+	return record, true, false, nil
 }
 
 func (h *privateHold) hidesSession(sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, error) {

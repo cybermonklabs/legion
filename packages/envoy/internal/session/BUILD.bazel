@@ -16,6 +16,7 @@ go_library(
         "known_jetstream.go",
         "known_open.go",
         "known_principal.go",
+        "known_write.go",
         "observation.go",
         "reaper.go",
         "registry.go",
