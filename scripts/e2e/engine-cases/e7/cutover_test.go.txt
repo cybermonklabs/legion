@@ -270,7 +270,7 @@ func (d e7Delivery) cancelProducer(pair e7Dependency) {
 			e.Payload.RequestID != nil && *e.Payload.RequestID == id
 	})
 	var cancelled bool
-	if err := d.dbRead.QueryRow(d.t.Context(), `select exists(select from engine_cancelled_closes where issue_key=$1)`, pair.producer).Scan(&cancelled); err != nil ||
+	if err := d.dbRead.QueryRow(d.t.Context(), `select engine_issue_closed_by_cancellation($1)`, pair.producer).Scan(&cancelled); err != nil ||
 		!cancelled || d.issueState(pair.producer).Status != "done" {
 		d.t.Fatalf("cancelled producer %s lacks its durable cancellation: %t (%v)", pair.producer, cancelled, err)
 	}
@@ -365,14 +365,6 @@ func (d e7Delivery) bootCutoverRuntime() *e7CutoverRuntime {
 	}
 	t.Cleanup(db.Close)
 	rt.db = db.Pool()
-	var schema bool
-	if err := rt.db.QueryRow(t.Context(), `select to_regclass('slot_reservations') is not null
-		and to_regclass('engine_issues') is not null and to_regclass('engine_watermarks') is not null`).Scan(&schema); err != nil {
-		t.Fatal(err)
-	}
-	if !schema {
-		t.Skip("UNKNOWN: full cutover needs the integrated daemon's slot_reservations, engine_issues and engine_watermarks")
-	}
 	o := fakeRuntime(rt, &built{})
 	o.clock, o.controllerTicks = rt.clock, make(chan time.Time)
 	o.workflowTokens, o.githubAPI = &workflowTokenRecorder{}, d.github.url

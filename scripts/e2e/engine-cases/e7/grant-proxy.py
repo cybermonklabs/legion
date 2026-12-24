@@ -14,7 +14,7 @@ origin = urllib.parse.urlsplit(sys.argv[1])
 if origin.scheme != "http" or origin.hostname != "127.0.0.1" or not origin.port or origin.path:
     sys.exit("grant proxy requires a scratch loopback Dispatch origin")
 work = pathlib.Path(sys.argv[2])
-route = re.compile(r"/api/v2/issues/([A-Z][A-Z0-9]*-[0-9]+)/(?:admission-grants|obligations)")
+route = re.compile(r"/api/v2/issues/([A-Z][A-Z0-9]*-[0-9]+)/admission-grants")
 first = set()
 lock = threading.Lock()
 hop_headers = {"connection", "content-length", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade"}

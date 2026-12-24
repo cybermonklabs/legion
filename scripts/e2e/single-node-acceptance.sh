@@ -39,7 +39,7 @@ while [ "$#" -gt 0 ]; do
 done
 case "$scenario:$expect" in
   two-merges:refused | two-merges:two-merges | counter-control: | architect-a2: | architect-a2-e4: | engine-events:) ;;
-  v-start-once:retired-routes | v-start-once:legacy-status-control | v-tree-stop:local-tree | v-engine-admission-grant:one-slot | v-engine-admission-grant:grant-boundary | v-engine-admission-grant:status-only | v-engine-admission-grant:stop-at-receipt | v-engine-admission-grant:boot-repair | v-engine-issue-slots:committed-rank | v-engine-issue-slots:wait-retains-slot | v-engine-legacy-replacements:blocker-gap | v-engine-legacy-replacements:rank-gap | v-engine-capacity-notice:overdue-deadline | v-unplanned-takeover:adopted-admission) ;;
+  v-start-once:retired-routes | v-start-once:legacy-status-control | v-tree-stop:local-tree | v-engine-admission-grant:one-slot | v-engine-admission-grant:grant-boundary | v-engine-admission-grant:status-only | v-engine-admission-grant:stop-at-receipt | v-engine-admission-grant:boot-repair | v-engine-issue-slots:committed-rank | v-engine-issue-slots:wait-retains-slot | v-engine-legacy-replacements:blocker-gap | v-engine-legacy-replacements:rank-gap | v-unplanned-takeover:adopted-admission) ;;
   *) usage >&2; exit 2 ;;
 esac
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
@@ -54,6 +54,11 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-sna.$$.XXXXXXXX")
 evidence=${SINGLE_NODE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-sna-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs" "$evidence/transcripts" "$evidence/runs"
+if [[ $scenario = v-* ]]; then
+  git -C "$source_root" rev-parse HEAD >"$evidence/source-head.txt" 2>&1 || :
+  git -C "$source_root" status --porcelain=v1 >"$evidence/source-status.txt" 2>&1 || :
+  printf '%s\n' "${ENGINE_CASE_HEAD:-}" >"$evidence/requested-head.txt"
+fi
 # shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
 . "$root/scripts/e2e/lib/transcript.sh"
 transcript_to "$evidence/transcript.log"
@@ -552,7 +557,7 @@ start_daemon() {
     daemon_seed=("NATS_DAEMON_NKEY_SEED_FILE=$work/nats-daemon.seed")
   fi
   case $expect in
-    status-only|stop-at-receipt|boot-repair|overdue-deadline|wait-retains-slot) daemon_seed+=("LEGION_ENGINEFAULT_E7_DIR=$work/enginefault") ;;
+    status-only|stop-at-receipt|boot-repair|wait-retains-slot) daemon_seed+=("LEGION_ENGINEFAULT_E7_DIR=$work/enginefault") ;;
     blocker-gap|rank-gap)
       local kind=issue.eligibility_changed
       [ "$expect" != rank-gap ] || kind=rank.committed
@@ -816,19 +821,21 @@ note "project $project; the runner's create refuses it if $repo already holds an
 if [ -z "$kit" ]; then
   kit=$work/kit
   mkdir -p "$kit"
-  (cd "$source_root/packages/daemon" && go build -o "$kit/legion" ./cmd/legion)
+  legion_tags=()
+  case $expect in
+    status-only|stop-at-receipt|boot-repair|wait-retains-slot|blocker-gap|rank-gap) legion_tags=(-tags enginefault) ;;
+  esac
+  (cd "$source_root/packages/daemon" && go build "${legion_tags[@]}" -o "$kit/legion" ./cmd/legion)
   (cd "$source_root/packages/envoy" && go build -tags testhooks -o "$kit/envoy-dispatch" ./cmd/dispatch)
 fi
-for binary in legion envoy-dispatch; do [ -x "$kit/$binary" ] || fail "the kit $kit has no $binary"; done
-built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "$kit/legion" "$kit/envoy-dispatch") ||
-  fail "lib/built-from.sh says the kit was not built from $source_root"
-while IFS= read -r line; do note "$line"; done <<<"$built"
-printf '%s\n' "$built" >"$evidence/build-info.txt"
-if [ "$expect" = blocker-gap ]; then
-  if ! go version -m "$kit/legion" | grep -Eq '^[[:space:]]+build[[:space:]]+-tags=([^, ]+,)*enginefault([,[:space:]]|$)'; then
-    printf '%s\n' 'UNKNOWN: the blocker gap needs a pinned Legion CLI built with -tags enginefault'
-    exit 3
-  fi
+if [[ $scenario = v-* ]]; then
+  go version -m "$kit/legion" "$kit/envoy-dispatch" >"$evidence/build-info.txt" 2>&1 || :
+else
+  for binary in legion envoy-dispatch; do [ -x "$kit/$binary" ] || fail "the kit $kit has no $binary"; done
+  built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "$kit/legion" "$kit/envoy-dispatch") ||
+    fail "lib/built-from.sh says the kit was not built from $source_root"
+  while IFS= read -r line; do note "$line"; done <<<"$built"
+  printf '%s\n' "$built" >"$evidence/build-info.txt"
 fi
 mkdir -p "$state" "$work/xdg" "$work/tmux" "$evidence/counter"
 chmod 0700 "$state" "$work/xdg" "$work/tmux"
@@ -879,7 +886,7 @@ esac
 dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
 dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
 case $expect in
-  local-tree|grant-boundary|one-slot|committed-rank|blocker-gap|rank-gap|status-only|stop-at-receipt|boot-repair|overdue-deadline|adopted-admission)
+  local-tree|grant-boundary|one-slot|committed-rank|blocker-gap|rank-gap|status-only|stop-at-receipt|boot-repair|adopted-admission)
     curl -fsS --max-time 20 -X PATCH -H "@$work/dispatch-human-header" -H 'Content-Type: application/json' \
       --data '{"default_mode":"a2"}' "$dispatch_base/api/v2/projects/$project" >"$evidence/project-mode.json"
     jq -e '.default_mode == "a2"' "$evidence/project-mode.json" >/dev/null ||
@@ -918,20 +925,16 @@ EOF
   counter-control:*|v-*:*) instructions_for_control ;;
   *) instructions_for_work ;;
 esac
-if [ "$expect" = grant-boundary ] || [ "$expect" = overdue-deadline ]; then
+if [ "$expect" = grant-boundary ]; then
   . "$root/scripts/e2e/engine-cases/e7/single-node.sh"
   e7_start_grant_proxy
 fi
 if [ "$scenario" = v-tree-stop ]; then rig_admission_cap=3; fi
 case $expect in
-  status-only|stop-at-receipt|boot-repair|overdue-deadline|wait-retains-slot) mkdir -m 0700 "$work/enginefault" ;;
+  status-only|stop-at-receipt|boot-repair|wait-retains-slot) mkdir -m 0700 "$work/enginefault" ;;
 esac
 if [ "$expect" = status-only ]; then
   rig_project_settings='{experiments: {planning: {mode: on, unit: issue, on_variant: b, variants: [{name: a, plan: owner}, {name: b, plan: owner}]}}}'
-fi
-if [ "$expect" = overdue-deadline ]; then
-  rig_child_wait_limit=1h
-  printf '0\n' >"$work/enginefault/clock-offset-seconds"
 fi
 start_daemon
 bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null

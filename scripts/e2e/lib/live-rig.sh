@@ -164,13 +164,18 @@ live_rig_proof() {
   case $live_rig_dispatch_case in
     blocker-cutover-launch|blocker-cutover-launch-premature|blocker-cutover-launch-intermediate)
       fake_daemon=yes
-      work_pattern="${TMPDIR%/}/l.XXXXXXXX" ;;
+      work_pattern="${TMPDIR:-/tmp}/l.XXXXXXXX" ;;
   esac
   if [ -n "${e7_test_overlay:-}" ]; then driver_flags=(-test.parallel=2); fi
   proof_label=$1
   live_rig_verdict=PASS
   evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
   mkdir -p "$evidence"
+  if [ -n "${e7_test_overlay:-}" ]; then
+    git -C "$root" rev-parse HEAD >"$evidence/source-head.txt" 2>&1 || :
+    git -C "$root" status --porcelain=v1 >"$evidence/source-status.txt" 2>&1 || :
+    printf '%s\n' "${ENGINE_CASE_HEAD:-}" >"$evidence/requested-head.txt"
+  fi
   if [ -n "$live_rig_dispatch_case" ]; then
     rm -f -- "$evidence/tap.jsonl" "$evidence/tap-wrapper.jsonl"
   fi
@@ -186,16 +191,6 @@ live_rig_proof() {
 
   begin prerequisites
   require_test_pg_dsn go git bun awk python3
-  if [ "$fake_daemon" = yes ]; then
-    local limit=103 socket_bytes
-    [[ $OSTYPE != linux* ]] || limit=107
-    socket_bytes=$(printf '%s' "$work/lg4294967295/worker-stream.sock" | wc -c)
-    if ((socket_bytes > limit)); then
-      live_rig_verdict=UNKNOWN
-      printf 'UNKNOWN: use a shorter private TMPDIR for the cutover worker socket: %s\n' "$work"
-      exit 3
-    fi
-  fi
   note "go $(go version | awk '{print $3}'), store LEGION_TEST_PG_DSN (set; not printed)"
   if [ -z "$live_rig_dispatch_case" ]; then
     [ -d "$root/node_modules" ] ||
@@ -263,11 +258,11 @@ live_rig_proof() {
   fi
   ldflags="-X github.com/sjawhar/envoy/internal/buildversion.commit=$revision"
   if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
-    local -a kit_inputs=(envoy-listener grants.json)
-    [ -n "${e7_test_overlay:-}" ] || kit_inputs+=(driver)
-    for name in "${kit_inputs[@]}"; do
-      [ -s "$LIVE_RIG_PREBUILT/$name" ] || refuse "LIVE_RIG_PREBUILT names $LIVE_RIG_PREBUILT, which holds no $name"
-    done
+    if [ -z "${e7_test_overlay:-}" ]; then
+      for name in envoy-listener grants.json driver; do
+        [ -s "$LIVE_RIG_PREBUILT/$name" ] || refuse "LIVE_RIG_PREBUILT names $LIVE_RIG_PREBUILT, which holds no $name"
+      done
+    fi
     cp "$LIVE_RIG_PREBUILT/envoy-listener" "$work/envoy-listener" ||
       fail "could not take the prebuilt listener from $LIVE_RIG_PREBUILT"
     chmod 0755 "$work/envoy-listener" || fail "could not make the prebuilt listener executable"

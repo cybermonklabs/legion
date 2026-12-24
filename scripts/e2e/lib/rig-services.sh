@@ -90,9 +90,6 @@ EOF
   if [ -n "${1:-}" ]; then
     printf 'dispatch:\n  runtime_token_file: %s\n' "$(jq -cn --arg path "$1" '$path')"
   fi
-  if [ -n "${rig_child_wait_limit:-}" ]; then
-    printf 'admission:\n  child_wait_limit: %s\n' "$rig_child_wait_limit"
-  fi
 }
 
 scratch_pane_env() {

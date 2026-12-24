@@ -17,6 +17,6 @@ The callers keep their own daemon routes, App routes and Envoy settings.
 - `scratch_legion_config [RUNTIME_TOKEN_FILE [CAP]]` prints the `legion.yaml` keys for a scratch daemon.
   The admission cap comes from `CAP`, then `rig_admission_cap`, then 1.
   `RUNTIME_TOKEN_FILE` adds the runtime credential file for architect scenarios.
-  `rig_dispatch_daemon_url` overrides the local Dispatch URL, `rig_project_settings` sets the project's YAML mapping, and `rig_child_wait_limit` sets the admission deadline for a waiting child.
+  `rig_dispatch_daemon_url` overrides the local Dispatch URL, and `rig_project_settings` sets the project's YAML mapping.
 
 - `scratch_pane_env [NAME=VALUE...]` prints the `runtime.tmux.pane_env` block: the run's mark (`LEGION_E2E_RUN`), the four XDG base directories under the state directory, and each `NAME=VALUE` given, each value quoted by `jq`.

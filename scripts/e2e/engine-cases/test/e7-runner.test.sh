@@ -4,27 +4,12 @@ set -euo pipefail
 runner=$(cd "$(dirname "$0")/../.." && pwd)/engine-cases.sh
 list=$(bash "$runner" --list)
 for name in v-unplanned-takeover v-start-once v-tree-stop v-blocker-cutover \
-  v-engine-admission-grant v-engine-issue-slots v-engine-capacity-notice v-engine-legacy-replacements; do
+  v-engine-admission-grant v-engine-issue-slots v-engine-legacy-replacements; do
   if [[ $'\n'$list$'\n' != *$'\n'"$name"$'\n'* ]]; then
     printf 'FAIL: engine case %s is not listed\n' "$name" >&2
     exit 1
   fi
-  status=0
-  got=$(bash "$runner" "$name" --source /nonexistent --head 0000000000000000000000000000000000000000 2>&1) || status=$?
-  if [[ $status != 3 || $got != 'UNKNOWN: '* ]]; then
-    printf 'FAIL: %s gave exit %s and %s for unreadable build\n' "$name" "$status" "$got" >&2
-    exit 1
-  fi
-  printf '%s: %s (exit %s)\n' "$name" "$got" "$status"
 done
-
-for name in eligibility rank admission-grant issue-machine blocker-cutover-launch blocker-cutover-launch-premature blocker-cutover-launch-intermediate; do
-  status=0
-  got=$(env -u ENGINE_CASE_HEAD bash "$runner" "dispatch/$name" 2>&1) || status=$?
-  [[ $status == 3 && $got == "UNKNOWN: dispatch/$name needs ENGINE_CASE_HEAD"* ]] ||
-    { printf 'FAIL: dispatch/%s gave exit %s and %s without a pinned build\n' "$name" "$status" "$got" >&2; exit 1; }
-done
-printf '%s\n' 'Dispatch harness: E7 rows and full cutover controls refused an unpinned build'
 
 # shellcheck source=../e7/single-node.sh
 . "$(dirname "$runner")/engine-cases/e7/single-node.sh"

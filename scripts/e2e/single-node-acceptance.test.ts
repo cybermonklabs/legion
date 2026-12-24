@@ -23,11 +23,10 @@ work=$1 scenario=$2 state=$1/state model_base_url= project=RIG pin=fixture
 port_daemon=50001 port_listener=50002 port_nats=50003 port_dispatch=50004
 pg_url=postgres://fixture listener_host=127.0.0.1 nats_host=127.0.0.1
 rig_admission_cap=1
-if [ "$scenario" = v-engine-capacity-notice ]; then
+if [ "$scenario" = v-engine-admission-grant ]; then
   rig_admission_cap=2
   rig_dispatch_daemon_url=http://127.0.0.1:50005
   rig_project_settings='{experiments: {planning: {mode: on, unit: issue, on_variant: b, variants: [{name: a, plan: owner}, {name: b, plan: owner}]}}}'
-  rig_child_wait_limit=1h
 fi
 ${functions("scratch_legion_config")}
 ${functions("scratch_pane_env")}
@@ -45,11 +44,10 @@ cat "$work/legion.yaml"`;
       },
     ],
     [
-      "v-engine-capacity-notice",
+      "v-engine-admission-grant",
       {
         admission_cap: 2,
         dispatch_url: "http://127.0.0.1:50005",
-        admission: { child_wait_limit: "1h" },
         projects: { RIG: { experiments: { planning: { on_variant: "b" } } } },
       },
     ],
