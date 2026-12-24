@@ -24,6 +24,11 @@ BLACKHOLE = "bash e2e/__tests__/with-blackhole-network.sh "
 SOURCE = re.compile(r"\.[cm]?[jt]sx?$")
 MODULE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 IMPORT = re.compile(r"""(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"'\n]+)["']""")
+REGISTRATION = re.compile(
+    r"bun(?::|\\u003[aA]|\\x3[aA]|\\u\{0*3[aA]\})test|setDefaultTimeout|jest\.setTimeout"
+    r"|(?<![\w$.])(?:test|it|describe|beforeAll|beforeEach|afterAll|afterEach)\s*(?:\.|\()"
+)
+DISCOVERY = re.compile(r"[._](?:test|spec)\.[cm]?[jt]sx?$")
 CHAIN_ROUNDS = 6
 CHECKER = Path(__file__).resolve().parent
 FLAGS = frozenset(("--retry", "--rerun-each", "--reporter", "--reporter-outfile", "--dots", "--test-worker", "--config", "-c", "--cwd", "--"))
@@ -281,7 +286,48 @@ def mocked_modules(tree, mockers):
     return mocked
 
 
-def reduce_imports(scanned, inputs, ids, trees, compiler, mocked):
+def wrap_imports(scanned, inputs, ids, trees, compiler):
+    """Read the registration wrappers each source imports and scan it again with them, so that
+    a call of one is compared at the caller. Returns the wrappers each (rev, path) received."""
+    wanted = defaultdict(set)
+    for rev, table in ids.items():
+        for path, key in table.items():
+            for specifier, name in scanned[key]["importedCallees"]:
+                if (module := trees[rev].resolve(path, specifier)) is not None:
+                    wanted[(rev, module)].add(name)
+    texts = {rev: tree.texts(sorted(module for at, module in wanted if at == rev)) for rev, tree in trees.items()}
+    results = parse_sources({
+        f"{rev}#{module}": [module, texts[rev][module], {}, [], {}, sorted(names)]
+        for (rev, module), names in wanted.items() if REGISTRATION.search(texts[rev][module])
+    }, compiler)
+    given = {}
+    for rev, table in ids.items():
+        for path, key in table.items():
+            for specifier, name in scanned[key]["importedCallees"]:
+                module = trees[rev].resolve(path, specifier)
+                alias = results.get(f"{rev}#{module}", {}).get("wrappers", {}).get(name)
+                if alias:
+                    given.setdefault((rev, path), {}).setdefault(specifier, {})[name] = alias
+    rescan = {f"{rev}:{path}": [path, inputs[ids[rev][path]][1], {}, [], wrappers] for (rev, path), wrappers in given.items()}
+    for key, result in parse_sources(rescan, compiler).items():
+        rev, path = key.split(":", 1)
+        inputs[key] = rescan[key][:2]
+        scanned[key] = result
+        ids[rev][path] = key
+    return given
+
+
+def callers_of(trees, changed):
+    """Each module that a changed source imports, directly or not, with those sources."""
+    callers = defaultdict(set)
+    for tree in trees:
+        for source in sorted(path for path in changed & tree.paths if SOURCE.search(path)):
+            for module in tree.closure({source}) - {source}:
+                callers[module].add(source)
+    return callers
+
+
+def reduce_imports(scanned, inputs, ids, trees, compiler, mocked, wrappers):
     """Reduce the exported constants that timeouts import, in each revision on its own.
 
     A source that reads one is scanned again per revision with the reduced values, so an
@@ -349,7 +395,7 @@ def reduce_imports(scanned, inputs, ids, trees, compiler, mocked):
                 })
             }
             if given:
-                rescan[f"{rev}:{path}"] = [path, inputs[key][1], given]
+                rescan[f"{rev}:{path}"] = [path, inputs[key][1], given, [], wrappers.get((rev, path), {})]
     for key, result in parse_sources(rescan, compiler).items():
         rev, path = key.split(":", 1)
         scanned[key] = result
@@ -357,10 +403,18 @@ def reduce_imports(scanned, inputs, ids, trees, compiler, mocked):
     return scanned
 
 
-def opaque_reason(trees, changed, preloads, path, call):
-    """Why main's run of an operand the ratchet cannot reduce no longer vouches for it."""
+def opaque_reason(trees, changed, preloads, callers, modeled, path, call):
+    """Why main's run of an operand the ratchet cannot reduce no longer vouches for it.
+
+    `callers` holds, for each module, the changed sources that import it; `modeled` holds, for
+    each source, the modules whose wrappers its scan applied."""
+    if call["passthrough"]:
+        unmodeled = sorted(source for source in callers.get(path, ()) if path not in modeled.get(source, ()))
+        return f"a file that calls it changed: {unmodeled[0]}" if unmodeled else None
     if path in changed:
         return "its file changed"
+    if call["escapes"] and (found := sorted(callers.get(path, ()))):
+        return f"a file that calls it changed: {found[0]}"
     if touched := sorted(preloads & changed):
         return f"a preload of its command changed: {touched[0]}"
     closures = []
@@ -380,17 +434,19 @@ def opaque_reason(trees, changed, preloads, path, call):
 
 
 def source_candidates():
-    result = subprocess.run(
-        ["git", "grep", "-l", "-z", "-F", "-e", "bun:test", "--",
+    """Every tracked source that can register a Bun test: by Bun's discovery name or its text."""
+    listed = subprocess.run(
+        ["git", "grep", "-l", "-z", "-P", "-e", REGISTRATION.pattern, "--",
          "*.ts", "*.tsx", "*.mts", "*.cts", "*.js", "*.jsx", "*.mjs", "*.cjs"],
         check=False, capture_output=True, text=True,
     )
-    if result.returncode not in (0, 1):
-        raise ValueError(f"could not enumerate Bun test callers: {result.stderr.strip()}")
-    return set(result.stdout.rstrip("\0").split("\0")) - {""}
+    if listed.returncode not in (0, 1):
+        raise ValueError(f"could not enumerate Bun test callers: {listed.stderr.strip()}")
+    return {path for path in listed.stdout.split("\0") if path} | {path for path in tracked_files() if DISCOVERY.search(path)}
 
 
-def syntax_inputs(old_files, old, head):
+def syntax_inputs(old_files, old, head, always):
+    """The sources to scan: each that the text could register in, and each path in `always`."""
     paths = old.keys() | head.keys()
     result, before, after = {}, {}, {}
     for path in paths:
@@ -399,7 +455,7 @@ def syntax_inputs(old_files, old, head):
         current = head.get(path)
         prior = old.get(path, current if path in old_files else None)
         for rev, text, ids in (("base", prior, before), ("head", current, after)):
-            if text is not None and ("bun:test" in text or "setDefaultTimeout" in text or "jest.setTimeout" in text):
+            if text is not None and (path in always or REGISTRATION.search(text)):
                 unique = path if prior == current else f"{rev}:{path}"
                 result[unique] = [path, text]
                 ids[path] = unique
@@ -489,6 +545,9 @@ def graph_commands(graph, files, problems):
         try:
             runner = expanded_bun_runner(graph, rule)
             directory, words = runner_command(graph, rule, files)
+            for name in dict.fromkeys((rule, runner)):
+                if "BUN_OPTIONS" in runner_env(graph, name) or "BUN_OPTIONS" in graph.values(name, "env_inherit"):
+                    raise ValueError("BUN_OPTIONS can set Bun's timeout, so a capped run takes none")
             label = runner_env(graph, runner).get("LEGION_CASE_CAP_TARGET", rule)
             if label == rule and rule.endswith("_service") and graph.rules[rule].kind == "service_test":
                 label = rule.removesuffix("_service")
@@ -836,9 +895,11 @@ def check(graph, scratch, base):
             {path: Path(path).read_text() for path in manifest_paths & head_files},
         )
         base_tree = Tree(old_files, lambda paths: git_files(base, paths), git_files(base, manifest_paths & old_files))
+        callers = callers_of((head_tree, base_tree), changed)
         if scope is not None:
             candidates = source_candidates()
             scope |= head_tree.reaching(candidates, changed) | base_tree.reaching(candidates & old_files, changed)
+            scope |= callers.keys() & candidates
             if not scope:
                 print(f"Bun timeout ratchet: no launch inputs or registration sources changed from {base}")
                 return
@@ -888,12 +949,22 @@ def check(graph, scratch, base):
                 after, before = current.get(key, DEFAULT_MS), previous.get(key, DEFAULT_MS)
                 if after > MAX_MS or (key in previous and after > before):
                     problems.append(f"{key}: Bun default rose from {before} to {after} ms or exceeds {MAX_MS} ms")
-        inputs, before_ids, after_ids = syntax_inputs(old_files, old, head)
+        members = set().union(*(command[7] for command in file_commands))
+        always = {
+            path for path in changed
+            if SOURCE.search(path) and (DISCOVERY.search(path) or path in preload_sources or path in members)
+        }
+        inputs, before_ids, after_ids = syntax_inputs(old_files, old, head, always)
         if not inputs and scope is None:
             raise ValueError("no Bun registration source files found")
         compiler = timeout_compiler() if inputs else None
         ids = {"base": before_ids, "head": after_ids}
         parsed = parse_sources(inputs, compiler) if inputs else {}
+        given = wrap_imports(parsed, inputs, ids, trees, compiler)
+        modeled = {
+            path: {head_tree.resolve(path, specifier) for specifier in wrappers}
+            for (rev, path), wrappers in given.items() if rev == "head"
+        }
         preloads = {rev: defaultdict(set) for rev in ids}
         for *_, members, old_preloads, new_preloads in file_commands:
             for path in members:
@@ -905,7 +976,7 @@ def check(graph, scratch, base):
             })
             for rev in ids for path in ids[rev]
         }
-        scanned = reduce_imports(parsed, inputs, ids, trees, compiler, mocked)
+        scanned = reduce_imports(parsed, inputs, ids, trees, compiler, mocked, given)
         caps = read_caps(head.get(str(EXCEPTIONS), ""), current_commands)
         by_file = defaultdict(list)
         if introduced:
@@ -947,7 +1018,7 @@ def check(graph, scratch, base):
             compare_sources(
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
                 opaque=partial(opaque_reason, (head_tree, base_tree), changed,
-                               preloads["base"][path] | preloads["head"][path], path),
+                               preloads["base"][path] | preloads["head"][path], callers, modeled, path),
                 table_bounds=old_tables.get(path),
             )
         for path in changed & by_file.keys():

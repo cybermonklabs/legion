@@ -14,9 +14,11 @@ from unittest import TestCase, main
 from bazel_patterns import RuleGraph
 
 from casecap.bun_timeouts import (
+    DISCOVERY,
     Tree,
     apply_bootstrap_bounds,
     bun_commands,
+    callers_of,
     command_timeout,
     compare_sources,
     config_values,
@@ -29,7 +31,9 @@ from casecap.bun_timeouts import (
     registration_scope,
     report,
     stale_source_rows,
+    syntax_inputs,
     workspace_exports,
+    wrap_imports,
 )
 
 FILE = "test/control.test.ts"
@@ -46,7 +50,9 @@ def compiler():
 def rule_graph(records):
     return RuleGraph(json.dumps({"type": "RULE", "rule": {
         "name": name, "ruleClass": kind, "attribute": [
-            {"name": key, "stringListValue": values} for key, values in attributes
+            {"name": key, "stringDictValue": [{"key": item, "value": value} for item, value in values.items()]}
+            if isinstance(values, dict) else {"name": key, "stringListValue": values}
+            for key, values in attributes
         ],
     }}) for name, kind, attributes in records)
 
@@ -59,13 +65,15 @@ def tree_of(files):
 def compare_all(pairs, sources):
     """The problems of each (base, head[, measured[, table_bounds[, preloads]]]) pair, and the plain
     scans of `sources`. A side is the control file's text, or a {path: text} revision that holds it;
-    `preloads` names files of both sides that the command preloads."""
+    `preloads` names files of both sides that the command preloads. Each test file of a side is
+    scanned too, so that its calls of a wrapper are read, but only the control file is compared."""
     pairs = [(*pair, *(None, None, ())[len(pair) - 2:]) for pair in pairs]
     sides = {
         f"{rev}{index}": {FILE: side} if isinstance(side, str) else side
         for index, pair in enumerate(pairs) for rev, side in zip(("base", "head"), pair[:2])
     }
-    inputs = {rev: [FILE, files[FILE]] for rev, files in sides.items()}
+    ids = {rev: {path: f"{rev}|{path}" for path in files if DISCOVERY.search(path)} for rev, files in sides.items()}
+    inputs = {key: [path, sides[rev][path]] for rev, table in ids.items() for path, key in table.items()}
     preloaded = {
         f"{rev}@{path}": [path, sides[rev][path]]
         for index, pair in enumerate(pairs) for rev in (f"base{index}", f"head{index}")
@@ -73,24 +81,30 @@ def compare_all(pairs, sources):
     }
     parsed = parse_sources({**inputs, **preloaded, **sources}, compiler())
     trees = {rev: tree_of(files) for rev, files in sides.items()}
-    ids = {rev: {FILE: rev} for rev in sides}
+    given = wrap_imports(parsed, inputs, ids, trees, compiler())
     mocked = {
-        (rev, FILE): mocked_modules(trees[rev], {
-            FILE: parsed[rev], **{key.split("@", 1)[1]: parsed[key] for key in preloaded if key.startswith(f"{rev}@")},
+        (rev, path): mocked_modules(trees[rev], {
+            path: parsed[key],
+            **{name.split("@", 1)[1]: parsed[name] for name in preloaded if path == FILE and name.startswith(f"{rev}@")},
         })
-        for rev in sides
+        for rev, table in ids.items() for path, key in table.items()
     }
-    scanned = reduce_imports(parsed, inputs, ids, trees, compiler(), mocked)
+    scanned = reduce_imports(parsed, inputs, ids, trees, compiler(), mocked, given)
     results = []
     for index, (_, _, measured, table_bounds, preloads) in enumerate(pairs):
         base, head = sides[f"base{index}"], sides[f"head{index}"]
         prior, current = scanned[ids[f"base{index}"][FILE]], scanned[ids[f"head{index}"][FILE]]
         apply_bootstrap_bounds(FILE, prior["calls"], measured or {})
         changed = {path for path in base.keys() | head.keys() if base.get(path) != head.get(path)}
+        heads = (trees[f"head{index}"], trees[f"base{index}"])
+        modeled = {
+            path: {heads[0].resolve(path, specifier) for specifier in wrappers}
+            for (rev, path), wrappers in given.items() if rev == f"head{index}"
+        }
         problems = current["problems"]
         compare_sources(
             FILE, prior["calls"], current["calls"], [("//test:control", 120_000, 60_000)], {}, problems,
-            opaque=partial(opaque_reason, (trees[f"head{index}"], trees[f"base{index}"]), changed, set(preloads), FILE),
+            opaque=partial(opaque_reason, heads, changed, set(preloads), callers_of(heads, changed), modeled, FILE),
             table_bounds=table_bounds,
         )
         results.append(problems)
@@ -377,6 +391,72 @@ def options_objects_that_hide_a_timeout():
     ]
 
 
+ROW_WAITS = (
+    'import { beforeEach, setDefaultTimeout } from "bun:test";\n'
+    "export function rowWaits(rowBoundMs: number) {\n  setDefaultTimeout(rowBoundMs);\n  beforeEach(() => {});\n}\n"
+)
+GATE = (
+    'import { test as bunTest } from "bun:test";\nexport function hostGate() {\n  return {\n    missing: false,\n'
+    "    test: (name: string, fn: () => void, options?: number) => {\n      bunTest(name, fn, options);\n    },\n"
+    "  };\n}\n"
+)
+UNMOUNT = (
+    'import { test as bunTest } from "bun:test";\n'
+    "export function test(label: string, body: () => unknown, options?: number): void {\n"
+    "  bunTest(label, body, options);\n}\n"
+    "test.each = ((table: readonly unknown[]) =>\n"
+    "  (label: string, body: (...args: unknown[]) => unknown, options?: number) =>\n"
+    "    bunTest.each([...table])(label, body, options)) as typeof bunTest.each;\n"
+)
+
+
+@pairs
+def a_wrapper_is_read_at_each_call():
+    waits = 'import { test } from "bun:test";\nimport { rowWaits } from "./row-waits";\nrowWaits(30_000);\ntest("row", async () => {});\n'
+    waits_base = {FILE: waits, "test/row-waits.ts": ROW_WAITS}
+    gated = 'import { hostGate } from "./host-tools";\nconst gate = hostGate();\ngate.test("slow", () => {}, 30_000);\n'
+    gate_base = {FILE: gated, "test/host-tools.ts": GATE}
+    unmounted = 'import { test } from "./unmounting-test";\ntest("row", () => {}, 30_000);\ntest.each([1])("each %i", () => {}, 30_000);\n'
+    unmount_base = {FILE: unmounted, "test/unmounting-test.ts": UNMOUNT}
+    return [
+        (waits_base, {**waits_base, FILE: waits.replace("30_000", "600_000")}),
+        (waits_base, {**waits_base, FILE: waits.replace("30_000", "20_000")}),
+        (gate_base, {**gate_base, FILE: gated + 'gate.test("new", () => {}, 900_000);\n'}),
+        (unmount_base, {**unmount_base, FILE: unmounted.replace("30_000", "600_000")}),
+    ]
+
+
+@pairs
+def a_wrapper_site_is_unknown_when_a_caller_it_cannot_read_changes():
+    relay = 'export { rowWaits } from "./control.test";\n'
+    caller = 'import { rowWaits } from "./relay";\nrowWaits(30_000);\n'
+    base = {FILE: ROW_WAITS, "test/relay.ts": relay, "test/caller.test.ts": caller}
+    escaping = ('import { setDefaultTimeout } from "bun:test";\n'
+                "export function rowWaits(rowBoundMs: number) {\n  setDefaultTimeout(rowBoundMs * 2);\n}\n")
+    direct = {FILE: ROW_WAITS, "test/caller.test.ts": 'import { rowWaits } from "./control.test";\nrowWaits(30_000);\n'}
+    return [
+        (base, {**base, "test/caller.test.ts": caller.replace("30_000", "600_000")}),
+        ({**base, FILE: escaping}, {**base, FILE: escaping, "test/caller.test.ts": caller.replace("30_000", "600_000")}),
+        (direct, {**direct, "test/caller.test.ts": direct["test/caller.test.ts"].replace("30_000", "600_000")}),
+        (base, {**base, "test/unrelated.test.ts": 'import { test } from "bun:test";\ntest("x", () => {});\n'}),
+    ]
+
+
+IMP = 'import { test } from "bun:test";\n'
+
+
+@pairs
+def every_registration_form_is_read_or_unknown():
+    return [
+        ("", 'import { test } from "bun\\u003atest";\ntest("slow", async () => {}, 600_000);\n'),
+        ("", 'test("slow", async () => {}, 600_000);\n'),
+        (IMP, IMP + 'test.apply(null, ["slow", async () => {}, 600_000]);\n'),
+        (IMP, IMP + 'function reg(t: typeof test) { t("slow", async () => {}, 600_000); }\nreg(test);\n'),
+        (IMP, IMP + 'const [t] = [test];\nt("slow", async () => {}, 600_000);\n'),
+        (IMP, IMP + 'const r = /x/;\nr.test("x");\ntest("quick", async () => {}, 1_000);\n'),
+    ]
+
+
 WORKER_DIRECTORY = "packages/pi-legion"
 WORKER = 'import {isParallelWorker as worker} from "@legion/test-fixtures/deadline";'
 WORKER += 'import {setDefaultTimeout} from "bun:test"; if (worker()) { setDefaultTimeout(60000); }'
@@ -562,6 +642,48 @@ class BunTimeoutTest(TestCase):
         self.assert_unknown(spread[1:], 1, "its file changed")
         self.assert_unknown(imported, 1, "it reads test/limits.ts, which changed")
         self.assertIn("rose from 30000 to 600000 ms", local[0])
+
+    def test_a_wrapper_is_read_at_each_call(self):
+        raised, lowered, gated, unmounted = self.results["a_wrapper_is_read_at_each_call"]
+        self.assertIn('Bun default ["setDefaultTimeout",1]: timeout rose from 30000 to 600000 ms', raised[0])
+        self.assertEqual(lowered, [])
+        self.assertIn('Bun row ["new",1]: timeout rose from 60000 to 900000 ms or is not listed', gated[0])
+        self.assertEqual(len(unmounted), 2, unmounted)
+        for problem in unmounted:
+            self.assertIn("rose from 30000 to 600000 ms", problem)
+
+    def test_a_wrapper_site_is_unknown_when_a_caller_it_cannot_read_changes(self):
+        relayed, escaping, direct, unrelated = self.results["a_wrapper_site_is_unknown_when_a_caller_it_cannot_read_changes"]
+        self.assert_unknown(relayed, 1, "a file that calls it changed: test/caller.test.ts")
+        self.assert_unknown(escaping, 1, "a file that calls it changed: test/caller.test.ts")
+        self.assertEqual(direct, [])
+        self.assertEqual(unrelated, [])
+
+    def test_every_registration_form_is_read_or_unknown(self):
+        escaped, global_, applied, passed, held, regex = self.results["every_registration_form_is_read_or_unknown"]
+        for problems in (escaped, global_):
+            self.assertIn("rose from 60000 to 600000 ms or is not listed", problems[0])
+        for problems in (applied, passed, held):
+            self.assertEqual(len(problems), 1, problems)
+            self.assertTrue(problems[0].endswith("a Bun registration is used as a value, so its timeout is UNKNOWN"), problems)
+        self.assertEqual(regex, [])
+
+    def test_every_source_that_can_register_is_scanned(self):
+        head = {
+            "web/global.test.ts": 'test("x", () => {}, 600_000);\n',
+            "web/escaped.ts": 'import { test } from "bun\\u003atest";\n',
+            "web/plain.ts": "export const x = 1;\n",
+            "web/regex.ts": 'export const ok = /x/.test("x");\n',
+        }
+        _, _, after = syntax_inputs(set(), {}, head, {"web/plain.ts"})
+        self.assertEqual(set(after), {"web/global.test.ts", "web/escaped.ts", "web/plain.ts"})
+
+    def test_bun_options_in_a_target_environment_is_refused(self):
+        args = ["$(rlocationpath @bun//:bun)", "members", "pkg", "--junit", "--", "bun", "test"]
+        for attribute in (("env", {"BUN_OPTIONS": "--timeout=600000"}), ("env_inherit", ["BUN_OPTIONS"])):
+            with self.subTest(attribute[0]), self.assertRaisesRegex(ValueError, "^UNKNOWN: ") as caught:
+                bun_commands(rule_graph([("//pkg:rows", "sh_test", [("args", args), attribute])]), {}, [])
+            self.assertIn("BUN_OPTIONS can set Bun's timeout", str(caught.exception))
 
     def test_workspace_resolution_follows_bun(self):
         files = {
