@@ -190,8 +190,19 @@ func (p *RequestPrefix) shares(i, start, end int, messages []provider.Message) b
 		})
 }
 
-func (p *RequestPrefix) prepare(field string, shape promptShape, messages []provider.Message) (*wirePrompt, int) {
-	if len(messages) == 0 {
+// prepare finds the wire groups of messages that come before the newest, reuses those the cache
+// holds and encodes the rest it can. marked is how many cache marks the request holds before its
+// messages, on the tools and the system prompt.
+//
+// The Anthropic adapter keeps the first four cache marks in the order it converts them: tools,
+// system prompt, then each message (convert_request.go buildParamsWithCapabilities, with
+// cache_control.go getCacheControl), and drops the rest. A request that holds at most four keeps
+// them all, so a reused or encoded group holds the marks the SDK would write, and the SDK's count
+// over the suffix keeps every mark the suffix holds. Past four, the SDK would count the suffix's
+// marks from a different place than in the whole request, and a group learned from that request
+// could lack a mark the adapter dropped there only: the SDK encodes that request whole.
+func (p *RequestPrefix) prepare(field string, shape promptShape, messages []provider.Message, marked int) (*wirePrompt, int) {
+	if len(messages) == 0 || shape == shapeTurns && marked+cacheMarks(messages) > maxCacheMarks {
 		return nil, 0
 	}
 	// At least one suffix message must encode to an item. An unsupported last

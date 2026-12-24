@@ -94,6 +94,9 @@ type CallRequest struct {
 	// base is the transport the call goes out through: http.DefaultTransport where nil, as every
 	// caller outside this package leaves it.
 	base http.RoundTripper
+	// extraMarks marks more of the request's messages after this package's own cache marks, as
+	// only this package's tests do: a request that holds more marks than the adapter keeps.
+	extraMarks func(messages []provider.Message)
 }
 
 // CallResult is the outcome of one Call. A reply the provider sent whole is in Step, and so it is
@@ -175,6 +178,9 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if c.marksNewest(req.NoCache, c.messages) {
 		markCache(c.messages, len(c.messages)-1)
 	}
+	if req.extraMarks != nil {
+		req.extraMarks(c.messages)
+	}
 	// After the marks, so that the newest message's mark falls on the user turn, never on a tool
 	// change's system message.
 	if c.messages, c.transport.tools, err = plan.place(c.messages, c.at); err != nil {
@@ -186,7 +192,7 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	}
 	m := &callStreamModel{LanguageModel: c.model, transport: c.transport}
 	if prefix != nil {
-		m.prompt, m.skip = prefix.prepare(field, shape, c.messages)
+		m.prompt, m.skip = prefix.prepare(field, shape, c.messages, c.marked)
 	}
 	c.model = m
 	opts := c.callOptions(tools, providerChoice(req.Model, plan.choice))
