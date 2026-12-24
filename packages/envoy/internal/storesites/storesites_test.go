@@ -269,6 +269,55 @@ func TestEachNeededStoreHasOneMakerThatTheReleaseHolds(t *testing.T) {
 		"KV_envoy_session_consumers: its maker is an operator step, and webhook-listener needs it under its production settings")
 }
 
+// siteStoreFindings names each site the register lists on a store the code declares nowhere: not a
+// store of the register, whose makers tie each to the code (makerFindings), not a row of
+// topology.Declared() and not a copied bucket (bus.CopiedBuckets). A site of no store sends a
+// request that names none. The code rule matches every entry of a call whose store folds to no
+// constant to that call, whatever the entry's store, so an entry left behind by a deleted store is
+// stale to this check alone.
+func siteStoreFindings(list storesites.List) []string {
+	declared := map[string]bool{"": true}
+	for _, store := range list.Stores {
+		declared[store.Name] = true
+	}
+	for _, row := range topology.Declared() {
+		declared[row.Name()] = true
+	}
+	for _, bucket := range bus.CopiedBuckets() {
+		declared["KV_"+bucket] = true
+	}
+	var findings []string
+	for _, site := range list.Sites {
+		if !declared[site.Store] {
+			findings = append(findings, fmt.Sprintf("%s names %s, which is no store of the register, row of topology.Declared() or copied bucket", site.SiteKey, site.Store))
+		}
+	}
+	return findings
+}
+
+// Each site is listed on a store the code declares.
+func TestEachSiteNamesADeclaredStore(t *testing.T) {
+	t.Parallel()
+	list := load(t)
+	expect(t, "the register", siteStoreFindings(list))
+
+	for _, row := range []struct{ pkg, store string }{
+		{"github.com/sjawhar/envoy/internal/topology", "ENVOY_NO_ROW"},
+		{"github.com/sjawhar/envoy/internal/bus", "KV_envoy_dropped"},
+	} {
+		stale := copyOf(t, list)
+		index := slices.IndexFunc(stale.Sites, func(site storesites.Site) bool { return site.Package == row.pkg })
+		if index < 0 {
+			t.Fatalf("the register lists no site of %s", row.pkg)
+		}
+		site := stale.Sites[index]
+		site.Store = row.store
+		stale.Sites = append(stale.Sites, site)
+		expect(t, "a site of "+row.pkg+" on "+row.store, siteStoreFindings(stale),
+			site.SiteKey.String()+" names "+row.store+", which is no store of the register, row of topology.Declared() or copied bucket")
+	}
+}
+
 // missingWords is the message of store missing that its maker's kind gives, before the server's
 // answer, for a process with ENVOY_STREAMS_OPERATOR_MADE=1 that does not make the store with the
 // variable unset: ErrBucketMissing's for a copied bucket, which envoy-infra buckets create makes,
@@ -688,7 +737,7 @@ func TestParseRefusesAnEntryWhoseFieldsDoNotFit(t *testing.T) {
 
 // releaseSHA256 is the SHA-256 of release-r.json as R shipped it: the start set of every later
 // release is read from that copy, so a change to it would move the bar each release is held to.
-const releaseSHA256 = "0e0c9eb13eb28a57e674fcd1327a21e2b579bbad03f86d024db71b277d539309"
+const releaseSHA256 = "307a1ecd99da23eebd8c8686b4a41c556245dd104455cbddeaf8b275a224f7ec"
 
 // release-r.json keeps the bytes R shipped: a later change edits sites.json alone.
 func TestTheReleaseCopyIsUnchanged(t *testing.T) {

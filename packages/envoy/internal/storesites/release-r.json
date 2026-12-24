@@ -4905,6 +4905,27 @@
       ]
     },
     {
+      "package": "github.com/sjawhar/envoy/internal/dispatch/delivery",
+      "function": "natsWindowFeed.Stream",
+      "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
+      "store": "ENVOY_NOTIFICATIONS",
+      "ordinal": 0,
+      "verbs": [
+        "INFO"
+      ],
+      "reached": [
+        {
+          "process": "dispatch",
+          "settings": {
+            "DISPATCH_APP_CLIENT_ID": "<set>",
+            "DISPATCH_APP_PEM_B64": "<set>",
+            "DISPATCH_MERGE_WINDOW_REPOS": "<set>"
+          },
+          "use": "read"
+        }
+      ]
+    },
+    {
       "package": "github.com/sjawhar/envoy/internal/dispatch/mergebot",
       "function": "(*RunnerConsumer).Bind",
       "call": "(github.com/nats-io/nats.go.JetStreamManager).StreamInfo",
@@ -5693,18 +5714,6 @@
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "Check",
       "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
-      "store": "ENVOY_CI_REVISIONS",
-      "ordinal": 0,
-      "verbs": [
-        "INFO"
-      ],
-      "reached": [],
-      "mode": "not-reached"
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/topology",
-      "function": "Check",
-      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
       "store": "ENVOY_MEASURE",
       "ordinal": 0,
       "verbs": [
@@ -5855,18 +5864,6 @@
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "applyStore",
       "call": "github.com/sjawhar/envoy/internal/topology.makeStream",
-      "store": "ENVOY_CI_REVISIONS",
-      "ordinal": 0,
-      "verbs": [
-        "CREATE"
-      ],
-      "reached": [],
-      "mode": "not-reached"
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/topology",
-      "function": "applyStore",
-      "call": "github.com/sjawhar/envoy/internal/topology.makeStream",
       "store": "ENVOY_MEASURE",
       "ordinal": 0,
       "verbs": [
@@ -5951,18 +5948,6 @@
       "package": "github.com/sjawhar/envoy/internal/topology",
       "function": "applyStore",
       "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
-      "store": "ENVOY_CI_REVISIONS",
-      "ordinal": 0,
-      "verbs": [
-        "INFO"
-      ],
-      "reached": [],
-      "mode": "not-reached"
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/topology",
-      "function": "applyStore",
-      "call": "github.com/sjawhar/envoy/internal/topology.readConfig",
       "store": "ENVOY_MEASURE",
       "ordinal": 0,
       "verbs": [
@@ -6036,18 +6021,6 @@
       "function": "applyStore",
       "call": "github.com/sjawhar/envoy/internal/topology.request",
       "store": "ENVOY_CI_EVENTS",
-      "ordinal": 0,
-      "verbs": [
-        "UPDATE"
-      ],
-      "reached": [],
-      "mode": "not-reached"
-    },
-    {
-      "package": "github.com/sjawhar/envoy/internal/topology",
-      "function": "applyStore",
-      "call": "github.com/sjawhar/envoy/internal/topology.request",
-      "store": "ENVOY_CI_REVISIONS",
       "ordinal": 0,
       "verbs": [
         "UPDATE"
@@ -6458,6 +6431,15 @@
       "name": "listener-<ENVOY_MACHINE_ID>~<fresh>",
       "settings": {
         "ENVOY_CONSUMER_NAMES": "fresh"
+      }
+    },
+    {
+      "process": "webhook-listener",
+      "kind": "durable",
+      "stream": "ENVOY_NOTIFICATIONS",
+      "name": "listener-ci-repairs",
+      "settings": {
+        "ENVOY_WEBHOOKS": "github,slack"
       }
     }
   ],
