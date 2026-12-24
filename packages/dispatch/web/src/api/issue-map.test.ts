@@ -205,7 +205,7 @@ test("a bounded refusal remains cached while the map is hidden beyond normal que
 });
 
 test.each([false, true])(
-  "successful map payloads use the client's normal collection, including after refusal (%s)",
+  "successful map payloads use the client's normal collection (refused first: %j)",
   async (refusedFirst) => {
     await onFakeClock(async () => {
       const client = new QueryClient({

@@ -18,7 +18,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   TASKS_CONTROL=<control> bash scripts/e2e/tasks.sh     # never passes: ends at the check the control names
 ```
 
-The drivers are `packages/daemon/internal/daemon/tasks_live_test.go` and `tasks_joined_live_test.go`. The [controls](#controls) are in `scripts/e2e/tasks.sh` and those drivers.
+The drivers are `packages/daemon/internal/daemon/tasks_live_test.go` and `tasks_joined_live_test.go`.
+The [controls](#controls) are in `scripts/e2e/tasks.sh` and those drivers.
 
 ## Prerequisites
 
@@ -71,7 +72,8 @@ The first issue gets the example plan:
 - `c` and `d` are `implementer:cd reviewer:r`.
   `c` needs `b`, and `d` needs `a` and `c`.
 
-- `e` is `implementer tester`, and needs `d`. Its implementer pushes the joined head without changing the tree and opens the pull request before the tester starts.
+- `e` is `implementer tester`, and needs `d`.
+  Its implementer pushes the joined head without changing the tree and opens the pull request before the tester starts.
 
 | check | issue | what it holds |
 | :--- | :--- | :--- |

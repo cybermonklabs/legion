@@ -72,8 +72,13 @@ const claimSelect = claimColumns + `
 
 func (s *Store) NextRetirementMark(ctx context.Context) (int64, error) {
 	var mark int64
-	err := s.pool.QueryRow(ctx, "select nextval('outbox_write_mark_seq')").Scan(&mark)
-	return mark, err
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "select nextval('outbox_write_mark_seq')").Scan(&mark)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("reserve a retirement mark: %w", err)
+	}
+	return mark, nil
 }
 
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) error {
@@ -744,6 +749,10 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 	return storetext.LiveRead(ctx, tx, func() ([]supervise.Claim, error) {
 		return readClaims(ctx, tx, " where c.project = $1 and not c.retired", project)
 	})
+}
+
+func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {
+	return s.readClaimsOnly(ctx, "read every claim of project "+project, " where c.project = $1", project)
 }
 
 func (s *Store) TreeLiveClaims(ctx context.Context, project, tree string) ([]supervise.Claim, error) {
