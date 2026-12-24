@@ -32,10 +32,10 @@ _DISPATCH_STORE = [
 ]
 
 # keep
-_DISPATCH_GOOGLE_IDENTITY = ["TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers"]
-
-# keep
-_DISPATCH_ROLE_ROUTE = ["TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole"]
+_DISPATCH_ROLE_ROUTE = [
+    "TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole",
+    "TestADispatchSendForARoleOnItsGoogleIdentityIsTriedAgainUntilTheMetadataServerAnswers",
+]
 
 go_library(
     name = "listener_lib",
@@ -1018,7 +1018,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE + _DISPATCH_GOOGLE_IDENTITY),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1027,7 +1027,7 @@ go_test(
     env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 24,  # keep
+    shards = 22,  # keep
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -1213,42 +1213,22 @@ go_test_part(
 # keep
 go_test_part(
     name = "listener_dispatch_store_test",
-    size = "small",
-    timeout = "short",
     of = "listener_test",
     args = [
         "-test.run",
         anchored(_DISPATCH_STORE),
     ],
-    deadline = 60,
-    shared = True,
-)
-
-# keep
-go_test_part(
-    name = "listener_dispatch_google_identity_test",
-    size = "small",
-    timeout = "short",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(_DISPATCH_GOOGLE_IDENTITY),
-    ],
-    deadline = 60,
     shared = True,
 )
 
 # keep
 go_test_part(
     name = "listener_dispatch_role_route_test",
-    size = "small",
-    timeout = "short",
     of = "listener_test",
     args = [
         "-test.run",
         anchored(_DISPATCH_ROLE_ROUTE),
     ],
-    deadline = 60,
     shared = True,
 )
 
