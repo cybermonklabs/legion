@@ -15,7 +15,7 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   A membership is in the window when its stored start and end overlap it, or when its session's transcript, from batches committed before the observation, overlaps it.
   The store does not move a link's stored end when the session works on, so the stored span alone would leave out a session that is still working.
   The read model does not use a membership's start or end to place its session in time.
-  Once `events.issue_sessions` has `claim_periods` (agent-infra#19395), the reader reads each claim period of a root claim row, and a link whose only evidence is a claim belongs during those periods.
+  Once `events.issue_sessions` has `claim_periods`, the reader reads each claim period of a root claim row, and a link whose only evidence is a claim belongs during those periods.
   Before that column exists, a claim-only link belongs from its stored start to its stored end.
   Activity excludes malformed issue keys and hostless memberships and reports both counts in issue-link coverage.
   A claim adds evidence to a matching issue link. Which claim-linked sessions exist depends on the store's membership index.

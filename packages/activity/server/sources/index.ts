@@ -238,7 +238,7 @@ export function createSources(
       return read(queries.issues, parameters(cut), decoder("issue", issue), signal);
     },
     async *memberships(cut, signal) {
-      // The store adds `claim_periods` with agent-infra#19395; read it once it is there.
+      // A later store version adds `claim_periods`; read it once it is there.
       let found = 0;
       for await (const { n } of read(
         queries.claimPeriodsColumn,

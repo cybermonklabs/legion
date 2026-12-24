@@ -1504,7 +1504,7 @@ test("session pages order and continue by the same key, also when a claim starts
   // Fifty sessions whose span and belonging start at t + 2 min, and one that belongs from its
   // first claim at t + 2.5 min but whose span starts at t. Sorted by belonging start, the claimed
   // session comes last; sorted by span start, it comes first. Its root claim row has the store's
-  // shape (agent-infra#19395): the session's span in startedAt and endedAt, and two claims, so the
+  // shape: the session's span in startedAt and endedAt, and two claims, so the
   // session must still be one row.
   const titled = Array.from({ length: 50 }, (_, i) => `titled-${String(i).padStart(2, "0")}`);
   const member = (

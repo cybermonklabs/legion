@@ -148,7 +148,7 @@ const tables: Record<string, string> = {
     ('DEMO-1','visit-id','review',${time(123)},'done'))`,
   "events.issue_pull_requests_public": `values('issue_key String, repo String, number UInt64, opened_at Nullable(DateTime64(3)), merged_at Nullable(DateTime64(3)), closed_at Nullable(DateTime64(3))',
     ('DEMO-1','example/example',1,${time(100)},${time(200)},NULL))`,
-  // The store has no `claim_periods` column until agent-infra#19395 applies.
+  // The store has no `claim_periods` column until the store adds it.
   "system.columns": `values('database String, table String, name String',
     ('events','issue_sessions','found_by'), ('events','issue_sessions','version'))`,
 };
@@ -331,7 +331,7 @@ if (import.meta.main) {
     "raw membership control: contradictory live revisions, a tombstone, a malformed key and a hostless claim"
   );
 
-  // The claim-period read on ClickHouse, with the columns agent-infra#19395 adds: a root claim row
+  // The claim-period read on ClickHouse, with the columns the store adds: a root claim row
   // keeps the session's span in started_at and ended_at, and each claim in claim_periods.
   const claimRelations = {
     "system.columns": `values('database String, table String, name String',

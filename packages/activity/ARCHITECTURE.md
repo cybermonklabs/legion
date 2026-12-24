@@ -59,7 +59,7 @@ A read never loads timestamps itself: until its worker has them, it reads the ac
 The Timeline surface prepares issue bucket counts for exact one-day and seven-day windows at publish time.
 Other windows use the indexed points without changing the requested bucket boundaries.
 A session belongs to an issue, experiment, project or all projects for its observed span: the first to the last time the generation records for it in its transcript span, its activity points and, when the generation counts its work, its counted intervals.
-When a claim is its only evidence for an issue, it belongs to that issue during each claim period the store records (`claim_periods`, agent-infra#19395), inside that span.
+When a claim is its only evidence for an issue, it belongs to that issue during each claim period the store records (`claim_periods`), inside that span.
 The writer stores those periods (`membership_claims`) and stamps them with the generation; a reader uses them only for the generation whose writer wrote them, so a rolled-back writer's generation falls back to the claim row's own start and end, and the next refresh of this writer is a full one.
 The start and end that the store keeps with a membership row do not move when the session continues, so no window or row reads them to place the session in time.
 A link enters a generation when its stored span or its session's transcript overlaps the window, so a session that works on after its stored end is still read.

@@ -107,7 +107,7 @@ function intervalRevisions(selected: string) {
     ORDER BY host, sessionId`;
 }
 
-// A root claim row (agent-infra#19395) keeps its session's transcript span in `started_at` and
+// A root claim row keeps its session's transcript span in `started_at` and
 // `ended_at`, and each claim of the issue in `claim_periods`. The column arrives with that
 // migration, so the reader asks for it only when `claimPeriodsColumn` finds it.
 function members(claimPeriods: boolean) {

@@ -181,7 +181,7 @@ const uncountedWork: Migration = {
 // A rolled-back writer publishes without refreshing `session_spans`; the stamp tells a reader and
 // the next incremental refresh whether those rows describe the current generation.
 const sessionSpans: Migration = { id: "core.014", sql: sessionSpansMigrationSql };
-// The store's claim periods of root claim rows (agent-infra#19395).
+// The store's claim periods of root claim rows.
 const membershipClaims: Migration = {
   id: "core.015",
   sql: `CREATE TABLE membership_claims (${membershipClaimColumns}) STRICT;`,

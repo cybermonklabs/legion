@@ -20,7 +20,7 @@ type Link = {
   role: string | null;
   startedAt: number;
   endedAt: number | null;
-  // The store's claim periods (agent-infra#19395). Its root claim row keeps the session's span
+  // The store's claim periods. Its root claim row keeps the session's span
   // in `startedAt` and `endedAt`.
   claimPeriods?: [number, number | null][];
 };
