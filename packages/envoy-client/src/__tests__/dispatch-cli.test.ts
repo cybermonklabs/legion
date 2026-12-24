@@ -762,6 +762,50 @@ function keyedDispatch(failing: number): {
   return { fetchImpl, keys, probes };
 }
 
+const RETRY_PAUSE_STEP_MS = 50;
+
+async function withRetryPausesOnFakeClock<T>(
+  fetchImpl: typeof fetch,
+  call: (fetchImpl: typeof fetch) => Promise<T>
+): Promise<T> {
+  let inFlight = 0;
+  let lastFailed = false;
+  const counted = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    inFlight += 1;
+    try {
+      const response = await fetchImpl(input, init);
+      lastFailed = !response.ok;
+      return response;
+    } catch (error) {
+      lastFailed = true;
+      throw error;
+    } finally {
+      inFlight -= 1;
+    }
+  }) as typeof fetch;
+  jest.useFakeTimers();
+  try {
+    let ended = false;
+    const running = call(counted);
+    const end = (): void => {
+      ended = true;
+    };
+    running.then(end, end);
+    await turnsUntil(
+      "the command to end, the fake clock moving only while it waits to ask again after a failed request",
+      () => ended,
+      {
+        each: () => {
+          if (inFlight === 0 && lastFailed) jest.advanceTimersByTime(RETRY_PAUSE_STEP_MS);
+        },
+      }
+    );
+    return await running;
+  } finally {
+    jest.useRealTimers();
+  }
+}
+
 function ledger(sessionId: string): { tool: string; error?: string }[] {
   const path = join(stateDir, "sessions", sessionId, "results.jsonl");
   return readFileSync(path, "utf-8")
@@ -1285,7 +1329,9 @@ describe("the dispatch CLI", () => {
   test(
     "answers against a Dispatch without the route says its build is older than the answers route, exit 1",
     async () => {
-      const { code, stdout } = await run(["answers"], omp);
+      const { code, stdout } = await withRetryPausesOnFakeClock(fetch, (fetchImpl) =>
+        run(["answers"], omp, "", { fetchImpl })
+      );
       expect(code).toBe(1);
       expect(stdout).toBe(
         `This Dispatch (http://127.0.0.1:${server.port}) has no answers route yet: its build is older than the answers route.\n`
@@ -2806,7 +2852,9 @@ describe("the dispatch CLI", () => {
   test("a failed write is asked again under its key in a call of its own, and the state keeps nothing of the keyed layer", async () => {
     const message = ["message", "--issue", "DSP-1", "--body", "Deliverable landed."];
     const stalled = keyedDispatch(1);
-    const { code, stdout } = await run(message, omp, "", { fetchImpl: stalled.fetchImpl });
+    const { code, stdout } = await withRetryPausesOnFakeClock(stalled.fetchImpl, (fetchImpl) =>
+      run(message, omp, "", { fetchImpl })
+    );
     expect(code, stdout).toBe(0);
     expect(stalled.keys).toHaveLength(2);
     expect(stalled.keys[1]).toBe(stalled.keys[0] ?? "");
@@ -2825,11 +2873,8 @@ describe("the dispatch CLI", () => {
     nextProcess("ses-1");
     const stalled = keyedDispatch(1);
 
-    const { code } = await run(
-      ["message", "--issue", "DSP-1", "--body", "Deliverable landed."],
-      omp,
-      "",
-      { fetchImpl: stalled.fetchImpl }
+    const { code } = await withRetryPausesOnFakeClock(stalled.fetchImpl, (fetchImpl) =>
+      run(["message", "--issue", "DSP-1", "--body", "Deliverable landed."], omp, "", { fetchImpl })
     );
 
     expect(code).toBe(0);
