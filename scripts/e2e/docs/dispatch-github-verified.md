@@ -12,8 +12,8 @@ bash scripts/e2e/dispatch-github-verified.sh --dispatch-commit <commit> --listen
 # → a table of every step, then "dispatch github verified e2e: PASS in <n>s (evidence: <dir>)", exit 0
 ```
 
-Run it in a container of the CI browser image, the image `.github/workflows/dispatch-browser.yaml` pins for its `shard` job (`ghcr.io/cybermonklabs/legion/ci@sha256:<digest>`, built from `.github/docker/browser.Dockerfile`).
-That image holds Node, PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, Playwright's Chromium under `PLAYWRIGHT_BROWSERS_PATH`, `weed`, `jq` and `wget`, and no Go and no Bun.
+Run the proof in a browser environment pinned by digest.
+It needs Node, PostgreSQL 18 in `/usr/lib/postgresql/18/bin`, Playwright's Chromium under `PLAYWRIGHT_BROWSERS_PATH`, `weed`, `jq` and `wget`.
 Run it from a clone of this repository whose `origin` is `https://github.com/cybermonklabs/legion`, at a commit of `main` that holds the driver; a clone made with `--filter=blob:none` is enough.
 
 Needs:
@@ -79,7 +79,7 @@ At the Dispatch commit it builds what CI's browser jobs run:
 
 - the ordinary profile's binaries, with cgo off as `//packages/envoy:dispatch_e2e_binaries` builds them, by three `CGO_ENABLED=0 go build -ldflags='-s -w'` lines (`dispatch` with `-tags testhooks`, then `dev-oidc-issuer`, `requestseed` and `natsd` untagged, then `cipherd` as `broker`), into `packages/envoy/out/dispatch-e2e-broker`, the one directory a commit's `e2e/run-broker.sh` may serve its broker from
 
-- the connection limit of each browser stack's PostgreSQL, `go run ./internal/dispatch/store/cmd/connections`, the number `.github/scripts/dispatch-browser-built-inputs.sh` reads from the `connections` program of `//packages/envoy:dispatch_e2e_binaries`, which the specs get as `DISPATCH_E2E_PG_CONNECTIONS`
+- the connection limit of each browser stack's PostgreSQL, `go run ./internal/dispatch/store/cmd/connections`, the number `packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh` reads from the `connections` program of `//packages/envoy:dispatch_e2e_binaries`, which the specs get as `DISPATCH_E2E_PG_CONNECTIONS`
 
 At the listener commit it builds `packages/envoy/cmd/listener`, the cache profile's `DISPATCH_E2E_LISTENER_BIN`, with cgo off as `//packages/envoy:dispatch_e2e_verified_github_binaries` builds it, so the snippet cache's rows run against the listener code production serves even where the two commits differ.
 Where the Dispatch commit's `e2e/run-github-listener.sh` provisions the stack's bus, since no listener creates a key-value bucket it copies, the `fixturebuckets` it runs goes beside that listener.
@@ -106,7 +106,7 @@ The run reaches no production database, bus, listener or secret, and uses no cre
   A step the run KILLs ([How it fails](#how-it-fails)) leaves its run directory, PostgreSQL's log included, until the teardown removes it: the TERM before the KILL ends the step's shell, so its `pw_run` never reaches its own removal.
   A failed step's kept evidence is its step log (`logs/<step>.log`: the output of every server but PostgreSQL, which writes only to its `postgres.log`; the failure; and any line the harness printed when it refused to start), its Playwright JSON report (`playwright/<step>.json`), and the error context, screenshot and trace under `playwright/<step>/`
 
-- the file store is `weed server` with the `shard` job's command on this run's ports (`-s3.port=15092` and the other seven flags) and the filer's own collection (`-filer.collection=dispatch-e2e-objects`), waited for with the driver's own `.github/scripts/dispatch-browser-wait-for-store.sh`, called as `dispatch-browser-shard-suite.sh` calls it: under `bash`, the store's pid and its collections (the filer's own, then the bucket) as its arguments, the driver's checkout as `GITHUB_WORKSPACE`, the endpoint and bucket, and the master and filer ports as `SEAWEED_*_PORT`.
+- the file store is `weed server` with the `shard` job's command on this run's ports (`-s3.port=15092` and the other seven flags) and the filer's own collection (`-filer.collection=dispatch-e2e-objects`), waited for with the driver's own `packages/dispatch/e2e/tools/dispatch-browser-wait-for-store.sh`, called as `dispatch-browser-shard-suite.sh` calls it: under `bash`, the store's pid and its collections (the filer's own, then the bucket) as its arguments, the driver's checkout as `GITHUB_WORKSPACE`, the endpoint and bucket, and the master and filer ports as `SEAWEED_*_PORT`.
   Its ports, its start and its readiness are [`lib/github-verified-store.sh`](lib/github-verified-store.md), which the driver sources
 
 - every step runs in the run's own environment: every variable the shell inherited is dropped but `PATH`, the locale (`LANG`, `LANGUAGE` and `LC_*`), `TMPDIR`, `TZ`, `TERM`, the shell's own `USER`, `LOGNAME`, `SHELL`, `HOSTNAME`, `PWD`, `OLDPWD` and `SHLVL`, `GOROOT`, `GOTOOLCHAIN`, the Go module proxy settings (`GOPROXY`, `GOSUMDB`, `GONOSUMDB`, `GOPRIVATE`, `GONOPROXY` and `GOINSECURE`), the HTTP proxies (`http_proxy`, `https_proxy` and `no_proxy`, in either case) and `SSL_CERT_FILE` and `SSL_CERT_DIR`, and `HOME` is a directory of the run's own.
@@ -255,6 +255,4 @@ The control's exit is 1 and not 3, since its driver is at a merged commit; a run
 
 ## In CI
 
-No CI job runs it.
-Its inputs are the commits production serves, which only the after-merge check that reads production gives it, and [`.github/e2e-scripts.json`](../../../.github/e2e-scripts.json) lists it among the scripts no GitHub-hosted runner runs, with what it needs.
-CI builds the same binaries and runs the browser suite in `.github/workflows/dispatch-browser.yaml`, and Dispatch's Go tests in its Go jobs, on every change that reaches them.
+Run this proof separately from CI with the commits that production serves.
