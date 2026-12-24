@@ -11,13 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// containerListItems is how many items the flat list of this test holds, the count c-container-id
-// names: a list minted afresh on an edit of one of them would reparent every other item.
 const containerListItems = 1980
 
-// uploadDocumentVersion writes markdown as the document's next version (uploadDocumentVersionErr)
-// and fails the test where the write fails. The document's settlement is cleared after it, as the
-// version it wrote settles it.
 func uploadDocumentVersion(t *testing.T, database *store.Store, service *Service, artifactID, markdown string) {
 	t.Helper()
 	if err := uploadDocumentVersionErr(service, artifactID, markdown); err != nil {
@@ -26,13 +21,6 @@ func uploadDocumentVersion(t *testing.T, database *store.Store, service *Service
 	settle(t, database, artifactID)
 }
 
-// uploadDocumentVersionErr writes markdown as the document's next version as the upload route
-// writes one (api's storeArtifact): the document's text replaced by Docs.ReplaceText under the
-// token of the version it replaces, the version row, and the version's references indexed by
-// Docs.IndexDocumentReferences, whose store write the route appends under the event it records,
-// all in one transaction. This helper records no event, so the store write carries the store's
-// sentinel, as writeIndexedDocument's does. It returns any error rather than failing the test, so
-// a goroutine may call it.
 func uploadDocumentVersionErr(service *Service, artifactID, markdown string) error {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	return joinedWrite(service, func(ctx context.Context) error {
@@ -61,8 +49,6 @@ func uploadDocumentVersionErr(service *Service, artifactID, markdown string) err
 	})
 }
 
-// containerBlockRows is the document_blocks rows of one document: each block's parent block id,
-// the empty string for a block the document holds directly, its type and its excerpt.
 type containerBlockRows struct {
 	parents  map[string]string
 	types    map[string]string
@@ -88,7 +74,6 @@ func containerBlocks(t *testing.T, database *store.Store, artifactID string) con
 	return held
 }
 
-// only is the id of the document's one block of typ.
 func (r containerBlockRows) only(t *testing.T, typ string) string {
 	t.Helper()
 	var found []string
@@ -103,7 +88,6 @@ func (r containerBlockRows) only(t *testing.T, typ string) string {
 	return found[0]
 }
 
-// children is the ids of the blocks parent holds.
 func (r containerBlockRows) children(parent string) []string {
 	var held []string
 	for id, of := range r.parents {
@@ -114,7 +98,6 @@ func (r containerBlockRows) children(parent string) []string {
 	return held
 }
 
-// paragraph is the id of the one paragraph whose excerpt is text.
 func (r containerBlockRows) paragraph(t *testing.T, text string) string {
 	t.Helper()
 	var found []string

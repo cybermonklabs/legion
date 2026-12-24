@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestConcurrentFirstReadsOfOneVersionShareOneBuild holds the first build after it has taken its
-// snapshot and before it installs its entry until all eight readers have started or joined a build.
-// All must answer the edited version, from one build and at most one whole render.
-//
 //nolint:paralleltest // countRenders installs documentRenders.
 func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
 	const changed = "The edit that all eight readers see."
@@ -27,8 +23,6 @@ func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	blockID := residentTargetBlockID(t, peer)
 	peer.editTree(replaceRun(residentTarget, changed))
-	// Wait for the room's cursor to catch up before starting any reads. A read that sees a
-	// newer stored head while the append is landing bypasses the resident build.
 	waitForLandedAppends(t, service, id)
 	want := residentReadOracle(t, strings.Replace(prose, residentTarget, changed, 1), blockID)
 

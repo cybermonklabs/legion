@@ -43,7 +43,6 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  *   after the event is the one shown, and the response already on its way is never discarded;
  * - a query whose last fetch began less than `MIN_REFETCH_INTERVAL_MS` ago is fetched at that
  *   start plus the interval;
- *   a read whose query opts into `refreshAfterSettle` keeps the interval after it settles instead;
  * - while the page is hidden (TanStack's `focusManager`, which reads `visibilitychange`), no
  *   query is fetched here and no timer is held: each keeps the fetch it owes, and the page shown
  *   again fetches each such query once, under these same rules. This holds for every fetch this
@@ -375,8 +374,6 @@ function driveAfter(
   );
 }
 
-/** A visibility read can wait for the event batch, or use a read already planned or out. It
- *  cannot pay for an event that arrives after its request starts. */
 export function refreshOnFocus(queryClient: QueryClient, queryKey: QueryKey, delay: number): void {
   const query = queryClient.getQueryCache().find({ exact: true, queryKey });
   if (query === undefined || !query.isActive() || query.state.fetchStatus !== "idle") return;

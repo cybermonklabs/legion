@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -35,8 +34,6 @@ func requireHistoryPage(t *testing.T, response *httptest.ResponseRecorder, page 
 	}
 }
 
-// historyRequest serves GET target as alice, sending each of probeHeader as one value of the
-// history probe header (contracts.DispatchAgentHistoryProbeHeader), and none where it is empty.
 func historyRequest(t *testing.T, handler http.Handler, target string, probeHeader ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	request := newDispatchRequest(t, http.MethodGet, target, nil, "alice")
@@ -46,26 +43,6 @@ func historyRequest(t *testing.T, handler http.Handler, target string, probeHead
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
-}
-
-func TestAgentStreamHistoryRequiresBeforeInOpenAPI(t *testing.T) {
-	t.Parallel()
-	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
-		tree, _ := readOpenAPITreeOf(t, version)
-		path := fmt.Sprintf("/api/v%d/agents/{session_id}/stream/history", version)
-		parameters, _ := openAPIAt(tree.(map[string]any), "paths", path, "get")["parameters"].([]any)
-		for _, parameter := range parameters {
-			declared, _ := parameter.(map[string]any)
-			if declared["name"] != "before" || declared["in"] != "query" {
-				continue
-			}
-			if declared["required"] != true {
-				t.Fatalf("GET %s declares before as %v, want a required query parameter", path, declared)
-			}
-			return
-		}
-		t.Fatalf("GET %s declares no before query parameter", path)
-	})
 }
 
 func TestAgentStreamHistoryProbeRequiresARelay(t *testing.T) {

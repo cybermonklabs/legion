@@ -22,37 +22,23 @@ const (
 	tourExclusionService = "roster-reader"
 )
 
-// stampedCIStamps is the listener's CI bucket as the route tour and the read drives read it:
-// every head they ask for holds one verification stamp.
 type stampedCIStamps struct{}
 
 func (stampedCIStamps) Stamp(context.Context, string, string, string, string) (CIStamp, bool, error) {
 	return CIStamp{VerifiedRev: 7, VerifiedStream: 11}, true, nil
 }
 
-// tourIssue is an issue a fixture made: its key and its spec's document.
 type tourIssue struct {
 	Key      string `json:"key"`
 	Document string `json:"primary_artifact_id"`
 }
 
-// tourSourceMap is the one source map the tour's store of the dashboard builds' files holds, under
-// source-maps/<it>, as a build that published the chunk /assets/index-tour.js stored it.
 const tourSourceMap = "index-tour.js.map"
 
-// tourSession is the session the fixtures' agent writes as.
 const tourSession = "session-tour-0123456789"
 
-// tourRecipient is the one session the tour's listener delivers to (tourDeliveryListener): live,
-// advertising every mode, so a message, a mention or a broadcast sent to it settles sent, and the
-// replies and the accept it writes as a bearer answer the attempts it was sent.
 const tourRecipient = "session-tour-recipient"
 
-// tourDeliveryListener is the Envoy listener the tour's server is pointed at: the fake listener at
-// upstream (newFakeListener), which answers the interests and the session list, with the
-// routes a delivery takes answered in front of it - GET /v1/registry/<id>, which holds
-// tourRecipient alone and answers every other session 404 "no live session", and POST
-// /v1/messages/send, which takes every send.
 func tourDeliveryListener(t *testing.T, upstream string) string {
 	t.Helper()
 	target, err := url.Parse(upstream)
@@ -76,14 +62,11 @@ func tourDeliveryListener(t *testing.T, upstream string) string {
 	return server.URL
 }
 
-// tourGitHub is GitHub as the tour fakes it: each method and path a step's setup tells it to
-// answer, and 404 for every other, as GitHub answers a repository it does not show the App.
 type tourGitHub struct {
 	mu      sync.Mutex
 	answers map[string]http.HandlerFunc
 }
 
-// answer tells GitHub to answer method and path with handler from now on.
 func (g *tourGitHub) answer(method, path string, handler http.HandlerFunc) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -102,9 +85,6 @@ func (g *tourGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	handler(w, r)
 }
 
-// tourSecretsBroker is the secrets broker the credential pages relay to: each method and path
-// answered as a step's setup tells it, 200 {"ok":true} otherwise, and every call counted by method
-// and path, so a test can tell one relay from two.
 type tourSecretsBroker struct {
 	server  *httptest.Server
 	mu      sync.Mutex
@@ -112,7 +92,6 @@ type tourSecretsBroker struct {
 	calls   map[string]int
 }
 
-// tourBrokerAnswer is a status and a JSON body the fake broker answers with.
 type tourBrokerAnswer struct {
 	Status int
 	Body   string
@@ -138,7 +117,6 @@ func newTourSecretsBroker(t *testing.T) *tourSecretsBroker {
 	return broker
 }
 
-// answer tells the broker to answer method and path with status and body from now on.
 func (b *tourSecretsBroker) answer(method, path string, status int, body any) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -149,7 +127,6 @@ func (b *tourSecretsBroker) answer(method, path string, status int, body any) {
 	b.answers[method+" "+path] = tourBrokerAnswer{Status: status, Body: string(encoded)}
 }
 
-// callsTo is how many times Dispatch has called method and path.
 func (b *tourSecretsBroker) callsTo(method, path string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()

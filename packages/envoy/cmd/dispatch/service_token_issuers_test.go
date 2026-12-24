@@ -12,14 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Each subject DISPATCH_PROJECT_REPOSITORY_READERS lists is bound to the issuer its entry names
-// among the issuers DISPATCH_OIDC_ISSUER trusts. Two trusted clusters can each run a service
-// account of the same name, so the listed subject's token from the other cluster is 401
-// UNAUTHORIZED at the read of a project's repositories, the answer of a bearer Dispatch does not
-// know, while the named cluster's token reads it (404 PROJECT_NOT_FOUND for a key no project
-// holds). The control: with one bare issuer URL and an entry that names no issuer, the listed
-// subject's token reads it as before, and the same subject from an issuer Dispatch does not trust
-// is 401 OIDC_TOKEN_INVALID.
 func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 	const reader, audience = "system:serviceaccount:cipher:cipherd", "dispatch"
 	cipher, dispatch := oidctest.New(t), oidctest.New(t)
@@ -84,9 +76,6 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		})
 	}
 
-	// DISPATCH_ACCESS_ACCOUNTS's entries are bound the same way (serviceSubjects): the secrets
-	// broker's account of the named cluster reads a person's access answer, and the same subject's
-	// token from the other cluster is 401 UNAUTHORIZED there, a bearer Dispatch does not know.
 	t.Run("two issuers, the access account naming the cipher cluster's", func(t *testing.T) {
 		const broker = "system:serviceaccount:agent-secrets:broker"
 		settings := map[string]string{
@@ -99,7 +88,7 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 			request := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=someone@example.com", nil)
 			request.Header.Set("Authorization", "Bearer "+token)
 			response := httptest.NewRecorder()
-			routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot)}).ServeHTTP(response, request)
+			routerFor(t, boot, routes.AppContextOptions{Store: database, OIDC: serviceTokenVerifier(boot, oidc.WithWaitArm(testwait.BoundArm(t)))}).ServeHTTP(response, request)
 			return response.Code, errorCode(response)
 		}
 		brokerOf := func(issuer *oidctest.Issuer, kid string) string {
@@ -113,11 +102,6 @@ func TestEachListedSubjectIsAdmittedOnlyFromItsOwnIssuer(t *testing.T) {
 		}
 	})
 
-	// Beside named issuers a token is admitted only as an entry of a subject list, so with none
-	// listed neither cluster's token is a caller anywhere: an unscoped caller of two clusters would
-	// let a service account of one name in either act as the other's, since an actor a write
-	// records names its subject alone. The control: one bare issuer URL and no list keeps today's
-	// unscoped caller.
 	whoami := func(t *testing.T, settings map[string]string, token string) (int, string) {
 		t.Helper()
 		boot := resolveWith(t, settings)

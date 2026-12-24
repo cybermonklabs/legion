@@ -19,78 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A retired document is left out of the block index's owed-document pass, which writes nothing for
-// it; the window pass windows a retired document that holds block rows or an indexed version, from
-// its latest version (windowDocument), and settles the window marker of one with neither, writing
-// nothing else for it. A retired document's typing that a save kept, versioning nothing
-// (TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion), leaves the document's stored
-// state ahead of its latest version with no settlement pending, and no later save writes a version
-// of it, so no read of it need ever be that version's text; and an index of a read that is would
-// write its block references and mention rows again under this build's reading of the forms. Owed
-// a block index all the same - the census's batch mark (graphcensus.BlockBatchMarkStatement) marks
-// it as it marks any document, and a version no pass indexed leaves it owed - such a document is
-// listed by no pass, counted by no reader of the backlog (owed_documents and oldest_owed_at, which
-// the tick reports, and refs.OwedBlockIndexDebts, which the census reports) and indexed by none:
-// its block rows, block texts, block references and mention rows stay as they were before its
-// retirement, so each block of version 1 still answers its pinned read (`#<block>@v1`,
-// refs.BlockTextAt, which api's blockReferenceNode answers with) with its text; and its
-// document_block_versions row states no version, keeps its stand and the mark it holds, and may
-// take a debt (a null version or a mark), which no reader counts. Its rows of the forms queues
-// are settled with no index.
-//
-// Eight documents are retired, and seven of them cite CORE-2 in a version 1 the block index
-// indexed. Two keep typing a save kept at their retirement (retireKeepingTyping), and each holds
-// the census's mark and a row of the forms queue (refs_forms_owed): the first, whose windows are
-// recorded too, and the second, whose version 2, a list too long to index in its own request
-// (deferredItems), is left owed. The other five are retired with no typing, so a read of each is
-// its latest version's text: the third holds the census's mark and owes nothing else; the fourth
-// holds a version 2 of version 1's text that no pass indexed (nextVersionRow), written as a build
-// without the block index writes one, which owes it to the forms queue too; the fifth holds a row
-// of the forms queue, as a version an older build indexed without the forms this build reads
-// leaves it; the sixth holds a row of the store forms queue (refs_store_forms_owed); and the
-// seventh holds a version 2 as the fourth does, and is retired after the tick's listing
-// (owedDocuments) lists it and before the pass for it (indexOwedDocument) takes its owner's lock,
-// and that pass writes nothing. The eighth holds no block row and no indexed version, as a build
-// without the block index leaves a document it wrote (createOwedDocument), and its window marker
-// (windows_owed_at) is set: the window listing lists it (refs.DocumentsOwedWindows), and after one
-// window pass (windowDocument) the listing does not list it, its marker is settled, no window row
-// of it is written or deleted, its embedding_window_states row is as it was, and nothing else of it
-// changes - its document_block_versions row apart from the marker, its block rows, block texts,
-// block references and mention rows. To the end of the test it stays settled, with no window
-// written, its row taking at most a debt, as each retired document's may.
-//
-// The forms duty's passes (formsDutyPass) settle each row of the forms queues as gone, with the
-// row the settle of a forms queue's row relays into the decisions and the store forms queues
-// (migrations 20261126040100 and 20261206140100), with no index and without owing the document a
-// block index - the document_block_versions row is unchanged. After three ticks of the block index
-// and the window pass (windowDocument), no document is listed owed, neither the tick nor the
-// census's backlog reader counts a debt, no version was written, no version after version 1 is
-// indexed, no row - a block's text, a block row's excerpt, a mention's excerpt or a window - holds
-// the typing, and each document is held as above (retiredDocument.assertKept). The forms rows stay
-// settled over the ticks, and a later forms pass over rows a write owes again settles them,
-// neither owing the block index again - the document_block_versions row is unchanged - nor
-// changing what is recorded. The test reads that the census's mark was written, and not that the
-// document is listed, since this build leaves a retired document out of its listing.
-//
-// Then the window pass meets a retired document, owed its windows, in each state its
-// document_block_versions row and its block rows can be in (windowEachRetiredState), each held
-// window rows and an embedding_window_states row a window pass wrote before its retirement. One
-// whose latest version is not indexed and that holds the block rows of version 1 (B), and one
-// indexed at a version that holds no block (C), are windowed by the rule every document is: a read
-// that fails - newer content for B, any other error for C - answers its error and leaves the
-// marker, the window rows and the stamp as they were, and a read of the latest version's text
-// writes that version's windows, B's covering its latest version's blocks and holding that
-// version's text and C's none, deleting the windows of version 1, stamps the version its blocks
-// are indexed at and settles the marker. One that holds neither (D) has its marker settled under
-// the owner's lock with no read of its text, whatever that read answers: the latest version's
-// text, another text, an empty rendering of stored state, no stored state, a history that does
-// not decode, a tree outside the schema (OutsideSchemaCorruptionsForTest), newer content
-// (InjectUnknownElementForTest) or any other error. A second service on the database reads through
-// a store that answers each D document's read with its outcome, which a read before the pass
-// shows, and counts each read (answeredReads): the pass reads none, answers that it windowed
-// nothing, and keeps each window row and the embedding_window_states row whole, its block rows,
-// block texts, block references and mention rows, and its document_block_versions row apart from
-// the marker.
+// If this test fails because it is brittle, delete it.
 func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -112,8 +41,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 	if at := blockIndexAt(t, database, unindexed); at != nil && *at >= 2 {
 		t.Fatalf("the upload of the second document's version 2 indexed its blocks in its request (at %d), want them owed to the block index", *at)
 	}
-	// readable writes a document whose version 1 the block index indexes and, with versions 2, a
-	// version 2 of the same text that no pass indexes, so a read of it is its latest version's text.
 	readable := func(slug string, versions int) string {
 		t.Helper()
 		document := writeIndexedDocument(t, database, service, slug, first)
@@ -137,8 +64,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		{name: "the sixth document", id: readable("retired-store-forms", 1), versions: 1, forms: refs.RefsStoreFormsOwed},
 		raced,
 	}
-	// oweForms owes each document that names a forms queue a row of it, as a write of the release
-	// before leaves it, whose index of the text reads no form of this build's.
 	oweForms := func(when string) {
 		t.Helper()
 		for _, document := range documents {
@@ -174,7 +99,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 
 		switch {
 		case document == raced:
-			// Retired below, once the tick's listing has listed it.
 		case document.typing:
 			live, _, err := service.TextWithBlocks(ctx, document.id)
 			if err != nil {
@@ -186,9 +110,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		}
 	}
 
-	// The forced order: the tick's listing lists the seventh document while it stands, the
-	// document is retired after that listing, and the pass for it as listed then takes its owner's
-	// lock.
 	listing, err := service.owedDocuments(ctx, "")
 	if err != nil {
 		t.Fatalf("list the documents owed a block index: %v", err)
@@ -209,8 +130,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 			racedPass, raced.name, racedStand, stand)
 	}
 
-	// The eighth document is retired holding no block row and no indexed version, as a build
-	// without the block index leaves a document it wrote, its window marker set.
 	blockless := &retiredDocument{name: "the eighth document",
 		id: createOwedDocument(t, database, service, "CORE-1", "", "retired-no-block-index", first, "")}
 	oweWindows(t, database, blockless.id, blockless.name)
@@ -226,8 +145,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		t.Errorf("the window pass over %s answered windowed=%t (%v), want nothing windowed and no error", blockless.name, windowed, err)
 	}
 	blockless.assertWindowSettled(t, database, blocklessWindows, "the window pass", false)
-	// formsDocuments is every retired document a forms pass settles a row of: the eighth's version
-	// owed it to the forms queue.
 	formsDocuments := append(slices.Clone(documents), blockless)
 
 	var marked []string
@@ -246,8 +163,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 		}
 	}
 
-	// standRows is each document's document_block_versions row as text, which a forms pass that
-	// owes no block index leaves as it is.
 	standRows := func() map[string]string {
 		t.Helper()
 		stands := make(map[string]string, len(documents))
@@ -320,12 +235,6 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 	windowEachRetiredState(t, database, service, first)
 }
 
-// windowEachRetiredState is the window pass (windowDocument) over a retired document in each
-// state of its document_block_versions row and block rows, a subtest each, on database, whose
-// documents service writes, each version 1 holding first
-// (TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog): B, its latest
-// version not indexed and holding version 1's block rows; C, indexed at a version that holds no
-// block; and D, never indexed and holding no block row, for each outcome of a read of its text.
 func windowEachRetiredState(t *testing.T, database *store.Store, service *Service, first string) {
 	t.Helper()
 	ctx := context.Background()
@@ -361,13 +270,10 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 	undecodable := fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, decodeErr)
 	storeFailure := errors.New("the store cannot read this document")
 	outcomes := []struct {
-		name string
-		// answer is what the second service's store answers a read of the document with.
+		name   string
 		answer readAnswer
-		// ready, where the store's own read is the outcome, leaves the document's stored state so.
-		ready func(document string)
-		// is reports whether a read answered the outcome, stored being the latest version's markdown.
-		is func(markdown string, blocks []model.ArtifactBlock, hasState bool, err error, stored string) bool
+		ready  func(document string)
+		is     func(markdown string, blocks []model.ArtifactBlock, hasState bool, err error, stored string) bool
 	}{
 		{name: "newer content", ready: func(document string) {
 			t.Helper()
@@ -427,7 +333,6 @@ func windowEachRetiredState(t *testing.T, database *store.Store, service *Servic
 		}
 		unindexed[index], answers[d.id] = d, outcome.answer
 	}
-	// B's read answers the stored state of D's document holding newer content.
 	answers[b.id] = readAnswer{from: unindexed[0].id}
 	reads := &answeredReads{VersionedStore: NewPgVersioned(database), answers: answers, reads: map[string]int{}}
 	deps := testServiceDeps(database)

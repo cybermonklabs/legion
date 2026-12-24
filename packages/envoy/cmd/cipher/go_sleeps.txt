@@ -1,0 +1,7 @@
+# Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
+github_session_stock_test.go 1 timing-as-subject TestGitHubSessionRenewsOrStopsAtExpiry: the original grant's deadline is the subject: the renewal row reads through the relay's socket 100 ms after the broker's first grant expires, to prove that the relay process carries reads past that wall-clock deadline on its successor grant.
+pod_renew_command_test.go 1 pending
+secret_create_signal_linux_test.go 1 pending
+secret_gcp_linux_test.go 1 pending
+secret_job_harness_linux_test.go 7 pending
+secret_job_linux_test.go 3 pending

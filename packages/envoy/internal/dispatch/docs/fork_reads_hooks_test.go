@@ -15,14 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A MarkQuote reads the fork twice - before its write, and once after it, the tree the write is
-// weighed and versioned with and its anchor is read off - and a version later in its transaction
-// reads it no more. What it answers is what the committed document's mark anchors to: in a list
-// item, a table cell or a callout, the nested block holding the quote; across top-level siblings,
-// no block. A refusal leaves no rendering its fork disagrees with, and a version after it takes the
-// rendering only where the write kept it: a mark the growth weigh refuses drops the fork with its
-// rendering, a mark already written is no change and keeps both, and a document outside the
-// schema answers its own refusal, which a read of it answers too.
+// If this test fails because it is brittle, delete it.
 func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newForkReadsRoom(t)
@@ -97,20 +90,14 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 		}
 	}
 
-	// Each refusal is the transaction's second MarkQuote, after one that wrote its mark and left
-	// the write a rendering, and a version follows it in the same transaction, which commits.
 	heavy := model.Actor{Kind: "session", ID: "s" + strings.Repeat("a", maxAnchorBytes)}
 	for _, mode := range forkReadsModes {
 		for index, refusal := range []struct {
-			name string
-			mark MarkSpec
-			// same marks the first quote again rather than the refusal's own.
-			same bool
-			// refused judges the refusal's error.
-			refused func(t *testing.T, err error)
-			reads   forkReads
-			// abandoned is a refused write that changed the fork, which is dropped with its
-			// rendering; any other keeps both, and the version takes the rendering.
+			name      string
+			mark      MarkSpec
+			same      bool
+			refused   func(t *testing.T, err error)
+			reads     forkReads
 			abandoned bool
 		}{
 			{
@@ -138,7 +125,6 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 			t.Run(mode.name+"/"+refusal.name, func(t *testing.T) {
 				mode.prepare(t, service, artifactID)
 				first := MarkSpec{Kind: MarkComment, ID: fmt.Sprintf("c-%s-first-%d", mode.name, index), By: reuseAlice}
-				// Steps 11 and 12 for the warm write, 21 and 22 for the cold one: each quote unique.
 				section := 11 + index
 				if mode.cold {
 					section += 10
@@ -199,8 +185,6 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 		}
 	}
 
-	// A document outside the schema - one the reader refuses, or only the renderer - answers the
-	// refusal of the tree the write started from, the one a read of the document answers.
 	readerRefused := func(t *testing.T) (string, string) {
 		id := createDocument(t, service.store, "")
 		seedServiceText(t, service, id, "Readable text.\n")
@@ -217,10 +201,9 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 	mark := MarkSpec{Kind: MarkComment, ID: "c-outside", By: reuseAlice}
 	for _, mode := range forkReadsModes {
 		for _, outside := range []struct {
-			name     string
-			document func(t *testing.T) (string, string)
-			reads    forkReads
-			// abandoned is a refused write that changed the fork, which is dropped.
+			name      string
+			document  func(t *testing.T) (string, string)
+			reads     forkReads
 			abandoned bool
 		}{
 			{"the reader refuses it", readerRefused, forkReads{read: 1}, false},

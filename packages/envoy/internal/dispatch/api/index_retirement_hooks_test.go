@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// rebuildRetiredIndexes builds each retired index again on database, whose template's retirement
-// dropped it, as a rollback's rebuild does, so a test has one to retire.
 func rebuildRetiredIndexes(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, statement := range store.RetiredIndexRebuildsForTest() {
@@ -33,12 +31,6 @@ func rebuildRetiredIndexes(t *testing.T, database *store.Store) {
 	}
 }
 
-// The retirement (RunIndexRetirement) tries nothing until the process serves: with serving open,
-// it neither drops the graph nor logs a try. Once serving closes, it tries, finds the retirement's
-// key held by another session, says so, and tries again on its fixed interval: on a fake clock the
-// test moves past one interval it finds the key held again; once the key is free, the next
-// interval's try drops the graph, logs the removal with the index it dropped, and the task ends.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
 func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *testing.T) {
 	_, database := newTestHandlerWithStore(t)

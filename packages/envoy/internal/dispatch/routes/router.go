@@ -53,6 +53,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 // AppContext holds shared dependencies for the HTTP handlers. All fields are
@@ -210,11 +211,17 @@ type AppContextOptions struct {
 	// TestModels are the models a test request may name in its Dispatch-Test-Model header
 	// (cmd/dispatch: DISPATCH_TEST_MODELS, under the test hooks); nil names none. See
 	// api.Deps.TestModels.
-	TestModels               map[string]reviewer.Model
-	Events                   *events.Broker
+	TestModels map[string]reviewer.Model
+	Events     *events.Broker
+	// Notices is the process's one shared LISTEN hub (cmd/dispatch's listenerHub), on which the
+	// API registers the relay's settle notices its waiting requests read; nil hears none. It is
+	// registered on when New builds the server, so its caller runs the hub after New
+	// (pglisten.Hub takes no registration once it runs). See api.Deps.Notices.
+	Notices                  *pglisten.Hub
 	ResolveWriteDestinations api.WriteDestinationResolver
 	App                      *auth.AppConfig
 	GitHubAPIBase            string
+	ResultsGitHubTokenSource githubapp.RepositoryTokenSource
 	OIDC                     api.ServiceTokenVerifier
 	// GitHubRate is the process's one count of its calls to GitHub (cmd/dispatch makes it once,
 	// for the rate reading); see api.DepsInput.
@@ -245,9 +252,13 @@ type AppContextOptions struct {
 	AgentSecretsTokenFile string
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See api.Deps.IssueCreateScope.
 	IssueCreateScope bool
+	// OutageIssueProjects is DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS. See
+	// api.Deps.OutageIssueProjects.
+	OutageIssueProjects []string
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// api.Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []api.ServiceSubject
+	SessionMoveConsumers     []api.ServiceSubject
 	ExclusionRosterReaders   map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
@@ -260,6 +271,9 @@ type AppContextOptions struct {
 	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See api.Deps.LargeFileStorage.
 	LargeFileStorage string
 	TestHooksEnabled bool
+	// BeforeDeliveryCommit is for test processes only (cmd/dispatch:
+	// DISPATCH_TEST_DELIVERY_COMMIT); see api.Deps.BeforeDeliveryCommit.
+	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads; zero keeps the
 	// server's five seconds. See api.Deps.RouteRosterTTL.
 	RouteRosterTTL time.Duration
@@ -276,6 +290,7 @@ type AppContextOptions struct {
 	// api.Deps.GoingFrozenSearch.
 	GoingFrozenSearch *api.GoingFrozenSearch
 	GoingRunEvents    *api.GoingRunEventSignal
+	Decider           *api.Decider
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning and how often each of that
 	// Horizon's three warnings repeats - the stall warning, the failed-observation warning and
@@ -286,9 +301,6 @@ type AppContextOptions struct {
 	// ListenerRosterUncached is for end-to-end test processes only (cmd/dispatch:
 	// DISPATCH_TEST_ROSTER_UNCACHED); see api.DepsInput.
 	ListenerRosterUncached bool
-	// OutboxPublishes is that an outbox publishes this deployment's events (cmd/dispatch: every
-	// deployment but DISPATCH_NATS_DISABLED=1's); see api.Deps.OutboxPublishes.
-	OutboxPublishes bool
 	// CIRecords is the check states settler's reader of the listener's CI record bucket
 	// (cmd/dispatch: ciRecordReaders' settler reader), nil where the process has no NATS; see
 	// api.Deps.CIRecords.
@@ -408,15 +420,18 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Embedder:                 opts.Embedder,
 		Answerer:                 opts.Answerer,
 		AnswerModel:              opts.AnswerModel,
+		Decider:                  opts.Decider,
 		RewriteDefine:            opts.RewriteDefine,
 		TestModels:               opts.TestModels,
 		Events:                   opts.Events,
+		Notices:                  opts.Notices,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
 		MergeWindowRepos:         opts.MergeWindowRepos,
 		MergeWindowQueueCaps:     opts.MergeWindowQueueCaps,
 		ConflictWorker:           opts.ConflictWorker,
 		App:                      opts.App,
 		GitHubAPIBase:            opts.GitHubAPIBase,
+		ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource,
 		GitHubTokenKeys:          opts.SigningKey,
 		GitHubOAuth:              githubOAuth,
 		GitHubRate:               opts.GitHubRate,
@@ -427,13 +442,16 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		AgentSecretsURL:          opts.AgentSecretsURL,
 		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
 		IssueCreateScope:         opts.IssueCreateScope,
+		OutageIssueProjects:      opts.OutageIssueProjects,
 		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
+		SessionMoveConsumers:     opts.SessionMoveConsumers,
 		ExclusionRosterReaders:   opts.ExclusionRosterReaders,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
 		LargeFileStorage:         opts.LargeFileStorage,
 		TestHooksEnabled:         opts.TestHooksEnabled,
+		BeforeDeliveryCommit:     opts.BeforeDeliveryCommit,
 		RouteRosterTTL:           opts.RouteRosterTTL,
 		CredentialCheck:          opts.CredentialCheck,
 		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
@@ -443,7 +461,6 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,
-		OutboxPublishes:          opts.OutboxPublishes,
 		CIRecords:                opts.CIRecords,
 		Metrics:                  opts.Metrics,
 		AnswersLatency:           opts.AnswersLatency,
@@ -612,7 +629,7 @@ func (r *router) now() time.Time {
 // request left running past its answer has settled, and the delivery hub, every live socket and
 // their subscriptions, and the event stream relay have ended after the process lifetime is
 // cancelled. ArmExit sets the deadline for agent-stream subscription joins and queued-message
-// publishes before draining HTTP. ResumeDeliveries is the delivery sweep's pass
+// publishes before draining HTTP. SettleDeliveries is the delivery sweep's pass
 // the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
 // everything else (resolveClientAddress), so no check reads a request before it.
 func New(ctx *AppContext) (http.Handler, api.Background) {
@@ -671,7 +688,6 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 }
 
 // ───── auth ─────────────────────────────────────────────────────────────────
-
 // authStart sends the browser to the issuer to sign in, to come back to the callback of the origin
 // it started at among the canonical origin and the served addresses (hostOrigins.callbackURL). The
 // sign-in in flight (its state, nonce, the page it returns to and when it lapses) travels in the
@@ -975,7 +991,6 @@ func signInUnconfigured(w http.ResponseWriter) {
 }
 
 // ───── static ───────────────────────────────────────────────────────────────
-
 // serverRoots are the path roots the server itself answers: an unmatched path under one of them
 // is a real JSON 404, decided before any dashboard lookup, never the SPA shell. "/v1" is
 // reserved because it is the API path typed without its "/api" prefix — an API client's mistake
@@ -1473,7 +1488,6 @@ func contentType(path string) string {
 }
 
 // ───── helpers ──────────────────────────────────────────────────────────────
-
 // writeNoRoute answers the 404 a path under serverRoots that no route serves answers. A path under
 // /api/v2 answers that version's no-route code and points at its own index; every other root
 // answers as /api/v1 always has, and one under /api/v1 carries that version's Deprecation and Link

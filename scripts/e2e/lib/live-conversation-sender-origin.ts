@@ -32,7 +32,6 @@ import {
   user,
 } from "./live-conversation-scenarios";
 
-/** Whole runtime-shaped blocks, sent as a person's own words through both native input paths. */
 function pastedBlocks(tag: string): { kind: string; body: string }[] {
   return [
     {
@@ -62,7 +61,6 @@ function pastedBlocks(tag: string): { kind: string; body: string }[] {
   ];
 }
 
-/** Each failed native operation invalidates every report that depends on it. */
 function judged(reports: Report[], failed: (report: Report) => string | undefined): Report[] {
   for (const report of reports) {
     const failure = failed(report);
@@ -73,12 +71,6 @@ function judged(reports: Report[], failed: (report: Report) => string | undefine
   return reports;
 }
 
-/**
- * Whether journal row `row` is the pane's row of a person's Send of `body`: a user row, no meta row
- * and no tool result, of its exact words, that the pane wrote after the Send was made, when the
- * journal held `after` lines, and not the card's own row (`card`, its uuid), whose words a Send of
- * the card's text repeats. Each such row carries the Send, a redelivery's among them.
- */
 export function paneSendRow(
   row: TranscriptRow,
   body: string,
@@ -94,12 +86,6 @@ export function paneSendRow(
   );
 }
 
-/**
- * What the bridge, Dispatch and the transcript hold of one delivery to the pane, which a case's
- * report records and nothing is judged by: the delivery's id, a Send's stored message or the
- * card's listener event; the bridge's deliveries of it; a Send's accepts in Dispatch's log, each
- * `[attempt, status]`; and the transcript rows that carry it.
- */
 export type PaneDelivery = {
   deliveryId: string;
   bridgeDeliveries: number;
@@ -107,13 +93,6 @@ export type PaneDelivery = {
   transcriptRows: number;
 };
 
-/**
- * `PaneDelivery` of `deliveryId` from the bridge's log of each launch of the pane (`bridge`),
- * Dispatch's log for a Send (`dispatch`, undefined for the card) and the count of transcript rows
- * that carry the delivery (`carriers`). The bridge logs each delivery once: `Envoy delivery <id>
- * starts a turn` where the pane is idle, and `Envoy delivery <id> waits for the next step` where a
- * turn runs (`deliver` in packages/daemon/internal/claudebridge/bridge.go).
- */
 export function paneDelivery(
   deliveryId: string,
   bridge: readonly string[],
@@ -140,11 +119,6 @@ export function paneDelivery(
   return { deliveryId, bridgeDeliveries, accepts, transcriptRows: carriers };
 }
 
-/**
- * The failure of the padding when the pane stays busy past its one retry (`padWhenIdle`), as a
- * bridge that redelivers a Send leaves it: the busy answer, and the counts of each delivery that
- * reached the pane more than once, or of every delivery where none did.
- */
 export function busyPaneFailure(
   answer: string,
   deliveries: readonly { kind: string; delivery: PaneDelivery }[]
@@ -162,7 +136,6 @@ export function busyPaneFailure(
   return `the Claude Code pane stayed busy after the bridge's deliveries (${answer}): ${named.join("; ")}`;
 }
 
-/** The real Claude Code pane's delivered card and pasted Sends, including restart and history. */
 async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Promise<Report[]> {
   const { signal } = view;
   const runtime = rig.cc;
@@ -186,7 +159,6 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
   const cardOperation = "Envoy card to the Claude Code pane";
   let cardEvent = "";
   let cardText = "";
-  // The row the card became, as the pane took it, before the person's paste of the card.
   let cardRow: TranscriptRow | undefined;
   await attempt(cardOperation, async () => {
     cardEvent = await deliverEnvoy(
@@ -202,7 +174,6 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
     );
     cardText = messageBody(cardRow).join("\n");
   });
-  // Each delivery to the pane, whose counts every report of its case records.
   const deliveries: {
     kind: string;
     operation: string;
@@ -210,7 +181,6 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
     send: boolean;
     carriers: (rows: TranscriptRow[]) => TranscriptRow[];
   }[] = [];
-  // The journal's length when the person sent the card's words, which repeat the card's own.
   let pasteAt = Number.POSITIVE_INFINITY;
   const cardCarriers = (rows: TranscriptRow[]) =>
     rows.filter(
@@ -229,9 +199,6 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
   });
   const cases: Check[] = [
     {
-      // That row's native id alone (`claudeSource`) names the case's frame and row, as for a Codex
-      // card: no words are matched, since the person's paste of the card and the resumed session's
-      // start context hold them too.
       baseline: "missing",
       carriers: cardCarriers,
       eventBody: claudeEnvoyBody,
@@ -285,8 +252,6 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
       testId: user,
     });
   }
-  // What the bridge's logs since the stack started, Dispatch's log and the transcript hold of each
-  // delivery now.
   const counted = async () => {
     const logs = (await readdir(runtime.home)).filter((name) => /^stderr-\d+\.log$/.test(name));
     const [bridge, dispatch, rows] = await Promise.all([
@@ -415,7 +380,6 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
   return [...reports, ...unreportedFailures(failures, reports, phase)];
 }
 
-/** Native Codex owns sender-origin only; the other Codex scenarios retain their stand-in rig. */
 export async function senderOriginScenario(
   view: ConversationPage,
   rig: Rig,

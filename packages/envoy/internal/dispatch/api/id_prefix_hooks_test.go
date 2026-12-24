@@ -25,7 +25,6 @@ import (
 // (NoNotFound) is held to that: its answer is anything but a 404.
 func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	t.Parallel()
-	// Every route the table mounts, the test hooks' one that takes a document id included.
 	handler, database := newTestHandlerWithTestHooks(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Unknown ids", "# Spec\n\nA passage.")
 	unknown := chosenID("e0000009", 7)
@@ -39,15 +38,12 @@ func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	}
 	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
 		name := route.Method + " " + route.Pattern
-		// Each /api/v2 route is driven by the route tour, below.
 		if route.Version != apiV1 || route.IDs == nil || !route.IDs.resolves() {
 			continue
 		}
 		entry := *route.IDs
 		t.Run(name, func(t *testing.T) {
 			probe := unknownIDRouteProbes[name]
-			// Each wildcard the row resolves, with every other value naming something that
-			// exists: the {id} against a document that is there for the {block_id}'s probe.
 			type idProbe struct {
 				what, path string
 				want       apicode.Code

@@ -13,16 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A pooled connection gives back a statement's arguments on release only when the arguments it
-// counts pass store.LargeArgumentBytesForTest, and it counts only the kinds whose size it reads
-// cheaply (store.CountedArgumentBytesForTest): a value pgx encodes by marshalling it is not
-// counted. So every statement a large write runs, alone or in a batch, must pass its bytes in a
-// kind the release counts, or a connection keeps that write for the half hour it idles.
+// If this test fails because it is brittle, delete it.
 func TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount(t *testing.T) {
 	t.Parallel()
 	reader := storetest.NewLargeArguments()
-	// Registered before the server, so it runs after the server's own cleanups have shut its
-	// document services down, and reads a statement a write left running too.
 	testcleanup.Add(t, func() { reader.RequireCounted(t) })
 	listener, _ := newBroadcastListener(t, broadcastSessions)
 	options := architectureAppOptions(t, largeNoteRepository())

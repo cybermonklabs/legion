@@ -67,10 +67,6 @@ func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 			return carriedPath{handler: handler, issueKey: document.issueKey, artifactID: document.artifactID, version: 3, from: 1, reason: restoreSentence(1), carries: 1}
 		}},
 		{name: "the follow of a closed issue's versions (followVersion)", carry: func(t *testing.T) carriedPath {
-			// As in TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack: a
-			// browser edit on the open issue stales alice's approval, one inside the close margin
-			// writes the approved text back in a settlement that carries nothing, and the reopen
-			// carries her approval to that version.
 			handler, database, documentService, settles := newClosedSettlementHandler(t)
 			issue := createInteractionIssue(t, handler, "TEST", "Carried by a reopen's follow", "Context\n")
 			f := closedEditFixture{handler: handler, database: database, documents: documentService, spec: issue.PrimaryArtifactID, clocks: []*clocktest.Fake{settles}}

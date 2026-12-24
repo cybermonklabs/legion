@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond commits two browser edits while both
-// update observers are held before they drain. Each commit's note sets the room's resident
-// rendering under the live document's write lock at its own generation, so a read after the first
-// commit answers the first and a read after the second answers the second, never serving the older
-// commit's rendering at the newer generation.
 func TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond(t *testing.T) {
 	t.Parallel()
 	const inserted = "The first commit inserted this paragraph."
@@ -85,7 +80,6 @@ func TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond(t *testing.T) {
 	wantSecond.check(t, service, id)
 }
 
-// A base without the resident cache must compile this test but cannot run its counter wait.
 func requireResidentReadCounter(t *testing.T, service *Service, name string) func() int64 {
 	t.Helper()
 	read, ok := residentReadCounter(t, service, name)

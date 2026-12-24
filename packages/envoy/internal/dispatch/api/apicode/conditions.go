@@ -189,6 +189,8 @@ var (
 var (
 	// ValuePastBound is a request value longer, or holding more items, than its bound.
 	ValuePastBound = Condition{"value past its bound"}
+	// SettingValueInvalid is a settings write with a missing or invalid value.
+	SettingValueInvalid = Condition{"setting value invalid"}
 	// DeliveryRankBodyInvalid is a delivery rank read missing an array, naming a non-key or a key
 	// twice, or naming a waiting key that is not a key of its line.
 	DeliveryRankBodyInvalid = Condition{"delivery rank body invalid"}
@@ -299,6 +301,11 @@ var (
 	// issue. Each is answered again by the same write once the other has landed, so its answer
 	// releases the request key rather than being kept for a repeat under it.
 	OutageNotYet = Condition{"outage write the project's state does not take yet"}
+	// OutageIssueWithoutGrant is the opening of a project's outage issue by its proven daemon while
+	// issue creation is enforced and the deployment grants that project no outage issue
+	// (DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS). It writes nothing and releases the request key, so
+	// the same join opens the issue once the grant is on.
+	OutageIssueWithoutGrant = Condition{"outage issue opened under issue-create enforcement without the project's outage grant"}
 	// ControllerClearNotTheDaemonOrAPerson is a project controller's binding cleared by any
 	// credential but its project's Legion daemon's and a person's.
 	ControllerClearNotTheDaemonOrAPerson = Condition{"controller clear from another than the project's daemon or a person"}
@@ -359,8 +366,6 @@ var (
 	QuoteAmbiguous = Condition{"quote ambiguous"}
 	// RouteMoved is a comment whose issue's delivery route changed while it was being written.
 	RouteMoved = Condition{"delivery route changed"}
-	// MessageTargetMoved is a message whose target changed while its delivery was being recorded.
-	MessageTargetMoved = Condition{"message target changed"}
 	// DeleteRacedSend is a delete of a post whose pending send its own sender moved while the
 	// delete was being written.
 	DeleteRacedSend = Condition{"send moved under a delete"}
@@ -382,8 +387,8 @@ var (
 	BroadcastReachesNobody = Condition{"broadcast reaches no session"}
 	// ReferenceNodeMissing is a reference read of a node nothing holds.
 	ReferenceNodeMissing = Condition{"reference node missing"}
-	// ReferencedBlockIndexOwed is a reference read of a block of a document whose block index is
-	// owed, one no node of a decision or a reading the store holds answers for.
+	// ReferencedBlockIndexOwed is a reference read that needs an owed block index, or a pinned
+	// result request whose check cannot yet be stamped with its current words.
 	ReferencedBlockIndexOwed = Condition{"referenced block index owed"}
 	// RefPrefixAmbiguous is a reference's id written short that two items or more carry.
 	RefPrefixAmbiguous = Condition{"reference prefix ambiguous"}
@@ -581,6 +586,7 @@ var (
 	ResolutionInvalid       = Condition{"resolution invalid"}
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
+	FollowerSessionNotToken = Condition{"trimmed follower session ID is not one literal notification address token"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
 )
 
@@ -624,6 +630,8 @@ var (
 	GoingRunModeUnknown = Condition{"going run mode unknown"}
 	// GoingRunMissing names a run that is missing or not the caller's.
 	GoingRunMissing = Condition{"going run missing"}
+	// GoingPlanMissing names an owned run that has not proposed a plan.
+	GoingPlanMissing = Condition{"going plan missing"}
 	// GoingRunPredecessorNotLatest is a follow-up naming an older run of its conversation.
 	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
 	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.
@@ -881,9 +889,27 @@ var (
 	CallerProvesNoService = Condition{"caller proves no service"}
 	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
 	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler
-	// decides it from the caller it resolves, by the api package's readsProjectRepositories, before
-	// it reads anything.
+	// checks the resolved caller with listsServiceAccount before reading anything.
 	CallerReadsNoProjectRepositories = Condition{"caller reads no project repositories"}
+	// CallerConsumesNoSessionMoves is a move assignment or consume by an authenticated caller
+	// that is not a listed session watch.
+	CallerConsumesNoSessionMoves = Condition{"caller consumes no session moves"}
+	// SessionMoveUnheld is a consume with neither a live reservation nor an assignment for the Sandbox.
+	SessionMoveUnheld = Condition{"no live session move or assignment names the Sandbox"}
+	// SessionMoveSandboxHeld is an assignment for a Sandbox already reserved or assigned elsewhere.
+	SessionMoveSandboxHeld = Condition{"the Sandbox is already reserved or assigned"}
+	// SessionMoveOwnerConflict is a move that does not match a recorded owner.
+	SessionMoveOwnerConflict = Condition{"the move does not match the session's recorded owner"}
+	// SessionMoveSessionMismatch is a consume that expects a different session than the reservation names.
+	SessionMoveSessionMismatch = Condition{"the expected session id does not match the reservation"}
+	// SessionMoveRegistrationNonPerson is an authenticated registration whose principal is a service.
+	SessionMoveRegistrationNonPerson = Condition{"the authenticated registration names a service principal"}
+	// SessionMoveRegistrationUnsupported is an authenticated registration that is neither person nor service.
+	SessionMoveRegistrationUnsupported = Condition{"the authenticated registration uses an unsupported principal type"}
+	// SessionMoveRegistrationUnavailable is a first assignment whose Envoy owner cannot yet be confirmed.
+	SessionMoveRegistrationUnavailable = Condition{"Dispatch could not confirm the session's Envoy registration owner"}
+	// SessionMoveStale is a report or retry superseded by a more recent assignment.
+	SessionMoveStale = Condition{"the current assignment supersedes the report, reservation, or retry"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )

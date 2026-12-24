@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// loadStoredDocument is the document artifactID's stored history decodes to.
 func loadStoredDocument(t *testing.T, database *store.Store, artifactID string) *crdt.Doc {
 	t.Helper()
 	loaded, err := docs.NewPgVersioned(database).Load(context.Background(), artifactID)
@@ -29,9 +28,6 @@ func loadStoredDocument(t *testing.T, database *store.Store, artifactID string) 
 	return doc
 }
 
-// appendStringEmbed persists an embed holding a string at the start of the document's first text,
-// the text of its paragraph "before": an embed the reader takes as that string's text, so the tree
-// stays inside the schema.
 func appendStringEmbed(ctx context.Context, database *store.Store, artifactID string) error {
 	return docs.AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
 		text := crafted.FirstText(fragment)
@@ -43,8 +39,6 @@ func appendStringEmbed(ctx context.Context, database *store.Store, artifactID st
 	})
 }
 
-// appendDeepChain persists, as the document's first block, the chain crafted.WriteDeepChain
-// writes with its text textLevel levels below the document.
 func appendDeepChain(textLevel int) func(context.Context, *store.Store, string) error {
 	return func(ctx context.Context, database *store.Store, artifactID string) error {
 		return docs.AppendStoredChangeForTest(ctx, database, artifactID, func(transaction *crdt.Transaction, fragment *crdt.YXmlFragment) error {
@@ -54,8 +48,6 @@ func appendDeepChain(textLevel int) func(context.Context, *store.Store, string) 
 	}
 }
 
-// storedBlockID is the block id of the first top-level block of artifactID's stored document that
-// carries one: the paragraph "before" the document was created with.
 func storedBlockID(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
 	for _, child := range loadStoredDocument(t, database, artifactID).GetXmlFragment("prosemirror").Children() {
@@ -69,15 +61,6 @@ func storedBlockID(t *testing.T, database *store.Store, artifactID string) strin
 	return ""
 }
 
-// outsideSchemaRefusal is every refusal of a stored tree outside the schema: the schema refusal
-// that names what is wrong, then what the repair, a replacement from markdown, discards and that a
-// person decides it.
-func outsideSchemaRefusal(refusal string) string {
-	return "document is outside the Proof schema: outside Proof schema: " + refusal + ". A replacement from markdown discards every part of the document's current content that the markdown leaves out. A person decides whether to replace the document"
-}
-
-// createCorruptedDocument creates a document holding "before" and gives it corrupt's stored tree,
-// written while no room holds the document.
 func createCorruptedDocument(t *testing.T, handler http.Handler, database *store.Store, deps Deps, issueKey, name string, corrupt func(context.Context, *store.Store, string) error) model.Artifact {
 	t.Helper()
 	artifact := createBeforeDocument(t, handler, issueKey, name)
@@ -85,8 +68,6 @@ func createCorruptedDocument(t *testing.T, handler http.Handler, database *store
 	return artifact
 }
 
-// createBeforeDocument creates a document holding "before", for a test that writes to it (an
-// anchored comment, say) before corruptDocument gives it a stored tree outside the schema.
 func createBeforeDocument(t *testing.T, handler http.Handler, issueKey, name string) model.Artifact {
 	t.Helper()
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{
@@ -100,8 +81,6 @@ func createBeforeDocument(t *testing.T, handler http.Handler, issueKey, name str
 	}](t, created).Artifact
 }
 
-// corruptDocument gives the document corrupt's stored tree, written while no room holds the
-// document, as a crafted client or an older server could have left it.
 func corruptDocument(t *testing.T, database *store.Store, deps Deps, artifactID string, corrupt func(context.Context, *store.Store, string) error) {
 	t.Helper()
 	if err := deps.Docs.(*docs.Service).Evict(context.Background(), artifactID); err != nil {
@@ -112,7 +91,6 @@ func corruptDocument(t *testing.T, database *store.Store, deps Deps, artifactID 
 	}
 }
 
-// createAnchoredComment comments on the document's "before" and returns the comment.
 func createAnchoredComment(t *testing.T, handler http.Handler, issueKey, artifactID, body string) model.Comment {
 	t.Helper()
 	return createThreadComment(t, handler, issueKey, map[string]any{

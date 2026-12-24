@@ -8,14 +8,6 @@ import (
 	"testing"
 )
 
-// A block has one parent, so the plan_task block's parent attribute holds at most one reference,
-// wherever it is read: markdown parsed for a write, a stored version's markdown, and a tree's
-// value. The values and the refusal are the shared table's rows of parent and of needs
-// (sharedPointerRows), so the rule is held to the words @legion/contracts' parentProblem gives.
-// The manifest here is this one at the version after it, which creates parent, so each refusal is
-// the limit's own and not the release order's. needs, another block[] attribute of the same block,
-// holds two, so the limit is parent's alone. A manifest whose parent is not a block[] attribute is
-// refused: parent places a block, and only a block[] attribute points at one.
 func TestAParentHoldsAtMostOneReference(t *testing.T) {
 	var one, two, needsTwo sharedPointerRow
 	for _, row := range sharedPointerRows(t) {
@@ -48,7 +40,6 @@ func TestAParentHoldsAtMostOneReference(t *testing.T) {
 	if _, err := Parse(twice); err == nil || !strings.Contains(err.Error(), two.Problem) {
 		t.Errorf("a stored plan task under two blocks = %v, want it refused: %s", err, two.Problem)
 	}
-	// A tree holds the value as the array Yjs gives back.
 	items := []any{}
 	for _, item := range strings.Split(two.Value, " ") {
 		items = append(items, item)

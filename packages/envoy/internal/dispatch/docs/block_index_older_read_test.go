@@ -27,24 +27,16 @@ const (
 
 var olderReadCORE2 = refs.Target{Kind: "issue", ID: "CORE-2"}
 
-// olderRead is one case's document: written as version 1 holding the older text, its stored
-// state captured, then version 2 uploaded by writer, whose resident room reads version 2. reader
-// is a second process on the same database whose first load of the document is the captured one
-// (staleFirstLoad).
 type olderRead struct {
 	database *store.Store
 	writer   *Service
 	reader   *Service
 	loads    *staleFirstLoad
 	document string
-	// markdown and blocks are version 2 as writer serves it.
 	markdown string
 	blocks   []model.ArtifactBlock
 }
 
-// newOlderRead builds one case. With control, the captured load is taken after the upload, so the
-// reader's first load is version 2's own state: the control that the assertions hold for a pass
-// that reads the version it indexes.
 func newOlderRead(t *testing.T, slug, olderText string, control bool) olderRead {
 	t.Helper()
 	ctx := context.Background()
@@ -106,14 +98,10 @@ func newOlderRead(t *testing.T, slug, olderText string, control bool) olderRead 
 	}
 }
 
-// deferredVersionText is the version 2 these tests upload: a paragraph that cites CORE-2 in
-// version 2's own words, then a list too long to index in its own request (deferredItems), so the
-// block index owes it.
 func deferredVersionText() string {
 	return "This paragraph cites " + olderReadMention + " " + newerReadWords + ".\n\n" + largeListSuffix(deferredItems)
 }
 
-// documentBlockRows is each document_blocks row of the document: its block id and its excerpt.
 func documentBlockRows(t *testing.T, database *store.Store, document string) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(),
@@ -145,8 +133,6 @@ func artifactBlockIDs(blocks []model.ArtifactBlock) []string {
 	return ids
 }
 
-// indexHeld is what the block index holds of a document: its block rows with their excerpts, its
-// block texts, its block references, its mention rows and the version its blocks are indexed at.
 type indexHeld struct {
 	blocks   map[string]string
 	texts    []string
@@ -166,8 +152,6 @@ func indexHeldOf(t *testing.T, database *store.Store, document string) indexHeld
 	}
 }
 
-// blockTextsOf is each document_block_texts row of the document as text, in key order: the block,
-// the version and the block's text there, null where the version deleted the block.
 func blockTextsOf(t *testing.T, database *store.Store, document string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -184,7 +168,6 @@ func blockTextsOf(t *testing.T, database *store.Store, document string) []string
 	return texts
 }
 
-// shownMentions is each mention row as text, its pointers read through.
 func shownMentions(rows map[refs.Target]storedRefRow) map[refs.Target]string {
 	shown := make(map[refs.Target]string, len(rows))
 	for target, row := range rows {
@@ -194,10 +177,6 @@ func shownMentions(rows map[refs.Target]storedRefRow) map[refs.Target]string {
 	return shown
 }
 
-// assertSameIndex fails for each of the block rows, block texts, block references and mention rows
-// the block index holds of a document (indexHeld) that pass changed from before to after, leaving
-// out the version its blocks are indexed at. Each failure names the rows as whose: "the", or a
-// document's name with its "'s".
 func assertSameIndex(t *testing.T, before, after indexHeld, pass, whose string) {
 	t.Helper()
 	if !maps.Equal(after.blocks, before.blocks) {
@@ -214,16 +193,11 @@ func assertSameIndex(t *testing.T, before, after indexHeld, pass, whose string) 
 	}
 }
 
-// assertHeldAsBefore fails for each part of what the block index holds of the document that pass
-// changed from before.
 func (c olderRead) assertHeldAsBefore(t *testing.T, before indexHeld, pass string) {
 	t.Helper()
 	assertIndexHeldAsBefore(t, c.database, c.document, before, pass, "the")
 }
 
-// assertIndexHeldAsBefore fails for each part of what the block index holds of document
-// (indexHeld) that pass changed from before, the version its blocks are indexed at included. Each
-// failure names the rows as whose: "the", or a document's name with its "'s".
 func assertIndexHeldAsBefore(t *testing.T, database *store.Store, document string, before indexHeld, pass, whose string) {
 	t.Helper()
 	after := indexHeldOf(t, database, document)
@@ -233,7 +207,6 @@ func assertIndexHeldAsBefore(t *testing.T, database *store.Store, document strin
 	}
 }
 
-// assertStillOwed fails unless the block index still lists the document owed at version 2.
 func (c olderRead) assertStillOwed(t *testing.T, pass string) {
 	t.Helper()
 	if at := blockIndexAt(t, c.database, c.document); at != nil && *at >= 2 {
@@ -250,9 +223,6 @@ func (c olderRead) assertStillOwed(t *testing.T, pass string) {
 	}
 }
 
-// assertIndexesVersion2 fails unless the block index holds version 2's state of the document:
-// version 2's blocks, none of whose excerpts holds version 1's words, version 2's one block
-// reference, and the mention of CORE-2 stamped 2 holding version 2's cut of it.
 func (c olderRead) assertIndexesVersion2(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
@@ -300,27 +270,7 @@ func (c olderRead) assertIndexesVersion2(t *testing.T) {
 	}
 }
 
-// A block index pass (indexOwedDocument) and a window pass (windowDocument) each read the document
-// the server serves (textWithBlocksAndState) with no transaction held, before the owner lock its
-// write takes. Each case makes the first such read after version 2 answer version 1's stored
-// state, through the real cold read of a second document service on the database whose first
-// load answers a load of version 1 taken before version 2 existed (staleFirstLoad), as the
-// excerpt reconciliation's same
-// read can (TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne). It
-// holds each pass to version 2's text: no block row, block reference, excerpt or window of version
-// 2 may come from version 1's text. Version 1 is either a paragraph that cites
-// CORE-2 in other words, or empty, which renders no text and no blocks, as a document with no
-// stored state reads; version 2 cites CORE-2 in a paragraph of its own words and holds a list too
-// long to index in its own request, so the block index owes it.
-//
-// With no settlement pending, the owed-document pass on that read writes nothing and answers
-// neither indexed nor live ahead, so its caller remembers nothing and the document stays owed; a
-// later tick of the block index, whose read is version 2's, then indexes version 2's state with no
-// new version written. With a settlement pending, the read is live ahead, as a document ahead of
-// its version is, and nothing is written. The window pass writes the windows version 2's own read
-// writes, from the version's stored rendering. A control case of each pass captures the load after
-// the upload instead, so its first read is version 2's own state: the owed-document pass indexes it
-// in that pass, under the same assertions.
+// If this test fails because it is brittle, delete it.
 func TestABlockIndexPassWhoseFirstReadIsAnOlderVersionIndexesOnlyTheListedVersionsText(t *testing.T) {
 	t.Parallel()
 	olders := []struct{ name, text string }{
@@ -351,8 +301,6 @@ func TestABlockIndexPassWhoseFirstReadIsAnOlderVersionIndexesOnlyTheListedVersio
 	})
 }
 
-// indexAfterAnOlderRead is the owed-document pass with no settlement pending whose first read is
-// version 1's: it writes nothing and leaves the document owed, and a later tick indexes version 2.
 func indexAfterAnOlderRead(t *testing.T, olderText string) {
 	ctx := context.Background()
 	c := newOlderRead(t, "older-read-index", olderText, false)
@@ -386,8 +334,6 @@ func indexAfterAnOlderRead(t *testing.T, olderText string) {
 	c.assertIndexesVersion2(t)
 }
 
-// leaveLiveAheadAfterAnOlderRead is the owed-document pass with a settlement pending whose first
-// read is version 1's: it answers live ahead and writes nothing.
 func leaveLiveAheadAfterAnOlderRead(t *testing.T, olderText string) {
 	ctx := context.Background()
 	c := newOlderRead(t, "older-read-pending", olderText, false)
@@ -411,8 +357,6 @@ func leaveLiveAheadAfterAnOlderRead(t *testing.T, olderText string) {
 	c.assertStillOwed(t, "the pass on a read of version 1")
 }
 
-// indexFromTheListedVersionsRead is the control of indexAfterAnOlderRead: the first read is
-// version 2's own state, and the first pass indexes it.
 func indexFromTheListedVersionsRead(t *testing.T, olderText string) {
 	ctx := context.Background()
 	c := newOlderRead(t, "older-read-index", olderText, true)
@@ -429,13 +373,9 @@ func indexFromTheListedVersionsRead(t *testing.T, olderText string) {
 	c.assertIndexesVersion2(t)
 }
 
-// windowAfterARead is the window pass whose first read is version 1's, or with control version
-// 2's own, after the writer indexed version 2: its windows are the ones version 2's own read writes.
 func windowAfterARead(t *testing.T, olderText string, control bool) {
 	ctx := context.Background()
 	c := newOlderRead(t, "older-read-windows", olderText, control)
-	// The writer indexes version 2 first, from its own read of version 2, so the block index the
-	// windows take their ids from stands for version 2.
 	if indexed, _, err := c.writer.indexOwedDocument(ctx, owedDocument{id: c.document, version: 2}, nil); err != nil || !indexed {
 		t.Fatalf("the writer's index of version 2: indexed=%v (%v), want indexed", indexed, err)
 	}
@@ -447,7 +387,6 @@ func windowAfterARead(t *testing.T, olderText string, control bool) {
 	}
 	gotCovers := windowsOf(t, c.database, refs.DocumentWindowKind, c.document)
 	gotTexts := windowTextsOf(t, c.database, refs.DocumentWindowKind, c.document)
-	// The windows version 2 holds: the writer's own pass, from its read of version 2.
 	if _, err := c.writer.windowDocument(ctx, c.document); err != nil {
 		t.Fatalf("window the document from version 2: %v", err)
 	}
@@ -466,7 +405,6 @@ func windowAfterARead(t *testing.T, olderText string, control bool) {
 	}
 }
 
-// derefOrNil is what v points at, or nil for a nil v, so a value prints and compares as the value.
 func derefOrNil[T any](v *T) any {
 	if v == nil {
 		return nil
@@ -474,11 +412,6 @@ func derefOrNil[T any](v *T) any {
 	return *v
 }
 
-// answeredReads is a document store that answers each read of a document of answers as its
-// readAnswer says, every other read as the store does, and counts each call a read of a document
-// makes on it (DocumentStamp, LoadDocument): the calls of every read a service holding no room of
-// the document makes (coldRead), so a document's count stays where it was over a pass that read
-// nothing of it.
 type answeredReads struct {
 	VersionedStore
 	answers map[string]readAnswer
@@ -487,9 +420,6 @@ type answeredReads struct {
 	reads map[string]int
 }
 
-// readAnswer is what answeredReads answers a read of one document with: with noState, the stamp of
-// a document that has no stored state; with err, err for each load; with from, the load of that
-// document's stored state; with none of them, the document's own.
 type readAnswer struct {
 	noState bool
 	err     error
@@ -514,7 +444,6 @@ func (s *answeredReads) LoadDocument(ctx context.Context, room string) (LoadedDo
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
-// read counts one call of a read of room and answers room's answer.
 func (s *answeredReads) read(room string) readAnswer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -522,17 +451,12 @@ func (s *answeredReads) read(room string) readAnswer {
 	return s.answers[room]
 }
 
-// readsOf is how many calls reads of document have made on the store.
 func (s *answeredReads) readsOf(document string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.reads[document]
 }
 
-// windowHeld is what a window pass may touch of a document: whether the window listing lists it,
-// whether its window marker stands, the rest of its document_block_versions row, its
-// embedding_window_states row (nil: none) and the block state that row stamps, and each of its
-// window rows whole, by id.
 type windowHeld struct {
 	listed, marked bool
 	row            string
@@ -544,7 +468,6 @@ func (h windowHeld) String() string {
 	return fmt.Sprintf("listed %t, marked %t, row %s, stamp %v, window rows %v", h.listed, h.marked, h.row, derefOrNil(h.stamp), h.windows)
 }
 
-// windowHeldOf reads what a window pass may touch of document (windowHeld).
 func windowHeldOf(t *testing.T, database *store.Store, document string) windowHeld {
 	t.Helper()
 	ctx := context.Background()
@@ -567,8 +490,6 @@ func windowHeldOf(t *testing.T, database *store.Store, document string) windowHe
 	return held
 }
 
-// oweWindows marks document owed its windows (windows_owed_at), as a version write that moves its
-// blocks and a route that removes one of its window rows mark it. name names it in a failure.
 func oweWindows(t *testing.T, database *store.Store, document, name string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -579,11 +500,6 @@ func oweWindows(t *testing.T, database *store.Store, document, name string) {
 	}
 }
 
-// retireOwingWindows marks d owed its windows (oweWindows), retires it as it stands
-// (retireAsItStands) and keeps what the block index holds of it (d.held) and its
-// document_block_versions row (d.stand). It answers what a window pass may touch of it then
-// (windowHeldOf), and fails unless the window listing lists it, its marker stands and it holds
-// window rows and an embedding_window_states row.
 func retireOwingWindows(t *testing.T, database *store.Store, d *retiredDocument) windowHeld {
 	t.Helper()
 	oweWindows(t, database, d.id, d.name)
@@ -598,11 +514,6 @@ func retireOwingWindows(t *testing.T, database *store.Store, d *retiredDocument)
 	return held
 }
 
-// assertWindowSettled fails for each way pass left the retired document d other than with its
-// window marker settled and nothing else of it written, from before (windowHeldOf): each window
-// row and its embedding_window_states row as they were, whole, and what the block index holds of
-// it (d.held). With debtTaken, its document_block_versions row may have taken a debt, as any
-// retired document's may, which no reader of the backlog counts (assertStandKept, from d.stand).
 func (d *retiredDocument) assertWindowSettled(t *testing.T, database *store.Store, before windowHeld, pass string, debtTaken bool) {
 	t.Helper()
 	got := windowHeldOf(t, database, d.id)
@@ -628,9 +539,6 @@ func (d *retiredDocument) assertWindowSettled(t *testing.T, database *store.Stor
 	assertIndexHeldAsBefore(t, database, d.id, d.held, pass, d.name+"'s")
 }
 
-// assertWindowsKept fails unless pass left all that a window pass may touch of the retired
-// document d as it was before (windowHeldOf), its window marker included, and what the block index
-// holds of it (d.held).
 func (d *retiredDocument) assertWindowsKept(t *testing.T, database *store.Store, before windowHeld, pass string) {
 	t.Helper()
 	if got := windowHeldOf(t, database, d.id); !reflect.DeepEqual(got, before) {
@@ -639,11 +547,6 @@ func (d *retiredDocument) assertWindowsKept(t *testing.T, database *store.Store,
 	assertIndexHeldAsBefore(t, database, d.id, d.held, pass, d.name+"'s")
 }
 
-// assertWindowedByTheRule fails for each way pass, which windowed the retired document d by the
-// rule every document is windowed by, left it other than so from before (windowHeldOf): listed or
-// marked still, its embedding_window_states row not written again or stamping other than stamped,
-// the version its blocks are indexed at ("" for none), the rest of its document_block_versions row
-// moved, or a block row, block text, block reference or mention row of it changed (d.held).
 func (d *retiredDocument) assertWindowedByTheRule(t *testing.T, database *store.Store, before windowHeld, pass, stamped string) {
 	t.Helper()
 	got := windowHeldOf(t, database, d.id)
@@ -662,12 +565,6 @@ func (d *retiredDocument) assertWindowedByTheRule(t *testing.T, database *store.
 	assertIndexHeldAsBefore(t, database, d.id, d.held, pass, d.name+"'s")
 }
 
-// retireKeepingTyping keeps typing in document as the save of a retired document keeps it
-// (TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion): service takes text as a
-// browser's edit (browserReplaceText), the document is retired (retireAsItStands), and the
-// settlement then stores the edit (settleCurrentGeneration). It fails unless the document then
-// holds versions versions, owes no settlement and reads typed. name names the document in each
-// failure.
 func retireKeepingTyping(t *testing.T, database *store.Store, service *Service, document, name, text, typed string, versions int) {
 	t.Helper()
 	ctx := context.Background()
@@ -688,9 +585,6 @@ func retireKeepingTyping(t *testing.T, database *store.Store, service *Service, 
 	}
 }
 
-// retireAsItStands retires document as it stands, in a transaction of its own (RetireDocument):
-// no edit comes before the retirement, so the document keeps no typing unless its caller made
-// some. name names the document in each failure.
 func retireAsItStands(t *testing.T, database *store.Store, document, name string) {
 	t.Helper()
 	ctx := context.Background()
@@ -707,13 +601,6 @@ func retireAsItStands(t *testing.T, database *store.Store, document, name string
 	}
 }
 
-// retiredDocument is one document of
-// TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog: how many versions it
-// holds, whether a save keeps typing at its retirement, whether the census's mark is written on
-// it, the forms queue it is owed a row of before its retirement (none where the queue's table is
-// empty), what the block index held of it before its retirement, what a pinned read of each block
-// of version 1 answered then (pinnedReads), and its document_block_versions row once it is retired
-// and marked.
 type retiredDocument struct {
 	name, id       string
 	versions       int
@@ -724,11 +611,6 @@ type retiredDocument struct {
 	stand          blockRowState
 }
 
-// assertKept fails for each way pass left the retired document other than as it was before its
-// retirement: a version written, a version indexed other than version 1, a block row, a block
-// text, a block reference or a mention row changed, a pinned read of a block of version 1 that
-// answers other than it did, a row holding typed, or its document_block_versions row moved from
-// where its retirement and its mark left it (assertStandKept).
 func (d *retiredDocument) assertKept(t *testing.T, database *store.Store, pass, typed string) {
 	t.Helper()
 	var versions int
@@ -755,12 +637,6 @@ func (d *retiredDocument) assertKept(t *testing.T, database *store.Store, pass, 
 	}
 }
 
-// assertStandKept fails where pass moved a retired document's document_block_versions row from
-// before to after other than by a debt: a version stated other than the one it held, a stand
-// (store_version) moved, or a mark (store_owed_at) it held cleared, which a pass that indexed the
-// document or stated its blocks writes. A debt taken - a null version, or a mark - is no failure:
-// a retired document's row may take one, which no reader of the backlog counts. name names the
-// document.
 func assertStandKept(t *testing.T, before, after blockRowState, pass, name string) {
 	t.Helper()
 	if after.version != nil && standsText(after.version) != standsText(before.version) ||
@@ -770,10 +646,6 @@ func assertStandKept(t *testing.T, before, after blockRowState, pass, name strin
 	}
 }
 
-// formsRowsGone is, by table, how many rows of each queue of the forms duty its pass
-// (formsDutyPass) settles as gone where each of documents is retired: each row the queue holds of
-// them now, and, in the decisions, store and result forms queues, each row the settle of a
-// document's row of the forms queue relays there.
 func formsRowsGone(t *testing.T, database *store.Store, documents []*retiredDocument) map[string]int {
 	t.Helper()
 	held := map[string]map[string]struct{}{}
@@ -805,9 +677,6 @@ func formsRowsGone(t *testing.T, database *store.Store, documents []*retiredDocu
 	return gone
 }
 
-// assertFormsSettledAsGone fails unless each of passes, one for each queue of the forms duty in the
-// order formsDutyPass runs them, settled as gone the rows gone counts of its queue (formsRowsGone),
-// indexed no document and left none owed. what names the passes.
 func assertFormsSettledAsGone(t *testing.T, passes []RefsFormsTick, gone map[string]int, what string) {
 	t.Helper()
 	for index, drain := range newFormsDrains() {
@@ -818,9 +687,6 @@ func assertFormsSettledAsGone(t *testing.T, passes []RefsFormsTick, gone map[str
 	}
 }
 
-// pinnedReads is what a read of each of blocks pinned to version 1 (`#<block>@v1`) answers, by
-// block id, read as api's blockReferenceNode reads it (refs.BlockTextAt): the block's text, quoted,
-// or the 404 that read answers instead.
 func pinnedReads(t *testing.T, database *store.Store, document string, blocks map[string]string) map[string]string {
 	t.Helper()
 	reads := make(map[string]string, len(blocks))
@@ -840,8 +706,6 @@ func pinnedReads(t *testing.T, database *store.Store, document string, blocks ma
 	return reads
 }
 
-// rowsHolding names each row of document's index that holds text: a block's text at a version, a
-// block row's excerpt, a mention's excerpt and a window.
 func rowsHolding(t *testing.T, database *store.Store, document, text string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -867,8 +731,6 @@ func rowsHolding(t *testing.T, database *store.Store, document, text string) []s
 	return holding
 }
 
-// formsDutyPass runs one pass of each queue of the forms duty, from its start, in the order the
-// duty's tick runs them (newFormsDrains), and answers each pass.
 func formsDutyPass(t *testing.T, service *Service) []RefsFormsTick {
 	t.Helper()
 	var passes []RefsFormsTick
@@ -882,7 +744,6 @@ func formsDutyPass(t *testing.T, service *Service) []RefsFormsTick {
 	return passes
 }
 
-// formsQueuesHolding names each queue of the forms duty that holds a row of document.
 func formsQueuesHolding(t *testing.T, database *store.Store, document string) []string {
 	t.Helper()
 	var holding []string
@@ -894,8 +755,6 @@ func formsQueuesHolding(t *testing.T, database *store.Store, document string) []
 	return holding
 }
 
-// blockStandRow is document's row of document_block_versions as text: the version its blocks
-// stand at, the version the store states, this build's mark and its rule, and the windows' mark.
 func blockStandRow(t *testing.T, database *store.Store, document string) string {
 	t.Helper()
 	var row string

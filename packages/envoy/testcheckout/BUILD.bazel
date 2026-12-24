@@ -7,6 +7,7 @@ go_library(
         "tags_testhooks.go",
         "testcheckout.go",
     ],
+    data = ["testcheckout.go"],  # keep
     importpath = "github.com/sjawhar/envoy/testcheckout",
     visibility = ["//visibility:public"],
 )

@@ -12,13 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// tourDeployRun is the deploy-repository run deployRun records.
 const tourDeployRun = 7
 
-// tourDeployCommit is the build every deploy of the tour names.
 const tourDeployCommit = "0123456789abcdef0123456789abcdef01234567"
 
-// searchedIssues is the keys of the issues a search answered, sorted.
 func searchedIssues(results []displaymodel.SearchResult) []string {
 	var keys []string
 	for _, result := range results {

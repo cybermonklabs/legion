@@ -14,10 +14,6 @@ func init() {
 	sightWalkSeeds = append(sightWalkSeeds, seedHiddenWorkflowChange)
 }
 
-// seedHiddenWorkflowChange records a write of a plan of HIDDEN's issue on 2026-12-07, the day the
-// mounted walk reads workflow changes of (readRowDrives), so GET /api/v2/workflow-changes answers
-// a viewer that sees HIDDEN that write, which names HIDDEN's issue, and a viewer that does not
-// none of it.
 func seedHiddenWorkflowChange(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	seedExec(t, tour.database, "a plan of HIDDEN's issue",

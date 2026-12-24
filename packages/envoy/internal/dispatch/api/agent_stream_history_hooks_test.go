@@ -265,7 +265,6 @@ func TestAgentStreamHistoryRelaysAPageWhoseTextWasCutInsideAnEmoji(t *testing.T)
 func TestAgentStreamHistoryDistinguishesNoAnswerFromAnEmptyPageAndRelayFailure(t *testing.T) {
 	t.Parallel()
 	memory := agentstream.NewMemory()
-	// An older host can answer replay without understanding history.
 	memory.SetResponder(plannerSessionID, true)
 	source := &historyTestSource{Memory: memory, history: func(ctx context.Context, session, cursor string) (agentstream.Frame, error) {
 		switch cursor {

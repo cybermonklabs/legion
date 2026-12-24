@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
-// A change of an attribute's targets reaches the pointers a document already stores at once, with
-// no pass over the documents that cite it: the tuple arm of graph_edges reads a pointer's allowed
-// targets from the attribute node (block_pointer_targets), so a write of that node - a schema
-// change and its reinstall - lists the edges the new targets allow without re-indexing any
-// citing document.
-//
-// The attribute is read as pmdoc/schemanodes.Read installs it: through the current attribute_of
-// tuple alone and from a live attribute node. An attribute_of the store has since retracted, and
-// an attribute node it holds gone, each stop answering, so the link they limited is listed with no
-// limit, as the installed schema, which declares no such attribute, lists it.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestATargetsChangeReachesStoredPointersAtOnce(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
@@ -38,8 +27,6 @@ func TestATargetsChangeReachesStoredPointersAtOnce(t *testing.T) {
 	editIndexedDocument(t, service, target, model.EditOp{Op: "retype", Block: "r1", Type: "callout"})
 	requireLinksTo(t, database, "r1 retyped to a callout", "CORE-1/target#r1")
 
-	// The attribute now allows callouts. The tuple arm reads this off the attribute node, so the
-	// edge at r1 - a callout - is listed again at once, with no re-index of checks.md.
 	updatePointerTargets(t, database, "claim", "serves", []string{"requirement", "callout"})
 	requireLinksTo(t, database, "serves now allowing callouts, checks.md not re-indexed", "CORE-1/target#r1", "serves CORE-1/checks#c1")
 
@@ -63,10 +50,6 @@ func TestATargetsChangeReachesStoredPointersAtOnce(t *testing.T) {
 	requireLinksTo(t, database, "the attribute gone", "CORE-1/target#r1", "serves CORE-1/checks#c1")
 }
 
-// A browser's write is never refused: a settled browser tree holding a pointer to a block of a type
-// the attribute does not allow writes its version and stores the pointer, which the graph does not
-// list until its target has an allowed type.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestABrowserWrittenPointerToADisallowedTypeIsStoredAndNotListed(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
@@ -106,10 +89,6 @@ func TestABrowserWrittenPointerToADisallowedTypeIsStoredAndNotListed(t *testing.
 	requireLinksTo(t, database, "k1 retyped to a requirement", "CORE-1/target#k1", "serves CORE-1/checks#c1")
 }
 
-// The reconciliation indexes a document's pointers as its version write did: re-indexing the same
-// version leaves every block_refs row as it was, the pointer's targets included, except that it
-// publishes each row the write left unpublished (requirePublishedByTheReconciliation).
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestTheReconciliationIndexesTheSamePointersAsTheVersionWrite(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(nil))
@@ -154,15 +133,6 @@ func TestTheReconciliationIndexesTheSamePointersAsTheVersionWrite(t *testing.T) 
 	requirePublishedByTheReconciliation(t, database, checks, 1, before, written, pointerRowsOf(t, database, checks))
 }
 
-// A rendered version can repeat a block id (a browser write can, before settlement repairs it),
-// and the index's node for that id is its first holder with an offset. Pointers are written only
-// from that node, and only when it is the typed block holding them. A claim repeating the id of a
-// paragraph before it writes no edge (the paragraph's own mention of the same target stays), nor
-// does a claim repeating the id of a claim before it (whose own pointers stay). A list item has no
-// offset, so a claim after one holding the same id is the id's node and writes its pointer. The
-// version write, which indexes the tree, and the reconciliation, which reads the version's markdown
-// back (no paragraph's or list item's id is written there), store the same rows.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 	const (
@@ -172,10 +142,8 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 	for _, test := range []struct {
 		name     string
 		markdown string
-		// repeat gives the later block the earlier one's id, and returns that id.
-		repeat func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string
-		// want is the stored rows, each "<kind> <block id> <to id>", given the repeated id.
-		want func(id string) []string
+		repeat   func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string
+		want     func(id string) []string
 	}{
 		{
 			name:     "a paragraph, then a claim",
@@ -200,8 +168,6 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			name:     "a list item, then a claim",
 			markdown: "- An item.\n\n" + claimPointing("c1", r1, "It holds."),
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
-				// The list item's id is not written in markdown, so the claim's value changes too,
-				// which the version must write.
 				tree.Children[0].Children[0].Attrs.BlockID = pmdoc.Some("c1")
 				tree.Children[1].Attrs.Block["serves"] = []string{r2}
 				return "c1"
@@ -259,13 +225,6 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 	}
 }
 
-// A typed block's id is written in its opening line as it reads back (pmdoc.TypedBlockIDAttribute),
-// whatever id a browser's update gave it, so the version write, which indexes the tree, and the
-// reconciliation, which reads the version's markdown back, store the same rows, which the
-// reconciliation publishes (requirePublishedByTheReconciliation): a claim whose id holds a space
-// keeps its pointer on both. An id holding U+0000 is written U+FFFD, as markdown reads that
-// character, and both paths list the claim's pointer under the id as written.
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
 	const r1 = "dispatch://CORE-1/artifact/target#b-r1"

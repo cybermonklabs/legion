@@ -8,19 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// testHookAgentStream is the in-process agent conversation source a test hook publishes into, for
-// a process with test hooks and no NATS: the e2e harness has no session and no bus to take frames
-// from. The production build's twin answers nil.
 func testHookAgentStream() agentstream.Source {
 	slog.Info("dispatch: agent conversation relay served from the test hook")
 	return agentstream.NewMemory()
 }
 
-// applyStagedSetting makes a process told to (DISPATCH_TEST_CREATE_STAGED) create the elements its
-// manifest stages for the next version. The startup calls it before the first install of the
-// manifest. The production build's twin does nothing.
 func applyStagedSetting(boot bootConfig) {
 	if boot.CreateStaged {
 		pmdoc.CreateStagedForTest()
@@ -28,10 +23,6 @@ func applyStagedSetting(boot bootConfig) {
 	}
 }
 
-// applyCoverageSettings applies the DISPATCH_TEST_COVERAGE_* settings: they shorten the coverage
-// counts fill's timeout, its first retry bound and the coverage route's bound, and make fills
-// fail. The startup calls it before the counts loop starts. The production build's twin does
-// nothing.
 func applyCoverageSettings(boot bootConfig) {
 	if boot.CoverageFillTimeout > 0 {
 		embedqueue.ShortenCoverageFillTimeoutForTest(boot.CoverageFillTimeout)
@@ -44,5 +35,11 @@ func applyCoverageSettings(boot bootConfig) {
 	}
 	if boot.CoverageFillFailures > 0 {
 		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
+	}
+}
+
+func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {
+	if boot.MigrateTestRetryBudget != 0 {
+		database.SetLockingRetryBudgetForTest(boot.MigrateTestRetryBudget)
 	}
 }

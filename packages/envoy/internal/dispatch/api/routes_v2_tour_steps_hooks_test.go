@@ -20,18 +20,6 @@ import (
 
 func init() { addTourSteps("steps", stepsTourSteps) }
 
-// stepsTourSteps are the route tour's steps of an issue's step records, their rating, their
-// experiment and their commits: the read of the runs of an issue, the end of a run its start has
-// made, as the issue's daemon writes it, the rating of a retro its start has made, the experiment
-// and the variant of a run its start has made, and the commits of a run its start has made. A
-// run's {id} names a stored record only to a write that cannot make one, so the write's missing
-// step is a write that names no identity, the end, the rating, the experiment or the commits, sent
-// to an id no record has. It holds the plans too: the plan of a run, whose write makes the plan
-// whatever id it names, so its {id} names no missing object, and the read of a project's finished
-// issues, one closed with its plan. And it holds the read of an issue's tasks with their needs: a
-// plan of two tasks, b needing a, a run of a, and b unrun. Last, an issue's attestations: the
-// daemon's write of one, which makes it whatever key it names, so only its {key} names a missing
-// object, and the read of an issue's attestations, one written.
 func stepsTourSteps() []tourStep {
 	issueMissing := tourMissing{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}
 	return []tourStep{
@@ -132,9 +120,6 @@ func stepsTourSteps() []tourStep {
 	}
 }
 
-// writeTwoTasks writes tourTwoTaskPlan as the plan of issue's first run, its document the issue's
-// spec, and the start of task a's implementer, and answers that run's id: task b, which needs a,
-// runs nothing.
 func (tour *routeTour) writeTwoTasks(t *testing.T, issue tourIssue) string {
 	t.Helper()
 	tour.writePlan(t, issue, uuid.NewString(), tourTwoTaskPlan(issue.Document))
@@ -143,8 +128,6 @@ func (tour *routeTour) writeTwoTasks(t *testing.T, issue tourIssue) string {
 	return run
 }
 
-// writeStep writes body as run of issue through the /api/v2 route, answering the record it
-// answered.
 func (tour *routeTour) writeStep(t *testing.T, issue tourIssue, run string, body map[string]any) model.StepRecord {
 	t.Helper()
 	written := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}"}),
@@ -155,8 +138,6 @@ func (tour *routeTour) writeStep(t *testing.T, issue tourIssue, run string, body
 	return decodeBody[model.StepRecord](t, written)
 }
 
-// writePlan writes body as plan of issue through the /api/v2 route, answering the plan it
-// answered.
 func (tour *routeTour) writePlan(t *testing.T, issue tourIssue, plan string, body map[string]any) model.PlanRecord {
 	t.Helper()
 	written := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}"}),
@@ -167,8 +148,6 @@ func (tour *routeTour) writePlan(t *testing.T, issue tourIssue, plan string, bod
 	return decodeBody[model.PlanRecord](t, written)
 }
 
-// refusalWithoutExperiment leaves the experiment and the variant out of an experiment write's
-// body, which then names neither.
 func refusalWithoutExperiment(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
 	body := maps.Clone(request.Body.(map[string]any))
 	delete(body, "experiment")
@@ -177,9 +156,6 @@ func refusalWithoutExperiment(_ *testing.T, _ *routeTour, request tourRequest) t
 	return request
 }
 
-// refusalStepOfAnotherIssue names in {id} a run that another issue's daemon recorded on that
-// issue, made in a project of its own (tour.issue), so the write's issue holds no record of that
-// id and the store holds it as the other's.
 func refusalStepOfAnotherIssue(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
 	t.Helper()
 	run := uuid.NewString()
@@ -189,12 +165,6 @@ func refusalStepOfAnotherIssue(t *testing.T, tour *routeTour, request tourReques
 	return request
 }
 
-// answeredWhileTheRowIsHeld serves the equal write sending, which name names, on a backend of its
-// own (oneConnectionHandler) while another transaction holds the workflow row of kind and id, and
-// answers the write's answer. An equal write takes no lock of that row, so its backend queued
-// behind the hold is a write that took it: the test then fails at once, where the shared wait
-// would fail only at its bound. It watches that one backend, since another session queued on the
-// same row would say nothing of this write. The hold ends before it returns.
 func (tour *routeTour) answeredWhileTheRowIsHeld(t *testing.T, kind, id string, sending *http.Request, name string) *httptest.ResponseRecorder {
 	t.Helper()
 	handler, pid := oneConnectionHandler(t, tour.served.deps)
@@ -223,14 +193,6 @@ func (tour *routeTour) answeredWhileTheRowIsHeld(t *testing.T, kind, id string, 
 	return response
 }
 
-// TestV2StepWriteOfWhatTheRecordHoldsWritesNothing: a write of a run every field of which the
-// record already holds as sent is the no-op PUT of decision 8. It answers the record as it stands
-// and makes no write: it answers while another transaction holds the run's row, which a write's
-// lock would wait on. An end the record does not hold yet is a change, and is stored. Sent again
-// beside that end once the record holds it, answers that break a rule of a step record's answers
-// (a model with 0 calls) are refused 400 STEP_INPUT, and a set model, then answers, that the record
-// does not hold yet are each a change, and stored. The list reads the run as the writes answered
-// it.
 func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -284,12 +246,6 @@ func TestV2StepWriteOfWhatTheRecordHoldsWritesNothing(t *testing.T) {
 	}
 }
 
-// TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing: a write of a plan, or of a retro's rating,
-// every member of which the record already holds as sent is the no-op PUT of decision 8, as a
-// step's write is (TestV2StepWriteOfWhatTheRecordHoldsWritesNothing): it answers the record as it
-// stands while another transaction holds the record's row, which a write's lock would wait on. A
-// rating the record does not hold yet is a change, and is stored; and the read of the project's
-// finished issues lists the closed issue, one page, with that plan and that rating.
 func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -307,8 +263,7 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 		name, kind, id string
 		route          apiRoute
 		body           map[string]any
-		// stands answers whether the write's answer is the record as it stands.
-		stands func(t *testing.T, answer *httptest.ResponseRecorder) bool
+		stands         func(t *testing.T, answer *httptest.ResponseRecorder) bool
 	}{
 		{"the plan again", workflowstore.KindPlan, plan, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}"}), tourDefaultPlan(),
 			func(t *testing.T, answer *httptest.ResponseRecorder) bool {
@@ -343,15 +298,7 @@ func TestV2PlanAndRatingWritesOfWhatTheyHoldWriteNothing(t *testing.T) {
 	}
 }
 
-// TestV2StepTasksMatchV1AndPage: GET /api/v2/issues/{key}/step-tasks pages, one task an item, the
-// tasks GET /api/v1/issues/{key}/steps answers, each as /api/v1 answers it: task a of the plan with
-// needs [], its planned steps and its run; task b of the plan, which needs a and ran no step, with
-// needs ["a"], its tester planned and not started, and runs []; and task unplanned, which the plan
-// does not name, with null needs, no planned and its run. limit=1&offset=1 answers b alone, of a
-// total of 3, and an issue with no plan and no run reads []. /api/v1's answer links the /api/v2
-// read (R3.1). The faults are a read that leaves out a task's needs or its planned steps, which
-// answers a and b otherwise than /api/v1 does, and a /api/v1 answer that links GET
-// /api/v2/issues/{key}/steps, whose items are runs.
+// If this test fails because it is brittle, delete it.
 func TestV2StepTasksMatchV1AndPage(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

@@ -48,7 +48,6 @@ func TestTheAskCopyCensusCountsTheStoresWaitingTypes(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("flag inquiry and clear ask in the store's block schema: %v", err)
 	}
-	// Each copied block shares an id with an ask on a different document of the same issue.
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank)

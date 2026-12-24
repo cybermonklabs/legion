@@ -19,19 +19,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// requireReadersSeeWholeValues flips the store between two schemas that must agree - the older
-// version without the claim type, this build's version with it - while goroutines read the
-// installed value through every reader of the package. A reader that sees a version and a type
-// set that disagree has seen a half-built value, which is what the one pointer rules out. The
-// race detector is on, so a map written after it was published fails the run too.
 func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store.Pool, built int) {
 	t.Helper()
 	flip := func(version int, claimState string) {
-		// One statement, so the store itself never answers half a change: the version every
-		// type carries and whether the claim type is live move together. An element whose since
-		// is above the version - check's ci_check, read from version 4 - is in no store at that
-		// version, since a manifest holding one is refused, so it leaves with the version and
-		// comes back with it.
 		if _, err := pool.Exec(ctx, `
 			update graph_nodes
 			set attributes = case when kind = $3 and coalesce((attributes->>'block_type')::boolean, false)
@@ -53,9 +43,6 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 
 	reading, stopReading := context.WithCancel(ctx)
 	var readers sync.WaitGroup
-	// A failure below ends the row before it stops the readers. This cleanup stops them then,
-	// before the test's own cleanups put the boot schema back under them, so none reads or logs
-	// past the row. It waits as runInstaller's cleanup does, and for the same reason.
 	t.Cleanup(func() {
 		stopReading()
 		readers.Wait()
@@ -70,8 +57,6 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 		go func() {
 			defer readers.Done()
 			for reading.Err() == nil {
-				// The whole-value read: one load answers the version and the types, and
-				// the two must agree.
 				var value pmdoc.BlockSchema
 				if err := json.Unmarshal(pmdoc.SchemaJSON(), &value); err != nil {
 					t.Errorf("decode the installed schema: %v", err)
@@ -85,27 +70,17 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 					return
 				}
 				versionsSeen.Store(value.Version, struct{}{})
-				// The readers that take no lock and load the pointer once each.
 				_ = pmdoc.SchemaVersion()
 				_ = pmdoc.LinkKinds()
 				_ = pmdoc.HasLinkKinds()
 				_ = pmdoc.IsTypedBlock("claim")
 				_ = pmdoc.BlockPointers(tree)
-				// Yield after each whole-value read, so the installer, whose reinstall each
-				// round waits on, runs between the readers' reads instead of competing with
-				// eight busy loops for the CPUs. Every reader still reads continuously through
-				// each reinstall.
 				runtime.Gosched()
 			}
 		}()
 	}
 
 	wake := make(chan struct{}, 1)
-	// Each read that moves the installed schema signals switched. A round's flip moves it once,
-	// since the store holds what the flip wrote until the next round's flip, so the one place in
-	// switched holds the round's signal and no older one. The send never blocks, so a switch no
-	// round waits for never holds up the installer's goroutine, and with it Run's return once the
-	// test stops it.
 	switched := make(chan struct{}, 1)
 	installer := &Installer{Store: pool, Wake: wake, Retry: 10 * time.Millisecond, OnSwitch: func() {
 		select {
@@ -122,16 +97,10 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 			} else {
 				flip(built-1, "gone")
 			}
-			// What the hub's wake says: look again. A signal already buffered is folded into the
-			// one there, as Hub.Wake folds its own.
 			select {
 			case wake <- struct{}{}:
 			default:
 			}
-			// Each flip is installed before the next is written, so the readers read through a
-			// reinstall every round however long one read of the store takes on a loaded machine;
-			// a fixed pause between flips let the installer read only one of them there. The flip
-			// moves what the process serves, so the read that installs it runs OnSwitch.
 			testwait.Receive(t, fmt.Sprintf("round %d: the installer's switch (OnSwitch) to version %d, which the round's flip wrote", round, version), switched)
 			if installed := pmdoc.SchemaVersion(); installed != version {
 				t.Fatalf("round %d: the installer switched to version %d, want version %d, which the round's flip wrote", round, installed, version)
@@ -149,18 +118,12 @@ func requireReadersSeeWholeValues(t *testing.T, ctx context.Context, pool *store
 	if len(seen) < 2 {
 		t.Errorf("the readers saw the versions %v; the test proves nothing unless the schema was reinstalled under them", seen)
 	}
-	// The store as the cases after this one start from: this build's version, every element of
-	// it live, and the claim type retired.
 	flip(built, "gone")
 	if err := InstallFromStore(ctx, pool); err != nil {
 		t.Fatalf("install the store's schema at this build's version: %v", err)
 	}
 }
 
-// requireAFailedReadKeepsTheValueAndIsMadeAgain holds a read that fails to leaving the installed
-// value where it is, and to being made again after the retry interval: not before it, or a store
-// that is down would be read as fast as it fails, and the server's installer, which sets no
-// interval of its own, waits RetryInterval.
 func requireAFailedReadKeepsTheValueAndIsMadeAgain(t *testing.T, ctx context.Context) {
 	t.Helper()
 	if interval := (&Installer{}).retryInterval(); interval != RetryInterval {
@@ -178,11 +141,6 @@ func requireAFailedReadKeepsTheValueAndIsMadeAgain(t *testing.T, ctx context.Con
 	}
 }
 
-// requireARefusedValueKeepsTheValueAndIsReadAgain holds a store schema that fails validation to
-// installing nothing, with the process still serving the schema it had, and so to running no
-// switch: the document sockets the server holds were admitted on the schema it still serves. The
-// installer reads such a store again after its retry interval, as it reads one that failed, and
-// not before: the next read can find the store a migration has corrected.
 func requireARefusedValueKeepsTheValueAndIsReadAgain(t *testing.T, ctx context.Context, pool *store.Pool, built int) {
 	t.Helper()
 	before := pmdoc.SchemaJSON()
@@ -204,16 +162,6 @@ func requireARefusedValueKeepsTheValueAndIsReadAgain(t *testing.T, ctx context.C
 	setStoreVersion(t, ctx, pool, built)
 }
 
-// runInstaller runs installer on a goroutine of its own while check runs, then ends its context
-// and waits through the shared wait for Run to return, so nothing it does lands after this.
-//
-// A check that fails ends the row before that. The cleanup this registers ends Run then and waits
-// for it to return, before the test's own cleanups put the boot schema back and drop the store.
-// That wait is no wait of testwait's: a wait of testwait's that gave up leaves the cleanups the
-// margin before the binary's deadline, where every wait of testwait's asks once and fails, so one
-// there would fail the row a second time and leave Run running. Run returns once the read of the
-// store it is in returns, a read under the context the cleanup ended, and go test's alarm ends a
-// wait for one that never does, printing every goroutine's stack.
 func runInstaller(t *testing.T, ctx context.Context, installer *Installer, check func()) {
 	t.Helper()
 	running, stop := context.WithCancel(ctx)
@@ -231,16 +179,8 @@ func runInstaller(t *testing.T, ctx context.Context, installer *Installer, check
 	testwait.Receive(t, "the installer's Run to return once its context ended", done)
 }
 
-// readsAgain is how many times requireReadAgainAfter has an installer read a store again: about
-// as many as these rows held when they ran the installer on the wall clock, for 300 ms at a 20 ms
-// retry, each read again at least the retry interval after the one before.
 const readsAgain = 15
 
-// requireReadAgainAfter holds an installer that could not install from a store to reading it
-// again readsAgain times, each once retry has passed on its clock since the read before, and not
-// before: after each read the retry is armed for retry after that read, no read comes while the
-// retry is pending, and the next read comes once the clock reaches it. reads carries the moment
-// of each read on that clock.
 func requireReadAgainAfter(t *testing.T, what string, fake *clocktest.Fake, reads <-chan time.Time, retry time.Duration) {
 	t.Helper()
 	last := testwait.Receive(t, what+" to be read", reads)
@@ -261,15 +201,6 @@ func requireReadAgainAfter(t *testing.T, what string, fake *clocktest.Fake, read
 	}
 }
 
-// requireAStoreAboveThisBuildIsInstalledAtItsOwnVersion moves the store above this build: one
-// migration, in one statement each, raises every block type's version to one past this build's,
-// adds a typed block and an attribute of callout that version introduces, and brings back the
-// claim type, which declares no since and so is read from version 1. The install keeps this
-// build's version and the elements it reads - the claim type among them - and leaves out the two
-// the newer version introduces; the process is ready throughout, since nothing it serves is
-// refused. The read that brought the claim type in moved what the process serves, so it runs
-// OnSwitch once, the hook the server closes its document sockets on; a second read of the same
-// store moves nothing and runs it not at all, and the store put back as it was runs it once more.
 func requireAStoreAboveThisBuildIsInstalledAtItsOwnVersion(t *testing.T, ctx context.Context, pool *store.Pool, built int) {
 	t.Helper()
 	before := pmdoc.SchemaJSON()
@@ -356,9 +287,6 @@ func requireAStoreAboveThisBuildIsInstalledAtItsOwnVersion(t *testing.T, ctx con
 	}
 }
 
-// addTheClaimType writes a block type the store alone declares, with one block[] attribute, so
-// the test can flip the store between two schemas that differ in their version and their types
-// at once.
 func addTheClaimType(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	const writer = `{"kind": "system", "id": "schemanodes-test"}`
@@ -384,7 +312,6 @@ func addTheClaimType(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
-// setStoreVersion moves the version every block type in the store carries.
 func setStoreVersion(t *testing.T, ctx context.Context, pool *store.Pool, version int) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
@@ -405,12 +332,8 @@ func decodeSchema(t *testing.T, body []byte) pmdoc.BlockSchema {
 	return value
 }
 
-// storeReadsKept is how many read moments a recording store keeps unread; a read past them is
-// not recorded rather than blocking the installer, and the reads kept already name the defect.
 const storeReadsKept = 8
 
-// unreachableStore is a store no read reaches, which sends the moment of each read of it, on
-// clock, to reads. Run reads it on a goroutine of its own.
 type unreachableStore struct {
 	clock *clocktest.Fake
 	reads chan time.Time
@@ -423,8 +346,6 @@ func (s *unreachableStore) BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, erro
 	return nil, errUnreachable
 }
 
-// countedStore is the store's pool, which sends the moment each read of it began, on clock, to
-// reads. Run reads it on a goroutine of its own.
 type countedStore struct {
 	pool  *store.Pool
 	clock *clocktest.Fake
@@ -436,7 +357,6 @@ func (s *countedStore) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.
 	return s.pool.BeginTx(ctx, options)
 }
 
-// recordRead sends at to reads, or records nothing once reads holds storeReadsKept unread.
 func recordRead(reads chan<- time.Time, at time.Time) {
 	select {
 	case reads <- at:

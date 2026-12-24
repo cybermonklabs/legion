@@ -13,17 +13,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// R9(d): the Legion agent listing and its replacement confirm each session by the record the
-// stream's leader holds (sessionInProject, through session.SessionRegistry.StoredByWriter), reached
-// by showsAgentConfirmed and agentsConfirmed. When that leader read does not answer, every one of
-// these routes must answer the bus-unavailable 503 it answers for any read that did not answer, not
-// drop the agent silently from a 200 listing. The fault is one session's leader read refused through
-// the registry's seam; the Legion bucket read (ByIssue, ByRoleToken, Get) still answers, so only the
-// confirmation does not, which a cancelled request context cannot isolate (that read takes the same
-// context and fails first). The control in each row is the same route with no seam, which answers
-// 200 and shows the agent, so a 503 is the confirmation read's and not an agent the edge never shows.
-// The revert-control the slice owner named - sessionInProject dropping its error (return false, nil)
-// - turns each 503 into a silent 200 that this test then catches.
 func TestAnEdgeLegionAgentLeaderReadFaultAnswersBusUnavailable(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -36,8 +25,6 @@ func TestAnEdgeLegionAgentLeaderReadFaultAnswersBusUnavailable(t *testing.T) {
 	sessionRoute := "/v1/legion/agents/sessions/" + agentSession
 	for _, path := range []string{"/v1/legion/agents?issue=" + issue, "/v1/legion/agents/roles/" + roleToken, sessionRoute} {
 		t.Run(path, func(t *testing.T) {
-			// The instrument's control: with a working leader read the route answers 200 and shows
-			// the agent, so a 503 under the fault is the confirmation read's.
 			ok := rig.call(t, http.MethodGet, token, path, "")
 			requireStatus(t, ok, http.StatusOK, "the control, "+path)
 			if path == sessionRoute {
@@ -58,12 +45,6 @@ func TestAnEdgeLegionAgentLeaderReadFaultAnswersBusUnavailable(t *testing.T) {
 		})
 	}
 
-	// The replacement path: showsAgentConfirmed confirms an agent's replacement
-	// (agent.ReplacedBy) by its own leader read (sessionInProject). An older agent of the same role
-	// token is replaced by a newer; the session route of the older reaches the older's own
-	// confirmation (which answers) and then the newer's, the replacement's. With only the newer's
-	// leader read refused, the older's session route answers the bus-unavailable 503, and the
-	// control, with no seam, answers 200 naming the newer as the replacement.
 	t.Run("the replacement", func(t *testing.T) {
 		const older, newer, replIssue, replRole = "ses_lr_older", "ses_lr_newer", "PRIV-10", "legion-priv-priv-10-tester"
 		rig.placeElsewhere(t, older, "PRIV")
@@ -88,18 +69,6 @@ func TestAnEdgeLegionAgentLeaderReadFaultAnswersBusUnavailable(t *testing.T) {
 	})
 }
 
-// R8-T: every edge decision that shows or sends to a session re-judges its scope on the record the
-// stream's leader holds for the session's key, never on the cached entry (edgeScope.showsConfirmed,
-// through session.SessionRegistry.StoredByWriter). When the cache trails the bucket - a RePublished
-// record listing a project the token holds is cached, then the session's own writer record listing
-// another project is stored - the edge must follow the leader's record and hide the session, not the
-// cache's. The divergence is forced through the registry's leader-read seam: the cached entry lists
-// PRIV (placeElsewhere, which the PRIV token would show), while the leader read returns a writer's
-// record listing PUB alone. The list, the full registry view and the send route must all hide the
-// session. The control in each row is the same route before the seam, when the cache and the leader
-// agree on PRIV, which every route shows. The revert-control the slice owner named - showsConfirmed
-// judging the cached entry (s.shows(entry)) rather than the leader's record (s.shows(stored)) - shows
-// the session on every route, which this test then catches.
 func TestAnEdgeFollowsTheLeaderRecordNotTheCachedEntry(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRigServing(t, []string{"PRIV"})
@@ -108,8 +77,6 @@ func TestAnEdgeFollowsTheLeaderRecordNotTheCachedEntry(t *testing.T) {
 	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "the outside session's registration")
 	requireStatus(t, rig.subscribe(t, rig.namedToken(peer, "PRIV"), peer), http.StatusOK, "the peer's registration")
 
-	// The control: with the cache and the leader agreeing on PRIV, every route shows the peer, so a
-	// hidden peer under the seam is the leader record's doing and not a peer the edge never shows.
 	if listed := rig.listedSessions(t, token); !slices.Contains(listed, peer) {
 		t.Fatalf("control: GET /v1/sessions lists %v, want %s among them", listed, peer)
 	}
@@ -121,8 +88,6 @@ func TestAnEdgeFollowsTheLeaderRecordNotTheCachedEntry(t *testing.T) {
 		t.Fatalf("control: the send to %s: status %d (%s), want 200", peer, rec.Code, rec.Body.String())
 	}
 
-	// The leader read returns a writer's record of the peer's key listing PUB alone, a project the
-	// PRIV token does not hold, while the cache still lists PRIV.
 	restore := rig.deps.sessions.SetStoredByWriterSeamForTest(peer,
 		session.SessionEntry{SessionID: peer, MachineID: "shared-listener", Projects: []string{"PUB"}}, true, nil)
 	defer restore()

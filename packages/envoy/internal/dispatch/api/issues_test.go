@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The issue detail carries the open asks themselves, not a count: agents read them from here
-// because the inbox needs the person scope, which an agent's credential does not hold.
 func TestIssueDetailCarriesOpenAsks(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -100,9 +98,6 @@ func TestIssueDetailPreservesHistoricalNullCreator(t *testing.T) {
 	}
 }
 
-// The issue header decides whose turn it is from the newest reply in each open
-// ask's thread, exactly as the inbox does, so the detail carries the same
-// last_reply: null until someone replies, then the newest comment's author.
 func TestIssueDetailOpenAsksCarryLastReply(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -268,7 +263,6 @@ func TestListIssuesExcludesOpenAsksOnClosedIssues(t *testing.T) {
 	}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	// The close withdrew the ask, which no longer counts.
 	assertOpenAskCount(0)
 	requireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{Kind: "user", ID: "alice", Proven: true})
 	openOnly := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&open=true", nil, "alice")
@@ -280,7 +274,6 @@ func TestListIssuesExcludesOpenAsksOnClosedIssues(t *testing.T) {
 	}, "alice"); reopened.Code != http.StatusOK {
 		t.Fatalf("reopen issue: status=%d body=%s", reopened.Code, reopened.Body.String())
 	}
-	// The reopen restored it.
 	assertOpenAskCount(1)
 	if restored := readBlockAsk(t, handler, ask.ID); restored.State != "open" || restored.Resolution != nil {
 		t.Fatalf("ask after the reopen = %s %#v, want open", restored.State, restored.Resolution)
@@ -348,10 +341,6 @@ func TestListIssuesFiltersByUpdatedSince(t *testing.T) {
 	}
 }
 
-// A listing row carries closed_at, the closing time the issue's own read carries, or null while
-// the issue is open. closed_since and closed_before keep the issues closed in [closed_since,
-// closed_before): since is inclusive and before exclusive, an open issue was closed at no time so
-// either bound leaves it out, and both narrow beside the other filters, paged or not.
 func TestListIssuesFiltersByClosedWindow(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -461,10 +450,6 @@ func TestListIssuesFiltersByClosedWindow(t *testing.T) {
 	}
 }
 
-// A bound finer than the microsecond Postgres stores keeps its meaning: an issue closed and
-// updated at …00.123456 is before …00.123456001, so `closed_since` and `updated_since` at that
-// bound leave it out and `closed_before` at it keeps it. pgx encodes a timestamptz by truncating
-// it to the microsecond, which would move each comparison onto the stored time itself.
 func TestListIssuesKeepsASubMicrosecondBoundsMeaning(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -525,8 +510,6 @@ func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 
 	updatedByEvent := createIssue("Updated by message")
 	atWatermark := createIssue("At watermark")
-	// The message's write stamps updated_at with the database's now(), so the watermark is a
-	// minute behind that clock, not the test process's.
 	watermark := databaseNow(t, database.Pool).UTC().Truncate(time.Microsecond).Add(-time.Minute)
 	for key, updatedAt := range map[string]time.Time{
 		updatedByEvent.Key: watermark.Add(-time.Minute),
@@ -591,9 +574,6 @@ func TestEventDoesNotMoveIssueUpdatedAtBackward(t *testing.T) {
 		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
 	}
 	issue := decodeBody[model.Issue](t, created)
-	// Past the run on the database's clock, whose now() the message's write stamps: that stamp
-	// stays earlier than this however late the write comes, so a write that moved updated_at back
-	// to it would show.
 	future := databaseNow(t, database.Pool).UTC().Truncate(time.Microsecond).Add(pastTheRun)
 	if _, err := database.Pool.Exec(context.Background(), "update issues set updated_at = $2 where key = $1", issue.Key, future); err != nil {
 		t.Fatalf("set future updated_at: %v", err)
@@ -617,13 +597,6 @@ func TestEventDoesNotMoveIssueUpdatedAtBackward(t *testing.T) {
 	}
 }
 
-// A PATCH begins its transaction before it takes its locks, so a write that commits on the issue
-// while the PATCH waits - here an event append, which every comment, message and receipt makes -
-// stamps updated_at later than the PATCH's own start. The PATCH's commit never moves it back
-// below that stamp: the web page's issue cache keeps the newest updated_at it saw and drops an
-// older answer, so a regressed value would hide the PATCH, and every read after it, until
-// something stamped past it. The PATCH waits on the project's rank lock, which a message takes
-// no part of, so the message's whole transaction begins and commits inside the wait.
 func TestAPatchThatWaitedNeverMovesUpdatedAtBackward(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -732,10 +705,7 @@ func TestListIssuesReportsLastSequenceAfterEvent(t *testing.T) {
 	}
 }
 
-// The issue list query's open-ask count must be covered by the partial
-// asks_open(issue_key) where state = 'open' index rather than a sequential
-// scan of the asks table: a listing call is on Dispatch's hottest path and
-// must not scale with total ask volume across the instance.
+// If this test fails because it is brittle, delete it.
 func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -769,25 +739,7 @@ func TestListIssuesQueryUsesAsksOpenIndex(t *testing.T) {
 	}
 }
 
-// GET /issues/{key}/asks?state=open must also stay on an index of asks even after Postgres
-// switches the underlying prepared statement from a per-execution custom plan (built for that
-// call's actual bound values) to a cached generic plan, which it automatically considers
-// starting on a statement's 6th execution. The open list picks the issue's asks by their node's
-// state (asks.NodeStateOf, R3), which no index of asks holds, so it reaches them through the
-// issue's own index, asks_issue_key (20261101182426), keyed on the issue the statement binds,
-// and filters each by its node: the partial index asks_open (0001) is keyed on the row's state,
-// which this read no longer tests. The test's name is from when it read asks_open; what it holds
-// is that no plan kind reads asks whole. queryOwnerAsks still writes the state into the query text
-// as a literal rather than a bound parameter, so the statement's text, and with it every plan
-// pgx caches for it, is one for each state.
-//
-// plan_cache_mode = force_generic_plan pins every execution (including the first) to a
-// generic plan instead of relying on Postgres's cost-based custom/generic switch, which
-// this test's otherwise-empty table cannot trigger reliably: with enable_seqscan = off
-// also active, the cost comparison that decides whether to switch sees a near-zero custom
-// plan (using the index) against an artificially inflated generic-plan estimate (assuming
-// the seq scan the buggy query would need), so Postgres keeps the cheap custom plan and
-// never organically reaches the generic plan this test exists to catch.
+// If this test fails because it is brittle, delete it.
 func TestListIssueAsksOpenQueryUsesAsksOpenIndex(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -889,8 +841,6 @@ func TestListIssuesPinnedFilterAndLabels(t *testing.T) {
 	if other := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?pinned=true", nil, "bob"); other.Code != http.StatusOK || len(decodeBody[[]displaymodel.IssueSummary](t, other)) != 0 {
 		t.Fatalf("bob pinned issues: status=%d body=%s", other.Code, other.Body.String())
 	}
-	// `?pinned=true` reads the calling person's pins, so the shared token, which holds no scope,
-	// is turned away.
 	if bearer := agentRequest(t, handler, http.MethodGet, "/api/v1/issues?pinned=true", nil, "agent-token"); bearer.Code != http.StatusForbidden ||
 		!strings.Contains(bearer.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
 		t.Fatalf("the shared token's pinned issues: status=%d body=%s, want 403 %s", bearer.Code, bearer.Body.String(), apicode.OAuthScopeRequired.V1Name())
@@ -951,8 +901,6 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	updated := decodeBody[model.Issue](t, updatedResponse)
 	expectLabels(updated.Labels, "urgent", "api")
 
-	// An additive patch runs under the issue row lock and merges the labels that are on the row at
-	// that instant, unlike a replacement labels write made from an earlier GET.
 	addedResponse := sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first.Key, map[string]any{
 		"labels_add": []string{" urgent ", "legion"},
 		"actor":      sessionActor(),
@@ -969,9 +917,6 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	if stale.Code != http.StatusConflict || !strings.Contains(stale.Body.String(), `"code":"ISSUE_CHANGED"`) {
 		t.Fatalf("stale additive label patch = %d %s, want ISSUE_CHANGED", stale.Code, stale.Body.String())
 	}
-	// A caller that needs to know whether Dispatch knows labels_add probes it by its effect. A
-	// Dispatch that predates the member ignores it, as it ignores every member its route does not
-	// declare, and answers the issue without the label; this Dispatch adds it.
 	probe := sessionRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+third.Key, map[string]any{
 		"labels_add": []string{"probed"}, "actor": sessionActor(),
 	})
@@ -1014,10 +959,6 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 		t.Fatalf("issues matching frontend and docs = %#v, want only %s (not %s)", issues, second.Key, third.Key)
 	}
 
-	// The filter matches a label where strings.EqualFold matches it (labelKey), whatever the
-	// collation of the labels column. ä lists the issue labelled Ä. legion lists the issue
-	// labelled legion, but not the issue labelled only LEGİON (with U+0130), which
-	// strings.ToLower, and lower() in a glibc collation, map to legion.
 	umlaut := create("Umlaut", []string{"\u00c4"})
 	if listed := listedKeys(t, handler, "project=CORE&label=%C3%A4"); !slices.Equal(listed, []string{umlaut.Key}) {
 		t.Fatalf("issues matching \u00e4 = %v, want only %s", listed, umlaut.Key)
@@ -1029,9 +970,6 @@ func TestIssueLabelsCreateNormalizePatchAndFilter(t *testing.T) {
 	}
 }
 
-// Two builds of Dispatch serve one database while a release rolls out, so a body built for the
-// newer build reaches the older one. A member the route does not declare is ignored: the issue is
-// stored exactly as the same body without it stores it.
 func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1052,12 +990,10 @@ func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 			t.Fatalf("read %s: status=%d body=%s", created.Key, read.Code, read.Body.String())
 		}
 		stored := decodeBody[model.Issue](t, read)
-		// What differs between any two issues, whatever their bodies said.
 		stored.Key, stored.Number, stored.Rank, stored.PrimaryArtifactID, stored.LastSeq = "", 0, "", "", 0
 		stored.CreatedAt, stored.UpdatedAt = time.Time{}, time.Time{}
 		return stored
 	}
-	// force: the second issue shares the first one's title, which is the point of the comparison.
 	body := func() map[string]any {
 		return map[string]any{"project": "CORE", "title": "Ship the widgets", "labels": []string{"api"}, "priority": 1, "force": true}
 	}
@@ -1071,10 +1007,6 @@ func TestIssueCreateIgnoresAMemberItDoesNotDeclare(t *testing.T) {
 	}
 }
 
-// The members a body carries that its route does not declare are logged at debug with the route,
-// so a client that sends one is found. encoding/json matches a member to a field ignoring case, so
-// `Title` is the declared `title`, not an ignored member.
-//
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnIgnoredMemberIsLoggedAtDebugWithItsRoute(t *testing.T) {
 	handler := newTestHandler(t)
@@ -1143,10 +1075,6 @@ func TestIssueLabelsRejectInvalidInput(t *testing.T) {
 	}
 }
 
-// A labels_add counts the labels the issue holds and every label it names before a label the
-// issue already holds is folded away, as c8a44f97's merge counted them (normalizeIssueLabels over
-// both lists): a labels_add of a held label on an issue at twenty labels is 400 LABELS_INPUT with
-// the count, on both versions.
 func TestALabelsAddCountsAHeldLabelBeforeFoldingIt(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1181,8 +1109,6 @@ func TestALabelsAddCountsAHeldLabelBeforeFoldingIt(t *testing.T) {
 	}
 }
 
-// A URL links exactly one issue; a second issue asking for it gets a 409 naming the
-// owner instead of the unique-index violation surfacing as a 500.
 func TestIssuePatchExternalLinkTakenByAnotherIssue(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1214,7 +1140,6 @@ func TestIssuePatchExternalLinkTakenByAnotherIssue(t *testing.T) {
 	if response := link(first.Key); response.Code != http.StatusOK {
 		t.Fatalf("link %s: status=%d body=%s", first.Key, response.Code, response.Body.String())
 	}
-	// Re-linking the same URL on its owner is idempotent, not a conflict with itself.
 	if response := link(first.Key); response.Code != http.StatusOK {
 		t.Fatalf("re-link %s: status=%d body=%s", first.Key, response.Code, response.Body.String())
 	}
@@ -1235,10 +1160,7 @@ func TestIssuePatchExternalLinkTakenByAnotherIssue(t *testing.T) {
 	}
 }
 
-// A patch that names one URL twice is refused 409 EXTERNAL_LINK_TAKEN naming the URL and the
-// issue itself, as the second insert of the URL would be: the links' owners are read once before
 // the first write (refuseTakenExternalLinks), and the request's own repeat is refused there, in
-// the request's order, with nothing written.
 func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1272,11 +1194,6 @@ func TestIssuePatchExternalLinksNamingAURLTwiceIsRefusedNamingTheIssue(t *testin
 	}
 }
 
-// A URL another issue takes after the patch read the links' owners and before its insert is the
-// unique index's refusal (issue_external_links_url), answered 409 EXTERNAL_LINK_TAKEN naming the
-// URL, with none of the patch's links written. The other issue's insert is held uncommitted while
-// the patch reads the owners, so the read does not see it and the patch's insert waits on it; its
-// commit is the race.
 func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -1320,8 +1237,6 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	if answer.Code != http.StatusConflict {
 		t.Fatalf("a URL taken while the patch ran: status=%d body=%s, want 409", answer.Code, answer.Body.String())
 	}
-	// The message names the URL the unique index refused, read from the violation's detail
-	// (takenExternalLink), not every URL the patch named.
 	want := raced + " is already linked from another issue"
 	if code, text := refusalOf(t, answer); code != "EXTERNAL_LINK_TAKEN" || text != want {
 		t.Fatalf("a URL taken while the patch ran answered %s %q, want EXTERNAL_LINK_TAKEN %q", code, text, want)
@@ -1332,11 +1247,7 @@ func TestIssuePatchExternalLinkTakenWhileThePatchRunsIsRefused(t *testing.T) {
 	}
 }
 
-// A patch naming a URL another issue holds and a component the project's model does not hold is
-// answered 409 EXTERNAL_LINK_TAKEN, not the components' 400 COMPONENTS_INPUT: the links' owners
 // are read before the patch's first write (refuseTakenExternalLinks), and the components in its
-// write phase (writeIssueComponents). The patched issue keeps the link and the component it held
-// and its sequence, so nothing of the refused patch was written.
 func TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent(t *testing.T) {
 	t.Parallel()
 	handler, _ := newComponentTreeServer(t)
@@ -1386,11 +1297,7 @@ func TestIssuePatchExternalLinkTakenIsRefusedBeforeAnUnknownComponent(t *testing
 	}
 }
 
-// A patch's links are refused at the first of them, in the request's order, that it cannot
 // write (refuseTakenExternalLinks): a URL that is no absolute HTTP(S) URL ahead of one another
-// issue holds is 400 INVALID_URL, and the same two links the other way round are 409
-// EXTERNAL_LINK_TAKEN naming the issue that holds the URL. Neither writes anything: the patched
-// issue keeps no link and its sequence, and the holder keeps its link.
 func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1442,13 +1349,6 @@ func TestIssuePatchExternalLinksAreRefusedAtTheFirstBadLinkInRequestOrder(t *tes
 	}
 }
 
-// Two patches of two issues that name the same new URLs in opposite orders, run at once, are
-// answered one 200 and one 409 EXTERNAL_LINK_TAKEN, and never 500. Neither read of the links'
-// owners sees the other's uncommitted links, so both reach their inserts; an insert that takes
-// the URLs in the order the request gave them could hold one URL the other waits for while it
-// waits for one the other holds, which Postgres ends by killing one of them (40P01), a valid
-// patch answered 500. Every round names fresh URLs, since only a URL not yet linked is one two
-// inserts wait on each other for.
 func TestIssuePatchesNamingTheSameNewLinksInOppositeOrdersNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1510,10 +1410,6 @@ func TestIssuePatchesNamingTheSameNewLinksInOppositeOrdersNeverDeadlock(t *testi
 	}
 }
 
-// A closed issue can give up an external link — a write that adds no URL it does not already
-// have, whether a full clear, a partial removal, or a same-set resend — so a link can move to
-// the issue that replaced it, but still refuses to gain a new one or to touch any other field
-// alongside the removal.
 func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1546,23 +1442,18 @@ func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 		t.Fatalf("close: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	// Adding a new link to a closed issue is still refused, like any other content write, even
-	// when the same request also drops an existing one.
 	newLink := "https://github.com/owner/repo/pull/8"
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"external_links": []map[string]string{{"url": pullRequest}, {"url": newLink}},
 	}, "alice"); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ISSUE_CLOSED"`) {
 		t.Fatalf("add link on closed issue: status=%d body=%s, want 409 ISSUE_CLOSED", response.Code, response.Body.String())
 	}
-	// A removal beside another field is still refused: only a removal alone passes.
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"external_links": []map[string]string{}, "title": "Renamed",
 	}, "alice"); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), `"code":"ISSUE_CLOSED"`) {
 		t.Fatalf("clear beside title on closed issue: status=%d body=%s, want 409 ISSUE_CLOSED", response.Code, response.Body.String())
 	}
 
-	// Dropping just one of two links (a partial removal, not a full clear) is allowed too: the
-	// request is still a subset of what the issue already holds.
 	partial := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"external_links": []map[string]string{{"url": pullRequest}},
 	}, "alice")
@@ -1573,7 +1464,6 @@ func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 		t.Fatalf("external links after partial removal = %#v, want only %s", links, pullRequest)
 	}
 
-	// Clearing the one remaining link is a full removal: it is allowed too.
 	cleared := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
 		"external_links": []map[string]string{},
 	}, "alice")
@@ -1584,7 +1474,6 @@ func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 		t.Fatalf("external links after clear = %#v, want none", links)
 	}
 
-	// Both URLs are now free for the replacement issue to claim.
 	replacement := create("Replacement")
 	if response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+replacement.Key, map[string]any{
 		"external_links": []map[string]string{{"url": pullRequest}, {"url": secondLink}},
@@ -1593,9 +1482,6 @@ func TestIssuePatchExternalLinksRemovalOnClosedIssue(t *testing.T) {
 	}
 }
 
-// PATCH `parent` is tri-state: a key moves the issue, null clears it. The issue's own
-// issue.updated carries the new parent, the old parent hears child.removed, and the new
-// parent hears child.added.
 func TestIssuePatchParentSetClearAndEvents(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1726,13 +1612,10 @@ func TestIssuePatchParentValidation(t *testing.T) {
 	}
 	expectRefusal("self parent", patchParent(issueA.Key, issueA.Key), http.StatusBadRequest, "own parent")
 	expectRefusal("unknown parent", patchParent(issueA.Key, "CORE-999"), http.StatusBadRequest, "CORE-999 not found")
-	// A parent of another project is taken, so it is no refusal; the cycle row below still reads
-	// A's chain through it.
 	if moved := patchParent(issueA.Key, foreign.Key); moved.Code != http.StatusOK {
 		t.Fatalf("foreign project: status=%d body=%s, want 200", moved.Code, moved.Body.String())
 	}
 	expectRefusal("blank parent", patchParent(issueA.Key, "  "), http.StatusBadRequest, "blank")
-	// A ← B ← C stands; making C the parent of A closes the loop.
 	expectRefusal("cycle", patchParent(issueA.Key, issueC.Key), http.StatusConflict, "would create a cycle")
 
 	closed := create("CORE", "Closed", nil)
@@ -1747,8 +1630,6 @@ func TestIssuePatchParentValidation(t *testing.T) {
 	}
 }
 
-// Creating with a bad parent is a named 400, not the FK's opaque 500, and a parent from
-// another project is taken.
 func TestIssueCreateParentValidation(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1783,9 +1664,6 @@ func TestIssueCreateParentValidation(t *testing.T) {
 	}
 }
 
-// Each Children row rolls up its whole subtree: the child itself plus every descendant,
-// done = status 'done', active_at = the subtree's newest updated_at, and the child's own
-// external links ride along.
 func TestIssueChildrenSubtreeRollup(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

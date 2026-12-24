@@ -18,24 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A version's capture reads the room at an exact commit position and then drains the room's log
-// (captureLiveTextAndAuthors, readPoint). When that drain is the first to meet a commit ygo logged
-// unobserved, it marks the instance and fails the room (classifyDrained) after the state was read,
-// and that state holds the commit, which no store will. The capture then versions the stored
-// document, as it does for an instance marked before its read: the version holds the store's text
-// and not the commit's.
-//
-// The test holds the update observer of a browser's commit before it drains (beforeObserveUpdate),
-// so the commit is in the room's state and still in its log. It wraps the room's classifier, as
-// TestARoomFailsAndRecoversWhenItsLogHoldsAnUnobservedCommit does, so the entry of that commit
-// reaches classifyDrained with Unobserved set, but only from a drain that starts after a read point
-// was read (beforeReadPointDrain): an observer's drain that met the entry first hands it over as it
-// is, and the test fails as testing nothing. It then names a version (NamedVersion), whose capture
-// is that read, and reads the version it wrote.
-//
-// Control: captureLiveTextAndAuthors without its check of the mark after readPoint versions the
-// state the read took. The test then fails at the assertion that the version holds no text of the
-// unobserved commit.
 func TestAVersionWhoseReadFirstDrainsAnUnobservedCommitHoldsTheStoresText(t *testing.T) {
 	t.Parallel()
 	const storedText, unobservedText = "A paragraph the store holds.", "A paragraph no observer saw."
@@ -54,7 +36,6 @@ func TestAVersionWhoseReadFirstDrainsAnUnobservedCommitHoldsTheStoresText(t *tes
 		t.Fatal("the resident room holds no rendering state its load made")
 	}
 
-	// The browser's commit's update observer waits here, before it drains the room's log.
 	held := make(chan struct{})
 	proceed := make(chan struct{})
 	release := sync.OnceFunc(func() { close(proceed) })
@@ -67,7 +48,6 @@ func TestAVersionWhoseReadFirstDrainsAnUnobservedCommitHoldsTheStoresText(t *tes
 			<-proceed
 		}
 	}
-	// draining is set once a read point has been read and its drain is about to run.
 	var draining, marked atomic.Bool
 	rendering.deliver.Lock()
 	classify := rendering.classify

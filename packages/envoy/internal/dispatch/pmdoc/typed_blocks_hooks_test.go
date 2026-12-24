@@ -82,8 +82,6 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 			if err != nil || !tree.Equal(back) {
 				t.Fatalf("parse canonical minutes: %v", err)
 			}
-			// Edit a reloaded Yjs block through the production typed-attribute command, then
-			// send its update to a second reader.
 			reloadedFragment := reloaded.GetXmlFragment("prosemirror")
 			for _, next := range []float64{90, 1, contracts.MinutesAttributeMax} {
 				edited, err := SetBlockAttributes(read, "timed-1", map[string]any{"duration": next})
@@ -201,14 +199,12 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 }
 
 func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
-	// A default, so a null the tree holds is a value refused rather than one read as absent.
 	useTestBlockSchema(t, minutesTestSchema(float64(45)))
 	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
 	for _, raw := range minutesTestCorpus(t).Invalid {
 		if _, err := parseTypedAttributeValue("timed", "duration", attr, raw); err == nil || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("parse %q = %v; want a refusal naming duration", raw, err)
 		}
-		// Attribute character references carry the trailing newline through the directive reader.
 		encoded := escapeDirectiveAttribute(raw)
 		if _, err := Parse(":::timed{#timed-1 duration=\"" + encoded + "\"}\nBody.\n:::\n"); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("markdown duration %q = %v; want ErrSchema naming duration", raw, err)
@@ -238,8 +234,6 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 			t.Errorf("tree duration %v (%T) = %v; want ErrSchema naming duration", value, value, err)
 		}
 	}
-	// A whole count outside 1..contracts.MinutesAttributeMax is one a document may hold: a tree
-	// holding it is valid and renders it as the plain count, but no default and no write sets it.
 	for _, value := range []any{
 		0.0, math.Copysign(0, -1), float64(contracts.MinutesAttributeMax + 1), int64(contracts.MinutesAttributeMax + 1),
 		int64(0), float64(maxHeldMinutes),
@@ -268,23 +262,6 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 	}
 }
 
-// A document a build stored with a `minutes` value written as ASCII digits followed by one `m`
-// (duration="90m") reads as that many minutes in every read of a stored document
-// (parseStoredTypedAttributeValue), a count outside 1..contracts.MinutesAttributeMax among them
-// (`0m`, `12000m`), and so does a plain count outside it (duration="12000"), which a document holds
-// once a write left such a count unchanged: the parse (Parse, ParseRendering,
-// ParseRenderingWithBlockIDs, ParseWithSourceStarts, RenderingOutline), a version's source
-// (VersionSource), whose listed value travels as the JSON number, the display read, Yjs, seeded
-// with the document that holds it (UpdateHolding), and the read-back that renders it again and
-// compares (RenderingOf, readsAsRendering, FragmentReadsAs), which renders the plain count. An edit
-// of another part of the document keeps the count, renders it as the plain count and reads back,
-// and so does a write of the plain count over the document that holds it, or of the same count
-// under its attribute. Every write's parse refuses the `m` form, in the words it refuses any other
-// value with: a whole document's (ParseForWrite, ParseWritten, ParseWrittenAsReplacement), one
-// written over a document that holds the count, and a fragment's (ParseFragment,
-// ParseFragmentHolding, ParseFragmentInto). A write that sets a count outside the bound, or changes
-// one to another such count, is refused in the same words. Every value the corpus refuses is
-// refused by the stored read and by a write too.
 func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *testing.T) {
 	useTestBlockSchema(t, minutesTestSchema(nil))
 	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
@@ -370,8 +347,6 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 			}
 			fromYjs, err := Read(fragment)
 			holds("Yjs", fromYjs, err)
-			// The write gate (refuseUncreatable) judges Update as it judges a parse: no write gives a
-			// document that holds no count one outside the bound.
 			blank := crdt.New()
 			blankFragment := blank.GetXmlFragment("prosemirror")
 			err = blank.TransactE(func(txn *crdt.Transaction) error { return Update(txn, blankFragment, live) })
@@ -381,7 +356,6 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 				t.Errorf("the Update of duration %q into a document holding none: %v", row.Written, err)
 			}
 
-			// An edit of another part of the document keeps the count.
 			paragraph := cloneNode(live.Children[0].Children[0])
 			paragraph.Children[0].Text = "Body changed."
 			after, err := SetBlockBody(live, "timed-1", []*Node{paragraph}, nil)

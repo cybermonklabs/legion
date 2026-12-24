@@ -16,20 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// The store half of the untyped container rule (pmdoc's test of the same name holds the four rules
-// of the id carry itself): a one-item edit of a flat list of 1,980 items, uploaded through the
-// document upload path, leaves the list's id as it was, every unchanged sibling keeps its parent,
-// and the edit appends no parent tuple for one, where the commit before this child minted the list
-// afresh and appended 3,968 tuples for that edit. A block pointer naming the list still resolves
-// after the edit.
-//
-// The upload is the function the upload route calls: api's uploadArtifactFor hands a document to
-// storeArtifact, which writes a new version of an existing document with Docs.ReplaceText, then
-// the version row (Ledger.QueueVersion), then Docs.IndexDocumentReferences, in one transaction
-// (uploadDocumentVersion). The test drains the block-index reconciliation after each version as
-// well, so the edit's blocks are read once indexed, whether the write indexed them or left them to
-// the reconciliation (deferBlockIndexBlocks).
-//
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv). A claim whose serves points at any block, so a pointer may name the list.
 func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.BlockPointerSchema(pmdoc.BlockAttributes{{
@@ -79,9 +65,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	if changedAfter == changedBefore {
 		t.Errorf("the edited item's paragraph kept the id %q though its text changed, want a fresh one", changedBefore)
 	}
-	// Every block that stood before the edit but the edited paragraph is kept in its place: the
-	// paragraphs around the list, the 1,979 unchanged items and their paragraphs, and the edited
-	// item, a container that stays.
 	moved := 0
 	for id, parent := range before.parents {
 		if id == changedBefore {
@@ -120,8 +103,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 		}
 		parents++
 		id := strings.TrimPrefix(tuple.FromID, "CORE-1/list#")
-		// A block the edit made, the changed paragraph's fresh one or a list minted afresh, is
-		// no sibling that stood before it.
 		if _, stood := before.parents[id]; !stood || id == changedBefore {
 			continue
 		}
@@ -136,9 +117,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 		t.Errorf("the edit appended %d parent tuples for blocks it leaves in place, want none", siblings)
 	}
 	requireLinksTo(t, database, "the pointer naming the list, after the edit", listAddress, "serves CORE-1/checks#c1")
-	// The link is listed out of its citing block's own row, whatever its far end holds, so what
-	// the pointer names is read as well: the document still holds a block of that address, and it
-	// is the list.
 	var named string
 	if err := database.Pool.QueryRow(ctx, `
 		select coalesce((select d.type from document_blocks d

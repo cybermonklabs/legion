@@ -8,16 +8,6 @@ import (
 	"testing"
 )
 
-// A typed block written without an attribute a build that reads the block may not know, a staged
-// one or one its version both reads and creates, must not put that attribute into Yjs, even as an
-// unset key: such a build refuses the key itself. Each row reads every browser fixture that holds
-// a block of its type with the manifest as of the version before the one that reads its
-// attribute: plan_task's merges at 10, its parent at 6, ask's shaped at 11, the version of the
-// release before the one that took an ask's answer out of the markdown, check's ci_repo at 13,
-// plan_task's size, which version 16 reads beside skills and docs, at 15, and plan_task's issue,
-// which version 17 reads, at 16. The test also checks plan_task's pull_request, which version 20
-// reads, at 19; and the staged fixture, which a build of 19 refuses.
-//
 //nolint:paralleltest // it installs the process-wide manifest at each version.
 func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
 	fixtures := loadFixtures(t)

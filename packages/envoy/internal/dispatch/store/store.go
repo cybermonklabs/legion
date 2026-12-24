@@ -40,6 +40,9 @@ type Store struct {
 	// as Open leaves it and as production runs, is IssueSessionsFillBatch (5,000). A test sets a
 	// smaller value so a small fixture spans several batches.
 	IssueSessionsFillRows int
+	// CursorFillBatchSize lets a test span several cursor-fill batches with a small fixture.
+	// Set it before starting the fills. Zero keeps each fill's production limit.
+	CursorFillBatchSize int
 	// afterNonTransactionalStatement runs on the connection a marked migration was applied on,
 	// once its statement has returned and before its version is recorded, and its error fails
 	// that migration. Only a test sets it: the runner closes that connection before Migrate
@@ -372,10 +375,23 @@ func (s *Store) MigrateForServing(ctx context.Context) error {
 
 // MigrateDeferredIndexes applies independent index migrations after startup.
 // A failed index stays pending and does not prevent a later index from building.
+// It first reads the version table without the migration key and returns when no deferred
+// index is pending, so a serving process takes that key only while one is: a process frozen
+// while it holds the key would hold every other server's boot behind it.
 func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 	migrations, err := s.loadSet(embeddedMigrations)
 	if err != nil {
 		return err
+	}
+	rows, err := pgmigrate.ReadRecorded(ctx, s.Pool, versionTable)
+	if err != nil {
+		return err
+	}
+	pending := slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
+		return deferredIndexVersion(m.Version) && !slices.ContainsFunc(rows, func(r pgmigrate.Recorded) bool { return r.Version == m.Version })
+	})
+	if !pending {
+		return nil
 	}
 	recorded, err := s.prepareVersionTable(ctx, migrations)
 	if err != nil {
@@ -850,9 +866,8 @@ func (s *Store) vacuumRewritten(ctx context.Context, locking pgmigrate.Locking, 
 // it starts is waited out only if it ends inside the deployer's 60-second deadline. That read ends
 // within those 60 seconds, since each try's own timeout is the smaller of 60 seconds and the time
 // the deadline leaves; a migration still holding the key then is not waited out at all - that read
-// fails and the deployer refuses to deploy rather than read behind a held key. A change of key must
-// change both: TestTheDeployerTakesTheMigrationKeyThisPackageDefines reads the script's own key and
-// fails when only one of the two moves.
+// fails and the deployer refuses to read behind a held key. Keep this key and the script's
+// key in sync.
 const migrationLockKey int64 = 8150001
 
 // migrationKeyName is how an error names migrationLockKey.

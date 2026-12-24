@@ -23,8 +23,10 @@
 -- no route or command writes; reads continue.
 -- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt and
 -- TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema cover the stored result.
--- This post-backfill migration runs once, not in the pre-backfill repeatability list; a second
--- run by hand stops at the attribute node's primary key and writes nothing.
+-- This post-backfill migration runs once, not in the pre-backfill repeatability list. Its node
+-- insert makes the attribute node live again over the gone one its .down.sql leaves (on conflict,
+-- as 20261113230000_graph_supertags_check_ci_check's does), since the store deletes no node, so a
+-- later boot applies it again after the way back.
 --
 -- Rolling deploy and rollback: a build of 19, 20 or 21 installs this store's schema at its own
 -- version and filters out what it does not read (pmdoc.Install, asOfVersion). It reads and
@@ -32,11 +34,11 @@
 -- DOC_NEWER_CONTENT. No build before 23 creates pull_request, and none before 24 creates
 -- attests, workspace or an issue-tree need, outside a test process, so no document a deployment
 -- serves holds one before then. The way back is this migration's .down.sql, which leaves the
--- schema's nodes and tuples as 20261222135742 left them, run with a delete of this version from
--- schema_migrations in one transaction; a rollback of the image alone also serves, since a build
--- of 21 filters out what it does not read. One transaction publishes the new
--- schema at commit. All tuples retain history, use sentinel source_event 0 and this migration's
--- writer; now() orders them after earlier migrations. Its attribute node writes and the
+-- schema a reader reads as 20261222135742 left it, appending tuples and deleting none, run with a
+-- delete of this version from schema_migrations in one transaction; a rollback of the image alone
+-- also serves, since a build of 21 filters out what it does not read. One transaction publishes
+-- the new schema at commit. All tuples retain history, use sentinel source_event 0 and this
+-- migration's writer; now() orders them after earlier migrations. Its attribute node writes and the
 -- attribute_of tuple mark every ask's kept backlink count stale (the triggers of 20261221015408
 -- and 20261221015409), so each ask read counts its backlinks live until the kept-counts worker
 -- recounts it.
@@ -44,7 +46,13 @@
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/workspace', 'attribute', 'project', 'live',
         '{"kind":"enum","choices":["issue","worktree","pod"],"since":22,"creatable_since":24,"name":"workspace","store_name":"workspace","position":12}'::jsonb,
-        now(), '{"kind":"system","id":"block-schema-plan-task-workspace"}'::jsonb, 0);
+        now(), '{"kind":"system","id":"block-schema-plan-task-workspace"}'::jsonb, 0)
+on conflict (kind, id) do update set
+  supertag = excluded.supertag,
+  visibility = excluded.visibility,
+  state = excluded.state,
+  attributes = excluded.attributes,
+  source_event = excluded.source_event;
 
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
 values ('attribute','plan_task/workspace','state','value','live',now(),'{"kind":"system","id":"block-schema-plan-task-workspace"}'::jsonb,0,null,true),

@@ -21,14 +21,6 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// An issue's close races the writers of its asks and documents. Each race below ends in one of
-// the orders the issue's row allows, never in a mixture of them, and never in a deadlock.
-
-// A resolution of an open ask and the close of its issue, released together, serialise on the
-// issue's row. Either the resolution commits first, so the ask keeps the resolver's record and the
-// close has nothing of it to withdraw, or the close commits first, so the resolution is refused
-// 409 ISSUE_CLOSED and the ask reads withdrawn naming the closer. Either way the ask has exactly
-// one ask.resolved event, and an ask block's block reads resolved, as its row does.
 func TestClosingAnIssueAgainstAConcurrentResolveLeavesOneRecord(t *testing.T) {
 	t.Parallel()
 	resolver := model.Actor{Kind: "session", ID: sessionActor()["id"].(string)}
@@ -100,9 +92,6 @@ func TestClosingAnIssueAgainstAConcurrentResolveLeavesOneRecord(t *testing.T) {
 	}
 }
 
-// afterCloseSettlementDocs runs after once, right after the close's settlement of the issue's
-// documents and before its transaction takes the issue's row: the window in which a write the
-// close no longer settles still commits ahead of it.
 type afterCloseSettlementDocs struct {
 	docs.API
 	after func()
@@ -117,19 +106,11 @@ func (d *afterCloseSettlementDocs) SettleIssueDocuments(ctx context.Context, iss
 	return err
 }
 
-// A decision resolved after the close's settlement ran and before the close took the issue's row
-// is the order a resolve released beside a close commits in when it wins. The resolution marks
-// the decision's copy in the issue's other document owed a settlement, which the settle delay of
-// an hour keeps from running here, and the close withdraws nothing of an ask already resolved.
-// The close's sweep writes the copy from its source's row instead, so it reads resolved, as the
-// source does, without waiting for that settlement.
 func TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
 	wrapper := &afterCloseSettlementDocs{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		// An hour, so the only settlements are the ones this test runs: the one the resolution
-		// arms for the copy never fires while the test runs.
 		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		wrapper.API = documents
@@ -149,16 +130,8 @@ func TestADecisionResolvedJustBeforeTheCloseTakesTheIssueLeavesItsCopyResolved(t
 	requireResolvedDecisionAndCopy(t, handler, database, issue.PrimaryArtifactID, decision, copied)
 }
 
-// A decision resolved within the settle delay before a release older than the withdrawal closed
-// its issue leaves its copy in the issue's other document owing the settlement that shows the
-// resolution, which the settle delay of an hour keeps from running here. The repair's sweep of
-// that closed issue writes the copy from its source's row, as the close's own sweep does, so it
-// reads resolved without waiting for that settlement. A block holds its ask's state only while
-// another build serves, for that build's pages (docs' rollWindowAskAttributes), so the test
-// registers a process of each of two builds and reads the copy's live tree.
 func TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved(t *testing.T) {
 	t.Parallel()
-	// An hour, so the settlement the resolution arms for the copy never fires while the test runs.
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
 	registerTwoBuilds(t, f.database)
 	issue, decision, copied := decisionWithCopy(t, f.handler, f.documents)
@@ -176,25 +149,11 @@ func TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved(t *testing.T) {
 	requireLiveTree(t, f.documents, copied, `#close-decision urgency="med" multiple="false" state="resolved" copied_from="`+decision+`"`)
 }
 
-// A decision answered after the close's settlement ran and before the close took the issue's row
-// is the order an answer released beside a close commits in when it wins. While another build
-// serves, the answer writes the decision's own block and marks its copy in the issue's other
-// document owed a settlement, which the settle delay of an hour keeps from running here, and the
-// close withdraws nothing of an ask already answered. The close's sweep writes the copy from its
-// source's row instead, as settlement keeps any copy in step with its source
-// (docs' rollWindowAskAttributes), so it reads answered, naming who answered and when, without
-// waiting for that settlement; the answer's words, which no write of the sweep weighs for size,
-// are left to the copy's own settlement (docs' answeredCopyWrite), which writes them once it
-// runs. The decision's own block is left as the answer route wrote it. A block holds its ask's
-// state only while another build serves, so the test registers a process of each of two builds and
-// reads the copy's live tree.
 func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
 	wrapper := &afterCloseSettlementDocs{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		// An hour, so the only settlements are the ones this test runs: the one the answer arms
-		// for the copy never fires while the test runs.
 		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		wrapper.API = documents
@@ -222,18 +181,8 @@ func TestADecisionAnsweredJustBeforeTheCloseTakesTheIssueLeavesItsCopyAnswered(t
 	requireLiveTree(t, documents, copied, `state="answered"`, `answered_by="alice"`, decisionSelected, `answer="`+decisionAnswer+`"`, `copied_from="`+decision+`"`)
 }
 
-// A decision answered within the settle delay before a release older than the withdrawal closed
-// its issue leaves its copy in the issue's other document owing the settlement that shows the
-// answer, which the settle delay of an hour keeps from running here. The repair's sweep of that
-// closed issue writes the copy from its source's row, as the close's own sweep does, so it reads
-// answered, naming who answered and when, and leaves the decision's own block as the answer route
-// wrote it; the copy's own settlement then writes the answer's words, which the sweep leaves out
-// (docs' answeredCopyWrite). A block holds its ask's state only while another build serves (docs'
-// rollWindowAskAttributes), so the test registers a process of each of two builds and reads the
-// copy's live tree.
 func TestTheRepairSweepLeavesTheCopyOfAnAnsweredDecisionAnswered(t *testing.T) {
 	t.Parallel()
-	// An hour, so the settlement the answer arms for the copy never fires while the test runs.
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
 	registerTwoBuilds(t, f.database)
 	issue, decision, copied := decisionWithCopy(t, f.handler, f.documents)
@@ -252,14 +201,10 @@ func TestTheRepairSweepLeavesTheCopyOfAnAnsweredDecisionAnswered(t *testing.T) {
 	requireLiveTree(t, f.documents, copied, `state="answered"`, `answered_by="alice"`, decisionSelected, `answer="`+decisionAnswer+`"`, `copied_from="`+decision+`"`)
 }
 
-// A decision answered and settled before its issue's close has a copy reading the answer in full,
-// as the asks member of the text an agent reads shows it from the store, and the close leaves that
-// text as it was.
 func TestClosingAnIssueLeavesTheSettledAnswerInADecisionsCopy(t *testing.T) {
 	t.Parallel()
 	var documents *docs.Service
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
-		// An hour, so the only settlements are the ones this test runs.
 		documents = docs.New(docs.Deps{Store: database, Settle: time.Hour})
 		testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 		return documents
@@ -283,21 +228,14 @@ func TestClosingAnIssueLeavesTheSettledAnswerInADecisionsCopy(t *testing.T) {
 	}
 }
 
-// decisionAnswer is the text answerDecision answers closeDecision with, beside selecting Yes.
 const decisionAnswer = "Ship it this week."
 
-// decisionSelected is the selected attribute of a block answered as answerDecision answers, as a
-// document's markdown renders it: the selection's JSON, its quotes escaped.
 const decisionSelected = `selected="[&#x22;Yes&#x22;]"`
 
-// answeredDecision is what the answer route left of an answered decision: its ask's row as the
-// database stores it and the live text of the document its block is on.
 type answeredDecision struct {
 	row, spec string
 }
 
-// answerDecision answers decision, closeDecision's ask on spec, as alice, selecting Yes with
-// decisionAnswer, and reads what the answer route left of it.
 func answerDecision(t *testing.T, handler http.Handler, database *store.Store, spec, decision string) answeredDecision {
 	t.Helper()
 	read := readBlockAsk(t, handler, decision)
@@ -312,12 +250,6 @@ func answerDecision(t *testing.T, handler http.Handler, database *store.Store, s
 	return answeredDecision{row: askRowTexts(t, database, decision)[0], spec: live}
 }
 
-// requireAnsweredDecisionAndCopy fails t unless decision's row, and its block on spec, are as the
-// answer route left them (answered), with no ask.resolved event, and its copy on copied reads
-// answered in its live tree (liveTree), as a sweep writes a copy of an answered ask while another
-// build serves: its answerer and the time, naming the source, and neither the selection nor the
-// answer, which the sweep weighs no room for and leaves to the copy's own settlement (docs'
-// answeredCopyWrite).
 func requireAnsweredDecisionAndCopy(t *testing.T, handler http.Handler, database *store.Store, documents *docs.Service, spec, decision, copied string, answered answeredDecision) {
 	t.Helper()
 	if row := askRowTexts(t, database, decision)[0]; row != answered.row {
@@ -335,13 +267,8 @@ func requireAnsweredDecisionAndCopy(t *testing.T, handler http.Handler, database
 	}
 }
 
-// sessionResolution is the reason resolveAsSession resolves an ask with.
 const sessionResolution = "Settled in the meeting."
 
-// decisionWithCopy creates an issue whose spec holds closeDecision, settled as an open ask, and a
-// second document holding a copy of it, settled as that copy. documents' settle delay is an hour:
-// it settles them here, on demand. It answers the issue, the decision's ask and the copy's
-// document.
 func decisionWithCopy(t *testing.T, handler http.Handler, documents *docs.Service) (issue struct {
 	Key               string `json:"key"`
 	PrimaryArtifactID string `json:"primary_artifact_id"`
@@ -368,7 +295,6 @@ func decisionWithCopy(t *testing.T, handler http.Handler, documents *docs.Servic
 	return issue, decision, copied
 }
 
-// resolveAsSession resolves ask as a session does, with sessionResolution.
 func resolveAsSession(t *testing.T, handler http.Handler, ask string) *httptest.ResponseRecorder {
 	t.Helper()
 	return sessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", map[string]any{
@@ -376,8 +302,6 @@ func resolveAsSession(t *testing.T, handler http.Handler, ask string) *httptest.
 	})
 }
 
-// requireResolvedDecisionAndCopy fails t unless decision holds the resolver's record, with one
-// ask.resolved event, and its block on spec and its copy on copied both read resolved.
 func requireResolvedDecisionAndCopy(t *testing.T, handler http.Handler, database *store.Store, spec, decision, copied string) {
 	t.Helper()
 	if recorded := readBlockAsk(t, handler, decision); recorded.State != "resolved" || recorded.Resolution == nil ||
@@ -391,7 +315,6 @@ func requireResolvedDecisionAndCopy(t *testing.T, handler http.Handler, database
 	requireLiveText(t, handler, copied, `#close-decision state="resolved" copied_from="`+decision+`"`)
 }
 
-// versionMarkdowns is the markdown of every stored version of document, oldest first.
 func versionMarkdowns(t *testing.T, database *store.Store, document string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -407,9 +330,6 @@ func versionMarkdowns(t *testing.T, database *store.Store, document string) []st
 	return markdowns
 }
 
-// awaitRequests releases start, then waits for requests to answer. Its one bound is the test
-// binary's deadline (testwait.Receive): a deadlock between them fails the test by name, and a pair
-// a loaded machine merely slows still answers.
 func awaitRequests(t *testing.T, requests *sync.WaitGroup, start chan struct{}, what string) {
 	t.Helper()
 	answered := make(chan struct{})
@@ -421,8 +341,6 @@ func awaitRequests(t *testing.T, requests *sync.WaitGroup, start chan struct{}, 
 	testwait.Receive(t, what+" both to answer", answered)
 }
 
-// holdLock opens a transaction that runs lock and keeps it until the returned release runs, so a
-// test can stop requests at a known point and let them through together.
 func holdLock(t *testing.T, database *store.Store, lock string, args ...any) (release func()) {
 	t.Helper()
 	tx, err := database.Pool.Begin(context.Background())
@@ -444,8 +362,6 @@ func holdLock(t *testing.T, database *store.Store, lock string, args ...any) (re
 	return release
 }
 
-// lockWaiters counts the backends of this test's own database that wait on a lock. Scoped to
-// current_database() because one Postgres serves every test in the package.
 func lockWaiters(t *testing.T, database *store.Store) int {
 	t.Helper()
 	var waiting int
@@ -458,9 +374,6 @@ func lockWaiters(t *testing.T, database *store.Store) int {
 	return waiting
 }
 
-// awaitLockWaiters waits until at least count backends of this test's own database wait on a lock.
-// Its one bound is the test binary's deadline (testwait.UntilPolling): a request a loaded machine
-// runs late still ends the wait, and its failure prints the count last read.
 func awaitLockWaiters(t *testing.T, database *store.Store, count int) {
 	t.Helper()
 	testwait.UntilPolling(t, 5*time.Millisecond, fmt.Sprintf("%d request(s) to wait on a lock (the count waiting)", count), func() (int, bool) {
@@ -469,9 +382,6 @@ func awaitLockWaiters(t *testing.T, database *store.Store, count int) {
 	})
 }
 
-// awaitAnswer waits for the answer of the request what names on answered. Its one bound is the
-// test binary's deadline (testwait.Receive): a request a loaded machine answers late passes, and
-// one that never answers fails the test by name.
 func awaitAnswer(t *testing.T, answered <-chan *httptest.ResponseRecorder, what string) *httptest.ResponseRecorder {
 	t.Helper()
 	return testwait.Receive(t, what+" to answer", answered)

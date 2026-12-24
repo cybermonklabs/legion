@@ -1,8 +1,3 @@
-// Package testgolden holds the one golden-file check the daemon's tests share: Go writes a value's
-// indented JSON, or a text as it is, to a file with the calling package's `-update` flag, and a
-// test fails where the file differs from what Go writes now, naming the first line that differs
-// and the command that writes the file again. The comparison is byte for byte: nothing is
-// normalised, so a fixture another language's test reads is exactly what Go wrote.
 package testgolden
 
 import (
@@ -13,16 +8,11 @@ import (
 	"testing"
 )
 
-// Check pins value at path: with update it writes the value there, and otherwise it fails t where
-// the file differs from the value, naming the first line that differs. rewrite is the command that
-// writes the file again, which the failure names.
 func Check(t testing.TB, path string, value any, update bool, rewrite string) {
 	t.Helper()
 	CheckText(t, path, Encode(t, path, value), update, rewrite)
 }
 
-// CheckText pins text at path as Check pins a value, writing and comparing the bytes as they are:
-// a fixture that is the very text a wire carried, such as a compact JSON payload, is kept so.
 func CheckText(t testing.TB, path string, text []byte, update bool, rewrite string) {
 	t.Helper()
 	if update {
@@ -44,7 +34,6 @@ func CheckText(t testing.TB, path string, text []byte, update bool, rewrite stri
 	}
 }
 
-// Encode is value as Check writes it: indented by two spaces and ending in a newline.
 func Encode(t testing.TB, name string, value any) []byte {
 	t.Helper()
 	encoded, err := json.MarshalIndent(value, "", "  ")
@@ -54,8 +43,6 @@ func Encode(t testing.TB, name string, value any) []byte {
 	return append(encoded, '\n')
 }
 
-// FirstDifference is the first line, counted from 1, at which held and written differ, with that
-// line of each ("" past the end of one of them).
 func FirstDifference(held, written []byte) (int, string, string) {
 	heldLines, writtenLines := bytes.Split(held, []byte("\n")), bytes.Split(written, []byte("\n"))
 	for i := 0; ; i++ {

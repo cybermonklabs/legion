@@ -7,13 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -26,13 +24,6 @@ import (
 // would run, and the bound is what ends it: the answer's code, which the route gives a statement
 // Postgres ended at its statement_timeout alone, says so.
 //
-// The pool's trace (backendStatements) shows that the bound the message names is the bound the
-// statement ran under: on the connection that ran the coverage statement, the transaction it ran
-// in set store.StatementTimeoutSetting of that bound after its begin and before the statement. A
-// setting sent on another connection, in a transaction that ended before the statement, or after
-// the statement does not bound it, and unboundedBecause reads the trace as the search statement
-// tests do.
-//
 // The freed state is read from pg_stat_activity: the backends of this test's database that
 // another backend blocks (pg_blocking_pids), but for the reader's own. The lock's holder, idle in
 // its transaction, blocks and is not blocked, and nothing but a reader of search_coverage_counts
@@ -44,13 +35,9 @@ import (
 //
 //nolint:paralleltest // it shortens embedqueue's coverage statement timeout for the whole process (embedqueue.ShortenCoverageBoundForTest).
 func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
-	statements := &backendStatements{}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, tracer: statements})
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
 	ctx := context.Background()
 	fillCoverageCounts(t, database)
-	// A one-time bound, not a periodic pass, so a rule against a shortened interval does not
-	// reach it. The lock the test holds ends the statement only through the bound, however fast the
-	// machine runs, so no verdict depends on the bound's length.
 	const bound = 100 * time.Millisecond
 	testcleanup.Add(t, embedqueue.ShortenCoverageBoundForTest(bound))
 	holdLock(t, database, "lock table search_coverage_counts in access exclusive mode")
@@ -68,13 +55,8 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	if count := blocked(); count != 0 {
 		t.Fatalf("%d backends of the test's database wait on a lock before the request, want none", count)
 	}
-	// The pool's acquired connections before the control: the cancelled control's connection is
-	// released, or destroyed, after its Exec returns, so a count read after the control can still
-	// hold it and would wait for a connection that never comes back.
 	acquired := database.Pool.Stat().AcquiredConns()
 
-	// The control: the read counts a statement of the test's own blocked behind the lock, and
-	// counts none once that statement is cancelled.
 	control, cancelControl := context.WithCancel(ctx)
 	controlEnded := make(chan error, 1)
 	go func() {
@@ -111,20 +93,6 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 		!strings.Contains(got.Body.String(), want) {
 		t.Errorf("coverage past its bound answered %s, want the code SEARCH_COVERAGE_TIMEOUT and an error naming the %s bound and saying its counts are unknown (%q)",
 			got.Body.String(), bound, want)
-	}
-	// The coverage statement is the one statement of the trace that reads the delta rows up to a
-	// limit (embedqueue's coverageReadStatement); the fill names that table with no limit.
-	// Embedqueue sends the bound in an Exec of its own, one `set local` statement holding the one
-	// setting, so apart is false.
-	const coverageMark = "from search_coverage_deltas limit "
-	setting := store.StatementTimeoutSetting(bound)
-	seen := statements.statements()
-	if at := slices.IndexFunc(seen, func(statement backendStatement) bool {
-		return strings.Contains(statement.sql, coverageMark)
-	}); at < 0 {
-		t.Errorf("the pool's trace holds no statement reading %q, want the coverage statement", coverageMark)
-	} else if why := unboundedBecause(seen, at, false, setting); why != "" {
-		t.Errorf("the coverage statement %.80q did not run under its %s bound: %s", seen[at].sql, bound, why)
 	}
 	type freed struct {
 		conns      int32

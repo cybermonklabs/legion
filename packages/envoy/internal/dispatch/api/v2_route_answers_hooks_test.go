@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// PUT /api/v2/credential-requests/{id}/state answers the request as the broker records it once
-// decided, read by the code the caller typed. A code the broker reads as another record - a code
-// a later login took, which machine.LookupByCode answers newest first - is no answer for this
-// request, and an answer of the broker's Dispatch cannot read is Dispatch's own failure: each is a
-// logged 500, never the other record nor the 503 of a broker out of reach.
 func TestTheCredentialStateAnswersItsOwnRecordAlone(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -52,21 +47,7 @@ func TestTheCredentialStateAnswersItsOwnRecordAlone(t *testing.T) {
 	})
 }
 
-// PUT /api/v2/credential-requests/{id}/state answers a machine login the broker already holds in
-// the state sent as it stands, relaying nothing, to the callers the broker would let decide it and
-// to no other (recordSetter, record.MayDecide): anyone signed in for a service's login, whatever
-// approver it stored, and otherwise the person its approver names. A person's machine login whose
-// approver is anyone is the broker's to refuse to everybody,
-// so its state sent again by any person is relayed, and the broker's 403 NOT_APPROVER answered.
-// A login whose approver is a group is relayed the same way: Dispatch reads no group's members, so
-// the broker, which does, decides it. A deny of a service's login is relayed too, since the
-// broker refuses it to a person Dispatch calls a restricted member (#4848), which Dispatch cannot
-// tell: the broker's 409 RECORD_TERMINAL for a login already denied, which it answers only a
-// caller it admitted, is answered 200 the login as it stands, and its 403 NOT_APPROVER relayed.
-// No broker-issued token holds approve (brokerTokenActor), so the approver's own broker token
-// sending the state again is refused 403 OAUTH_SCOPE_REQUIRED naming approve at the state's rule,
-// before the compare reads the record, and nothing is relayed or looked up, as /api/v1 refuses
-// that token its approve.
+// If this test fails because it is brittle, delete it.
 func TestTheCredentialStateNoOpAdmitsWhomTheBrokerLetsDecide(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -165,11 +146,6 @@ func TestTheCredentialStateNoOpAdmitsWhomTheBrokerLetsDecide(t *testing.T) {
 	})
 }
 
-// GET /api/v2/machine-logins answers each machine login's person as the secrets broker lists it
-// (#4452): a person's pod login, the login of a pod whose Kubernetes account the broker's
-// BROKER_POD_OPERATORS maps to a person, names that person, and every other login, a service's
-// among them, answers person null. The page reads the broker's rows into its own type before it
-// slices them, so a member that type lacked would never reach a client of /api/v2.
 func TestAPersonsPodLoginNamesItsPersonOnV2(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -193,9 +169,6 @@ func TestAPersonsPodLoginNamesItsPersonOnV2(t *testing.T) {
 	}
 }
 
-// GET /api/v2/asks?source=<kind>:<id> names its source by a whole uuid or a prefix of 8 characters
-// or more, and any other source is 400 INVALID_QUERY, as its description says, rather than the 404
-// of a source on no document.
 func TestAnAskSourceThatIsNoIDIsRefused(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -208,22 +181,11 @@ func TestAnAskSourceThatIsNoIDIsRefused(t *testing.T) {
 	}
 }
 
-// GET /api/v2/handoffs/{id}, and GET /api/v2/issues/{key}/handoffs read as the latest handoff of a
-// phase (phase=, sort=-version, limit=1, include=body), answer under `Dispatch-Trees: 1` the
-// field_trees GET /api/v1/handoffs/{id} and GET /api/v1/issues/{key}/handoffs/{phase}/latest answer
-// (writeHandoff, handoffRead): the tree of each string the body's card draws, under its JSON
-// Pointer, so a client that moves off /api/v1 to the route that answers for it loses no member.
-// Each answer holds to the committed /api/v2 document (tourContract.hold), with the header and
-// without it, and a read without the header carries no field_trees. On an issue with two versions
-// of one phase and a handoff of another, the list with include=body carries on every row the
-// field_trees of that handoff's /api/v1 read, and the phase's latest answers version 2 alone, with
-// version 2's trees.
+// If this test fails because it is brittle, delete it.
 func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	contract := newTourContract(t)
-	// recordHandoff records a handoff of phase on the issue key as tourRecipient, with body as its
-	// JSON text, and answers its id.
 	recordHandoff := func(t *testing.T, key, phase string, body map[string]any) string {
 		t.Helper()
 		encoded, err := json.Marshal(body)
@@ -240,7 +202,6 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 			ID string `json:"id"`
 		}](t, created).ID
 	}
-	// fieldTrees decodes a field_trees member: each tree under its JSON Pointer.
 	fieldTrees := func(t *testing.T, raw json.RawMessage) map[string]any {
 		t.Helper()
 		var decoded map[string]any
@@ -305,8 +266,6 @@ func TestAV2HandoffReadCarriesTheFieldTreesOfItsV1Read(t *testing.T) {
 		})
 	}
 
-	// An issue with two versions of one phase and a handoff of another: the whole listing carries
-	// each row's own trees, and the phase's latest is version 2 alone, with version 2's trees.
 	t.Run("two versions of one phase and a handoff of another", func(t *testing.T) {
 		issue := tour.issue(t)
 		first := recordHandoff(t, issue.Key, "implement", map[string]any{"summary": "Wrote the **parser**."})

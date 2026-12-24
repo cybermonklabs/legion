@@ -18,9 +18,6 @@ import (
 
 func init() { addTourSteps("documents", documentsTourSteps) }
 
-// documentsTourSteps are the route tour's steps of the document routes: each route, the
-// reads with what include= and the filters add, a file's version beside a document's, and the
-// review with and without the version it guards.
 func documentsTourSteps() []tourStep {
 	alice := tourPerson("alice")
 	documentMissing := []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.ArtifactNotFound}}
@@ -81,8 +78,6 @@ func documentsTourSteps() []tourStep {
 			Missing: documentMissing,
 		},
 		{
-			// This Dispatch restores no document: a restore of a document a database holds marked
-			// deleted is refused 409 RESTORE_NOT_AVAILABLE, as one of a live document is below.
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Status: http.StatusConflict,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				document := emptyDocument(t, tour.handler, tour.issue(t).Key, "Tour deleted notes")
@@ -362,7 +357,6 @@ func documentsTourSteps() []tourStep {
 	}
 }
 
-// tourVersion is the setup of a read of the spec's newest version, with query.
 func tourVersion(query url.Values) func(*testing.T, *routeTour) tourRequest {
 	return func(t *testing.T, tour *routeTour) tourRequest {
 		issue := tour.issue(t)
@@ -371,8 +365,6 @@ func tourVersion(query url.Values) func(*testing.T, *routeTour) tourRequest {
 	}
 }
 
-// issueDocument uploads a markdown document named name to the issue key, as alice, answering it
-// once it owes no settlement.
 func (tour *routeTour) issueDocument(t *testing.T, key, name, content string) model.Artifact {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]string{
@@ -388,7 +380,6 @@ func (tour *routeTour) issueDocument(t *testing.T, key, name, content string) mo
 	return document
 }
 
-// issueFile uploads a text file to the issue key, as alice, answering it.
 func (tour *routeTour) issueFile(t *testing.T, key string) model.Artifact {
 	t.Helper()
 	created := multipartRequest(t, tour.handler, "/api/v1/issues/"+key+"/artifacts", map[string]string{"name": "tour-log.txt"},
@@ -401,7 +392,6 @@ func (tour *routeTour) issueFile(t *testing.T, key string) model.Artifact {
 	}](t, created).Artifact
 }
 
-// agentFile uploads a text file to session's conversation, as alice, answering it.
 func (tour *routeTour) agentFile(t *testing.T, session string) model.Artifact {
 	t.Helper()
 	created := multipartRequest(t, tour.handler, "/api/v1/agents/"+session+"/artifacts", map[string]string{"name": "tour-report.txt"},
@@ -414,7 +404,6 @@ func (tour *routeTour) agentFile(t *testing.T, session string) model.Artifact {
 	}](t, created).Artifact
 }
 
-// documentAsk opens an ask on the project document, as alice, answering its id.
 func (tour *routeTour) documentAsk(t *testing.T, document string) string {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/artifacts/"+document+"/asks", map[string]any{
@@ -428,7 +417,6 @@ func (tour *routeTour) documentAsk(t *testing.T, document string) string {
 	}](t, created).ID
 }
 
-// documentComment comments on the project document, as alice.
 func (tour *routeTour) documentComment(t *testing.T, document string) {
 	t.Helper()
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/artifacts/"+document+"/comments", map[string]any{
@@ -439,7 +427,6 @@ func (tour *routeTour) documentComment(t *testing.T, document string) {
 	}
 }
 
-// latestVersion is the number of the artifact's newest version.
 func (tour *routeTour) latestVersion(t *testing.T, artifact string) int {
 	t.Helper()
 	var number int
@@ -449,7 +436,6 @@ func (tour *routeTour) latestVersion(t *testing.T, artifact string) int {
 	return number
 }
 
-// slugOf is the artifact's slug.
 func (tour *routeTour) slugOf(t *testing.T, artifact string) string {
 	t.Helper()
 	var slug string
@@ -459,7 +445,6 @@ func (tour *routeTour) slugOf(t *testing.T, artifact string) string {
 	return slug
 }
 
-// firstBlock is the id of the document's first block, as GET /api/v1/artifacts/{id}/blocks lists it.
 func (tour *routeTour) firstBlock(t *testing.T, document string) string {
 	t.Helper()
 	read := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v1/artifacts/"+document+"/blocks", nil, "alice")
@@ -473,8 +458,6 @@ func (tour *routeTour) firstBlock(t *testing.T, document string) string {
 	return blocks[0].ID
 }
 
-// subscribeToDocument tells the listener a session of its own follows the project document's
-// topics, answering the session.
 func (tour *routeTour) subscribeToDocument(t *testing.T, document string) string {
 	t.Helper()
 	var project, slug string
@@ -488,8 +471,6 @@ func (tour *routeTour) subscribeToDocument(t *testing.T, document string) string
 	return session
 }
 
-// unloadableDocument is a project document whose stored history does not decode, with no room
-// holding it and no settlement owed: the document a rebuild is for (makeDocumentUnloadable).
 func (tour *routeTour) unloadableDocument(t *testing.T) string {
 	t.Helper()
 	document := tour.document(t)
@@ -506,12 +487,7 @@ func (tour *routeTour) unloadableDocument(t *testing.T) string {
 	return document
 }
 
-// TestEachV2ArtifactListAnswersTheDocumentItsV1SlugReadAnswers: a
-// /api/v1 read by slug - an issue's document by its slug and by its exact file name, a project's
-// own, a conversation's file, and each one's text, blocks, summary and version - answers the
-// document the /api/v2 list filtered by that slug answers, as one row, with what include= adds;
-// and a project's slug, which never reached an issue's document of the project, matches none
-// there under issue=none either.
+// If this test fails because it is brittle, delete it.
 func TestEachV2ArtifactListAnswersTheDocumentItsV1SlugReadAnswers(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)

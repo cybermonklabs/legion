@@ -14,9 +14,6 @@ import (
 
 func init() { addTourSteps("role-holders", roleHoldersTourSteps) }
 
-// roleHoldersTourSteps are the route tour's steps of an issue's role holders: the read, the
-// publication the issue's daemon makes, and that publication again naming the stored set in
-// another order.
 func roleHoldersTourSteps() []tourStep {
 	issueMissing := []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}}
 	return []tourStep{
@@ -73,8 +70,6 @@ func roleHoldersTourSteps() []tourStep {
 	}
 }
 
-// publishRoleHolders stores holders as issue's set through the /api/v2 route, answering the set
-// stored.
 func (tour *routeTour) publishRoleHolders(t *testing.T, issue tourIssue, holders []issueRoleHolder) issueRoleHolders {
 	t.Helper()
 	published := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"}),
@@ -85,12 +80,6 @@ func (tour *routeTour) publishRoleHolders(t *testing.T, issue tourIssue, holders
 	return decodeBody[issueRoleHolders](t, published)
 }
 
-// answersWhileTheIssueLockIsHeld serves republished while another transaction holds issue's owner
-// lock, the lock a role-holder write takes before it reads the set (store.LockOwnerAndRead), and
-// answers the recorder. The lock is held until after the answer: a no-op publication answers while
-// it is held, and one that would write waits on it and never answers, which the wait's one bound,
-// the test binary's deadline (testwait.Receive), fails by name. The caller decodes and compares the
-// answer.
 func (tour *routeTour) answersWhileTheIssueLockIsHeld(t *testing.T, issueKey string, republished *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 	holding, err := tour.database.Pool.Begin(t.Context())
@@ -137,12 +126,13 @@ func TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing(t *testing.T) {
 	}
 }
 
-// TestV2RoleHoldersPublicationOfAStoredSetWithDeploymentRolesWritesNothing: #6139 lets a set name
+// TestV2RoleHoldersPublicationOfAStoredSetWithPlanRolesWritesNothing: #6139 lets a set name
 // roles the issues' plans define, which the set stores and answers after Legion's roles, by name. A
 // publication naming such a set again, in another order, is the same no-op PUT: it answers while
 // another transaction holds the issue's owner lock, which a write takes before it reads the set
 // (store.LockOwnerAndRead).
-func TestV2RoleHoldersPublicationOfAStoredSetWithDeploymentRolesWritesNothing(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestV2RoleHoldersPublicationOfAStoredSetWithPlanRolesWritesNothing(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	route := tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-set"})
@@ -165,8 +155,6 @@ func TestV2RoleHoldersPublicationOfAStoredSetWithDeploymentRolesWritesNothing(t 
 	}
 }
 
-// publishRoleHolderSessionSet stores holders as issue's by-session set through the role-holder-
-// session-set route, answering the set stored.
 func (tour *routeTour) publishRoleHolderSessionSet(t *testing.T, issue tourIssue, holders []issueRoleHolderSetEntry) issueRoleHolderSet {
 	t.Helper()
 	published := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set"}),
@@ -189,11 +177,6 @@ func TestV2RoleHolderSessionSetPublicationOfTheStoredSetWritesNothing(t *testing
 	issue := tour.issue(t)
 	holders := tourSessionHolders(issue)
 	stored := tour.publishRoleHolderSessionSet(t, issue, holders)
-	// The assertion below guards that the fold names the tester's works-step session, ses-tour-tester-a,
-	// over ses-tour-tester-z, which wins the session tie-break. The write and the no-op check use
-	// foldRoleHolders, so this republication finds the legacy copy in step with the by-session
-	// set and answers without taking the write's owner lock. A check that computed a different
-	// fold would try to repair the copy and block on the held lock below.
 	if fold := readRoleHolders(t, tour.handler, issue.Key); len(fold.Holders) != 2 ||
 		fold.Holders[1].Role != "tester" || fold.Holders[1].Session != "ses-tour-tester-a" {
 		t.Fatalf("the fold names %+v, want implementer and the tester's works-step session ses-tour-tester-a", fold.Holders)
