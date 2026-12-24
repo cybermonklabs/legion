@@ -21,7 +21,7 @@ import (
 	openaicompatible "github.com/grafana/ai-sdk/providers/openai-compatible"
 	"github.com/grafana/ai-sdk/schema"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 const placeholderKey = "read-per-call"

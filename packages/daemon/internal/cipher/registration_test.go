@@ -17,9 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/logtest"
-
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 )
 
 type registrationBroker struct {

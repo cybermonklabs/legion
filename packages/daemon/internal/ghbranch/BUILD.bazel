@@ -36,4 +36,5 @@ go_test(
         "//packages/envoy/githubtest",
         "//packages/envoy/testport",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/ghbranch/ghbranch_test.tsv",
 )

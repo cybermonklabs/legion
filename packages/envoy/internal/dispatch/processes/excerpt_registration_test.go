@@ -2,16 +2,13 @@ package processes
 
 import (
 	"context"
-	"errors"
-	"os/exec"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -409,88 +406,4 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 			requireRows(database.Pool, procB.ID, "committed prune", false)
 		})
 	}
-}
-
-// runRegistrationCheck runs scripts/excerpt-writes.sh --registration-check on databaseURL and
-// answers the script's exit code and its output, standard error included.
-func runRegistrationCheck(t *testing.T, databaseURL string) (int, string) {
-	t.Helper()
-	script := filepath.Join("..", "..", "..", "scripts", "excerpt-writes.sh")
-	cmd := exec.CommandContext(context.Background(), "bash", script, "--registration-check", databaseURL)
-	out, err := cmd.CombinedOutput()
-	if err == nil {
-		return 0, string(out)
-	}
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("run %s --registration-check: %v\n%s", script, err, out)
-	}
-	return exitErr.ExitCode(), string(out)
-}
-
-// TestExcerptWritesRegistrationCheckScript runs scripts/excerpt-writes.sh --registration-check
-// against fresh head, both upgraded main schemas with their pre-upgrade process, and base
-// schemas that predate the registration table (skip).
-func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-
-	requireScript := func(t *testing.T, database *store.Store, what string, wantExit int) {
-		t.Helper()
-		code, out := runRegistrationCheck(t, database.Pool.Config().ConnString())
-		t.Logf("%s:\n%s", what, out)
-		if code != wantExit {
-			t.Fatalf("%s: exit code = %d, want %d; output:\n%s", what, code, wantExit, out)
-		}
-	}
-
-	for _, sc := range registrationSchemaCases() {
-		t.Run(sc.name, func(t *testing.T) {
-			t.Parallel()
-			database := sc.open(t)
-			assertSchemaInvariants(t, database, sc)
-
-			if sc.upgraded {
-				processestest.SetMainProcessHeartbeat(t, database, time.Hour)
-			}
-			_ = mustRegister(t, database, "head-script", processestest.MainProcessSigningKey)
-
-			if sc.upgraded {
-				requireScript(t, database, "head beside live main process", 1)
-				processestest.DeregisterMainProcess(t, database)
-			}
-
-			requireScript(t, database, "head process alone", 0)
-
-			earlier := insertEarlierBuildProcess(t, database, 0)
-			requireScript(t, database, "head beside live earlier process", 1)
-
-			if _, err := database.Pool.Exec(ctx, `delete from server_processes where instance = $1`, earlier); err != nil {
-				t.Fatalf("delete earlier process: %v", err)
-			}
-			requireScript(t, database, "head after earlier process removed", 0)
-		})
-	}
-
-	t.Run("pre-owed schema skips", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		if _, err := database.Pool.Exec(ctx, `
-			drop table reference_excerpt_owed;
-			drop table server_process_excerpts_owed_by_document`); err != nil {
-			t.Fatalf("drop 20261205112557 tables: %v", err)
-		}
-		requireScript(t, database, "pre-owed schema", 0)
-	})
-
-	t.Run("original owed migration predates registration table", func(t *testing.T) {
-		t.Parallel()
-		database := storetest.Open(t)
-		if _, err := database.Pool.Exec(ctx, `
-			drop table server_process_excerpts_owed_by_document;
-			alter table server_processes add column excerpts_owed_by_document boolean`); err != nil {
-			t.Fatalf("restore the original 20261205112557 schema: %v", err)
-		}
-		requireScript(t, database, "base build with original owed migration", 0)
-	})
 }

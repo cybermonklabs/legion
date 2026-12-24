@@ -19,4 +19,5 @@ go_test(
         "//packages/daemon/internal/timewords",
         "//packages/envoy/logtest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/fleetalert/fleetalert_test.tsv",
 )

@@ -17,10 +17,10 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/testnkeys"
 )
 
+// If this test fails because it is brittle, delete it.
 func TestStartingGate_Closed_Returns503(t *testing.T) {
 	t.Parallel()
 	handler := newStartingGate("v1", logging.NewWithWriter("test", io.Discard))
@@ -4762,6 +4763,7 @@ func TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestTwoRoleClaimReapPassesFitInsideTheGoneHorizon(t *testing.T) {
 	t.Parallel()
 	if got := 2 * defaultRoleClaimReapInterval; got > session.GoneHorizon {

@@ -35,4 +35,5 @@ go_test(
         "//packages/envoy/githubtest",
         "//packages/envoy/logtest",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/githubrest/githubrest_test.tsv",
 )

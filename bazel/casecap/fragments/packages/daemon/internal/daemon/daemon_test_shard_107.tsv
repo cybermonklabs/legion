@@ -1,0 +1,13 @@
+["TestAPairWhoseReadsDoNotAnswerIsLeft"]	120
+["TestAPauseStopThatNamesNoPodCoversThePodTheIssueRunsWhenTheDaemonReadsIt"]	120
+["TestARoundPodEndsAtLaunchRefusedByProjectReleaseForgetsItsRecord"]	120
+["TestASessionStoreRoundReplacesAHeldPodAfterItsWorkspaceRead"]	120
+["TestASwitchedBackDaemonLeavesAnOperatorsUnregisteredCapability"]	120
+["TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork"]	120
+["TestGitHubQuotaMetricsReleasesItsPortAfterAPIBindFails"]	120
+["TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole"]	120
+["TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine"]	120
+["TestSandboxOptionsReadProjectRulesRetirementOptIn"]	120
+["TestTheBackfillLeavesARecordWhosePullRequestIsOnAnotherRepository"]	120
+["TestTheBootHearsTheRepositoryOfEachOpenPullRequestOfTheProject"]	120
+["TestTheMergeStateLadderFollowsANewerHead"]	120
