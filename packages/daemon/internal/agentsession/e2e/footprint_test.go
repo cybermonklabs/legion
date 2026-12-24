@@ -332,15 +332,18 @@ func (r *rig) sessionCountMemory(t *testing.T, driver *proc) {
 	for i := range held {
 		held[i] = r.session(c)
 	}
-	r.idleSessions(50-len(held), idlePreloadPrompt, 0.08)
-	s := r.measure("the driver at 50 sessions, idle and with eight model turns held", 0.1)
+	// Shares from the slowest span of the 12a7 Job, about 1.5 times over: 42 sessions 0.76 s, the
+	// 50-session readings 2.32 s, 950 sessions 16.2 s and the 1,000-session readings 10.25 s of a
+	// 49.9 s rig.
+	r.idleSessions(50-len(held), idlePreloadPrompt, 0.04)
+	s := r.measure("the driver at 50 sessions, idle and with eight model turns held", 0.08)
 	r.requireSessionCount(t, 50)
 	at50 := r.idleMemory(driver)
 	busy50 := r.memoryWithModelTurnsHeld(t, c, driver, held, 1)
 	s.end()
 	t.Logf("%s: measured the 50-session population; preloading the next 950 idle sessions", r.mode)
-	r.idleSessions(950, idlePreloadPrompt, 0.5)
-	s = r.measure("the driver at 1,000 sessions, idle and with eight turns held", 0.2)
+	r.idleSessions(950, idlePreloadPrompt, 0.48)
+	s = r.measure("the driver at 1,000 sessions, idle and with eight turns held", 0.3)
 	defer s.end()
 	r.requireSessionCount(t, 1000)
 	at1000 := r.idleMemory(driver)
