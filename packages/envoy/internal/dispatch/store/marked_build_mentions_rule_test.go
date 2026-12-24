@@ -34,6 +34,7 @@ type laterCase struct {
 	retired, noLongerOwed []string
 	changeLists           []string
 	listed                map[int]string
+	owedOn                []string
 }
 
 func baseName(n int) string {
@@ -87,14 +88,28 @@ func laterRefusals(t *testing.T, c laterCase) []string {
 		database.admitted = append(database.admitted, pgmigrate.AdmittedText{Version: 20991231000000 + n, Checksum: tokenChecksum(t, c.files[n-1]), Reason: reason})
 	}
 	if c.onEmbedded {
-		oweStanding(t, ctx, database)
+		oweStanding(t, ctx, database, c.owedOn...)
 	}
 	return laterMigrationRefusals(t, ctx, database, c.retired, slices.Concat(NoLongerOwedIndexes(), c.noLongerOwed), made)
 }
 
-func oweStanding(t *testing.T, ctx context.Context, database *Store) {
+// oweStanding drops each owable index that stands, of the tables named, or of every table where
+// none is named; an index it leaves standing is built, so neither the rule's trial builds nor the
+// job's build path build it again.
+func oweStanding(t *testing.T, ctx context.Context, database *Store, tables ...string) {
 	t.Helper()
 	_, standing := standingOwableIndexes(t, database)
+	if len(tables) > 0 {
+		owable, err := database.OwableIndexes()
+		if err != nil {
+			t.Fatalf("read the owable indexes: %v", err)
+		}
+		standing = slices.DeleteFunc(standing, func(index pgx.Identifier) bool {
+			return !slices.ContainsFunc(owable, func(o OwableIndex) bool {
+				return o.Schema == index[0] && o.Index == index[1] && slices.Contains(tables, o.Table)
+			})
+		})
+	}
 	if len(standing) == 0 {
 		return
 	}

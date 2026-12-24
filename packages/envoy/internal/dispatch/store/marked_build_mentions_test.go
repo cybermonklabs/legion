@@ -37,24 +37,17 @@ func addedName(n int) string {
 	return fmt.Sprintf("%d_added.up.sql", 20991231000000+n)
 }
 
-func setWith(t *testing.T, files ...string) []pgmigrate.Migration {
+func addedMigrations(t *testing.T, files ...string) []pgmigrate.Migration {
 	t.Helper()
 	set, err := embeddedMigrations()
 	if err != nil {
 		t.Fatalf("load the embedded migrations: %v", err)
 	}
-	fsys := fstest.MapFS{}
-	for i, sql := range files {
-		fsys[addedName(i+1)] = &fstest.MapFile{Data: []byte(sql)}
-	}
-	added, err := pgmigrate.Load(fsys, ".")
-	if err != nil {
-		t.Fatalf("load the added migrations: %v", err)
-	}
+	added := loadFiles(t, files...)
 	if newest := set[len(set)-1].Version; len(added) > 0 && added[0].Version <= newest {
 		t.Fatalf("the added migrations start at %d, not after the embedded set's newest, %d", added[0].Version, newest)
 	}
-	return append(slices.Clone(set), added...)
+	return added
 }
 
 type wantRefusal struct{ at, index string }
@@ -128,6 +121,12 @@ func renamingCall() []string {
 	}
 }
 
+// landedCallee redefines search_text to run statement. The landed title_lexemes (0088) calls
+// search_text, so a later call of title_lexemes reaches statement only through a landed definition.
+func landedCallee(statement string) string {
+	return "create or replace function search_text(body text) returns text language plpgsql as $$ begin " + statement + "; return body; end $$"
+}
+
 func loadFiles(t *testing.T, files ...string) []pgmigrate.Migration {
 	t.Helper()
 	fsys := fstest.MapFS{}
@@ -182,35 +181,18 @@ func baselineRows(t *testing.T, rule func(set []pgmigrate.Migration) []string, w
 	})
 }
 
-// A later migration drops or changes a marked build's index only by its retirement, since a
-// database where the build is owed does not hold the index: markedBuildRefusals refuses, over the
-// embedded set with no database, each drop, rename, alter, reindex, cluster or using index whose
-// written target is an owed index, at top level, in a do body, in a function's body and in the body
-// of a function a later migration calls, and each statement whose target no check can read. The
-// four landed drops are its exceptions, and the list of indexes no longer owed or the retired list
-// lifts it. A retirement is refused unless the list of indexes no longer owed holds the index too,
-// and a baseline's text is never read.
-func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
-	t.Parallel()
-	set, err := embeddedMigrations()
-	if err != nil {
-		t.Fatalf("load the embedded migrations: %v", err)
-	}
-	refusals := func(set []pgmigrate.Migration, retired, noLongerOwed []string) []string {
-		return append(markedBuildRefusals(set, retired, noLongerOwed), retirementRefusals(markedBuildsOf(inVersionOrder(set)), retired, noLongerOwed, listFirst)...)
-	}
-	if got := refusals(set, RetiredIndexes(), NoLongerOwedIndexes()); len(got) != 0 {
-		t.Fatalf("the embedded set: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
-	}
+type laterRuleRow struct {
+	name                  string
+	files                 []string
+	retired, noLongerOwed []string
+	want                  []wantRefusal
+	words                 string
+}
+
+func laterRuleRows() []laterRuleRow {
 	listed := []string{graphEdgeIndex}
 	const cannotTell = "so no check can tell whether it changes the index"
-	for _, row := range []struct {
-		name                  string
-		files                 []string
-		retired, noLongerOwed []string
-		want                  []wantRefusal
-		words                 string
-	}{
+	return []laterRuleRow{
 		{name: "refuses alter index set", files: []string{"alter index graph_tuples_current_in set (fillfactor = 90)"}, want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: saysWritten},
 		{name: "refuses alter table if exists set of the index, the alter table spelling of alter index",
 			files: []string{"alter table if exists graph_tuples_current_in set (fillfactor = 90)"}, want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: saysWritten},
@@ -228,6 +210,9 @@ func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 		{name: "refuses a function body that alters the index, and a later call of it",
 			files: []string{"create function ib_alter() returns void language plpgsql as $$ begin alter index graph_tuples_current_in set (fillfactor = 80); end $$", "select ib_alter()"},
 			want:  []wantRefusal{atLine(1, 1, graphEdgeIndex), atLine(2, 1, graphEdgeIndex)}, words: saysWritten},
+		{name: "refuses a call of a landed function whose body calls a function a later migration redefines to alter the index",
+			files: []string{landedCallee("alter index graph_tuples_current_in set (fillfactor = 80)"), "select title_lexemes('a title')"},
+			want:  []wantRefusal{atLine(1, 1, graphEdgeIndex), atLine(2, 1, graphEdgeIndex)}, words: saysWritten},
 		{name: "refuses an execute format drop whose placeholder names the index", files: []string{"do $$ begin execute format('drop index if exists %I', 'graph_tuples_current_in'); end $$"},
 			want: []wantRefusal{atLine(1, 1, graphEdgeIndex)}, words: cannotTell},
 		{name: "takes a template that names no index or table of a build",
@@ -242,22 +227,51 @@ func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
 		{name: "takes a drop of an index retired and no longer owed", files: []string{"-- pgmigrate:non-transactional\ndrop index concurrently if exists graph_tuples_current_in"},
 			retired: listed, noLongerOwed: listed},
 		{name: "takes a rename of an index no longer owed", files: []string{"alter index if exists graph_tuples_current_in rename to graph_tuples_in"}, noLongerOwed: listed},
-	} {
+	}
+}
+
+func laterRuleVerdict(rule *laterMigrations, retired, noLongerOwed []string) []string {
+	return append(rule.refusals(retired, noLongerOwed), retirementRefusals(rule.set.builds, retired, noLongerOwed, listFirst)...)
+}
+
+// A later migration drops or changes a marked build's index only by its retirement, since a
+// database where the build is owed does not hold the index: markedBuildRefusals refuses, over the
+// embedded set with no database, each drop, rename, alter, reindex, cluster or using index whose
+// written target is an owed index, at top level, in a do body, in a function's body and in the body
+// of a function a later migration calls, and each statement whose target no check can read. The
+// four landed drops are its exceptions, and the list of indexes no longer owed or the retired list
+// lifts it. A retirement is refused unless the list of indexes no longer owed holds the index too,
+// and a baseline's text is never read. Each row's files follow the embedded set as the rule read it
+// once (laterMigrations.with).
+func TestALaterMigrationKeepsOffAMarkedBuildsIndex(t *testing.T) {
+	t.Parallel()
+	set, err := embeddedMigrations()
+	if err != nil {
+		t.Fatalf("load the embedded migrations: %v", err)
+	}
+	embedded := readLaterMigrations(set)
+	if got := laterRuleVerdict(embedded, RetiredIndexes(), NoLongerOwedIndexes()); len(got) != 0 {
+		t.Fatalf("the embedded set: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
+	}
+	for _, row := range laterRuleRows() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			checkRefusals(t, refusals(setWith(t, row.files...), row.retired, row.noLongerOwed), len(row.files), row.want, row.words)
+			got := laterRuleVerdict(embedded.with(addedMigrations(t, row.files...)), row.retired, row.noLongerOwed)
+			checkRefusals(t, got, len(row.files), row.want, row.words)
 		})
 	}
 	t.Run("reads no baseline", func(t *testing.T) {
 		t.Parallel()
-		baselineRows(t, func(set []pgmigrate.Migration) []string { return refusals(set, nil, nil) }, saysWritten)
+		baselineRows(t, func(set []pgmigrate.Migration) []string { return laterRuleVerdict(readLaterMigrations(set), nil, nil) }, saysWritten)
 	})
 }
 
 // The owed set is read by an index's name and table, so a later migration that renames or moves a
 // marked build's table, renames or drops a column its statement names, or makes its dropped table
-// again would leave an owed index no build declares, or none at all. The rule runs each added
-// migration after the embedded set on a database where each index of the owed set is owed: after a
+// again would leave an owed index no build declares, or none at all. The embedded set alone, on a
+// database where each index of the owed set is owed, draws no refusal; each row runs its added
+// migrations after the embedded set on a database where the owed indexes of graph_tuples, the table
+// its migrations change, are owed and every other stands built: after a
 // later migration PostgreSQL fails the build of an index whose table or column it renamed or
 // dropped, and once every migration is applied the job's build path refuses a relation of the
 // index's name that is not the index. A dropped table leaves the owed set, and the list of indexes
@@ -269,7 +283,8 @@ func TestAddedMigrationsLeaveEachOwedBuildBuildable(t *testing.T) {
 		t.Fatalf("the embedded set: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
 	}
 	listed := []string{graphEdgeIndex}
-	embeddedFiles := func(sql ...string) laterCase { return laterCase{files: sql, onEmbedded: true} }
+	owedOn := []string{"graph_tuples"}
+	embeddedFiles := func(sql ...string) laterCase { return laterCase{files: sql, onEmbedded: true, owedOn: owedOn} }
 	runLaterRows(t, []laterRow{
 		{name: "refuses a rename of the table", laterCase: embeddedFiles("alter table graph_tuples rename to graph_tuples_old"),
 			want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysFails},
@@ -291,7 +306,7 @@ func TestAddedMigrationsLeaveEachOwedBuildBuildable(t *testing.T) {
 			want:      []wantRefusal{inFile(2, graphEdgeIndex)}, words: saysFails},
 		{name: "takes a dropped table, which leaves the owed set", laterCase: embeddedFiles("drop table graph_tuples cascade")},
 		{name: "takes a re-created table whose index is no longer owed",
-			laterCase: laterCase{files: []string{"drop table graph_tuples cascade;\ncreate table graph_tuples (id bigint)"}, onEmbedded: true, noLongerOwed: listed}},
+			laterCase: laterCase{files: []string{"drop table graph_tuples cascade;\ncreate table graph_tuples (id bigint)"}, onEmbedded: true, noLongerOwed: listed, owedOn: owedOn}},
 		{name: "refuses a table made under the owed index's name, which the job's build path refuses", laterCase: embeddedFiles("create table graph_tuples_current_in (id bigint)"),
 			want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysBuildPath},
 		{name: "refuses an upsert on a unique build's key",
@@ -321,7 +336,7 @@ func TestAddedMigrationsLeaveEachOwedBuildBuildable(t *testing.T) {
 		} {
 			rows = append(rows,
 				laterRow{name: sql, laterCase: embeddedFiles(sql), want: []wantRefusal{inFile(1, graphEdgeIndex)}, words: saysFails},
-				laterRow{name: sql + " once no longer owed", laterCase: laterCase{files: []string{sql}, onEmbedded: true, noLongerOwed: listed}})
+				laterRow{name: sql + " once no longer owed", laterCase: laterCase{files: []string{sql}, onEmbedded: true, noLongerOwed: listed, owedOn: owedOn}})
 		}
 		runLaterRows(t, rows)
 	})
@@ -333,7 +348,7 @@ func TestAddedMigrationsLeaveEachOwedBuildBuildable(t *testing.T) {
 			"alter table graph_tuples rename column asserted to asserted_at",
 			"alter table graph_tuples drop column asserted cascade",
 		} {
-			rows = append(rows, laterRow{name: sql, laterCase: laterCase{files: []string{sql}, onEmbedded: true, noLongerOwed: listed}})
+			rows = append(rows, laterRow{name: sql, laterCase: laterCase{files: []string{sql}, onEmbedded: true, noLongerOwed: listed, owedOn: owedOn}})
 		}
 		runLaterRows(t, rows)
 	})
@@ -745,26 +760,16 @@ func TestAddedMigrationsOnConflictInEveryQueryShapeReliesOnTheMarkedKey(t *testi
 	})
 }
 
-// The release before a release may still serve, and its job builds and its check reports each
-// index its own set owes, so a later migration takes a marked build's index out of the owed set
-// only once a released build lists it as no longer owed.
-func TestAReleaseListsAnIndexBeforeALaterOneRetiresIt(t *testing.T) {
-	t.Parallel()
-	set, err := embeddedMigrations()
-	if err != nil {
-		t.Fatalf("load the embedded migrations: %v", err)
-	}
-	if got := ReleaseOrderRefusals(set, RetiredIndexes(), nil); len(got) != 0 {
-		t.Fatalf("the embedded set: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
-	}
-	const words = "the listing ships in a release of its own first"
-	for _, row := range []struct {
-		name    string
-		files   []string
-		retired []string
-		index   string
-		want    wantRefusal
-	}{
+type releaseOrderRow struct {
+	name    string
+	files   []string
+	retired []string
+	index   string
+	want    wantRefusal
+}
+
+func releaseOrderRows() []releaseOrderRow {
+	return []releaseOrderRow{
 		{name: "a retirement", retired: []string{graphEdgeIndex}, index: graphEdgeIndex, want: retiredEntry(graphEdgeIndex)},
 		{name: "a rename of the table", files: []string{"alter table graph_tuples rename to graph_tuples_old"},
 			index: graphEdgeIndex, want: atLine(1, 1, graphEdgeIndex)},
@@ -787,6 +792,9 @@ func TestAReleaseListsAnIndexBeforeALaterOneRetiresIt(t *testing.T) {
 			index: graphEdgeIndex, want: atLine(1, 1, graphEdgeIndex)},
 		{name: "a call of an earlier function that renames the table", files: renamingCall(),
 			index: "public.ib_t_a", want: atLine(3, 1, "public.ib_t_a")},
+		{name: "a call of a landed function whose body calls a function a later migration redefines to rename the table",
+			files: []string{landedCallee("alter table graph_tuples rename to graph_tuples_old"), "select title_lexemes('a title')"},
+			index: graphEdgeIndex, want: atLine(2, 1, graphEdgeIndex)},
 		{name: "the table dropped and created again", files: []string{"drop table graph_tuples cascade;\ncreate table graph_tuples (id bigint)"},
 			index: graphEdgeIndex, want: atLine(1, 2, graphEdgeIndex)},
 		{name: "a drop of the index", files: []string{"drop index if exists graph_tuples_current_in"},
@@ -799,18 +807,36 @@ func TestAReleaseListsAnIndexBeforeALaterOneRetiresIt(t *testing.T) {
 			index: graphEdgeIndex, want: atLine(1, 1, graphEdgeIndex)},
 		{name: "an alter table reset of the index, the alter table spelling of alter index", files: []string{"alter table graph_tuples_current_in reset (fillfactor)"},
 			index: graphEdgeIndex, want: atLine(1, 1, graphEdgeIndex)},
-	} {
+	}
+}
+
+// The release before a release may still serve, and its job builds and its check reports each
+// index its own set owes, so a later migration takes a marked build's index out of the owed set
+// only once a released build lists it as no longer owed. Each row's files follow the embedded set
+// as the rule read it once (releaseOrder.with).
+func TestAReleaseListsAnIndexBeforeALaterOneRetiresIt(t *testing.T) {
+	t.Parallel()
+	set, err := embeddedMigrations()
+	if err != nil {
+		t.Fatalf("load the embedded migrations: %v", err)
+	}
+	embedded := readReleaseOrder(set)
+	if got := embedded.refusals(RetiredIndexes(), nil); len(got) != 0 {
+		t.Fatalf("the embedded set: %d refusals, want none:\n%s", len(got), strings.Join(got, "\n"))
+	}
+	const words = "the listing ships in a release of its own first"
+	for _, row := range releaseOrderRows() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			withAdded := setWith(t, row.files...)
+			withAdded := embedded.with(addedMigrations(t, row.files...))
 			t.Run("refused where the released list leaves it out", func(t *testing.T) {
 				t.Parallel()
-				got := ReleaseOrderRefusals(withAdded, row.retired, nil)
+				got := withAdded.refusals(row.retired, nil)
 				checkRefusals(t, got, len(row.files), []wantRefusal{row.want}, words)
 			})
 			t.Run("taken where the released list holds it", func(t *testing.T) {
 				t.Parallel()
-				got := ReleaseOrderRefusals(withAdded, row.retired, []string{row.index})
+				got := withAdded.refusals(row.retired, []string{row.index})
 				checkRefusals(t, got, len(row.files), nil, words)
 			})
 		})

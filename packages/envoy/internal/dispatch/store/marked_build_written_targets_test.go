@@ -10,22 +10,49 @@ import (
 const listFirst = "list the index in no_longer_owed_indexes.txt (store.NoLongerOwedIndexes) first, in a release of its own"
 
 func markedBuildRefusals(set []pgmigrate.Migration, retired, noLongerOwed []string) []string {
+	return readLaterMigrations(set).refusals(retired, noLongerOwed)
+}
+
+// laterMigrations is markedBuildRefusals' reading of a set before a list lifts any refusal, each
+// refusal with the build it names.
+type laterMigrations struct {
+	set     *markedBuildSet
+	refused []buildRefusal
+}
+
+func readLaterMigrations(set []pgmigrate.Migration) *laterMigrations {
 	ordered := inVersionOrder(set)
-	builds := markedBuildsOf(ordered)
-	calls := newCallLookup(ordered)
-	var refusals []string
+	r := &laterMigrations{set: readMarkedBuildSet(ordered)}
+	r.judge(ordered)
+	return r
+}
+
+// with is r's set followed by added, each after every migration of the set: it judges only the
+// added migrations (markedBuildSet.with). r does not change, so parallel callers may share it.
+func (r *laterMigrations) with(added []pgmigrate.Migration) *laterMigrations {
+	added = inVersionOrder(added)
+	w := &laterMigrations{set: r.set.with(added), refused: slices.Clip(r.refused)}
+	w.judge(added)
+	return w
+}
+
+func (r *laterMigrations) refusals(retired, noLongerOwed []string) []string {
+	return withoutRepeats(r.set.unlisted(r.refused, retired, noLongerOwed))
+}
+
+func (r *laterMigrations) judge(ordered []pgmigrate.Migration) {
 	for _, m := range ordered {
 		if m.Baseline != nil || laterMigrationExceptions[m.Version] {
 			continue
 		}
-		owed := owedAt(builds, m.Version, retired, noLongerOwed)
+		owed := r.set.owedAt(m.Version)
 		if len(owed) == 0 {
 			continue
 		}
 		refuse := func(line int, text func(b *markedBuild) string) {
-			for _, b := range owed {
-				if text := text(b); text != "" {
-					refusals = append(refusals, fmt.Sprintf("%s line %d: %s", m.Name, line, text))
+			for _, i := range owed {
+				if text := text(r.set.builds[i]); text != "" {
+					r.refused = append(r.refused, buildRefusal{i, fmt.Sprintf("%s line %d: %s", m.Name, line, text)})
 				}
 			}
 		}
@@ -50,7 +77,7 @@ func markedBuildRefusals(set []pgmigrate.Migration, retired, noLongerOwed []stri
 			for _, st := range piece.statements {
 				judge(st.line, st.statement)
 			}
-			followed, err := calls.follow(piece.calls, m.Version)
+			followed, err := r.set.calls.follow(piece.calls, m.Version)
 			if err != nil {
 				cannotTell(piece.line, fmt.Sprintf("a call it makes cannot be followed (%v)", err))
 			}
@@ -59,7 +86,6 @@ func markedBuildRefusals(set []pgmigrate.Migration, retired, noLongerOwed []stri
 			}
 		}
 	}
-	return withoutRepeats(refusals)
 }
 
 var pieceErrorReadings memo[[]error]
