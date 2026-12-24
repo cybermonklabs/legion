@@ -30,18 +30,6 @@ func toldVersions(t *testing.T, pool *pgxpool.Pool, tree string) map[string]map[
 	return versions
 }
 
-// A tree's first opening is where its root architect's view of the design begins, and each
-// member's first working phase is where its holder's begins: the architect's row is written at the
-// versions that opening approves, and each member's holder row at the versions approved when its
-// first phase starts. Nothing of those versions is news to either, so the tree owes nothing at its
-// release. A later approval moves neither row: the next opening is not the tree's first, and a row
-// that had moved with the gate would hide from its holder what that approval changed.
-//
-// Before the opening nothing is written: a registration whose document no person has approved
-// releases nothing, so neither the architect nor any holder has taken a version of it yet. The
-// root's own first phase waits for its open child (children-first), so at the opening's pass only
-// the child starts, and the root, still at admitted with its row given back for the wait, has no
-// holder row: no work of its own has started to take a version.
 func TestTheFirstOpeningAndEachFirstEntryTakeTheApprovedVersionsAsTheirBaseline(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -145,12 +133,6 @@ func owedNewsOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, tree string) r
 	return news
 }
 
-// A member's holder row is written at its first working phase's entry and at no later one: a
-// later entry's agent inherits what the agent before it on its task took and is owed what was
-// approved since, so a second entry that wrote the gate's version again would hide that news from
-// the very holder it is owed to. The member here is a child, whose baseline is its tree root's gate,
-// which is the gate its work stands on. The later entry's agent, the tester, is fresh, so its own
-// record is written from the implementer's, which is read here.
 func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -184,12 +166,6 @@ func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 	}
 }
 
-// A holder row that knows no version is what the upgrade seeds for work in flight under a gate a
-// changes request had closed (20261119203047_design_news): what its holder took is unknown. The
-// row stands as it is across the member's next phase entry, which takes no baseline over it, so
-// the approval that reopened the gate stays news to the member, owed from a version the record
-// does not know (From nil), which the reconcile reads from Dispatch's review history. Without the
-// row, that entry would take the reopened version as its baseline and the news would be lost.
 func TestAHolderRowThatKnowsNoVersionKeepsItAcrossTheNextEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

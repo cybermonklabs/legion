@@ -7,25 +7,6 @@ import (
 	"syscall"
 )
 
-// Reserve binds a TCP socket of its own to addr, with SO_REUSEADDR, and never listens on it. It
-// returns the socket's descriptor, which the caller closes when it gives the port up, and the port
-// the socket is bound to, which the kernel chose when addr names port 0. Each of setup runs on the
-// socket before SO_REUSEADDR is set and before the bind, for a caller's own options (IPV6_V6ONLY
-// on an AF_INET6 socket, say). On any error the socket is closed and nothing stays bound.
-//
-// On Linux, a reserved port takes the bind of a server whose own socket sets SO_REUSEADDR, as Go's
-// listeners do (net/sockopt_linux.go, setDefaultListenerSockopts): the kernel refuses a bind beside
-// a socket that also sets SO_REUSEADDR only when that socket listens (net/ipv4/inet_connection_sock.c,
-// inet_bind_conflict). A dial of the port is refused while nothing listens there, and a socket that
-// binds it without SO_REUSEADDR is refused. Another explicit SO_REUSEADDR listener can bind before
-// the intended server. A reservation therefore cannot guarantee that the server's later bind succeeds.
-// Each caller chooses which addresses it reserves (testnats's Gate and HubProcess, envoy-infra's reservePorts).
-//
-// Unlike Refused, the reservation sets SO_REUSEADDR, so a process the caller starts can bind the
-// port; Refused sets neither reuse option, so nothing can.
-//
-// The daemon module's copy of this package (testport.go's comment) has no Reserve: it has no
-// caller there.
 func Reserve(addr syscall.Sockaddr, setup ...func(fd int) error) (int, int, error) {
 	family := syscall.AF_INET
 	if _, ok := addr.(*syscall.SockaddrInet6); ok {

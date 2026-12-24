@@ -8,11 +8,6 @@ import (
 	"testing"
 )
 
-// A reply and an answer race on the same ask. Both take the owner row before either reads the
-// ask's state, so one fully precedes the other and the reply lands on exactly one side of the
-// transition: recorded under the open ask with a turn, or under the answered ask with none.
-// A turn on an ask that was already answered is the failure - it tells a stream consumer the
-// ask is waiting on someone when nobody is expected to act.
 // If this test fails because it is brittle, delete it.
 func TestReplyRacingAnAnswerLandsOnOneSideOfTheTransition(t *testing.T) {
 	t.Parallel()

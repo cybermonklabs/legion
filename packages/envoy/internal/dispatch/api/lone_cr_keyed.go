@@ -15,8 +15,6 @@ import (
 
 type loneCRRule func(s *server, r *http.Request, caller model.Actor, human bool, body *keyedBody) error
 
-// bodyMayHoldJSONLoneCR reports whether raw can hold a lone CR inside a JSON string, where it can
-// only be written escaped: a raw CR byte there is not valid JSON.
 func bodyMayHoldJSONLoneCR(raw []byte) bool {
 	return bytes.Contains(raw, []byte(`\r`)) ||
 		bytes.Contains(raw, []byte(`\u000d`)) ||
@@ -174,9 +172,6 @@ func loneCRCheckCorrection(r *http.Request, caller model.Actor, human bool, supp
 
 func loneCRCheckFollowerOrSubscriber(r *http.Request, caller model.Actor, human bool, supplied *model.Actor, sessionID string, checkPath bool) error {
 	if checkPath {
-		// A path blank but for a lone CR is refused here too: followerPathSession answers it as a
-		// blank id only after the key is claimed, and the key's row holds the path as sent
-		// (claimRequestKey).
 		if err := loneCRFollowerRefusal(r.PathValue("session_id")); err != nil {
 			return err
 		}
@@ -185,9 +180,6 @@ func loneCRCheckFollowerOrSubscriber(r *http.Request, caller model.Actor, human 
 		return loneCRCheckActQuery(r, caller)
 	}
 	if credentialProvesSession(caller) {
-		// A session actor whose id trims to nothing names no other writer: sessionOrPersonActor
-		// reads the request as the caller's act and refuses its lone CR in actSessionFromBody, after
-		// the key is claimed, unless this check refuses it first.
 		if actorNamesWriter(supplied) && (supplied.Kind != "session" || namesAnotherSession(supplied.ID, caller.ID)) {
 			return nil
 		}
@@ -208,7 +200,6 @@ func loneCRCheckFollowerOrSubscriber(r *http.Request, caller model.Actor, human 
 	return nil
 }
 
-// namesAnotherSession reports whether a session actor's id names a session other than caller's.
 func namesAnotherSession(id, caller string) bool {
 	named := strings.TrimSpace(id)
 	return named != "" && named != caller
@@ -268,7 +259,6 @@ func readKeyedMultipartParts(r *http.Request, body *keyedBody) (keyedUploadParts
 			_ = part.Close()
 			continue
 		}
-		// Bound each form-value read so a malformed giant field cannot fill RAM before the handler rejects it.
 		raw, err := io.ReadAll(io.LimitReader(part, 1<<20+1))
 		_ = part.Close()
 		if err != nil || len(raw) > 1<<20 {
@@ -388,9 +378,6 @@ func loneCRActQueryRule(_ *server, r *http.Request, caller model.Actor, _ bool, 
 	return loneCRCheckActQuery(r, caller)
 }
 
-// loneCRGoingRunCreateRule holds a run's create to the act's ?session check only where
-// createGoingRun reaches that check: after goingGrantOf, whose 403 RUN_NEEDS_PERSON_CREDENTIAL to
-// a credential that starts no run, a broker-issued token among them, is left to the handler.
 func loneCRGoingRunCreateRule(s *server, r *http.Request, caller model.Actor, _ bool, _ *keyedBody) error {
 	if _, err := s.goingGrantOf(r); err != nil {
 		return nil
@@ -416,9 +403,6 @@ func loneCRV2ActBodyRule[T any](actorOf func(T) *model.Actor) loneCRRule {
 	}
 }
 
-// loneCRV2NewIssueSettingsRule holds the new-issue settings' write to putNewIssueSettings' order:
-// the body actor first, and the label and session only once the body names both, since a body
-// that leaves one out is refused for it first.
 func loneCRV2NewIssueSettingsRule(_ *server, r *http.Request, caller model.Actor, human bool, _ *keyedBody) error {
 	input := v2Body[putNewIssueSettingsInput](r)
 	if err := loneCRCheckBodyActor(caller, human, input.Actor); err != nil {
@@ -468,12 +452,6 @@ func loneCRV2AskStateRule(s *server, r *http.Request, caller model.Actor, human 
 	return nil
 }
 
-// loneCRCheckAskCloser holds a resolve or a retract that askCloser records as the person (a
-// session's close of another session's ask, on a credential whose act on it is the person's) to
-// the act's checks, which personWithAgent makes there. The ask's author decides it, as there. The
-// closing session is the one bearerSessionActor resolves, read here without its access-log note,
-// since a refused request names no caller; a body actor it answers 403 ACTOR_SESSION_MISMATCH
-// before askCloser runs is left to it.
 func loneCRCheckAskCloser(s *server, r *http.Request, caller model.Actor, human bool, supplied *model.Actor) error {
 	if human || s == nil || s.deps.Store == nil || s.deps.Store.Pool == nil || !actsAsPerson(r, caller.Credential.Holds(model.ScopePerson)) {
 		return nil
@@ -510,9 +488,6 @@ func loneCRCheckAskStateNoOp(s *server, r *http.Request, caller model.Actor, sup
 	if !lonecr.HoldsALoneCR(supplied.ID) || s == nil || s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return nil
 	}
-	// On an equal-PUT no-op, putAskStateV2 checks actor.id before actSessionFromBody's session
-	// comparison, so a broker token's mismatched lone-CR actor.id is refused ACT_SESSION_INPUT
-	// instead of 403 ACTOR_SESSION_MISMATCH.
 	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		return nil
@@ -615,10 +590,6 @@ func loneCRV2ResultsRule(dryRun bool) loneCRRule {
 	}
 }
 
-// loneCRV2StepCommitsRule judges the writer before its fix_check, as putIssueStepCommits does
-// (requireStepWriter): the act of a caller that holds the person scope, an assignee, is held as
-// any person's act is, and the daemon's fix_check only where the actor is a daemon that writes the
-// issue's records.
 func loneCRV2StepCommitsRule(s *server, r *http.Request, caller model.Actor, human bool, _ *keyedBody) error {
 	body := v2Body[stepCommitsInput](r)
 	if err := loneCRCheckActBody(r, caller, body.Actor); err != nil {
@@ -688,10 +659,6 @@ func loneCRV2ProjectPatchRule(_ *server, r *http.Request, caller model.Actor, hu
 	return loneCRCheckBodyActor(caller, human, body.Actor)
 }
 
-// loneCRCheckSettingsWriter holds a write to settingsWriter's order: a caller holding the person
-// scope has actingPerson's ?session check, a body that names a writer has its actor's, and any
-// other caller has its ?session refused against the session its credential proved, but for a CR
-// alone from a credential that proved none, which the handler refuses 400 ACTOR_KIND.
 func loneCRCheckSettingsWriter(r *http.Request, caller model.Actor, human bool, supplied *model.Actor) error {
 	if caller.Credential.Holds(model.ScopePerson) {
 		return loneCRCheckActQuery(r, caller)

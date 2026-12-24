@@ -1,5 +1,3 @@
-// This file is package api rather than api_test because it drives cachedPing, the edge's health
-// check's ping, which is not exported.
 package api
 
 import (
@@ -13,11 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestTheEdgesHealthPingsPostgresAtMostOnceASecond: the edge's GET /healthz answers from one
-// Postgres ping for healthCacheFor, so a hundred checks within that second cost one ping and all
-// read its result, a failure included, and a check after it pings again.
-//
-// The named revert: ping on every result (no cache), and the hundred checks cost a hundred pings.
 // If this test fails because it is brittle, delete it.
 func TestTheEdgesHealthPingsPostgresAtMostOnceASecond(t *testing.T) {
 	t.Parallel()
@@ -65,13 +58,6 @@ func (c healthWaiterContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// TestTheEdgesHealthWaitersLeaveWhenTheirRequestEnds: while one check's ping hangs, as it does
-// when the database does, another check waits for it and leaves as soon as its own request ends,
-// answering its own context's error, rather than queue behind the ping. Once the ping ends, a
-// third check reads its result without a ping of its own.
-//
-// The named revert: hold the cache's lock while it pings, and the second check stays until the
-// first ping ends, past its own deadline.
 func TestTheEdgesHealthWaitersLeaveWhenTheirRequestEnds(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1_700_000_000, 0)
@@ -117,13 +103,6 @@ func TestTheEdgesHealthWaitersLeaveWhenTheirRequestEnds(t *testing.T) {
 	}
 }
 
-// TestTheEdgesHealthPingOutlivesACallerWhoLeaves: a check whose request ends while its ping runs
-// does not cancel the ping, which runs on a context of its own (context.WithoutCancel, its own
-// timeout): in pgx a cancelled query closes the pool's connection. The ping's result is kept, so
-// the next check reads it and costs no ping of its own.
-//
-// The named revert: ping on the caller's context and keep the result only while that context has
-// not ended, as before, and the ping sees the cancel, and the next check pings again.
 func TestTheEdgesHealthPingOutlivesACallerWhoLeaves(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(1_700_000_000, 0)
@@ -163,12 +142,6 @@ func TestTheEdgesHealthPingOutlivesACallerWhoLeaves(t *testing.T) {
 	}
 }
 
-// TestTheEdgesHealthPingsAgainAfterAPingThatPanicked: a ping that panics leaves the cache ready
-// for the next check, which pings again, rather than every later check waiting on a ping that
-// will never end: run clears the running ping in a defer.
-//
-// The named revert: clear the running ping after the ping returns, not in a defer, and the next
-// check waits until its own deadline.
 func TestTheEdgesHealthPingsAgainAfterAPingThatPanicked(t *testing.T) {
 	t.Parallel()
 	var pings int
@@ -197,12 +170,6 @@ func TestTheEdgesHealthPingsAgainAfterAPingThatPanicked(t *testing.T) {
 	}
 }
 
-// TestTheEdgesPersonKeyCannotCollide: the key of a person's bucket at an address names the
-// login's length before it, so two different pairs whose plain joining with ":" gives one string
-// (a login holding ":" from one /64, and another login from a /64 that holds the rest) get two
-// buckets, and the same pair gets one.
-//
-// The named revert: join the login and the address with ":" alone, and the two pairs share a key.
 func TestTheEdgesPersonKeyCannotCollide(t *testing.T) {
 	t.Parallel()
 	a := edgePersonKey("bob@x.example:2001", "2400:1:2::/64")

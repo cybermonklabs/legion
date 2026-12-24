@@ -40,45 +40,6 @@ type deliveryOracleFixture struct {
 	Stripped []string `json:"stripped"`
 }
 
-// TestTheDeliveryRoutesAnswerWhatTheyAnsweredAtTheBaseHead is the oracle of the day parts and
-// folds that measures.Compute and the pipeline functions answer through (T7 of
-// dispatch://INFRA-2916's plan): over the deliverytest history of
-// testdata/golden_delivery/fixture.json, every request each window file holds (GET
-// /api/v1/delivery/measures with no facet and with repo= each repository, and GET
-// /api/v1/delivery/pipeline) answers, value for value, what the base head answered when it was
-// recorded, the recorder's stripped fields left out. Integers and strings must be equal; floats
-// within deliveryOracleTolerance of each other, relative to the larger. The change failure rate
-// and the targets are compared like every other field.
-//
-// The Pipeline is compared on the days the two answers share alone. The base head answered
-// ?from=&to= with the window's own days; INFRA-1077's cut (0a919c56) made the route read `at`
-// alone, the seven UTC days ending on at's, and none of the recorded windows is seven days long.
-// The recorder is gone (below), so no answer of seven days can be recorded at the base head
-// either. So each recorded Pipeline request is sent as ?at= the window's last instant, whose last
-// shown day is the window's, and the two answers are compared on what both state of the days both
-// show (sharedPipelineDays): each per-day cell of the PR-checks runs, the three deploy cards and
-// the two lead times, each card's job, the failing jobs, which both read over the 24 hours before
-// the window's end, and the targets. The totals and the slowest jobs span every shown day, which
-// differ, and are left out. The test fails where it compared no Pipeline cell, read no Pipeline
-// answer, or compared no change-failure value.
-//
-// The files were recorded once, on a checkout of the base head 02a7b3c6 that a recorder test and
-// the delivery/deliverytest package it seeds through were copied into (that head holds neither),
-// with `go test -count=1 -tags goldenrecord -run TestRecordDeliveryGolden ./internal/dispatch/api/`
-// from packages/envoy against a database of its own: it seeded the history fixture.json names
-// and drew its 20 windows from a math/rand/v2 PCG source of seed 18 (counting from 1, the first
-// seed whose 20 draws hold a window of one day, one ending at the history's end and one of 80 days
-// or more). The recorder is gone: run at any later head it would record that head's own answers,
-// and the oracle would compare the code with itself.
-//
-// The one named exception is a rule INFRA-2916 changed, a deploy's with_prs: a deploy is one with
-// pull requests when it ships any pull request, whenever that pull request merged, where the base
-// head counted only those merged inside the window. So each measures answer's deploys_with_prs
-// must be the base head's plus exactly the deploys of the window whose every shipped pull request
-// merged before it, counted from the fixture's own containment (deploysShippingOnlyEarlier), and
-// with_prs_per_day the base head's plus that count over the window's days (takeWithPRs). Those two
-// fields are then left out of the value-for-value comparison, and every other field it reads must
-// be the base head's.
 // If this test fails because it is brittle, delete it.
 func TestTheDeliveryRoutesAnswerWhatTheyAnsweredAtTheBaseHead(t *testing.T) {
 	t.Parallel()

@@ -62,8 +62,6 @@ func wtobFxHeaders(pairs ...string) map[string]any {
 	return out
 }
 
-// wtobFxNote is a notification as a window captures it: its stream place, subject, headers and
-// the envelope's bytes.
 func wtobFxNote(seq int64, subject string, envelope map[string]any, headers map[string]any) map[string]any {
 	raw, err := json.Marshal(envelope)
 	if err != nil {
@@ -75,13 +73,11 @@ func wtobFxNote(seq int64, subject string, envelope map[string]any, headers map[
 	return map[string]any{"stream": "S", "sequence": wtobFxNum(seq), "subject": subject, "headers": headers, "data": identifierEffectPayload(raw)}
 }
 
-// wtobFxOutbox is the envelope the outbox builds for events row id, whose payload text is text.
 func wtobFxOutbox(id int64, topic, text string) map[string]any {
 	event := fmt.Sprintf("dispatch-%d", id)
 	return map[string]any{"event_id": event, "source": "dispatch", "source_event_id": strconv.FormatInt(id, 10), "topic": topic, "dedupe_key": event, "trace_id": event, "payload": text}
 }
 
-// wtobFxOutboxNote is an outbox publish of event id on subject, with WB-13's header.
 func wtobFxOutboxNote(seq, id int64, subject, topic, text string) map[string]any {
 	return wtobFxNote(seq, subject, wtobFxOutbox(id, topic, text), wtobFxHeaders(
 		"Nats-Msg-Id", bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", id), subject), "Nats-Expected-Stream", wtobFxNotificationStream))
@@ -109,8 +105,6 @@ func wtobFxAnswer(method string, status int, body string, header http.Header, d 
 	return a
 }
 
-// wtobFxRules is the union of the rules builders give c once the registry has set c's coordinates
-// in the keyed-answer table, and their errors.
 func wtobFxRules(c identifierWToBCase, builders ...wtobFxBuilder) (identifierWToBRules, []string) {
 	_ = identifierWToBClassify(&c)
 	var out identifierWToBRules
@@ -134,14 +128,10 @@ func wtobFxCompare(mode identifierComparisonMode, w, b identifierObservedAnswer,
 	return compareIdentifierAnswersUnrecorded(w, b, cfg)
 }
 
-// wtobFxNeutral is an answer that carries d and header alone, so a comparison of two such answers
-// sees their request effects and nothing of the answers the case's builders chose by.
 func wtobFxNeutral(d *identifierRequestEffectDelta, header http.Header) identifierObservedAnswer {
 	return wtobFxAnswer(http.MethodPost, http.StatusOK, "{}", header, d, nil)
 }
 
-// wtobFxEffects is the comparison of c's two request effects, B's answer's key echo beside them,
-// under the rules builders give c, in mode.
 func wtobFxEffects(mode identifierComparisonMode, c identifierWToBCase, builders ...wtobFxBuilder) identifierComparisonResult {
 	rules, errs := wtobFxRules(c, builders...)
 	header := http.Header{}
@@ -151,14 +141,11 @@ func wtobFxEffects(mode identifierComparisonMode, c identifierWToBCase, builders
 	return wtobFxCompare(mode, wtobFxNeutral(c.W.RequestEffects, nil), wtobFxNeutral(c.B.RequestEffects, header), rules, errs)
 }
 
-// wtobFxAnswers is the comparison of c's own two answers under the rules builders give c.
 func wtobFxAnswers(mode identifierComparisonMode, c identifierWToBCase, builders ...wtobFxBuilder) identifierComparisonResult {
 	rules, errs := wtobFxRules(c, builders...)
 	return wtobFxCompare(mode, c.W, c.B, rules, errs)
 }
 
-// wtobFxR4 is the comparison of an R4 observation's own tables, logs and probes under the rules
-// build gives c, in mode; the answers c holds choose the rules and are not compared.
 func wtobFxR4(mode identifierComparisonMode, c identifierWToBObservationCase, build wtobFxObservationBuilder) identifierComparisonResult {
 	var rules identifierWToBRules
 	var errs []string
@@ -190,7 +177,6 @@ func wtobFxExpect(t *testing.T, name string, pass bool, res identifierComparison
 	}
 }
 
-// wtobFxLogLine is a log line of one process.
 func wtobFxLogLine(level, msg string, attrs ...string) r4LogEntry {
 	out := r4LogEntry{Attrs: map[string]any{"level": level, "msg": msg}}
 	for i := 0; i+1 < len(attrs); i += 2 {
@@ -373,7 +359,6 @@ func wtobFxTestWB9c(t *testing.T) {
 	})
 }
 
-// wtobFxIssueEvent is an events row the window added for an issue event.
 func wtobFxIssueEvent(id, seq int64, issue, project, kind string, destinations ...string) r4TableRow {
 	after := map[string]any{"id": wtobFxNum(id), "issue_key": issue, "artifact_id": nil, "seq": wtobFxNum(seq), "type": kind,
 		"actor": map[string]any{"kind": "session", "id": "sess-a"}, "payload": map[string]any{"key": issue}, "notify": false}
@@ -418,8 +403,6 @@ func wtobFxTestWB10a(t *testing.T) {
 	wtobFxExpect(t, "the wrong project", false, wtobFxEffects(compareWToB, wrong, wtobWB10aAnswer))
 	unprojected := build([]r4TableRow{wtobFxIssueEvent(3, 1, issue, "", kind, keyOnly)}, []r4TableRow{wtobFxIssueEvent(3, 1, issue, "", kind, keyOnly, projectSubject)}, []map[string]any{owner}, []map[string]any{owner, copied})
 	wtobFxExpect(t, "a copy for an issue with no stored project", false, wtobFxEffects(compareWToB, unprojected, wtobWB10aAnswer))
-	// An issue the window created is in no snapshot before it; the window's own issues row names its
-	// project.
 	created := func(rowProject string) identifierWToBCase {
 		c := build([]r4TableRow{wtobFxIssueEvent(3, 1, issue, "", kind, keyOnly)}, []r4TableRow{wtobFxIssueEvent(3, 1, issue, "", kind, keyOnly, projectSubject)}, []map[string]any{owner}, []map[string]any{owner, copied})
 		for _, d := range []*identifierRequestEffectDelta{c.W.RequestEffects, c.B.RequestEffects} {
@@ -546,7 +529,6 @@ func wtobFxTestWB10c(t *testing.T) {
 	wtobFxExpect(t, "B lacking W's sessions call", false, wtobFxEffects(compareWToB, build(wtobFxInterestCall(keyOnly), wtobFxInterestCall(projectRead)), wtobWB10cAnswer))
 }
 
-// wtobFxRefused is a write W's scope gate refused and B handled, as WB-11b's tests vary it.
 type wtobFxRefused struct {
 	method, pattern, path string
 	credential            identifierCredentialKind
@@ -598,10 +580,6 @@ func wtobFxScopeRefusal() identifierObservedAnswer {
 		http.Header{"Www-Authenticate": {`Bearer error="insufficient_scope", scope="person"`}, "Content-Type": {"application/json"}}, nil, nil)
 }
 
-// wtobFxRename is a session's rename of document doc-1 W refused and B made: its artifact.renamed
-// event, the document's row advanced by it and the search row the search items worker wrote for
-// it, one publish of the event and its interests read. The write's own transaction is 800, the
-// outbox's statement 900 and the worker's 850.
 func wtobFxRenameCase() wtobFxRefused {
 	const docTopic = "notifications.dispatch.document.P.plan.artifact.renamed"
 	event := wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "artifact_id": "doc-1", "issue_key": nil, "project_key": "P",
@@ -627,7 +605,6 @@ func wtobFxRenameCase() wtobFxRefused {
 	}
 }
 
-// keyed is f sent under key k, with B's echo and the request_keys row B stores for it.
 func (f wtobFxRefused) keyed(headers map[string]any) wtobFxRefused {
 	f.key = "k"
 	f.bAnswer.Header = f.bAnswer.Header.Clone()
@@ -657,8 +634,6 @@ func wtobFxTestWB11b(t *testing.T) {
 		t.Helper()
 		wtobFxExpect(t, name, pass, wtobFxEffects(compareWToB, f.build(), wtobWB11bAnswer))
 	}
-	// named expects the list to fail c with an error that starts with want, each error named by its
-	// entry as identifierWToBRulesFor names it.
 	named := func(name, want string, c identifierWToBCase) {
 		t.Helper()
 		if _, errs := identifierWToBRulesFor(c); !slices.ContainsFunc(errs, func(e string) bool { return strings.HasPrefix(e, want) }) {
@@ -765,8 +740,6 @@ func wtobFxTestWB11b(t *testing.T) {
 		map[string]any{"kind": "session", "id": "sess-a"}))
 
 	t.Run("restore", func(t *testing.T) {
-		// B refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing (restoreArtifact,
-		// api/artifact_removal.go:24-38 at d00d0711).
 		restore := func(status int, body string, bTables map[string][]r4TableRow) wtobFxRefused {
 			return wtobFxRefused{
 				method: http.MethodPost, pattern: "/api/v1/artifacts/{id}/restores", path: "/api/v1/artifacts/doc-1/restores", credential: credPersonalPerson,
@@ -840,8 +813,6 @@ func wtobFxTestWB11b(t *testing.T) {
 					wtobFxInterestCall(keyOnly)},
 			}
 			f.bProbes = map[string]int64{"nats_stream_head": 1, "listener_requests": 3}
-			// The removal publishes subscription.removed alone; its request event goes unpublished
-			// (unsubscribeSession, api/subscribers.go:530-541 at B), so the case predicts the one.
 			f.fixture = identifierWToBFixture{Predicted: map[string]identifierWToBPrediction{"": wtobPredictEvents(wtobPredictedEventOf("subscription.removed"))}}
 			return f
 		}
@@ -897,9 +868,6 @@ func wtobFxTestWB11b(t *testing.T) {
 	})
 
 	t.Run("document-delete", func(t *testing.T) {
-		// Both builds declare the person scope on the route and remove only an untouched document,
-		// whole (removeArtifact, api/artifact_removal.go:106-242 at d00d0711): from each case's
-		// inputs both builds give one answer and one set of rows, so no entry applies.
 		const path = "/api/v1/artifacts/doc-1"
 		deletion := func(credential identifierCredentialKind, body string, answer identifierObservedAnswer, rows map[string][]r4TableRow) identifierWToBCase {
 			w, b := answer, answer
@@ -958,11 +926,6 @@ func wtobFxTestWB11b(t *testing.T) {
 			return map[string]any{"kind": "issue", "id": issue, "issue_key": issue, "event_id": wtobFxNum(eventID), "event_seq": wtobFxNum(seq),
 				"spec_artifact_id": "doc-1", "spec_version": wtobFxNum(specVersion), "search": search}
 		}
-		// accepted is the accept of suggestion c1 on doc-1, issue K-1's primary document, whose
-		// version 2, of the write's transaction 800, moves the issue's search and tasks_version and
-		// the rows the search index, the embedding queue, the keyword fill and the spec-vector pass
-		// derive from it; edit changes the issues row's after image, and snapshot is B's closing
-		// snapshot.
 		accepted := func(edit func(after map[string]any), snapshot map[string][]map[string]any) wtobFxRefused {
 			after := maps.Clone(before)
 			after["last_seq"], after["tasks_version"], after["search"] = wtobFxNum(4), wtobFxNum(2), derived
@@ -1030,8 +993,6 @@ func wtobFxTestWB11b(t *testing.T) {
 			return func(after map[string]any) { after[column] = value }
 		}
 		base := func() wtobFxRefused { return accepted(nil, primary(true, 1, 2)) }
-		// edited is f with the after image of its table's row key edited, or with row added where
-		// key names none.
 		edited := func(f wtobFxRefused, table, key string, edit func(after map[string]any), row ...r4TableRow) wtobFxRefused {
 			f.bTables = wtobFxClonedTables(f.bTables)
 			f.bTables[table] = append(f.bTables[table], row...)
@@ -1112,8 +1073,6 @@ func wtobFxTestWB11b(t *testing.T) {
 		keyword := func(event int64) r4TableRow {
 			return wtobFxRow("kind=comment,id=c1,event_seq=5", "added", nil, map[string]any{"kind": "comment", "id": "c1", "event_id": wtobFxNum(event), "event_seq": wtobFxNum(5)})
 		}
-		// The write's own transaction is 800 and the outbox's statement 900; the background rows
-		// carry their workers' transactions, which the window does not name.
 		accept := wtobFxRefused{
 			method: http.MethodPost, pattern: "/api/v1/comments/{id}/accept", path: "/api/v1/comments/c1/accept", credential: credSharedAgent,
 			body:    `{"actor":{"kind":"session","id":"sess-a"}}`,
@@ -1347,8 +1306,6 @@ func wtobFxTestWB14c(t *testing.T) {
 		"artifact_versions": {wtobFxRow("artifact_id="+doc+",number=1", "deleted", map[string]any{"artifact_id": doc, "number": wtobFxNum(1)}, nil)},
 		"events":            {wtobFxRow("id=7", "added", nil, map[string]any{"id": wtobFxNum(7), "artifact_id": doc, "type": "artifact.removed", "actor": person})},
 	}
-	// removal is a person's delete of an untouched document both builds accept, whose B window holds
-	// W's rows and extra beside them.
 	removal := func(extra map[string][]r4TableRow) identifierWToBCase {
 		w, b := wtobFxClonedTables(removed), wtobFxClonedTables(removed)
 		for table, rows := range extra {
@@ -1440,7 +1397,6 @@ func wtobFxTestWB15DeliveryRetry(t *testing.T) {
 	const session, wEvent, wEvent2 = "sess-a", "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
 	receiptSubject := contracts.LegacyDispatchIssueSubject("K-1", "message.delivery")
 	receipt := wtobFxOutboxNote(1, 9, receiptSubject, receiptSubject, `{"id":9,"type":"message.delivery"}`)
-	// B's window opens at stream head 40, so its one notification is sequence 41.
 	bReceipt := wtobFxOutboxNote(41, 9, receiptSubject, receiptSubject, `{"id":9,"type":"message.delivery"}`)
 	wWake := func(seq int64, event, kind, target string) map[string]any {
 		return wtobFxNote(seq, bus.LegionWakeTopic, map[string]any{"event_id": event, "source": "listener", "source_event_id": event, "topic": bus.LegionWakeTopic,
@@ -1639,8 +1595,6 @@ func wtobFxTestWB18(t *testing.T) {
 	expect("text_tree_builds/B's own build at version 10", true, build1(own, wtobFxNum(10)))
 	wtobFxExpect(t, "text_tree_builds/the same rules in B-to-H", false, wtobFxEffects(compareBToH, build(build1(own, wtobFxNum(10))), wtobWB18Answer))
 	expect("text_tree_builds/a commit nothing announced", false, build1("cccc", nil))
-	// A window's announcement names its side's own build (identifierWToBBuildColumns), so another
-	// build reaches recordUnknownBuilds through a live process row of that build.
 	unknown := build1("cccc", nil)
 	unknown["server_processes"] = []r4TableRow{wtobFxRow("instance=p2", "added", nil, map[string]any{"instance": "p2", "commit": "cccc"})}
 	expect("text_tree_builds/a commit a live process of the window runs, with no version", true, unknown)
@@ -1733,8 +1687,6 @@ func wtobFxTestWB19(t *testing.T) {
 	wtobFxExpect(t, "renderer_version 9 to 10, B's before #9919", false, wtobFxEffects(compareWToB, versions(10, "x"), wtobWB19Answer))
 	wtobFxExpect(t, "renderer_version 9 to 11", false, wtobFxEffects(compareWToB, versions(11, "x"), wtobWB19Answer))
 	wtobFxExpect(t, "a version row that differs beyond renderer_version", false, wtobFxEffects(compareWToB, versions(12, "y"), wtobWB19Answer))
-	// A version row each build wrote before the window, which the window then deleted, holds its own
-	// build's stamp in its before image.
 	removed := func(renderer int64, extra string) r4TableRow {
 		return wtobFxRow("artifact_id=doc-1,number=1", "deleted", map[string]any{"artifact_id": "doc-1", "number": wtobFxNum(1), "renderer_version": wtobFxNum(renderer), "body": extra}, nil)
 	}
@@ -1750,8 +1702,6 @@ func wtobFxTestWB19(t *testing.T) {
 	}
 	wtobFxExpect(t, "a text tree keyed by version 8 on W and 10 on B", true, wtobFxEffects(compareWToB, trees("t"), wtobWB19Answer))
 	wtobFxExpect(t, "a text tree whose content differs beyond its version", false, wtobFxEffects(compareWToB, trees("u"), wtobWB19Answer))
-	// Two trees alike but for their bytes, which nothing orders, pair only by their key across the
-	// version, as each side's own rows of one render do.
 	sum := func(b byte) string { return `\x` + strings.Repeat(fmt.Sprintf("%02x", b), 32) }
 	stored := func(v int64, digest byte, created time.Time) r4TableRow {
 		return wtobFxRow(fmt.Sprintf("sum=%s,mode=0,version=%d", sum(digest), v), "added", nil, map[string]any{

@@ -21,9 +21,6 @@ func TestEveryKeyedInventoryRouteHasALoneCRRule(t *testing.T) {
 		switch entry.Class {
 		case classRefuses:
 		case classCompat, classReads, classUnreadAtBase:
-			// The keyed layer has no lone-CR refusal of these to make before it claims a key: a compat
-			// form meets the refusal it met before, a read takes no key, and the base build no longer
-			// reads an unread-at-base entry's field.
 			continue
 		default:
 			t.Errorf("%s: class %q is one this test does not read", entry.named(), entry.Class)
@@ -59,31 +56,16 @@ func TestEveryLoneCRRuleNamesAMountedRoute(t *testing.T) {
 	}
 }
 
-// sharedLoneCRRules are the rules of keyedLoneCRRules that a route of a version other than /api/v1
-// may carry too, each with the reason it reads the request as that route's own version does. Such
-// a route is one the decoder reads (apiRoute.decoded), whose query layer runs before the keyed
-// layer runs the rule, or a test hook: R4 binds no test hook (apiRoute.v2Bound), one is mounted
-// only with Deps.TestHooksEnabled (routeDecl.TestHook), and rawQueryReaders' entry for
-// requestSessionSent names it among the routes whose raw query that function reads.
 var sharedLoneCRRules = map[string]string{
 	"api.loneCRActQueryRule": "it reads the acting session through requestSessionSent, which reads a route's decoded " +
 		"query where the decoder reads it and the raw query only where it does not",
 }
 
-// loneCRRuleName names the function a lone-CR rule runs, as runtime names it after the module's
-// path: api.<function>, and for a rule a constructor returns, the function literal under the
-// constructor's name (api.loneCRV1UploadRule.func1).
 func loneCRRuleName(rule loneCRRule) string {
 	name := runtime.FuncForPC(reflect.ValueOf(rule).Pointer()).Name()
 	return name[strings.LastIndex(name, "/")+1:]
 }
 
-// loneCRRuleReaches names each route of routes that is no /api/v1 route and carries, as the rule
-// the keyed layer runs before it claims a key (LoneCRs), a rule of keyedLoneCRRules that
-// sharedLoneCRRules does not admit, or one it admits on a route that the decoder does not read
-// and that is no test hook. A test hook is a mount testHookRoutes makes of a declaration whose
-// TestHook is set, at the /api/v2/_test path it gives it; no routeRow's mount is one. A rule is
-// told by the code it runs, so the rules one constructor returns are one rule.
 func loneCRRuleReaches(routes []apiRoute) []string {
 	v1Only, shared := map[uintptr]string{}, map[uintptr]string{}
 	for _, rule := range keyedLoneCRRules {
@@ -153,7 +135,6 @@ func TestAKeyedLoneCRRuleOfV1ReachesNoOtherVersion(t *testing.T) {
 	}
 
 	t.Run("a v2 copy of a v1 upload route", func(t *testing.T) {
-		// Copied as testHookRoutes copies a hook's /api/v1 route to its /api/v2 path.
 		copied := mounted(t, apiV1, http.MethodPost, "/api/v1/issues/{key}/artifacts")
 		copied.Version = apiV2
 		copied.Pattern = "/api/v2/issues/{key}/artifacts"

@@ -38,12 +38,7 @@ func (g *gatedProjectMark) ProjectMark(ctx context.Context, artifactID, markID s
 	return g.API.ProjectMark(ctx, artifactID, markID, record, actor)
 }
 
-// A close committed while a write waited for the issue's owner lock refuses that write: it reads
-// the issue in the statement after the lock, whose snapshot holds the close. Read in the lock's
-// own statement, the issue would be the row as it stood before the wait, and the write would land
-// on a closed issue. The write is an ask, one of the writes a closed issue refuses
 // (refuseClosed, refusedWhenClosed): a comment and a message it takes, so neither would say
-// whether the close was seen.
 func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
@@ -86,10 +81,6 @@ func TestACloseCommittedWhileAWriterWaitsOnTheOwnerLockIsRefused(t *testing.T) {
 	assertUnchanged(t, "an ask refused for a close it waited out", before, after)
 }
 
-// A person marking a thread read while a session's reply to it is in its read phase waits for that
-// reply: the mark takes the thread owner's lock, which the reply holds from before its first read
-// to its commit. Both succeed, neither is refused as a deadlock, and the mark, made after the
-// reply was written, leaves the thread read.
 func TestAThreadReadWaitsForAWritersReadPhase(t *testing.T) {
 	t.Parallel()
 	gate := &gatedProjectMark{entered: make(chan struct{}), release: make(chan struct{})}
@@ -183,10 +174,6 @@ func awaitNoTransactionIDHolder(t *testing.T, database *store.Store) {
 	})
 }
 
-// Two anchored comments on one spec still run one at a time, and the second waits for the first
-// holding no transaction id, so a transaction waiting its turn holds back no live update capped by
-// the event horizon. Both land, their events in the order they arrived and the issue's sequence
-// without a gap.
 func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 	t.Parallel()
 	gate := &gatedMarkQuote{entered: make(chan struct{}), release: make(chan struct{})}
@@ -280,11 +267,6 @@ func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 	}
 }
 
-// Two PATCHes of one issue that each add a label serialize on the issue's owner lock, the point
-// that replaced the issue row's `for no key update` in their read phase. Adding a label reads the
-// issue's labels and writes the union back, so two PATCHes that read the same labels would drop
-// one another's label. Both wait for the lock's holder with no transaction id, then each reads
-// what the one before it committed: both labels land, and the issue's sequence has no gap.
 func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -354,10 +336,6 @@ func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T
 	}
 }
 
-// A write whose write phase fails part way answers what that failure answers and leaves nothing:
-// no row of its own, no document update in the room or the store, no event. Accepting a suggestion
-// queues the document's replacement first and its events last, so a failure anywhere in between
-// shows in every one of them.
 func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 	t.Parallel()
 	suggest := func(t *testing.T, handler http.Handler) (issueKey, artifactID, commentID string) {

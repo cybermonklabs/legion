@@ -279,8 +279,6 @@ func requireAbsent(t *testing.T, names ...string) {
 	}
 }
 
-// A store that holds JetStream data passes the gate at once, with no release file: the gate names
-// the file it found, leaves the store as it was and makes no release file.
 func TestAStoreThatHoldsDataPassesAtOnceAndIsLeftAsItWas(t *testing.T) {
 	t.Parallel()
 	eachShell(t, func(t *testing.T, sh []string) {
@@ -296,7 +294,6 @@ func TestAStoreThatHoldsDataPassesAtOnceAndIsLeftAsItWas(t *testing.T) {
 	})
 }
 
-// An empty store waits for a nonblank release, reports its source and ID, and leaves the store intact.
 func TestAnEmptyStoreWaitsForARelease(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -341,8 +338,6 @@ func TestAnEmptyStoreWaitsForARelease(t *testing.T) {
 	}
 }
 
-// A release file that holds a recovery id when the gate starts passes an empty store at once, with
-// no line that it waits; where both release files hold one, the gate takes the pod's.
 func TestAReleaseGivenBeforeTheStartPassesAtOnceThePodsFirst(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -380,8 +375,6 @@ func TestAReleaseGivenBeforeTheStartPassesAtOnceThePodsFirst(t *testing.T) {
 	}
 }
 
-// The gate refuses to run without each of its four arguments, given empty or not given, and with a
-// fifth: it names what is wrong and its usage, ends with status 2 at once and makes nothing.
 func TestTheGateRefusesAMissingOrExtraArgument(t *testing.T) {
 	t.Parallel()
 	eachShell(t, func(t *testing.T, sh []string) {

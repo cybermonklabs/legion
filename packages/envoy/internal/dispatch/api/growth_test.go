@@ -26,20 +26,6 @@ func roomForOneAnswer() string {
 	return strings.Repeat("word ", (pmdoc.MaxDocumentBytes-contracts.DispatchEventBodyMax-2*answerRoomHeadroom)/len("word "))
 }
 
-// Writes add up, so a write may not leave a document's markdown past what one upload may hold, by
-// an upload's own measures - 1 MiB, and 65,536 elements as an upload's parse counts them - and
-// bigger than it was. Inserts each well within both are refused with 413 CAP_EXCEEDED, saying what
-// to do, once the document would pass either, whatever makes it grow: prose and a code block's text
-// by their bytes, `)_`, headings, hard breaks, list items and table rows by their elements. The
-// document still reads, its text and its blocks, and whatever the inserts left uploads back from its
-// own text. Without the bound, thirty-two 900 KB inserts of prose grew one document to 29.5 MB, and
-// four to six `)_` inserts or eighteen of headings left one the server could no longer load: the
-// next insert answered 500, and its reads 503.
-//
-// Each document is created holding all but the last two of the inserts that reach the bound, so the
-// test makes only the two that show writes adding up: the first still fits beside the text before
-// it, and the second, no bigger, passes the bound only with the first. Each insert costs time in the
-// size of the whole document, and making the earlier ones one at a time took most of a minute.
 func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	tableSpec := "| a | b |\n| - | - |\n| A10 | b |\n"
@@ -84,12 +70,10 @@ func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 			if refused == 1 {
 				t.Fatalf("the first insert was refused, want it taken: the document was made to have room for one more insert, so the second shows writes adding up")
 			}
-			for _, read := range []string{"/text", "/blocks"} {
-				if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+read, nil, "alice"); response.Code != http.StatusOK {
-					t.Fatalf("%s after insert %d was refused: status=%d body=%.300s, want 200", read, refused, response.Code, response.Body.String())
-				}
-			}
 			text := documentMarkdown(t, handler, issue.PrimaryArtifactID)
+			if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"); response.Code != http.StatusOK {
+				t.Fatalf("/blocks after insert %d was refused: status=%d body=%.300s, want 200", refused, response.Code, response.Body.String())
+			}
 			uploaded := multipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "spec.md", "precondition": uploadBaseField(t, handler, issue.PrimaryArtifactID)}, "spec.md", "text/markdown", []byte(text), "alice")
 			if uploaded.Code != http.StatusCreated {
 				t.Fatalf("upload of the document's own %d-byte text: status=%d body=%.500s, want 201", len(text), uploaded.Code, uploaded.Body.String())
@@ -98,9 +82,6 @@ func TestRepeatedInsertsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T
 	}
 }
 
-// A new document is measured as an upload is: front matter, which an upload's parse does not
-// count, beside 16,384 headings, which weigh the 65,536 elements one document may hold, is a spec
-// the server takes.
 func TestASpecOfFrontMatterAndTheMostHeadingsIsTaken(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -110,11 +91,6 @@ func TestASpecOfFrontMatterAndTheMostHeadingsIsTaken(t *testing.T) {
 	}
 }
 
-// A new document is stored as its rendering, which can run longer than the markdown sent - the
-// renderer writes a blank line between two headings - so the rendering is measured as well: one
-// upload of exactly 1 MiB of 16,384 headings, which would be stored as 1,064,959 bytes, is refused
-// with 413 CAP_EXCEEDED naming the cap and creates nothing, where the same headings two bytes
-// shorter, whose rendering fits, are stored.
 func TestANewDocumentWhoseRenderingPassesTheCapIsRefused(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -139,9 +115,6 @@ func TestANewDocumentWhoseRenderingPassesTheCapIsRefused(t *testing.T) {
 	}
 }
 
-// An accepted suggestion adds the caller's text as an edit does: on a document that weighs what one
-// document may hold, an accept that would make it heavier is refused with 413 CAP_EXCEEDED, saying
-// to shorten the change, and the document keeps its text.
 func TestAnAcceptCannotGrowADocumentPastWhatOneDocumentMayHold(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -165,12 +138,6 @@ func TestAnAcceptCannotGrowADocumentPastWhatOneDocumentMayHold(t *testing.T) {
 	}
 }
 
-// An ask's text is written into its block, so it is caller text in the document as an edit's is,
-// and editing the asks of one document cannot grow it past what one upload may hold either:
-// through this route thirty-two option descriptions of 900 KB grew one document to 28.8 MB, on
-// which a one-word edit then took the server past the production task's 1,024 MiB. The edit that
-// would pass the bound is refused with 413 CAP_EXCEEDED, saying what to do; the ask keeps its text
-// and stays open, and the document still reads.
 func TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	prose := strings.Repeat("word ", (contracts.DispatchEventBodyMax-len("Question 0?")-len("A"))/len("word "))
@@ -212,17 +179,7 @@ func TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	}
 }
 
-// An ask's question and options are plain text the server makes into nodes, renders escaped and
-// reads back, so they are bounded before any of that: a description that would weigh more
-// elements than one write may make is refused before it is rendered, and the refusal allocates a
-// fraction of what rendering it took. A 920 KB description of `)_` held 417 MiB before its edit
-// was weighed, 400 KB of it was taken, and one of 330,000 lines did not finish its edit in
-// twenty minutes. The ask's whole wording now holds at most contracts.DispatchEventBodyMax
-// units, which refuses each of these sooner and as cheaply, naming the field. A description at
-// that bound is taken.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc) around its request, which every goroutine's allocations move.
@@ -260,16 +217,6 @@ func TestAnAsksTextIsWeighedBeforeItIsRendered(t *testing.T) {
 	}
 }
 
-// An answer is held on its ask's node, and the answer itself - its
-// words, and the options it selects, whose labels are the asker's text and render escaped, a `>`
-// as seven bytes - is caller text. The text an agent reads, and uploads back, holds no answer: it
-// answers each beside the markdown, in its asks member (docs.TextWithAsks), whole, so an answer to
-// a document with no room for it is taken and kept whole, and the text stays within what one
-// upload may hold. Before: one choice of a 1,000,000-character option took a 1 MB document to
-// 8 MB, and an answer of 900 KB to a document with no room for it was refused and recorded
-// nowhere.
-// The two cases run beside each other: each has a server and a database of its own
-// (blockAskHandler), so neither reads what the other writes.
 func TestAnAnswerTheDocumentHasNoRoomForIsKeptWholeOnItsAskAndBesideTheText(t *testing.T) {
 	t.Parallel()
 	t.Run("words", func(t *testing.T) {
@@ -337,11 +284,6 @@ func TestAnAnswerTheDocumentHasNoRoomForIsKeptWholeOnItsAskAndBesideTheText(t *t
 	})
 }
 
-// A document uploaded whole is held to the same bound on a decision's wording as the ask routes
-// hold one to, so no spec carries in a decision nobody may answer: a spec whose block's question
-// and options total one unit past contracts.DispatchEventBodyMax is refused 400
-// INVALID_ASK_BLOCK naming the block, and no issue is written; the same spec at the bound is
-// taken, and it is the project's first issue.
 func TestAnUploadedDecisionBlockIsHeldToTheSameBoundAsAnAskRoute(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
@@ -417,18 +359,6 @@ func literalRequest(t *testing.T, handler http.Handler, method, target string, b
 	return response
 }
 
-// A suggestion's replacement and a comment's text live in the document's margin, which every load
-// of the document builds, so they are weighed as the document is: a comment's record holds at
-// most 256 KiB of text and the margin 1 MiB, and a comment that would pass either is refused with
-// 413 CAP_EXCEEDED naming the limit and both sizes, with the document as it was. Ordinary use -
-// dozens of comments, suggestions and replies of everyday length - is taken whole. Without the
-// bound, thirty-two suggestions of 900 KB were taken and one cold websocket load of their document
-// took 296 MiB.
-//
-// The refusals and ordinary use run beside each other on the one server, each on an issue of a
-// project of its own. Neither reads the other's issue or anything over the whole server - the
-// near-copy gate each create passes weighs it against its own project's issues alone - so neither
-// can see what the other writes.
 func TestSuggestionsCannotGrowADocumentsMarginPastWhatItMayHold(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -511,11 +441,6 @@ func refusedTooLarge(t *testing.T, response *httptest.ResponseRecorder) bool {
 	return body.Code == "CAP_EXCEEDED" && strings.HasPrefix(body.Error, "document too large to store: ")
 }
 
-// An anchor mark carries the id of whoever anchored it, which no rendering carries and every load of
-// the document builds, and an ask's anchor has no margin record to weigh it: thirty asks anchored
-// by a session whose id is 200 KB were each taken, leaving a 210-byte rendering over six megabytes
-// of live document. The marks on a document's text carry at most 1 MiB, so the anchor that would
-// pass it is refused with 413 CAP_EXCEEDED saying so, and the document still reads.
 func TestAnchorMarksCannotGrowALiveDocumentPastWhatItsMarksMayCarry(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)

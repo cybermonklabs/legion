@@ -546,8 +546,7 @@ func (c *actorRowCase) buildAskStateV2(state string) identifierBuiltRequest {
 		path:    "/api/v2/asks/" + askID + "/state",
 		body:    map[string]any{"state": state, "reason": "Settled.", "actor": c.actorMap()},
 		sources: actorRowAskSources,
-		// Either arm writes ask.resolved (api/ask_transitions.go:360 at d00d0711).
-		seeds: c.askSeeds("ask.resolved", c.seedActorID(), false),
+		seeds:   c.askSeeds("ask.resolved", c.seedActorID(), false),
 	})
 }
 
@@ -563,7 +562,6 @@ func (c *actorRowCase) buildIssueAskCreate(prefix string) identifierBuiltRequest
 
 func (c *actorRowCase) buildArtifactAskCreate(prefix string) identifierBuiltRequest {
 	doc := c.seedProjectDoc(c.docName("ask"))
-	// A document's ask is asked of its project's default assignee (inbox/inboxsql/asks.go:97).
 	seeds := c.recipientSeeds(false, "ask.opened")
 	seeds.AskFollowers, seeds.AskPerson = []string{c.actorID}, idRefPersonEmail
 	return c.built(actorRowReq{
@@ -630,7 +628,6 @@ func (c *actorRowCase) buildMessageDelete(prefix string) identifierBuiltRequest 
 func (c *actorRowCase) buildCommentBodyPutV2() identifierBuiltRequest {
 	issue := c.seedIssue()
 	id := c.seedComment(issue.Key, true)
-	// comment.edited and its notifications carry the comment as stored, its created_at included.
 	c.recordSeedTime("comments.created_at", c.seedRowTime(`SELECT created_at FROM comments WHERE id = $1::uuid`, id))
 	read := c.seedCall(http.MethodGet, "/api/v2/comments/"+id+"/body", nil, credSharedAgent, http.StatusOK)
 	etag := read.header.Get("ETag")
@@ -753,9 +750,6 @@ func (c *actorRowCase) buildMessageDelivery(prefix string) identifierBuiltReques
 	}))
 }
 
-// deliveryOwnerActor is the clean session that owns attempt 1 for the ordinary form; every other
-// form names this form's actor, which cannot own a delivery (model.ParseRoute), so W and B refuse
-// it 403 (ACCEPT_FORBIDDEN or REPLY_FORBIDDEN) or, for a lone CR alone, 400 ACTOR_KIND.
 func (c *actorRowCase) deliveryOwnerActor() map[string]string {
 	if c.form == "ordinary" {
 		return actorRowSession(actorRowOtherSession)
@@ -850,8 +844,6 @@ func (c *actorRowCase) buildIssueSubscriberDelete(prefix string, ownSession bool
 	if ownSession && c.form == "ordinary" {
 		c.registerListenerSession(pathSession, []string{"notifications.dispatch.issue." + issue.Key + ".>"})
 	}
-	// The removal's answer names its subscription.removed (api/subscribers.go:448 at d00d0711),
-	// the case's session's event, which notifies no one (recipientSeeds).
 	r := actorRowReq{
 		path:    prefix + "/issues/" + issue.Key + "/subscribers/" + url.PathEscape(pathSession),
 		body:    map[string]any{"actor": c.actorMap()},
@@ -903,21 +895,8 @@ func (c *actorRowCase) verifySubscriberEvent() func(*testing.T, *identifierRoleS
 	}
 }
 
-// actorRowRemovalStates are the states an own-session removal of a lone-CR session can meet: none
-// of the session's interest and nothing pending, an interest the listener answers from its cache or
-// record, and a removal still pending. Each
-// can answer differently, so a case records the one it ran in rather than standing for all three.
 var actorRowRemovalStates = []string{"cold", "listener-answered", "pending-removal"}
 
-// ownSessionRemoval builds the removal of the session the body names, a row no W or B form is
-// accepted on: W has no admission arm for this credential and the row has no
-// replacement control, so a warning write reaching its stored check is a defect. For a lone-CR
-// form it logs once the case has run what the stack did, as flags and counts that carry no
-// protected value: the removal's status and refusal code, which for a control form on W and B is
-// the baseline the missing accepted control leaves; the removal state the request ran in and the
-// states it did not; each listener call's method, whether its path holds a CR, and its status;
-// the DELETE, warning and error log lines; each subscription event and whether its actor is the
-// one sent; the request-key rows, and the row of the case's own key where the request was keyed.
 func (c *actorRowCase) ownSessionRemoval(r actorRowReq, target, pathSession string) identifierBuiltRequest {
 	id := c.entry.ID
 	r.stored = func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
@@ -929,8 +908,6 @@ func (c *actorRowCase) ownSessionRemoval(r actorRowReq, target, pathSession stri
 		return built
 	}
 	t, stack, form, wantActor, key, control := c.t, c.stack, c.form, c.actorID, built.IdempotencyKey, c.isControlForm()
-	// No harness hook hands a builder W's not-applicable answer or B's control answer, so the
-	// removal's answer is read off the stack's client for the length of the case.
 	client := stack.DirectHTTP
 	prevTransport := client.Transport
 	tee := &actorRowAnswerTee{next: prevTransport, method: built.Method, path: built.Path}
@@ -1025,8 +1002,6 @@ func (c *actorRowCase) ownSessionRemoval(r actorRowReq, target, pathSession stri
 	return built
 }
 
-// actorRowPendingRemovals counts the removals of session from target that are requested and not
-// completed, as the removal itself reads them (subscribers.go pendingSubscriptionRemoval).
 func actorRowPendingRemovals(t *testing.T, stack *identifierRoleStack, target, session string) int {
 	t.Helper()
 	var n int
@@ -1045,8 +1020,6 @@ func actorRowPendingRemovals(t *testing.T, stack *identifierRoleStack, target, s
 	return n
 }
 
-// actorRowKeyRow reads the request_keys rows of key: how many there are, and the stored status and
-// refusal code of the last one read.
 func actorRowKeyRow(t *testing.T, stack *identifierRoleStack, key string) (n, status int, code string) {
 	t.Helper()
 	rows, err := stack.Pool.Query(context.Background(), `SELECT status, response FROM request_keys WHERE idempotency_key = $1`, key)
@@ -1072,8 +1045,6 @@ func actorRowKeyRow(t *testing.T, stack *identifierRoleStack, key string) (n, st
 	return n, status, code
 }
 
-// actorRowAnswerTee passes every request to next and keeps the status and refusal code of the one
-// answer to method and path, handing the caller the same body bytes it read.
 type actorRowAnswerTee struct {
 	next         http.RoundTripper
 	method, path string
@@ -1099,16 +1070,6 @@ func (a *actorRowAnswerTee) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	return resp, nil
 }
-
-// The qualified own-session subscriber controls cover the own-session arm of the
-// four subscriber DELETEs, for a non-browser bearer that proves no session with and without the
-// person scope, on W, B and H stacks of their own. No build accepts and stores a lone-CR form of this
-// arm, so B's later native listener refusal is the failure control: H's field-refusal and no-effect
-// assertions run against B, and each boundary the section names must fail there on its own. The
-// guard-removal mutant this family kills is H without the actor.id lone-CR refusal in
-// bearerSessionActor's unbound branch (server.go:2559, where main only warns), which subscriptionRemover
-// reaches through sessionOrPersonActor (subscribers.go:302, ask_followers.go:153): its fresh H case
-// then reads the listener and answers 404.
 
 const (
 	actorOwnSessRoleW = "W-own-session"
@@ -1139,10 +1100,6 @@ var actorOwnSessRoutes = []actorOwnSessRoute{
 	{entryID: "r01-delete-api-v2-artifacts-id-subscribers-session-id-actor-id-own-session", name: "v2-artifacts", v2: true, artifact: true},
 }
 
-// actorOwnSessCreds are the two non-browser bearers that prove no session and reach B's own-session
-// arm when the raw body and path sessions match: the shared agent token holds no person scope, the
-// personal token holds it, and on B neither takes the person fallback because the own-session case
-// is answered first (subscribers.go:303 at B).
 var actorOwnSessCreds = []struct {
 	name string
 	cred identifierCredentialKind
@@ -1221,11 +1178,6 @@ func runActorOwnSessCase(
 	actorCompareSteps(t, h, "own-session-subscriber-controls/"+rt.name+"/"+credName, append(append([]string(nil), ordinarySteps...), "lf", "crlf"), w, b, hs, observed)
 }
 
-// actorOwnSessDrive runs one route and credential on one stack: the ordinary own-session removals
-// (on v2 also a keyed first removal and its same-key replay), the LF and CRLF spellings of
-// lineBase, then each lone-CR form of loneBase, unkeyed and, on v2, under a fresh key. The ordinary
-// keyed removal runs first, so the lone-CR cases meet request-key records they must leave
-// unchanged. The two bases differ, so no accepted spelling holds a lone-CR form's side token.
 func actorOwnSessDrive(
 	t *testing.T,
 	h *identifierRefusalsHarness,
@@ -1351,10 +1303,6 @@ func actorOwnSessDrive(
 	return obs
 }
 
-// actorOwnSessLoneCR sends one lone-CR removal and judges it by its stack. On H every field-refusal
-// and no-effect assertion must hold. On B the same assertions run, and the ones the section names
-// must each fail on their own against B's native listener refusal; W's answer is recorded as its
-// historical path.
 func actorOwnSessLoneCR(t *testing.T, kind string, stack *identifierRoleStack, label string, req identifierBuiltRequest, target, val, key string, extra []string) {
 	t.Helper()
 	preKeys := actorReplyReadKeyRows(t, stack)
@@ -1456,10 +1404,6 @@ type actorOwnSessCheck struct {
 	detail string
 }
 
-// actorOwnSessHChecks is H's complete field-refusal and no-effect assertion of a fresh lone-CR
-// removal, each boundary its own check so that one failing cannot stand for another: the listener
-// Interest read and the key layer are judged apart from the status, and the request-key tables
-// apart from every other table.
 func actorOwnSessHChecks(
 	label string,
 	req identifierBuiltRequest,
@@ -1548,14 +1492,6 @@ func actorOwnSessCheckOK(checks []actorOwnSessCheck, name string) bool {
 	return false
 }
 
-// actorOwnSessStateProvenance tries to reach, through the native listener alone, the two removal
-// states besides the cold one: an interest the listener answers for the lone-CR session, and a
-// removal of it left pending. A state no native path reaches is never built with SQL or a cache
-// row; its record carries the source bound that actorOwnSessCachedBound and actorOwnSessPendingBound
-// state, and a state the run does
-// produce contradicts that bound and fails. Only the v1 issue route is driven: all four routes read
-// the session's interest through the same call (unsubscribeSession, subscribers.go:491 at B, :480
-// at H), so one listener's answer bounds them all.
 func actorOwnSessStateProvenance(t *testing.T, h *identifierRefusalsHarness, entry identifierInventoryEntry, stack *identifierRoleStack, form string) {
 	t.Helper()
 	seq := h.caseCounter.Add(1)
@@ -1630,8 +1566,6 @@ func actorOwnSessStateProvenance(t *testing.T, h *identifierRefusalsHarness, ent
 	}
 }
 
-// The source bound on the two unreached own-session states, at B d00d0711 with the matching W
-// 6cece6d2 lines.
 const (
 	actorOwnSessCachedBound = "unsubscribeSession reads the interest of the untrimmed path session (internal/dispatch/api/subscribers.go:490-491 at B, :381 at W) " +
 		"through the listener's adminInterestsHandler, which reads the path id untrimmed (cmd/listener/api.go:1576,1640 at B; :2428,2470 at W), " +
@@ -1687,11 +1621,6 @@ func actorOwnSessBuild(
 	return req
 }
 
-// actorOwnSessStepPrediction is the write_recipients B gives step, an ordinary own-session removal
-// of session: it appends subscription.remove_requested, then subscription.removed, which alone its
-// answer names (api/subscribers.go:448,531 at d00d0711). That is the body session's own event,
-// which routes to no one (identifierSelectRouted). The replay appends no event and takes the
-// audience of the step it repeats (actorCompareRepeat), so it has none of its own: nil.
 func actorOwnSessStepPrediction(step, session string, artifact bool) (*identifierWToBPrediction, error) {
 	if step == "replay" {
 		return nil, nil
@@ -1787,8 +1716,6 @@ func TestIdentifierOwnSessionRemovalPredictsBsAudience(t *testing.T) {
 	})
 }
 
-// actorOwnSessEvents reads the subscription events of session on target, as kinds and flags that
-// carry no protected value, and counts the removals recorded as made by the body session itself.
 func actorOwnSessEvents(t *testing.T, stack *identifierRoleStack, target, session string) (removedSelf int, summary string) {
 	t.Helper()
 	rows, err := stack.Pool.Query(context.Background(), `
@@ -1835,8 +1762,6 @@ func actorOwnSessCallsSince(stack *identifierRoleStack, start int) []listenerPro
 	return append([]listenerProxyCall(nil), lp.calls[start:]...)
 }
 
-// actorOwnSessInterest counts the listener Interest reads among calls and gives the first one's
-// status, 0 where none was made.
 func actorOwnSessInterest(calls []listenerProxyCall) (reads, firstStatus int) {
 	for _, call := range calls {
 		if call.Method == http.MethodGet && strings.HasPrefix(call.Path, "/v1/interests/") {

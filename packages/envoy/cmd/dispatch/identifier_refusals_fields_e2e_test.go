@@ -49,7 +49,6 @@ func init() {
 		)
 	}
 
-	// issue-labels-create-v1 is registered by the core reference builder.
 	registerIdentifierWritingBuilder(
 		"issue-labels-create-v2",
 		identifierEntryKey{Method: http.MethodPost, Pattern: "/api/v2/issues", Field: "labels[]", Branch: "default"},
@@ -221,9 +220,6 @@ func fieldRowBuildFollowerPath(t *testing.T, env *identifierCaseEnv, entry ident
 	}
 	if entry.Version == 1 && !fieldRowV1AwaitsV2(entry.Method, entry.Pattern) &&
 		slices.ContainsFunc(entry.Compat, func(c identifierInventoryCompat) bool { return c.Form == form }) {
-		// A v1 refusal whose path value holds a lone CR answers the route's unfilled successor Link
-		// (api/v1_successor.go successorWriter, unfilledFor) where B fills it with the value. A route
-		// that awaits its /api/v2 route names no successor, so B and H both link GET /api/v2.
 		req.R4Permissions = append(req.R4Permissions, identifierR4TransformPermission("header:Link", r4PermittedTransform{
 			RuleID: "R4/unfilled-successor-link", Kind: r4TransformUnfilledSuccessorLink,
 			Expected: `</api/v2>; rel="successor-version"; title="` + entry.Method + " " + strings.Replace(entry.Pattern, "/api/v1/", "/api/v2/", 1) + `"`,
@@ -265,11 +261,6 @@ func fieldRowBuildFollowerPath(t *testing.T, env *identifierCaseEnv, entry ident
 	return req
 }
 
-// fieldRowFollowerSeeds is the recipient seeds of a v2 ask follow or unfollow of trimmed, the path
-// value as B trims it: a person's event, which notifies (events.Broker.Notify, events/broker.go:661-673
-// at d00d0711), on an issue the case made with no route and no claim, whose author route names the
-// session the write added or removed, and no other rule reaches anyone (addAuthorRoutes,
-// outbox/publisher.go:1988-2083). Nil for a comment thread's follow and for v1.
 func fieldRowFollowerSeeds(entry identifierInventoryEntry, trimmed string) *identifierRecipientSeeds {
 	if entry.Version != 2 || strings.Contains(entry.Pattern, "/comments/") {
 		return nil
@@ -326,10 +317,6 @@ func TestIdentifierFieldRowFollowerSeedsPredictBsRecipients(t *testing.T) {
 	}
 }
 
-// fieldRowAwaitingV2 is the /api/v1 routes that name no Successor, since their /api/v2 route has
-// not landed: v1-awaiting-v2-routes.txt at 298a7f84, a file main removed with its test
-// (67919bf4c8). identifierParseV1Routes refuses a route file that names no Successor and is not
-// here, so a route added or answered at /api/v2 later fails by name.
 var fieldRowAwaitingV2 = map[string]bool{
 	"GET /api/v1/artifacts/{id}/spec-form":                         true,
 	"PUT /api/v1/asks/{id}/agreement":                              true,
@@ -688,7 +675,6 @@ func fieldRowBuildArtifactRename(t *testing.T, env *identifierCaseEnv, entry ide
 	if err != nil {
 		t.Fatal(err)
 	}
-	// artifact_rename checks blank trimmed name before warnOfALoneCR, so "only" ("\r") emits 0 warnings.
 	expectWarn := fieldRowIsLoneCRForm(form) && form != "only"
 	req := identifierBuiltRequest{
 		Method:               http.MethodPatch,

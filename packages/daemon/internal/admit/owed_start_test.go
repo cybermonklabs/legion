@@ -67,37 +67,6 @@ func startsOfForProject(t *testing.T, pool *pgxpool.Pool, project, issue string)
 	return rows
 }
 
-func runBranchRows(t *testing.T, pool *pgxpool.Pool, issues ...string) {
-	t.Helper()
-	inTx(t, pool, func(tx pgx.Tx) {
-		ctx := context.Background()
-		rows, err := tx.Query(ctx, `select id from outbox where kind = 'issue_branch' and issue = any($1) order by id`, issues)
-		if err != nil {
-			t.Fatalf("list the branch rows of %v: %v", issues, err)
-		}
-		var ids []int64
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				t.Fatalf("scan a branch row: %v", err)
-			}
-			ids = append(ids, id)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			t.Fatalf("read the branch rows of %v: %v", issues, err)
-		}
-		if len(ids) != len(issues) {
-			t.Fatalf("the branch rows of %v are %v, want one each: every member past admitted gets one", issues, ids)
-		}
-		for _, id := range ids {
-			if err := record.NewStore().FinishOutbox(ctx, tx, id, ""); err != nil {
-				t.Fatalf("finish the branch row %d: %v", id, err)
-			}
-		}
-	})
-}
-
 func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands phase.Phase, status string) claim.Token {
 	t.Helper()
 	parent := root
@@ -121,28 +90,6 @@ func midPhaseChild(t *testing.T, pool *pgxpool.Pool, root, key string, stands ph
 	return token
 }
 
-// A3's eighth return, which is admission's own start rather than a transition: a re-admitted
-// tree whose two children stand mid-phase. The child in testing waits for a slot of its own;
-// the tree's root slot does not cover it. The retro child has no live binding, so its start
-// needs no slot and is claimable as soon as the branch row ahead of it runs.
-//
-// The promotion writes everything but the tasks in the fact's own transaction: the root's new
-// generation and Dispatch status, each child's branch row, and a task-less start of each role of
-// a member that holds a claim row, the durable record that the role has run (startMidPhaseMembers),
-// so the sessions a member has are brought back and answer while its work waits. Each child of
-// this fixture has run one role, the one whose phase it stands in, so no task-less start is
-// written for either of them. Each child then has exactly one start, the phase worker's, which
-// carries that phase's task, and nothing names its worker as a claim nothing will wake.
-//
-// Two assertions of the table in internal/workflow (owed_start_test.go) read differently here,
-// and the rule is the re-admission's. The re-admission cleared the work each role's entry named
-// with the rest of the generation (workflow.Engine.ClearTreeGeneration), so the promotion raises
-// the entry and writes the resume task it hands the role as the work of that entry
-// (workflow.StartPromotedWorker): the row names the entry the start carries, and no completion
-// in flight is refused for an entry nothing ever delivered, since every earlier entry is below
-// it. And the claim this start brings back is the suspended one the tree's close left: the
-// promotion itself stops and resumes nothing, and the start row is what resumes it, when the
-// child's slot comes.
 func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	t.Parallel()
 	const root, testing_, retro = "LEGION-208", "LEGION-209", "LEGION-211"
@@ -173,7 +120,6 @@ func TestAReadmittedTreesMidPhaseChildrenEachWaitForTheirOwnSlot(t *testing.T) {
 	if !holdsSlot(t, pool, root) || holdsSlot(t, pool, testing_) || holdsSlot(t, pool, retro) {
 		t.Fatalf("the slots are %#v, want the root's alone while the cap is one", slots(t, pool))
 	}
-	runBranchRows(t, pool, testing_, retro)
 	for child, want := range map[string]struct {
 		role  claim.Role
 		phase phase.Phase

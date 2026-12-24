@@ -12,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// W refuses every form of the step and commit-set person branches main opened after it
-// (after-w-controls), so the plan's rule for such rows takes B as their control: on a B stack of
-// its own, the lone-CR request H refuses must be accepted with the warning alone and stored, and
-// H's refusal assertion and its no-effect assertion must each fail against B's answer and storage.
-// A control those assertions pass against would prove nothing about H.
-
 func init() {
 	registerIdentifierFamily(identifierFamilyHook{
 		Name:        "after-w-b-control",
@@ -93,8 +87,6 @@ func afterWBControl(t *testing.T, h *identifierRefusalsHarness, b *identifierRol
 	if len(effects) == 0 {
 		t.Errorf("B %s/%s: H's no-effect assertion holds against B's storage, so B stored nothing and is no control", entry.ID, form)
 	}
-	// Each write of the run states its values as tuples, so B's acceptance adds some whatever else
-	// the window holds.
 	tuplesBefore, tuplesAfter := before.Counts["workflow_tuples"], after.Counts["workflow_tuples"]
 	if tuplesAfter <= tuplesBefore {
 		t.Errorf("B %s/%s: workflow_tuples held %d rows before and %d after, so B did not store the run it accepted", entry.ID, form, tuplesBefore, tuplesAfter)

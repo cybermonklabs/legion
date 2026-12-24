@@ -39,10 +39,6 @@ func createSnoozeAsk(t *testing.T, handler http.Handler, target, question string
 	return decodeBody[model.Ask](t, response).ID
 }
 
-// Snoozing is a viewer's own view state on a row everyone else still sees: it round-trips on
-// the Inbox for its snoozer, moves rather than accumulating when snoozed again, reaches no
-// other login, and is undone by the un-snooze. A document ask snoozes exactly like an issue
-// ask - the whole reason the snooze is keyed on the ask rather than on its issue.
 func TestAskSnoozeSurfacesOnTheSnoozersInboxOnly(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -123,9 +119,6 @@ func TestAskSnoozeSurfacesOnTheSnoozersInboxOnly(t *testing.T) {
 	}
 }
 
-// Every identity names a person by lowercase email, whatever casing the identity header carried,
-// so one person reaching the API under two spellings holds one snooze, not two, and un-snoozes
-// under either.
 func TestAskSnoozeHoldsOnePersonUnderAnyCasing(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -156,12 +149,6 @@ func TestAskSnoozeHoldsOnePersonUnderAnyCasing(t *testing.T) {
 	}
 }
 
-// A snooze moves only its writer's Inbox, so only that person's other tabs and devices hear of
-// it: each snooze and un-snooze of an issue's or a project document's ask appends a
-// user_state.updated that carries exactly the writer's login and `changed: ["snoozed"]`. Every
-// signed-in feed replays it, so it names neither the ask nor the writer's issue state, nor
-// anyone else - not even another person holding a snooze on the same row. A write that moves
-// nothing announces nothing.
 func TestAskSnoozeAnnouncesItselfToItsWriterAlone(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -236,9 +223,6 @@ func TestAskSnoozeAnnouncesItselfToItsWriterAlone(t *testing.T) {
 	}
 }
 
-// The snooze window is absolute: an agent replying to a snoozed ask hands the turn back to
-// the human, and the row must still carry its unchanged snooze so the Inbox keeps it folded
-// away. Only the moment passing or an explicit un-snooze brings it back.
 func TestAgentReplyLeavesASnoozeIntact(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -283,8 +267,6 @@ func TestAgentReplyLeavesASnoozeIntact(t *testing.T) {
 	}
 }
 
-// Nothing sweeps user_ask_snooze, so a snooze whose moment has passed must read back as the
-// ordinary row it is: still listed, carrying the moment the reader compares against now.
 func TestInboxSurfacesASnoozeWhoseMomentHasPassed(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

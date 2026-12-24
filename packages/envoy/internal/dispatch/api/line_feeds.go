@@ -28,9 +28,6 @@ func lineFeedsOf(text *string) *string {
 	return text
 }
 
-// errLoneCRActorID distinguishes the new lone-CR refusal of actor.id from the existing blank-actor
-// ACTOR_KIND refusal so daemon/role-holder, agent JSON upload, follower and subscriber routes can
-// preserve their compatibility refusals.
 var errLoneCRActorID = errors.New("actor.id holds a lone carriage return")
 
 type loneCRActorIDError struct {
@@ -45,10 +42,6 @@ func newLoneCRFieldError(code apicode.Code, field string) *apiError {
 	return errorf(code, "%s holds a lone carriage return; remove the lone carriage return", field)
 }
 
-// writeAPIError answers err for a helper that holds no server: a refusal (*apiError) under its
-// own code, and anything else as writeHandlerError answers an error it does not know, 500
-// INTERNAL_ERROR with the fault logged. Holding no server, it logs to the default logger, which is
-// where a server built with no Deps.Logger writes too (server.log).
 func writeAPIError(w http.ResponseWriter, r *http.Request, err error) {
 	var apiErr *apiError
 	if errors.As(err, &apiErr) {
@@ -73,11 +66,6 @@ func loneCRActorIDRefusal(supplied *model.Actor) error {
 	return loneCRActorIDError{api: newLoneCRFieldError(apicode.ActorKind, "actor.id")}
 }
 
-// loneCRActSessionRefusal refuses value, the acting session a write names in field, where it holds
-// a lone carriage return, unless it names a session other than provenSession, the one the
-// credential proved, whose existing refusal is ACTOR_SESSION_MISMATCH. An empty provenSession
-// refuses every lone-CR value: a write that never compares the named session with the
-// credential's, such as an ask answer or decline that changes nothing (unchangedAnswerActSession).
 func loneCRActSessionRefusal(field, value, provenSession string) error {
 	if !lonecr.HoldsALoneCR(value) {
 		return nil
@@ -294,9 +282,6 @@ func loneCRResultScreenshotsRefusal(screenshots []string, dryRun bool) error {
 	return nil
 }
 
-// loneCRNewIssueSettingsRefusal refuses a lone CR in a new-issue label or session that
-// newIssueSettingsFrom would store, its trim taking the CR off or leaving the setting empty; a pair
-// it refuses keeps that refusal.
 func loneCRNewIssueSettingsRefusal(label, session string) error {
 	switch _, problem := newIssueSettingsFrom(label, session); {
 	case problem != "":

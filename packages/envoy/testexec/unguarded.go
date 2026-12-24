@@ -16,66 +16,6 @@ import (
 	"strings"
 )
 
-// Unguarded names, as a root-relative path and line ("dir/file.go:12"), sorted, each place under
-// root that opens a file for writing by package os rather than by programfile.Write and gives it
-// an execute bit, where the file may run while another goroutine of its process forks:
-//
-//   - in any file that is no test file (_test.go): the code a deployment runs, whose processes
-//     start commands from many goroutines, and a test-support package, which is a package whose
-//     name begins or ends with "test" (clitest, testbin, capabilitiestest), whose functions tests
-//     of any package call;
-//   - in a test file of a package whose tests run beside each other, which is a package one of
-//     whose test files calls Parallel, on a test or a subtest, and in a test file of a test-support
-//     package.
-//
-// Such a place is a call of os.WriteFile or os.OpenFile whose mode has an execute bit. It is also
-// a call of os.WriteFile, os.OpenFile, os.Create or os.CreateTemp whose file the same top-level
-// function gives an execute bit with a Chmod: os.Chmod of the path the call names, spelled the
-// same way, or of a path an os.Rename of the function moved it to after the open, or the Chmod
-// method of an expression that holds the file, or os.Chmod of that one's Name(). The open holds
-// its file, and so does a call that wraps it, at any depth, as must(wrap(os.CreateTemp(dir, "")))
-// does. So does a variable or field an assignment of the function gave one of those, or a
-// variable or field that held the file at that point, as g := f does. When the value assigned is
-// a keyed composite literal or its address, so does each field the literal sets to one of those,
-// in a nested literal too: h := &holder{f: f} gives h.f the file. The check reads a variable or
-// field with its parentheses and stars dropped, so (*h).f is h.f. A mode the check cannot read as
-// holding no execute bit, in the open or in the Chmod, is named too: one that is neither a
-// constant nor masked by one, as perm&^0o111 is (withoutExecuteBit). So is a use of os.WriteFile,
-// os.OpenFile, os.Create, os.CreateTemp or os.Chmod as a function value, whose file and mode it
-// cannot follow, and a dot import of os, whose calls it cannot tell from the file's own functions.
-// The one place left out is programfile.Write itself: the function Write of the package
-// github.com/sjawhar/envoy/programfile, in a file that is no test file; every other function of
-// that package is read, and so is a package of that name at any other import path. A directory
-// below root that holds a go.mod of its own is another module, which that module's check reads,
-// and node_modules, vendor, testdata and dot directories are not Go source of the module.
-//
-// Unguarded fails, naming root, where a check of root would name no write and pass while it read
-// nothing, or read only part of its module: root holds no go.mod, as the parent of a module's
-// directory or one of its subdirectories does; its go.mod cannot be read; its go.mod declares no
-// module; or it read no test file under root, as under a root that holds none or whose every
-// directory that holds one is another module. It also fails with the error of a directory below
-// root it cannot read and of a Go file it cannot parse.
-//
-// The check reads each file's syntax alone, with no types, so it cannot see:
-//
-//   - a Chmod in another function than the open, or of the same path spelled another way, as a
-//     variable that holds the filepath.Join the open spelled out, or the file's Name() kept in a
-//     variable;
-//   - a file handed to a name other than one an assignment of the open's own function gives it
-//     from the open, from a call that wraps it or from a variable or field that holds it, directly
-//     or through a keyed composite literal: a parameter of another top-level function, a channel,
-//     a positional composite literal, a slice that append adds it to, the address of a variable
-//     that holds it, or a copy of a struct value that holds it in a field;
-//   - a file opened inside a function that returns it, such as a helper that calls os.CreateTemp
-//     and returns the file, which its caller then gives an execute bit;
-//   - a file written by another function of package os (os.CopyFS) or by a function of another
-//     package (io/ioutil.WriteFile, syscall.Open, unix.Openat, a helper of another package);
-//   - a test file of a package whose tests run one at a time, and is not a test-support package:
-//     its test binary runs one test at a time, so only that test's own goroutines can fork beside
-//     its write.
-//
-// A file a command such as cp writes is open in that command's process, not in the test's, so no
-// fork of the test copies its descriptor, and the check has nothing to name there.
 func Unguarded(root string) ([]string, error) {
 	module, err := modulePath(filepath.Join(root, "go.mod"))
 	if err != nil {

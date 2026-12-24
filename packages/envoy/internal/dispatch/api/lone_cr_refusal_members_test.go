@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// canonicalJSONDigest normalizes JSON key order and whitespace via encoding/json before hashing so
-// two equivalent structured members compare equal by SHA-256 without printing any value.
 func canonicalJSONDigest(t *testing.T, raw json.RawMessage) string {
 	t.Helper()
 	var decoded any
@@ -44,7 +42,6 @@ func TestAnExceptedRefusalMemberIsTheCallersRead(t *testing.T) {
 	)
 	legacyID := sideA + "\r" + sideB
 
-	// 1. ISSUE_CLAIMED: refusal.claim matches caller's GET issue.claim by SHA-256; error holds no value.
 	t.Run("ISSUE_CLAIMED", func(t *testing.T) {
 		t.Parallel()
 		listener := cleanTitleClaimListener(t, []string{legacyID, "clean-claimant"}, nil)
@@ -84,7 +81,6 @@ func TestAnExceptedRefusalMemberIsTheCallersRead(t *testing.T) {
 		assertNoLoneCRInResponse(t, "ISSUE_CLAIMED", refusal.Header(), mustJSON(t, errorBody{Code: code, Error: errText}), sideA, sideB)
 	})
 
-	// 2. CLAIM_CONTENDED: refusal.claim matches caller's GET issue.claim by SHA-256; error holds no value.
 	t.Run("CLAIM_CONTENDED", func(t *testing.T) {
 		t.Parallel()
 		lookups := make(chan int, 8)
@@ -144,7 +140,6 @@ func TestAnExceptedRefusalMemberIsTheCallersRead(t *testing.T) {
 		assertNoLoneCRInResponse(t, "CLAIM_CONTENDED", refusal.Header(), mustJSON(t, errorBody{Code: code, Error: errText}), sideA, sideB)
 	})
 
-	// 3. STATE_STALE on v1 and v2: refusal.state matches caller's own state/mark read by SHA-256.
 	t.Run("STATE_STALE", func(t *testing.T) {
 		t.Parallel()
 		handler, database := newTestHandlerWithStore(t)
@@ -227,8 +222,6 @@ func TestAnExceptedRefusalMemberIsTheCallersRead(t *testing.T) {
 		})
 	})
 
-	// 4. Status change refused after step 1 committed AND its KEY_IN_FLIGHT repeat: changed[].issue
-	// matches the step-0 snapshot (with legacy label and external link), never a later read.
 	t.Run("status-change-midway-and-KEY_IN_FLIGHT", func(t *testing.T) {
 		t.Parallel()
 		legacyLink := "https://example.test/" + sideA + "\r" + sideB
@@ -246,7 +239,6 @@ func TestAnExceptedRefusalMemberIsTheCallersRead(t *testing.T) {
 			var step0Digest string
 			rig.afterStep(t, func(_ context.Context, step int) {
 				if step == 0 {
-					// Capture the exact issue read right after step 0 committed, before any later write.
 					snap := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/issues/"+named, nil, "alice")
 					if snap.Code != http.StatusOK {
 						t.Errorf("snapshot GET issue after step 0: status=%d", snap.Code)
@@ -304,7 +296,6 @@ func TestAnExceptedRefusalMemberIsTheCallersRead(t *testing.T) {
 			}
 			step0Digest := canonicalJSONDigest(t, mustJSON(t, decodeBody[model.Issue](t, snap)))
 
-			// Mutate named after step 0 committed so a refreshed read would disagree with step0Digest.
 			if patched := rig.send(t, patchOf(named, map[string]any{"title": "Touched while held"})); patched.Code != http.StatusOK {
 				t.Fatalf("patch while held: status=%d", patched.Code)
 			}
@@ -332,8 +323,6 @@ func TestAnExceptedRefusalMemberIsTheCallersRead(t *testing.T) {
 		})
 	})
 
-	// 5. ID_AMBIGUOUS comment candidate deleted by a lone-CR body actor: caller can read the comment,
-	// so candidate.deleted_by matches the caller's GET comment deleted_by by SHA-256.
 	t.Run("ID_AMBIGUOUS-readable-comment", func(t *testing.T) {
 		t.Parallel()
 		handler, database := newTestHandlerWithStore(t)
@@ -401,9 +390,6 @@ func mustJSON(t *testing.T, v any) []byte {
 func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 	t.Parallel()
 
-	// 1. SPEC_FORM 409 under a configured spec root: Verification doc name holds lone CR across
-	// every name-bearing finding form (document, where, unreadable node, both term-second-definition
-	// detail forms, refusal.more, unread note), while &#13; free text in excerpt and text node stays.
 	t.Run("SPEC_FORM", func(t *testing.T) {
 		t.Parallel()
 		const (
@@ -411,7 +397,6 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 			sideB = "SPFMBB"
 		)
 
-		// (a) Standard finding + free-text &#13; in excerpt and text node, plus CRLF and backslash-r controls.
 		t.Run("name-and-free-text-entity", func(t *testing.T) {
 			t.Parallel()
 			const longInstruction = "Run the merge verification suite against the isolated fixture server so every single instruction sentence clearly exceeds the twenty word maximum."
@@ -495,7 +480,6 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 			}
 		})
 
-		// (b) Unreadable document finding: kind="document", rule="unreadable" -> node shows placeholder too.
 		t.Run("unreadable-document-node", func(t *testing.T) {
 			t.Parallel()
 			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -530,8 +514,6 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 			assertNoLoneCRInResponse(t, "SPEC_FORM/unreadable", resp.Header(), resp.Body.Bytes(), sideA, sideB)
 		})
 
-		// (c) Both term-second-definition detail forms (under Terms and term_line outside Terms)
-		// referencing an approved Verification doc whose stored name holds a lone CR.
 		t.Run("term-second-definition-both-forms", func(t *testing.T) {
 			t.Parallel()
 			tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
@@ -548,7 +530,6 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 			`, verID, "# Verification\n\n## Terms\n\n- **windward**: The side facing the incoming breeze.\n")
 			approveFormDocument(t, tree.handler, verID)
 
-			// Second issue breaks BOTH forms: a definition under Terms AND a term-shaped line outside Terms.
 			breaker := createFormIssue(t, tree.handler, tree.root, "Breaks windward twice",
 				"# Spec\n\n## Overview\n\n- **windward**: A restated side facing the breeze.\n\n## Terms\n\n- **windward**: Another restated side facing the breeze.\n")
 			resp := requestFormApproval(t, tree.handler, breaker.PrimaryArtifactID, nil)
@@ -576,8 +557,6 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 		})
 	})
 
-	// 2. ID_AMBIGUOUS document candidate: first_line shows placeholder for lone CR, first_line_tree
-	// stays nil, CRLF and literal backslash-r stay unchanged.
 	t.Run("ID_AMBIGUOUS-document-candidate", func(t *testing.T) {
 		t.Parallel()
 		const (
@@ -636,7 +615,6 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 					}
 					assertNoLoneCRInResponse(t, "ID_AMBIGUOUS/doc", resp.Header(), resp.Body.Bytes(), sideA, sideB)
 				} else {
-					// contracts.FirstNonEmptyLine splits on LF and trims only leading CR/whitespace, leaving a trailing CR on CRLF.
 					wantFirstLine := docName
 					if form.sep == "\r\n" {
 						wantFirstLine = sideA + "\r"
@@ -650,8 +628,6 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 		}
 	})
 
-	// 3. ID_AMBIGUOUS deleted direct-message candidate: outside-thread reader sees placeholder in
-	// deleted_by (both id and act.session); admitted inside-thread reader sees exact deleted_by.
 	t.Run("ID_AMBIGUOUS-deleted-direct-message", func(t *testing.T) {
 		t.Parallel()
 		const (
@@ -683,7 +659,6 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// Seed direct messages and mark id1 deleted in isolated SQL (deleteAsAnOlderBuild pattern).
 				seedExec(t, database, "direct message 1", `
 					insert into messages (id, issue_key, author, body, target)
 					values ($1::uuid, null, '{"kind":"user","id":"alice"}'::jsonb, 'Direct 1', 'session:thread-inside')
@@ -731,7 +706,6 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 					t.Errorf("control outside reader altered deleted_by")
 				}
 
-				// Admitted inside-thread reader keeps deleted_by exact (compared by SHA-256).
 				inside := readAs("thread-inside")
 				if inside.Code != http.StatusConflict {
 					t.Fatalf("inside reader status=%d, want 409", inside.Code)
@@ -752,7 +726,6 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 		}
 	})
 
-	// 4. T35 fresh (APPROVAL_WAITS_ON_HUMAN 409): all 7 variants of the whole-question rule.
 	t.Run("T35-fresh-approval-question", func(t *testing.T) {
 		t.Parallel()
 		const (
@@ -777,7 +750,6 @@ func TestARefusalMemberShowsThePlaceholderForALoneCRIdentifier(t *testing.T) {
 				t.Parallel()
 				handler, database := newTestHandlerWithStore(t)
 				issue := createInteractionIssue(t, handler, "T35P", "T35 fresh "+variant.name, "# Spec\n\nBody.\n")
-				// Seed the document name before opening the request so ask.Approval.Documents carries it.
 				seedExec(t, database, "legacy artifact name", `update artifacts set name = $2 where id = $1::uuid`, issue.PrimaryArtifactID, variant.docName)
 				opened := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
 					map[string]any{"actor": sessionActor(), "summary": "Initial summary."})

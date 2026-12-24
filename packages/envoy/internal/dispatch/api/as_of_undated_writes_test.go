@@ -1,10 +1,3 @@
-// as_of_undated_writes_test.go holds the comment and ask routes at a cut to the three writes that
-// change a field with no event that dates the change: the orphaning of a comment's anchor, which
-// an accept or a reject that found the mark gone wrote with no event before its 409 appended one,
-// the restore of a decided ask's wording, which an agent's answers and a search give too, and the
-// backfill of anchor blocks, which writes the block id of a comment's or an ask's anchor. A field
-// such a write changed reads at a cut as unknown, named absent, wherever the records cannot say
-// whether the write came before the cut.
 package api
 
 import (
@@ -66,14 +59,6 @@ func commentAnchorEvents(t *testing.T, database *store.Store, id string, afterID
 	return orphaned
 }
 
-// Only a comment.anchor_refreshed dates the orphaning of a comment's anchor. The accept and the
-// reject of a suggestion whose mark is gone answer 409 ANCHOR_ORPHANED and commit the orphaning
-// with such an event, so a read at a cut before the 409 gives the anchor as not orphaned and one
-// after it as orphaned, as each read then gave it; so does an anchor refresh that a document
-// write runs. An orphaning such a 409 wrote with no event before it appended one (the row written
-// here as that code wrote it) has no time in the record: a read at a cut after the comment's last
-// event leaves the flag out and names it absent, and still does once the comment's delete, which
-// carries the flag however it came to be set, is written after the cut.
 func TestAnAnchorOrphanedWithNoEventThatDatesItIsNamedAbsentAtTheCut(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database, served := browserDocumentServer(t)
@@ -232,18 +217,6 @@ func elementWhere(list any, value string, key ...string) int {
 	return -1
 }
 
-// The restore of a decided ask's wording (docs.Service.RestoreDecidedWordings) writes the
-// question, the options, multiple and the urgency back with no event, so the newest event at a
-// cut after it holds the wording it undid, and no record dates it. The ask read at such a cut
-// leaves the four out, with the ask's revision and its part ids, which the present tables hold for
-// the restored wording, and names them absent; with display trees it leaves out the question's
-// tree too, which it names only then. So does each other answer that gives that wording: an
-// agent's answers leave out the question of the ask that the answer is on, and a search for a
-// word only the undone wording holds finds the ask by it and leaves out the hit's snippet, and its
-// tree with display trees. At a cut before the rewording the edit's previous wording is the
-// wording then, which each read gives. An ask edited after the cut by the edit route, which
-// records the wording it replaced, keeps that wording at the cut and names none of the four
-// absent.
 func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database, served := browserDocumentServer(t)
@@ -426,16 +399,6 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 	}
 }
 
-// The backfill of anchor blocks (docs.Service.BackfillAnchorBlocks, the command
-// backfill-anchor-blocks) writes the block id of a legacy anchor, one that names no block, into
-// the comment's or the ask's row, and appends no event. Where the anchor of the item's newest
-// event at a cut names no block, the record next after the cut decides: the item's first state
-// event after the cut, or its row where none follows. Where that names a block, the backfill can
-// have come before the cut: each read at the cut leaves the block id out and names it absent, and
-// the read of the one comment or ask leaves out the place of the block (anchor_block) too, which
-// depends on it. Every other member of the anchor is given as the event at the cut holds it. A cut
-// whose own event names the block gives it, and a cut whose next event names none gives the null
-// it read then, though the backfill wrote the row after that event.
 func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database, served := browserDocumentServer(t)

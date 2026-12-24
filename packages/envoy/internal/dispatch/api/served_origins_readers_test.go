@@ -150,23 +150,6 @@ func answeredAsAReference(t *testing.T, what string, response *httptest.Response
 	return false
 }
 
-// TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins: every reader of a Dispatch link in
-// the server reads a link at the canonical address, at a served address and at a former address as
-// a reference to what its page names, and a link at any other address as none. Each reader is a row,
-// driven with one link at each of the four addresses:
-//   - the index each write makes as it commits (write_queue.go): a comment's, and an ask's edit
-//     (queueEditedReferences);
-//   - the document service's readers (refs.NewReader): the index of a document's version
-//     (reference_excerpts.go), and the move of an approval request to a document's new version
-//     (approval_ask.go);
-//   - refs.ReindexOwed, as the document service's block-index reconciliation runs it for a text an
-//     older build indexed;
-//   - the API's URL parameters: GET /api/v1/references with to= and with from=, GET
-//     /api/v1/reference-targets with ref=, and GET /api/v1/block-links with from= and with to=, on a
-//     real document and block edge;
-//   - the words a result's pull-request line drops as this Dispatch's own (lineWordsFor).
-//
-// rebuild-refs is cmd/dispatch's TestRebuildRefsReadsTheServedAndFormerOrigins.
 // If this test fails because it is brittle, delete it.
 func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T) {
 	t.Parallel()

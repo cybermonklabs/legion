@@ -41,16 +41,11 @@ const (
 	r4PreparedArchFailRepoB   = "acme/arch-b"
 )
 
-// r4PreparedJoinMargin is how long shared-flight holds the flight past both callers' written
-// requests, and r4PreparedJoinAttempts how many fresh stacks it tries before it reports that no
-// attempt joined.
 const (
 	r4PreparedJoinMargin   = 2 * time.Second
 	r4PreparedJoinAttempts = 5
 )
 
-// r4PreparedArchSyncRoute is the path and route pattern of the case's sync of source A in shape:
-// "" the source's own sync, "plural" the project's sources' sync and "page" the v2 sync page.
 func r4PreparedArchSyncRoute(shape string) (path, pattern string) {
 	switch shape {
 	case "plural":
@@ -61,8 +56,6 @@ func r4PreparedArchSyncRoute(shape string) (path, pattern string) {
 	return "/api/v1/projects/" + r4PreparedArchFailProject + "/architecture-sources/acme/arch-a/sync", "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync"
 }
 
-// r4PreparedArchSyncRequest is the v1 single-source sync of source A as s.call sends it, built on
-// the test's goroutine so another goroutine only sends it; wrote is closed once it is written.
 func r4PreparedArchSyncRequest(t *testing.T, s *r4PreparedStack, wrote chan struct{}) *http.Request {
 	t.Helper()
 	path, _ := r4PreparedArchSyncRoute("")
@@ -86,8 +79,6 @@ type r4PreparedSent struct {
 	err    error
 }
 
-// r4PreparedSend sends request, recording what it presents (identifierRecordPresentation) as the
-// stack's own sender does, so the window it is sent in judges its token's use.
 func r4PreparedSend(client *http.Client, request *http.Request) r4PreparedSent {
 	identifierRecordPresentation(request.URL.String(), request.Header)
 	win := identifierTimeWindow{Start: time.Now()}
@@ -101,10 +92,6 @@ func r4PreparedSend(client *http.Client, request *http.Request) r4PreparedSent {
 	return r4PreparedSent{answer: httpAnswer{status: response.StatusCode, header: response.Header, body: body}, win: win, err: err}
 }
 
-// r4PreparedArchFailRepo is the failing source repository a case reads. Most cases fail its tree
-// read with errBody; line-cap instead lists notes whose names notes.Parse refuses, one line each,
-// so the failure's text is over capFailureMessage's 4 KiB and is cut to whole lines, and rune-cap
-// lists one such note whose name alone is over the bound, so that line is cut on a rune boundary.
 func r4PreparedArchFailRepo(name string) *r4PreparedArchRepo {
 	repo := &r4PreparedArchRepo{commit: idRefGitHubCommit, treeSHA: "cccccccccccccccccccccccccccccccccccccccc", treeErrCode: http.StatusInternalServerError}
 	switch name {
@@ -119,8 +106,6 @@ func r4PreparedArchFailRepo(name string) *r4PreparedArchRepo {
 	case "literal":
 		repo.treeErrBody = `R4AFLIT1\rR4AFLIT2`
 	case "shown-cut":
-		// githubapp.ShownBody keeps 512 runes of an answer's body: the CRLF straddles that cut, so
-		// the error's text ends its kept body in a CR the cut made lone.
 		repo.treeErrBody = strings.Repeat("s", 511) + "\r\n" + strings.Repeat("t", 64)
 	case "line-cap":
 		repo.treeErrCode = 0
@@ -130,8 +115,6 @@ func r4PreparedArchFailRepo(name string) *r4PreparedArchRepo {
 		}
 	case "rune-cap":
 		repo.treeErrCode = 0
-		// "bad\r" and 1,400 three-byte runes: the bound's 4,032-byte budget ends two bytes into a
-		// rune, which the cut leaves out whole.
 		repo.files = map[string][]byte{"bad\r" + strings.Repeat("€", 1400) + ".md": []byte("---\ntitle: x\n---\n")}
 	default:
 		repo.treeErrBody = "R4AFERR1\rR4AFERR2"
@@ -139,8 +122,6 @@ func r4PreparedArchFailRepo(name string) *r4PreparedArchRepo {
 	return repo
 }
 
-// r4PreparedArchFailPrior is the last_error a case seeds on source A, from raw: B's own failure
-// text for the same answer, which the cases that seed a prior derived from it read first.
 func r4PreparedArchFailPrior(name, raw string) *string {
 	var prior string
 	switch name {
@@ -158,10 +139,6 @@ func r4PreparedArchFailPrior(name, raw string) *string {
 	return &prior
 }
 
-// r4PreparedArchFailSuppressed names the cases where B appends a sync_failed event for source A
-// that H does not (P12): H records a failure only where its text, each lone CR written as LF as H
-// stores it (architecture/importer.go recordFailure, :938 at H), differs from the prior, and these
-// priors differ from B's new text only where a lone CR is written as LF.
 func r4PreparedArchFailSuppressed(name string) bool {
 	return name == "cr-lf-equivalent" || name == "other-source-event"
 }
@@ -183,8 +160,6 @@ func r4PreparedSendArchSync(t *testing.T, obs *r4Observation, answer string, s *
 	r4PreparedObserveFramedAnswer(obs, answer, http.MethodPost, ans, transferEncoding, win)
 	r4PreparedObserveSent(obs, answer, s, identifierBuiltRequest{Method: http.MethodPost, Path: path, Headers: header, Credential: credPersonalPerson}, pattern)
 	r4ObserveWindow(obs, answer, effects)
-	// A kept replay answers the stored answer, whose last_sync_at the first send's failure record
-	// wrote (architecture's recordFailure); the replay writes none.
 	r4PreparedArchRememberWrites(t, obs, s, answer, win, before, r4PreparedArchWatch{
 		table: "architecture_sources", selectors: map[string]any{"project_key": r4PreparedArchFailProject}, columns: []string{"last_sync_at"},
 	})
@@ -248,9 +223,6 @@ func TestR4PreparedArchSyncKeepsItsFraming(t *testing.T) {
 	}
 }
 
-// r4PreparedObserveArchFailure adds to obs what the failure left: both sources' rows, every event
-// appended after lastEvent, the source reads the API answers, and where the leased loop ran its
-// attempt's record.
 func r4PreparedObserveArchFailure(t *testing.T, obs *r4Observation, s *r4PreparedStack, lastEvent int64) {
 	t.Helper()
 	r4PreparedObserveRows(t, obs, "architecture_sources", []string{"repo"}, s, `
@@ -282,12 +254,6 @@ func r4PreparedObserveArchFailure(t *testing.T, obs *r4Observation, s *r4Prepare
 	}
 }
 
-// r4PreparedArchFailView is B's observation as H's contract expects it where H appends no event
-// for source A: the event B appended for it, its publication and its id in every answer's
-// write_recipients are left out, and nothing else changes. It is a comparison-only view; B's
-// stored rows are not touched. The view takes a role of its own, so each kept event id carries
-// the source B's catalog gave it at the index it now stands at, not the source of the id that
-// stood there in B's answer.
 func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 	t.Helper()
 	view := *base
@@ -419,13 +385,6 @@ func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 	return &view
 }
 
-// r4PreparedArchFailEffectsView is a window's delta as r4PreparedArchFailView leaves B's
-// observation: without the dropped event's row, the notification that published it and its share
-// of the interests reads that named the audiences of the window's events, one share for each event
-// as across the case, with each later event's seq, in its row and in the event its notification
-// carries, each later notification's stream position, the project's last_seq and the window's
-// counts as they stand without it. The project's row leaves the delta where the dropped event's
-// append was all the window changed in it.
 func r4PreparedArchFailEffectsView(t *testing.T, delta *identifierRequestEffectDelta, dropped map[string]bool, droppedSequences []int64) *identifierRequestEffectDelta {
 	t.Helper()
 	numberOf := func(image map[string]any, column string) (int64, bool) {
@@ -553,10 +512,6 @@ func r4PreparedArchFailEffectsView(t *testing.T, delta *identifierRequestEffectD
 	return &view
 }
 
-// r4PreparedArchFailCallView is a notification B's window kept as it stands without the ones
-// r4PreparedArchFailEffectsView drops: its stream position less each dropped one before it, and,
-// for an event of the case's project, the seq the event carries less each dropped seq before it,
-// in the event text the envelope carries and in the envelope's bytes alike.
 func r4PreparedArchFailCallView(t *testing.T, call map[string]any, removed []int64, droppedBelow func(int64) int64) map[string]any {
 	t.Helper()
 	call = maps.Clone(call)
@@ -612,8 +567,6 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	gh.setRepo(r4PreparedArchFailRepoA, r4PreparedArchFailRepo(name))
 	gh.setRepo(r4PreparedArchFailRepoB, &r4PreparedArchRepo{commit: idRefGitHubCommit, treeErrCode: http.StatusInternalServerError, treeErrBody: "R4AFOTHER-CLEAN"})
 
-	// A prior derived from the failure's own text is B's text for the same answer, read on a
-	// process of its own first.
 	var raw string
 	if r4PreparedArchFailPrior(name, "x") != nil && name != "different" {
 		probeRole := roles.Head
@@ -633,13 +586,8 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	runOnce := func(role r4PreparedRole) (*r4Observation, string, bool) {
 		joined := true
 		obs := r4PreparedNewObservation(role.Name)
-		// A listener answers the interests read that names the sync event's audience; without one
-		// write_recipients reads unknown (api/write_recipients.go, writeRecipients).
 		opts := r4PreparedStackOptions{GitHubURL: gh.server.URL, Label: "archfail-" + name, Listener: true}
 		if name == "leased-loop" {
-			// The leased loop's pass at start is turned on only where the case restarts the
-			// process, once the sources are stored, and the stack holds the importer's lease but
-			// for that pass, so that pass is the loop's one pass.
 			opts.Env = map[string]string{"DISPATCH_TEST_HOOKS": "1"}
 		}
 		s := r4PreparedStart(t, h, role, opts)
@@ -651,8 +599,6 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			r4PreparedSeedArchSource(t, s, r4PreparedArchFailProject, r4PreparedArchFailRepoB, nil)
 		}
 		seeded.End = time.Now()
-		// The syncs answer these rows, and only their insert writes created_at (architecture's
-		// SourceColumns; the importer's updates set last_sync_at and the last_* columns).
 		r4PreparedArchRememberWrites(t, obs, s, "the sources' seed", seeded, sources, r4PreparedArchWatch{
 			table: "architecture_sources", selectors: map[string]any{"project_key": r4PreparedArchFailProject}, columns: []string{"created_at"},
 		})
@@ -687,17 +633,12 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 				t.Errorf("%s architecture-failure/keyed: the keyed sync left no request_keys row", role.Name)
 			}
 		case "shared-flight":
-			// Both callers ask while the flight is held at its token read, before it stamps its
-			// head lookup, so a caller that asked by the release takes the flight's answer. The
-			// stand-in's tree reads tell whether both did: one read is one flight.
 			gh.resetTreeReads()
 			release := gh.holdTokens()
 			firstWrote, secondWrote := make(chan struct{}), make(chan struct{})
 			firstReq := r4PreparedArchSyncRequest(t, s, firstWrote)
 			secondReq := r4PreparedArchSyncRequest(t, s, secondWrote)
 			first, second := make(chan r4PreparedSent, 1), make(chan r4PreparedSent, 1)
-			// The two callers share one flight, so they share one window, whose rows go on the
-			// first answer, which the list case gives the reads of both (r4PreparedArchFailListCase).
 			window := beginR4Window(t, s.Pool, role.Name+" shared flight")
 			go func() { first <- r4PreparedSend(s.DirectHTTP, firstReq) }()
 			go func() { second <- r4PreparedSend(s.DirectHTTP, secondReq) }()
@@ -709,14 +650,8 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 					t.Fatalf("%s architecture-failure/shared-flight: a sync request was never written", role.Name)
 				}
 			}
-			// Each caller stamps its call and joins inside the process with nothing the test can
-			// see (importer.go syncAfter, between calledAt and DoChan); this margin past both
-			// written requests is the time they get to reach it, and the tree reads below say
-			// afterwards whether they did.
 			testwait.Span(t, r4PreparedJoinMargin, "both callers join the held flight inside the Dispatch process, which no state the test reads and no synctest bubble reaches, and the one later effect that shows a join, the tree reads, comes only once the flight is released, which this span holds off")
 			release()
-			// W's answers carry no write_recipients (the compatibility list's WB-1), so they name no
-			// event; a program's answers that carry it must both name the one appended event.
 			named := map[string]bool{}
 			recipientAnswers := 0
 			for _, sent := range []struct {
@@ -728,7 +663,6 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 					t.Fatalf("%s architecture-failure/shared-flight %s: %v", role.Name, sent.name, got.err)
 				}
 				r4PreparedObserveAnswer(obs, sent.name, http.MethodPost, got.answer, got.win)
-				// Both callers send the request r4PreparedArchSyncRequest builds.
 				syncPath, syncPattern := r4PreparedArchSyncRoute("")
 				r4PreparedObserveSent(obs, sent.name, s, identifierBuiltRequest{Method: http.MethodPost, Path: syncPath, Credential: credPersonalPerson}, syncPattern)
 				recipients, ok := r4PreparedDecodeMember(got.answer.body, "write_recipients").(map[string]any)
@@ -765,8 +699,6 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			s.forgetServedPeriod(t, r4PreparedCauseLease[githubreads.ArchitectureImport])
 			window := beginR4Window(t, s.Pool, role.Name+" leased import")
 			s.restartForPass(t, r4PreparedCauseLease[githubreads.ArchitectureImport], map[string]string{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "1"})
-			// The loop logs a failed sync before its pass records the attempt (architecture's
-			// syncAllLeased), and the line reaches the harness through the process's pipe.
 			r4PreparedPoll(t, role.Name+" leased import's failed attempt and its line", r4PreparedWait, func() (string, bool) {
 				_, _, cause, found := r4PreparedReadCause(t, s, "architecture_import")
 				logged := r4PreparedLogCount(s, `msg="dispatch architecture: sync failed"`)
@@ -791,9 +723,6 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		s.quiesce(t, role.Name+" after the failing sync")
 		r4PreparedObserveArchFailure(t, obs, s, lastEvent)
 		r4PreparedObserveArchLog(obs, s)
-		// Each interests read is in the window of the answer that made it, where B-to-H compares
-		// it and the compatibility list judges it (WB-1's and WB-3's reads with WB-10a's project
-		// subject, WB-6e's on a keyed replay); the total is evidence only.
 		interestReads := r4PreparedListenerCalls(s, "/v1/interests/") - interestsBefore
 		published := r4PreparedObservePublished(t, obs, "published", s, streamHead, ".architecture.", "")
 		appended := 0
@@ -860,19 +789,14 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 		t.Errorf("architecture-failure/%s: P last_error holds a raw lone CR", name)
 	}
 
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left, leftLastError := bObs, bLastError
 	if left == nil {
 		left, leftLastError = wObs, wLastError
 	}
 	baseline := left
 	if expectsRaw {
-		// The rehearsal head stores B's own text, so its failure record suppresses no event that
-		// B's appends.
 		r4RequireRaw(t, "architecture-failure/"+name+": source A's last_error", "P12-last-error", bLastError, hLastError)
 	} else if r4PreparedArchFailSuppressed(name) {
-		// H's absent event is permitted only where H's text is the prior its failure record found,
-		// which leaves that record nothing to publish.
 		if prior := *r4PreparedArchFailPrior(name, raw); hLastError != prior {
 			t.Errorf("architecture-failure/%s: %s stored %s where the case seeded the prior %s, so the case does not meet the suppression it compares",
 				name, roles.Head.Name, r4PreparedShape(hLastError), r4PreparedShape(prior))
@@ -882,7 +806,6 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	}
 	bToH := r4ComparisonConfig{Permitted: r4PreparedPermitCopies("P12-last-error", baseline, leftLastError)}
 	if r4PreparedArchFailPrior(name, raw) != nil {
-		// The seed stored source A's prior, the image each window found before it on both sides.
 		bToH.Permitted = r4PreparedWithoutStoredImages(bToH.Permitted, "architecture_sources")
 	}
 	r4PermitStoredAnswerBytes(&bToH, *baseline, *hObs, "P12-last-error", "items[0].last_error", leftLastError)
@@ -891,12 +814,8 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			bToH.Permitted = append(bToH.Permitted, r4PreparedPermitCopies("P09-cause", baseline, cause)...)
 		}
 	}
-	// A failure record that changed the text publishes architecture.sync_failed, whose payload's
-	// error is the text source A's row stores.
 	r4AddEffectCopies(t, &bToH, *baseline, *hObs, r4PermitSources(bToH.Permitted), r4EventPayloadError)
 	if bObs == nil {
-		// W's comparison with P is W-to-B's (below) with P on the right: the list case built for
-		// P's events.
 		wToH := r4PreparedArchFailListCase(name, hObs, r4PreparedArchFailEvents(name, raw, true))
 		if name == "plural-preferred" {
 			_, wErr := decodeStrictJSON(baseline.Answers["sync"].Body)
@@ -916,8 +835,6 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	if wObs != nil {
 		wToB, wBase = r4PreparedArchFailListCase(name, bObs, r4PreparedArchFailEvents(name, raw, false)), bObs
 		if name == "plural-preferred" {
-			// The list compares W's bare array with B's value member, so the times each program
-			// stamped pair at those locations, not at the two bodies' own paths.
 			_, wErr := decodeStrictJSON(wObs.Answers["sync"].Body)
 			bValue := r4PreparedDecodeMember(bObs.Answers["sync"].Body, "value")
 			if wErr != nil || bValue == nil {
@@ -931,16 +848,6 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	r4PreparedCompareFor(t, h, "architecture-failure/"+name, wObs, wBase, baseline, hObs, wToB, bToH)
 }
 
-// r4PreparedArchFailListCase is the compatibility list case of W's comparison with base, B's
-// observation or, in production mode, the head's: each sync's write_recipients follow the number
-// of architecture.sync_failed events the case's inputs make base's side append for it
-// (r4PreparedArchFailEvents), and a project event reaches no session. shared-flight's sync-b, whose
-// flight sync-a's window holds, names the sync_failed event that window appended. Each replay
-// answer repeats the key the case's own sync wrote on that build, so WB-5 holds it to the
-// architecture.sync_failed rows base's own events table holds, the one kind that sync appends; the
-// project is the case's, whose stored failure event a replay reads the interests of; and
-// shared-flight's sync-a holds the window of both its callers. The leased loop's pass answers no
-// write.
 func r4PreparedArchFailListCase(name string, base *r4Observation, events map[string]int) r4ComparisonConfig {
 	replayed := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
 	for _, row := range base.Tables["events"] {
@@ -982,13 +889,6 @@ func r4PreparedArchFailListCase(name string, base *r4Observation, events map[str
 	return cfg
 }
 
-// r4PreparedArchFailEvents is, by sync answer, how many architecture.sync_failed events case
-// name's syncs make a side append: one for each seeded source whose stored last_error the sync's
-// failure text changes. Source A holds the case's prior (r4PreparedArchFailPrior) and the failure
-// text is raw, which B stores as it is and the head with each lone CR written as LF
-// (architecture/importer.go recordFailure at H, r4PreparedArchFailSuppressed). other-source-event
-// also seeds source B with no prior, repeat's second sync finds the text its first stored, and
-// shared-flight's two callers share one flight, the window sync-a holds.
 func r4PreparedArchFailEvents(name, raw string, head bool) map[string]int {
 	text := raw
 	if head {
@@ -1011,9 +911,6 @@ func r4PreparedArchFailEvents(name, raw string, head bool) map[string]int {
 	return map[string]int{"sync": a}
 }
 
-// r4PreparedArchFailFlightEvents is the write_recipients shared-flight's second caller names: the
-// one flight's architecture.sync_failed event, which the first caller's window, delta, appended,
-// and nobody. The second caller's request has no window of its own.
 func r4PreparedArchFailFlightEvents(delta *identifierRequestEffectDelta) expectedWriteRecipients {
 	want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
 	if delta == nil {
@@ -1032,7 +929,6 @@ func r4PreparedArchFailFlightEvents(delta *identifierRequestEffectDelta) expecte
 	return want
 }
 
-// r4PreparedReadCause is read's newest recorded attempt, found false where the record holds none.
 func r4PreparedReadCause(t *testing.T, s *r4PreparedStack, read string) (at time.Time, succeeded bool, cause string, found bool) {
 	t.Helper()
 	err := s.Pool.QueryRow(context.Background(), `select at, succeeded, coalesce(cause, '') from github_read_attempts where read = $1`, read).Scan(&at, &succeeded, &cause)
@@ -1047,8 +943,6 @@ func TestPreparedArchFailViewMovesEventSources(t *testing.T) {
 		repo string
 	}
 	number := func(value int64) json.Number { return json.Number(strconv.FormatInt(value, 10)) }
-	// observe is one side's sync: the sync_failed events it appended, in id order, and the ids its
-	// answer's write_recipients names, each placed on its row by the binder's catalog.
 	observe := func(role string, events []appended, named []int64) *r4Observation {
 		obs := r4PreparedNewObservation(role)
 		obs.Window = identifierTimeWindow{Start: start, End: start.Add(time.Hour)}
@@ -1087,7 +981,6 @@ func TestPreparedArchFailViewMovesEventSources(t *testing.T) {
 		}
 		return compareR4BToH(*left, *right, cfg)
 	}
-	// B appended source A's event first, so the event H also appends moves from index 1 to 0.
 	b := observe("B arch view", []appended{{1, r4PreparedArchFailRepoA}, {2, r4PreparedArchFailRepoB}}, []int64{1, 2})
 	h := observe("H arch view", []appended{{1, r4PreparedArchFailRepoB}}, []int64{1})
 	view := r4PreparedArchFailView(t, b)
@@ -1095,8 +988,6 @@ func TestPreparedArchFailViewMovesEventSources(t *testing.T) {
 		t.Fatalf("B's view without source A's event did not compare with H's: %v", result.Differences)
 	}
 	t.Run("view-reading-b-sources-unmoved", func(t *testing.T) {
-		// The view's event_ids[0] read under B's own role names source A's event, the row B's
-		// answer held at that index.
 		unmoved := *view
 		unmoved.Role = b.Role
 		if compare(&unmoved, h).Equal {

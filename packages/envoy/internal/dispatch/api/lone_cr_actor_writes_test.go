@@ -32,8 +32,6 @@ func loneCRWithQuery(path, name, value string) string {
 	return path + separator + url.Values{name: {value}}.Encode()
 }
 
-// loneCRSeedAuthor stores session as the author of the row id of table, as a warning build that
-// accepted the session's lone CR stored it.
 func loneCRSeedAuthor(t *testing.T, rig *loneCRFieldRig, table, id, session string) {
 	t.Helper()
 	seedExec(t, rig.database, "the author a warning build stored", `update `+table+` set author = jsonb_set(author, '{id}', to_jsonb($2::text)) where id = $1::uuid`, id, session)
@@ -59,8 +57,6 @@ func loneCRTriples(row, branch string, via ...string) [][3]string {
 	return triples
 }
 
-// The row 1 cases send a body actor.id with the deployment's shared token, which proves no
-// session, so each reaches the unbound branch of bearerSessionActor.
 var loneCRRow1Cases = []loneCRFieldCase{
 	{
 		name: "POST /api/v1/issues/{key}/artifacts actor.id json", entryID: "r01-post-api-v1-issues-key-artifacts-actor-id-json",
@@ -185,9 +181,6 @@ var loneCRRow1Cases = []loneCRFieldCase{
 		},
 	},
 	{
-		// isIssueDaemon admits an unbound body actor only when it is exactly the project's daemon
-		// session, so every lone-CR spelling of it is already refused 403 STEP_WRITER: no
-		// accepted warning-build form exists for this entry function.
 		name:       "PUT /api/v1/issues/{key}/plans/{id} actor.id (the daemon's session)",
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND",
 		compat: map[string]loneCRCompatAnswer{
@@ -213,9 +206,6 @@ var loneCRRow1Cases = []loneCRFieldCase{
 		},
 	},
 	{
-		// Only a lone CR inside both the path and the body reaches the own-session branch: the
-		// path's existing trim makes any other spelling another session, which a credential with
-		// no person scope may not act on. The path's own refusal answers first (row 3).
 		name: "PUT /api/v1/asks/{id}/followers/{session_id} actor.id own-session", entryID: "r01-put-api-v1-asks-id-followers-session-id-actor-id-own-session",
 		row12:      loneCRTriples("1", "own-session", "askFollowerActor", "ask_followers.go:124", "bearerSessionActor"),
 		fieldTerms: []string{"session_id"}, code: "FOLLOWER_INPUT", ordinaryStatus: http.StatusNoContent,
@@ -378,9 +368,6 @@ func loneCRCommentStateActorCase(state, entry string) loneCRFieldCase {
 	}
 }
 
-// loneCRClaimReleaseCase releases an issue's claim. A lone-CR spelling releases an issue nobody
-// claims, which the warning build answers 200; the ordinary twin first claims the issue as its
-// session, so its release appends issue.released.
 func loneCRClaimReleaseCase(version int, symbol, entry string, keyed bool) loneCRFieldCase {
 	prefix := fmt.Sprintf("/api/v%d", version)
 	return loneCRFieldCase{
@@ -409,7 +396,6 @@ func loneCRClaimReleaseCase(version int, symbol, entry string, keyed bool) loneC
 	}
 }
 
-// The delivery retries run on a server whose listener holds session s1 live.
 var loneCRRow1DeliveryCases = []loneCRFieldCase{
 	loneCRMessageRetryCase(1, "message_delivery.go:47", "r01-post-api-v1-messages-id-deliveries-actor-id"),
 	loneCRMessageRetryCase(2, "v2_threads.go:622", "r01-post-api-v2-messages-id-deliveries-actor-id"),
@@ -491,9 +477,6 @@ var loneCRRow1SubscriberCases = []loneCRFieldCase{
 		},
 	},
 	{
-		// A personal token naming the path's own session in its body returns on the same-session
-		// branch (sessionOrPersonActor, ask_followers.go:156, from subscribers.go:302) before
-		// actingPerson reads ?session=, so a lone CR there changes nothing.
 		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id} own-session with an unused ?session",
 		base: "SIDEAAA-UNUSED",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -511,8 +494,6 @@ var loneCRRow1SubscriberCases = []loneCRFieldCase{
 	},
 }
 
-// The bound branch: a broker token that proves its own session trims and compares the body's
-// actor.id, and stores no CR, as it always did.
 var loneCRRow1BoundCases = []loneCRFieldCase{
 	{
 		name: "POST /api/v1/issues/{key}/messages actor.id on a broker token that proves its session",
@@ -546,12 +527,6 @@ func (rig *loneCRFieldRig) subscribe(session, key string) {
 	rig.fakeListener.interests[session] = []string{issueSubscriberBase(key) + ".>"}
 }
 
-// A body actor.id with a lone CR, sent with a credential that proves no session, is refused before
-// the write, before the access log names the caller and before any row, event, tuple, blob or
-// listener send. The bound branch of a broker token keeps its trim and compare, and a route-specific
-// writer check that already refuses every lone-CR spelling keeps its answer.
-//
-//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault) to read each request's access-log line.
 func TestABodyActorIDWithALoneCRIsRefusedBeforeAnyWrite(t *testing.T) {
 	logs := captureLog(t)
 
@@ -581,33 +556,21 @@ func TestABodyActorIDWithALoneCRIsRefusedBeforeAnyWrite(t *testing.T) {
 	runLoneCRFieldCases(t, bound, loneCRRow1BoundCases)
 }
 
-// loneCRActRoute is one route and arm that reads the act session, and how its request is built:
-// in ?session= unless actor is set, in which case the route's body actor names it.
 type loneCRActRoute struct {
 	name, branch        string
 	via                 []string
 	viaBody, personOnly bool
-	// actorFirst: the handler resolves the body actor before the act session (api/asks.go:465, :496).
-	actorFirst bool
-	// skipsCompare: an equal PUT returns before actSessionFromBody's session compare
-	// (v2_asks.go:774, :821), so the warning build takes any body actor.id there, a broker
-	// token's interior CR and another session's id included.
-	skipsCompare bool
-	// approve: the route needs approve, which a confirmed box sign-in's broker token holds.
-	approve bool
-	// approveOnly: the route's state takes approve but refuses a confirmed box sign-in
-	// (CreatesCredentialStates, approve_policy.go:155); the approve-only token reaches it.
-	approveOnly    bool
-	keyed          bool
-	ordinaryStatus int
-	personEntry    string
-	brokerEntry    string
-	otherEntry     string
-	// settingsWriter: the route's handler calls settingsWriter, whose own ?session read a token
-	// holding settings and not person and the project's controller daemon take; their entries
-	// are personEntry's with the credential in place of person-token.
-	settingsWriter bool
-	prepare        func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (method, path string, body map[string]any, check func(t *testing.T, before, after loneCRStateSnapshot))
+	actorFirst          bool
+	skipsCompare        bool
+	approve             bool
+	approveOnly         bool
+	keyed               bool
+	ordinaryStatus      int
+	personEntry         string
+	brokerEntry         string
+	otherEntry          string
+	settingsWriter      bool
+	prepare             func(t *testing.T, rig *loneCRFieldRig, actor map[string]any) (method, path string, body map[string]any, check func(t *testing.T, before, after loneCRStateSnapshot))
 }
 
 func loneCRActCases(routes []loneCRActRoute) []loneCRFieldCase {
@@ -722,10 +685,8 @@ func loneCRActCases(routes []loneCRActRoute) []loneCRFieldCase {
 	return cases
 }
 
-// loneCRDaemonSession is the session the field rig's Legion daemon token proves (liveDaemonToken).
 const loneCRDaemonSession = legionDaemonSessionPrefix + brokerTestProject
 
-// loneCRPathProject is the project key a /api/v{1,2}/projects/{key} path names.
 func loneCRPathProject(t *testing.T, path string) string {
 	t.Helper()
 	route, _, _ := strings.Cut(path, "?")
@@ -788,13 +749,11 @@ var loneCRRow2Routes = []loneCRActRoute{
 			return http.MethodPatch, "/api/v2/asks/" + ask, map[string]any{"asked_of": "bob"}, loneCRChanged("events")
 		},
 	},
-	// A personal token's body actor must name the trimmed ?session, so an interior CR meets row 1's actor.id refusal first.
 	{
 		name: "PATCH /api/v2/asks/{id}", branch: "reword/", via: []string{"actingPerson"}, keyed: true, actorFirst: true,
 		personEntry: "r02-patch-api-v2-asks-id-q-session-reword-person-token", brokerEntry: "r02-patch-api-v2-asks-id-q-session-reword-broker-own-session",
 		prepare: loneCRPersonRewordPrepare,
 	},
-	// Row 1 answers a personal token's lone-CR actor.id first; a broker's bound branch already answers "\r" 403.
 	{
 		name: "PATCH /api/v2/asks/{id}", branch: "reword/", via: loneCRActBodyVia, viaBody: true, keyed: true, actorFirst: true,
 		personEntry: "r02-patch-api-v2-asks-id-actor-id-reword-person-token", brokerEntry: "r02-patch-api-v2-asks-id-actor-id-reword-broker-own-session",
@@ -834,8 +793,6 @@ var loneCRRow2Routes = []loneCRActRoute{
 		prepare: func(t *testing.T, rig *loneCRFieldRig, _ map[string]any) (string, string, map[string]any, func(*testing.T, loneCRStateSnapshot, loneCRStateSnapshot)) {
 			project := rig.nextProject(t, "BDP")
 			rig.seedBrokerController(t, project)
-			// A project's proven_sessions is false as created, and turning it off again writes
-			// nothing, so the ordinary act needs it on to show its write.
 			seedExec(t, rig.database, "turn proven sessions on for "+project, `update projects set proven_sessions = true where key = $1`, project)
 			return http.MethodDelete, "/api/v1/projects/" + project + "/proven-sessions", nil, loneCRChanged("events")
 		},
@@ -881,7 +838,6 @@ var loneCRRow2Routes = []loneCRActRoute{
 	loneCRMarkRoute("issue", true, func(t *testing.T, rig *loneCRFieldRig) (string, map[string]any) {
 		return rig.newIssue(t, rig.project(t, "BMK"), "").Key, map[string]any{"pinned": true}
 	}),
-	// A broker token may mark only its own session's agent conversation (403 SESSION_SCOPE otherwise).
 	loneCRMarkRoute("agent", false, func(*testing.T, *loneCRFieldRig) (string, map[string]any) {
 		return brokerTestSession, map[string]any{"pinned": true}
 	}),
@@ -1058,10 +1014,6 @@ func loneCRAskStateRoute(state string, viaBody bool) loneCRActRoute {
 	return route
 }
 
-// loneCRAskCloseRoute is a person-scope credential's close of an ask another session asked, which
-// askCloser records as the person through actingPerson and actSessionFromBody, after requireActor
-// has read the body actor (actorFirst): POST /api/v1/asks/{id}/resolve, or the resolved or
-// retracted arm of PUT /api/v2/asks/{id}/state.
 func loneCRAskCloseRoute(prefix, state string, viaBody bool) loneCRActRoute {
 	route := loneCRActRoute{
 		name: "POST /api/v1/asks/{id}/resolve", branch: "other-session-ask/", via: []string{"actingPerson"}, viaBody: viaBody, keyed: true, actorFirst: true,
@@ -1103,10 +1055,6 @@ func loneCRCredentialStateRoute(state string, approveOnly bool) loneCRActRoute {
 	}
 }
 
-// loneCRReaderRoutes read ?session first through the shared reader, ahead of the check of who may
-// write, which refuses every token on the members route 403 ADMIN_REQUIRED. A broker token holds no
-// run grant (going_grant.go:69-74), so the run's create takes a personal token alone, and its
-// broker branches are TestABrokerTokensLoneCRRunIsLeftToTheRunGrant's.
 var loneCRReaderRoutes = []loneCRActRoute{
 	{
 		name: "POST /api/v2/going-runs", via: []string{"actingPerson"}, keyed: true, personOnly: true, ordinaryStatus: http.StatusCreated,
@@ -1154,7 +1102,6 @@ var loneCRReaderRoutes = []loneCRActRoute{
 	},
 }
 
-// loneCRGoingRun is a run the person queued with their own sign-in, which their tokens may stop.
 func loneCRGoingRun(t *testing.T, rig *loneCRFieldRig) string {
 	t.Helper()
 	created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/going-runs", map[string]any{"words": "Which way does run " + loneCRShortID() + " go?"}, brokerTestPerson)
@@ -1168,7 +1115,6 @@ func loneCRGoingRun(t *testing.T, rig *loneCRFieldRig) string {
 	return run.ID
 }
 
-// loneCROwnedProject is a fresh project the person owns, so their tokens may change its access.
 func loneCROwnedProject(t *testing.T, rig *loneCRFieldRig) string {
 	t.Helper()
 	key := rig.nextProject(t, "BPA")
@@ -1178,10 +1124,6 @@ func loneCROwnedProject(t *testing.T, rig *loneCRFieldRig) string {
 
 var loneCRRow2Cases = loneCRActCases(slices.Concat(loneCRRow2Routes, loneCRReaderRoutes))
 
-// loneCRRow1SettingsCases send a body actor.id on the writes that hold their writer to the settings
-// scope, under a personal token of the person's that proves no session and holds settings: each
-// reaches bearerSessionActor's unbound branch, which the shared token, holding no scope, no longer
-// reaches there.
 var loneCRRow1SettingsCases = []loneCRFieldCase{
 	loneCRSettingsActorCase(1, http.MethodPut, "/settings/new-issue", http.StatusOK),
 	loneCRSettingsActorCase(2, http.MethodPut, "/settings/new-issue", http.StatusOK),
@@ -1193,9 +1135,6 @@ var loneCRRow1SettingsCases = []loneCRFieldCase{
 	loneCRPatchNoPersonActorCase("proven_sessions"),
 }
 
-// loneCRPatchNoPersonActorCase is the body actor.id row of PATCH /api/v2/projects/{key}'s settings
-// arm under the person's token holding settings and not person, whose body actor settingsWriter
-// hands requireActor (v2_projects.go:166-167).
 func loneCRPatchNoPersonActorCase(arm string) loneCRFieldCase {
 	branch := arm + "/no-person-token"
 	return loneCRFieldCase{
@@ -1219,9 +1158,6 @@ func loneCRPatchNoPersonActorCase(arm string) loneCRFieldCase {
 	}
 }
 
-// loneCRSettingsActorCase is the body actor.id row of a settings write: the new-issue writes, keyed
-// at /api/v2, and the legion daemon's removal, an OfINFRA979 row keyed at neither version, which
-// records its actor through recordedActor and needs a daemon to remove.
 func loneCRSettingsActorCase(version int, method, pattern string, ordinary int) loneCRFieldCase {
 	prefix := fmt.Sprintf("/api/v%d", version)
 	legion := strings.HasSuffix(pattern, "/legion/daemon")
@@ -1267,9 +1203,6 @@ var loneCRRow2SubscriberCases = loneCRActCases([]loneCRActRoute{
 		prepare:     loneCRUnsubscribeOtherPrepare,
 	},
 	{
-		// The body actor names a session other than the path's, so the session resolution
-		// answers another writer, or for a lone CR alone an error, and the person scope falls
-		// back to the person's act.
 		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id}", branch: "other-session/", via: []string{"subscriptionRemover", "actSessionFromBody", "warnLoneCRActSession"}, viaBody: true, ordinaryStatus: http.StatusNoContent,
 		personEntry: "r02-delete-api-v1-issues-key-subscribers-session-id-actor-id-other-session-person-token",
 		brokerEntry: "r02-delete-api-v1-issues-key-subscribers-session-id-actor-id-other-session-broker-own-session",
@@ -1289,8 +1222,6 @@ func loneCRUnsubscribeOtherPrepare(t *testing.T, rig *loneCRFieldRig, actor map[
 	return http.MethodDelete, "/api/v1/issues/" + key + "/subscribers/" + other, body, loneCRChanged("events")
 }
 
-// The act-session reads keep their exact answer: a lone CR in ?session= is answered on a GET or
-// HEAD as the warning build answers it.
 var loneCRRow2ReadCases = []loneCRFieldCase{
 	loneCRActReadCase(http.MethodGet, false),
 	loneCRActReadCase(http.MethodHead, false),
@@ -1369,6 +1300,10 @@ func loneCRFollowerPathCase(method, pattern, entry string, keyed bool, ordinary 
 			if strings.Contains(pattern, "/comments/") {
 				target = createdID(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Which day " + loneCRShortID() + "?"}, "alice"))
 				check = `select count(*) from comment_thread_follows where comment_id = $1::uuid and session_id = $2 and follows = ` + fmt.Sprint(method == http.MethodPut)
+				if method == http.MethodDelete && strings.ContainsAny(stored, "\r\n") {
+					seedExec(t, rig.database, "the legacy thread follower an unfollow names",
+						`insert into comment_thread_follows (comment_id, session_id, follows) values ($1::uuid, $2, true)`, target, stored)
+				}
 			} else {
 				target = openAskAs(t, rig.handler, key, "session-asker", "Ship it "+loneCRShortID()+"?")
 				check = `select count(*) from ask_followers where ask_id = $1::uuid and session_id = $2`
@@ -1392,18 +1327,20 @@ func loneCRFollowerPathCase(method, pattern, entry string, keyed bool, ordinary 
 		},
 	}
 	if keyed {
-		// A keyed path that is only a lone CR is refused before its key is claimed, by an entry of
-		// its own (loneCRFollowerBlankPathCase).
 		row.forms = slices.DeleteFunc(slices.Clone(loneCRStandardForms), func(form string) bool { return form == loneCRFormOnly })
 		row.compat = nil
+	}
+	if method == http.MethodPut {
+		if row.compat == nil {
+			row.compat = make(map[string]loneCRCompatAnswer, 2)
+		}
+		invalid := loneCRCompatAnswer{status: http.StatusBadRequest, code: "FOLLOWER_INPUT"}
+		row.compat[loneCRFormLF], row.compat[loneCRFormCRLF] = invalid, invalid
+		row.compatNoKeyEcho = keyed
 	}
 	return row
 }
 
-// loneCRFollowerBlankPathCase sends a keyed follower route a path session_id that is only a lone
-// CR, and requires its refusal before the key is claimed, with no key row, follower row or event:
-// the route's blank-id refusal answers it only after the claim, and the key's row would hold the
-// path as sent.
 func loneCRFollowerBlankPathCase(method, pattern, entry string, ordinary int) loneCRFieldCase {
 	row := loneCRFollowerPathCase(method, pattern, entry, true, ordinary)
 	row.name += " blank but for a lone CR"

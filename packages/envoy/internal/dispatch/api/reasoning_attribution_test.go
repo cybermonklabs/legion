@@ -12,21 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter holds the reasoning routes to the two
-// things spec v46 R12 keeps apart: attribution, the authored_by tuple to the writer
-// graphstore.AuthorOf names of a node's made_by, and proof, the author the one rule compares for
-// a read and a settle (graphstore.SameAuthor). They differ where a write names a session its
-// credential does not prove.
-//
-// On the deployment's shared bearer a pre-mortem with one finding, a risk under it and a
-// constraint, each written by a body that names one session, are project-visible, and each holds
-// its authored_by to that session, whose node the write states; the write answers that session
-// as each node's author, and so do the lens read and the constraint list, to the shared bearer
-// and to alice's cookie alike. Yet each made_by proves nobody, so none is that session's under the
-// one rule. A pod's project lens written on a session its body names holds its authored_by to that
-// session too, and answers it as its author, to the pod's read as well, while the one rule reads
-// it as the pod's workload and not as that session. A lens the pod reserves for itself is made by
-// the pod's token, which names only a workload, so it holds no authored_by and answers no author.
 // If this test fails because it is brittle, delete it.
 func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 	t.Parallel()

@@ -63,9 +63,6 @@ func seedReassessment(t *testing.T, h *harness, key string, last bool) {
 	}
 }
 
-// During a Dispatch outage, a fail and a retained-merge assessment's last pending are refused
-// without changing the open check. A pass still closes it as recorded, an earlier pending ends
-// only the look and names its next wake, and an ordinary check's last pending closes it as not_run.
 func TestADispatchOutageRefusesOnlyCheckReportsThatNeedItsCursor(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -140,10 +137,6 @@ func TestADispatchOutageRefusesOnlyCheckReportsThatNeedItsCursor(t *testing.T) {
 	}
 }
 
-// A closing report whose issue's position Dispatch does not give is refused DISPATCH_READ_FAILED
-// and records nothing: a read that fails, an issue Dispatch does not answer, and an answer at
-// position 0, which would carry the unknown floor of an older fact. The same report sent again
-// once Dispatch answers is recorded with the position it then reads.
 func TestAClosingCheckReportWithNoDispatchPositionRecordsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -194,10 +187,6 @@ func TestAClosingCheckReportWithNoDispatchPositionRecordsNothing(t *testing.T) {
 	}
 }
 
-// The read of the position runs after the route's own fences and before the report applies, so
-// the check can move while it runs. Where a new look starts during the read, the engine's fence
-// refuses the resumed report of the earlier look (CHECK_LOOK_NOT_OPEN), and the check keeps its
-// new look, open, with no floor and no outcome.
 func TestACheckReportWhoseLookMovedDuringItsReadIsRefusedWhenItApplies(t *testing.T) {
 	t.Parallel()
 	h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)

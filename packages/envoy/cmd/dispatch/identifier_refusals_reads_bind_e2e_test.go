@@ -207,8 +207,6 @@ func actRowBindReadExplicit(
 		actRowBindMarkList(ctx, lPool, rPool, lRec, rRec, lSeeds, rSeeds, listPrefix, lRoot, rRoot, built, binder)
 
 	case pattern == "/api/v1/me/agents/state":
-		// The answer holds each session's state under the session's id, which every build's fixtures
-		// share, and a read writes no pin: each pin it shows was there before its window.
 		states, _ := lRoot.(map[string]any)
 		for session := range states {
 			lt, lok := lRec.AgentPins[session]
@@ -425,9 +423,6 @@ func actRowBindDefinitionList(
 	}
 }
 
-// actRowBindTokenList binds each token both answers list under one expected name to that side's own
-// row of the name as its exchange left it (actRowCaseRecord.TokenRows): its id, prefix, created_at
-// and expires_at, and its last_used_at, which a later request with the person's token can move.
 func actRowBindTokenList(
 	lRows, rRows actRowTokenRows,
 	lExpectedNames, rExpectedNames []string,
@@ -574,10 +569,6 @@ func actRowBindAskThreadFollowers(
 	}
 }
 
-// actRowAskIdentityEventID is the events.id W and B answer as the ask's opened_event_id: the
-// lowest id among the ask's ask.opened, ask.answered, ask.resolved and ask.edited events, whose
-// payload holds the ask's id under "id". The rule is written here, not taken from the head's code,
-// so a head that changed it answers a value this binding refuses.
 func actRowAskIdentityEventID(ctx context.Context, pool *pgxpool.Pool, askID string) (int64, bool) {
 	var id *int64
 	if err := pool.QueryRow(ctx, `

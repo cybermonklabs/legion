@@ -83,22 +83,6 @@ func runOfKey(runs []runRow, key string) (runRow, bool) {
 	return runs[at], true
 }
 
-// Each start of a step writes one row for its run (record.Store.StartRun): its issue, its
-// generation, the document and the version of the plan in force, its task, its place, its count of
-// starts, the role its step runs as, the full claim token of its agent, which its kept start record
-// names too, the entry its start raised, one above the role's last, the text sent, the task
-// composed, the phase it moved from and whether that move was a move back, which the run alone
-// keeps (record.RunEntry), and its branch and the pull request of that branch. An owner's plan of
-// today's steps walks each kind of step: each step, the owner's acceptance among them, which raises
-// no entry and runs as the issue's own architect, on its claim, the retro, the implementer's, and
-// the merge, the merger's. The tester's fail starts the implementer's step a second time, and the
-// next pass the tester's: each second start adds a row of its own at the count 2, beside the first,
-// which its end left ended, each of the two the role of its place.
-//
-// The fault it catches is a start that writes over the run its place ran before (its control:
-// record's StartRun ending `return insertRun(ctx, tx, describe, issue, place, starts, start)` read as
-// `if _, err := tx.Exec(ctx, "delete from step_starts where issue = $1 and task = $2 and kind = $3 and place = $4", issue, place.Task, place.Kind, place.Place); err != nil { return Run{}, err }; return insertRun(ctx, tx, describe, issue, place, starts, start)`,
-// under which the second start of a place leaves one row of it where the test wants two).
 func TestEachStartWritesOneStepRunRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -223,29 +207,6 @@ type runningAtRelease struct {
 	nextRole claim.Role
 }
 
-// TestTheStepRunMigrationBackfillsEachRunningStep's half that this package can run, since the store
-// package cannot import the workflow: issues the release before left running, on a project whose
-// default_steps are `implementer reviewer`, go on through the workflow after the migration. One
-// issue runs at each phase of today's line, each on an owner's plan of today's steps, with the run
-// of each place before it ended and the run of its step open, and the pull request of its branch:
-// the owner's acceptance's run opened with no agent by an earlier release, as was the run of the
-// tester's step of a held issue, held from testing. One issue runs with no plan rows, in
-// implementing. After the migration each place's latest run holds the role of its place in the plan
-// rows in force at the upgrade and names the full claim of that role, the issue with no plan rows
-// has a plan of one task, default, of today's steps (record.TodaysSteps), not the project's two, and
-// each issue goes on: its step's completion ends its backfilled run, and the step it starts runs as
-// its role on that role's claim, on the issue's branch and its pull request. The held issue's retry
-// releases its hold and relaunches its tester on the run the migration backfilled, which goes on as
-// it stood, as a retry of a held step starts no run of it (restart); its tester's pass then ends
-// that run and starts its reviewer's step. The issue with no plan rows starts its tester's step,
-// the next of today's line, not its reviewer's, the next of the project's steps. The merging
-// issue's merge, a run of the merger's own claim, is read and not driven: its completion is
-// GitHub's merge, which starts no step.
-//
-// The faults it catches, each with its control in the migration (the store half's three): an issue
-// with no plan rows the backfill skips (it holds no plan after the migration), one given the
-// project's steps (its next step is the reviewer's), and a running step given another role's claim
-// (the owner's acceptance's run names the implementer's claim).
 func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -287,25 +248,30 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		return defaultTask
 	}
 	for n, issue := range issues {
-		stands, heldFrom := issue.at, any(nil)
+		at, heldFrom := issue.at, any(nil)
 		if issue.held {
-			stands, heldFrom = phase.Held, string(issue.at)
+			at, heldFrom = "held", string(issue.at)
 		}
-		legacyRoot(t, pool, issue.key, stands, heldFrom, PhaseStatus(issue.at))
+		legacyRoot(t, pool, issue.key, at, heldFrom, PhaseStatus(issue.at))
+		if issue.held {
+			execSQL(t, pool, `insert into phases (issue, role, step_task, step_place, claim, entry, entry_task, handoff_commit, rounds, verdict)
+				values ($1, $2, 'a', $3, $4, 7, 'Test the widget.', '', 0, '')`,
+				issue.key, string(issue.runs), issue.place.Position, treeRoleToken(t, issue.key, issue.runs))
+		}
 		execSQL(t, pool, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled,
 			fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head,
 			required_workflows, required_workflows_head, mergeability, merge_state, base)
 			values ($1, 'sjawhar/legion', $2, $3, $4, now(), '[]', '[]', 0, 0, '[]', 1, '', '', false, 0, 'open', '', '[]', '', 'MERGEABLE',
 			'clean', 'main')`, issue.key, 300+n, claim.IssueBranch(issue.key), "head-"+issue.key)
 		if issue.planned {
-			state := record.TaskRunning
+			state := "running"
 			if issue.held {
-				state = record.TaskHeld
+				state = "held"
 			}
 			execSQL(t, pool, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 				values ($1, 1, 2, 'owner', 'plan-artifact', $2, $3)`, issue.key, treeRoleToken(t, issue.key, claim.RoleArchitect), stepClock)
 			execSQL(t, pool, `insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
-				values ($1, 1, 'a', 2, 'Build the widget.', $2, $3, $4)`, issue.key, string(state), issue.place.Kind, issue.place.Position)
+				values ($1, 1, 'a', 2, 'Build the widget.', $2, $3, $4)`, issue.key, state, issue.place.Kind, issue.place.Position)
 			execSQL(t, pool, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
 				select $1, 1, 'a', s.position, s.role, s.type, s.agent_key, '' from (values (1, 'planner', 'planning', ''),
 					(2, 'implementer', 'implementation', ''), (3, 'tester', 'testing', ''), (4, 'reviewer', 'review', ''),
@@ -377,11 +343,23 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		}
 		before := runRows(t, pool, issue.key)
 		if issue.held {
-			if result := applyFacts(t, pool, engine)("retry-"+issue.key, intake.RetryOrEscalate{Issue: issue.key, Decision: intake.RetryDecision}); result.Refusal != nil {
+			if got := issueAt(t, pool, issue.key); got != issue.at {
+				t.Fatalf("%s stands in %s after migration, want %s before any retry", issue.key, got, issue.at)
+			}
+			token := claim.Token(backfilled.claim)
+			starts := roleStartsOf(t, pool, issue.key, issue.runs)
+			if len(starts) != 1 || starts[0].Entry != 7 || startClaim(t, issue.key, starts[0]) != token {
+				t.Fatalf("the migration queued %+v, want one start of backfilled entry 7 on %s", starts, token)
+			}
+			if result := applyFacts(t, pool, engine)("retry-"+issue.key, intake.RestartPhase{Issue: issue.key, Role: issue.runs, Claim: token}); result.Refusal != nil {
 				t.Fatalf("the retry of %s was refused: %+v", issue.key, result.Refusal)
 			}
 			if got := issueAt(t, pool, issue.key); got != issue.at {
-				t.Fatalf("%s stands in %s after the retry of its hold, want %s, the phase its hold was from", issue.key, got, issue.at)
+				t.Fatalf("%s stands in %s after retry, want it still in %s", issue.key, got, issue.at)
+			}
+			starts = roleStartsOf(t, pool, issue.key, issue.runs)
+			if len(starts) != 1 || starts[0].Entry != 7 || !starts[0].ResendEntry || startClaim(t, issue.key, starts[0]) != token {
+				t.Fatalf("the retry queued %+v, want one resend of backfilled entry 7 on %s", starts, token)
 			}
 			if retried := runRows(t, pool, issue.key); !slices.Equal(retried, before) {
 				t.Fatalf("the retry of %s left the runs\n%+v\nwant them as they stood\n%+v\nthe retry relaunches its tester on the run its step holds",

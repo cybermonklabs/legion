@@ -1,91 +1,29 @@
 #!/usr/bin/env bash
-# Reusable real-process check for Dispatch lone-CR identifier refusals.
-# Drives TestIdentifierRefusalsLive (packages/envoy/cmd/dispatch/identifier_refusals_e2e_test.go,
-# build tag e2e) over real W (warning release), B (incorporated main control) and H (head) or
-# unmodified P (production) envoy-dispatch processes, each with its own native envoy-listener,
-# real NATS server, isolated Postgres database, dev-oidc-issuer sign-in and verified Dispatch
-# listener identity.
-#
-#   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     [DISPATCH_BIN=<path>] [DISPATCH_COMMIT=<40-hex>] [DISPATCH_CLI=<bin/dispatch.ts>] \
-#     [BASE_BIN=<path>] [BASE_COMMIT=<40-hex>] [BASE_CLI=<bin/dispatch.ts>] \
-#     [WARNING_BIN=<path>] [WARNING_COMMIT=<40-hex>] [WARNING_CLI=<bin/dispatch.ts>] \
-#     [LISTENER_BIN=<path>] [BASE_LISTENER_BIN=<path>] [WARNING_LISTENER_BIN=<path>] \
-#     [APIHOST_BIN=<path>] [BASE_APIHOST_BIN=<path>] [WARNING_APIHOST_BIN=<path>] \
-#     [PRESTAGE_SEED_BIN=<path>] \
-#     [HISTORICAL_BASE_SEED_BIN=<path>] [HISTORICAL_BASE_SEED_COMMIT=<40-hex>] \
-#     [HISTORICAL_BASE_SEED_LISTENER_BIN=<path>] [HISTORICAL_BASE_SEED_CLI=<bin/dispatch.ts>] \
-#     [HISTORICAL_WARNING_SEED_BIN=<path>] [HISTORICAL_WARNING_SEED_COMMIT=<40-hex>] \
-#     [HISTORICAL_WARNING_SEED_LISTENER_BIN=<path>] [HISTORICAL_WARNING_SEED_CLI=<bin/dispatch.ts>] \
-#     [ISSUER_BIN=<dev-oidc-issuer>] \
-#     [WARNING_ONLY=1 | PRODUCTION_MODE=1] \
-#     [IDENTIFIER_REFUSALS_GO_TEST_RUN=<anchored non-proof dev selector>] \
-#     [IDENTIFIER_REFUSALS_CAPTURE_MEASURE=<positive integer, with IDENTIFIER_REFUSALS_GO_TEST_RUN>] \
-#     [IDENTIFIER_REFUSALS_SHARD=<proof shard> IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir> \
-#       EXPECTED_TESTED_MAIN=<40-hex, complete mode>] \
-#     [IDENTIFIER_REFUSALS_GO_TEST_TIMEOUT=<positive Go duration>] \
-#     [IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir>] \
-#     [IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY=<absolute empty dir>] \
-#     bash scripts/e2e/dispatch-identifier-refusals.sh
-#
-#   IDENTIFIER_REFUSALS_UNION=<dir holding every shard's evidence directory, record or artifacts.tar.gz> \
-#     IDENTIFIER_REFUSALS_UNION_RECOVERY_RECORD=<the inputs.json of the recovery exercise's evidence> \
-#     IDENTIFIER_REFUSALS_UNION_SELECTION_RECORD=<the selection-record.json that selected R> \
-#     bash scripts/e2e/dispatch-identifier-refusals.sh
-#
-# Modes:
-#   - Complete before-merge (default): requires W, B and H Dispatch/listener/CLI inputs.
-#   - WARNING_ONLY=1: warning-prerequisite mode on W alone.
-#   - PRODUCTION_MODE=1: runs unmodified current P labelled P, and the historical native warning
-#     seed build (W 6cece6d2631cdcae657df24b08c873a9acc6e08d) as W, the role P is compared with;
-#     requires explicit historical native seed commits (B b5d250267c3126086841c5cf2901874bfeb7a212,
-#     W at WARNING_COMMIT), and the historical B build is an isolated fixture writer only.
-#   - IDENTIFIER_REFUSALS_SHARD=<shard>: in any mode above, the proof run of one shard of the fixed
-#     list identifier_shards (TestIdentifierRefusalsLive runs only the units the shard holds and
-#     writes its record to the evidence directory). One process cannot run every case inside a build
-#     Job's limit, so the proof is every shard at one head, tested main and input set, then the
-#     union. A shard needs the evidence directory, and in complete mode EXPECTED_TESTED_MAIN.
-#   - EXPECTED_TESTED_MAIN=<40-hex>: complete mode only; fails before any build unless the tested
-#     main (BASE_COMMIT) is that commit.
-#   - BASE_COMMIT: in a complete-mode proof run (no development selector), the main the pushed head
-#     contains, which B is built from. The wrapper refuses a run without it, a BASE_COMMIT the head's
-#     history does not hold, and a checkout that a run-time merge of the head onto it made (--pr-base).
-#   - IDENTIFIER_REFUSALS_UNION=<dir>: builds nothing; TestIdentifierRefusalsShardUnion checks the
-#     shard records under <dir> (and inside each *.tar.gz there): one passed record per shard, one
-#     head, tested main and input set, every manifest field equal but what each Job stamps itself,
-#     and every unit inventory/every-entry-ran requires run in exactly one shard. No shard runs the
-#     recovery image R: the union also reads the recovery exercise's record
-#     (IDENTIFIER_REFUSALS_UNION_RECOVERY_RECORD, the inputs.json that
-#     dispatch-identifier-refusals-recovery.sh writes into its evidence) and fails unless it is a
-#     recovery run's, not a rehearsal's, of the natural, forced or forced-retention fill pass, and
-#     names the union's head and R's kind, platform and index digest as the record which
-#     chose R (IDENTIFIER_REFUSALS_UNION_SELECTION_RECORD) names them. Where the shards ran with the
-#     difference inventory, it also reads each shard's copy beside its record and fails on a shard
-#     without a whole inventory whose summary its record names, on each W-to-B difference group and
-#     W-to-H difference the shards recorded, and on each case they recorded not compared for a
-#     reason that fails it outside collect mode; its verdict line counts what it read.
-#
-# IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY records every unexplained W-to-B difference, the areas
-# and bindings of each comparison, by its mode, and every case's compared/not-compared status there,
-# and copies the records into the evidence output. In this collect mode the comparisons with W's
-# stored answer (refusal-build, reads, reply-controls, keyed/legacy-refusal-replay and
-# keyed/w-created-replays) record their W-to-B differences and count their W-to-H differences in
-# place of failing on them, and a refusal-build form with no W answer is recorded as not compared;
-# the union of the shards fails on each.
-#
-# IDENTIFIER_REFUSALS_EVIDENCE_DIR=<dir> keeps the run's record; complete mode requires it. The
-# wrapper then sets IDENTIFIER_REFUSALS_PRIVATE_ANSWERS=<dir>/private-answers, where the comparator
-# keeps every comparison's answers byte for byte, in every mode; it refuses a caller's own value.
-#
-# RT_STORE, which legion-remote-test.sh gives a run with --artifacts or --store-key, makes the run
-# store what manifest.json, go-test.log and the difference inventory's differences.jsonl,
-# comparisons.jsonl and cases.jsonl gained, at most every 60 s while the test runs, under progress/
-# of the run's store key, so a run killed before its evidence is packed keeps its finished cases.
-# Without it nothing is stored.
-#
-# Missing required inputs fail before any test runs; no variable silently substitutes one mode
-# or build role for another. Uses lib/loopback-dsn.sh, lib/go-tests-passed.sh and
-# lib/run-verdict.sh; refuses any FAIL or SKIP line, and a run that started no case.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -95,20 +33,11 @@ tests=(TestIdentifierRefusalsLive)
 compat_list_version="w-to-b-compatibility-list-md@v2"
 default_warning_commit="6cece6d2631cdcae657df24b08c873a9acc6e08d"
 prestage_seed_commit="02efb736c39624d5fc8333c724dfe20a36082655"
-# The API-host harness source of each package layout (prepare_apihost): main.go.txt where the people
-# and session stores and the transaction tracking are in internal/dispatch/store, and
-# main_peoplestore.go.txt where they are in internal/dispatch/store/peoplestore and poolguard.
 apihost_store_src="$root/packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main.go.txt"
 apihost_peoplestore_src="$root/packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main_peoplestore.go.txt"
-# The proof's fixed shards, in the order of identifierShardRules
-# (packages/envoy/cmd/dispatch/identifier_refusals_shards_e2e_test.go, which holds this line to it).
 identifier_shards=(r01-post-1 r01-post-2 r01-post-3 r01-post-4 r01-other-1 r01-other-2 r01-other-3 r02-head r02-get reads-get reads-head r02-post-1 r02-post-2 r02-post-3 r02-post-4 r02-put-1 r02-put-2 r02-put-3 r02-put-4 r02-put-5 r02-delete-patch-1 r02-delete-patch-2 r02-delete-patch-3 r02-delete-patch-4 r02-delete-patch-5 r03-on-1 r03-on-2 keyed mixed-build-1 mixed-build-2 mixed-build-3 mixed-build-4 r4-native-1 r4-native-2 main-control main-control-r01-post-v1 main-control-r01-delete-put main-control-r02-delete main-control-r02-get-head main-control-r02-patch main-control-r02-post-v1 main-control-r02-post-put-v2 main-control-r02-put-v1 main-control-r03-on after-w)
 shard_record_name="identifier-refusals-shard-record.json"
-# Seconds from the end of one store of the run's progress to the start of the next (start_progress):
-# the run stores no more often, and a killed run loses at most this, a poll and the store under way.
 progress_interval=60
-# Seconds the progress store sleeps between two looks for the test's end: the most the wrapper waits
-# for it once the test has ended, but for a store under way.
 progress_poll=1
 
 begin() {
@@ -129,7 +58,6 @@ fail() {
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
-# Read all caller inputs before clearing inherited DISPATCH_*/ENVOY_*/NATS_* variables.
 dispatch_bin=${DISPATCH_BIN:-}
 dispatch_commit=${DISPATCH_COMMIT:-}
 dispatch_cli=${DISPATCH_CLI:-}
@@ -188,9 +116,6 @@ union_coverage=''
 run_name="dispatch identifier refusals e2e${shard:+ shard $shard}"
 [ -z "$union_dir" ] || run_name="dispatch identifier refusals union"
 
-# stamp_record writes the wrapper's verdict into the run's shard record. The test writes the record
-# before the wrapper reads its log for FAIL and SKIP lines, so the union counts a record the
-# wrapper did not stamp pass as a failed shard.
 stamp_record() {
   local record="${evidence_dir:-$work/evidence}/$shard_record_name" verdict=fail
   if [ -n "$union_dir" ] || [ ! -f "$record" ]; then
@@ -213,12 +138,6 @@ PY
   echo "   shard record $record: wrapper_verdict=$verdict"
 }
 
-# progress_store STORE PREFIX INTERVAL POLL DIR NAME=FILE... runs until DIR/stop exists, which it
-# looks for every POLL seconds. INTERVAL seconds after it starts, and after each store ends, it puts
-# through the rt-store command STORE the bytes each FILE gained since its last put, as
-# PREFIX/NAME/<first byte>-<byte after the last>, both 12 digits, so the pieces of one FILE sort in
-# its order and join end to start. A failed put is put again at the next store with the same bytes
-# and name, so no two pieces overlap. INTERVAL and POLL are seconds and may have a fraction.
 progress_store() {
   local store=$1 prefix=$2 interval=$3 poll=$4 dir=$5
   local fraction=000000 interval_us due arg i first end name
@@ -232,7 +151,6 @@ progress_store() {
     stored+=(0)
     pending+=("")
   done
-  # The time in microseconds: bash writes EPOCHREALTIME with the locale's decimal point.
   due=$((${EPOCHREALTIME//[!0-9]/} + interval_us))
   while [ ! -e "$dir/stop" ]; do
     if [ "${EPOCHREALTIME//[!0-9]/}" -lt "$due" ]; then
@@ -259,10 +177,6 @@ progress_store() {
   done
 }
 
-# start_progress stores the run's progress in the background where RT_STORE names the run's store:
-# the evidence directory is packed only after the command ends, so a pod killed before then keeps
-# none of it. Each run stores under a directory of its own, since one store key can serve more than
-# one run. The private stores stay out: only files the evidence keeps unprotected are stored.
 start_progress() {
   [ -n "$rt_store" ] || return 0
   local prefix
@@ -279,8 +193,6 @@ start_progress() {
   note "progress: every ${progress_interval}s while the test runs, what ${watched[*]%%=*} gained is stored through RT_STORE under $prefix/"
 }
 
-# stop_progress ends the background store once the test has ended, after a store under way, so no
-# put runs past the wrapper.
 stop_progress() {
   [ -n "$progress_pid" ] || return 0
   : >"$work/progress/stop"
@@ -355,8 +267,6 @@ is_shard() {
   return 1
 }
 
-# The union builds nothing and needs no database: it reads the records the shards and the recovery
-# exercise wrote.
 if [ -n "$union_dir" ]; then
   begin union
   [ -z "$shard" ] || fail "IDENTIFIER_REFUSALS_UNION and IDENTIFIER_REFUSALS_SHARD cannot be set together: the union checks the shards that ran"
@@ -380,12 +290,9 @@ if [ -n "$union_dir" ]; then
     note "extracted ${archives[$i]} into $work/archives/$i"
   done
   [ "${#archives[@]}" -eq 0 ] || union_dirs+=":$work/archives"
-  # go test runs in packages/envoy, so a relative path must not depend on this directory.
   case $union_recovery_record in "" | /*) ;; *) union_recovery_record=$PWD/$union_recovery_record ;; esac
   case $union_selection_record in "" | /*) ;; *) union_selection_record=$PWD/$union_selection_record ;; esac
   note "head=$union_head records under $union_dir; shards: ${identifier_shards[*]}; recovery exercise record ${union_recovery_record:-none}; selection record of R ${union_selection_record:-none}"
-  # The union also holds the shard rules to this head's registry and its own check to records with
-  # one fault each; neither needs a stack.
   tests=(TestIdentifierRefusalsShardUnion TestIdentifierRefusalsShardAssignment TestIdentifierRefusalsShardUnionNamesEachFault)
   test_start=$SECONDS
   log=$work/go-test.log
@@ -407,9 +314,7 @@ if [ -n "$union_dir" ]; then
   missing=$(go_tests_passed "$log" "${tests[@]}") ||
     fail "$missing printed no --- PASS line (go test exited $status)"
   [ "$status" -eq 0 ] || fail "go test exited $status with no test failed"
-  # Only the verdict line at the union's own head, so no other union's verdict can reach the PASS line.
   union_coverage=$(sed -n "s/^.* every one of [0-9]* shards passed at head $union_head, .*; \(difference inventories of .*\)\$/\1/p" "$log")
-  # A census whose shards ran with the inventory passes only with the union's coverage on its PASS line.
   named_inventory=$(grep -rhoE --include="$shard_record_name" '"difference_inventory":"[^"]*"' "$union_dir" "$work/archives" | grep -v '"difference_inventory":"null"' || true)
   [ -n "$union_coverage" ] || [ -z "$named_inventory" ] ||
     fail "a shard record names a difference_inventory, and the union's verdict line at head $union_head gave no coverage"
@@ -501,7 +406,6 @@ fi
   fail "complete mode needs IDENTIFIER_REFUSALS_EVIDENCE_DIR: the run keeps every comparison's raw answers in <evidence>/private-answers (IDENTIFIER_REFUSALS_PRIVATE_ANSWERS)"
 private_answers=""
 if [ -n "$evidence_dir" ]; then
-  # The test runs from packages/envoy, so the store's path must not depend on this directory.
   case $evidence_dir in
     /*) private_answers=$evidence_dir/private-answers ;;
     *) private_answers=$PWD/$evidence_dir/private-answers ;;
@@ -563,7 +467,6 @@ done
 checkout_head=$(git -C "$root" rev-parse HEAD 2>/dev/null) || fail "cannot read HEAD commit of $root"
 is_full_sha "$checkout_head" || fail "checkout HEAD '$checkout_head' is not a 40-char commit SHA"
 
-# Resolve commits strictly for the active mode without silent fallback.
 if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
   if [ -z "$dispatch_commit" ]; then
     [ -z "$dispatch_bin" ] || fail "DISPATCH_COMMIT is required when DISPATCH_BIN is supplied"
@@ -604,7 +507,6 @@ if [ "$mode" = "complete" ]; then
   if [ -z "$dev_selector" ]; then
     [ "$(git -C "$root" rev-parse -q --verify "HEAD^1" 2>/dev/null)" != "$base_commit" ] ||
       fail "the checkout's HEAD is a merge onto BASE_COMMIT $base_commit, as a run-time --pr-base merge makes; a proof runs at the pushed head itself"
-    # The runner's checkout is shallow; the head's own merges of main lie within a few commits.
     if [ "$(git -C "$root" rev-parse --is-shallow-repository 2>/dev/null)" = true ]; then
       git -C "$root" fetch -q --no-tags --deepen=200 origin HEAD 2>/dev/null ||
         note "could not deepen the shallow checkout to find BASE_COMMIT in the head's history"
@@ -625,9 +527,6 @@ if [ "$mode" = "production" ]; then
     fail "WARNING_BIN, WARNING_LISTENER_BIN and WARNING_CLI are not production-mode inputs: production mode's W is the historical warning seed build (HISTORICAL_WARNING_SEED_BIN, HISTORICAL_WARNING_SEED_LISTENER_BIN, HISTORICAL_WARNING_SEED_CLI)"
 fi
 
-# The head the run stands for, which every shard of one proof shares: a --pr-base checkout is a
-# merge whose first parent is the tested main and whose second is the pushed head, and each Job
-# makes a merge commit of its own. Its tree is the same in every Job.
 head_commit=$checkout_head
 if [ -n "$incorporated_main" ] && [ "$(git -C "$root" rev-parse -q --verify "HEAD^1" 2>/dev/null)" = "$incorporated_main" ] &&
   merged_head=$(git -C "$root" rev-parse -q --verify "HEAD^2" 2>/dev/null); then
@@ -644,8 +543,6 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/dispatch-identifier-refusals.XXXXXXXX")
 mkdir -p "$work/bin" "$work/trees" "$work/tmp"
 note "work directory $work"
 
-# resolve_tree ROLE COMMIT DEST sets resolved_tree, resolved_archive_sha and resolved_tree_id, the
-# git tree of COMMIT: the source identity that every Job resolving COMMIT shares.
 resolved_tree=""
 resolved_archive_sha=""
 resolved_tree_id=""
@@ -718,11 +615,6 @@ resolve_tree() {
   fail "cannot locate commit $commit for role $role (not HEAD, not RT_SECOND_ROOT, not in local git history or remote)"
 }
 
-# source_tree_of ROLE COMMIT TREE sets source_tree_dir to a directory that holds COMMIT's files and
-# no others, from which the test reads the role's own source and which it checks against the git
-# tree of COMMIT: TREE itself where resolve_tree extracted COMMIT there, or, for a checkout, whose
-# directory also holds files no commit names (its .git, the packages bun installed), COMMIT's
-# archive extracted under $work/trees, once for each commit.
 source_tree_dir=""
 source_tree_of() {
   local role=$1 commit=$2 tree=$3
@@ -754,8 +646,6 @@ build_listener_bin() {
     fail "building ./cmd/listener from $commit failed"
 }
 
-# go_package_source_sha256 TREE PKG [EXCLUDE_DIR] [TAGS] hashes the files that go build -tags TAGS of
-# PKG compiles from TREE, so a server built with testhooks is hashed over the files that tag selects.
 go_package_source_sha256() {
   local tree=$1 pkg_spec=$2 exclude_pkg_dir=${3:-} tags=${4:-}
   python3 - "$tree" "$pkg_spec" "$exclude_pkg_dir" "$tags" <<'PY'
@@ -814,9 +704,6 @@ apihost_version_m_revision() {
   printf 'unavailable'
 }
 
-# prepare_apihost copies the harness source of TREE's package layout under a temporary package path
-# inside TREE so it compiles against that revision's own internal packages without mutating
-# committed source.
 prepared_apihost_src_sha=""
 prepared_apihost_rev=""
 prepared_apihost_harness_src=""
@@ -886,7 +773,6 @@ if [ "$mode" = "complete" ] || [ "$mode" = "production" ]; then
   h_src_dir=$source_tree_dir
   if [ -z "$dispatch_bin" ]; then
     dispatch_bin="$work/bin/envoy-dispatch-head"
-    # P is the production build, so production mode builds it as the release does, untagged.
     if [ "$mode" = "production" ]; then
       build_dispatch_bin "$h_tree" "$dispatch_commit" "$dispatch_bin"
     else
@@ -1143,7 +1029,6 @@ fi
 
 build_seconds=$((SECONDS - build_start))
 
-# Write immutable build & input manifest.
 manifest="$work/manifest.json"
 python3 - "$manifest" \
   "$mode" "$compat_list_version" "$checkout_head" "$incorporated_main" "$dev_selector" "$base_equals_head_dev_mode" \
@@ -1286,18 +1171,6 @@ PY
 note "build completed in ${build_seconds}s; manifest sha256=$(file_sha256 "$manifest")"
 pass
 
-# summarize_cases LOG SUMMARY RUN SELECTOR SHARD TEST_SECONDS writes to SUMMARY the TEST_SECONDS go
-# test ran, a timed-out shard's included, so a split of the shards rests on a measurement; and the
-# cases the go test log LOG started, in all and under each closure family's subtest paths, with how
-# many of those passed and failed, and prints one line per family. A case is a leaf subtest two or
-# more levels below TestIdentifierRefusalsLive: a subtest that runs others groups cases, and a
-# family's own subtest (r4, reads) starts even where the selector matches none of its cases. A
-# subtest named w-seed is no case: the harness seeds a case before it runs, in a subtest named along
-# the case's own path, so its parent is the case, with that parent's own result, where that parent
-# ran as a subtest (a seed named "<state>/w-seed" in one t.Run has no such parent). Cases are read
-# from the RUN lines, since a run go test ends at its timeout prints no result line. It also writes
-# the seconds of each subtest one or two levels below TestIdentifierRefusalsLive that printed its
-# result line, a family's and each of its entries' or cases', so a split rests on where time went.
 summarize_cases() {
   python3 - "$@" <<'PY'
 import json, re, sys
@@ -1369,7 +1242,6 @@ if [ -n "$dev_selector" ]; then
 else
   run="^TestIdentifierRefusalsLive\$"
 fi
-# A record left from an earlier run would take this run's verdict, and a run summary its counts.
 [ -z "$evidence_dir" ] || rm -f "$evidence_dir/$shard_record_name" "$run_summary"
 start_progress
 

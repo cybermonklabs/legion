@@ -415,9 +415,7 @@ func (w *KeptCounts) readFill(ctx context.Context) ([]string, error) {
 }
 
 // count counts each of asks in tx's snapshot under the storage identity that snapshot reads,
-// writes each ask's row, and deletes the marks of those asks the snapshot holds. An ask here can
-// be a mark's target_id, a link row's to_id that nothing holds to a uuid, so its errors and
-// keptAskParts' and keptAskCountAs' name the ask through lonecr.Diagnostic.
+// writes each ask's row, and deletes the marks of those asks the snapshot holds.
 func (w *KeptCounts) count(ctx context.Context, tx pgx.Tx, asks []string) error {
 	storage, err := w.trustedStorage(ctx, tx)
 	if err != nil {

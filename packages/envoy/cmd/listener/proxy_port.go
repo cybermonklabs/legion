@@ -88,10 +88,6 @@ type proxyHTTPConn struct {
 	reject sync.Once
 }
 
-// net/http calls RemoteAddr in the connection goroutine, not in the Accept loop. Parse there so
-// a slow header cannot delay another connection. Read and Write return the parser's cached
-// rejection instead of passing data between the socket and HTTP. Closing the socket ends the
-// connection immediately.
 func (c *proxyHTTPConn) RemoteAddr() net.Addr {
 	if header := c.ProxyHeader(); header != nil {
 		return header.SourceAddr
@@ -109,5 +105,4 @@ func (c *proxyHTTPConn) RemoteAddr() net.Addr {
 
 func (c *proxyHTTPConn) LocalAddr() net.Addr { return c.Raw().LocalAddr() }
 
-// CloseWrite lets net/http send a FIN before closing a connection with unread request bytes.
 func (c *proxyHTTPConn) CloseWrite() error { return c.Raw().(*net.TCPConn).CloseWrite() }

@@ -15,10 +15,6 @@ func TestIdentifierWToBListV3EntriesBToH(t *testing.T) {
 	t.Run("WB-86", wtobV3TestWB86BToH)
 }
 
-// wtobV3TestWB86BToH holds each side's github_rate publication counts, in a B-to-H comparison of
-// two metrics scrapes, to a whole number of 0 or more on its own side, never to the other's: two
-// sides whose counts differ compare equal, the three label sets stay compared, and each near miss
-// fails at its series.
 func wtobV3TestWB86BToH(t *testing.T) {
 	series := func(result string) string { return wtobWB86Family + `{result="` + result + `"}` }
 	const common = `envoy_dispatch_outbox_published_total{topic="notifications"}`
@@ -74,7 +70,6 @@ func wtobV3TestWB86BToH(t *testing.T) {
 	}
 }
 
-// wtobV3DiffersNaming reports whether one of differences names both at and want.
 func wtobV3DiffersNaming(differences []string, at, want string) bool {
 	for _, d := range differences {
 		if strings.Contains(d, at) && strings.Contains(d, want) {

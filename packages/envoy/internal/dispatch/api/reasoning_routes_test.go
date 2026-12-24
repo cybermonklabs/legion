@@ -112,11 +112,6 @@ func requireRefusedNaming(t *testing.T, name string, response *httptest.Response
 	return refusal
 }
 
-// TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape drives each route of the reasoning kinds
-// once as a person whose cookie proves her: a lens invoked on the spec with two findings, a
-// finding added later, a risk under a pre-mortem prevented by a check, a constraint, a pointer
-// from the requirement to it, and the issue's constraint list. Each answer names the node at its
-// address with its author, state and visibility, and the store holds what the answer says.
 // If this test fails because it is brittle, delete it.
 func TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape(t *testing.T) {
 	t.Parallel()
@@ -241,8 +236,6 @@ func TestTheReasoningRoutesWriteEachNodeAndAnswerItsShape(t *testing.T) {
 	}
 }
 
-// TestTheReasoningRoutesRefuseAndStoreNothing holds each refusal of the reasoning routes to its
-// status and code and to what it names, and to a store that holds after it what it held before.
 func TestTheReasoningRoutesRefuseAndStoreNothing(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -309,10 +302,6 @@ func TestTheReasoningRoutesRefuseAndStoreNothing(t *testing.T) {
 		http.StatusBadRequest, "INVALID_POINTER", graphstore.KindLens, rig.requirement, refs.BlockNodeKind)
 }
 
-// TestAPointerRetargetMovesTheKindAndKeepsThePlace: a has_kind retarget of a lens that is no
-// pre-mortem moves its kind and leaves its part_of as it was, and a retarget of a pre-mortem's
-// kind away from pre-mortem is the same 409, body for body, whether a risk hangs under the lens
-// or none does.
 func TestAPointerRetargetMovesTheKindAndKeepsThePlace(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -359,10 +348,6 @@ func TestAPointerRetargetMovesTheKindAndKeepsThePlace(t *testing.T) {
 	}
 }
 
-// TestAFarEndTheCallerMayNotSeeAnswersAsNoNode: a node reserved for its author is no end the
-// second person may name, through any reasoning route: a lens on it, a finding under it, a
-// pointer at it. Each is the 404 a node nobody holds answers, in the same words but the address,
-// and nothing is stored. The constraint list holds the hidden constraint for its author alone.
 func TestAFarEndTheCallerMayNotSeeAnswersAsNoNode(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -435,13 +420,6 @@ func TestAFarEndTheCallerMayNotSeeAnswersAsNoNode(t *testing.T) {
 	}
 }
 
-// TestARisksPreventedByIsACheckOfAnyIssueOfItsProject: the risk route takes a prevented_by at a
-// check of another issue of the risk's project, as the pre-mortem conversion writes one, and the
-// risk route and the pointer route's append and retarget each refuse one at a check of another
-// project with the store's 400 INVALID_POINTER, naming the check by its address and both projects,
-// and store nothing (spec requirement r-constraint-risk). Visibility comes first: a check of
-// another project that the caller may not see, and an address there nobody holds, each answer the
-// one 404 an address nobody holds answers, through either route.
 func TestARisksPreventedByIsACheckOfAnyIssueOfItsProject(t *testing.T) {
 	t.Parallel()
 	rig := newPremortemRig(t)
@@ -524,17 +502,6 @@ func TestARisksPreventedByIsACheckOfAnyIssueOfItsProject(t *testing.T) {
 	}
 }
 
-// TestARetiredDocumentsChecksPreventNoRisk: nobody runs a retired document's checks
-// (spec requirement r-constraint-risk). A risk prevented by the check of the second
-// issue's Verification document, and a second risk prevented by the issue's own second check, read
-// prevented by them, and the first check's backlinks hold the first risk. The second issue's
-// document is then retired (docs.RetireDocument): the first risk reads prevented by nothing,
-// through the store and through the lens read, the check reads preventing no risk, and the tuple's
-// history ends in its retraction, signed by the retirement's writer under its document.retired
-// event; the second risk keeps its check. A prevented_by to the retired document's check is then
-// refused with 400 INVALID_POINTER naming the check by its address and its document as retired,
-// through the risk route, the pointer route's append and retarget, and the conversion's map, in a
-// dry run as in a real one, which names the entry and its risk too; nothing is stored.
 // If this test fails because it is brittle, delete it.
 func TestARetiredDocumentsChecksPreventNoRisk(t *testing.T) {
 	t.Parallel()
@@ -656,8 +623,6 @@ func TestARetiredDocumentsChecksPreventNoRisk(t *testing.T) {
 	}
 }
 
-// TestARepeatedLensWriteUnderItsKeyWritesOnce: the route's Idempotency-Key answers a repeat of a
-// lens's invocation from the key, and the store holds one lens.
 func TestARepeatedLensWriteUnderItsKeyWritesOnce(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -674,12 +639,6 @@ func TestARepeatedLensWriteUnderItsKeyWritesOnce(t *testing.T) {
 	}
 }
 
-// TestALensOnABlockOfACommentStandsOnItWhereEveryReaderKeysIt: a lens invoked on a comment's
-// block names the block by its item's block kind, comment_block, the kind graph_nodes keys such a
-// block by and every reader of an edge into one keys it by (farEndOf). Its part_of tuple stands on
-// the comment_block, its answer names the block as the node it stands on, and the block's ?to=
-// list, its backlink count and the lens read of it each hold the lens, and alice's own lens for
-// alice alone.
 func TestALensOnABlockOfACommentStandsOnItWhereEveryReaderKeysIt(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -728,14 +687,6 @@ func TestALensOnABlockOfACommentStandsOnItWhereEveryReaderKeysIt(t *testing.T) {
 	}
 }
 
-// TestAChildIsNeverWiderThanItsParent: a node written under or on a node reserved for its author
-// is reserved for that author too (spec requirement r-node-visibility). A risk written with no
-// visibility under alice's author-only pre-mortem reads author, and so does a lens written with
-// none on her author-only constraint and one on the finding of her author-only lens. A risk
-// written with `project` under that pre-mortem, a lens written with `project` on that constraint,
-// on that pre-mortem and on its finding are each the store's 400 VISIBILITY_WIDER_THAN_PARENT,
-// whose words name the node the write drew and the node it would stand under or on, each by its
-// address, and the store holds after each what it held before.
 func TestAChildIsNeverWiderThanItsParent(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)

@@ -7,23 +7,14 @@ import (
 	"testing"
 )
 
-// identifierSelectActor is the actor B stores on an event: its kind ("session" or "user") and id.
 type identifierSelectActor struct {
 	Kind, ID string
 }
 
-// sameSession reports whether a is the session id: model.Actor.SameAs of a and that session
-// (model/model.go:402-410 at d00d0711), which compares the kind and then the id.
 func (a identifierSelectActor) sameSession(id string) bool {
 	return a.Kind == "session" && a.ID == id
 }
 
-// identifierSelectEvent is one event a write's answer names, as B's selection reads it: its type;
-// events.notify; whether it has an owner (an issue, document or project: a write event with none
-// gets no route, outbox/write_recipients.go:50-51,87-90 at d00d0711) and whether that owner is an
-// issue; a message.created or message.answered whose payload names a target (targeted); an
-// ask.edited or ask.resolved whose payload is quiet; and a comment event whose payload names an
-// ask_id (on an ask).
 type identifierSelectEvent struct {
 	Kind     string
 	Notify   bool
@@ -34,68 +25,26 @@ type identifierSelectEvent struct {
 	OnAsk    bool
 }
 
-// identifierRecipientSeeds is what a refusal-build builder's seeds give B's recipient selection
-// for the request it builds: the events B's answer names, and each value the selection rules read
-// from stored rows, as the builder seeded them. A builder fills it only where its seeds name no
-// mention, no suppressed route and no role: identifierSelectRecipients predicts none of those.
 type identifierRecipientSeeds struct {
-	// Events are the events B's answer names (the ids its handler passes writeRecipients), in id
-	// order, as the route's handler code appends them; each kind is held to the route's reach in
-	// the route event census.
-	Events []identifierSelectEvent
-	// Unknown is a route whose answer gives an unknown audience by its own code: an interrupt, a
-	// deploy's create, a started rewrite.
-	Unknown bool
-	// Actor is the actor B stores on the events.
-	Actor identifierSelectActor
-	// Route is the owning issue's route as stored, "session:<id>" or "" for none.
-	Route string
-	// Claimant is the session whose claim the owning issue holds when the events are selected.
-	Claimant string
-	// PrimaryDocumentAuthors are the sessions credited on the issue's primary documents where the
-	// issue's route and claimant reach the spec credits (threadreach.ReachesSpecCredits).
+	Events                 []identifierSelectEvent
+	Unknown                bool
+	Actor                  identifierSelectActor
+	Route                  string
+	Claimant               string
 	PrimaryDocumentAuthors []string
-	// AuthorSessions are the sessions the event's author route reads (addAuthorRoutes): a reply's
-	// thread recipients or a document comment's credited authors, a resolved or reopened comment's
-	// root author, the author of the message replied to, or the session a follower or subscription
-	// event names.
-	AuthorSessions []string
-	// AskFollowers are the sessions following the ask, in the order they followed it.
-	AskFollowers []string
-	// NamedTargets are the routes an answer's payload names ("session:<id>").
-	NamedTargets []string
-	// PreviousClaimant is the session the event's previous_claim.actor names.
-	PreviousClaimant string
-	// Subscribers are the sessions whose interests match one of the events' owner subjects.
-	Subscribers []string
-	// Deliveries are the delivery attempts the comment or message's deliveries rows hold after the
-	// write, as an answer names them (Kept where the row is queued).
-	Deliveries []expectedRecipientAttempt
-	// MintedMessage is the member of B's answer that names the message the write minted, as object
-	// keys and array indexes joined by "." ("id" for an agent's message, "recipients.0.message.id"
-	// for a broadcast to one session). A delivery whose ItemID is "" is that message's.
-	MintedMessage string
-	// ThreadRepliers are the logins of the people who replied in the event's thread and did not
-	// dismiss it (user_threads.replied_at set, dismissed_at null).
-	ThreadRepliers []string
-	// DirectRoot is the root of the conversation the event's message is in, where that root is a
-	// person's message on no issue and nothing it replies to; nil otherwise.
-	DirectRoot *identifierWToBDirectRoot
-	// AnswerUser is the login an ask.answered payload names as its answer's user, "" for none.
-	AnswerUser string
-	// AskPerson is the person the ask is asked of where the Inbox still lists the ask after the
-	// write, "" otherwise.
-	AskPerson string
+	AuthorSessions         []string
+	AskFollowers           []string
+	NamedTargets           []string
+	PreviousClaimant       string
+	Subscribers            []string
+	Deliveries             []expectedRecipientAttempt
+	MintedMessage          string
+	ThreadRepliers         []string
+	DirectRoot             *identifierWToBDirectRoot
+	AnswerUser             string
+	AskPerson              string
 }
 
-// identifierSelectRecipients is the items of the write_recipients value B's answer carries for
-// seeds, predicted by B's selection rules as written at ccd91893, never by B's code. Per event, in
-// the answer's order (api/write_recipients.go writeRecipients, :216-305): the routed sessions of
-// outbox/publisher.go selectEventDestinations (:1336-1375 at B), a destination once per event
-// (:1306-1315 at B); then subscribed sessions (api/write_recipients.go:249-269); then the recorded
-// recipients of addRecordedWriteRecipients (:313-426). Across events an item is named once, a
-// second naming merging its attempts (:231-244, mergeWriteRecipientAttempts :652-664). An error
-// names a seed the rules predict nothing for: a role route, a named role or a delivery to a role.
 func identifierSelectRecipients(seeds identifierRecipientSeeds) ([]expectedRecipientItem, error) {
 	for _, attempt := range seeds.Deliveries {
 		if !strings.HasPrefix(attempt.Target, "session:") {
@@ -121,8 +70,6 @@ func identifierSelectRecipients(seeds identifierRecipientSeeds) ([]expectedRecip
 		for _, session := range routed {
 			add(expectedRecipientItem{Kind: "session", ID: session, State: "routed"})
 		}
-		// Interests are read for the owner subjects, skipping the event's own session actor
-		// (:267-287); an event with no owner has no subject (outbox/write_recipients.go:87-90).
 		if ev.Owned && ev.Kind != "message.withdrawn" {
 			for _, session := range seeds.Subscribers {
 				if !seeds.Actor.sameSession(session) {
@@ -137,14 +84,6 @@ func identifierSelectRecipients(seeds identifierRecipientSeeds) ([]expectedRecip
 	return items, nil
 }
 
-// identifierSelectRouted is the sessions selectEventDestinations routes ev to, in its order
-// (outbox/publisher.go:1484-1551): where ev notifies and is not a targeted message, the owner's
-// route (addRoute :1565-1582), the claimant (addClaimantRoute :1611-1616), the primary document
-// authors (addPrimaryDocumentAuthors :1749-1772) and the author routes (addAuthorRoutes
-// :1912-2088); then, whatever Notify says, the ask's followers (addFollowerRoutes :1675-1703), the
-// answer's named sessions (addAnswerParties :1719-1735) and the previous claimant
-// (addPreviousClaimant :1623-1632). An event with no owner, or a withdrawal, has none
-// (outbox/write_recipients.go:87-90).
 func identifierSelectRouted(ev identifierSelectEvent, seeds identifierRecipientSeeds) ([]string, error) {
 	if !ev.Owned || ev.Kind == "message.withdrawn" {
 		return nil, nil
@@ -157,7 +96,6 @@ func identifierSelectRouted(ev identifierSelectEvent, seeds identifierRecipientS
 			out = append(out, session)
 		}
 	}
-	// recipientFilter.keep (outbox/recipients.go:152-159): once, and never the actor's session.
 	others := func(sessions []string) []string {
 		var kept []string
 		filtered := map[string]bool{}
@@ -192,7 +130,6 @@ func identifierSelectRouted(ev identifierSelectEvent, seeds identifierRecipientS
 		}
 	}
 	if identifierTakesFollowerRoute(ev) {
-		// addFollowerRoutes skips each follower that is the actor (:1512-1514).
 		for _, session := range seeds.AskFollowers {
 			if !seeds.Actor.sameSession(session) {
 				addOnce(session)
@@ -214,8 +151,6 @@ func identifierSelectRouted(ev identifierSelectEvent, seeds identifierRecipientS
 	return out, nil
 }
 
-// identifierTakesClaimantRoute is takesClaimantRoute (outbox/recipients.go:123-134): a person's
-// event of one of these kinds on an issue a session claims.
 func identifierTakesClaimantRoute(ev identifierSelectEvent, seeds identifierRecipientSeeds) bool {
 	if !ev.OnIssue || seeds.Actor.Kind != "user" || seeds.Claimant == "" {
 		return false
@@ -225,10 +160,6 @@ func identifierTakesClaimantRoute(ev identifierSelectEvent, seeds identifierReci
 		"message.created", "message.answered", "message.edited", "message.deleted"}, ev.Kind)
 }
 
-// identifierTakesAuthorRoute is whether addAuthorRoutes reads an author for ev's kind
-// (outbox/publisher.go:1988-2083): a comment's create, edit or delete not on an ask, a comment's
-// resolution or reopening, a message's create, answer, edit or delete, a follower or subscription
-// change, and a person's edit of a document.
 func identifierTakesAuthorRoute(ev identifierSelectEvent) bool {
 	switch ev.Kind {
 	case "comment.created", "comment.edited", "comment.deleted":
@@ -242,9 +173,6 @@ func identifierTakesAuthorRoute(ev identifierSelectEvent) bool {
 	return false
 }
 
-// identifierTakesFollowerRoute is whether addFollowerRoutes reads the ask's followers for ev
-// (outbox/publisher.go:1676-1685): an ask's edit or resolution that is not quiet, its answer or
-// hand-back, and a comment event on the ask.
 func identifierTakesFollowerRoute(ev identifierSelectEvent) bool {
 	switch ev.Kind {
 	case "ask.edited", "ask.resolved":
@@ -257,14 +185,6 @@ func identifierTakesFollowerRoute(ev identifierSelectEvent) bool {
 	return false
 }
 
-// identifierRecordedRecipients is addRecordedWriteRecipients for ev (api/write_recipients.go
-// :313-426): a comment's or message's delivery attempts as attempted sessions, Kept where queued
-// (:316-390); then addHumanWriteRecipients (:569-650): for a new comment, answer or message, each
-// person who replied in its thread but the writer, by login (:581-624), and for a session's message
-// in no issue, whichever session writes it, the person whose direct message roots its conversation
-// (wtobRootAuthor: api/write_recipients.go:626-648 and myAgentRootFilter,
-// inbox/inboxsql/agents.go:92-104, at d00d0711); then the person an ask is asked of while the Inbox
-// lists it (api/write_recipients.go:392-424).
 func identifierRecordedRecipients(ev identifierSelectEvent, seeds identifierRecipientSeeds) []expectedRecipientItem {
 	var out []expectedRecipientItem
 	switch ev.Kind {
@@ -301,8 +221,6 @@ func identifierRecordedRecipients(ev identifierSelectEvent, seeds identifierReci
 	return out
 }
 
-// identifierMergeAttempts is mergeWriteRecipientAttempts (api/write_recipients.go:652-664): an
-// attempt of the same item, target and number replaces the earlier one; any other is appended.
 func identifierMergeAttempts(existing, incoming []expectedRecipientAttempt) []expectedRecipientAttempt {
 	for _, next := range incoming {
 		i := slices.IndexFunc(existing, func(prior expectedRecipientAttempt) bool {
@@ -317,9 +235,6 @@ func identifierMergeAttempts(existing, incoming []expectedRecipientAttempt) []ex
 	return existing
 }
 
-// identifierSeededPrediction is the prediction of B's answer from seeds: the events it names, each
-// bound to B's row of its kind, the items identifierSelectRecipients predicts, and known unless the
-// route answers an unknown audience.
 func identifierSeededPrediction(seeds identifierRecipientSeeds) (identifierWToBPrediction, error) {
 	items, err := identifierSelectRecipients(seeds)
 	if err != nil {

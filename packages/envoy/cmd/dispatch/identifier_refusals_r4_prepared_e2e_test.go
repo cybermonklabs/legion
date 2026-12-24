@@ -100,10 +100,6 @@ func r4PreparedRequirePrepared(t *testing.T, what, baseline, prepared string) {
 	}
 }
 
-// r4PreparedRequireExpected holds head to the prepared-value owner's contract: where raw is set,
-// the rehearsal's, B's value itself (r4RequireRaw, a converted value being a kept protection of
-// rule), and otherwise the enforcement build's, B's value with each lone CR written as LF
-// (r4PreparedRequirePrepared).
 func r4PreparedRequireExpected(t *testing.T, raw bool, rule, what, baseline, head string) {
 	t.Helper()
 	if !raw {
@@ -138,10 +134,6 @@ func r4PreparedObserveAnswer(obs *r4Observation, name, method string, answer htt
 	obs.Answers[name] = identifierObservedAnswer{Method: method, Status: answer.status, Header: answer.header, Body: answer.body, Window: win}
 }
 
-// r4PreparedObserveFramedAnswer is r4PreparedObserveAnswer for an answer whose framing a
-// comparison judges from its own written bytes (verifyWrittenFramings), keeping the
-// Transfer-Encoding it came with: past net/http's buffer an answer is chunked and has no
-// Content-Length.
 func r4PreparedObserveFramedAnswer(obs *r4Observation, name, method string, answer httpAnswer, transferEncoding []string, win identifierTimeWindow) {
 	r4PreparedObserveAnswer(obs, name, method, answer, win)
 	observed := obs.Answers[name]
@@ -149,16 +141,12 @@ func r4PreparedObserveFramedAnswer(obs *r4Observation, name, method string, answ
 	obs.Answers[name] = observed
 }
 
-// r4PreparedObserveSent keeps on obs's answer name the request s sent for it, under route pattern
-// (identifierRoleStack.sentRequest): a keyed write's stored request_digest is recomputed from it.
 func r4PreparedObserveSent(obs *r4Observation, name string, s *r4PreparedStack, req identifierBuiltRequest, pattern string) {
 	answer := obs.Answers[name]
 	answer.Sent = s.sentRequest(req, pattern)
 	obs.Answers[name] = answer
 }
 
-// r4PreparedWithoutSent is obs with every answer as it reaches the compatibility list where the
-// case records no sent request for it.
 func r4PreparedWithoutSent(obs *r4Observation) *r4Observation {
 	out := *obs
 	out.Answers = make(map[string]identifierObservedAnswer, len(obs.Answers))
@@ -179,10 +167,6 @@ func r4PreparedObserveLog(obs *r4Observation, name string, lines []string) int {
 	return len(entries)
 }
 
-// r4PreparedObserveProcessLog adds to obs, under name, each line of output, a process's whole
-// output read just now, that keep takes, and the scheduled architecture pass's lines among them
-// under name's scheduled-pass stream, each with its process's life, so they pair by what they name
-// wherever the pass's tick put them (identifierSplitScheduledPasses).
 func r4PreparedObserveProcessLog(obs *r4Observation, name, output string, keep func(level, msg string) bool) {
 	read := time.Now()
 	rest, passes := identifierSplitScheduledPasses(parseR4LogEntries(r4PreparedProducerLines(output, keep), identifierTimeWindow{}), output, read)
@@ -192,9 +176,6 @@ func r4PreparedObserveProcessLog(obs *r4Observation, name, output string, keep f
 	}
 }
 
-// r4PreparedOnly is obs with only the entries whose names begin with prefix, so the W run of a
-// case, which takes only the forms a W observation is asked for, meets the same part of B's. A
-// request's window answer (r4ObserveWindow) goes with its request's name.
 func r4PreparedOnly(obs *r4Observation, prefix string) *r4Observation {
 	out := &r4Observation{Role: obs.Role, Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{},
 		Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}, Window: obs.Window}
@@ -221,13 +202,10 @@ func r4PreparedOnly(obs *r4Observation, prefix string) *r4Observation {
 	return out
 }
 
-// r4PreparedLineFeedsAt permits one location of H to hold B's value with each lone CR written as
-// LF, and nothing else of it changed.
 func r4PreparedLineFeedsAt(rule string, location r4Location) r4PermittedTransform {
 	return r4PermittedTransform{RuleID: rule, Location: location, Kind: r4TransformLoneCRToLF}
 }
 
-// r4PreparedLastEventID is the newest event s's database holds, 0 for none.
 func r4PreparedLastEventID(t *testing.T, s *r4PreparedStack) int64 {
 	t.Helper()
 	var last int64
@@ -237,8 +215,6 @@ func r4PreparedLastEventID(t *testing.T, s *r4PreparedStack) int64 {
 	return last
 }
 
-// r4PreparedEventIDsOfKind is the id of each event of kind s's database holds in (after, through],
-// in order: the events of that kind one write appended where after and through bracket it.
 func r4PreparedEventIDsOfKind(t *testing.T, s *r4PreparedStack, kind string, after, through int64) []int64 {
 	t.Helper()
 	rows, err := s.Pool.Query(context.Background(), `select id from events where type = $1 and id > $2 and id <= $3 order by id`, kind, after, through)
@@ -257,7 +233,6 @@ func r4PreparedEventIDsOfKind(t *testing.T, s *r4PreparedStack, kind string, aft
 	return ids
 }
 
-// r4PreparedStreamHead is the newest sequence of the notification stream s's process publishes to.
 func r4PreparedStreamHead(t *testing.T, s *r4PreparedStack) uint64 {
 	t.Helper()
 	js, err := s.Probes.NATSConn.JetStream()
@@ -271,9 +246,6 @@ func r4PreparedStreamHead(t *testing.T, s *r4PreparedStack) uint64 {
 	return info.State.LastSeq
 }
 
-// r4PreparedObservePublished adds to obs, as table, every envelope Dispatch's outbox published to
-// the stream past head whose topic holds topicPart and whose payload holds payloadPart, keyed by
-// the event id it carries, each the whole message as r4PreparedPublishedRow holds it.
 func r4PreparedObservePublished(t *testing.T, obs *r4Observation, table string, s *r4PreparedStack, head uint64, topicPart, payloadPart string) int {
 	t.Helper()
 	js, err := s.Probes.NATSConn.JetStream()
@@ -293,7 +265,6 @@ func r4PreparedObservePublished(t *testing.T, obs *r4Observation, table string, 
 		if err != nil {
 			t.Fatalf("%s read message %d of the notification stream: %v", s.Role, seq, err)
 		}
-		// The stream also carries the listener's drain cursors, raw bytes that are no envelope.
 		var item contracts.Envelope
 		if json.Unmarshal(message.Data, &item) != nil || item.Source != "dispatch" ||
 			!strings.Contains(item.Topic, topicPart) || !strings.Contains(item.Payload, payloadPart) {
@@ -319,7 +290,6 @@ func r4PreparedObservePublished(t *testing.T, obs *r4Observation, table string, 
 	return published
 }
 
-// The columns of a published table's row (r4PreparedPublishedRow).
 const (
 	r4PreparedPublishedSubject  = "subject"
 	r4PreparedPublishedHeaders  = "headers"
@@ -327,10 +297,6 @@ const (
 	r4PreparedPublishedEvent    = "event"
 )
 
-// r4PreparedPublishedRow is one stream message as a published table's row: its subject, every
-// header and every member of its envelope, with the event the envelope's payload text carries
-// decoded member by member as its own column, so the comparator reads it under its bound ids and
-// times where it would read the text as bytes.
 func r4PreparedPublishedRow(subject string, header natsgo.Header, data []byte) (map[string]any, error) {
 	decoded, err := decodeStrictJSON(data)
 	if err != nil {
@@ -364,8 +330,6 @@ func r4PreparedPublishedRow(subject string, header natsgo.Header, data []byte) (
 	}, nil
 }
 
-// r4PreparedIsPublishedRow reports whether columns are a published table's row
-// (r4PreparedPublishedRow).
 func r4PreparedIsPublishedRow(columns map[string]any) bool {
 	_, envelope := columns[r4PreparedPublishedEnvelope].(map[string]any)
 	_, event := columns[r4PreparedPublishedEvent].(map[string]any)
@@ -374,7 +338,6 @@ func r4PreparedIsPublishedRow(columns map[string]any) bool {
 	return len(columns) == 4 && envelope && event && headers && subject
 }
 
-// r4PreparedPublishedIssuedAt is a published row's envelope issued_at, epoch milliseconds.
 func r4PreparedPublishedIssuedAt(columns map[string]any) (time.Time, error) {
 	envelope, _ := columns[r4PreparedPublishedEnvelope].(map[string]any)
 	number, ok := envelope["issued_at"].(json.Number)
@@ -388,7 +351,6 @@ func r4PreparedPublishedIssuedAt(columns map[string]any) (time.Time, error) {
 	return time.UnixMilli(ms), nil
 }
 
-// r4PreparedMillisOf is an RFC 3339 time cut to the millisecond, the zero time where it is none.
 func r4PreparedMillisOf(value string) time.Time {
 	at, err := time.Parse(time.RFC3339Nano, value)
 	if err != nil {
@@ -397,16 +359,6 @@ func r4PreparedMillisOf(value string) time.Time {
 	return time.UnixMilli(at.UnixMilli())
 }
 
-// r4PreparedBindPublished adds to cfg, which compares left with right, the bindings of each
-// published row's envelope and headers (r4PreparedPublishedRow) the event it carries gives them:
-// a text that embeds the event's id, which the binder pairs through the event's own row, binds as
-// that pair, its every other token equal; and issued_at binds to its own side's event created_at,
-// which the outbox copies cut to the millisecond (outbox/publisher.go envelope). The right row is
-// the left's key's, and only where the right holds no row under that key the one whose event the
-// binder pairs with the left's: the outbox publishes one event at its issue's subject and at the
-// project-keyed subject (outbox eventDestinations), two rows of one event, so each row's texts bind
-// to its own subject's. A row paired by its event alone binds no text that embeds another key, so
-// the comparison still finds where its key differs.
 func r4PreparedBindPublished(cfg *r4ComparisonConfig, left, right *r4Observation) error {
 	if cfg.TableIDPaths == nil {
 		cfg.TableIDPaths = map[string]string{}
@@ -500,12 +452,6 @@ func r4PreparedBindPublished(cfg *r4ComparisonConfig, left, right *r4Observation
 	return errors.Join(failures...)
 }
 
-// r4PreparedEmbedsBoundID reports whether right is left with its tokens (identifierEmbeddedTokens)
-// taken place by place: where the two differ, right's is the pair the binder holds from a source
-// for left's, one such place at least; where they are equal, the token stands as it is, since a
-// small number the binder pairs as one table's key can stand in the text as another value, as the
-// 1 of an issue key. Two equal texts bind where one of their tokens is one the binder pairs with
-// itself.
 func r4PreparedEmbedsBoundID(binder *identifierIDBinder, left, right string) bool {
 	if binder == nil {
 		return false
@@ -528,8 +474,6 @@ func r4PreparedEmbedsBoundID(binder *identifierIDBinder, left, right string) boo
 	return bound
 }
 
-// r4PreparedListenerCalls is how many requests s's listener proxy passed on whose path begins
-// with prefix.
 func r4PreparedListenerCalls(s *r4PreparedStack, prefix string) int64 {
 	proxy := s.Probes.ListenerProxy
 	proxy.mu.Lock()
@@ -559,16 +503,11 @@ func r4PreparedBindGenerated(binder *identifierIDBinder, path string, left, righ
 
 func r4PreparedBindObservations(cfg *r4ComparisonConfig, left, right *r4Observation) error {
 	sources := r4PreparedBindSources(cfg, left, right)
-	// A published row's ids bind through the event pairs the sources bound.
 	published := r4PreparedBindPublished(cfg, left, right)
 	r4PreparedBindOwnReadings(cfg, left, right)
 	return errors.Join(sources, published)
 }
 
-// r4PreparedOwnReading is what one observed answer binds through its own side alone: the start
-// reading of the Dispatch process whose GET /healthz it is (health), for a native listener's
-// answer each time and count it reports (listener) and what it names of its own side alone (own),
-// and the live frame an answer holds whole, whose revisions bind through its own bytes (frame).
 type r4PreparedOwnReading struct {
 	health   *dispatchHealthzSnapshot
 	listener bool
@@ -576,26 +515,16 @@ type r4PreparedOwnReading struct {
 	frame    *identifierLiveFrame
 }
 
-// r4PreparedListenerOwn is what a native listener's answer names of its own side alone: the
-// ENVOY_MACHINE_ID the harness started the listener with, the identity of the notification stream
-// it delivers from (bus.StreamIDMetadataKey), which a registration answers as its delivery's
-// stream_id, and for a registration the first and last consumer_start its stream allowed while it
-// ran: a new consumer with no resume point starts after the stream's last sequence
-// (bus.SessionConsumers.Ensure). Each is empty where the answer names none or the case binds it
-// itself.
 type r4PreparedListenerOwn struct {
 	machine, stream string
 	starts          [2]int64
 }
 
-// r4PreparedListenerOwnOf is s's listener's machine id and s's notification stream's identity.
 func r4PreparedListenerOwnOf(t *testing.T, s *r4PreparedStack) r4PreparedListenerOwn {
 	t.Helper()
 	return r4PreparedListenerOwn{machine: r4PreparedListenerMachine(s.Listener), stream: r4PreparedStreamIdentity(t, s)}
 }
 
-// r4PreparedStreamIdentity is the identity s's notification stream carries in its metadata
-// (bus.StreamIDMetadataKey), "" for a stack without NATS.
 func r4PreparedStreamIdentity(t *testing.T, s *r4PreparedStack) string {
 	t.Helper()
 	if s.Probes.NATSJetStream == nil {
@@ -631,8 +560,6 @@ func r4PreparedReadingOf(obs *r4Observation, name string) (r4PreparedOwnReading,
 	return reading.(r4PreparedOwnReading), true
 }
 
-// r4PreparedObserveHealthz reads s's GET /healthz and adds the answer to obs as name
-// (r4PreparedObserveHealthzAnswer).
 func r4PreparedObserveHealthz(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack) httpAnswer {
 	t.Helper()
 	ans := doHTTPRequest(t, s.DirectHTTP, http.MethodGet, s.Process.url("/healthz"), "", http.Header{}, "")
@@ -640,11 +567,6 @@ func r4PreparedObserveHealthz(t *testing.T, obs *r4Observation, name string, s *
 	return ans
 }
 
-// r4PreparedObserveHealthzAnswer adds ans, s's answer to a GET /healthz that ended at end, to obs
-// as name whole, its window from the earlier of obs's start and s's start (r4PreparedStack.started)
-// to end, since each time it reports was stored by the processes serving s's database, its first
-// pass at start among them, and keeps the stack's own start reading, which its commit and schema
-// bind to (r4PreparedBindOwnReadings). A status other than 200 fails t by name.
 func r4PreparedObserveHealthzAnswer(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, ans httpAnswer, end time.Time) {
 	t.Helper()
 	if ans.status != http.StatusOK {
@@ -663,12 +585,6 @@ func r4PreparedObserveHealthzAnswer(t *testing.T, obs *r4Observation, name strin
 	r4PreparedRememberReading(t, obs, name, r4PreparedOwnReading{health: &health})
 }
 
-// r4PreparedObserveListenerAnswer adds ans, a native listener's answer to method that ended at
-// end, to obs as name whole, its window from obs's start to end, with own, what it names of its
-// own side alone: the sessions it holds were registered, and the reads it reports made, after the
-// case began. Each session it holds names its last_seen's source as the binder's catalog names a
-// native session's (r4PreparedSourceCatalog), so both sides hold one whatever the listener's later
-// reads find.
 func r4PreparedObserveListenerAnswer(t *testing.T, obs *r4Observation, name, method string, own r4PreparedListenerOwn, ans httpAnswer, end time.Time) {
 	t.Helper()
 	obs.Answers[name] = identifierObservedAnswer{
@@ -700,8 +616,6 @@ func r4PreparedObserveListenerAnswer(t *testing.T, obs *r4Observation, name, met
 	walk("answer:"+name+":$", body)
 }
 
-// r4PreparedListenerMachine is the ENVOY_MACHINE_ID the harness started l with, the last entry of
-// its environment since exec keeps the last of a repeated name, "" for no listener.
 func r4PreparedListenerMachine(l *nativeListenerProcess) string {
 	if l == nil || l.Process == nil || l.Cmd == nil {
 		return ""
@@ -715,23 +629,11 @@ func r4PreparedListenerMachine(l *nativeListenerProcess) string {
 	return machine
 }
 
-// r4PreparedListenerTimes is each member a native listener's answer reports a time or a run's
-// count in: a session's updated_at and last_seen in epoch milliseconds (listenerwire.SessionInfo),
-// the role claim watcher's last read on /healthz, its completed_at in RFC 3339 and its age in
-// seconds (listenerwire.RoleClaimRepair), and the durable consumer's lag as its last info read gave
-// it, which moves with the deliveries in flight when the read ran (listenerwire.DurableLag).
 var r4PreparedListenerTimes = map[string]string{
 	"updated_at": "epoch-ms", "last_seen": "epoch-ms", "completed_at": "rfc3339", "age_seconds": "age",
 	"num_pending": "count", "num_ack_pending": "count",
 }
 
-// r4PreparedBindOwnReadings adds to cfg, which compares left with right, the bindings of each
-// answer both sides kept an own reading for (r4PreparedRememberReading): a GET /healthz's commit,
-// fleet commit and schema to its own process's start reading and each GitHub read's time to its
-// answer's window (r4NativeHealthzConfig); a native listener's every time and count it reports
-// (r4PreparedListenerTimes) inside its own answer's window, and its machine_id to its own
-// listener's; and each revision of a live frame through its own bytes
-// (r4PreparedLiveRevisionsConfig).
 func r4PreparedBindOwnReadings(cfg *r4ComparisonConfig, left, right *r4Observation) {
 	if cfg.AnswerConfigs == nil {
 		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
@@ -754,13 +656,6 @@ func r4PreparedBindOwnReadings(cfg *r4ComparisonConfig, left, right *r4Observati
 	}
 }
 
-// r4PreparedLiveRevisionsConfig binds, in cfg's comparison of the snapshot frames held whole as
-// answer name, each revision the left frame carries through each side's own frame bytes, never by
-// comparing the two hashes, whose inputs compare at their own paths under their own bindings: a
-// whole field's is the native revision of its bytes less the subfields its kind leaves out, a list
-// item's and a map entry's the revision of its bytes, and a count's the revision of its encoding
-// (api/delivery_live_diff.go, encodeDeliveryLive), as identifierLiveRevisionBinding binds a clock
-// field's. A revision one side alone carries differs as its path's absence.
 func r4PreparedLiveRevisionsConfig(cfg *r4ComparisonConfig, name string, left, right *identifierLiveFrame) {
 	var revs struct {
 		Revs struct {
@@ -825,16 +720,10 @@ func r4PreparedLiveRevisionsConfig(cfg *r4ComparisonConfig, name string, left, r
 	cfg.AnswerConfigs[name] = answerCfg
 }
 
-// r4PreparedLiveRevision names one revision of a snapshot frame: its class (fields, items, maps or
-// counts), the field it revises, and the item's id, the entry's key or the count's facet and value.
 type r4PreparedLiveRevision struct {
 	class, name, key, value string
 }
 
-// of is the revision frame's own body bytes give it (api/delivery_live_diff.go, encodeDeliveryLive):
-// a whole field's revision less the subfields its kind leaves out (identifierLiveRevisedFields), an
-// item's or an entry's revision of its bytes, an item found by its id as deliveryLiveItemID reads
-// it, and a count's revision of its decimal encoding.
 func (r r4PreparedLiveRevision) of(frame *identifierLiveFrame) (string, error) {
 	var snapshot struct {
 		Body map[string]json.RawMessage `json:"body"`
@@ -893,13 +782,6 @@ func (r r4PreparedLiveRevision) of(frame *identifierLiveFrame) (string, error) {
 	return identifierLiveRevision(strconv.AppendInt(nil, int64(count), 10)), nil
 }
 
-// r4PreparedListenerTimesConfig binds, in cfg's comparison of the native listener answers named
-// name, each value the left answer reports at a member r4PreparedListenerTimes names: an RFC 3339
-// time and an epoch-millisecond time each inside its own answer's window, an age each no longer
-// than its own window, and a lag count each a whole number. Where own names both sides' machine
-// ids, a machine_id binds to its own side's; where it names both sides' stream identities, a
-// stream_id to its own side's; and where it names both sides' consumer starts, a consumer_start to
-// one its own stream allowed. Any other member compares as it stands.
 func r4PreparedListenerTimesConfig(cfg *r4ComparisonConfig, name string, la, ra identifierObservedAnswer, own [2]r4PreparedListenerOwn) {
 	body, err := decodeStrictJSON(la.Body)
 	if err != nil {
@@ -979,8 +861,6 @@ func r4PreparedListenerTimesConfig(cfg *r4ComparisonConfig, name string, la, ra 
 	cfg.AnswerConfigs[name] = answerCfg
 }
 
-// r4PreparedOwnValueBinding binds a listener answer's member that must be what its own side's
-// listener names as what: left on the left, right on the right.
 func r4PreparedOwnValueBinding(what, left, right string) identifierTimestampBinding {
 	return identifierTimestampBinding{Derived: func(path string, l, r any, _ func(left, right any) error, res *identifierComparisonResult) {
 		if l == left && r == right {
@@ -991,8 +871,6 @@ func r4PreparedOwnValueBinding(what, left, right string) identifierTimestampBind
 	}}
 }
 
-// r4PreparedObserveRows adds each row query answers, one row_to_json text each, to obs as table,
-// keyed by keyColumns' values, and answers the decoded rows.
 func r4PreparedObserveRows(t *testing.T, obs *r4Observation, table string, keyColumns []string, s *r4PreparedStack, query string, args ...any) []map[string]any {
 	t.Helper()
 	rows, err := s.Pool.Query(context.Background(), query, args...)
@@ -1025,10 +903,6 @@ func r4PreparedObserveRows(t *testing.T, obs *r4Observation, table string, keyCo
 	return out
 }
 
-// r4PreparedPermitCopies permits, at every answer and table location of obs that holds exactly
-// value, H to hold value with its lone CRs written as LF: the copies of one newly prepared value.
-// A copy in a row an answer's window changed (r4ObserveWindow) is permitted at that row of that
-// answer's window alone (r4PreparedWindowLocation), so it covers no other window's row.
 func r4PreparedPermitCopies(rule string, obs *r4Observation, value string) []r4PermittedTransform {
 	if !r4PreparedHoldsLoneCR(value) {
 		return nil
@@ -1078,9 +952,6 @@ func r4PreparedPermitCopies(rule string, obs *r4Observation, value string) []r4P
 	return out
 }
 
-// r4PreparedWithoutStoredImages is permits less each permission at a window row's image from
-// before the window (before.<column>) of a row of tables that a seeder or B stored and H reads as
-// it was stored: H's image there is B's own value, which H did not write.
 func r4PreparedWithoutStoredImages(permits []r4PermittedTransform, tables ...string) []r4PermittedTransform {
 	return slices.DeleteFunc(permits, func(permit r4PermittedTransform) bool {
 		location := permit.Location
@@ -1089,31 +960,21 @@ func r4PreparedWithoutStoredImages(permits []r4PermittedTransform, tables ...str
 	})
 }
 
-// r4PreparedWindowLocation is the column (a path below a row image, before.<column> or
-// after.<column>) of the row keyed key of table that answer's window changed: a table location
-// scoped to that one answer's window rows.
 func r4PreparedWindowLocation(answer, table, key, path string) r4Location {
 	location := r4TableLocation(table, key, path)
 	location.Answer = answer
 	return location
 }
 
-// r4WindowCopy is one column of a row that an answer's window changed on a comparison's left side
-// (r4ObserveWindow): value is the row's after image at path, a column or a member of one.
 type r4WindowCopy struct {
 	answer, table, key, path string
 	value                    any
 }
 
-// location is the copy's place in its answer's window rows alone (r4PreparedWindowLocation).
 func (c r4WindowCopy) location() r4Location {
 	return r4PreparedWindowLocation(c.answer, c.table, c.key, "after."+c.path)
 }
 
-// r4WindowCopies is each column at one of paths of each row of tables that a window of left
-// changed, where right's window of the same answer was examined too
-// (identifierRequestEffectsObserved): a permission at a row no comparison reads fails the case as
-// absent on both sides. A case that permits H's change to a value permits each copy of it here.
 func r4WindowCopies(left, right r4Observation, tables []string, paths ...string) []r4WindowCopy {
 	var out []r4WindowCopy
 	for _, name := range sortedMapKeys(left.Answers, nil) {
@@ -1134,10 +995,6 @@ func r4WindowCopies(left, right r4Observation, tables []string, paths ...string)
 	return out
 }
 
-// r4PermitStoredErrors permits, in cfg, H's copy of answer's error that a keyed write stored in
-// answer's window (a request_keys row) wherever transform reaches B's copy, as the case permits the
-// answer's own error: the decoded error is transform of B's, and so is the error in the stored
-// bytes, whose rest compares under the comparison's bound ids and times (r4TablePermission.Member).
 func r4PermitStoredErrors(cfg *r4ComparisonConfig, left, right r4Observation, answer, ruleID string, transform func(bVal string) (string, error)) {
 	for _, c := range r4WindowCopies(left, right, []string{"request_keys"}, "response.json.error") {
 		value, _ := c.value.(string)
@@ -1153,11 +1010,6 @@ func r4PermitStoredErrors(cfg *r4ComparisonConfig, left, right r4Observation, an
 	}
 }
 
-// r4PermitStoredAnswerBytes permits, in cfg, the bytes of each answer a keyed write stored in a
-// window both sides observed (a request_keys row's response.raw) whose decoded answer holds value at
-// path, a copy of a prepared value the case permits (r4PreparedPermitCopies): H's string at path must
-// be B's with its lone CRs written as LF, and the rest of the bytes compare under the comparison's
-// bound ids and times (r4TablePermission.Member).
 func r4PermitStoredAnswerBytes(cfg *r4ComparisonConfig, left, right r4Observation, ruleID, path, value string) {
 	if !r4PreparedHoldsLoneCR(value) {
 		return
@@ -1174,20 +1026,10 @@ func r4PermitStoredAnswerBytes(cfg *r4ComparisonConfig, left, right r4Observatio
 	}
 }
 
-// r4EventPayloadError is where an event an outbox notification publishes (outbox/publisher.go
-// envelope) carries a stored error: a delivery receipt's (api/message_delivery.go
-// messageDeliveryReceipt) and architecture.sync_failed's (architecture/importer.go recordFailure).
 const r4EventPayloadError = "$.payload.error"
 
-// r4EventPayloadTitle is where a delivery receipt an outbox notification publishes carries the
-// session's title, which H writes with its lone CRs as LF (api/message_delivery.go
-// messageDeliveryReceipt).
 const r4EventPayloadTitle = "$.payload.title"
 
-// r4AddEffectCopies adds to cfg, for each answer whose window copies one of sources names, the
-// effect-call permissions of the calls that answer's window made whose JSON text carries that
-// stored text at one of members, each a JSON path in the text (r4EffectCopiesOf). A count of such
-// calls that differs between the sides fails t, naming the answer, and adds none of that answer's.
 func r4AddEffectCopies(t *testing.T, cfg *r4ComparisonConfig, left, right r4Observation, sources []r4EffectCopySource, members ...string) {
 	t.Helper()
 	byAnswer := map[string][]r4EffectCopySource{}
@@ -1207,8 +1049,6 @@ func r4AddEffectCopies(t *testing.T, cfg *r4ComparisonConfig, left, right r4Obse
 	}
 }
 
-// r4PermitSources is each window-scoped permit of permits as the source of its stored text's copies
-// (r4AddEffectCopies), under the permit's own kind and slot.
 func r4PermitSources(permits []r4PermittedTransform) []r4EffectCopySource {
 	var sources []r4EffectCopySource
 	for _, permit := range permits {
@@ -1219,18 +1059,10 @@ func r4PermitSources(permits []r4PermittedTransform) []r4EffectCopySource {
 	return sources
 }
 
-// r4FixedTransform is the value an approved fixed transform makes of a B value (computeR4Expected).
 func r4FixedTransform(transform r4PermittedTransform) func(bVal string) (string, error) {
 	return func(bVal string) (string, error) { return computeR4Expected(transform, bVal) }
 }
 
-// r4BindWindows adds to cfg, which compares left with right, what each window both sides' answers
-// of one name hold (r4ObserveWindow) needs bound from each side's own capture: the clock rule's
-// binding of each time the window copied from an older row of its side's database
-// (identifierRequestEffectDelta.SourceTimes), found before the window as the row that holds it
-// was, its row named on the right as the binder pairs the left's name (r4BoundSource), and the ids
-// each side drew on its own (r4BindDraws), each wake draw that would not bind a difference of cfg's
-// (r4ComparisonConfig.DrawFaults).
 func r4BindWindows(cfg *r4ComparisonConfig, left, right r4Observation) {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -1267,29 +1099,13 @@ func r4BindWindows(cfg *r4ComparisonConfig, left, right r4Observation) {
 	}
 }
 
-// r4BindDraws binds, in binder, the ids each side drew on its own in one window, as each side's
-// own capture holds them: each wake report the listener published, whose dedupe_key (its
-// Nats-Msg-Id) and envelope event_id, source_event_id and trace_id the listener draws for each
-// report (cmd/listener/wake.go), and the event_id, source_event_id and trace_id of each direct
-// send's envelope (contracts.AgentSendEnvelope) whose event_id no delivery row of the window holds,
-// each paired with the other side's of its kind in their order on one subject, a wake on
-// identifierSharedWakeSubject in its order among the reports of its own identity there
-// (identifierNotificationPairKey, as its notification pairs); and the envelope_id of a delivery
-// attempt both windows wrote once, which no row pairing binds, after which the comparison binds
-// the draws of the envelope it names (bindEnvelopeDraws). A pair that does not bind leaves its
-// values to the comparison, which records them, but a wake draw the binder refuses, one already
-// bound to another report's draw, which it answers as a fault.
 func r4BindDraws(binder *identifierIDBinder, l, r *identifierRequestEffectDelta) []r4DrawFault {
 	type drawn struct{ kind, at string }
-	// A send's dedupe key is agent.<session>.<idempotency key> (contracts.AgentSendDedupeKey), which
-	// names the message it delivers rather than a draw, so it binds through that message's id.
 	members := map[string][]string{
 		"wake": {"dedupe_key", "event_id", "source_event_id", "trace_id"},
 		"send": {"event_id", "source_event_id", "trace_id"},
 	}
 	draws := func(d *identifierRequestEffectDelta, left bool) map[drawn][]map[string]any {
-		// An attempt the session answered before its send settled keeps no envelope_id
-		// (settleDeliveryAttempt), so its send's envelope binds here or not at all.
 		held := map[string]bool{}
 		for _, table := range []string{"comment_deliveries", "message_deliveries"} {
 			for _, row := range d.Tables[table] {
@@ -1308,8 +1124,6 @@ func r4BindDraws(binder *identifierIDBinder, l, r *identifierRequestEffectDelta)
 			event, _ := envelope["event_id"].(string)
 			switch {
 			case identifierSweptRoleWakeKey(key):
-				// The kept-role sweep's own report, which no request makes, pairs with nothing
-				// (setAsideSweptRoleWakes), so a request's report of the same role pairs alone.
 			case strings.HasPrefix(key, "legion.wake."):
 				at := subject
 				if subject == identifierSharedWakeSubject {
@@ -1344,8 +1158,6 @@ func r4BindDraws(binder *identifierIDBinder, l, r *identifierRequestEffectDelta)
 			}
 		}
 	}
-	// envelopes is, by attempt, the envelope_id of each delivery row of table the window left
-	// holding one, "" where two rows share the attempt and so name no one envelope.
 	envelopes := func(d *identifierRequestEffectDelta, table string) map[string]string {
 		out := map[string]string{}
 		for _, row := range d.Tables[table] {
@@ -1373,9 +1185,6 @@ func r4BindDraws(binder *identifierIDBinder, l, r *identifierRequestEffectDelta)
 	return faults
 }
 
-// r4PreparedObserveRequestKey adds idempotency key key's request_keys row to obs as table under
-// rowKey, with its stored answer decoded from its bytes so the comparator reads it member by
-// member, and answers whether the row exists.
 func r4PreparedObserveRequestKey(t *testing.T, obs *r4Observation, table, rowKey string, s *r4PreparedStack, key string) bool {
 	t.Helper()
 	var raw string
@@ -1396,8 +1205,6 @@ func r4PreparedObserveRequestKey(t *testing.T, obs *r4Observation, table, rowKey
 	return true
 }
 
-// r4PreparedDecodeMember is the top-level member name of a JSON object body, nil when the body is
-// no object or lacks it.
 func r4PreparedDecodeMember(body []byte, name string) any {
 	decoded, err := decodeStrictJSON(body)
 	if err != nil {
@@ -1407,7 +1214,6 @@ func r4PreparedDecodeMember(body []byte, name string) any {
 	return object[name]
 }
 
-// r4PreparedJSONHoldsLoneCR reports whether any string a JSON body decodes to holds a lone CR.
 func r4PreparedJSONHoldsLoneCR(body []byte) bool {
 	decoded, err := decodeStrictJSON(body)
 	if err != nil {
@@ -1436,13 +1242,6 @@ func r4PreparedJSONHoldsLoneCR(body []byte) bool {
 	return holds(decoded)
 }
 
-// r4PreparedCompare runs the core's complete comparison of one case: W to wBase under the
-// compatibility list alone, where W ran, and b to h under the case's permitted R4 transformations
-// alone. wBase is b when W ran the same operations as B, or the part of b that matches W's. Each
-// log stream's line time is bound to its observation's window. Production mode runs no B (b nil):
-// there W is compared with h under the list and the case's R4 permissions at once
-// (r4WToHeadConfig), and wBase is unused. Either comparison of W asks the compatibility list for
-// the case (r4WToBForCase).
 func r4PreparedCompare(t *testing.T, caseID string, w, wBase, b, h *r4Observation, wToB, bToH r4ComparisonConfig) {
 	t.Helper()
 	identifierInventoryLabel(t, caseID)
@@ -1504,9 +1303,6 @@ func r4PreparedCompare(t *testing.T, caseID string, w, wBase, b, h *r4Observatio
 	}
 }
 
-// r4PreparedCompareFor compares a case's observations as h's mode asks: in the rehearsal, which
-// runs no W, B with the head holding B's bytes (r4PreparedCompareRaw), and otherwise as
-// r4PreparedCompare does.
 func r4PreparedCompareFor(t *testing.T, h *identifierRefusalsHarness, caseID string, w, wBase, b, head *r4Observation, wToB, bToH r4ComparisonConfig) {
 	t.Helper()
 	if r4ExpectsRaw(h) {
@@ -1516,9 +1312,6 @@ func r4PreparedCompareFor(t *testing.T, h *identifierRefusalsHarness, caseID str
 	r4PreparedCompare(t, caseID, w, wBase, b, head, wToB, bToH)
 }
 
-// r4PreparedCompareWitnessedFor is r4PreparedCompareWitnessed as h's mode asks: in the rehearsal,
-// B with the head holding B's bytes under the values both derive from a witnessed operation bound
-// (identifierDerivedConfig, r4PreparedCompareRaw).
 func r4PreparedCompareWitnessedFor(t *testing.T, h *identifierRefusalsHarness, caseID string, w, wBase, b, head *r4Observation, wToB, bToH r4ComparisonConfig) {
 	t.Helper()
 	if r4ExpectsRaw(h) {
@@ -1531,8 +1324,6 @@ func r4PreparedCompareWitnessedFor(t *testing.T, h *identifierRefusalsHarness, c
 	r4PreparedCompareWitnessed(t, caseID, w, wBase, b, head, wToB, bToH)
 }
 
-// r4PreparedCompareRaw compares the rehearsal head's observation with B's under bToH's bindings
-// and none of its R4 permissions (compareR4Raw): each difference is a kept protection.
 func r4PreparedCompareRaw(t *testing.T, caseID string, b, head *r4Observation, bToH r4ComparisonConfig) {
 	t.Helper()
 	identifierInventoryLabel(t, caseID)
@@ -1558,22 +1349,17 @@ func r4PreparedCompareRaw(t *testing.T, caseID string, b, head *r4Observation, b
 	}
 }
 
-// r4PreparedRole names one program of the comparison: W, B, H or production's P.
 type r4PreparedRole struct {
 	Name  string
 	Input identifierRoleInput
 }
 
-// r4PreparedRoles are the programs a producer case runs on: W, B and H in complete mode, and in
-// production mode W and P, with no B.
 type r4PreparedRoles struct {
 	Warning *r4PreparedRole
 	Base    *r4PreparedRole
 	Head    r4PreparedRole
 }
 
-// r4PreparedRolesOf is the programs a case of h runs: W, B and H in complete mode, W and P in
-// production mode, and B and the rehearsal head, with no W, in the rehearsal.
 func r4PreparedRolesOf(h *identifierRefusalsHarness) r4PreparedRoles {
 	roles := r4PreparedRoles{Head: r4PreparedRole{Name: h.Inputs.Head.Role, Input: h.Inputs.Head}}
 	if identifierRunsWarning(h) {
@@ -1585,58 +1371,32 @@ func r4PreparedRolesOf(h *identifierRefusalsHarness) r4PreparedRoles {
 	return roles
 }
 
-// r4PreparedStackOptions is what one case's processes need beyond Dispatch itself.
 type r4PreparedStackOptions struct {
 	DatabaseURL string
-	// GitHubURL is the loopback GitHub stand-in the process's App calls reach through the case's
-	// one front before it (r4CaseGitHubFront); empty configures no App.
-	GitHubURL string
-	// Listener starts a native listener of the role's own build in front of the process.
-	Listener bool
-	// Env adds or overrides the process's settings.
-	Env map[string]string
-	// Peer, when set, makes the process a second one beside Peer's: the same database, NATS and
-	// listener, with Peer's settings unless Env overrides them.
-	Peer *r4PreparedStack
-	// Label tells the processes of one role apart in names and logs.
-	Label string
-	// NoNATS boots this Dispatch process with NATS disabled, so its outbox leaves every event it
-	// appends unpublished; the listener and any peer keep the stack's NATS.
-	NoNATS bool
-	// Background names the idle duties (identifierIdleDuties) whose passes the case drives itself,
-	// whose leases the stack leaves free; Env sets their schedule. A peer shares its peer's leases,
-	// so it drives its peer's unless it names its own.
-	Background []string
+	GitHubURL   string
+	Listener    bool
+	Env         map[string]string
+	Peer        *r4PreparedStack
+	Label       string
+	NoNATS      bool
+	Background  []string
 }
 
-// r4PreparedStack is one Dispatch process of a case with its database, NATS and, where asked, its
-// native listener. It embeds the core harness's role stack, so a case drives it with the same
-// credentials, request sender and seeds.
 type r4PreparedStack struct {
 	*identifierRoleStack
-	Store       *store.Store
-	ListenerURL string
-	// Hook sits between Dispatch and the listener so a case can hold or answer one of
-	// Dispatch's listener reads itself; it forwards everything else.
-	Hook    *r4PreparedHookProxy
-	env     map[string]string
-	noNATS  bool
-	harness *identifierRefusalsHarness
-	// releaseNoNATS ends the publication hold (r4HoldEffects) of a stack started without NATS.
+	Store         *store.Store
+	ListenerURL   string
+	Hook          *r4PreparedHookProxy
+	env           map[string]string
+	noNATS        bool
+	harness       *identifierRefusalsHarness
 	releaseNoNATS func()
-	// gitHubStandIn is the case's GitHub stand-in, which the case's one GitHub front forwards to
-	// (r4CaseGitHubFront); a peer calls its peer's. leaveGitHub ends the stack's turn on that front.
 	gitHubStandIn string
 	leaveGitHub   func()
-	// background is the idle duties whose leases the stack leaves free (r4PreparedStackOptions).
-	background []string
-	// started is when r4PreparedStart began the stack whose database this stack serves: its own, or
-	// its peer's.
-	started time.Time
+	background    []string
+	started       time.Time
 }
 
-// r4PreparedHookProxy forwards each request to the listener unless its hook answers it. A hook
-// that blocks holds that one read, which is how a case pins an ordering without sleeping.
 type r4PreparedHookProxy struct {
 	server *httptest.Server
 	mu     sync.Mutex
@@ -1743,8 +1503,6 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 		env["ENVOY_ACCOUNT_TOKEN_FILE"] = h.Rig.listenerTokenFile
 	}
 	if stack.gitHubStandIn != "" {
-		// Each stack's App signs with the rig's App key under one client ID, so a comparison
-		// verifies each side's App JWTs by one key (r4WindowTokenKeys).
 		front := r4CaseGitHubFrontOf(t, stack.gitHubStandIn)
 		stack.leaveGitHub = front.enter(probes)
 		app := githubAppEnv(t, front.url)
@@ -1773,8 +1531,6 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 	stack.Pool = pool
 	registerR4WindowStack(t, stack.identifierRoleStack)
 	stack.holdIdleDuties(t, stack.background...)
-	// A stack without a listener of its own leaves its delivery attempts as they start, and one
-	// without NATS publishes nothing, until the case restarts it with NATS.
 	if listener == nil {
 		t.Cleanup(r4HoldEffects(pool, r4HeldDeliveries))
 	}
@@ -1802,13 +1558,10 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 			t.Logf("[%s] dispatch log tail:\n%s", label, tailLines(stack.Process.Output.String(), 30))
 		}
 	})
-	// A stack the case leaves running still has its whole stderr scanned (identifierRoleStack.stop).
 	t.Cleanup(func() { stack.stop(t) })
 	return stack
 }
 
-// launch starts the stack's Dispatch process with its settings and binds it to its build, once a
-// process with a GitHub App has read its rate counters as it starts (r4AwaitRateReading).
 func (s *r4PreparedStack) launch(t *testing.T) {
 	t.Helper()
 	identifierRehearsalCheckLaunch(t, s.Input)
@@ -1853,9 +1606,6 @@ func (s *r4PreparedStack) launch(t *testing.T) {
 	}
 }
 
-// restart stops the stack's process and starts the same build on the same database, NATS and
-// listener with env merged over its settings: a loop that runs one pass at start runs it again,
-// and a setting changes for the rest of the case.
 func (s *r4PreparedStack) restart(t *testing.T, env map[string]string) {
 	t.Helper()
 	s.Process.Terminate(t)
@@ -1863,10 +1613,6 @@ func (s *r4PreparedStack) restart(t *testing.T, env map[string]string) {
 	s.relaunch(t, env)
 }
 
-// restartForPass is restart for the pass at start of a loop whose lease the stack holds
-// (holdIdleDuties). The lease is given back only once the stopped process has exited, so no tick
-// of that process can serve the pass's period, and the launched process's pass at start takes it;
-// the case takes it back once that pass has ended (takeLeaseBack).
 func (s *r4PreparedStack) restartForPass(t *testing.T, lease string, env map[string]string) {
 	t.Helper()
 	s.Process.Terminate(t)
@@ -1875,7 +1621,6 @@ func (s *r4PreparedStack) restartForPass(t *testing.T, lease string, env map[str
 	s.relaunch(t, env)
 }
 
-// relaunch starts the stack's build again with env merged over its settings.
 func (s *r4PreparedStack) relaunch(t *testing.T, env map[string]string) {
 	t.Helper()
 	merged := maps.Clone(s.env)
@@ -1884,8 +1629,6 @@ func (s *r4PreparedStack) relaunch(t *testing.T, env map[string]string) {
 	s.launch(t)
 }
 
-// giveLeaseBack gives the stack's hold of lease back (r4GiveLeaseBack), for a process the case
-// launches next to run its pass of the loop.
 func (s *r4PreparedStack) giveLeaseBack(t *testing.T, lease string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
@@ -1895,8 +1638,6 @@ func (s *r4PreparedStack) giveLeaseBack(t *testing.T, lease string) {
 	}
 }
 
-// takeLeaseBack has the stack hold lease again once the pass the stack's process was given it for
-// has ended (r4HoldLeaseAfterPass), so the rest of the case meets no later pass of the loop.
 func (s *r4PreparedStack) takeLeaseBack(t *testing.T, lease string) {
 	t.Helper()
 	if err := r4HoldLeaseAfterPass(s.dutyLeaseConn, s.Process.Output.String, lease, r4WindowSettleBound, 200*time.Millisecond); err != nil {
@@ -1904,8 +1645,6 @@ func (s *r4PreparedStack) takeLeaseBack(t *testing.T, lease string) {
 	}
 }
 
-// forgetServedPeriod deletes the periods duty_passes records lease's passes served, since a pass
-// at start skips a served period without running.
 func (s *r4PreparedStack) forgetServedPeriod(t *testing.T, lease string) {
 	t.Helper()
 	if _, err := s.Pool.Exec(context.Background(), `delete from duty_passes where lease like $1`, lease+"%"); err != nil {
@@ -1913,8 +1652,6 @@ func (s *r4PreparedStack) forgetServedPeriod(t *testing.T, lease string) {
 	}
 }
 
-// r4PreparedWindowSettings records on delta, a window read on s, each setting of
-// identifierWindowSettings that s's process runs with, and answers delta.
 func r4PreparedWindowSettings(delta *identifierRequestEffectDelta, s *r4PreparedStack) *identifierRequestEffectDelta {
 	delta.Settings = map[string]string{}
 	for _, name := range identifierWindowSettings {
@@ -1925,8 +1662,6 @@ func r4PreparedWindowSettings(delta *identifierRequestEffectDelta, s *r4Prepared
 	return delta
 }
 
-// stop stops the stack as a role stack stops (identifierRoleStack.stop), after which its case's
-// GitHub front logs no call on the stack's probes.
 func (s *r4PreparedStack) stop(t testing.TB) {
 	t.Helper()
 	s.identifierRoleStack.stop(t)
@@ -1936,16 +1671,11 @@ func (s *r4PreparedStack) stop(t testing.TB) {
 	}
 }
 
-// call sends one request to the stack's process under a credential of the core harness, with the
-// canonical host, and answers what came back.
 func (s *r4PreparedStack) call(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) httpAnswer {
 	t.Helper()
 	return doHTTPRequest(t, s.DirectHTTP, method, s.Process.url(path), idRefCanonicalHost, s.callHeader(t, kind, method, path, extra), body)
 }
 
-// windowedCall is call inside an R4 request window on the stack's database (identifierR4Window): the
-// answer, and every row the request changed and call it made the stack send, for the case to
-// observe beside it (r4ObserveWindow).
 func (s *r4PreparedStack) windowedCall(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) (httpAnswer, *identifierRequestEffectDelta) {
 	t.Helper()
 	window := beginR4Window(t, s.Pool, s.Role+" "+method)
@@ -1953,8 +1683,6 @@ func (s *r4PreparedStack) windowedCall(t *testing.T, kind identifierCredentialKi
 	return answer, r4WindowRoute(window.end(t), method, path)
 }
 
-// windowedCallFramed is windowedCall that also gives the Transfer-Encoding the answer came with
-// (r4PreparedObserveFramedAnswer).
 func (s *r4PreparedStack) windowedCallFramed(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) (httpAnswer, []string, *identifierRequestEffectDelta) {
 	t.Helper()
 	window := beginR4Window(t, s.Pool, s.Role+" "+method)
@@ -1962,7 +1690,6 @@ func (s *r4PreparedStack) windowedCallFramed(t *testing.T, kind identifierCreden
 	return answer, transferEncoding, r4WindowRoute(window.end(t), method, path)
 }
 
-// windowedCallExchanged is callExchanged inside an R4 request window, as windowedCall is call.
 func (s *r4PreparedStack) windowedCallExchanged(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) (httpAnswer, *identifierWitnessedExchange, map[string]identifierClockValue, *identifierRequestEffectDelta) {
 	t.Helper()
 	window := beginR4Window(t, s.Pool, s.Role+" "+method)
@@ -1970,9 +1697,6 @@ func (s *r4PreparedStack) windowedCallExchanged(t *testing.T, kind identifierCre
 	return answer, exchange, clocks, r4WindowRoute(window.end(t), method, path)
 }
 
-// callExchanged is call with the witness of each mapped clock value its answer can carry and the
-// exchange its framing is read from (identifierWitnessedExchange), for an observed answer to carry
-// whether or not it holds a mapped clock value (identifierObservedAnswer.Exchange).
 func (s *r4PreparedStack) callExchanged(t *testing.T, kind identifierCredentialKind, method, path, body string, extra http.Header) (httpAnswer, *identifierWitnessedExchange, map[string]identifierClockValue) {
 	t.Helper()
 	header := s.callHeader(t, kind, method, path, extra)
@@ -1994,9 +1718,6 @@ func (s *r4PreparedStack) callHeader(t *testing.T, kind identifierCredentialKind
 	return header
 }
 
-// r4PreparedPoll reads every 200 ms until ready answers true or the bound ends, and fails the test
-// naming what it waited for and the last reading. Its readers ask the measured server, its streams
-// or its database (testwait.UntilPolling). The reading must never hold a seeded identifier.
 func r4PreparedPoll(t *testing.T, what string, bound time.Duration, read func() (string, bool)) {
 	t.Helper()
 	deadline := time.Now().Add(bound)
@@ -2011,13 +1732,6 @@ func r4PreparedPoll(t *testing.T, what string, bound time.Duration, read func() 
 	}
 }
 
-// r4PreparedAwaitRankCutover waits, on a build that makes the delivery rank cutover (its migration,
-// r4RankCutoverMigration, applied), until the cutover's check holds and the outbox has published
-// every event (r4RankCutoverPending). The startup announcer makes the cutover again on its next
-// pass, every 5 s, once a project seeded by SQL lacks its project_rank_orders row, and appends that
-// project's project.updated then, inside whichever window the pass falls in. Every later window on s
-// is held to the cutover staying made with its events published (r4RankCutoverEventPending,
-// r4RequireAtWindows). A build without the migration makes no cutover, and is not waited for.
 func r4PreparedAwaitRankCutover(t *testing.T, s *r4PreparedStack) {
 	t.Helper()
 	var cuts bool
@@ -2039,13 +1753,10 @@ func r4PreparedAwaitRankCutover(t *testing.T, s *r4PreparedStack) {
 	})
 }
 
-// r4PreparedLogCount counts the process's log lines that hold every part.
 func r4PreparedLogCount(s *r4PreparedStack, parts ...string) int {
 	return len(s.Process.logLines(parts...))
 }
 
-// r4GiveLeaseBack gives back conn's session hold of the duty lease named lease, taken as
-// holdIdleDuties takes it, and fails where conn does not hold it.
 func r4GiveLeaseBack(ctx context.Context, conn *pgx.Conn, lease string) error {
 	var released bool
 	if err := conn.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2))`, int32(r4LeaseNamespace), lease).Scan(&released); err != nil {
@@ -2057,9 +1768,6 @@ func r4GiveLeaseBack(ctx context.Context, conn *pgx.Conn, lease string) error {
 	return nil
 }
 
-// r4LeaseLines counts the lines duty.Exclusive wrote for lease in output, a process's log: passes
-// that ran, passes the process's shutdown cut short, and skipped ticks, whether another session
-// held the lease or the period was served.
 func r4LeaseLines(output, lease string) string {
 	counts := map[string]int{}
 	for line := range strings.SplitSeq(output, "\n") {
@@ -2073,12 +1781,6 @@ func r4LeaseLines(output, lease string) string {
 		counts["dispatch duty: leased pass skipped"])
 }
 
-// r4HoldLeaseAfterPass waits until output, the log of the process restartForPass launched for a
-// pass of lease, records that pass's end, requires it to record that one pass alone (r4OnePassIn),
-// and takes the lease back on conn, the stack's lease holder. The take waits on the pass's own
-// hold until the pass gives it up, and Postgres grants a waiting take ahead of any later tick's
-// try. Every step ends by bound, counted from the call; the log is read every poll; a step that
-// does not end fails naming what it waited for.
 func r4HoldLeaseAfterPass(conn *pgx.Conn, output func() string, lease string, bound, poll time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), bound)
 	defer cancel()
@@ -2098,8 +1800,6 @@ func r4HoldLeaseAfterPass(conn *pgx.Conn, output func() string, lease string, bo
 	return nil
 }
 
-// storeOf is the stack's database as the store package opens it. W's database is made empty and
-// migrated by W itself, so a store is opened on it here rather than cloned from the head template.
 func (s *r4PreparedStack) storeOf(t *testing.T) *store.Store {
 	t.Helper()
 	if s.Store != nil {

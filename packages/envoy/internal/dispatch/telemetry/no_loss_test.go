@@ -25,28 +25,14 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// The tests of this file run on a store of two ClickHouse replicas and one Keeper
-// (telemetrytest.Options.Replicas), the deployment's shape, which packages/envoy/scripts/
-// telemetry-rig.sh --replicas 2 runs: TestTwoReplicaRig, the rig's own test; TestNoLoss and
-// TestNoLossControls, k-no-loss of INFRA-979's Verification and its negative controls; and
-// TestNoLossCICases, k-no-loss's CI cases. Each prints each count it reads, which the rig prints.
-
-// noLossSubject is the subject the runs publish a daemon's state messages on: deployment nl's.
 const noLossSubject = "notifications.legion.nl.state"
 
-// The batches k-no-loss publishes: through a server's kill and the reader's, with one replica
-// stopped, and with both servers stopped.
 const (
 	killedBatch   = 1000
 	oneDownBatch  = 100
 	bothDownBatch = 50
 )
 
-// The kills of k-no-loss's first batch, each while a barrier holds the reader's insert of one
-// message (telemetrytest.InsertBarrier): the server that runs the insert of message killServerAt is
-// killed, and started again once the messages up to startServerAt are published; the reader is
-// killed while its insert of message killReaderAt is held, and started anew once the messages up
-// to startReaderAt are published.
 const (
 	killServerAt  = 250
 	startServerAt = 400
@@ -54,27 +40,10 @@ const (
 	startReaderAt = 650
 )
 
-// oneDownBound is k-no-loss's bound on a message published while one replica is down: stored
-// within 60 seconds of its publish, read from the other replica.
 const oneDownBound = time.Minute
 
-// bothDownSpan is how long k-no-loss holds both servers down while its last batch waits.
 const bothDownSpan = 5 * time.Minute
 
-// The time each phase of the tests may take. Every wait of a phase ends at its deadline, so a phase
-// that runs slow fails itself rather than spend the time of the phases after it, as a wait bounded
-// only by the test binary's deadline would. Each part of these tests has a deadline of 30 minutes
-// (BUILD.bazel), and the phases of its tests, with each test's start of its store, fit in it:
-//   - killsBudget: two kills, each with the store's DDL of a barrier on both servers; a server's
-//     start; and the stream's redelivery to the new reader, which waits out the durable's 60 s
-//     acknowledgement wait;
-//   - oneDownBudget: the 60-second check, a server's start and its catch-up;
-//   - bothDownBudget: the 5-minute outage, both servers' starts and their catch-up;
-//   - controlBudget: each control of TestNoLossControls, the longest of which waits out the
-//     60-second bound;
-//   - rigBudget: each take-down of TestTwoReplicaRig: the 60-second check and a server's start;
-//   - ciBudget: TestNoLossCICases's wait past the CI stream's 2-minute duplicate window and the
-//     reads of its four messages.
 const (
 	killsBudget    = 9 * time.Minute
 	oneDownBudget  = 4 * time.Minute
@@ -84,13 +53,11 @@ const (
 	ciBudget       = 6 * time.Minute
 )
 
-// phase is one phase of a test and the moment it must end by: each of its waits ends there.
 type phase struct {
 	name     string
 	deadline time.Time
 }
 
-// newPhase begins the phase name, which may take budget.
 func newPhase(t *testing.T, name string, budget time.Duration) phase {
 	t.Helper()
 	p := phase{name: name, deadline: time.Now().Add(budget)}
@@ -98,8 +65,6 @@ func newPhase(t *testing.T, name string, budget time.Duration) phase {
 	return p
 }
 
-// twoReplicaStore is a store of two ClickHouse replicas and one Keeper, from the images the
-// environment names, with every migration applied and its reader running.
 func twoReplicaStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	options := telemetrytest.EnvOptions()
@@ -115,8 +80,6 @@ func twoReplicaStore(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
-// noLossBatch is one batch of daemon state messages, each of one event: seq 1 to n of a store
-// (stateId) of the batch's own, so what the server holds of that store is the batch's alone.
 type noLossBatch struct {
 	name, run, state string
 	n                int
@@ -126,8 +89,6 @@ func newBatch(name string, n int) noLossBatch {
 	return noLossBatch{name: name, run: uuid.NewString(), state: uuid.NewString(), n: n}
 }
 
-// publish publishes message seq of b through the direct sender, as the listener's publish route
-// stores a daemon's state message: a new envelope, of a new event_id, and no Nats-Msg-Id.
 func (b noLossBatch) publish(t *testing.T, store *telemetrytest.Store, seq int) {
 	t.Helper()
 	payload := fmt.Sprintf(`{"project":"NL","run":%q,"stateId":%q,"firstSeq":%d,"seq":%d,"at":%q,"events":[{"seq":%d,"kind":"change","issue":"NL-%d","changes":[{"field":"phase","old":"admitted","new":"planning"}]}]}`,
@@ -137,7 +98,6 @@ func (b noLossBatch) publish(t *testing.T, store *telemetrytest.Store, seq int) 
 		Payload: json.RawMessage(payload), Path: b.name + "/" + strconv.Itoa(seq)})
 }
 
-// publishRange publishes messages from to to of b.
 func (b noLossBatch) publishRange(t *testing.T, store *telemetrytest.Store, from, to int) {
 	t.Helper()
 	for seq := from; seq <= to; seq++ {
@@ -145,34 +105,26 @@ func (b noLossBatch) publishRange(t *testing.T, store *telemetrytest.Store, from
 	}
 }
 
-// publishAll publishes each message of b.
 func (b noLossBatch) publishAll(t *testing.T, store *telemetrytest.Store) {
 	t.Helper()
 	b.publishRange(t, store, 1, b.n)
 }
 
-// seqOf is the seq of a row of events.bus that holds one of the batches' messages.
 const seqOf = "JSONExtractUInt(JSONExtractString(body, 'payload'), 'seq')"
 
-// busRows is the condition on events.bus of b's rows.
 func (b noLossBatch) busRows() string {
 	return "stream = 'ENVOY_NOTIFICATIONS' AND subject = '" + noLossSubject + "' AND JSONExtractString(JSONExtractString(body, 'payload'), 'stateId') = '" + b.state + "'"
 }
 
-// holdInsert makes a barrier on each server that holds the reader's insert of b's message seq.
 func (b noLossBatch) holdInsert(t *testing.T, store *telemetrytest.Store, seq int) *telemetrytest.InsertBarrier {
 	t.Helper()
 	return store.HoldInsert(t, b.busRows(), seqOf, uint64(seq))
 }
 
-// holding is what one server holds of a batch: of each seq of the batch's store, its copies in
-// events.bus and its rows of events.legion_state_events read with FINAL.
 type holding struct {
 	copies, rows map[int]int
 }
 
-// whole reports whether h is exactly seq 1 to n: events.bus holds each at least once and no other
-// seq of the batch's store, and legion_state_events one row of each and no other.
 func (h holding) whole(n int) bool {
 	if len(h.copies) != n || len(h.rows) != n {
 		return false
@@ -185,7 +137,6 @@ func (h holding) whole(n int) bool {
 	return true
 }
 
-// describe says what h holds against seq 1 to n.
 func (h holding) describe(n int) string {
 	var lacking, notOneRow []int
 	others, copies, rows := map[int]bool{}, 0, 0
@@ -216,7 +167,6 @@ func (h holding) describe(n int) string {
 		n-len(lacking), n, copies, firstOf(lacking), rows, n, firstOf(notOneRow), n, firstOf(other))
 }
 
-// firstOf writes the first 20 of seqs, and how many more it holds.
 func firstOf(seqs []int) string {
 	if len(seqs) <= 20 {
 		return fmt.Sprint(seqs)
@@ -224,7 +174,6 @@ func firstOf(seqs []int) string {
 	return fmt.Sprintf("%v and %d more", seqs[:20], len(seqs)-20)
 }
 
-// read reads what server holds of b, each query bounded by ctx.
 func (b noLossBatch) read(ctx context.Context, t *testing.T, store *telemetrytest.Store, server string) (holding, error) {
 	t.Helper()
 	h := holding{copies: map[int]int{}, rows: map[int]int{}}
@@ -250,16 +199,12 @@ func (b noLossBatch) read(ctx context.Context, t *testing.T, store *telemetrytes
 	return h, nil
 }
 
-// sample is a read of what a server holds of a batch: the last read that succeeded, when the last
-// read ended, and its error where it failed.
 type sample struct {
 	held holding
 	at   time.Time
 	err  error
 }
 
-// inTime reports whether s shows seq 1 to n whole by deadline: a whole read that ended after
-// deadline does not, and neither does a read that failed.
 func (s sample) inTime(n int, deadline time.Time) bool {
 	return s.err == nil && s.held.whole(n) && !s.at.After(deadline)
 }
@@ -272,9 +217,6 @@ func (s sample) describe(n int) string {
 	return text
 }
 
-// within reads what server holds of b until it holds seq 1 to n whole or deadline passes, each
-// read bounded by deadline, and answers the last read. A read that ends after deadline counts for
-// nothing (sample.inTime), so a message stored late fails, however soon after the bound it came.
 func (b noLossBatch) within(t *testing.T, store *telemetrytest.Store, server string, n int, deadline time.Time) sample {
 	t.Helper()
 	ctx, cancel := context.WithDeadline(t.Context(), deadline)
@@ -290,8 +232,6 @@ func (b noLossBatch) within(t *testing.T, store *telemetrytest.Store, server str
 	})
 }
 
-// await waits until server holds seq 1 to n of b whole, by p's deadline, failing t where it does
-// not, and answers how long that took from began and what it held.
 func (p phase) await(t *testing.T, store *telemetrytest.Store, b noLossBatch, server string, n int, began time.Time) (time.Duration, holding) {
 	t.Helper()
 	s := b.within(t, store, server, n, p.deadline)
@@ -302,8 +242,6 @@ func (p phase) await(t *testing.T, store *telemetrytest.Store, b noLossBatch, se
 	return s.at.Sub(began).Round(time.Millisecond), s.held
 }
 
-// awaitRetry waits, by p's deadline, until the store has inserted each message held held again,
-// by an insert other than held, and logs those inserts.
 func (p phase) awaitRetry(t *testing.T, barrier *telemetrytest.InsertBarrier, held telemetrytest.HeldInsert) {
 	t.Helper()
 	again := testwait.Until(t, p.name+": the store to insert each held message again", func() (map[uint64][]string, bool) {
@@ -322,16 +260,12 @@ func (p phase) awaitRetry(t *testing.T, barrier *telemetrytest.InsertBarrier, he
 	t.Logf("%s: the store inserted each of the %d messages of %s again, by %v", p.name, len(held.Keys), held.QueryID, slices.Sorted(maps.Keys(inserts)))
 }
 
-// logHeld logs the insert a barrier held for the fault what.
 func logHeld(t *testing.T, what string, held telemetrytest.HeldInsert) {
 	t.Helper()
 	t.Logf("k-no-loss: %s: the barrier holds the reader's insert %s on %s, begun at %s, of the %d messages %v",
 		what, held.QueryID, held.Server, held.Began.Format(time.RFC3339Nano), len(held.Keys), held.Keys)
 }
 
-// requireHeldAtKill fails t where what, a kill that has just returned, may have come after held
-// left its barrier. The barrier on held's server stays closed until the kill, so the insert leaves
-// it at HeldUntil at the earliest.
 func requireHeldAtKill(t *testing.T, what string, held telemetrytest.HeldInsert) {
 	t.Helper()
 	killed := time.Now()
@@ -341,8 +275,6 @@ func requireHeldAtKill(t *testing.T, what string, held telemetrytest.HeldInsert)
 	t.Logf("k-no-loss: %s met the insert %s held on %s: it returned at %s, %s before the insert could leave the barrier", what, held.QueryID, held.Server, killed.Format(time.RFC3339Nano), held.HeldUntil().Sub(killed).Round(time.Millisecond))
 }
 
-// insertingServer is the running server the reader inserted into last: the one whose query log
-// holds its newest insert. A reader that inserted into none fails t.
 func insertingServer(t *testing.T, store *telemetrytest.Store, running []string) string {
 	t.Helper()
 	newest, at := "", ""
@@ -361,7 +293,6 @@ func insertingServer(t *testing.T, store *telemetrytest.Store, running []string)
 	return newest
 }
 
-// other is the server of servers that is not server.
 func other(servers []string, server string) string {
 	for _, s := range servers {
 		if s != server {
@@ -371,9 +302,6 @@ func other(servers []string, server string) string {
 	return ""
 }
 
-// durableState is what the notification stream's durable has done: the stream sequence of the last
-// message it has had acknowledged in order (its acknowledgement floor), the deliveries it has made,
-// a message delivered again included, and the messages it holds unread and unacknowledged.
 type durableState struct {
 	floor, delivered    uint64
 	pending, ackPending int
@@ -388,7 +316,6 @@ func readDurable(t *testing.T, store *telemetrytest.Store) durableState {
 	return durableState{floor: info.AckFloor.Stream, delivered: info.Delivered.Consumer, pending: int(info.NumPending), ackPending: info.NumAckPending}
 }
 
-// seqList is keys as a list for an IN clause.
 func seqList(keys []uint64) string {
 	list := make([]string, 0, len(keys))
 	for _, key := range keys {
@@ -397,11 +324,6 @@ func seqList(keys []uint64) string {
 	return strings.Join(list, ", ")
 }
 
-// requireReplayed is the control of the same envelope delivered again: it fails t where a message
-// held held is not, on each server, two copies or more in events.bus that all carry one envelope
-// event_id, or where the typed view keyed on nothing counts its event fewer than twice, or
-// legion_state_events read with FINAL other than once. A store that dropped the owner's key, and so
-// its deduplication, would keep each such event as two rows, which the one-row check fails.
 func requireReplayed(t *testing.T, store *telemetrytest.Store, servers []string, b noLossBatch, kill string, held telemetrytest.HeldInsert) {
 	t.Helper()
 	seqs := seqList(held.Keys)
@@ -443,11 +365,6 @@ func requireReplayed(t *testing.T, store *telemetrytest.Store, servers []string,
 	}
 }
 
-// requireOwnerKeyed is the control of the same owner event in a fresh envelope: one event of a
-// batch of its own published twice through the listener's publish route, which gives each publish
-// an envelope of a new event_id, must be, on each server, two rows of a replacing table keyed on
-// the envelope's event_id, made from the typed view, and one row of legion_state_events read with
-// FINAL, which is keyed on the owner's event.
 func requireOwnerKeyed(t *testing.T, store *telemetrytest.Store, servers []string, p phase) {
 	t.Helper()
 	republished := newBatch("k-no-loss one event republished", 1)
@@ -486,29 +403,6 @@ func requireOwnerKeyed(t *testing.T, store *telemetrytest.Store, servers []strin
 	}
 }
 
-// k-no-loss, on the two-replica rig with Legion's migrations applied and the reader on the
-// configuration the schema ships, which inserts at the server's insert_quorum, 0, so one replica's
-// write is the insert's (quorum 1; ClickHouse turns quorum writes off below 2). Bazel
-// gives the driver both native endpoints; the Docker fixture gives it the shared hostname.
-//
-//   - 1,000 messages, through two kills, each while a barrier holds the reader's insert of one
-//     message on the server that runs it (telemetrytest.InsertBarrier), which the test logs by
-//     its server, query id and messages. That server is killed, and the store inserts the held
-//     messages again on the other before the killed one, started again, holds them too; then the
-//     reader is killed, and the new reader inserts the held messages again. Each server then holds
-//     each message in events.bus at least once and no other of the batch, and each event as one
-//     row of legion_state_events read with FINAL;
-//   - one replica stopped (the one the reader inserted into last), 100 messages: each in
-//     events.bus, and each event one row, read from the other replica within 60 seconds of the
-//     first publish, a deadline that bounds every read of the check; the stopped one, started
-//     again, holds them;
-//   - both servers stopped, 50 messages, 5 minutes in which the durable acknowledges none of them
-//     and holds exactly those 50, both started again: each server holds them whole.
-//
-// The controls of the first: the same envelope the stream delivered again after each kill would be
-// two rows in a store that dropped the key (requireReplayed), and one owner event in two envelopes
-// is two rows keyed on the envelope's event_id and one keyed on the owner's (requireOwnerKeyed).
-// TestNoLossControls holds the controls of the other two and of the 60-second check.
 func TestNoLoss(t *testing.T) {
 	store := twoReplicaStore(t)
 	servers := store.Servers()
@@ -606,24 +500,6 @@ func TestNoLoss(t *testing.T) {
 	}
 }
 
-// k-no-loss's other negative controls, on a store of its own, each a phase with a time of its own:
-//
-//   - with one replica stopped and the reader pointed at that replica alone (by the name it alone
-//     answers to, in place of the one both answer to), the check k-no-loss makes of its second
-//     batch, bounded as there, fails: the other replica holds none of 100 messages, the durable
-//     acknowledges none, and the reader, which started, logs its failures to reach the stopped
-//     replica;
-//   - with that replica still stopped, a reader inserting at quorum 2 is refused with ClickHouse's
-//     error 285, which the native driver writes as "code: 285" in the reader's log and the healthy
-//     server counts in system.errors, and it stores none of 100 messages;
-//   - the shipped reader, started in their place, stores both batches on the other replica, and
-//     the stopped one, started again, holds them too, so neither control lost a message;
-//   - the 60-second check fails where the last of 100 messages is published after its bound: its
-//     reads end at the bound, and a whole read made after it counts for nothing;
-//   - a reader whose sql_insert output falls back to Redpanda Connect's drop output, warmed by an
-//     insert of its own while both servers run, acknowledges exactly 50 messages published once
-//     both are stopped, while they stay stopped, and once both are back neither holds a row of
-//     them, raw or typed: the check of k-no-loss's last batch fails on it.
 func TestNoLossControls(t *testing.T) {
 	store := twoReplicaStore(t)
 	servers := store.Servers()
@@ -758,14 +634,11 @@ func TestNoLossControls(t *testing.T) {
 	}
 }
 
-// tooFewReplicas is how many times server's system.errors counts ClickHouse's error 285,
-// TOO_FEW_LIVE_REPLICAS, since it started.
 func tooFewReplicas(t *testing.T, store *telemetrytest.Store, server string) int {
 	t.Helper()
 	return atoi(t, store.QueryOn(t, server, telemetrytest.Admin, "SELECT toUInt64(sum(value)) FROM system.errors WHERE code = 285"))
 }
 
-// quorumReaderConfig is the shipped reader's configuration inserting at insert_quorum quorum.
 func quorumReaderConfig(t *testing.T, quorum int) []byte {
 	t.Helper()
 	config := readerConfig(t)
@@ -774,8 +647,6 @@ func quorumReaderConfig(t *testing.T, quorum int) []byte {
 	return marshalReaderConfig(t, config)
 }
 
-// dropFallbackReaderConfig is the shipped reader's configuration whose sql_insert output falls
-// back to Redpanda Connect's drop output.
 func dropFallbackReaderConfig(t *testing.T) []byte {
 	t.Helper()
 	config := readerConfig(t)
@@ -801,11 +672,6 @@ func marshalReaderConfig(t *testing.T, config map[string]any) []byte {
 	return data
 }
 
-// The rig's own test, packages/envoy/scripts/telemetry-rig.sh --replicas 2: on two replicas one
-// message gives one row read from each; with one stopped, a message is read whole from the other
-// within 60 seconds of its publish, every read bounded by that deadline, and the stopped one,
-// started again, holds it; and the same with one killed. The control: a server stopped or killed
-// answers no query, so the reads came from the other.
 func TestTwoReplicaRig(t *testing.T) {
 	store := twoReplicaStore(t)
 	servers := store.Servers()
@@ -844,34 +710,16 @@ func TestTwoReplicaRig(t *testing.T) {
 	}
 }
 
-// ciMessage is one message TestNoLossCICases publishes: what it is, its subject, the Nats-Msg-Id
-// it is published under, its envelope's source_event_id (the GitHub delivery) and event_id, the
-// MD5 of its bytes as ClickHouse's hex(MD5(body)) writes it, and where the stream stored it.
 type ciMessage struct {
 	what, subject, msgID, delivery, eventID, md5 string
 	stream                                       string
 	sequence                                     uint64
 }
 
-// row is m as a row of events.bus the test reads: subject, source_event_id, event_id, body MD5.
 func (m ciMessage) row() string {
 	return strings.Join([]string{m.subject, m.delivery, m.eventID, m.md5}, "\t")
 }
 
-// k-no-loss's CI cases (INFRA-979's t-ci-capture), on the two-replica rig: one workflow_job of a
-// job's one attempt and action reaches events.ci_jobs as one row read with FINAL, on each
-// server, when GitHub redelivers its delivery after the CI stream's duplicate window under the
-// same delivery id, when a fan-out copy of that delivery is stored on a second subject, and when a
-// second GitHub App delivers the same job, attempt and action under its own delivery. Each message
-// carries the delivery's identity as the listener's publisher sends it: the envelope's
-// source_event_id, the delivery's GUID, and the Nats-Msg-Id the publisher derives from the
-// envelope's dedupe key and its subject (bus.ForwardMsgID), which the stream's duplicate window
-// reads. The test asserts, from the stream's acknowledgement of each publish, that the stream
-// stored each of the four messages on its subject under its Nats-Msg-Id; that events.bus holds
-// exactly those four (by subject, source_event_id, event_id and bytes) on each server; and that
-// events.ci_jobs holds, on each server, the one row of the expected repository, run, attempt, job
-// and action, from one of the two deliveries. The control: the typed view, keyed on nothing,
-// counts the job four times, so the one-row check reads the store's merge of them.
 func TestNoLossCICases(t *testing.T) {
 	store := twoReplicaStore(t)
 	servers := store.Servers()
@@ -884,7 +732,6 @@ func TestNoLossCICases(t *testing.T) {
 	if window <= 0 {
 		t.Fatalf("the CI stream %s keeps no duplicate window, so no redelivery can come after one", testnatsstream.CIStream)
 	}
-	// The case depends on expiry, not on the production window's duration.
 	cfg := stream.Config
 	cfg.Duplicates = time.Second
 	stream, err = store.JS.UpdateStream(&cfg)
@@ -975,7 +822,6 @@ func TestNoLossCICases(t *testing.T) {
 	}
 }
 
-// md5Hex is the MD5 of data as ClickHouse's hex(MD5(body)) writes it.
 func md5Hex(data []byte) string {
 	sum := md5.Sum(data)
 	return strings.ToUpper(hex.EncodeToString(sum[:]))
@@ -990,7 +836,6 @@ func atoi(t *testing.T, text string) int {
 	return n
 }
 
-// tail is the last n lines of text.
 func tail(text string, n int) string {
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	return strings.Join(lines[max(0, len(lines)-n):], "\n")

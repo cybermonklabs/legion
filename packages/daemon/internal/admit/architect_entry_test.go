@@ -126,11 +126,6 @@ func sameWait(got *record.Awaiting, want record.Awaiting) bool {
 	return reflect.DeepEqual(g, w)
 }
 
-// A first admission hands a tree's architect its first work, so it raises that architect's phase
-// entry, writes the task as the work of that entry on the architect's phases row and carries the
-// number on the start it queues (workflow.Engine.StartArchitect, record.SuperviseRequest.Entry).
-// A root's architect holds that row exactly as every phase worker does, so the work survives the
-// outbox row that carried it: the record alone says what this architect was handed.
 func TestAFirstAdmissionRaisesItsArchitectEntryAndCarriesItOnTheStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -145,12 +140,6 @@ func TestAFirstAdmissionRaisesItsArchitectEntryAndCarriesItOnTheStart(t *testing
 	}
 }
 
-// A queued root a person hands back is admitted again, and that promotion hands its architect
-// work again: it raises the entry from where the generation before left it, rather than writing
-// a number of its own, and the row carries this generation's own task. The re-admission cleared
-// the work the earlier entry named with the rest of that generation
-// (workflow.Engine.ClearTreeGeneration), so the record would otherwise name an entry whose work
-// nothing could send.
 func TestAReadmittedQueuedRootRaisesItsArchitectEntryAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -172,17 +161,6 @@ func TestAReadmittedQueuedRootRaisesItsArchitectEntryAgain(t *testing.T) {
 	}
 }
 
-// A hand-over carries a root into a tree of its own at the phase it ran in elsewhere, and its
-// promotion hands that architect the work of taking that phase up: the entry is raised and the
-// start carries it, for a root standing past admitted exactly as for one standing at it.
-//
-// The hand-over runs as it does in production: the end of the old root's linger fences the child,
-// the daemon's labelled todo re-admits it carrying its run, and the same pass promotes it. So
-// what says the root was carried is what the record holds at that promotion, and the one reader
-// of it, the hand-over row of the root's generation (workflow.ArchitectStartOf), reads the row
-// that re-admission wrote in that pass, while the promotion's own write clears the mark on the
-// issue. The derived task keeps no wait a resume answered, so a send of that entry again derives
-// it once more.
 func TestAHandOverRaisesTheCarriedRootsArchitectEntryAtThePhaseItCarries(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -224,12 +202,6 @@ func TestAHandOverRaisesTheCarriedRootsArchitectEntryAtThePhaseItCarries(t *test
 	}
 }
 
-// The promotion of a root a person answered resumes its architect through ResumeAwaitedRoot, so
-// that resume raises the architect's entry and writes the resume task as the work of it, and the
-// start the promotion writes carries that number. The answer is then a fact of the record: a
-// start row that reaches no claim loses nothing a person said. The start carries the wait it
-// answers and no text, since its task is rendered at its send; the row keeps that wait beside the
-// text the resume rendered, and the sweep builds the same start from it when that start is lost.
 func TestAnAnsweredRootsResumeAwaitedRootRaisesItsArchitectEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -272,12 +244,6 @@ func TestAnAnsweredRootsResumeAwaitedRootRaisesItsArchitectEntry(t *testing.T) {
 	assertResumeStart(t, pool, root.Key, 3, answered, row.EntryTask)
 }
 
-// A root the derivation serves no task is handed nothing by its promotion, so it raises no entry
-// (workflow.ArchitectStartTask's second rule: a root past admitted under its own power, whose
-// work its own phase's role or the daemon's own resume tells, with nothing decided while its tree
-// could not hear it). Raising one would leave the architect's row above every entry its claim was
-// ever given, with no work on the row to send it: the start carries no task, so the outbox
-// delivers nothing for it.
 func TestAQueuedRootTheDerivationServesNoTaskRaisesNoArchitectEntry(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -302,14 +268,6 @@ func TestAQueuedRootTheDerivationServesNoTaskRaisesNoArchitectEntry(t *testing.T
 	}
 }
 
-// A root parked at admitted while a child of its tree stood in planning, whose architect was given
-// its first task and never confirmed it, is a tree that ran at an earlier generation, though its
-// architect's claim served nothing: no run and no entry. A person hands it back, and the
-// re-admission's promotion gives its architect the earlier generation's shape — register the spec
-// again, decompose nothing anew — rather than the fresh tree's, which says nothing in the tree
-// runs, asks for every child of a decomposition and closes on nothing else starting it: the same
-// promotion starts the planner of that child again (startMidPhaseMembers). What tells it is the
-// member that runs (workflow.ArchitectStart.MembersRun, at a generation after the first).
 func TestAReadmittedTreeWhoseMemberRunsGetsTheEarlierGenerationsShapeThoughItsArchitectServedNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -112,9 +112,6 @@ func superviseRequests(t *testing.T, pool *pgxpool.Pool, issue string) []record.
 	return got
 }
 
-// awaiting_person: its architect stays live while the root waits, the root keeps the row it took
-// at its admission, so the root waiting behind it waits on, and the controller is told nothing:
-// its skill does nothing for the wait, and the state names it (#4065).
 func TestARootWaitingOnAPersonKeepsItsRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -148,12 +145,6 @@ func TestARootWaitingOnAPersonKeepsItsRow(t *testing.T) {
 	}
 }
 
-// A person's answer resumes the root, with the cap full, on the first pass whose decision ranks
-// it. The root stands in the line within its band of Dispatch's delivery rank, among the issues
-// whose work came back, oldest first, holding the row it
-// took at its admission and kept through the wait, so its promotion takes no second row and
-// the cap holds it back for nothing. The resume is a handout: what it handed back before is
-// cleared, so only its next hand-back starts the next wait.
 func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -208,9 +199,6 @@ func TestAnAnsweredRootResumesOnTheNextReadAndKeepsItsRow(t *testing.T) {
 	}
 }
 
-// A hand-back the daemon made after a person's earlier answer begins the wait at that newest
-// hand-back, so the answer before it does not end the new wait: the root waits on the person
-// again rather than resuming at once. (Round 22's declared_seq finding.)
 func TestAnAnsweredHandBackDoesNotStartTheNextWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -264,10 +252,6 @@ func TestAnAnsweredHandBackDoesNotStartTheNextWait(t *testing.T) {
 	}
 }
 
-// A hand-back nothing of which is still with the person is taken in on the pass that sees it: the
-// running architect already has the person's answer, so when the question later returns to the
-// person by no hand-back of the architect's (Dispatch's settlement restoring it), no wait starts
-// from the old hand-back and the architect is not resumed with an answer it already read.
 func TestAHandBackNoLongerWithThePersonIsTakenIn(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -303,10 +287,6 @@ func TestAHandBackNoLongerWithThePersonIsTakenIn(t *testing.T) {
 	}
 }
 
-// A root the Dispatch consumer has not caught up to decides nothing: its listing is ahead of the
-// record, so a question it shows may already be answered. The hold's release decides it. The held
-// summary is the root's whole listing — its title, rank and legion label as seeded — since a newer
-// listing records the label it shows, as the event that moved it would.
 func TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -327,7 +307,6 @@ func TestAHeldRootIsNotDecidedBeforeTheConsumerCatchesUp(t *testing.T) {
 	}
 }
 
-// A task confirmation owes the pass that moves a root whose architect handed a question back.
 func TestAWaitHeldByUntakenWorkStartsOnTheOwedPass(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -360,12 +339,6 @@ func TestAWaitHeldByUntakenWorkStartsOnTheOwedPass(t *testing.T) {
 	}
 }
 
-// An awaiting root whose Dispatch claim a person or an outside session took cannot resume in its
-// own session, so the daemon takes it out of the workflow, and tells the controller nothing: the
-// controller reads the root from the state, at phase done beside the status it ran with. One the
-// daemon's own session or a session of its tree holds resumes as it is, and so does one a session
-// its tree's own claim left behind holds: that claim is the daemon's, which queued that session's
-// release when it left it, so the root keeps its row until the release takes the claim.
 func TestAnAwaitingRootAnOutsiderClaimedLeavesTheWorkflow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -415,8 +388,6 @@ func TestAnAwaitingRootAnOutsiderClaimedLeavesTheWorkflow(t *testing.T) {
 	}
 }
 
-// A root waiting on a person is a running tree: a session's lifecycle write on it is set back and
-// its architect told, as on a root that holds its slot.
 func TestASessionsStatusWriteOnARootWaitingOnAPersonIsSetBack(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

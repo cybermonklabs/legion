@@ -42,8 +42,6 @@ func requireStepsDocument(t *testing.T, label string, raw json.RawMessage, want 
 	}
 }
 
-// The first run must keep version 3 even after version 5 is written to the same plan node.
-// Ignoring the run's start when choosing the plan makes this test fail on that run.
 func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -184,7 +182,6 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 	}
 }
 
-// A run without a start uses the newest plan of its own generation, not the newest generation.
 func TestIssueStepsRunWithoutStartTakesItsGenerationsNewestPlan(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

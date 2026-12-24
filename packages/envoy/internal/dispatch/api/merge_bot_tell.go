@@ -16,19 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// MergeBotTeller leaves one system comment per pull request, staging and head.
-// The comment and its deduplication record commit together in their own transaction.
 type MergeBotTeller struct{ s *server }
 
 var _ mergebot.Teller = (*MergeBotTeller)(nil)
 
-// NewMergeBotTeller uses the same dependencies and comment write path as the API.
 func NewMergeBotTeller(deps Deps) *MergeBotTeller {
 	return &MergeBotTeller{s: &server{deps: deps}}
 }
 
-// Tell records a departure even when it has no issue. A failed comment leaves
-// neither the record nor the comment, so the next staging step can try again.
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
 	s := t.s
 	tx, err := s.begin(ctx)

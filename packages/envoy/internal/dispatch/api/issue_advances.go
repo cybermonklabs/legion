@@ -1,16 +1,3 @@
-// issue_advances.go is the `advances` relation seen from the issue it is stated on: the field
-// POST /api/v1/issues and PATCH /api/v1/issues/{key} write, and POST /api/v2/issues and PATCH
-// /api/v2/issues/{key} with them (createIssueFrom, answerIssueWrite), the refusals those answer,
-// and the revision rule a whole-set write passes. The rows belong to
-// internal/dispatch/prioritystore, the one place in the tree that writes `priority_tuples`;
-// nothing here writes a row itself.
-//
-// The field has two shapes under one name. A write carries a list of priority ids, which is the
-// issue's own relations and nothing else. A read answers a list of entries, each an id and
-// whether the relation is the issue's own or inherited from an issue above it
-// (model.IssueAdvance), because an id alone cannot tell the two apart and only an own relation
-// is a write's to retract. A write states and retracts own relations alone; the inherited
-// entries are the read's walk up the parent chain (issueAdvancesTerms, issue_queries.go).
 package api
 
 import (

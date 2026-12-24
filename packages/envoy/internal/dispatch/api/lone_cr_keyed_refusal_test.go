@@ -74,8 +74,6 @@ func TestAnAssigneesLoneCRActIsRefusedBeforeTheKeyClaim(t *testing.T) {
 	}
 }
 
-// assigneeActEntry is the refusal of a lone CR in field, spelled as form, that an assignee's
-// acceptance on pattern sends under the credential branch names.
 func assigneeActEntry(t *testing.T, pattern, field, branch, form string) identifierEntry {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{
@@ -141,37 +139,21 @@ func TestABrokerTokensLoneCRRunIsLeftToTheRunGrant(t *testing.T) {
 }
 
 const (
-	// keyedRefusalBrokerToken is a broker-issued token of a confirmed box sign-in, acting for
-	// alice under brokerTestSession with person and approve, whose own session a request's act may
-	// name with a CR after it.
-	keyedRefusalBrokerToken = "lone-cr-keyed-broker-token"
-	// keyedRefusalApproveOnlyToken is the broker-issued token that holds approve alone, bound to
-	// the same key: the broker token a route that creates or approves a credential admits.
+	keyedRefusalBrokerToken      = "lone-cr-keyed-broker-token"
 	keyedRefusalApproveOnlyToken = "lone-cr-keyed-approve-only-token"
-	// keyedRefusalDaemonToken is the broker-issued token of brokerTestProject's Legion daemon, the
-	// one credential that publishes that project's controller.
-	keyedRefusalDaemonToken = "lone-cr-keyed-daemon-token"
-	// keyedRefusalDaemonSession is the session that token proves (liveDaemonToken).
-	keyedRefusalDaemonSession = legionDaemonSessionPrefix + brokerTestProject
+	keyedRefusalDaemonToken      = "lone-cr-keyed-daemon-token"
+	keyedRefusalDaemonSession    = legionDaemonSessionPrefix + brokerTestProject
 )
 
-// keyedRefusalRig is the route tour's server with every statement it sends that names a watched
-// key seen (keyedStatements), each route it mounts by method and pattern, the two callers whose
-// broker-issued tokens it decides, and alice's personal token that holds person and approve: the
-// credential that may write every route a person's act reaches, approvals among them.
 type keyedRefusalRig struct {
 	*routeTour
-	statements   *keyedStatements
-	mounted      map[string]apiRoute
-	steps        []tourStep
-	broker       *brokerCaller
-	daemon       *brokerCaller
-	approveToken string
-	// settingsToken proves no session and holds the settings scope a settings write needs, as
-	// the shared token, which holds no scope, no longer does.
-	settingsToken string
-	// settingsOnlyToken holds settings and not person, so a settings write reads its ?session
-	// through settingsWriter's own branch.
+	statements        *keyedStatements
+	mounted           map[string]apiRoute
+	steps             []tourStep
+	broker            *brokerCaller
+	daemon            *brokerCaller
+	approveToken      string
+	settingsToken     string
 	settingsOnlyToken string
 	sequence          atomic.Int64
 }
@@ -180,7 +162,6 @@ func newKeyedRefusalRig(t *testing.T) *keyedRefusalRig {
 	t.Helper()
 	statements := &keyedStatements{}
 	tour := newRouteTourWith(t, statements)
-	// No renewal moves a lease a case lapses or seeds.
 	tour.served.requestKeyRenewal = pastTheRun
 	rig := &keyedRefusalRig{
 		routeTour: tour, statements: statements, mounted: map[string]apiRoute{}, steps: tourSteps(),
@@ -203,7 +184,6 @@ func newKeyedRefusalRig(t *testing.T) *keyedRefusalRig {
 	return rig
 }
 
-// route is the route the server mounts at method and pattern.
 func (rig *keyedRefusalRig) route(t *testing.T, method, pattern string) apiRoute {
 	t.Helper()
 	route, mounted := rig.mounted[method+" "+pattern]
@@ -213,8 +193,6 @@ func (rig *keyedRefusalRig) route(t *testing.T, method, pattern string) apiRoute
 	return route
 }
 
-// step is the request of the route tour's step of method and version-free pattern named name,
-// made afresh; the route's unnamed step, or its first, where it has none of that name.
 func (rig *keyedRefusalRig) step(t *testing.T, method, pattern, name string) tourRequest {
 	t.Helper()
 	var fallback *tourStep
@@ -235,13 +213,10 @@ func (rig *keyedRefusalRig) step(t *testing.T, method, pattern, name string) tou
 	return fallback.Setup(t, rig.routeTour)
 }
 
-// key is an Idempotency-Key no other request has sent.
 func (rig *keyedRefusalRig) key() string {
 	return "lone-cr-" + uuid.NewString()
 }
 
-// onlyFormOfASessionActor reports whether entry's session actor id has a control form whose whole
-// value is one lone CR, which trims to nothing, answered by entry's own refusal.
 func onlyFormOfASessionActor(entry identifierEntry) bool {
 	if entry.Field != "actor.id" || entry.Control == nil || entry.Control.Form == "only" || !slices.Contains(entry.Control.Forms, "only") {
 		return false
@@ -250,9 +225,6 @@ func onlyFormOfASessionActor(entry identifierEntry) bool {
 	return !answeredElsewhere
 }
 
-// freshKeyOnly sends entry's form whose session actor id is one lone CR alone under a fresh key
-// and holds its answer to the refusal before the claim: a check that reads the trimmed, empty id as
-// another writer lets the key be claimed and stores the handler's later refusal.
 func (rig *keyedRefusalRig) freshKeyOnly(t *testing.T, entry identifierEntry, base keyedRefusalBase) {
 	t.Helper()
 	route := rig.route(t, entry.Method, entry.Pattern)
@@ -263,20 +235,12 @@ func (rig *keyedRefusalRig) freshKeyOnly(t *testing.T, entry identifierEntry, ba
 	assertUnchanged(t, "the refused "+entry.named()+" (only)", before, rig.quiet(t))
 }
 
-// quiet waits until no write a request left running is still running and no document owes a
-// settlement, and answers the database's fingerprint then.
 func (rig *keyedRefusalRig) quiet(t *testing.T) map[string]string {
 	t.Helper()
 	awaitBackgroundWrites(t, rig.served)
 	awaitNoSettlementOwed(t, rig.database)
 	awaitLoneCRDeliveriesSettled(t, rig.database)
 	tables := databaseFingerprint(t, rig.database)
-	// Authentication records token use before routing and before any pre-claim refusal: a broker
-	// token's verify spends its DPoP proof into dpop_proofs (store/dpopreplay) and ties the
-	// token's session to its person in session_owners (recordSessionToken), and
-	// personalTokenActor updates agent_tokens.last_used_at (agentTokenUse). As the server guide
-	// "Credentials and scopes" states, a refused request writes nothing but the record of the
-	// token's use. Every other table and every other column of agent_tokens stays compared.
 	delete(tables, "dpop_proofs")
 	delete(tables, "session_owners")
 	if _, present := tables["agent_tokens"]; present {
@@ -322,9 +286,6 @@ func (rig *keyedRefusalRig) snapshotControl(t *testing.T) {
 	}
 }
 
-// keyedStatements sees every statement the traced server sends while a key is watched, alone or in
-// a write phase's batch, and keeps those that carry the key as an argument: every statement on the
-// key's own tables names its key (request_keys, request_key_steps, message_send_request_keys).
 type keyedStatements struct {
 	mu   sync.Mutex
 	key  string
@@ -377,10 +338,6 @@ func (r *keyedStatements) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceB
 
 func (r *keyedStatements) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// keyedWork is what statement does to the key's tables, written out, or "" for one that names
-// none of them and for the liveness read every keyed request makes before it spools its body,
-// which reads no column of a stored answer or a recovery point. A claim, a takeover, a settlement,
-// a release, a commit mark and every read of what the key holds are work.
 func keyedWork(statement string) string {
 	statement = strings.ToLower(strings.Join(strings.Fields(statement), " "))
 	if !strings.Contains(statement, "request_key") && !strings.Contains(statement, "message_send_request_keys") {
@@ -395,14 +352,11 @@ func keyedWork(statement string) string {
 	return statement
 }
 
-// sendWatched sends request to route under key, and answers its answer and every statement of
-// work it sent on the key's tables (keyedWork).
 func (rig *keyedRefusalRig) sendWatched(t *testing.T, route apiRoute, request tourRequest, key string) (*httptest.ResponseRecorder, []string) {
 	t.Helper()
 	return rig.serveWatched(rig.request(t, route, request, key), key)
 }
 
-// serveWatched serves sending, watching key, as sendWatched does.
 func (rig *keyedRefusalRig) serveWatched(sending *http.Request, key string) (*httptest.ResponseRecorder, []string) {
 	rig.statements.watch(key)
 	response := rig.serve(sending)
@@ -415,17 +369,12 @@ func (rig *keyedRefusalRig) serveWatched(sending *http.Request, key string) (*ht
 	return response, work
 }
 
-// keyedAnswerOf is a refusal's code and text, or nothing for an answer that is no refusal.
 func keyedAnswerOf(response *httptest.ResponseRecorder) errorBody {
 	var answer errorBody
 	_ = json.Unmarshal(response.Body.Bytes(), &answer)
 	return answer
 }
 
-// requireNewRefusal fails t unless response is the refusal status and code that comes before the
-// key is claimed: it names no key back and replays nothing, its body and headers hold none of the
-// sent value and no spelling of a carriage return, and the request sent no work on the key's
-// tables.
 func requireNewRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, work []string, status int, code string, sides []string) {
 	t.Helper()
 	if answer := keyedAnswerOf(response); response.Code != status || answer.Code != code {
@@ -443,8 +392,6 @@ func requireNewRefusal(t *testing.T, what string, response *httptest.ResponseRec
 	requireNoValue(t, what, response, sides)
 }
 
-// requireNoValue fails t if response's body or a header holds a side of the sent value, a carriage
-// return, or an escaped spelling of one.
 func requireNoValue(t *testing.T, what string, response *httptest.ResponseRecorder, sides []string) {
 	t.Helper()
 	texts := []string{response.Body.String()}
@@ -466,8 +413,6 @@ func requireNoValue(t *testing.T, what string, response *httptest.ResponseRecord
 	}
 }
 
-// requireRan fails t unless response is status, names key back as every request the key layer
-// runs is answered, is no KEY_REUSED and is no replay: the key held nothing before it.
 func requireRan(t *testing.T, what string, response *httptest.ResponseRecorder, key string, status int) {
 	t.Helper()
 	if response.Code != status || keyedAnswerOf(response).Code == contracts.IdempotencyKeyReused {
@@ -481,8 +426,6 @@ func requireRan(t *testing.T, what string, response *httptest.ResponseRecorder, 
 	}
 }
 
-// requireStoredUnder fails t unless response is status and code, names key back, and the key holds
-// that status: the answer of a request the key layer claimed and ran.
 func (rig *keyedRefusalRig) requireStoredUnder(t *testing.T, what string, response *httptest.ResponseRecorder, key string, status int, code string) {
 	t.Helper()
 	if response.Code != status || keyedAnswerOf(response).Code != code {
@@ -501,8 +444,6 @@ func (rig *keyedRefusalRig) requireStoredUnder(t *testing.T, what string, respon
 	}
 }
 
-// requireUnclaimed fails t unless response is status, and code where one is given, with no key
-// named back, and the key holds no row: an answer of a layer before the key layer's claim.
 func (rig *keyedRefusalRig) requireUnclaimed(t *testing.T, what string, response *httptest.ResponseRecorder, key string, status int, code string) {
 	t.Helper()
 	if response.Code != status || (code != "" && keyedAnswerOf(response).Code != code) {
@@ -516,8 +457,6 @@ func (rig *keyedRefusalRig) requireUnclaimed(t *testing.T, what string, response
 	}
 }
 
-// keyHeld is every column of key's row and of each of its steps, as one text a case compares
-// before and after a request.
 func (rig *keyedRefusalRig) keyHeld(t *testing.T, key string) string {
 	t.Helper()
 	var held string
@@ -530,8 +469,6 @@ func (rig *keyedRefusalRig) keyHeld(t *testing.T, key string) string {
 	return held
 }
 
-// holdDigest makes key's row the one a warning-build process wrote for request to route: its
-// digest is that request's.
 func (rig *keyedRefusalRig) holdDigest(t *testing.T, key string, route apiRoute, request tourRequest) {
 	t.Helper()
 	tag, err := rig.database.Pool.Exec(t.Context(), `update request_keys set request_digest = $2 where idempotency_key = $1`,
@@ -541,7 +478,6 @@ func (rig *keyedRefusalRig) holdDigest(t *testing.T, key string, route apiRoute,
 	}
 }
 
-// digestOf is the digest the key layer judges request to route by.
 func (rig *keyedRefusalRig) digestOf(t *testing.T, route apiRoute, request tourRequest) string {
 	t.Helper()
 	sending := rig.request(t, route, request, "")
@@ -551,8 +487,6 @@ func (rig *keyedRefusalRig) digestOf(t *testing.T, route apiRoute, request tourR
 	return requestDigestOf(t, sending, route.Pattern)
 }
 
-// freshKeys sends each keyed refusal of the inventory under a key of its own (freshKey). An entry
-// no credential of its branch can reach sends no request, and the run names it.
 func (rig *keyedRefusalRig) freshKeys(t *testing.T, inventory identifierInventory) {
 	byID := map[string]identifierEntry{}
 	for _, entry := range inventory.Entries {
@@ -581,9 +515,6 @@ func (rig *keyedRefusalRig) freshKeys(t *testing.T, inventory identifierInventor
 	t.Logf("%d keyed refusals no credential of their branch reaches send no request: %s", len(unreachable), strings.Join(unreachable, ", "))
 }
 
-// expectedRefusal is the entry whose refusal a request of entry's lone-CR form is answered: the
-// entry the inventory's answeredBy names for that form, whose guard answers the same request
-// first, and else entry itself, which then must have a control that reaches its branch.
 func expectedRefusal(t *testing.T, entry identifierEntry, byID map[string]identifierEntry) identifierEntry {
 	t.Helper()
 	if id, answered := entry.AnsweredBy[loneCRFormName(entry)]; answered {
@@ -599,9 +530,6 @@ func expectedRefusal(t *testing.T, entry identifierEntry, byID map[string]identi
 	return entry
 }
 
-// freshKey sends entry's lone-CR form under a fresh key and holds its answer to the refusal before
-// the claim, and then sends the route's clean request, on objects of its own, under the same key,
-// which runs.
 func (rig *keyedRefusalRig) freshKey(t *testing.T, entry, refusal identifierEntry, base keyedRefusalBase) {
 	t.Helper()
 	route := rig.route(t, entry.Method, entry.Pattern)
@@ -617,8 +545,6 @@ func (rig *keyedRefusalRig) freshKey(t *testing.T, entry, refusal identifierEntr
 	made = base(t, rig, entry)
 	what := "the clean request of " + entry.named() + " under the refused request's key"
 	request := rig.prepared(t, entry, refusal, made, rig.cleanValueOf(entry, made))
-	// The relay sends a message's delivery after its create answered, and a delete of the message
-	// while that send moves it is refused 409 DELETE_CONTENDED.
 	awaitLoneCRDeliveriesSettled(t, rig.database)
 	answered := rig.send(t, route, request, key)
 	requireRan(t, what, answered, key, entry.Ordinary.Status)
@@ -627,9 +553,6 @@ func (rig *keyedRefusalRig) freshKey(t *testing.T, entry, refusal identifierEntr
 	}
 }
 
-// prepared is made with value in entry's field and, where another entry's refusal answers that
-// form first, in that entry's field too, which the request must carry to reach entry's branch. The
-// object a session writes as its own is made that session's own first (keyedRefusalOwners).
 func (rig *keyedRefusalRig) prepared(t *testing.T, entry, refusal identifierEntry, made tourRequest, value string) tourRequest {
 	t.Helper()
 	request := rig.placed(t, entry, made, value)
@@ -645,7 +568,6 @@ func (rig *keyedRefusalRig) prepared(t *testing.T, entry, refusal identifierEntr
 	return request
 }
 
-// loneCRFormName is the lone-CR form entry's control sends, and interior for an entry with none.
 func loneCRFormName(entry identifierEntry) string {
 	if entry.Control != nil && entry.Control.Form != "" {
 		return entry.Control.Form
@@ -653,8 +575,6 @@ func loneCRFormName(entry identifierEntry) string {
 	return "interior"
 }
 
-// loneCRFormOf is clean with a lone CR where entry's control puts one: inside, before or after
-// the value, or after a reference; or the lone CR alone in the value's place.
 func loneCRFormOf(entry identifierEntry, clean string) string {
 	switch loneCRFormName(entry) {
 	case "trailing", "after-ref":
@@ -670,8 +590,6 @@ func loneCRFormOf(entry identifierEntry, clean string) string {
 	return clean[:middle] + "\r" + clean[middle:]
 }
 
-// sideTokensOf is the text on each side of the lone CR loneCRFormOf puts in clean, which no
-// refusal may echo; none for a lone CR alone.
 func sideTokensOf(entry identifierEntry, clean string) []string {
 	if loneCRFormName(entry) == "only" {
 		return nil
@@ -684,7 +602,6 @@ func sideTokensOf(entry identifierEntry, clean string) []string {
 	return slices.DeleteFunc(sides, func(side string) bool { return len(side) < 4 })
 }
 
-// issueCreate is a create of an issue in project labelled label, as alice.
 func issueCreate(project, label string) tourRequest {
 	return tourRequest{
 		Body: map[string]any{"project": project, "title": "An issue under a held key", "labels": []string{label}},
@@ -692,14 +609,12 @@ func issueCreate(project, label string) tourRequest {
 	}
 }
 
-// labels is a clean label and its lone-CR form, with the sides no refusal may echo.
 func (rig *keyedRefusalRig) labels() (clean, lone string, sides []string) {
 	n := rig.sequence.Add(1)
 	side, other := fmt.Sprintf("Keyed%06d", n), fmt.Sprintf("Label%06d", n)
 	return side + " " + other, side + "\r" + other, []string{side, other}
 }
 
-// keyStates sends a lone-CR request under a key in each state the keyed state table names.
 func (rig *keyedRefusalRig) keyStates(t *testing.T) {
 	create := rig.route(t, http.MethodPost, "/api/v1/issues")
 	alice := tourPerson("alice")
@@ -734,9 +649,8 @@ func (rig *keyedRefusalRig) keyStates(t *testing.T) {
 	})
 
 	held := []struct {
-		name  string
-		route apiRoute
-		// request is the route's request with value in its identifier, on fixture.
+		name    string
+		route   apiRoute
 		request func(fixture, value string) tourRequest
 		fixture func(t *testing.T) string
 		code    string
@@ -869,8 +783,6 @@ func (rig *keyedRefusalRig) keyStates(t *testing.T) {
 	})
 }
 
-// child makes a child of parent titled title, as alice. Each child of one parent takes a title of
-// its own, since a create whose title is close to an open issue's is answered with that issue.
 func (rig *keyedRefusalRig) child(t *testing.T, parent tourIssue, title string) {
 	t.Helper()
 	response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -882,10 +794,6 @@ func (rig *keyedRefusalRig) child(t *testing.T, parent tourIssue, title string) 
 	awaitSettled(t, rig.database, decodeBody[tourIssue](t, response).Document)
 }
 
-// abandonedStatusChange holds a status change's key as a warning-build process whose holder died
-// after its first step leaves it, its digest the lone-CR request's: a repeat of that request is
-// refused before the claim, takes the key over for no attempt, runs no step, and the first step
-// stays applied.
 func (rig *keyedRefusalRig) abandonedStatusChange(t *testing.T) {
 	change := rig.route(t, http.MethodPost, "/api/v1/issues/{key}/status-change")
 	named := rig.issue(t)
@@ -958,14 +866,11 @@ func (rig *keyedRefusalRig) abandonedStatusChange(t *testing.T) {
 	}
 }
 
-// keyedPart is one part of a multipart body, written in order: a form value, or a file where file
-// is set, whose filename may be empty.
 type keyedPart struct {
 	name, filename, content string
 	file                    bool
 }
 
-// keyedMultipart is a multipart body of parts in their order, and its content type.
 func keyedMultipart(t *testing.T, parts ...keyedPart) (string, []byte) {
 	t.Helper()
 	var body bytes.Buffer
@@ -992,7 +897,6 @@ func keyedMultipart(t *testing.T, parts ...keyedPart) (string, []byte) {
 	return writer.FormDataContentType(), body.Bytes()
 }
 
-// raw is a request of target with body under contentType, from as, under key where one is given.
 func (rig *keyedRefusalRig) raw(t *testing.T, method, target, contentType string, body []byte, as tourCaller, key string) *http.Request {
 	t.Helper()
 	sending := httptest.NewRequest(method, target, bytes.NewReader(body))
@@ -1009,10 +913,6 @@ func (rig *keyedRefusalRig) raw(t *testing.T, method, target, contentType string
 	return sending
 }
 
-// parsers sends lone-CR bodies each route's own parser reads as it reads them today: a member's
-// key in another case, a member given twice, an escaped CR and a stray closing bracket are read
-// and refused before the claim, and a body the route's parser refuses is refused where it is
-// refused today, under the key it claims there or under none.
 func (rig *keyedRefusalRig) parsers(t *testing.T) {
 	alice := tourPerson("alice")
 	const issues = "/api/v1/issues"
@@ -1061,10 +961,9 @@ func (rig *keyedRefusalRig) parsers(t *testing.T) {
 	})
 
 	malformed := []struct {
-		name   string
-		target func(t *testing.T) string
-		body   func(project string) string
-		// claimed is whether the route parses its body inside the key layer, after the claim.
+		name    string
+		target  func(t *testing.T) string
+		body    func(project string) string
 		claimed bool
 	}{
 		{"malformed JSON at /api/v1", func(*testing.T) string { return issues }, func(project string) string {
@@ -1126,9 +1025,6 @@ func (rig *keyedRefusalRig) parsers(t *testing.T) {
 	}
 }
 
-// multiparts sends multipart uploads whose parts disagree, each read as its route's own form reader
-// reads it: a form value named name, not a file part of that name, and on /api/v1 the query's
-// value before the form's, an empty one included.
 func (rig *keyedRefusalRig) multiparts(t *testing.T) {
 	alice := tourPerson("alice")
 	file := keyedPart{name: "file", filename: "keyed-notes.txt", content: "A file the upload holds.\n", file: true}
@@ -1186,9 +1082,6 @@ func (rig *keyedRefusalRig) multiparts(t *testing.T) {
 	})
 }
 
-// bodyLimits sends bodies past their route's limit, which are refused before their key is
-// claimed as they are today, and a lone-CR upload large enough to spill to a temporary file, whose
-// refusal leaves no spooled file behind, as its clean twin's run does.
 func (rig *keyedRefusalRig) bodyLimits(t *testing.T) {
 	spool := t.TempDir()
 	t.Setenv("TMPDIR", spool)

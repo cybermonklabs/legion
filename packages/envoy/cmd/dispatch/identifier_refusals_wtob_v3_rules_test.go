@@ -114,10 +114,6 @@ func TestIdentifierWToBListV3Entries(t *testing.T) {
 	t.Run("WB-91", wtobV3TestWB91)
 }
 
-// wtobV3TestWB1DirectReply holds WB-1's person-inbox read (2) as 03c2c5a9f2 (#11330) changed it to
-// the successor branch of reply-controls/reply-message-v1: the case sent its old session a direct
-// message as ada and had its new session reply. At ccd91893, B names ada for that reply, though
-// the message targets the old session. The root comes from the values the case sends.
 func wtobV3TestWB1DirectReply(t *testing.T) {
 	const ada, replier = "ada@example.test", "ar1-rp1-successor-new"
 	reply := wtobTestUnkeyed(http.MethodPost, "/api/v1/messages/{id}/reply", "/api/v1/messages/m-1/reply")
@@ -147,8 +143,6 @@ func wtobV3TestWB1DirectReply(t *testing.T) {
 		}
 		return &r
 	}
-	// build is the case whose reply appends ev, predicted by the selection model from the reply's
-	// event and the direct root the case gives (wtobRootAuthor).
 	build := func(recipients string, ev r4TableRow, root *identifierWToBDirectRoot) identifierWToBCase {
 		b := wtobTestAnswer(1, 201, `{"id":"m-2","write_recipients":`+recipients+`}`+"\n", nil)
 		b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {ev}}, nil)
@@ -181,11 +175,6 @@ func wtobV3TestWB1DirectReply(t *testing.T) {
 	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
 }
 
-// wtobV3TestWB4bRereadReplay holds WB-4b's amendment to the replay of the successor branch's first
-// reply of reply-controls/reply-message-v1 as the focused run at 6fe5f3cb recorded it (run
-// 20261221T162106Z-6fe5f3cb99e7-41b0, B 58d974a3): POST /api/v1/messages/{id}/reply re-reads its
-// post on a replay, so B sends the Vary its key's row stored, the handler's two lines, where its
-// first answer merged them; every other keyed route's replay keeps the merged line.
 func wtobV3TestWB4bRereadReplay(t *testing.T) {
 	const pattern = "/api/v1/messages/{id}/reply"
 	rereads := map[identifierWToBRouteKey]bool{{http.MethodPost, pattern}: true}
@@ -203,8 +192,6 @@ func wtobV3TestWB4bRereadReplay(t *testing.T) {
 	}
 	fixture := identifierWToBFixture{RereadRoutes: rereads, StoredHeaders: stored}
 	recorded := build(reply, wtobVaryLines, fixture)
-	// The runner's passing case also asks that B answering as W fail, which holds only where the
-	// entry says B differs; on a reread replay B sends W's two lines, so its pass is held below.
 	wtobTestRunAnswers(t, []wtobTestAnswerCase{
 		{"a-merged-line-on-a-reread-replay", build(reply, wtobVaryMerged, fixture), wtobShapeObject, wtobWB4bAnswer, wtobTestFails},
 		{"two-lines-on-a-replay-outside-the-reread-routes", build(comment, wtobVaryLines, fixture), wtobShapeObject, wtobWB4bAnswer, wtobTestFails},
@@ -216,17 +203,9 @@ func wtobV3TestWB4bRereadReplay(t *testing.T) {
 	})
 	wtobFxExpect(t, "the stored lines on a reread replay", true, wtobFxAnswers(compareWToB, recorded, wtobWB4bAnswer))
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB4bAnswer))
-	// W sends the same two lines on its replay, so the pair is equal with no rule at all: the
-	// amendment's work is the merged line WB-4b demands without it (the-route-table-not-read).
 	wtobFxExpect(t, "no rule", true, wtobFxAnswers(compareWToB, recorded))
 }
 
-// wtobV3TestWB5DirectReplyReplay holds WB-5's amendment to the replay of the successor branch's
-// first reply of reply-controls/reply-message-v1 as the focused run at 6fe5f3cb recorded it (run
-// 20261221T162106Z-6fe5f3cb99e7-41b0, B 58d974a3): B answers the replay of the key it created with
-// ada, whom the first write's stored audience names under WB-1's read (2), beside the first write's
-// event id. The audience is the fixture's, from the first write's stored rows and the case's direct
-// root, never from the replay's own answer.
 func wtobV3TestWB5DirectReplyReplay(t *testing.T) {
 	const ada = "ada@example.test"
 	replay := wtobTestKeyed(http.MethodPost, "/api/v1/messages/{id}/reply", "/api/v1/messages/m-1/reply", "k-1").with(func(r *wtobTestRequest) {
@@ -293,9 +272,6 @@ func wtobV3TestWB1(t *testing.T) {
 	}
 
 	t.Run("kept-role", func(t *testing.T) {
-		// The route PATCH of r4/outputs/outbox-holder as OutputsHarness3's runs at B e8e1d26b
-		// recorded it: the issue's route becomes role:<name> before the case seeds any claim of the
-		// role, and B answers that the outbox will keep the issue.updated copy for the role.
 		route := wtobTestUnkeyed(http.MethodPatch, "/api/v1/issues/{key}", "/api/v1/issues/K-1").with(func(r *wtobTestRequest) {
 			r.cred, r.body = credPersonCookie, `{"route":"role:`+role+`"}`
 		})
@@ -318,10 +294,6 @@ func wtobV3TestWB1(t *testing.T) {
 		kept := `{"known":true,"items":[{"kind":"role","id":"` + role + `","state":"will_keep"}],"event_ids":[3]}`
 		routed := strings.Replace(kept, "will_keep", `routed","session_id":"`+holder, 1)
 		none := `{"known":true,"items":[],"event_ids":[3]}`
-		// build is the route PATCH answering recipients for an event on issueKey, whose case routed
-		// K-1 to the role with claim (routes) or gave no route: the case predicts the role item its
-		// claim gives (will_keep unless it seeded a holder, then pending), beside the issue.updated of
-		// K-1.
 		build := func(recipients, issueKey, claim string, routes bool) identifierWToBCase {
 			predicted := wtobPredictEvents(wtobPredictedEventOf("issue.updated", "key", "K-1"))
 			fixture := identifierWToBFixture{}
@@ -352,9 +324,6 @@ func wtobV3TestWB1(t *testing.T) {
 		t.Run("only-wb-1-admits-it", func(t *testing.T) { onlyWB1(t, recorded) })
 	})
 
-	// The setup comments of r4/outputs/held and r4/outputs/outbox-holder are sent outside any
-	// window, so their values come from the fixture OutputsHarness3's cases build from their setup
-	// inputs, as OutputsHarness3's runs at B e8e1d26b recorded them.
 	comment := wtobTestUnkeyed(http.MethodPost, "/api/v1/issues/{key}/comments", "/api/v1/issues/K-1/comments").with(func(r *wtobTestRequest) {
 		r.cred, r.body = credPersonCookie, `{"body":"D32 outbox event on role-routed issue"}`
 	})
@@ -420,13 +389,6 @@ func wtobV3TestWB1(t *testing.T) {
 	})
 }
 
-// wtobV3TestWB1InterestReadsFailed holds WB-1's unknown audience where B's listener read failed to the
-// setup step `d04-unreach create issue D04 unreachable #1` of r4/client-target/unreachable-and-outages
-// as the pairing census at eff2cf14 recorded it (run 20261221T110306Z-eff2cf14f2d7-37ce): the
-// stack's Envoy URL is a closed port, so B's interest read of the issue.created event fails and B
-// answers the event's id with an unknown audience. The same census recorded the forms' 503
-// send_retry, whose stub answered every interest read: B lists beside the unknown audience the
-// attempt its window's delivery row holds, and the value must be that row's.
 func wtobV3TestWB1InterestReadsFailed(t *testing.T) {
 	create := wtobTestUnkeyed(http.MethodPost, "/api/v1/issues", "/api/v1/issues").with(func(r *wtobTestRequest) {
 		r.cred, r.body = credPersonCookie, `{"title":"D04 unreachable"}`
@@ -438,8 +400,6 @@ func wtobV3TestWB1InterestReadsFailed(t *testing.T) {
 		"id": json.Number("2"), "type": "issue.created", "issue_key": "IDRF-1", "notify": true, "payload": map[string]any{"key": "IDRF-1"},
 		"published_destinations": []any{wtobTestSubjectKey, wtobTestSubjectProject},
 	}}}
-	// build is the create answering recipients, on a stack whose interest reads fail where refused:
-	// the case predicts the issue.created event, and an unknown audience on the refused stack.
 	build := func(recipients string, refused bool) identifierWToBCase {
 		b := wtobTestAnswer(1, 201, issue+`,"write_recipients":`+recipients+"}\n", nil)
 		b.RequestEffects = wtobTestDelta(1, map[string][]r4TableRow{"events": {event}}, nil)
@@ -486,8 +446,6 @@ func wtobV3TestWB1InterestReadsFailed(t *testing.T) {
 	retryValue := func(attempt int) string {
 		return fmt.Sprintf(`{"known":false,"items":[{"kind":"session","id":%q,"state":"attempted","attempts":[{"item_id":"m-1","target":"session:%s","session_id":%q,"state":"failed","kept":false,"attempt":%d,"delivery":"aside"}]}],"event_ids":[8]}`, session, session, session, attempt)
 	}
-	// buildRetry is the retry answering recipients: the case predicts its one attempt, failed in mode
-	// aside as the stub's 503 makes it, and the receipt, unknown on the refused stack.
 	buildRetry := func(recipients string, refused bool) identifierWToBCase {
 		w := wtobTestAnswer(0, 201, `{"id":"m-1"}`+"\n", nil)
 		w.RequestEffects = wtobTestDelta(0, nil, nil)
@@ -516,11 +474,6 @@ func wtobV3TestWB1InterestReadsFailed(t *testing.T) {
 	})
 }
 
-// wtobV3TestWB1HeldRoleAttempt holds WB-1's routed session then the held role's attempt to the
-// setup comment of r4/client-refusal-log/named-consumers as the pairing census at eff2cf14 recorded
-// it (run 20261221T110306Z-eff2cf14f2d7-37ce): the issue's creator routed, then the handover role's
-// attempt to the holder the case seeded, pending and not kept. The role and holder come from the
-// case's RoleRoutes, which the case builds from the variables its request and stand-ins use.
 func wtobV3TestWB1HeldRoleAttempt(t *testing.T) {
 	const role, holder = "r4-d31-handover-role", "r4-d31-target"
 	comment := wtobTestUnkeyed(http.MethodPost, "/api/v1/issues/{key}/comments", "/api/v1/issues/K-1/comments").with(func(r *wtobTestRequest) {
@@ -550,8 +503,6 @@ func wtobV3TestWB1HeldRoleAttempt(t *testing.T) {
 		return `{"known":true,"items":[{"kind":"session","id":"ses-creator","state":"routed"},{"kind":"role","id":"` + h.role + `","state":"attempted","session_id":"` + h.session +
 			`","attempts":[` + strings.Join(attempts, ",") + `]}],"event_ids":` + events + `}`
 	}
-	// answered is the case whose fixture predicts the recorded attempt from the case's inputs while
-	// B answers h with events.
 	answered := func(h held, events string, route identifierWToBRoleRoute) identifierWToBCase {
 		fixture := identifierWToBFixture{
 			AnswerRecipients: map[string]expectedWriteRecipients{"setup:handover_comment": {Known: true, EventIDs: []int64{9}, Items: []expectedRecipientItem{routed, item(recordedHeld)}}},
@@ -590,8 +541,6 @@ func wtobV3TestWB1HeldRoleAttempt(t *testing.T) {
 		{"kept", build(with(func(h *held) { h.kept = true }), route), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
 		{"another-state", build(with(func(h *held) { h.state = "sent" }), route), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
 		{"no-claim-seeded", build(recordedHeld, unclaimed), wtobShapeObject, wtobWB1Answer, wtobTestRefused},
-		// The values B's rows hold at the end of the window, after the mention's send: the attempt
-		// queued and kept, and the send's comment.delivery event beside the comment's.
 		{"the-rows'-queued-attempt", answered(with(func(h *held) { h.state, h.kept = "queued", true }), "[9]", route), wtobShapeObject, wtobWB1Answer, wtobTestFails},
 		{"the-rows'-delivery-event", answered(recordedHeld, "[9,10]", route), wtobShapeObject, wtobWB1Answer, wtobTestFails},
 	})
@@ -599,11 +548,6 @@ func wtobV3TestWB1HeldRoleAttempt(t *testing.T) {
 	wtobFxExpect(t, "no rule", false, wtobFxAnswers(compareWToB, recorded))
 }
 
-// wtobV3TestWB1PlannedAttempts holds WB-1's planned attempts to the retry of the stranded message
-// of r4/delivery-title/receipt/all-producers/ordinary as the pairing census at eff2cf14 recorded it
-// (run 20261221T110310Z-eff2cf14f2d7-1b26): the case staged attempt 1 pending in mode btw, and its
-// retry in mode aside, which the session advertises, superseded it as failed and the listener kept
-// attempt 2, queued. The plan comes from the modes and capabilities the case sends and registers.
 func wtobV3TestWB1PlannedAttempts(t *testing.T) {
 	const session = "r4-p05-rcp-ordinary"
 	retry := wtobTestUnkeyed(http.MethodPost, "/api/v1/messages/{id}/deliveries", "/api/v1/messages/m-1/deliveries").with(func(r *wtobTestRequest) {
@@ -843,9 +787,6 @@ func wtobV3TestWB26(t *testing.T) {
 	wtobFxExpect(t, "an observation's row whose succeeded_at is another time", false, wtobFxR4(compareWToB, observe("2026-12-20T18:00:00+00:00"), wtobWB26Observation))
 }
 
-// wtobV3RankCase is a window that created project IDRF on each side: its project_rank_orders row,
-// W's rank order null and B's bOrder, B's revision row at revision, and each side's project.created
-// event, B's carrying rank_revision bRank where it is not nil.
 func wtobV3RankCase(bOrder any, revision int64, revisionProject string, eventType string, bRank any) identifierWToBCase {
 	order := func(v any) r4TableRow {
 		return wtobFxRow("project_key=IDRF", "added", nil, map[string]any{"project_key": "IDRF", "rank_order": v})
@@ -885,7 +826,6 @@ func wtobV3TestWB27(t *testing.T) {
 	wtobFxExpect(t, "a project the window did not create", false, wtobFxEffects(compareWToB, changed, wtobWB17Answer, wtobWB27Answer))
 }
 
-// wtobV3Snapshot is a snapshot table of rows, each given column by column in JSON.
 func wtobV3Snapshot(rows ...map[string]string) identifierSnapshotTable {
 	out := identifierSnapshotTable{Rows: map[string]map[string]json.RawMessage{}}
 	for index, row := range rows {
@@ -898,7 +838,6 @@ func wtobV3Snapshot(rows ...map[string]string) identifierSnapshotTable {
 	return out
 }
 
-// wtobV3ExpectNamed expects res to fail with a difference that names want.
 func wtobV3ExpectNamed(t *testing.T, name, want string, res identifierComparisonResult) {
 	t.Helper()
 	if res.Equal || !strings.Contains(strings.Join(res.Differences, "\n"), want) {
@@ -906,11 +845,6 @@ func wtobV3ExpectNamed(t *testing.T, name, want string, res identifierComparison
 	}
 }
 
-// wtobV3Update is a PATCH /api/v2/projects/{key} as probe 20261221T013434Z-49b414c6e154-73b0
-// recorded it: each side's answer is the project and its window moves the project's row from its
-// last_seq (wSeq, bSeq) and adds its project.updated, W's carrying rank_order and B's
-// rank_revision. W's project_rank_orders row stores wOrder (JSON); B's revision row after the
-// window is at revision, none where it is 0, and the window wrote it where written.
 type wtobV3Update struct {
 	wOrder        string
 	bRank         any
@@ -959,10 +893,6 @@ func (u wtobV3Update) build() identifierWToBCase {
 	return c
 }
 
-// wtobV3Create is a POST /api/v1/projects as the same probe recorded it: both windows add the
-// project and its project_rank_orders row, W's null and B's one_board_order, and B's window adds
-// the project's revision row at added, none where it is 0; W's answer carries rank_order
-// priority_first and B's rank_revision bRank.
 func wtobV3Create(bRank any, added int64) identifierWToBCase {
 	const key = "APE2437C51"
 	project := map[string]any{"key": key, "name": "Created project " + key, "last_seq": wtobFxNum(1)}
@@ -1032,9 +962,6 @@ func wtobV3TestWB17(t *testing.T) {
 	})
 
 	t.Run("R4 own rows", func(t *testing.T) {
-		// observe is an R4 observation whose own events row is eventType, B's carrying rank, with B's
-		// revision row after its windows at afterRevision, none where it is 0, and each side's
-		// projects row after them at its last_seq.
 		observe := func(eventType string, rank any, afterRevision, wSeq, bSeq int64) identifierWToBObservationCase {
 			row := func(rank any) r4TableRow {
 				payload := map[string]any{"key": "IDRF"}
@@ -1068,16 +995,10 @@ func wtobV3TestWB17(t *testing.T) {
 	})
 }
 
-// wtobV3StoredStatusChange is the keyed status change of r4/refusal/structured-exceptions as the
-// outputs collect run 20261221T060701Z-8812c7026d56-e426 recorded its setup step: each side's
-// window adds its key's request_keys row, whose recovery point holds the answer's issue, and the
-// step's request_key_steps row, whose entry holds it, B's issue carrying needs and rank_revision.
 type wtobV3StoredStatusChange struct {
 	needs, rank any
-	// place is the step row's column B's issue is in: entry, as recorded.
-	place string
-	// op is the operation of B's step row: added, as recorded.
-	op string
+	place       string
+	op          string
 }
 
 func (s wtobV3StoredStatusChange) build() identifierWToBCase {
@@ -1128,9 +1049,6 @@ func wtobV3TestWB16WB17Stored(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB4bInFlight holds WB-4b to its state: r4/refusal/structured-exceptions' in-flight
-// repeat, as the outputs collect run 20261221T060701Z-8812c7026d56-e426 recorded it, is a 409
-// KEY_IN_FLIGHT that the keyed layer writes itself, with Vary as two lines on both sides.
 func wtobV3TestWB4bInFlight(t *testing.T) {
 	lines, merged := []string{"Accept-Encoding", "Dispatch-Trees"}, []string{"Accept-Encoding, Dispatch-Trees"}
 	repeat := wtobTestKeyed(http.MethodPost, "/api/v1/issues/{key}/status-change", "/api/v1/issues/IDRF-1/status-change", "r4-d38-status-change-key").
@@ -1161,18 +1079,12 @@ func wtobV3TestWB4bInFlight(t *testing.T) {
 	wtobV3ExpectNamed(t, "a route's own refusal with Vary as two lines on B", "WB-4b", wtobTestCompare(c.W, c.B, rules, compareWToB))
 }
 
-// wtobV3Replay is r4/refusal/structured-exceptions' replay of its keyed status change as the
-// outputs collect run 20261221T060701Z-8812c7026d56-e426 recorded it: both sides answer 200 from
-// the recovery point, B's issue objects carrying needs and rank_revision (WB-16, WB-17) and its
-// answer ending in write_recipients, and B reads the interests of reads.
 type wtobV3Replay struct {
 	recipients string
 	reads      []string
 	subjects   []string
-	// answered is the recipients the case's setup recorded for the replay, nil for none.
-	answered *expectedWriteRecipients
-	// bLength, where not "", is B's Content-Length in place of its body's length.
-	bLength string
+	answered   *expectedWriteRecipients
+	bLength    string
 }
 
 const (
@@ -1290,8 +1202,6 @@ func wtobV3TestWB18(t *testing.T) {
 			wtobFxEffects(compareWToB, build("added", 1, "server_processes registry: the launched process's row inserted"), wtobWB18Answer))
 	})
 	t.Run("server_process_version_forms", func(t *testing.T) {
-		// A process B d00d0711 launches registers its version forms in the statement that inserts its
-		// registry row (processes/processes.go:716 at B d00d0711), beside its keyword vectors.
 		const instance = "6b7c2f0e-2a51-4d7f-9a43-0c1b9d1e5f21"
 		const launched = "server_processes registry: the launched process's row inserted"
 		build := func(op string, forms int64, extra map[string]any, changes ...string) identifierWToBCase {
@@ -1361,8 +1271,6 @@ func wtobV3TestWB18(t *testing.T) {
 		wtobFxExpect(t, "a changed count", false, wtobFxEffects(compareWToB, build(doc, 2, "changed"), wtobWB18Answer))
 	})
 	t.Run("artifact_version_counts/commit", func(t *testing.T) {
-		// The second version's commit of r4/outputs/key-paths/control/ordinary as OutputsHarness's
-		// collect run at f553142d recorded it: B's count of the document moves from 1 to 2.
 		const doc, slug, issue = "06006a67-d51b-4fd9-9289-103169b5bd44", "keyordaa-clean-keyordbb-md", "IDRF-1"
 		type commit struct {
 			before, after        int64
@@ -1442,10 +1350,6 @@ func wtobV3TestWB18(t *testing.T) {
 			wtobFxEffects(compareWToB, with(func(c *commit) { c.wSlug = "other-md" }), wtobWB18Answer))
 	})
 	t.Run("artifact_version_counts/edit", func(t *testing.T) {
-		// The edit of refusal-build's r01-post-api-v2-artifacts-id-edits-actor-id as the pairing
-		// census's r01-post-3 shard recorded it (run 20261221T110304Z-eff2cf14f2d7-76c1): each build
-		// adds version 2 to the document it seeded, and that route's capture reads no artifacts
-		// row, so each side's own request names its document.
 		const bDoc, wDoc = "1352adb3-a89b-4df6-a8a8-b48bcaf64e93", "548ef052-dfcd-4612-8993-462cf519581c"
 		sent := func(pattern, doc string) *identifierSentRequest {
 			return &identifierSentRequest{Method: http.MethodPost, Pattern: pattern, Path: strings.Replace(pattern, "{id}", doc, 1)}
@@ -1491,9 +1395,6 @@ func wtobV3TestWB18(t *testing.T) {
 		}
 	})
 	t.Run("artifact_version_counts/deleted", func(t *testing.T) {
-		// The delete of refusal-build's r01-delete-api-v1-artifacts-id-actor-id as the pairing
-		// census's r01-other-1 shard recorded it (run 20261221T110306Z-eff2cf14f2d7-37ce): B removes
-		// the document's artifacts row and its one version, and the count row goes with them.
 		const doc = "9d6cbf0f-057a-493a-8e5b-5d5e528be47b"
 		count := func(artifact string, prior int64) r4TableRow {
 			return wtobFxRow("artifact_id="+artifact, "deleted", map[string]any{"artifact_id": artifact, "version_count": wtobFxNum(prior)}, nil)
@@ -1533,10 +1434,6 @@ func wtobV3TestWB18(t *testing.T) {
 		}
 	})
 	t.Run("artifact_version_counts/refused-write", func(t *testing.T) {
-		// The accept of r01-put-api-v2-comments-id-state-actor-id-state-accepted's suggestion as run
-		// 20261221T075957Z-eeb922d96daf-21a1 at B afce0e52 recorded it in every form: W refuses 403
-		// OAUTH_SCOPE_REQUIRED and writes nothing, and B's accept adds version 2 of the document in
-		// its transaction 800, whose insert trigger moves the document's count from 1 to 2.
 		const docTopic = "notifications.dispatch.document.P.plan.suggestion.accepted"
 		type change struct {
 			before, after    int64
@@ -1649,9 +1546,6 @@ func wtobV3TestWB29(t *testing.T) {
 	wtobFxExpect(t, "a report of another kind", false, wtobFxEffects(compareWToB, build(wake(key, "role", key)), wtobWB29Answer))
 	wtobFxExpect(t, "a wake with no Nats-Msg-Id", false, wtobFxEffects(compareWToB, build(wake(key, identifierAgentWakeKind, "")), wtobWB29Answer))
 	t.Run("envoy-receipt", func(t *testing.T) {
-		// B acknowledges an envoy receipt at once and owes it no wake (envoyReceipt,
-		// cmd/listener/consumer_hold.go:40-42,95-97 at B d00d0711). The receipt carries the
-		// listener's keyed event id of its key (keptRoleReceipt, cmd/listener/role_keep.go:1415-1421).
 		const receiptKey = "envoy.receipt.0195d1a0-3242-7000-8000-000000000001"
 		receipt := wtobFxNote(2, subject, map[string]any{"event_id": identifierKeyedEventID(receiptKey), "source": "envoy", "source_event_id": "dispatch-7",
 			"dedupe_key": receiptKey, "payload": "{}"}, wtobFxHeaders("Nats-Msg-Id", receiptKey))
@@ -1668,7 +1562,6 @@ func wtobV3TestWB33(t *testing.T) {
 	const live, key, broadcastID = "idref-field-bcast-live", "k-1", "7b3c9a52-0d2e-4f61-9c11-2a6f3e8d4b10"
 	const wBody = `{"id":"` + broadcastID + `","author":{"kind":"user","id":"idref-person@example.test"},"body":"Row15 broadcast","delivery":"btw",` +
 		`"created_at":"2026-12-20T19:00:00.123456Z","recipients":["idref-field-bcast-live"],"excluded":[{"session_id":"x"}]}` + "\n"
-	// W's row holds the answer's created_at as the capture spells a time.
 	broadcast := func(id string) map[string]any {
 		return map[string]any{"id": id, "author": map[string]any{"kind": "user", "id": "idref-person@example.test"}, "body": "Row15 broadcast", "delivery": "btw",
 			"created_at": "2026-12-20T19:00:00.123456+00:00"}
@@ -1822,7 +1715,6 @@ func wtobV3TestWB34WB35(t *testing.T) {
 			note := wtobFxOutboxNote(1, 2, subject, subject, fmt.Sprintf(`{"id":2,"type":%q,"payload":%s,"notify":true}`, kind, payload))
 			return wtobFxDelta(win, map[string][]r4TableRow{"events": {row(payload)}}, map[string][]map[string]any{"nats": {note}}, nil)
 		}
-		// W's project_rank_orders row of the project stores no setting, so W reads priority_first.
 		return identifierWToBCase{Mode: compareWToB, CaseID: "r4/architecture-title/reference-head", Answer: "window:reference-issue",
 			W: wtobFxNeutral(side(wtobFxLWin, wPayload), nil), B: wtobFxNeutral(side(wtobFxRWin, bPayload), nil),
 			LeftAfter: map[string]identifierSnapshotTable{"project_rank_orders": wtobV3Snapshot(map[string]string{"project_key": `"IDRF"`, "rank_order": "null"})}}
@@ -1892,9 +1784,6 @@ func wtobV3TestWB36(t *testing.T) {
 		wtobFxExpect(t, name, false, wtobFxAnswers(compareWToB, read(w, bText), wtobWB36Answer))
 	}
 	wtobFxExpect(t, "W after 2 attempts", false, wtobFxAnswers(compareWToB, read(head+"page 1 (after 2 attempts): status 422: R4P10CAL1REPAIRSHRINKS", b), wtobWB36Answer))
-	// The live frame of the delivery read keeps the read's snapshot under body, beside the frame's
-	// own members, as census 22's r02-put-1 shard recorded r4/last-error/repair-shrinks's
-	// "repair-shrinks|copy|live timeline" answer.
 	live := func(wText, bText string) identifierWToBCase {
 		frame := func(text string) string {
 			raw, err := json.Marshal(map[string]any{"type": "snapshot", "seq": 3, "sub": "delivery", "revs": map[string]any{}, "changed_at": "2026-12-20T23:47:55Z",
@@ -2015,10 +1904,6 @@ func wtobV3TestWB36(t *testing.T) {
 	t.Run("search-page", wtobV3TestWB36SearchPage)
 }
 
-// wtobV3TestWB36SearchPage holds WB-36's search-page wording (f4e9cc8cca) to the delivery
-// reconcile's last_error r4/last-error/search writes once GitHub answers its merged-pull-request
-// search 422: W's text with the attempts note, B's without it, at the read's body and at the
-// window's delivery_settings row.
 func wtobV3TestWB36SearchPage(t *testing.T) {
 	const head = "reconcile merged pull requests: search merged pull requests of acme/search in [2026-12-20T22:47:54Z, 2026-12-20T23:47:55Z]: "
 	const tail = "status 422: R4LASTSEARCHAA"
@@ -2056,9 +1941,6 @@ func wtobV3TestWB36SearchPage(t *testing.T) {
 	wtobV3ExpectNamed(t, "two pages where W has one", `B's text names 2 failed pages in B's words`,
 		wtobFxAnswers(compareWToB, read(w, head+`page after "": page after "": `+tail), wtobWB36Answer))
 
-	// A search page whose answer names a GraphQL error is in every build's words, which are B's for
-	// a failed page, beside the runs page each side names in its own words, as
-	// r4/last-error/repair-shrinks wrote it at H 3d119549 (run 20261223T061300Z-3d1195491db5-021c).
 	const searched = "reconcile merged pull requests: search merged pull requests: 1 of 1 installations failed: installation 1 (acme): search merged PRs for acme/deploy in [2026-12-20T22:47:54Z, 2026-12-20T23:47:55Z]: "
 	const runs = "; reconcile deploy workflow runs: list deploy workflow runs: .github/workflows/deploy.yaml workflow runs for acme/deploy in [2026-12-20T22:47:54Z, 2026-12-20T23:47:55Z]: "
 	const graphQL, runsTail = `page after "": R4P10CAL0REPAIRSHRINKS`, "status 422: R4P10CAL1REPAIRSHRINKS"
@@ -2069,8 +1951,6 @@ func wtobV3TestWB36SearchPage(t *testing.T) {
 		wtobFxAnswers(compareWToB, read(searched+"R4P10CAL0REPAIRSHRINKS"+runs+"page 1 (after 3 attempts): "+runsTail, bRuns), wtobWB36Answer))
 	wtobV3ExpectNamed(t, "another cursor in every build's search words", `B's failed page "Y3Vyc29y" is not W's page ""`,
 		wtobFxAnswers(compareWToB, read(wRuns, searched+`page after "Y3Vyc29y": R4P10CAL0REPAIRSHRINKS`+runs+"list workflow runs (page 1): "+runsTail), wtobWB36Answer))
-	// Run 20261223T061300Z-3d1195491db5-021c, r4/cause/delivery_reconcile/held-last-try: the cause
-	// family's loop-log line of the search step GitHub answered 502 three times.
 	const heldTry = "POST http://github-stand-in/graphql: status 502: R4HELDTRY3"
 	t.Run("loop-log", func(t *testing.T) {
 		wtobV3TestWB36Lines(t, "loop-log", head+`page after "" (after 3 attempts): `+heldTry, head+`page after "": `+heldTry, head)
@@ -2085,12 +1965,6 @@ func wtobV3TestWB36SearchPage(t *testing.T) {
 	})
 }
 
-// wtobV3TestWB36PullRequests holds WB-36's words for a pull request GitHub answered gone to the
-// text B writes from the answer its own GitHub stand-in recorded, at each place the case reads it:
-// the R4 observation's db_reason, the timeline read's prs and the unfetchable_reason the pass
-// window wrote. Every side records the same answers, as the stand-in's handler is the case's, and
-// holds beside it another pull request whose error both sides word alike, which the rule leaves
-// to the comparison.
 func wtobV3TestWB36PullRequests(t *testing.T) {
 	const (
 		target = "/repos/acme/r4prunfetch/pulls/9042"
@@ -2129,9 +2003,6 @@ func wtobV3TestWB36PullRequests(t *testing.T) {
 		}
 		return identifierWToBObservationCase{Mode: mode, CaseID: "r4/github/pr-unfetchable-unchanged", W: side(wText, wtobFxLWin), B: side(bText, wtobFxRWin)}
 	}
-	// expect compares c at each place, each answer as a case of its own, as the registry runs it
-	// (identifierWToBObservationAnswer), and where named is not "" requires each difference to name
-	// it.
 	expect := func(name string, pass bool, named string, c identifierWToBObservationCase) {
 		t.Helper()
 		results := map[string]identifierComparisonResult{"db_reason": wtobFxR4(c.Mode, c, wtobWB36Observation)}
@@ -2168,8 +2039,6 @@ func wtobV3TestWB36PullRequests(t *testing.T) {
 	expect("the rule reached in B-to-H", false, "", observed(compareBToH, textW, headB+gone, recorded(target, gone)))
 }
 
-// wtobV3TestWB36Lines holds WB-36 to the error attribute of stream's lines, which the case judges
-// by a run-scoped check, exact here, that the entry's path rule must reach before it.
 func wtobV3TestWB36Lines(t *testing.T, stream, w, b, head string) {
 	exact := func(left, right string) error {
 		if left != right {
@@ -2198,7 +2067,6 @@ func wtobV3TestWB36Lines(t *testing.T, stream, w, b, head string) {
 }
 
 func wtobV3TestWB39(t *testing.T) {
-	// The members both builds' /healthz answers carry on a healthy start, and B's missing_streams.
 	const w = `{"ok":true,"db":true,"nats":true,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":null,"outbox_publisher":true,"idempotency_keys":true}`
 	withStreams := func(body, streams string) string {
 		return strings.Replace(body, `"nats":true,`, `"nats":true,"missing_streams":`+streams+`,`, 1)
@@ -2225,8 +2093,6 @@ func wtobV3TestWB39(t *testing.T) {
 	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
 	t.Run("metric gauge", func(t *testing.T) {
-		// The series of the 13 r4/outputs cases OutputsHarness's collect run at f553142d compared,
-		// beside one both builds serve.
 		const gauge = `envoy_dispatch_nats_stream_missing{stream="ENVOY_NOTIFICATIONS"}`
 		common := map[string]any{`envoy_dispatch_outbox_published_total{topic="notifications"}`: "3"}
 		with := func(series, value string) map[string]any {
@@ -2260,11 +2126,7 @@ func wtobV3TestWB13(t *testing.T) {
 	}
 	stream := map[string]any{"Nats-Expected-Stream": []any{"ENVOY_NOTIFICATIONS"}}
 	for _, surface := range []struct{ name, table, caseID, key string }{
-		// The headers of the published envelopes of the 19 r4/architecture-failure cases, as
-		// PreparedSubsets' runs recorded them: W absent, B ["ENVOY_NOTIFICATIONS"].
 		{"published envelope", "published", "r4/architecture-failure/other-source-event", "event_id=7"},
-		// The key-only envelope of r4/outputs/outbox-holder's comment event the stream stored, as
-		// run 20261221T075957Z-eeb922d96daf-21a1 at B afce0e52 recorded it in every form.
 		{"stored envelope", wtobFxStoredEnvelopes, "r4/outputs/outbox-holder/lone-cr", "envelope=0"},
 	} {
 		t.Run(surface.name, func(t *testing.T) {
@@ -2291,17 +2153,13 @@ func wtobV3TestWB13(t *testing.T) {
 	}
 }
 
-// wtobV3ScrapeCommon is a series both builds serve, which every scrape below holds on each side.
 var wtobV3ScrapeCommon = map[string]any{`envoy_dispatch_outbox_published_total{topic="notifications"}`: "3"}
 
-// wtobV3Scrape is r4/outputs/destination/ordinary in a W-to-B comparison whose metrics scrapes
-// hold w's and b's series.
 func wtobV3Scrape(w, b map[string]any) identifierWToBObservationCase {
 	return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/outputs/destination/ordinary",
 		W: r4Observation{Logs: map[string][]r4LogEntry{"metrics": {{Attrs: w}}}}, B: r4Observation{Logs: map[string][]r4LogEntry{"metrics": {{Attrs: b}}}}}
 }
 
-// wtobV3Series is one scrape's series, from each of parts.
 func wtobV3Series(parts ...map[string]any) map[string]any {
 	out := map[string]any{}
 	for _, part := range parts {
@@ -2310,8 +2168,6 @@ func wtobV3Series(parts ...map[string]any) map[string]any {
 	return out
 }
 
-// wtobV3Histogram is the series of one label set of histogram name as a scrape writes them: the
-// bucket of each bound holding its count, its _sum and its _count.
 func wtobV3Histogram(name, labels string, bounds []string, counts []int, sum string, count int) map[string]any {
 	out := map[string]any{}
 	for i, le := range bounds {
@@ -2325,9 +2181,6 @@ func wtobV3Histogram(name, labels string, bounds []string, counts []int, sum str
 func wtobV3TestWB40(t *testing.T) {
 	const total, seconds = "envoy_dispatch_github_requests_total", "envoy_dispatch_github_request_seconds"
 	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
-	// The series OutputsHarness's collect run at f553142d recorded on B alone in each of its 13
-	// r4/outputs cases: the rate reading's two calls and the webhook redelivery read's one, each
-	// signed by the stand-in App's JWT and refused 4xx.
 	bounds := []string{"0.05", "0.1", "0.25", "0.5", "1", "2.5", "5", "10", "20", "+Inf"}
 	calls := func(caller string, n int) map[string]any {
 		out := wtobV3Histogram(seconds, `resource="none",caller="`+caller+`"`, bounds, slices.Repeat([]int{n}, len(bounds)), "0.0042", n)
@@ -2379,9 +2232,6 @@ func wtobV3TestWB40(t *testing.T) {
 		s[`envoy_dispatch_github_graphql_points_total{installation="app-Iv1.idrefe2e",caller="api"}`] = "0"
 	}), wtobWB40Observation))
 	t.Run("graphql-pool-waits", func(t *testing.T) {
-		// B d00d0711's start adds 0 to each lane, which creates no series (internal/dispatch/store/pool.go:1238-1239,
-		// internal/metrics/metrics.go:98-100 at B d00d0711): a scrape holds a lane only once a
-		// query of it waited.
 		const waits = "envoy_dispatch_github_graphql_pool_waits_total"
 		lanes := map[string]any{waits + `{lane="targeted"}`: "2", waits + `{lane="bulk"}`: "1"}
 		withLanes := func(edit func(series map[string]any)) identifierWToBObservationCase {
@@ -2421,8 +2271,6 @@ func wtobV3TestWB41(t *testing.T) {
 		counts[0], counts[1] = 0, 0
 		return wtobV3Histogram(name, `method="`+method+`",route="`+route+`",code="`+code+`"`, bounds, counts, "0.0213", n)
 	}
-	// The requests OutputsHarness's collect run at f553142d recorded on B alone in
-	// r4/outputs/destination/ordinary: the stack's sign-in and seed, and the case's ask and answer.
 	recordedB := wtobV3Series(wtobV3ScrapeCommon,
 		request("GET", "/auth/start", "3xx", 1), request("GET", "/auth/callback", "3xx", 1),
 		request("POST", "/api/v1/me/agent-tokens", "2xx", 2), request("POST", "/api/v1/projects", "2xx", 1),
@@ -2459,9 +2307,6 @@ func wtobV3TestWB41(t *testing.T) {
 }
 
 func wtobV3TestWB42(t *testing.T) {
-	// The seed upload of r4/outputs/key-paths/control/ordinary as OutputsHarness's collect run at
-	// f553142d recorded it: each window adds the document's first version, and W's alone the
-	// version's display tree, keyed by the markdown's SHA-256 at W's parser version 8.
 	const markdown = "# D11 control\n"
 	const sum = `\xb6ea24a7a623cf6fa29ee829ec8996d38f4a7284bdb8db546e96ae16106a9efd`
 	const tree = `\x7b2274797065223a22646f63222c22636f6e74656e74223a5b7b2274797065223a2268656164696e67222c22636f6e74656e74223a5b7b2274797065223a2274657874222c2274657874223a2244313120636f6e74726f6c227d5d7d5d7d`
@@ -2490,9 +2335,6 @@ func wtobV3TestWB42(t *testing.T) {
 	own := []r4TableRow{treeRow(sum, 0, 8, at)}
 	recorded := build(own, nil, nil)
 	wtobFxExpect(t, "the version's tree on W alone", true, wtobFxEffects(compareWToB, recorded, wtobWB42Answer))
-	// refusal-build's r01-post-api-v1-projects-key-artifacts-* uploads, as the pairing census's
-	// r01-post-3 shard recorded them: B's capture read text_trees and its window changed no row.
-	// W keeps the table with its tree taken out, so the two tables' presence compares equal.
 	readEmpty := build(own, []r4TableRow{}, nil)
 	wtobFxExpect(t, "the version's tree on W beside B's read table that holds no row", true, wtobFxEffects(compareWToB, readEmpty, wtobWB42Answer))
 	wtobV3ExpectNamed(t, "B's read table without the rule", "table:text_trees", wtobFxEffects(compareWToB, readEmpty))
@@ -2517,8 +2359,6 @@ func wtobV3TestWB42(t *testing.T) {
 }
 
 func wtobV3TestWB10a(t *testing.T) {
-	// The comment event of r4/outputs/outbox-holder as OutputsHarness3's runs at B e8e1d26b stored
-	// it: W's stream holds the key-only envelope, and B's that one and its project-keyed copy.
 	keyOnly := contracts.LegacyDispatchIssueSubject("K-1", "comment.created")
 	project := contracts.DispatchIssueSubject("P1", "K-1", "comment.created")
 	event := func(dests ...string) r4TableRow {
@@ -2559,8 +2399,6 @@ func wtobV3TestWB10a(t *testing.T) {
 		wtobFxR4(compareWToB, observe(legacy, envelope(1, project, "dispatch-7", payload)), wtobWB10aObservation))
 }
 
-// wtobV3MigrationSets is W's and B's migration sets as testdata/identifier-refusals/
-// wtob-migration-sets.json records them, read from W's signed build's commit and from B's.
 func wtobV3MigrationSets(t *testing.T) (w, b wtobMigrationSet) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "identifier-refusals", "wtob-migration-sets.json"))
@@ -2577,19 +2415,12 @@ func wtobV3MigrationSets(t *testing.T) (w, b wtobMigrationSet) {
 	return sets.W, sets.B
 }
 
-// with is s with one more migration.
 func (s wtobMigrationSet) with(name string, statements wtobMigrationStatements) wtobMigrationSet {
 	out := wtobMigrationSet{Commit: s.Commit, Migrations: maps.Clone(s.Migrations)}
 	out.Migrations[name] = statements
 	return out
 }
 
-// wtobV3TestWB49 holds W's lack of the kept backlink counts' tables to WB-49: W's and B's migration
-// sets leave no absence of its family unexplained, and WB-43 judges none of it; the judge fails by
-// name in B-to-H, where B's set lacks 848e8ab9fd's migration and where a W migration creates one of
-// its tables, and names a fifth backlink_* table. B's tables that W's window lacks are taken out of
-// B's side, each recorded with WB-49, and the same take-out fails in B-to-H, with no rule and where
-// W's window holds the table.
 func wtobV3TestWB49(t *testing.T) {
 	const file = "20261221015400_backlink_counts.up.sql"
 	w, b := wtobV3MigrationSets(t)
@@ -2649,11 +2480,6 @@ func wtobV3TestWB49(t *testing.T) {
 	wtobFxExpect(t, "W's window holding backlink_counts", false, wtobFxEffects(compareWToB, build(compareWToB, true), wtobWB49Answer))
 }
 
-// wtobV3TestWB45 holds the commit-set refusals to WB-45: each step commit form W and B refuse,
-// on either commit, passes with W's and B's rule texts, its answer and its fresh key's stored copy,
-// and the same rules fail in B-to-H and with no rule; another word change, W's words on B, B's
-// words on W, another field or value, a length off by one, a member B adds and B's stored copy in
-// W's words each fail naming WB-45, and another route takes no rule.
 func wtobV3TestWB45(t *testing.T) {
 	const (
 		key     = "r4-stepinput-fresh-step-commit"
@@ -2662,8 +2488,6 @@ func wtobV3TestWB45(t *testing.T) {
 		wWords  = "40 lowercase hexadecimal digits"
 		bWords  = "40 lowercase hex characters, or 64 for a SHA-256 repository"
 	)
-	// prefixed is a refusal whose error text starts with prefix; refusal is the one each build
-	// writes, under ErrStepInput's "step input: ".
 	prefixed := func(prefix, field, value, words string) string {
 		text, err := json.Marshal(map[string]string{"code": "STEP_INPUT", "error": prefix + fmt.Sprintf("%s %q is not a commit: %s", field, value, words)})
 		if err != nil {
@@ -2674,8 +2498,6 @@ func wtobV3TestWB45(t *testing.T) {
 	refusal := func(field, value, words string) string {
 		return prefixed("step input: ", field, value, words)
 	}
-	// pair is one W and B refusal: bLength and bStored, where set, are the Content-Length B sends
-	// and the answer its key stores, in place of its body's.
 	type pair struct {
 		mode                  identifierComparisonMode
 		pattern, field, value string
@@ -2793,8 +2615,6 @@ func wtobV3TestWB45(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB43Journal holds W's answer to the merge bot's journal to WB-43: W's router 404 is
-// recorded as W's absence of the route, and each other answer fails naming the entry.
 func wtobV3TestWB43Journal(t *testing.T) {
 	routerAnswer := `{"code":"NO_ROUTE","error":"no route for GET /api/v2/merge-bot/journal","hint":"GET /api/v2 lists every route"}` + "\n"
 	record, err := wtobWB43JournalAbsence(http.StatusNotFound, []byte(routerAnswer))
@@ -2966,9 +2786,6 @@ func wtobV3TestWB48(t *testing.T) {
 }
 
 func wtobV3TestWB44(t *testing.T) {
-	// The plan write of r01-put-api-v2-issues-key-plans-id-actor-id/ordinary as run
-	// 20261221T075957Z-eeb922d96daf-21a1 at B afce0e52 recorded it: B's one task carries attesters
-	// null, W's none.
 	const key, plan = "ARBA36AAEA-1", "66dd0332-589c-4ca4-b92e-dfe893a3dfb6"
 	write := wtobTestUnkeyed(http.MethodPut, "/api/v2/issues/{key}/plans/{id}", "/api/v2/issues/"+key+"/plans/"+plan).with(func(r *wtobTestRequest) {
 		r.cred, r.body = credSharedAgent, `{"generation":1,"source":"default","tasks":[{"id":"t1","steps":["implement"]}],"actor":{"kind":"session","id":"legion-daemon:ARBA36AAEA"}}`
@@ -3038,11 +2855,6 @@ func wtobV3TestWB44(t *testing.T) {
 	})
 }
 
-// wtobV3TestWB50 holds the agreement write W has no route for to W's router 404 beside B's
-// agreement write, as the pairing census's r02-put-1 shard recorded refusal-build's
-// r02-put-api-v1-asks-id-agreement-q-session-* (run 20261221T110313Z-eff2cf14f2d7-5fd8): B's 200
-// mark or its 403 to a broker token naming another session, its two Vary lines, its one mark row
-// and the broker token's one proof and introspection pass; anything else on either side fails.
 func wtobV3TestWB50(t *testing.T) {
 	const ask = "325fdf3b-2f82-4893-b9ee-5ca20842c94e"
 	const path = "/api/v1/asks/" + ask + "/agreement"
@@ -3056,9 +2868,6 @@ func wtobV3TestWB50(t *testing.T) {
 		h["Vary"] = vary
 		return h
 	}
-	// Both stacks capture the same call logs, so W's holds the broker's introspection log with no
-	// call, as the census recorded it. W's snapshot reads no table its schema lacks, so W's window
-	// holds no answer_agreements table.
 	wDelta := func(tables map[string][]r4TableRow, calls map[string][]map[string]any) *identifierRequestEffectDelta {
 		if tables == nil {
 			tables = map[string][]r4TableRow{"dpop_proofs": {}}
@@ -3146,10 +2955,6 @@ func wtobV3TestWB50(t *testing.T) {
 	wtobFxExpect(t, "another route", false, wtobFxAnswers(compareWToB, another, wtobWB50Answer))
 }
 
-// wtobV3TestWB55Head holds WB-55 on a HEAD of the agent-token list, whose tokens are in its paired
-// GETs: B's paired GET's expires_at passes under the entry alone, so WB-23 derives the HEADs'
-// lengths from the GETs so compared, as reads-head recorded the pair at H 3d119549 (run
-// 20261223T061030Z-3d1195491db5-2942, reads/r02-head-api-v1-me-agent-tokens-*).
 func wtobV3TestWB55Head(t *testing.T) {
 	const created, expires = "2026-12-17T12:01:00.5Z", "2027-03-17T12:01:00.5Z"
 	list := func(expiry string) string {
@@ -3182,11 +2987,6 @@ func wtobV3TestWB55Head(t *testing.T) {
 		wtobFxAnswers(compareWToB, heads(list(expires), len(list(expires))+1), wtobWB55Answer))
 }
 
-// wtobV3TestWB43Capture holds WB-43's design-gate tables in a capture, which W's schema lacks, to
-// B's design-gate write, as r01-other-2 recorded refusal-build/r01-put-api-v1-issues-key-design-gates-actor-id
-// at H 3d119549 (run 20261223T060800Z-3d1195491db5-1d97): B's one publication row and one change
-// row, and the open and published_at of B's answer; and an empty table of a request that writes no
-// gate, as r01-patch-api-v2-issues-key-actor-id-plain recorded it.
 func wtobV3TestWB43Capture(t *testing.T) {
 	at := wtobFxRWin.Start.Add(time.Second).UTC()
 	stamp := func(at time.Time) string { return at.Format("2006-01-02T15:04:05.999999") + "+00:00" }
@@ -3245,10 +3045,6 @@ func wtobV3TestWB43Capture(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB55Stored holds WB-55 on the answer B's keyed agent-token write stored in its key's
-// row, as r02-delete-patch-2 recorded refusal-build/r02-patch-api-v1-me-agent-tokens-id-q-session-person-token
-// at H 3d119549 (run 20261223T061613Z-3d1195491db5-0722): B's stored token's expires_at, 90 days
-// after its created_at, cut from the stored JSON and bytes, where W's stored token lacks it.
 func wtobV3TestWB55Stored(t *testing.T) {
 	const created, expires = "2026-12-17T12:01:00.5Z", "2027-03-17T12:01:00.5Z"
 	token := func(expiry string) string {
@@ -3286,10 +3082,6 @@ func wtobV3TestWB55Stored(t *testing.T) {
 		wtobFxAnswers(compareWToB, write(token(expires), token(expires), token(expires)), wtobWB55Answer))
 }
 
-// wtobV3TestWB55Migrated holds WB-55 on a token row the database held before B's migration ran on
-// it, as keyed recorded legacy-refusal-replay/T33/s3-label-backslash-r at H 3d119549 (run
-// 20261223T061908Z-3d1195491db5-0b13): the row W created at 06:35:19.13921 holds expires_at
-// 2027-03-23T07:01:18.955291, 90 days after an instant of the migrating process's launch.
 func wtobV3TestWB55Migrated(t *testing.T) {
 	created := time.Date(2026, 12, 23, 6, 35, 19, 139210000, time.UTC)
 	ran := time.Date(2026, 12, 23, 7, 1, 18, 955291000, time.UTC)
@@ -3330,11 +3122,6 @@ func wtobV3TestWB55Migrated(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB62StatusSession holds WB-62's amendment to the controller writes r03-on-2 recorded
-// at H 3d119549 (run 20261223T061843Z-3d1195491db5-b5ec), whose body names status_session with
-// session null: a person's write B refuses 403 ROLE_HOLDER_FORBIDDEN, a daemon's value with a
-// leading blank B refuses 400 INVALID_PROJECT, a daemon's well-formed value B stores, each key's
-// stored answer beside it; and B's stored answer of a write that names none.
 func wtobV3TestWB62StatusSession(t *testing.T) {
 	const pattern, path = "/api/v2/projects/{key}/controller", "/api/v2/projects/P7/controller"
 	const key = "k-62"

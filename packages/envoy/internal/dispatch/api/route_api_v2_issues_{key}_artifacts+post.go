@@ -21,11 +21,13 @@ var _ = declareRow(func(s *server) routeRow {
 			OtherAdvice: []any{documentWriteAdvice{}}, Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
+		WritesContent:      true,
 		Replay:             replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
 		RefusesClosedOwner: true,
 		LoneCRs:            loneCRV2UploadRule(false),
 		Refusals: documentContentRefusals(
-			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal, documentDeletedRefusal)...,
+			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal, documentDeletedRefusal,
+				earlierPageRefusedRefusal, deletedSinceReadRefusal)...,
 		),
 	}
 })

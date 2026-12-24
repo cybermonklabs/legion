@@ -17,12 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A project document's owner is the artifact itself, and the upload has to take its owner lock
-// before the document's room lock. A settlement holds that owner lock and then takes the room; an
-// upload that took the room first - locking no owner until the event it appends at the end - would
-// close a cycle with it, which Postgres breaks with `deadlock detected`, a 500 from this path under
-// load. Holding the owner lock here must therefore stop the upload before the room lock, leaving
-// the room free to take behind it.
 func TestProjectDocumentUploadTakesItsOwnerRowBeforeTheRoomLock(t *testing.T) {
 	t.Parallel()
 	ctx := uploadLockContext(t)
@@ -65,16 +59,6 @@ func TestProjectDocumentUploadTakesItsOwnerRowBeforeTheRoomLock(t *testing.T) {
 	}
 }
 
-// An upload of a project document holding a copied ask block and an answer to the block's source
-// meet on the copy's pending-settlement row, and both take it before their events. The upload
-// takes it with its document write (appendUpdateTxClass), before it appends its event; the answer
-// takes it under the project's copy lock (docs.SettleCopiesOf), before it appends its own. The test
-// holds the upload between its document write and its event and the answer just before its event,
-// lets the answer reach the row, then lets the upload's event go first and the answer's after it:
-// both finish. Their events share no lock: each append locks only its own owner's row, the copy
-// for the upload and the source for the answer. So even an upload that took the row only at its
-// commit (Ledger.Commit's recordLatestEditSource), after its event, would wait for the answer and
-// then finish; what fails this test is a lock the two come to share in opposite orders.
 func TestAnUploadOfACopyAndAnAnswerToItsSourceBothTakeTheCopysPendingRowBeforeTheirEvents(t *testing.T) {
 	t.Parallel()
 	ctx := uploadLockContext(t)
@@ -239,10 +223,6 @@ func awaitCopyShows(t *testing.T, ctx context.Context, handler http.Handler, dat
 	})
 }
 
-// The upload holds the document's owner lock across the room lock it then waits for, so that lock
-// must not block the key share a durable writer holding the room takes on the same row through
-// doc_updates' foreign key: while the owner lock was a `for update` row lock that key share
-// conflicted and the two deadlocked. The owner's advisory lock takes no row lock at all.
 func TestProjectDocumentUploadOwnerLockLeavesTheForeignKeyFree(t *testing.T) {
 	t.Parallel()
 	ctx := uploadLockContext(t)

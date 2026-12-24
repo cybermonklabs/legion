@@ -1,6 +1,3 @@
-// issue_list_as_of_plan_test.go holds every listing text at a cut to main's reads, R4: a page at a
-// cut counts its rows' children from their candidates, and every other text keeps main's grouped
-// read, so no text reads more shared blocks than main's (listingProgressJoin).
 package api
 
 import (
@@ -50,19 +47,6 @@ func atMostMains(tb testing.TB, name string, head, main float64) {
 	}
 }
 
-// TestNoListingTextAtACutReadsMoreThanMains is R4 for every listing text at a cut: the page and the
-// unpaged listing, in the default order and the board order (rankListingsV1), of one project and
-// of every project. Each text is read with main's text of it (mainAtCutText) over a world of 3,000
-// bulk issues in trees of ten beside a child moved away before the cut and a closed one
-// (writeListingPlanWorld), each bound to the cut and run with no cut on the context, under a custom
-// plan, warmed once and then read (sharedBlocks). Each answers main's rows, and reads at most
-// main's shared blocks (atMostMains). Each page reads its rows' children from their candidates,
-// and each unpaged text keeps main's grouped read, whose one pass over the issues costs less than
-// a probe and a candidate build for each of the up to every issue it lists.
-//
-// The control is the unpaged listing of every project with the lateral, the join a page at a cut
-// counts its rows' children by: it reads about a tenth more than main's, and must fail the bound
-// while it answers main's rows.
 // If this test fails because it is brittle, delete it.
 func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 	t.Parallel()

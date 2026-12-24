@@ -17,15 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// loneCRText is a form of free text that a store converts, GitHub's text a reason can hold or a
-// build's log line, and the text a store keeps of it.
 type loneCRText struct {
 	name, text, stored string
 }
 
-// loneCRTexts are the forms of free text a reason or a log line can hold: each lone carriage
-// return is stored as a line feed, one that the 512-rune cut of an answer's body
-// (githubapp.StatusText) splits from its line feed among them, and every other form as given.
 func loneCRTexts() []loneCRText {
 	body := strings.Repeat("a", 511) + "\r\nb"
 	return []loneCRText{
@@ -40,7 +35,6 @@ func loneCRTexts() []loneCRText {
 	}
 }
 
-// landingStaging is a staging land started on repo, in flight.
 func landingStaging(t *testing.T, s *mergebotstore.Store, repo string) mergebot.Staging {
 	t.Helper()
 	g := mergebot.Staging{Repo: repo, ID: newID(t), Group: newID(t), BaseSHA: "base", Members: []mergebot.Member{{Number: 1, Head: "head-1"}}, StartedMode: mergebot.ModeLand}
@@ -50,7 +44,6 @@ func landingStaging(t *testing.T, s *mergebotstore.Store, repo string) mergebot.
 	return g
 }
 
-// stagingText is the column of g's row, "" where it is null.
 func stagingText(t *testing.T, p *store.Pool, g mergebot.Staging, column string) string {
 	t.Helper()
 	var text string
@@ -97,7 +90,6 @@ func TestFailLandingKeepsAFailureStoredEarlierByteForByte(t *testing.T) {
 	}
 }
 
-// refusalRow is what a journal row records of its refusal; at is zero where refused_at is null.
 type refusalRow struct {
 	reason, kind string
 	at           time.Time
@@ -128,26 +120,17 @@ func refusalOf(t *testing.T, p *store.Pool, id int64) refusalRow {
 	return r
 }
 
-// The merge journal's migrations around a refusal stored before the kind: the one that makes the
-// journal, and the one that gives each row its refusal's kind, read from the words of a reason
-// stored before it.
 const (
 	mergeBotMergesVersion   = 20261218172426
 	mergeBotRefusalsVersion = 20261221010251
 )
 
-// refusalWords are the words each kind's writer puts before its refusal's reason, from which the
-// kind migration reads the kind of a row refused before it: GitHub's refusal of the merge call as
-// GitHub worded it, GitHub's failure of a stack merge, and a merge that is none of the bot's.
 var refusalWords = map[string]string{
 	mergebot.RefusedByGitHub:         "",
 	mergebot.RefusedStackMergeFailed: "GitHub failed the stack merge of #3: ",
 	mergebot.RefusedMergedOutside:    "merged outside the landing: ",
 }
 
-// openBeforeRefusals is a store on a database of the test's own as the release before the kind
-// left it: migrated through the last migration before mergeBotRefusalsVersion, which comes after
-// mergeBotMergesVersion.
 func openBeforeRefusals(t *testing.T) *store.Store {
 	t.Helper()
 	db := storetest.OpenFrom(t, "mergebotstore-before-merge-bot-refusals", func(databaseURL string) error {
@@ -253,9 +236,6 @@ func TestRefuseMergeStoresEachLoneCRAsALineFeedAndTakesARetryOfAReasonStoredRaw(
 	if _, err := p.Exec(t.Context(), `insert into identifier_tree_refuse_merge_seeds select id,refused_kind,refused_reason,refused_at,layers from merge_bot_merges`); err != nil {
 		t.Fatal(err)
 	}
-	// The run window of the tree comparison's dump opens after the migrations and the rows stored
-	// before the kind's migration, so each time they wrote lies before it; every row the test stores
-	// takes its times from the test, so only the refusals mint times in the window.
 	storetest.DumpDatabaseOnCleanup(t, p)
 	if _, err := p.Exec(t.Context(), `create table identifier_tree_refuse_merge_calls (
 		call bigint generated always as identity primary key,
@@ -371,8 +351,6 @@ func TestEndStagingStoresAConflictingPathByteForByte(t *testing.T) {
 	}
 }
 
-// departureLog is the log line of g's departure of #1 as merge_bot_staging_left stores it, and as
-// UntoldLeft reads it back for R8's comment.
 func departureLog(t *testing.T, s *mergebotstore.Store, p *store.Pool, g mergebot.Staging) (stored, untold string) {
 	t.Helper()
 	if err := p.QueryRow(t.Context(), `select log from merge_bot_staging_left where repo=$1 and staging=$2 and number=1`, g.Repo, g.ID).Scan(&stored); err != nil {
@@ -385,9 +363,6 @@ func departureLog(t *testing.T, s *mergebotstore.Store, p *store.Pool, g mergebo
 	return stored, left[0].Log
 }
 
-// logLineTexts are the forms of a failed build's log line that a departure can carry, each with the
-// text a store keeps of it: loneCRTexts' forms, and a line whose 500-byte cut (bazel-cache's
-// logLine, which trims a line before it cuts it) ends in a lone carriage return.
 func logLineTexts() []loneCRText {
 	cut := strings.Repeat("a", 499)
 	return append(loneCRTexts(), loneCRText{"lone CR at the end of the cut", cut + "\r", cut + "\n"})

@@ -25,9 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain hands package machine's own tests the requests package's writers of the
-// credential-request tables (machine.RequestsRecordWriter, machine.RequestsPendingEnder), which
-// those tests cannot import: requests imports machine, and this package, machine_test, may.
 func TestMain(m *testing.M) {
 	machine.RequestsRecordWriter, machine.RequestsPendingEnder = requests.RecordWriter{}, requests.PendingEnder{}
 	os.Exit(testwait.Run(m))
@@ -38,9 +35,6 @@ const (
 	writerApprover = "ada@example.com"
 )
 
-// openWrittenLogin opens a machine login for host on svc as a device authorization does, in a
-// transaction of its own that it commits when commit is true and rolls back otherwise, and
-// answers the login's user code.
 func openWrittenLogin(t *testing.T, svc *machine.Service, host string, commit bool) string {
 	t.Helper()
 	ctx := context.Background()

@@ -43,26 +43,11 @@ type actRowCaseRecord struct {
 	DefinitionID     string
 	MarkKind         string
 	MarkTargetID     string
-	// AgentTokenSecret is the secret the mint of AgentTokenID answered, the witness of which
-	// row's prefix and hash are that token's (actRowBindSeededTokenSecret).
 	AgentTokenSecret string
-	// ArtifactEventID is the events.id of the artifact.created event the upload that seeded
-	// ArtifactID appended, the cause that document's graph node names until the request writes it
-	// (actRowSeedEmptyIssueDoc).
-	ArtifactEventID string
-	// SeedTimes is each time a row the case seeded held right after its seed, keyed table.column
-	// (actRowNoteSeedTimes).
-	SeedTimes map[string]time.Time
-	// AgentPins is the person's pins as the case's exchange hook (actRowAgentPinHook) read them on
-	// the side's own stack right after the exchange whose answer the binder binds: every form of a
-	// stack pins the one row of the person's broker session, so a read when the comparison runs
-	// finds a later form's pin.
-	AgentPins actRowAgentPins
-	// TokenRows is the person's token rows as the case's exchange hook (actRowTokenRowsHook) read
-	// them on the side's own stack right after the exchange whose answer the binder binds: a later
-	// request with the person's token can stamp a token's last_used_at again, so a read when the
-	// comparison runs finds a later stamp than the answer's.
-	TokenRows actRowTokenRows
+	ArtifactEventID  string
+	SeedTimes        map[string]time.Time
+	AgentPins        actRowAgentPins
+	TokenRows        actRowTokenRows
 }
 
 var (
@@ -181,13 +166,6 @@ func actRowBindExactTS(
 	}
 }
 
-// actRowBindOwnRowTS declares path a time each side's answer must give exactly as its own row
-// holds it in source, for a time the write derived rather than took from its clock, which no window
-// holds: a token's expires_at, 90 days after its mint where the mint names none (migration
-// 20261222114300_agent_token_expiry at B d00d0711 and H). It declares nothing where either row or
-// either answer holds none, as on W, whose token tables have no such column. The two row times
-// are the binding's expected values, so the copy of the answer a keyed write stores, holding the
-// same two times, binds to the same rows (timeBinding).
 func actRowBindOwnRowTS(built *identifierBuiltRequest, lRoot, rRoot any, path, source string, lt, rt *time.Time) {
 	if lt == nil || rt == nil || !actRowHasNonNullPath(lRoot, rRoot, path) {
 		return
@@ -208,8 +186,6 @@ func actRowBindOwnRowTS(built *identifierBuiltRequest, lRoot, rRoot any, path, s
 	}}
 }
 
-// actRowTokenExpiryColumn is a token row's expires_at as JSON text, null where the table has no
-// such column (W's), so one statement reads every build's rows.
 const actRowTokenExpiryColumn = `to_jsonb(t) ->> 'expires_at'`
 
 func actRowParseOptionalTS(raw *string) *time.Time {
@@ -270,8 +246,6 @@ func actRowBindRouteComparison(entry identifierInventoryEntry, seq int64) func(
 	}
 }
 
-// actRowBindActTokenIDs binds each act.token_id of the two answers to the agent_tokens row that
-// minted it on its own side (identifierBindActTokenIDs).
 func actRowBindActTokenIDs(ctx context.Context, lPool, rPool *pgxpool.Pool, leftBody, rightBody []byte, built *identifierBuiltRequest, binder *identifierIDBinder) {
 	lRoot, lErr := decodeStrictJSON(leftBody)
 	rRoot, rErr := decodeStrictJSON(rightBody)
@@ -314,8 +288,6 @@ func actRowBindCasePathIDs(lRec, rRec actRowCaseRecord, binder *identifierIDBind
 	}
 }
 
-// actRowSeedTimes reads the time columns of the row of table where selects, each keyed
-// table.column.
 func actRowSeedTimes(ctx context.Context, pool *pgxpool.Pool, table string, columns []string, where string, args ...any) (map[string]time.Time, error) {
 	values := make([]time.Time, len(columns))
 	dest := make([]any, len(columns))
@@ -333,9 +305,6 @@ func actRowSeedTimes(ctx context.Context, pool *pgxpool.Pool, table string, colu
 	return out, nil
 }
 
-// actRowNoteSeedTimes keeps in the case's record the times the row it seeded holds right after the
-// seed: the request deletes or keeps that row, and each copy of those times it sends or stores
-// binds to them (actRowBindSeedTimes).
 func actRowNoteSeedTimes(t *testing.T, env *identifierCaseEnv, table string, columns []string, where string, args ...any) {
 	t.Helper()
 	times, err := actRowSeedTimes(context.Background(), env.Stack.Pool, table, columns, where, args...)
@@ -343,7 +312,6 @@ func actRowNoteSeedTimes(t *testing.T, env *identifierCaseEnv, table string, col
 		t.Fatalf("%s read the times of the seeded %s row: %v", env.Stack.Role, table, err)
 	}
 	actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) {
-		// A new map, so a record actRowGetCase answered before keeps the one it was given.
 		next := make(map[string]time.Time, len(r.SeedTimes)+len(times))
 		maps.Copy(next, r.SeedTimes)
 		maps.Copy(next, times)
@@ -351,10 +319,6 @@ func actRowNoteSeedTimes(t *testing.T, env *identifierCaseEnv, table string, col
 	})
 }
 
-// actRowBindSeedTimes declares each time both sides' seeded rows held, each side's read from its
-// own row, so a copy of it the request sends or stores binds by the clock rule's exact pair as a
-// time the request found (identifierEffectContext.timeBinding). The key is no JSON path, so the
-// declaration binds no member of the answer.
 func actRowBindSeedTimes(lRec, rRec actRowCaseRecord, built *identifierBuiltRequest) {
 	for column, l := range lRec.SeedTimes {
 		if r, ok := rRec.SeedTimes[column]; ok {
@@ -363,10 +327,6 @@ func actRowBindSeedTimes(lRec, rRec actRowCaseRecord, built *identifierBuiltRequ
 	}
 }
 
-// actRowBindSeededTokenSecret binds the prefix and the stored hash of the token each side's case
-// seeded to the other side's, where the secret that side's own mint answered matches its row
-// (identifierMintedTokenMatches). The request reads, edits or revokes that row, and the answer of a
-// revoke carries neither value.
 func actRowBindSeededTokenSecret(ctx context.Context, lPool, rPool *pgxpool.Pool, lRec, rRec actRowCaseRecord, binder *identifierIDBinder) {
 	type tokRow struct {
 		prefix    string
@@ -390,15 +350,10 @@ func actRowBindSeededTokenSecret(ctx context.Context, lPool, rPool *pgxpool.Pool
 	_ = binder.BindPair(actRowTokenHashText(lRow.tokenHash), actRowTokenHashText(rRow.tokenHash), "agent_tokens.token_hash")
 }
 
-// actRowTokenHashText is a token hash as a captured row holds a bytea column (row_to_json).
 func actRowTokenHashText(hash []byte) string {
 	return `\x` + hex.EncodeToString(hash)
 }
 
-// actRowBindRebuiltBlocks binds each block id a rebuild drew for its document, which
-// document_blocks indexes, to the id the other side's rebuild drew for the block of the same type
-// and text. A type and text more than one block of the document holds, on either side, binds none
-// of them: which of two alike blocks is the other's counterpart is never guessed.
 func actRowBindRebuiltBlocks(ctx context.Context, lPool, rPool *pgxpool.Pool, lArtID, rArtID string, binder *identifierIDBinder) {
 	if lArtID == "" || rArtID == "" {
 		return
@@ -744,15 +699,11 @@ func actRowBindAskRewriteRow(
 	rErr := rPool.QueryRow(ctx, `SELECT run::text, started_at FROM ask_rewrites WHERE ask_id = $1::uuid`, rAskID).Scan(&rRun, &rt)
 	actRowBindExactID(built, binder, lRoot, rRoot, "$.ask_id", "asks.id", lAskID, rAskID)
 	if lErr == nil && rErr == nil {
-		// run is the id the request drew for the rewrite it started (api/ask_rewrite.go), and the
-		// ask's one ask_rewrites row holds it, so each copy of it binds to that row's on its side.
 		_ = binder.BindPair(lRun, rRun, "ask_rewrites.run")
 		actRowBindExactTS(built, lRoot, rRoot, "$.rewrite.at", "ask_rewrites.started_at", &lt, &rt, false)
 	}
 }
 
-// actRowBindAnswerAgreementRow binds the mark an agreement answers to its side's row of
-// answer_agreements: the ask, the answer event the mark endorses and when its maker marked it.
 func actRowBindAnswerAgreementRow(
 	ctx context.Context, lPool, rPool *pgxpool.Pool,
 	lAskID, rAskID string, lRoot, rRoot any,
@@ -855,9 +806,6 @@ func actRowBindDeliveriesForMessage(
 		actRowBindExactID(built, binder, lRoot, rRoot, base+".message_id", "messages.id", lMsgID, rMsgID)
 		actRowBindPersonActTokenID(ctx, lPool, rPool, lRoot, rRoot, built, binder, base+".requested_by.act.token_id")
 		if lRows[i].envelopeID != nil && rRows[i].envelopeID != nil {
-			// The message the delivery published carries the envelope id the send answered as its
-			// event_id, and a broadcast's answer names no envelope: so the pair binds from each
-			// side's own delivery of the attempt, and the answer's path is declared where it has one.
 			_ = binder.BindPair(*lRows[i].envelopeID, *rRows[i].envelopeID, "message_deliveries.envelope_id")
 			actRowBindExactID(built, binder, lRoot, rRoot, base+".envelope_id", "message_deliveries.envelope_id",
 				*lRows[i].envelopeID, *rRows[i].envelopeID)
@@ -1133,11 +1081,6 @@ func actRowBindDefinitionRow(
 	actRowBindOwnRowCallTimes(built, lCalls, rCalls)
 }
 
-// actRowBindOwnRowCallTimes declares each call's queued_ms and elapsed_ms in a definition's answer a
-// value each side's answer must give exactly as its own definitions row stores it (lCalls, rCalls,
-// the rows' calls): each side measured its own calls (callsOf, api/ask_rewrite.go:417-432 at
-// d00d0711), and the rows' values are held to their own capture windows (bindRunTimes). It declares
-// nothing for a member either row lacks, as W's.
 func actRowBindOwnRowCallTimes(built *identifierBuiltRequest, lCalls, rCalls []byte) {
 	decode := func(raw []byte) []map[string]any {
 		var calls []map[string]any
@@ -1215,8 +1158,6 @@ func actRowBindMintedTokenRow(
 	actRowBindExactID(built, binder, lRoot, rRoot, "$.id", "agent_tokens.id", lRow.id, rRow.id)
 	actRowBindExactID(built, binder, lRoot, rRoot, "$.prefix", "agent_tokens.prefix", lRow.prefix, rRow.prefix)
 	actRowBindExactID(built, binder, lRoot, rRoot, "$.token", "agent_tokens.token", lTok, rTok)
-	// No answer carries the hash: the stored row's binds through the secret its side's own answer
-	// minted, which loadAndVerify matched to that row.
 	_ = binder.BindPair(actRowTokenHashText(lRow.tokenHash), actRowTokenHashText(rRow.tokenHash), "agent_tokens.token_hash")
 	actRowBindExactTS(built, lRoot, rRoot, "$.created_at", "agent_tokens.created_at", &lRow.createdAt, &rRow.createdAt, false)
 	actRowBindOwnRowTS(built, lRoot, rRoot, "$.expires_at", "agent_tokens.expires_at", lRow.expiresAt, rRow.expiresAt)
@@ -1272,13 +1213,8 @@ func actRowBindProjectRow(
 	}
 }
 
-// actRowAgentPins is the person's user_agent_pin rows, each pinned_at by session.
 type actRowAgentPins map[string]time.Time
 
-// actRowAgentPinHook is the exchange hook of an entry whose binder binds a pinned_at: the pin
-// write, the mark write of an agent, and the agent state and mark list reads. Every form of a
-// stack pins the one row of the person's broker session, so each side's pin binds as that side's
-// own exchange left it (actRowCaseRecord.AgentPins). Any other entry's hook reads nothing.
 func actRowAgentPinHook(entry identifierInventoryEntry, seq int64) identifierExchangeHook {
 	read := entry.Method == http.MethodGet || entry.Method == http.MethodHead
 	switch {
@@ -1290,8 +1226,6 @@ func actRowAgentPinHook(entry identifierInventoryEntry, seq int64) identifierExc
 	return identifierExchangeHook{}
 }
 
-// actRowReadAgentPins reads every pin of the person: a mark list binds the pin of each agent its
-// answer names, which no request names in advance.
 func actRowReadAgentPins(ctx context.Context, at identifierExchangePoint) (any, error) {
 	rows, err := at.Stack.Pool.Query(ctx, `SELECT session_id, pinned_at FROM user_agent_pin WHERE login = $1`, idRefPersonEmail)
 	if err != nil {
@@ -1313,9 +1247,6 @@ func actRowReadAgentPins(ctx context.Context, at identifierExchangePoint) (any, 
 	return pins, nil
 }
 
-// actRowTokenRow is one of the person's agent_tokens or agent_read_tokens rows: the table that
-// holds it, its id, prefix and created_at, its last_used_at, nil while the token is unused, and its
-// expires_at, nil on a build whose table has none.
 type actRowTokenRow struct {
 	table, id, prefix string
 	createdAt         time.Time
@@ -1323,15 +1254,8 @@ type actRowTokenRow struct {
 	expiresAt         *time.Time
 }
 
-// actRowTokenRows is the person's token rows by name.
 type actRowTokenRows map[string]actRowTokenRow
 
-// actRowTokenRowsHook is the exchange hook of a read of the person's token list, which answers
-// each token's last_used_at: Dispatch stamps a token's use as it authenticates a request, at most
-// once a minute (api/agent_tokens.go agentTokenUse, :45-48 at W 6cece6d2, :74-78 at B d00d0711), so a
-// later request with the person's token can move it after the answer, and each listed token binds
-// as that side's own exchange left it (actRowCaseRecord.TokenRows). Any other entry's hook reads
-// nothing.
 func actRowTokenRowsHook(entry identifierInventoryEntry, seq int64) identifierExchangeHook {
 	if (entry.Method == http.MethodGet || entry.Method == http.MethodHead) && strings.HasSuffix(entry.Pattern, "/me/agent-tokens") {
 		return identifierExchangeHook{Key: strconv.FormatInt(seq, 10), Read: actRowReadTokenRows}
@@ -1339,8 +1263,6 @@ func actRowTokenRowsHook(entry identifierInventoryEntry, seq int64) identifierEx
 	return identifierExchangeHook{}
 }
 
-// actRowExchangeHook is the exchange hook of an entry: its pin hook (actRowAgentPinHook) where its
-// binder binds a pin, and otherwise its token hook (actRowTokenRowsHook).
 func actRowExchangeHook(entry identifierInventoryEntry, seq int64) identifierExchangeHook {
 	if hook := actRowAgentPinHook(entry, seq); hook.Read != nil {
 		return hook
@@ -1352,8 +1274,6 @@ func actRowReadTokenRows(ctx context.Context, at identifierExchangePoint) (any, 
 	return actRowQueryTokenRows(ctx, at.Stack.Pool)
 }
 
-// actRowQueryTokenRows reads every token row of the person on pool; a name both tables hold is the
-// agent_tokens row's.
 func actRowQueryTokenRows(ctx context.Context, pool *pgxpool.Pool) (actRowTokenRows, error) {
 	rows, err := pool.Query(ctx, `
 		SELECT 'agent_tokens', name, id::text, prefix, created_at, last_used_at, `+actRowTokenExpiryColumn+` FROM agent_tokens t WHERE owner = $1
@@ -1382,10 +1302,6 @@ func actRowQueryTokenRows(ctx context.Context, pool *pgxpool.Pool) (actRowTokenR
 	return out, nil
 }
 
-// identifierBoundExchangeRead is what built's exchange hook read on stack right after the exchange
-// whose answer a case binder binds, the request's own or, for a HEAD, its paired GET's, whose
-// answer the comparison binds in the HEAD's place: the zero T where that read failed, was never
-// made or read no T.
 func identifierBoundExchangeRead[T any](stack *identifierRoleStack, built *identifierBuiltRequest) T {
 	method := built.Method
 	if strings.EqualFold(method, http.MethodHead) {
@@ -1444,10 +1360,6 @@ func actRowBindMarkRow(
 		var lt, rt time.Time
 		lErr := lPool.QueryRow(ctx, `SELECT read_through FROM user_threads WHERE login = $1 AND thread_id::text = $2`, idRefPersonEmail, lRec.MarkTargetID).Scan(&lt)
 		rErr := rPool.QueryRow(ctx, `SELECT read_through FROM user_threads WHERE login = $1 AND thread_id::text = $2`, idRefPersonEmail, rRec.MarkTargetID).Scan(&rt)
-		// The case restores the thread (actRowBuildMark sends dismissed false alone), and a restore
-		// clears dismissed_at and nothing else (inboxRestoreThreads), so read_through is what the
-		// trigger of the seeded comment stored for its writer (user_threads_record) before the
-		// request ran.
 		if lErr == nil && rErr == nil {
 			actRowBindExactTS(built, lRoot, rRoot, "$.read_through", "user_threads.read_through", &lt, &rt, true)
 		}
@@ -1594,7 +1506,6 @@ func TestActRowComparisonRejectsWrongRowBindings(t *testing.T) {
 
 	lTokWin := identifierTimeWindow{Start: lTokTsA.Add(-time.Second), End: lTokTsA.Add(time.Second)}
 	rTokWin := identifierTimeWindow{Start: rTokTsA.Add(-time.Second), End: rTokTsA.Add(time.Second)}
-	// Each seeded row's expires_at is its column's default, so each side's differs from the other's.
 	expiryOf := func(pool *pgxpool.Pool, id string) string {
 		t.Helper()
 		var at time.Time
@@ -1689,8 +1600,6 @@ func TestActRowComparisonRejectsWrongRowBindings(t *testing.T) {
 		actRowUpdateCase(lastSeq, rStack, func(r *actRowCaseRecord) { *r = rRec })
 		return lastSeq
 	}
-	// bindCase runs the case binder of seq's records on two answers with no body, as a refusal
-	// build's W-to-B comparison runs it on a 204.
 	bindCase := func(seq int64, method, pattern string) (identifierBuiltRequest, *identifierIDBinder) {
 		t.Helper()
 		built := identifierBuiltRequest{}
@@ -1749,7 +1658,6 @@ func TestActRowComparisonRejectsWrongRowBindings(t *testing.T) {
 			actRowNoteSeedTimes(t, &identifierCaseEnv{Stack: stack, Seq: seq}, "spec_sources", []string{"created_at", "updated_at"},
 				"project_key = $1 AND repo = $2", "CTRL", repo)
 		}
-		// removed is what the DELETE of acme/widgets wrote and published: the source as it stood.
 		removed := func(id int, created time.Time) (map[string][]r4TableRow, map[string][]map[string]any) {
 			payload := map[string]any{"deleted": true, "source": map[string]any{
 				"repo": "acme/widgets", "created_at": created.Format(time.RFC3339Nano), "updated_at": created.Add(time.Second).Format(time.RFC3339Nano),
@@ -1811,10 +1719,6 @@ func TestActRowComparisonRejectsWrongRowBindings(t *testing.T) {
 
 	t.Run("removed-document-node-cause-binds-to-each-side's-own-creation-event", func(t *testing.T) {
 		const nodeID = "CTRL-1/document-1-md"
-		// removal is what B's or H's delete of the case's seeded document writes on a side whose
-		// events sequence drew created for the upload that made the document and the next id for the
-		// removal: its artifact.removed event, and the document's node stated gone under that event,
-		// whose before image names the creation event.
 		removal := func(win identifierTimeWindow, created int) *identifierRequestEffectDelta {
 			removed := created + 1
 			image := func(state string, cause int) map[string]any {
@@ -2072,8 +1976,6 @@ func TestActRowComparisonRejectsWrongRowBindings(t *testing.T) {
 	})
 }
 
-// actRowEffectAnswer is an answer of body whose request wrote the rows tables holds and made the
-// calls calls holds inside its capture window win, as the inventory's effect capture records them.
 func actRowEffectAnswer(body []byte, header http.Header, win identifierTimeWindow, tables map[string][]r4TableRow, calls map[string][]map[string]any) identifierObservedAnswer {
 	h := http.Header{"Content-Type": {"application/json"}}
 	maps.Copy(h, header)
@@ -2089,8 +1991,6 @@ func actRowEffectAnswer(body []byte, header http.Header, win identifierTimeWindo
 	}
 }
 
-// actRowNATSMessage is a notification a request published with data, as the effect capture
-// records it.
 func actRowNATSMessage(data string) map[string]any {
 	return map[string]any{
 		"stream": "S", "sequence": json.Number("1"), "subject": "notifications.dispatch.issue.CTRL-1.event",
@@ -2098,9 +1998,6 @@ func actRowNATSMessage(data string) map[string]any {
 	}
 }
 
-// actRowCompareEffects compares W's answer and its request's effects with B's as a refusal
-// build's W-to-B comparison does (identifierRefusalBuildWToBConfig), by what the case's binder
-// declared and bound.
 func actRowCompareEffects(w, b identifierObservedAnswer, built identifierBuiltRequest, binder *identifierIDBinder) identifierComparisonResult {
 	return compareIdentifierAnswersUnrecorded(w, b, identifierRefusalBuildWToBConfig(w, b, identifierRefusalBuildWToB{
 		Binder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths, DeriveETag: built.DeriveETag,
@@ -2252,7 +2149,6 @@ func TestActRowBroadcastWriteBindingsRejectWrongRows(t *testing.T) {
 		t.Logf("rejected unrelated receipt item: %v", res.Differences)
 	})
 	t.Run("delivery-envelopes-bind-to-each-side's-own-delivery-of-the-message", func(t *testing.T) {
-		// The answers name no envelope, as a broadcast's do: only each side's delivery row holds it.
 		published := func(row seeded, envelope string) (map[string][]r4TableRow, map[string][]map[string]any) {
 			return map[string][]r4TableRow{"message_deliveries": {{Key: "message_id=" + row.messageID + ",attempt=1", Columns: map[string]any{
 					"operation": "added",
@@ -2298,10 +2194,9 @@ func TestActRowAgentPinsBindTheirOwnRequestsRead(t *testing.T) {
 	agent := `"kind":"agent","id":"` + idRefBrokerSession + `","pinned":true,`
 	inWindow := func(win identifierTimeWindow) time.Time { return win.Start.Add(time.Second) }
 	routes := []struct {
-		name  string
-		entry identifierInventoryEntry
-		rec   actRowCaseRecord
-		// read is the method of the exchange whose answer the binder binds.
+		name   string
+		entry  identifierInventoryEntry
+		rec    actRowCaseRecord
 		read   string
 		path   string
 		pinned func(win identifierTimeWindow) time.Time
@@ -2358,9 +2253,6 @@ func TestActRowAgentPinsBindTheirOwnRequestsRead(t *testing.T) {
 		}
 		failed := own(rAt)
 		failed[0].Err = errors.New("read failed")
-		// compare binds the two answers from the reads each stack holds for the case. Each stack
-		// also holds what a later form pinned, under that form's own key, and for a HEAD the HEAD's
-		// own read, which holds the later pin too: neither is the exchange whose answer binds.
 		compare := func(t *testing.T, lReads, rReads []identifierExchangeRead) identifierComparisonResult {
 			t.Helper()
 			hook := actRowAgentPinHook(route.entry, seq)
@@ -2483,10 +2375,6 @@ func TestActRowTokenListBindsEachTokenAsItsExchangeLeftIt(t *testing.T) {
 		own := func(rows actRowTokenRows) []identifierExchangeRead {
 			return []identifierExchangeRead{{Method: http.MethodGet, Moment: identifierAfterExchange, Value: rows}}
 		}
-		// compare binds the two answers, the right one's token used at rAnswered, from the reads each
-		// stack holds for the case. Each stack also holds the later stamp a later form's exchange read
-		// under that form's own key, and for a HEAD the HEAD's own read, made before its paired GET;
-		// the case's hook reads each stack's rows as they stand when it is called, the later stamp.
 		compare := func(t *testing.T, lReads, rReads []identifierExchangeRead, rAnswered, rExpiry time.Time) identifierComparisonResult {
 			t.Helper()
 			lStack, rStack := &identifierRoleStack{Role: "W"}, &identifierRoleStack{Role: "B"}

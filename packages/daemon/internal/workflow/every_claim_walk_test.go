@@ -20,32 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole checks that a walk this package owns over
-// an issue's claims reaches a second claim of one role, not the role's own token alone: two claims
-// of one issue can hold one role (record.Run.Claim), a numbered agent `…-implementer-2` beside the
-// role's own claim. Each row stores an issue's role's own claim and a second agent's and asserts the
-// walk names the second claim in the row it builds, read back as the executor reads it
-// (record.SuperviseRequest.ClaimOf or record.CapPrompt.Claim), or, for a walk that spares the
-// claim, that no row it builds names the claim or its slot.
-//
-// This package's rows are Engine.suspend (a suspend row per claim of the role, claimTargets), the
-// admission pass's retire_task (StopForChildren names the step worker's claim) and the
-// re-admission its hold keeps (queuedReadmission reads the held start of the step worker's claim),
-// step_stop (stopTask names the stopped step's worker), the production check's look start, its
-// retirement and the check's close (lookStart, retireLook, closeCheck name the claim that works the
-// checking role's step), the end of the retro after the issue's close, which spares that claim
-// where it is the retro's agent (stopIssueAfterRetro), and the old tree's suspend of a left issue
-// (StopLeftTree), a leaving issue's close (leave), a lingering tree's member suspend
-// (beginLinger) and the close of that tree at its linger's expiry (closeTreeRows, through
-// lingerExpired), each over everyClaim/claimTargets; the start of each suspended owner of an
-// unfinished phase by the boot's resume by rule and by the cutover's repair of a released merger
-// (booted, cutoverMergerRepair, over suspendedPhaseOwners' read of the stored suspended claims,
-// suspendedRuns); the review cap's prompts to every worker of its task (capAgents); a CI
-// settlement's wake of the released worker of each step of the issue's tasks (wakeOnSettlement,
-// which reads each task's worker from that task's own stored run, mergeForwardAskedWorker); and
-// the target claimTargets gives a role whose step's worker is no stored claim yet (its second
-// loop, RoleWorker), driven through Engine.suspend. A row's control narrows that walk's read of the
-// claim to the role's own token.
 func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -238,11 +212,6 @@ func checkCloseReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// A check's start, retirement and close use its recorded generation, not a newer issue run at
-// the same place. Generation takes precedence over OpenedGeneration; legacy checks carrying only
-// OpenedGeneration use it. With neither, the existing open-run/own-token rule stays in force.
-// Replacing any path's checkWorkerNamed call with the role's open-run worker is its negative control; ignoring
-// record.CheckGeneration also fails the recorded-generation cases because generation 8 ran on its own claim.
 func TestAChecksClaimFollowsItsRecordedGeneration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -336,10 +305,6 @@ func retroEndSparesSecondClaim(t *testing.T) {
 	}
 }
 
-// TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep covers the check's close where the
-// role's own claim works the checking step: its run names that claim, every close row names no
-// claim, and the executor reads each as the role's own token (record.SuperviseClaimNamed, ClaimOf).
-// The merge's close spares the role's own token and the check's close (closeCheck) reaches it.
 func TestTheChecksCloseReachesTheRolesOwnClaimThatWorksTheStep(t *testing.T) {
 	t.Parallel()
 	rig := newCheckRig(t)

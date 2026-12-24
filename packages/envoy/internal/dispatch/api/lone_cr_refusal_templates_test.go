@@ -52,8 +52,6 @@ func stringHoldsLoneCR(value string) bool {
 	return false
 }
 
-// assertNoLoneCRInResponse checks response body, decoded JSON error text and every header for any
-// fragment of a lone-CR identifier without printing the leaked value in failure messages.
 func assertNoLoneCRInResponse(t *testing.T, label string, headers http.Header, body []byte, sideA, sideB string) {
 	t.Helper()
 	checkText := func(surface, text string) {
@@ -311,9 +309,6 @@ var fourSlotForms = []slotForm{
 	{name: "ordinary", sep: "-"},
 }
 
-// assertFreshSlotBehavior verifies that lone CR replaces the identifier slot with
-// heldLoneCRPlaceholder (with no value leak), while CRLF, literal backslash-r and ordinary keep
-// the value printed verbatim (both raw %s and quoted %q forms).
 func assertFreshSlotBehavior(t *testing.T, label string, form slotForm, resp *httptest.ResponseRecorder, wantStatus int, wantCode, sideA, sideB, value string, quoted bool) {
 	t.Helper()
 	if resp.Code != wantStatus {
@@ -353,7 +348,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		sideB = "TMPLBB"
 	)
 
-	// T8: ARTIFACT_KIND_MISMATCH (stored slot 3 %s name via slug collision with clean request name).
 	t.Run("T8-stored-name", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -373,7 +367,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T9: ARTIFACT_INPUT (stored slot 3 %s name via blank JSON upload hitting existing slug).
 	t.Run("T9-stored-name", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -397,7 +390,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T12: ARTIFACT_NAME_TAKEN (stored slot 3 %s name via clean rename colliding on slug).
 	t.Run("T12-stored-name", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -422,7 +414,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T14: DELIVERY_SETTINGS_INPUT on PUT /api/v2/settings/delivery (OfINFRA979: unkeyed on both versions).
 	t.Run("T14-unkeyed-delivery-settings", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -460,7 +451,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T15: RESULT_INPUT compatibility screenshot forms on v1 and v2 recording routes.
 	t.Run("T15-screenshots", func(t *testing.T) {
 		t.Parallel()
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -491,7 +481,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T16: SESSION_GROUP_NAME_IS_SESSION_TITLE (stored slot 2 %s session ID).
 	t.Run("T16-stored-session", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -515,7 +504,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T18: SESSION_IN_GROUP (stored slot 2 %q group name, clean request).
 	t.Run("T18-stored-group-name", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -538,7 +526,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T20: ARTIFACT_KIND_MISMATCH on rename (stored slot 2 %s name).
 	t.Run("T20-rename-stored-name", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -559,7 +546,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T21: DOCUMENT_RETIRED (stored slot 1 %s name, clean request hitting slug).
 	t.Run("T21-retired-stored-name", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -586,7 +572,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T24: REVIEW_VERSION_MOVED (stored slot 2 %s name).
 	t.Run("T24-review-version-moved", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -609,7 +594,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T25: NO_VERSION (stored slot 1 %s name of Verification document with no settled version).
 	t.Run("T25-no-version", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -629,7 +613,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T26: NOT_PLAN_DOCUMENT (stored slots 1 & 4 %s name of an image at plan-md).
 	t.Run("T26-not-plan-document", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -654,7 +637,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T27: TARGET_NOT_FOUND (v1) / BLOCK_NOT_FOUND (v2) (stored slot 2 %s name).
 	t.Run("T27-decision-not-found", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -676,7 +658,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T28: VERSION_NOT_FOUND on GET /api/v2/artifacts/{id}/versions/{number} (stored slot 1 %s name).
 	t.Run("T28-get-version-not-found", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -697,7 +678,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T29: ISSUE_CLAIMED (stored holder ID, v1 POST and v2 PUT).
 	t.Run("T29-issue-claimed", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -715,7 +695,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 				resp := bearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim",
 					map[string]any{"actor": claimActorBody("clean-claimant", "worker")})
 				assertFreshSlotBehavior(t, "T29", form, resp, http.StatusConflict, apicode.IssueClaimed.V1Name(), sideA, sideB, holderID, false)
-				// Structured claim.actor.id stays exact (excepted member).
 				got := decodeBody[issueClaimedError](t, resp)
 				if got.Claim == nil || got.Claim.Actor.ID != holderID {
 					t.Errorf("T29/%s: structured claim.actor.id did not preserve exact stored value", form.name)
@@ -724,7 +703,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T30: CLAIM_CONTENDED (stored final holder ID via deterministic 2-attempt contention barrier).
 	t.Run("T30-claim-contended", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -775,7 +753,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T31: INVALID_SESSION_ID on POST /api/v{1,2}/agents/{session_id}/artifacts.
 	t.Run("T31-invalid-session-id", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range []struct {
@@ -799,7 +776,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T33: ARTIFACT_NOT_FOUND (request path slug %q and stored label %s, on GET and POST edits).
 	t.Run("T33-path-slug-and-label", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -828,7 +804,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T34: ARTIFACT_REFERENCE_AMBIGUOUS (path %q and stored label %s).
 	t.Run("T34-ambiguous-name", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -852,7 +827,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T39: ARTIFACT_NOT_FOUND on POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert.
 	t.Run("T39-premortem-convert", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -868,7 +842,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T40 & T41: PATCH /api/v2/me/marks (INVALID_JSON and INVALID_QUERY, slot 2 %s session ID).
 	t.Run("T40-marks-invalid-json", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -899,7 +872,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T42: THREAD_FORBIDDEN on GET /api/v{1,2}/messages/{id}?session=...
 	t.Run("T42-thread-forbidden", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -921,7 +893,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T43: INVALID_QUERY on GET /api/v1/agents/known and GET /api/v2/known-sessions.
 	t.Run("T43-known-sessions", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range []struct {
@@ -943,7 +914,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T44: INVALID_STATE on PATCH /api/v2/me/marks/agent/{id} and PUT /api/v1/me/agents/{session_id}/state.
 	t.Run("T44-invalid-state", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range []struct {
@@ -967,7 +937,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T45: STEP_INPUT on PUT /api/v2/issues/{key}/steps/{id}.
 	t.Run("T45-step-input", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range []struct {
@@ -1001,7 +970,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T46: INVALID_ROLE_HOLDER on role-holder-set (role) and role-holder-session-set (claim).
 	t.Run("T46-role-holder", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range []struct {
@@ -1040,7 +1008,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T47: SESSION_SCOPE on POST /api/v{1,2}/agents/{session_id}/artifacts with broker token proving another session.
 	t.Run("T47-session-scope", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range fourSlotForms {
@@ -1059,7 +1026,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T48: ENVOY_UNAVAILABLE 503 with unconfigured listener (envoyURL == "") and W-seeded legacy holder.
 	t.Run("T48-unconfigured-503", func(t *testing.T) {
 		t.Parallel()
 		for _, prefix := range []struct {
@@ -1088,7 +1054,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T49: NOT_REMOVABLE on all 4 removal routes (v1/v2 x issue/artifact).
 	t.Run("T49-not-removable-all-four-routes", func(t *testing.T) {
 		t.Parallel()
 		for _, route := range []struct {
@@ -1122,9 +1087,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	})
 
-	// T50 to T73: each refusal of a step, plan or attestation write that prints a value the request
-	// names, as the store or the route refuses it. writeRow sends sideA+sep+sideB in the row's slot
-	// on an issue of project LEG, whose daemon is legion-daemon:LEG, once for each form.
 	writeRow := func(t *testing.T, label string, forms []slotForm, status int, code string,
 		send func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder) {
 		t.Helper()
@@ -1151,7 +1113,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		}
 	}
 	stepInput := apicode.StepInput.Name()
-	// An agent's text takes a backslash-r and a hyphen, so its forms put a space beside each.
 	agentTextForms := []slotForm{
 		{name: "lone-cr", sep: "\r", loneCR: true},
 		{name: "crlf", sep: "\r\n"},
@@ -1159,15 +1120,12 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		{name: "ordinary", sep: " "},
 	}
 
-	// T50: STEP_INPUT on PUT /api/v2/issues/{key}/steps/{id} (path id).
 	t.Run("T50-step-id", func(t *testing.T) {
 		t.Parallel()
 		writeRow(t, "T50", fourSlotForms, http.StatusBadRequest, stepInput, func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
 			return bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+url.PathEscape(value), stepBody(nil))
 		})
 	})
-	// T51 to T55 and T59: STEP_INPUT on PUT /api/v2/issues/{key}/steps/{id} (body task, role,
-	// type, answers[].model, report and repo, which the repository's own rule prints again).
 	t.Run("T51-step-task", func(t *testing.T) {
 		t.Parallel()
 		writeRow(t, "T51", fourSlotForms, http.StatusBadRequest, stepInput, stepSlot("task"))
@@ -1191,7 +1149,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 		t.Parallel()
 		writeRow(t, "T55", fourSlotForms, http.StatusBadRequest, stepInput, stepSlot("report"))
 	})
-	// T56: STEP_INPUT on PUT /api/v2/issues/{key}/steps/{id}/commit-set (start_commit, end_commit).
 	t.Run("T56-step-commits", func(t *testing.T) {
 		t.Parallel()
 		for _, field := range []string{"start_commit", "end_commit"} {
@@ -1204,7 +1161,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 			})
 		}
 	})
-	// T57 and T58: STEP_INPUT on PUT /api/v2/issues/{key}/steps/{id}/experiment.
 	for _, row := range []struct{ label, slot, other, held string }{
 		{"T57-step-experiment", "experiment", "variant", "control"},
 		{"T58-step-variant", "variant", "experiment", "trial"},
@@ -1224,7 +1180,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 				stepBody(map[string]any{"repo": value, "pull_request": 7}))
 		})
 	})
-	// T60: STEP_WRITER on PUT /api/v2/issues/{key}/steps/{id}, the assignee's acceptance (role).
 	t.Run("T60-acceptance-role", func(t *testing.T) {
 		t.Parallel()
 		writeRow(t, "T60", fourSlotForms, http.StatusForbidden, apicode.StepWriter.Name(), func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
@@ -1232,10 +1187,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 				withFields(acceptanceBody(), map[string]any{"role": value}), "alice")
 		})
 	})
-	// T61 to T66: STEP_INPUT on PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}
-	// (path generation, place, task and attester; body step, source_head, read_head and report).
-	// attestationSlot writes the value at the path path gives, and as the body's member field where
-	// field is not "".
 	attestationSlot := func(path func(value string) string, field string) func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
 		return func(t *testing.T, handler http.Handler, issue, value string) *httptest.ResponseRecorder {
 			body := attestationBody(daemon, uuid.NewString(), "pass")
@@ -1265,8 +1216,6 @@ func TestARefusalThatPrintsAnIdentifierHoldsNoLoneCRValue(t *testing.T) {
 			writeRow(t, row.label[:3], fourSlotForms, http.StatusBadRequest, stepInput, attestationSlot(row.path, row.slot))
 		})
 	}
-	// T67 to T73: PLAN_INPUT on PUT /api/v2/issues/{key}/plans/{id} (path id; body artifact_id,
-	// task id, a step's role and key, needs and attesters).
 	planBody := func(task map[string]any, more map[string]any) map[string]any {
 		return withFields(map[string]any{
 			"actor": daemon, "generation": 1, "source": "default",
@@ -1357,10 +1306,6 @@ type nativeFixtureEntry struct {
 	RawSHA256   string `json:"raw_sha256"`
 }
 
-// preClaimFixtureRule lists every captured stored-refusal fixture whose request itself holds a lone
-// CR in an inventory-refused field: on the head a normal repeat meets the field's pre-claim refusal
-// (no key echo, no claim, row unchanged) and reaches corrected replayStoredAnswer through
-// answerDrainedRepeat and answerRefusedRun.
 var preClaimFixtureRule = map[string]struct {
 	field string
 	code  string
@@ -1394,8 +1339,6 @@ var preClaimFixtureRule = map[string]struct {
 	"stored-refusal-T21-s1-name-lone-cr":                 {"name", apicode.InvalidArtifact.V1Name()},
 }
 
-// routePatternFromMeta strips the optional transport suffix (such as " (multipart)") and method
-// prefix from a captured fixture's route field, leaving the mounted Go mux pattern.
 func routePatternFromMeta(route string) string {
 	route = strings.TrimSpace(route)
 	if cut := strings.Index(route, " ("); cut >= 0 {
@@ -1404,15 +1347,12 @@ func routePatternFromMeta(route string) string {
 	if _, pattern, ok := strings.Cut(route, " "); ok {
 		route = strings.TrimSpace(pattern)
 	}
-	// Captured metadata writes the concrete arm ("agent") where the mounted v2 pattern uses {kind}.
 	if route == "/api/v2/me/marks/agent/{id}" {
 		return "/api/v2/me/marks/{kind}/{id}"
 	}
 	return route
 }
 
-// seedOpenIssueForReplay ensures an open issue row exists for key so refuseUploadToAClosedIssue
-// (which answers 404 NOT_FOUND for a missing v1 issue ahead of keyedWrites) passes to the key layer.
 func seedOpenIssueForReplay(t *testing.T, database *store.Store, key string) {
 	t.Helper()
 	project, numText, ok := strings.Cut(key, "-")
@@ -1433,8 +1373,6 @@ func seedOpenIssueForReplay(t *testing.T, database *store.Store, key string) {
 	`, key, project, num)
 }
 
-// populatePathValues binds each wildcard of pattern from escapedPath (decoded per segment),
-// matching net/http's mux path-value extraction for requestDigestOf.
 func populatePathValues(t *testing.T, req *http.Request, pattern, escapedPath string) {
 	t.Helper()
 	patSegs := strings.Split(strings.TrimPrefix(pattern, "/"), "/")
@@ -1482,8 +1420,6 @@ func storedFixtureLogin(credential string) string {
 	return "alice"
 }
 
-// cleanTitleClaimListener is a stub Envoy listener that serves each listed session with a clean
-// static title so only the session ID slot holds the lone-CR test token.
 func cleanTitleClaimListener(t *testing.T, ids []string, gate func(lookup int)) *httptest.Server {
 	t.Helper()
 	var lookups atomic.Int32
@@ -1537,9 +1473,6 @@ func assertReplayedRefusalMatches(t *testing.T, label string, meta capturedRefus
 	gotErr, _ := gotMap["error"].(string)
 	storedErr, _ := storedMap["error"].(string)
 
-	// SPEC_FORM free-text entity (&#13; in excerpt) holds no lone-CR identifier, so it replays
-	// byte for byte unchanged; every CRLF, backslash-r and ordinary control likewise replays byte
-	// for byte unchanged.
 	expectsChange := meta.Fixture != "stored-refusal-SPEC_FORM-free-text-entity-lone-cr" &&
 		strings.Contains(meta.Variant, "lone-cr")
 	if !expectsChange {
@@ -1571,8 +1504,6 @@ func assertReplayedRefusalMatches(t *testing.T, label string, meta capturedRefus
 		t.Errorf("%s: replay error was not corrected (unchanged sha256=%s)", label, digestSHA256([]byte(gotErr)))
 	}
 
-	// Non-error structured members: claim stays exact; SPEC_FORM findings replace name slots while
-	// preserving artifact_id, version, rule, excerpt, keys and types.
 	if storedClaim, ok := storedMap["claim"]; ok {
 		if !reflect.DeepEqual(gotMap["claim"], storedClaim) {
 			t.Errorf("%s: structured claim member changed on replay", label)
@@ -1615,8 +1546,6 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 		t.Fatalf("no stored-refusal-*.meta.json fixtures found in %s", fixtureDir)
 	}
 
-	// Single shared server/DB for the captured fixture replay matrix; each fixture uses a unique
-	// idempotency key and never writes domain state.
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	liveHTTP := httptest.NewServer(handler)
 	testcleanup.Add(t, liveHTTP.Close)
@@ -1674,7 +1603,6 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 			`, login, key, digest, meta.Request.Method, decodedPath, meta.Status, string(headersJSON), storedBody)
 			beforeRow := requestKeyRowDigest(t, database, login, key)
 
-			// 1. Normal repeat over real HTTP (so net/http sets Content-Length).
 			ct := meta.Request.ContentType
 			if ct == "" {
 				ct = "application/json"
@@ -1728,7 +1656,6 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 				t.Errorf("%s normal repeat: request_keys row changed", meta.Fixture)
 			}
 
-			// 2. answerRefusedRun path (withinGoingRun refused the run; answers from key alone).
 			refusedReq := storedFixtureRequest(t, meta.Request.Method, meta.Request.Path, meta.Request.ContentType, meta.Request.Credential, key, reqBytes, nil)
 			refusedReq = refusedReq.WithContext(context.WithValue(refusedReq.Context(), goingRunRefusedKey{}, goingRunRefused{login: login, key: key}))
 			refusedRec := httptest.NewRecorder()
@@ -1738,9 +1665,6 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 				t.Errorf("%s answerRefusedRun: request_keys row changed", meta.Fixture)
 			}
 
-			// 3. answerDrainedRepeat path (once per template ID on a lone-CR variant): key starts
-			// in flight, repeat passes requestKeyInFlight, and the hook settles the stored answer
-			// before answerDrainedRepeat reads the row back.
 			if strings.Contains(meta.Variant, "lone-cr") && !seenDrainedTemplate[meta.Template] {
 				seenDrainedTemplate[meta.Template] = true
 				drainKey := "drain-" + meta.Template + "-" + uuid.NewString()[:8]
@@ -1773,9 +1697,6 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 		})
 	}
 
-	// Native-captured W and B stored fixtures: T30 (CLAIM_CONTENDED under both Prefer modes),
-	// T29 live-title-cr (historical title stays exact), and T49 (NOT_REMOVABLE v2 issue & artifact
-	// registered + legacy KV, under both Prefer modes).
 	t.Run("native-captured-W-and-B", func(t *testing.T) {
 		rawManifest, err := os.ReadFile(filepath.Join(fixtureDir, "native-api-fixtures.json"))
 		if err != nil {
@@ -1785,7 +1706,6 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 		if err := json.Unmarshal(rawManifest, &manifest); err != nil {
 			t.Fatalf("decode native-api-fixtures.json: %v", err)
 		}
-		// recipientPreference is the package's exact Prefer header for write_recipients negotiation.
 		storedCount := 0
 		for _, entry := range manifest.Fixtures {
 			if !strings.HasPrefix(entry.File, "stored-refusal-") {
@@ -1865,7 +1785,6 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 						}
 						switch {
 						case strings.HasPrefix(entry.File, "stored-refusal-T29-"):
-							// Historical title CR stays exact: holder ID cap-clm-livetit has no lone CR.
 							if !bytes.Equal(respBody, storedBody) {
 								t.Errorf("T29 historical title replay changed stored bytes (got sha256=%s, want sha256=%s)",
 									digestSHA256(respBody), digestSHA256(storedBody))
@@ -1920,8 +1839,6 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 		}
 	})
 
-	// Seeded stored-answer rows for templates with no W sequential capture (T3 race, T32 legacy
-	// address, T35 two undecodable %q segments + head-stored control, and unlisted template control).
 	t.Run("seeded-rows", func(t *testing.T) {
 		seedAndReplay := func(t *testing.T, method, pattern, path string, reqBody, storedBody []byte, status int, refusedRun bool) (*httptest.ResponseRecorder, string, string) {
 			t.Helper()
@@ -1947,7 +1864,6 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 			return rec, key, beforeRow
 		}
 
-		// T3: EXTERNAL_LINK_TAKEN concurrent insert form (via answerRefusedRun for lone CR).
 		t.Run("T3-lone-cr-via-refused-run", func(t *testing.T) {
 			stored, _ := json.Marshal(errorBody{
 				Code:  apicode.ExternalLinkTaken.V1Name(),
@@ -1965,7 +1881,6 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 			assertNoLoneCRInResponse(t, "T3", rec.Header(), rec.Body.Bytes(), "T3AA", "T3BB")
 		})
 
-		// T32: ANSWERED_ASK_KEPT (both retype and remove forms).
 		for _, row := range []struct {
 			name, msg, want string
 			loneCR          bool
@@ -2006,7 +1921,6 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 			})
 		}
 
-		// T35: two undecodable %q segments (with and without unescaped lone \r) + head-stored control.
 		const t35Prefix = "the approval request already waits on the human, asking "
 		const t35Suffix = ", and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary"
 		t.Run("T35-undecodable-with-lone-r-escape", func(t *testing.T) {
@@ -2051,7 +1965,6 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 			}
 		})
 
-		// Unlisted template control: stored 4xx whose code/message matches no listed row replays unchanged.
 		t.Run("unlisted-template-unchanged", func(t *testing.T) {
 			stored, _ := json.Marshal(errorBody{
 				Code:  apicode.InvalidBody.V1Name(),
@@ -2066,10 +1979,6 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 		})
 	})
 
-	// The refusals of the step, plan and attestation writes (T50 to T73), each stored under a key
-	// as B wrote it, with the value printed by %q. The head's repeat, under either Prefer, shows a
-	// value that holds a lone CR as the words and keeps every other byte, its status, its code and
-	// its headers; a stored value with no lone CR replays byte for byte. The stored row stays.
 	t.Run("write-templates", func(t *testing.T) {
 		const (
 			loneCR  = "TWRTAA\rTWRTBB"
@@ -2086,7 +1995,6 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 		esc := url.PathEscape
 		at := func(v string) string { return v }
 		fixed := func(path string) func(string) string { return func(string) string { return path } }
-		// one is a template that prints the value once, with %q.
 		one := func(format string) func(v string, shown func(string) string) string {
 			return func(v string, shown func(string) string) string { return fmt.Sprintf(format, shown(v)) }
 		}
@@ -2095,9 +2003,7 @@ func TestAStoredRefusalThatPrintsALoneCRIdentifierIsReplayedWithoutIt(t *testing
 			path           func(v string) string
 			status         int
 			code           string
-			// text is the error the row's refusal writes for v, each printed value of it as shown
-			// gives it.
-			text func(v string, shown func(string) string) string
+			text           func(v string, shown func(string) string) string
 		}{
 			{"T50-step-id", stepPattern, func(v string) string { return steps + esc(v) }, 400, contracts.StepInputCode,
 				one("step input: id %q is not a uuid: a step record's id is the uuid the daemon derives for the run")},

@@ -98,10 +98,6 @@ func issueReferencesQueryRequest(t *testing.T, handler http.Handler, issueKey, q
 	return response
 }
 
-// An issue's references read answers in members each document the issue's own content links to,
-// at depth 1 and with the node it links from as its via, under an ETag that a conditional read
-// matches and a new version of the member changes. Diagram PNG, which only that member links to,
-// is two hops from the issue and no member, since the read reads one hop.
 func TestIssueReferencesClosureDepthViaAndETag(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -182,8 +178,6 @@ func TestIssueReferencesExcludeOwnArtifactsAndDanglingTargets(t *testing.T) {
 	}
 }
 
-// ?versions=all is the full answer, byte for byte and under the same ETag, as no parameter is;
-// any value but all and latest is refused, and so is a versions given more than once.
 // If this test fails because it is brittle, delete it.
 func TestIssueReferencesVersionsAllIsTheFullAnswerAndOtherValuesAreRefused(t *testing.T) {
 	t.Parallel()
@@ -242,11 +236,6 @@ func TestArtifactReferencesListOutgoingAndReferencedBy(t *testing.T) {
 	}
 }
 
-// A document's Referenced by cuts each citer's excerpt as the graph read cuts the head of a text
-// beside an edge: around this deployment's dashboard URLs as references (refs.itemExcerpt). A
-// comment whose dashboard URL crosses the 240-rune bound is listed with its words before the URL,
-// read through GET /api/v1/artifacts/{id}/references as through GET /api/v1/references, and not
-// with the URL cut in half, as a read that knew no deployment would cut it.
 func TestArtifactReferencesCutAnExcerptAroundADashboardURL(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -278,9 +267,6 @@ func TestArtifactReferencesCutAnExcerptAroundADashboardURL(t *testing.T) {
 	}
 }
 
-// A references answer to a caller that sends no Dispatch-Trees header is the bytes the route
-// wrote before an edge's excerpt carried a tree: each edge written as model.GraphEdge writes it,
-// `excerpt` between `block` and `created_at`.
 func TestAReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -342,34 +328,6 @@ func TestIssueReferencesRejectUnauthenticatedRequest(t *testing.T) {
 	}
 }
 
-// A closure read that runs past referencesClosureBound answers 503 REFERENCES_TIMEOUT naming that
-// bound, and gives its connection back. refs is locked in another connection until the test ends,
-// so the read, which reads refs, waits however fast it would run, and only the bound can end it: a
-// read with no bound never answers, and the wait for the answer fails.
-//
-// What ended the read is told by the server's own statements on the read's connection, not by how
-// long it took (requireReadEndedAtItsBudget). The server runs on a clock that stands still until
-// the test moves it (clocktest.New). inClosureRead reads the read's start, what is left of the
-// bound and its context's bound on that clock. The read's transaction is held on the read's own
-// goroutine before its begin reaches the database (closureReadTrace.holdBegin), after the read
-// has read its start; the test moves the clock to readBoundLeft short of the bound and lets the
-// begin go, so the read has spent all but readBoundLeft of its bound before its first statement,
-// as one waiting for a connection or for the CPU spends it. The budget that statement is given is
-// then readBoundLeft, to the millisecond, and the context's bound, a second past the bound, never
-// ends the read. That statement waits on the lock, so that budget is the only one the read sends,
-// and the read ends on Postgres's statement timeout (57014), which that budget set. A read that
-// read the bound on another clock gives nearly the whole bound; one given more than one budget, or
-// ended by its context, fails. The read gives its connection back, and Postgres frees its
-// backend: the pool then holds no more than the connections it held before the request, and no
-// backend of the test's database waits on a lock. The control is the first read, before the lock:
-// the same request answers 200. No document settles during the test (pastTheRun), so no write of
-// the server's own waits on refs beside the read.
-//
-// The lock on refs, not the bound's length, ends the statement: it holds the statement until the
-// statement_timeout the read set, which Postgres keeps on its own clock in another process, so how
-// long the budget is decides no verdict, and no check reads how long the read took. The verdict is
-// the refusal, 503 REFERENCES_TIMEOUT naming the bound, and the budget the read sent on the
-// server's fake. The clock is moved only to make that wait short.
 func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	t.Parallel()
 	trace := &closureReadTrace{}
@@ -545,35 +503,6 @@ func startRead(t *testing.T, handler http.Handler, target string) <-chan *httpte
 	return answered
 }
 
-// The statements of an issue's references read share the one budget of referencesClosureBound
-// (c-bound-later). The issue's links hold an issue and an ask, whose node loaders,
-// loadIssueNodes and loadAskNodes, are the only statements of the read that read events, and
-// they run after the out and in statements. events is locked from another connection, so a loader
-// waits on it, and only the bound can end the read. The server runs on a clock that stands still
-// until the test moves it (clocktest.New): the read's first statement, the out statement, is held
-// on the read's own goroutine before pgx sends it (closureReadTrace.holdRead), the test moves the
-// clock to readBoundLeft short of the bound, and then lets the statement go, so the read has spent
-// all but readBoundLeft of its bound before its first statement runs, as one waiting on a lock or
-// for the CPU spends it. The out statement's budget is then the whole bound, and every statement
-// after it has the readBoundLeft the bound leaves, to the millisecond (setStatementBudget): a read
-// that gave each statement the whole bound would give the loaders 2000ms, and one that read the
-// bound on another clock would give them nearly that. The loader's statement ends at its
-// statement_timeout and the route answers 503 REFERENCES_TIMEOUT (requireReadEndedAtItsBudget
-// reads which ended it, on the server's own statements); the context's bound, a second past the
-// bound on the same clock, never fires. The hold is taken before the statement reaches the
-// database rather than by a lock there: Postgres counts a statement_timeout on its own clock from
-// the statement's start, so a statement a lock held in the database while the test moved the
-// clock would be cut at its 2 s budget by a test slow to let it go, and the read would end on the
-// out statement. The read gives its connection back: the pool then holds exactly the connections
-// it held with events locked, the lock's own among them. That count is taken after CORE's
-// term-statistics refresh ends, so it cannot return a connection during the read. The control is
-// the first read, before the lock: the same request answers 200.
-//
-// The lock on events, not the bound's length, ends the loader's statement: it holds the statement
-// until the statement_timeout the read set, which Postgres keeps on its own clock in another
-// process, so how long the budget is decides no verdict, and no check reads how long the read
-// took. The verdict is the refusal, 503 REFERENCES_TIMEOUT naming the bound, and the budgets the
-// read sent on the server's fake. The clock is moved only to make that wait short.
 func TestIssueReferencesRefuseWhenALaterStatementReachesTheBound(t *testing.T) {
 	t.Parallel()
 	trace := &closureReadTrace{}
@@ -632,10 +561,6 @@ func (r *recordingTx) QueryRow(ctx context.Context, sql string, args ...any) pgx
 	return r.Tx.QueryRow(ctx, sql, args...)
 }
 
-// The budget function of the read's statements (setStatementBudget) refuses with the bound's
-// error and sends no statement when less than 1 ms is left, since a statement_timeout of 0 turns
-// the timeout off, and sets the timeout to 1ms at 1 ms left. The transaction starts with a
-// statement_timeout of its own, 1234ms, which the refusal must leave as it is.
 // If this test fails because it is brittle, delete it.
 func TestReferencesBudgetRefusesUnderOneMillisecond(t *testing.T) {
 	t.Parallel()
@@ -750,36 +675,6 @@ func insertRemovedBlockLink(t *testing.T, database *store.Store, kind, id, toKin
 	}
 }
 
-// An issue's references read answers, in links and linked_from, one row for each node at the
-// other end of a link of the issue's own content, one hop each way (c-api-answers).
-//
-// The issue X is a child of P and the parent of C, and its own content is its spec, which holds a
-// requirement, a checks document, a comment, an ask and a message. X's comment links to another
-// issue O and to O's ask, comment, message and spec; to a block of a second document, a part of a
-// second ask and a block of a second comment of O, which nothing else links to; and to X itself
-// and X's spec. X's checks point with serves at a requirement of P's spec, the third document, and
-// at a requirement r2 of P's design document, the fourth, whose type then changes to a callout, so
-// that pointer is hidden and its target still stands; and its text links to a comment of O. Q's
-// documents, a block of one, its comments, a message of it that holds two links, and its ask's
-// question link to X, X's spec, a block of it, X's comment, X's ask, a part of it and X's message,
-// and C's checks point with serves at X's requirement.
-//
-// Then the links that give no row, as a revision leaves them: a part of X's ask that a later
-// revision removed holds a link; Q links into a removed block of X's comment, a removed block of
-// X's message and that removed part of X's ask; and a removed block of a comment of Q holds a link
-// into X's message. The test writes those blocks and the links they hold itself
-// (insertRemovedItemBlock), since no route writes them.
-//
-// links holds each node X's content links to once, with the kinds of its links and the lowest of
-// X's nodes that links to it, a document by its uuid: a block or a part counts as its document or
-// item, and the third document counts with serves alone. linked_from holds each source once, with
-// the lowest of X's nodes it links to, a document by its ref_key and a part by its ask, and C's
-// checks with serves alone. Neither holds X, its own content, P or C, which only structural edges
-// join to X, the fourth document, or a node whose only link a removed block or part holds or
-// takes. Each row's name is the name the graph read gives its node, members are the documents of
-// links at depth 1, and truncated is false. The ETag moves when another document links to X's spec
-// later and when the comment X's checks link to is edited, and neither moves X's last_seq or the
-// kinds and via of any row.
 // If this test fails because it is brittle, delete it.
 func TestIssueReferencesLinksListEachNodeOnce(t *testing.T) {
 	t.Parallel()
@@ -1061,11 +956,6 @@ func issueReferencesNameFixture(t *testing.T) (http.Handler, string, issueRefere
 	}
 }
 
-// Under `Dispatch-Trees: 1` each row of an issue's references read carries name_tree, the tree
-// pmdoc.DisplayJSON makes of exactly that row's name, in links and in linked_from alike, and the
-// document the route table emits declares that tree where the answer carries it. Each name here
-// is a comment's body holding a bare issue address, which the tree reads as a reference: the
-// Artifacts tab draws the row's name from it, the address read as its target's name.
 // If this test fails because it is brittle, delete it.
 func TestIssueReferencesRowsCarryTheTreeOfTheirNamesUnderTheHeader(t *testing.T) {
 	t.Parallel()
@@ -1110,9 +1000,6 @@ func TestIssueReferencesRowsCarryTheTreeOfTheirNamesUnderTheHeader(t *testing.T)
 	}
 }
 
-// An issue's references answer to a caller that sends no Dispatch-Trees header is the bytes the
-// route wrote before a row carried its name's tree: no row carries name_tree, and the body is
-// what model.IssueReferences writes of itself.
 func TestIssueReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T) {
 	t.Parallel()
 	handler, issueKey, _ := issueReferencesNameFixture(t)
@@ -1143,9 +1030,6 @@ func TestIssueReferencesAnswerWithoutTheTreesHeaderIsTheBytesBefore(t *testing.T
 	}
 }
 
-// A caller that asks for the rows' name trees and one that sends no header never share a
-// validator of an issue's references: the reading is hashed into the ETag (referencesETag), so
-// neither can be answered 304 against the other's.
 func TestIssueReferencesTreesRequestAndOneWithoutNeverShareAnETag(t *testing.T) {
 	t.Parallel()
 	handler, issueKey, _ := issueReferencesNameFixture(t)
@@ -1161,12 +1045,7 @@ func TestIssueReferencesTreesRequestAndOneWithoutNeverShareAnETag(t *testing.T) 
 	}
 }
 
-// A deploy that reads markdown differently moves an issue's references validator, however the
-// answer itself comes out: the display parser version is hashed into it, so no ETag the build
-// before it gave is matched by this one.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it moves the process's display parser version (pmdoc.SetDisplayTreeVersionForTest).
@@ -1198,11 +1077,43 @@ func graphEdges(t *testing.T, handler http.Handler, query url.Values) model.Grap
 	return decodeBody[model.GraphReferences](t, response)
 }
 
-// A message on an ACME issue that cites a LEGION ask is a backlink on that ask: the edge names
-// the message's block holding the link (R7), under the message's own issue, project, and
-// dispatch:// address, carries the block's text as excerpt, and is stamped with the events.id of
-// the message.created write. Read from the message, the same edge points out at the ask. Filters
-// narrow it and malformed input is 400.
+func TestReferenceNameReadKeepsTheNodeWithoutEdges(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	createReferenceAPIProject(t, handler, "NAMES")
+	mentioned := createReferenceAPIIssue(t, handler, "NAMES")
+	createReferenceAPIProject(t, handler, "CITES")
+	source := createReferenceAPIIssue(t, handler, "CITES")
+	ref := "dispatch://" + mentioned.Key + "/spec"
+	posted := sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+source.Key+"/messages",
+		map[string]any{"body": "Use the requirements in " + ref, "actor": sessionActor()})
+	if posted.Code != http.StatusCreated {
+		t.Fatalf("make backlink: %d %s", posted.Code, posted.Body)
+	}
+	target := "/api/v1/references?to=" + url.QueryEscape(ref)
+	read := func(path string) (json.RawMessage, []json.RawMessage, int) {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("read reference: %d %s", response.Code, response.Body)
+		}
+		body := decodeBody[struct {
+			Node  json.RawMessage   `json:"node"`
+			Edges []json.RawMessage `json:"edges"`
+		}](t, response)
+		return body.Node, body.Edges, response.Body.Len()
+	}
+	fullNode, fullEdges, fullBytes := read(target)
+	if len(fullEdges) != 1 || !strings.Contains(string(fullNode), mentioned.Key) {
+		t.Fatalf("control did not read the intended document and its backlink: node=%s edges=%v", fullNode, fullEdges)
+	}
+	node, edges, size := read(target + "&view=node")
+	if !bytes.Equal(node, fullNode) || len(edges) != 0 || size >= fullBytes {
+		t.Fatalf("name read got %d edges and %d bytes; want the same node, zero edges and fewer than %d bytes", len(edges), size, fullBytes)
+	}
+	t.Logf("reference response bytes: full=%d node-only=%d", fullBytes, size)
+}
+
 // If this test fails because it is brittle, delete it.
 func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	t.Parallel()
@@ -1326,10 +1237,6 @@ func TestReferencesReadBacklinksAcrossProjectsWithProvenance(t *testing.T) {
 	}
 }
 
-// The heads an edge shows are cut where no reference crosses the cut: the 240-rune head of the
-// ask an outgoing edge reaches (refs.itemExcerpt), and the 480-rune excerpt of the message block
-// and of the document block an incoming edge comes from (refs.BlockExcerpt). A key either bound
-// falls inside is left out whole, rather than shown as `CORE-12`, a working link to another issue.
 func TestReferencesExcerptsCutNoReferenceInHalf(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1378,9 +1285,6 @@ func TestReferencesExcerptsCutNoReferenceInHalf(t *testing.T) {
 	}
 }
 
-// A text that opens with a URL longer than the 240-rune bound keeps its rune cut beside an edge:
-// a URL of anywhere else names nothing Dispatch holds, so the cut does not move back over it, and
-// a cut never empties the head, so the backlink is never drawn with an empty paragraph.
 func TestReferencesKeepTheExcerptOfATextOpeningWithALongURL(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1508,23 +1412,6 @@ func oldestEventWriter(t *testing.T, database *store.Store) string {
 
 func showEdges(read model.GraphReferences) string { return fmt.Sprintf("%#v", read.Edges) }
 
-// A since read answers every mention committed before it, also on a server where nothing else
-// observes the event log: no event stream has started the relay and no Delivery page the hub.
-// Each observation is proven safe only by a later one, so a read that stopped at the horizon
-// proven so far would answer nothing here, the first after boot, and each later read would stop
-// at the previous read's observation, however old. The server runs on a clocktest.Held fake the
-// test never moves, so the one read is never cut at referencesSinceWait: an open event write of
-// the server's database only delays its answer, and the answer must hold the mention
-// (wholeSinceRead). A read again would let a read that stops at the horizon proven so far pass on
-// its second try.
-//
-// The event log's page (listEventLog, GET /api/v1/events/log) stops at the same horizon
-// (sinceHorizon), so it is held to the same rule on the same server. Once the since read has
-// proven the horizon past the mention, the test writes one more comment, and one read of the
-// event log's first page, under the shared wait's context (underTheSharedWait), must list the
-// newest event, that comment's: a page that stopped at the horizon proven so far, the since
-// read's, would end below it. No document settles during the test (pastTheRun), so every event is
-// one of the test's own writes.
 func TestReferencesSinceAnswersAMentionCommittedBeforeTheReadOnAQuietServer(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: clocktest.Held()})
@@ -1559,21 +1446,6 @@ func TestReferencesSinceAnswersAMentionCommittedBeforeTheReadOnAQuietServer(t *t
 	}
 }
 
-// A poller reads ?since=<the highest source_seq it was shown>. Event ids are not commit order:
-// a comment edit that drew event a can still be open after one that drew b > a has committed. A
-// read that answered b's mention would move the poller's since to b, and a's mention, committing
-// later below it, would never be shown. The since read stops at the safe horizon, which a's open
-// transaction holds below a, so it answers neither mention while a is open: each read waits out
-// referencesSinceWait for the horizon, then answers the mentions at or below it, which are none.
-// Once a commits it answers both. Each edit indexes its comment's body as a comment write does
-// (planFoundReferences and the replacement it plans, then refs.Stamp with the edit's event).
-//
-// The server runs on a clock that stands still until the test moves it (clocktest.New): each read
-// while a is open arms its wait for the horizon on that clock, and the test moves the clock to the
-// end of that wait once the read has armed it without answering (cutSinceRead), so the read waits
-// out referencesSinceWait on the server's clock and no read costs a second of the wall clock. Once
-// a commits, the clock stands still through the last read, which is never cut and so answers every
-// mention committed before it (wholeSinceRead).
 func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now())
@@ -1668,11 +1540,6 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 	}
 }
 
-// An issue's backlinks are its mentions and its structure in one list: the child issue
-// (child_of), its own documents (attached_to), and a document elsewhere that cites it, listed
-// from the block holding the mention, whose excerpt is that block. Read from the citing document
-// the same mention points out at the issue; read from the issue's spec the structural edge points
-// out at it.
 func TestReferencesIncludeStructuralEdgesAndDocumentBlockExcerpts(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1738,12 +1605,6 @@ func TestReferencesIncludeStructuralEdgesAndDocumentBlockExcerpts(t *testing.T) 
 	}
 }
 
-// Under `Dispatch-Trees: 1` every excerpt an edge shows carries the display tree of its text, the
-// tree pmdoc.DisplayJSON makes of exactly that text, and without the header none does. That
-// holds for the block holding a document's mention, which the dashboard draws through the
-// renderer, and for the child's title (child_of) and the document's name (attached_to) too,
-// which it draws as the characters they are and whose tree it never reads: one rule for every
-// excerpt keeps the answer's promise that a text with a `_tree` beside it has one.
 // If this test fails because it is brittle, delete it.
 func TestReferencesExcerptsCarryTheirTreesOnlyUnderTheHeader(t *testing.T) {
 	t.Parallel()
@@ -1822,9 +1683,6 @@ func insertUnknownKindEdges(t *testing.T, database *store.Store, edges [][4]stri
 	}
 }
 
-// An edge whose other end is a node kind this build cannot address is one a newer build wrote:
-// the graph read skips it in both directions instead of answering 500, and the issue header's
-// count is the number of edges its panel lists, not one more.
 func TestReferencesAnswerAroundAnEdgeOfAKindThisBuildCannotAddress(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -1875,9 +1733,6 @@ func TestReferencesAnswerAroundAnEdgeOfAKindThisBuildCannotAddress(t *testing.T)
 	}
 }
 
-// A document's references read skips an edge of a node kind this build cannot address on both
-// sides: its referenced-by list is the comment that cites it, and its outgoing list is what its
-// text cites, the known issue and the missing document both unresolved as before.
 func TestArtifactReferencesSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -1906,11 +1761,6 @@ func TestArtifactReferencesSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	}
 }
 
-// A spec seeded at issue creation that cites an issue in bold, another project's issue in a code
-// span and a third project's issue as an autolink, which the spec stores as a link whose text is
-// its target, mentions all three. The source of each mention is the spec document, not the issue
-// that owns it: the issue node writes no mention, and each target's backlink names the spec's
-// block holding it.
 func TestSeededSpecCitationsInMarkdownDelimitersAreDocumentMentions(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -1954,10 +1804,6 @@ func TestSeededSpecCitationsInMarkdownDelimitersAreDocumentMentions(t *testing.T
 	}
 }
 
-// An item id that decodes to a NUL names nothing. The index binds ids as `text[]`, and Postgres
-// refuses a NUL there, so a reader that decoded one failed the write holding it: the comment, the
-// seeded spec and the author's edit answered 500, and a rebuild stopped at the first stored body
-// that held one.
 func TestCitationsOfAnIDDecodingToNULDoNotFailTheWrite(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -2015,10 +1861,6 @@ func readRefRows(t *testing.T, database *store.Store) []refRow {
 	return result
 }
 
-// The text is the truth and refs is its index: after the index is doctored (an edge deleted, a
-// stale edge planted), a rebuild converges on exactly the edge set the live writes produced,
-// keeping the provenance of every edge it did not have to recreate, and a second rebuild is a
-// no-op.
 func TestRebuildRefsConvergesOnTheLiveIndex(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

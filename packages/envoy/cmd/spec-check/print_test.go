@@ -129,11 +129,6 @@ func testPrint(t *testing.T, binary string) {
 	}
 }
 
-// R3: print writes each node into the files, and tree and compare accept the files of a print of
-// each current node (v-print-reads-back). The first control prints the statements only, with their
-// checks: the interface that a structure statement is about is not in the files, so print writes
-// nothing, and tree refuses the files that the run would leave with the same problem. The second
-// control changes one word of a statement in the files: compare refuses it, and tree still takes it.
 // If this test fails because it is brittle, delete it.
 func TestPrintedFilesPassTheComparison(t *testing.T) {
 	t.Parallel()
@@ -203,9 +198,6 @@ func TestPrintedFilesPassTheComparison(t *testing.T) {
 	})
 }
 
-// A check alone, into a directory that holds no statement: tree would refuse the check
-// (check-serves), so print writes nothing and names the statement that the check needs. The
-// control prints the check with its statement and that statement's parent, and writes them.
 func TestPrintRefusesACheckWithoutItsStatement(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -239,9 +231,6 @@ func TestPrintRefusesACheckWithoutItsStatement(t *testing.T) {
 	})
 }
 
-// A node that two files hold has no single home: print writes nothing and names both places, and
-// the directory stays byte for byte. The control, with one of the two files taken out, replaces
-// the statement where it stands and writes its two checks after it.
 func TestPrintRefusesANodeHeldTwoTimes(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -280,15 +269,6 @@ func TestPrintRefusesANodeHeldTwoTimes(t *testing.T) {
 	}
 }
 
-// print never exits 0 with a node lost or changed that the run does not name, whatever line breaks
-// a file holds: three terms with CR line ends, and three terms whose first name holds 30 U+2028 in
-// single quotes, then each other line break that yaml.v3
-// reads as one (U+0085, U+2028, U+2029, CR LF and CR) in a quoted key, after a key, in a quoted
-// text, in a block text and between two documents, and a CR at the end of the file. A run of print
-// of the third term, and one of the first, each either exits 2 with the file as it was, or exits 0
-// with each other term as yaml.v3 read it before the run. No refusal names a node that the run
-// would lose, since the reader cuts each file where yaml.v3 reads its documents. LF alone is the
-// control: print writes it.
 func TestPrintLosesNoNodeOfAFileWithOtherLineBreaks(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -345,12 +325,6 @@ func TestPrintLosesNoNodeOfAFileWithOtherLineBreaks(t *testing.T) {
 	}
 }
 
-// A file whose documents the reader cannot say for certain is refused by its name, and print
-// writes nothing: a file whose reading stops at a fault of the YAML, beside a valid file that the
-// run would write into, and a file that starts with the directive %YAML 1.2, which yaml.v3 does
-// not read. R1 gives the files to a standard YAML library, and R2 has
-// the tree checker refuse each document that is not as the printer writes it, so print takes no
-// such file; the refusal names the file, the library's own words for the fault, and the way out.
 func TestPrintRefusesAFileItCannotCut(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -380,12 +354,6 @@ func TestPrintRefusesAFileItCannotCut(t *testing.T) {
 	}
 }
 
-// A print of some of the nodes of a file changes only those nodes, so it cannot write in the
-// printed form a node that it is not named: a comment before the first node, or a folded text in
-// it. R2 has the tree checker refuse a document that is not as the
-// printer writes it, and print writes nothing that tree refuses, so the run is refused; the line
-// names the file, the cause and the way out, each node of the file by its id. A run that names
-// each node of the file writes it, and tree takes it.
 // If this test fails because it is brittle, delete it.
 func TestPrintNamesTheWayOutOfAFileThatIsNotPrinted(t *testing.T) {
 	t.Parallel()
@@ -432,10 +400,6 @@ func TestPrintNamesTheWayOutOfAFileThatIsNotPrinted(t *testing.T) {
 	}
 }
 
-// A run of print changes all of its files or none: a directory named
-// components.yaml beside the file of a statement, and a run that changes the statement and adds
-// a component, which goes into components.yaml. print refuses before it writes anything, and the
-// directory is byte for byte as it was, so tree still takes it.
 func TestPrintWritesNothingWhenOneFileCannotBeWritten(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")
@@ -485,24 +449,6 @@ func TestPrintWritesNothingWhenOneFileCannotBeWritten(t *testing.T) {
 	}
 }
 
-// Two runs of print at one time into one directory each write their node: print holds the
-// lock of the directory for its whole run, so the second run waits for the first and reads the
-// files that the first wrote. Five trials of four runs, each with another term of about 12 KB, into
-// a directory that does not exist yet; after each trial the directory holds the four terms. A run
-// that cannot take the lock within its wait refuses by name and writes nothing.
-//
-// Each trial is a parallel subtest, and each of its runs a goroutine of the test process that calls
-// printApproved, print's own path after its arguments, with print's own bounds and an approved
-// spec of the trial's four terms. Each run opens the directory itself, and flock keeps out a
-// second open file of the directory in one process as it keeps out another process. The trials,
-// and the run that waits too long, run under testing/synctest: a run waits for the lock
-// (printLockWait, or 100 ms) on the clock of the bubble, which moves only while every goroutine of
-// the bubble is durably blocked, as a run is while it sleeps between two tries of the lock and
-// never while it works. So a slow run that holds the lock does not run out the wait of another,
-// and the test passes or fails on no reading of the machine's clock (INFRA-3149's R4). The trials
-// run in the test process as INFRA-3149's architect answered
-// (dispatch://INFRA-3149/comment/64d6112b-3323-456f-b30d-912609a640c4). TestTheBuiltBinary runs
-// the binary's own print.
 // If this test fails because it is brittle, delete it.
 func TestPrintRunsOneAtATimeOnADirectory(t *testing.T) {
 	t.Parallel()
@@ -650,10 +596,6 @@ func yamlNodes(t *testing.T, files map[string][]byte) map[string][]string {
 	return nodes
 }
 
-// TestTheWayOutOfPrintNamesAWholeID holds that a line of spec-check does not cut an id of the way
-// out of print, a value that the line tells the reader to type: print refuses a run over a file
-// that holds a node that is not in its printed form and a node whose id is longer than the cut of
-// 100 bytes, and a run of print with exactly the --id words of that line exits 0.
 func TestTheWayOutOfPrintNamesAWholeID(t *testing.T) {
 	t.Parallel()
 	binary := cmdtest.Build(t, "spec-check")

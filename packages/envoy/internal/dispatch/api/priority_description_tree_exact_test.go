@@ -8,15 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// A priority's description is drawn from the tree the server reads it into, and a writer's
-// editor that was filled from that tree wrote the tree's reading back over the text: a reading
-// that fell back draws a block Parse refuses, or the whole description, as text no write stores,
-// so one keystroke wrote `\# Why` for `# Why`. Each read that carries `description_tree` carries
-// `description_tree_exact` beside it, which says whether Parse takes the description whole, so
-// the page fills a writer's editor from the markdown only where it does. Parse takes a heading,
-// a list and stars whole; it refuses a description holding one block of HTML, which the reading
-// draws as inline HTML, and emphasis nested 4,000 deep, which the reading holds as its own
-// characters. A read without `Dispatch-Trees: 1` carries neither field.
 // If this test fails because it is brittle, delete it.
 func TestAPriorityDescriptionTreeSaysWhetherItIsExact(t *testing.T) {
 	t.Parallel()

@@ -9,8 +9,6 @@ import (
 )
 
 func init() {
-	// These routes, or the source PUT the deletes seed with, read the repository through the
-	// GitHub App, so each runs on fresh stacks that serve one.
 	registerIdentifierGitHubEntries(
 		"r01-put-api-v1-projects-key-architecture-sources-owner-repo-actor-id",
 		"r01-put-api-v2-projects-key-architecture-sources-owner-repo-actor-id",
@@ -20,10 +18,6 @@ func init() {
 		"r01-put-api-v1-settings-delivery-actor-id",
 		"r01-put-api-v2-settings-delivery-actor-id",
 	)
-	// Each project a form of this entry configures stays configured, and every later write of a
-	// Legion setting on the same stack reads each configured project's daemon (legion/intake.go
-	// SettingsChanged): W and B store the lone-CR forms' settings, which H refuses, so those reads
-	// would differ in a later entry's window unless the projects end with this entry's own stacks.
 	registerIdentifierOwnStackEntries("r01-put-api-v1-projects-key-legion-daemon-actor-id")
 	actorRowRegister([]actorRowSpec{
 		{
@@ -598,7 +592,6 @@ func (c *actorRowCase) buildAgentUploadJSON(prefix string) identifierBuiltReques
 }
 
 func (c *actorRowCase) buildAgentUploadMultipart(prefix string, actorInQuery bool) identifierBuiltRequest {
-	// Agent conversations accept non-markdown files or images; markdown answers ARTIFACT_INPUT.
 	name := fmt.Sprintf("log-%s.txt", strings.ToLower(actorRowShortTag(c.entry.ID, c.form)))
 	path, raw, hdr := c.multipartUpload(prefix+"/agents/"+actorRowSeedSession, name, "text/plain; charset=utf-8", "agent attachment bytes\n", actorInQuery)
 	return c.built(actorRowReq{
@@ -691,18 +684,9 @@ func (c *actorRowCase) buildArtifactRename(prefix string) identifierBuiltRequest
 
 func (c *actorRowCase) buildArtifactDelete(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
-	// The removal deletes the document's own search_term_queue row, the one its document_search
-	// insert queued (document_search_term_queue, 20261101182522_search_term_queue_triggers.up.sql:144-162
-	// at B d00d0711 and H), in its own transaction (artifact_removal.go:366 at B and H, :505 at W), so
-	// that row must stand before the window on every build.
 	c.awaitProjectTermStats()
-	// B and H remove only an untouched document, one made with no content (artifact_removal.go
-	// artifactIsUntouched), and refuse any other 409 ARTIFACT_NOT_UNTOUCHED.
 	doc := c.seedDoc("/api/v1/issues/"+issue.Key, c.docName("del"), "")
-	// artifact.removed and its notifications carry the document as the seed wrote it.
 	c.recordSeedTime("artifacts.created_at", c.seedRowTime(`SELECT created_at FROM artifacts WHERE id = $1::uuid`, doc.ID))
-	// B and H answer any credential without the person scope 403 OAUTH_SCOPE_REQUIRED, before any
-	// form could reach the body's actor, which no branch of theirs reads.
 	return c.built(actorRowReq{
 		path:    prefix + "/artifacts/" + doc.ID,
 		body:    map[string]any{"actor": c.actorMap()},
@@ -713,8 +697,6 @@ func (c *actorRowCase) buildArtifactDelete(prefix string) identifierBuiltRequest
 
 func (c *actorRowCase) buildArtifactRestore(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
-	// B and H refuse the restore of every document, a live one too, 409 RESTORE_NOT_AVAILABLE, and W
-	// serves no restore, so each build answers the restore of a live document by its own rule.
 	doc := c.seedIssueDoc(issue.Key, c.docName("rst"))
 	return c.built(actorRowReq{
 		path:    prefix + "/artifacts/" + doc.ID + "/restores",
@@ -725,8 +707,6 @@ func (c *actorRowCase) buildArtifactRestore(prefix string) identifierBuiltReques
 
 func (c *actorRowCase) buildApprovalRequest(prefix string) identifierBuiltRequest {
 	issue := c.seedIssue()
-	// The request opens an ask on the issue's primary document, which an issue owns
-	// (ownerForArtifact, api/owner.go:46-51 at d00d0711), naming no asked_of.
 	return c.built(actorRowReq{
 		path:    prefix + "/artifacts/" + issue.PrimaryArtifactID + "/approval-requests",
 		body:    map[string]any{"summary": "Ready for review", "actor": c.actorMap()},
@@ -846,7 +826,6 @@ func (c *actorRowCase) buildPriorityDelete(base string) identifierBuiltRequest {
 }
 
 func (c *actorRowCase) buildProjectCreate(path string) identifierBuiltRequest {
-	// Allocate a key distinct from the case's own seed project so POST /projects creates fresh.
 	key := "AP" + strings.TrimPrefix(c.project, "AR")
 	return c.built(actorRowReq{
 		path: path,
@@ -860,17 +839,8 @@ func (c *actorRowCase) buildProjectCreate(path string) identifierBuiltRequest {
 	})
 }
 
-// buildProjectControllerPut clears the project's controller on cred. A build with the clear guard
-// takes a clear only from the project's daemon or a credential holding the person scope, and
-// answers any other with ROLE_HOLDER_FORBIDDEN after the writer is read; a personal token still
-// names its session in body actor.id (bearerSessionActor), so a person-scope token reaches the
-// field on every build.
 func (c *actorRowCase) buildProjectControllerPut(prefix string, cred identifierCredentialKind) identifierBuiltRequest {
 	proj := c.ensureProject()
-	// An unbound bearer cannot publish a non-null controller (ROLE_HOLDER_FORBIDDEN), and clearing
-	// an already-null controller writes nothing (project_controller.go:170-173 at W, :243-246 at
-	// B, :252-255 at H). Seed a clean standing controller so session: null runs the real clear and
-	// records the actor.
 	c.seedSQL(`
 		INSERT INTO project_controllers (project_key, session, written_at)
 		VALUES ($1, $2, now())
@@ -921,7 +891,6 @@ func (c *actorRowCase) buildProjectProvenSessionsPut() identifierBuiltRequest {
 
 func (c *actorRowCase) buildProjectPatchV2() identifierBuiltRequest {
 	proj := c.ensureProject()
-	// Naming no default_assignee and not turning proven_sessions off routes through requireActor.
 	return c.built(actorRowReq{
 		path:    "/api/v2/projects/" + proj,
 		body:    map[string]any{"gated_steps": []string{"spec"}, "actor": c.actorMap()},

@@ -51,9 +51,8 @@ type r4PreparedArchGitHub struct {
 	server *httptest.Server
 	mu     sync.Mutex
 	repos  map[string]*r4PreparedArchRepo
-	// hold, while set, keeps every installation token request waiting until it is closed.
-	hold  chan struct{}
-	trees map[string]int
+	hold   chan struct{}
+	trees  map[string]int
 }
 
 func r4PreparedNewArchGitHub(t *testing.T) *r4PreparedArchGitHub {
@@ -69,9 +68,6 @@ func (g *r4PreparedArchGitHub) setRepo(full string, state *r4PreparedArchRepo) {
 	g.repos[full] = state
 }
 
-// holdTokens holds every installation token request until release: a sync resolves its token
-// before it stamps its head lookup, so a held flight is one any caller that asks before release
-// takes its answer from.
 func (g *r4PreparedArchGitHub) holdTokens() (release func()) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -185,18 +181,12 @@ func (g *r4PreparedArchGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// r4PreparedArchLogStream names the stream of every line the architecture importer logs: a pass's
-// failed sync or failed listing (architecture's syncAll), a push's import (push.go) and a
-// component tree it could not store (Importer.storeComponentTrees). A sync a route asks for logs
-// nothing of its own: its answer carries the failure. A scheduled pass's own two lines go to the
-// stream's scheduled-pass stream (r4PreparedObserveProcessLog).
 const r4PreparedArchLogStream = "architecture-log"
 
 func r4PreparedArchLogged(_, msg string) bool {
 	return strings.HasPrefix(msg, "dispatch architecture: ") || msg == "dispatch: store architecture component display trees failed"
 }
 
-// r4PreparedObserveArchLog adds to obs every architecture importer line s's process has written.
 func r4PreparedObserveArchLog(obs *r4Observation, s *r4PreparedStack) {
 	r4PreparedObserveProcessLog(obs, r4PreparedArchLogStream, s.Process.Output.String(), r4PreparedArchLogged)
 }
@@ -207,8 +197,6 @@ func r4PreparedSeedArchSource(t *testing.T, s *r4PreparedStack, project, repo st
 	if _, err := s.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, $1, 'ada@example.test') on conflict (key) do nothing`, project); err != nil {
 		t.Fatal(err)
 	}
-	// Every release's project create inserts the project's row naming project_key alone, so the
-	// row takes the delivery rank cutover's default and the cutover stays made.
 	if _, err := s.Pool.Exec(ctx, `insert into project_rank_orders (project_key) values ($1) on conflict do nothing`, project); err != nil {
 		t.Fatalf("%s seed project_rank_orders: %v", s.Role, err)
 	}
@@ -254,29 +242,20 @@ func r4PreparedComponentDigest(title, prose string, paths []string) string {
 }
 
 const (
-	r4PreparedArchTitleProject = "R4AT"
-	r4PreparedArchTitleRepo    = "acme/arch-title"
-	r4PreparedArchTitleProse   = "Component summary."
-	// The case's syncs of its source: the path each is sent on and the route the path is on.
+	r4PreparedArchTitleProject     = "R4AT"
+	r4PreparedArchTitleRepo        = "acme/arch-title"
+	r4PreparedArchTitleProse       = "Component summary."
 	r4PreparedArchTitleSyncPath    = "/api/v1/projects/" + r4PreparedArchTitleProject + "/architecture-sources/" + r4PreparedArchTitleRepo + "/sync"
 	r4PreparedArchTitleSyncPattern = "/api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync"
 )
 
-// r4PreparedArchSeedTime is the made_at and changed_at a case seeds on existing facts rows, which
-// no sync of the case can stamp.
 var r4PreparedArchSeedTime = time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
 
-// r4PreparedArchTitleComponent is one note of the case's model: its id, the YAML double-quoted
-// title the note spells, the title that spelling decodes to, and its path selectors.
 type r4PreparedArchTitleComponent struct {
 	id, titleYAML, title string
 	paths                []string
 }
 
-// r4PreparedArchTitleComponents are the case's notes: engine's title decodes a lone CR and
-// carries exact file, directory and glob selectors that decode one too, each between two upper-case
-// tokens of its own (r4PreparedArchTitlePathTokens); the others are the title controls, of which
-// mixed alone holds a lone CR.
 func r4PreparedArchTitleComponents() []r4PreparedArchTitleComponent {
 	return []r4PreparedArchTitleComponent{
 		{"engine", `"R4ATTITLEA\rR4ATTITLEB"`, "R4ATTITLEA\rR4ATTITLEB", []string{"pkg/R4ATEXACTA\rR4ATEXACTB.go", "pkg/R4ATDIRA\rR4ATDIRB", "pkg/R4ATGLOBA\rR4ATGLOBB*.go"}},
@@ -288,8 +267,6 @@ func r4PreparedArchTitleComponents() []r4PreparedArchTitleComponent {
 	}
 }
 
-// r4PreparedArchTitlePathTokens are the side tokens of each of engine's path selectors, the tokens
-// before and after its lone CR, by which a scan of H's output finds any spelling of the selector.
 func r4PreparedArchTitlePathTokens() []identifierSideTokenPair {
 	var tokens []identifierSideTokenPair
 	for _, path := range r4PreparedArchTitleComponents()[0].paths {
@@ -310,13 +287,6 @@ func r4PreparedArchTitleFiles(engineYAML string) map[string][]byte {
 	return files
 }
 
-// r4PreparedSeedDeliveryIssue makes the case's components part of the delivery timeline: the
-// timeline names the components of each project whose issue a pull request in its window names.
-// The pull request's times are the case's own, so B and H store the same ones. The issue's create,
-// which no window holds, goes on obs as answer "delivery-issue" whole with the request sent for it,
-// and the issue's row as table "delivery-issue|issues" with every column. It answers the id of the
-// issue.created event the create appended, the one event a session's issue creation names and the
-// one value of its write_recipients the case cannot know before the write (r4NativeIssueCreatedPrediction).
 func r4PreparedSeedDeliveryIssue(t *testing.T, obs *r4Observation, s *r4PreparedStack, mergedAt time.Time) []int64 {
 	t.Helper()
 	s.ensureSeedProject(t, idRefProjectKey)
@@ -336,8 +306,6 @@ func r4PreparedSeedDeliveryIssue(t *testing.T, obs *r4Observation, s *r4Prepared
 	return created
 }
 
-// r4PreparedObserveCall sends method on path as the personal person and adds the answer
-// (r4PreparedObserveCallAnswer) and its window to obs as name.
 func r4PreparedObserveCall(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, method, path, pattern string) httpAnswer {
 	t.Helper()
 	if method == http.MethodGet {
@@ -352,9 +320,6 @@ func r4PreparedObserveCall(t *testing.T, obs *r4Observation, name string, s *r4P
 	return ans
 }
 
-// r4PreparedObserveCallAnswer adds ans, the answer to the personal person's method on path on the
-// route pattern names, to obs as name with that request, its clocks and its exchange: the
-// compatibility list chooses an answer's entries by its request.
 func r4PreparedObserveCallAnswer(obs *r4Observation, name string, s *r4PreparedStack, method, path, pattern string, ans httpAnswer, win identifierTimeWindow, clocks map[string]identifierClockValue, exchange *identifierWitnessedExchange) {
 	r4PreparedObserveAnswer(obs, name, method, ans, win)
 	r4PreparedObserveSent(obs, name, s, identifierBuiltRequest{Method: method, Path: path, Credential: credPersonalPerson}, pattern)
@@ -376,9 +341,6 @@ func r4PreparedFactsState(at, firstSync, secondStep time.Time) string {
 	return "before"
 }
 
-// r4PreparedObserveArchModel adds the projected model to obs: every component row, each facts
-// row as whether its digest is the digest of that component's stored fields and what stamped its
-// times, every snapshot's files, and the events appended after lastEvent.
 func r4PreparedObserveArchModel(t *testing.T, obs *r4Observation, s *r4PreparedStack, lastEvent int64, firstSync, secondStep time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -432,16 +394,11 @@ func r4PreparedObserveArchModel(t *testing.T, obs *r4Observation, s *r4PreparedS
 		select row_to_json(e)::text from events e where id > $1 order by id`, lastEvent)
 }
 
-// r4PreparedObserveLiveTimeline adds the live socket's timeline snapshot frame as answer "live
-// timeline" (r4PreparedObserveLiveTimelineNamed).
 func r4PreparedObserveLiveTimeline(t *testing.T, obs *r4Observation, s *r4PreparedStack) {
 	t.Helper()
 	r4PreparedObserveLiveTimelineNamed(t, obs, s, "live timeline")
 }
 
-// r4PreparedObserveLiveTimelineNamed adds to obs, as answer name, the whole snapshot frame a
-// timeline subscription is first sent (r4PreparedObserveLiveFrame), with the R4 window its
-// subscription and read ran in.
 func r4PreparedObserveLiveTimelineNamed(t *testing.T, obs *r4Observation, s *r4PreparedStack, name string) {
 	t.Helper()
 	window := beginR4Window(t, s.Pool, s.Role+" "+name)
@@ -483,12 +440,6 @@ func r4PreparedObserveLiveTimelineNamed(t *testing.T, obs *r4Observation, s *r4P
 	}
 }
 
-// r4PreparedObserveLiveFrame adds live, a snapshot frame read on s's live socket over win, to obs
-// as answer name, whole: the timeline body the hub derived, component titles included, the change
-// position it reflects and when that change was recorded, and every revision
-// (api/delivery_live_diff.go, snapshot). Its mapped clock values bind through its own witness, its
-// revisions through its own bytes (r4PreparedLiveRevisionsConfig), and its changed_at to the
-// delivery_changes row it reflects (delivery/changes.go ChangesHead).
 func r4PreparedObserveLiveFrame(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, live *identifierLiveFrame, win identifierTimeWindow) {
 	t.Helper()
 	r4PreparedObserveAnswer(obs, name, http.MethodGet, httpAnswer{status: http.StatusOK, header: http.Header{}, body: live.Raw}, win)
@@ -513,9 +464,6 @@ func r4PreparedObserveLiveFrame(t *testing.T, obs *r4Observation, name string, s
 	}
 }
 
-// r4PreparedObserveReferenceHead records the reference read of a comment that mentions engine: a
-// component node answers no text of its own (refs.loadComponentNodes sets no whole text), so the
-// title a reference shows is the excerpt of the component at the far end of the mention edge.
 func r4PreparedObserveReferenceHead(t *testing.T, obs *r4Observation, s *r4PreparedStack) string {
 	t.Helper()
 	before := r4PreparedArchCatalog(t, s, "issues")
@@ -527,9 +475,6 @@ func r4PreparedObserveReferenceHead(t *testing.T, obs *r4Observation, s *r4Prepa
 	issues := r4PreparedArchRememberWrites(t, obs, s, "the issue's create", created, before, r4PreparedArchWatch{
 		table: "issues", selectors: map[string]any{"key": issueKey}, columns: []string{"created_at", "updated_at"},
 	})
-	// The comment's event moves the issue row's updated_at on (events.Broker's append), so the
-	// issue.created payload's copy binds to the value the create left, read while the row's
-	// last_seq still names that event.
 	r4PreparedArchRememberCopies(t, obs, s, `type = 'issue.created' and issue_key = $1`, issueKey, issues, "issues",
 		map[string]any{"key": issueKey}, "last_seq", map[string]string{"updated_at": "updated_at"})
 	before = r4PreparedArchCatalog(t, s, "comments", "comment_blocks", "comment_block_refs")
@@ -587,16 +532,12 @@ func r4PreparedObserveReferenceHead(t *testing.T, obs *r4Observation, s *r4Prepa
 	return head
 }
 
-// r4PreparedArchWatch is one stored row an operation of the case writes: its table, the columns
-// that pick it out, and the timestamp columns the operation stamps.
 type r4PreparedArchWatch struct {
 	table     string
 	selectors map[string]any
 	columns   []string
 }
 
-// r4PreparedArchCatalog reads every row of each of tables on s, as the binder's source catalog
-// reads them (r4PreparedObserveSources).
 func r4PreparedArchCatalog(t *testing.T, s *r4PreparedStack, tables ...string) r4PreparedSourceCatalog {
 	t.Helper()
 	catalog := r4PreparedSourceCatalog{}
@@ -628,9 +569,6 @@ func r4PreparedArchCatalog(t *testing.T, s *r4PreparedStack, tables ...string) r
 	return catalog
 }
 
-// r4PreparedArchRowSource names row of table as the binder's catalog names a source row
-// (r4PreparedSourceCatalog.identity). A comment's block and the block's mention, which that
-// catalog does not read, are named under their comment.
 func r4PreparedArchRowSource(catalog r4PreparedSourceCatalog, table string, row map[string]any) string {
 	if table != "comment_blocks" && table != "comment_block_refs" {
 		return catalog.identity(table, row)
@@ -645,10 +583,6 @@ func r4PreparedArchRowSource(catalog r4PreparedSourceCatalog, table string, row 
 	return fmt.Sprintf("%s/comment_block_refs[block_id=%v,kind=%v,to_kind=%v,to_id=%v]", comment, row["block_id"], row["kind"], row["to_kind"], row["to_id"])
 }
 
-// r4PreparedArchRememberWrites remembers, as operation's write over window, each watched timestamp
-// column that holds a value it did not hold in before: a row operation added, or a column it moved.
-// A column operation left as it was is not its write. It answers the tables of before as they
-// stand once operation returned.
 func r4PreparedArchRememberWrites(t *testing.T, obs *r4Observation, s *r4PreparedStack, operation string, window identifierTimeWindow, before r4PreparedSourceCatalog, watches ...r4PreparedArchWatch) r4PreparedSourceCatalog {
 	t.Helper()
 	tables := make([]string, 0, len(before))
@@ -692,9 +626,6 @@ func r4PreparedArchRememberWrites(t *testing.T, obs *r4Observation, s *r4Prepare
 	return after
 }
 
-// r4PreparedArchRememberCopies remembers, as the source of each named payload member of the one
-// event where selects, the column of the table row selectors picks that the member copies, as
-// catalog holds that row (r4PreparedArchCopySources).
 func r4PreparedArchRememberCopies(t *testing.T, obs *r4Observation, s *r4PreparedStack, where string, arg any, catalog r4PreparedSourceCatalog, table string, selectors map[string]any, newest string, members map[string]string) {
 	t.Helper()
 	var id, seq int64
@@ -711,11 +642,6 @@ func r4PreparedArchRememberCopies(t *testing.T, obs *r4Observation, s *r4Prepare
 	}
 }
 
-// r4PreparedArchCopySources answers, for each named payload member of the event of sequence seq,
-// the source of the column of row the member copies. Where newest names the row's column that
-// holds its owner's newest event sequence (events.Broker's append sets issues.last_seq with every
-// event), the row must stand at seq: one a later event's write reached may no longer hold what the
-// event copied, so it is no source of the copy.
 func r4PreparedArchCopySources(catalog r4PreparedSourceCatalog, table string, row map[string]any, newest string, seq int64, members map[string]string) (map[string]r4PreparedSource, error) {
 	source := r4PreparedArchRowSource(catalog, table, row)
 	if source == "" {
@@ -731,9 +657,6 @@ func r4PreparedArchCopySources(catalog r4PreparedSourceCatalog, table string, ro
 	return sources, nil
 }
 
-// r4PreparedArchRememberSource remembers source at path, where the binder's catalog places none.
-// A stored time binds only through the watched operation that wrote it; a path the catalog
-// already placed elsewhere keeps its own source, and is refused.
 func r4PreparedArchRememberSource(t *testing.T, obs *r4Observation, path string, source r4PreparedSource) {
 	t.Helper()
 	if _, written := r4PreparedWriteOf(obs, source); source.Clock && !written {
@@ -746,13 +669,6 @@ func r4PreparedArchRememberSource(t *testing.T, obs *r4Observation, path string,
 	}
 }
 
-// r4PreparedArchRememberReferenceSources remembers the stored column behind each time of the
-// reference read that the binder's catalog places on no row: a comment node's made_at is its
-// row's created_at, and so is the changed_at of a comment never edited (refs' loadCommentNodes and
-// setMadeAndChanged); a component node's times are its component_facts row's
-// (refs.loadComponentNodes); a comment block's are its comment_blocks row's (refs'
-// itemBlockNodes); and a mention edge held by that block takes its comment_block_refs row's
-// created_at (refs.Edges' arm over the item's block links).
 func r4PreparedArchRememberReferenceSources(t *testing.T, obs *r4Observation, s *r4PreparedStack) {
 	t.Helper()
 	catalog := r4PreparedArchCatalog(t, s, "comments", "comment_blocks", "comment_block_refs", "component_facts")
@@ -804,10 +720,6 @@ func r4PreparedArchRememberReferenceSources(t *testing.T, obs *r4Observation, s 
 	}
 }
 
-// r4PreparedArchTitleView is B's observation as H's contract expects it where only the facts
-// predicate's input differs: H judges a change on the prepared digest, so a facts row B left at
-// its seed because B's raw digest equalled the seeded raw one takes H's change-time update, and a
-// row B moved because a title changed only from a lone CR to LF stays where H leaves it.
 func r4PreparedArchTitleView(name string, base *r4Observation) *r4Observation {
 	view := *base
 	view.Tables = map[string][]r4TableRow{}
@@ -832,22 +744,8 @@ func r4PreparedArchTitleView(name string, base *r4Observation) *r4Observation {
 	return &view
 }
 
-// r4PreparedArchTitleEngineKey is the engine component's row key in components and in
-// component_facts, as a window names a changed row.
 const r4PreparedArchTitleEngineKey = "project_key=" + r4PreparedArchTitleProject + ",id=engine"
 
-// r4PreparedArchTitleWindowView sets view's windows, B's observation (r4PreparedArchTitleView), as
-// H's contract expects them where only the facts predicate's input differs, from factsFound,
-// component_facts as each of B's syncs found it. H judges a change on the digest of the component
-// it stores, its title prepared (architecture/importer.go displayLineFeeds, applied at :687 at H),
-// where B digests the title as parsed (componentDigest; recordComponentFacts at :782 at B d00d0711
-// and :776 at H). So in raw-digest the engine's facts row that B's first sync left at its seed,
-// because B's digest equalled the seeded one, takes H's change-time update: B's own digest, and
-// as its changed_at the moment of the sync's import transaction, which each facts row that
-// transaction made holds as made_at (the insert's now(), :879 at B and :872 at H). And in
-// cr-lf-equivalent, the update B's second sync made to that row because the engine's title changed
-// only from a lone CR to LF, each digest B's own, is one H never makes. Any other row stays as B
-// observed it, and a row that is not exactly such a case stays too, for the comparison to judge.
 func r4PreparedArchTitleWindowView(name string, view *r4Observation, factsFound map[string]r4PreparedSourceCatalog) error {
 	answerName := map[string]string{"raw-digest": "sync-1", "cr-lf-equivalent": "sync-2"}[name]
 	if answerName == "" {
@@ -935,8 +833,6 @@ func r4PreparedArchTitleWindowView(name string, view *r4Observation, factsFound 
 	return nil
 }
 
-// r4PreparedWindowImage is the image (before or after) of the row keyed key of table that obs's
-// answer's window changed, nil where it changed no such row or the row has no such image.
 func r4PreparedWindowImage(obs *r4Observation, answer, table, key, image string) map[string]any {
 	effects := obs.Answers[answer].RequestEffects
 	if effects == nil {
@@ -951,11 +847,6 @@ func r4PreparedWindowImage(obs *r4Observation, answer, table, key, image string)
 	return nil
 }
 
-// r4PreparedStoredComponentDigest is componentDigest (architecture/importer.go:874 at W 6cece6d2,
-// :909 at B d00d0711 and :902 at H, the same function at all three) of a component as its stored
-// row holds it, the component each build digests as it stores it. The case's notes give no
-// component a parent, an external flag or a dependency, so a row that holds one is no component of
-// the case.
 func r4PreparedStoredComponentDigest(component map[string]any) (string, error) {
 	title, titled := component["title"].(string)
 	prose, prosed := component["prose"].(string)
@@ -982,9 +873,6 @@ func r4PreparedStoredComponentDigest(component map[string]any) (string, error) {
 	return r4PreparedComponentDigest(title, prose, paths), nil
 }
 
-// r4PreparedArchTitleSources is each title B's components rows held: as the case read them at its
-// end, and in each image of each row a window changed, since a later sync replaces a title an
-// earlier window stored.
 func r4PreparedArchTitleSources(obs *r4Observation) []string {
 	seen := map[string]bool{}
 	add := func(columns map[string]any) {
@@ -1010,12 +898,6 @@ func r4PreparedArchTitleSources(obs *r4Observation) []string {
 	return slices.Sorted(maps.Keys(seen))
 }
 
-// r4PreparedArchTitleDigestPermissions permits each component_facts digest in a window of b, B's
-// observation as H's contract expects it, whose component's image in the same window holds a
-// title with a lone CR (a P13 copy, whose digest each build takes over the title it stores) to
-// differ, at that window's row alone: each side's digest must be the digest of that side's own
-// component image in the same window and image (r4PreparedStoredComponentDigest), so a digest
-// that matches neither recomputation, or only the other side's, fails.
 func r4PreparedArchTitleDigestPermissions(b, h *r4Observation) []r4TablePermission {
 	var out []r4TablePermission
 	for _, answer := range slices.Sorted(maps.Keys(b.Answers)) {
@@ -1069,21 +951,14 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	mergedAt := r4PreparedDeliveryTo.Add(-time.Hour)
 	engine := r4PreparedArchTitleComponents()[0]
 
-	// run answers each write's own appended event ids beside the observation, which the
-	// compatibility list's WB-1 holds B's write_recipients to (identifierWToBFixture), and
-	// component_facts as each sync found it (r4PreparedArchTitleWindowView).
 	run := func(role r4PreparedRole) (*r4Observation, string, map[string][]int64, map[string]r4PreparedSourceCatalog) {
 		obs := r4PreparedNewObservation(role.Name)
 		factsFound := map[string]r4PreparedSourceCatalog{}
 		gh.setRepo(r4PreparedArchTitleRepo, &r4PreparedArchRepo{
 			commit: idRefGitHubCommit, treeSHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", files: r4PreparedArchTitleFiles(""),
 		})
-		// A listener answers the interests read that names the sync event's audience; without one
-		// write_recipients reads unknown (api/write_recipients.go, writeRecipients).
 		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Label: "archtitle-" + name, Listener: true})
 		defer s.stop(t)
-		// The syncs answer this row, and only its insert writes created_at (architecture's
-		// SourceColumns; the importer's updates set last_sync_at and the last_* columns).
 		sources := r4PreparedArchCatalog(t, s, "architecture_sources")
 		seeded := identifierTimeWindow{Start: time.Now()}
 		r4PreparedSeedArchSource(t, s, r4PreparedArchTitleProject, r4PreparedArchTitleRepo, nil)
@@ -1110,8 +985,6 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		s.quiesce(t, role.Name+" before the first sync")
 		lastEvent := r4PreparedLastEventID(t, s)
 		answerEvents := map[string][]int64{}
-		// A sync's import stamps component_facts in its own transaction (architecture's
-		// recordComponentFacts), inside the request.
 		facts := r4PreparedArchWatch{table: "component_facts", selectors: map[string]any{"project_key": r4PreparedArchTitleProject}, columns: []string{"made_at", "changed_at"}}
 		factsBefore := r4PreparedArchCatalog(t, s, "component_facts")
 		factsFound["sync-1"] = factsBefore
@@ -1164,7 +1037,6 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		r4PreparedObserveArchModel(t, obs, s, lastEvent, firstSync, secondStep)
 		r4PreparedEvidence(t, []string{"D22", "D38"}, fmt.Sprintf("role=%s case=%s events=%d", role.Name, name, len(obs.Tables["events"])), "head="+r4PreparedShape(head))
 		if name == "exact-paths" && role.Name == roles.Head.Name {
-			// The scan reads H's whole output, its shutdown included.
 			s.stop(t)
 			r4NativeAssertNoLeakOnH(t, "architecture-title/exact-paths/logs", nil, nil, strings.Split(s.Process.Output.String(), "\n"), r4PreparedArchTitlePathTokens(), nil)
 		}
@@ -1242,12 +1114,10 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 		}
 	}
 
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left, leftFacts, recipientEvents := bObs, bFacts, bEvents
 	if left == nil {
 		left, leftFacts, recipientEvents = wObs, wFacts, hEvents
 	}
-	// The rehearsal head judges a change on B's raw digest, so B's facts rows stand as B left them.
 	baseline := left
 	if !raw {
 		baseline = r4PreparedArchTitleView(name, left)
@@ -1279,10 +1149,6 @@ func r4PreparedArchTitle(t *testing.T, h *identifierRefusalsHarness, name string
 	r4PreparedCompareWitnessedFor(t, h, "architecture-title/"+name, wObs, bObs, baseline, hObs, wToB, bToH)
 }
 
-// r4PreparedArchTitleWToB is case name's W-to-B list configuration: each sync's write_recipients
-// follow its prediction (r4PreparedArchTitlePredictions), and the delivery issue's create, which no
-// window holds, names, by answer, the issue.created events created holds and nobody
-// (r4PreparedSeedDeliveryIssue).
 func r4PreparedArchTitleWToB(name string, created map[string][]int64) r4ComparisonConfig {
 	recipients := map[string]expectedWriteRecipients{}
 	for answer, ids := range created {
@@ -1294,11 +1160,6 @@ func r4PreparedArchTitleWToB(name string, created map[string][]int64) r4Comparis
 	})
 }
 
-// r4PreparedArchTitlePredictions is, by sync answer, the write_recipients case name's syncs make B
-// name. The first sync imports the source and appends one architecture.synced event; a second sync
-// appends another where it brings a tree the import has not seen (reprojection, cr-lf-equivalent),
-// and none where the commit or the tree is the one already imported (same-commit, same-tree). A
-// project's event reaches no session.
 func r4PreparedArchTitlePredictions(name string) map[string]identifierWToBPrediction {
 	synced := wtobPredictEvents(wtobPredictedEventOf("architecture.synced"))
 	predicted := map[string]identifierWToBPrediction{"sync-1": synced}
@@ -1496,7 +1357,6 @@ func TestPreparedArchTitleSyncsReachTheListWithTheirRequest(t *testing.T) {
 		cfg.Mode = compareWToB
 		return identifierWToBObservationCaseOf(cfg, *w, *b)
 	}
-	// listed reports the answer's keyed-answer table row and whether the list gives it WB-1.
 	listed := func(t *testing.T, c identifierWToBObservationCase, name string) (identifierWToBCase, bool) {
 		t.Helper()
 		answer, ok := identifierWToBObservationAnswer(c, name)

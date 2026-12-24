@@ -22,6 +22,12 @@ beforeAll(() => {
   legionSkills.push(...readdirSync(legion).sort());
 });
 
+test("the packages ship their own skills, not the personal sdd skill", () => {
+  expect(envoySkills).toContain("using-dispatch");
+  expect(legionSkills).toContain("legion-fast-feedback");
+  expect([...envoySkills, ...legionSkills]).not.toContain("sdd");
+});
+
 test("the two partitions together are every skill directory", () => {
   expect([...envoySkills, ...legionSkills].sort()).toEqual(skillDirectories);
 });

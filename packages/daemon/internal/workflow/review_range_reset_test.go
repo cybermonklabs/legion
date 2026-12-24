@@ -46,17 +46,6 @@ func mergeStateUnknown(t *testing.T, apply func(string, intake.Fact) intake.Resu
 		Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateUnknown})
 }
 
-// A review the reviewer's own session submitted before its tree's re-admission is a review of the
-// round the re-admission ended, however late it is applied, and it moves no commit
-// (record.PhaseRow.ReviewedHead): only a review of the round that stands does, so the first review
-// of the new generation reads the whole change. Here round 2's reviewer approves the pull
-// request's head, the re-admission clears the tree before the approval is applied, and the
-// approval is applied after the clear and before the promotion starts the reviewer, while the
-// reviewer's run holds no entry's task (record.Store.ClearTreeGeneration). The approval names the
-// session on the reviewer's claim and the head the pull request still stands at, and GitHub is
-// still computing the merge state of that head, as in the review's finding: the approval waits on
-// GitHub's answer and keeps the issue in reviewing, so the promotion starts the reviewer on the
-// resume task of that phase, and that task names no commit.
 func TestAReviewFromBeforeAReadmissionAppliedBeforeThePromotionMovesNoCommit(t *testing.T) {
 	t.Parallel()
 	pool, engine, apply := reviewedChild(t)
@@ -81,15 +70,6 @@ func TestAReviewFromBeforeAReadmissionAppliedBeforeThePromotionMovesNoCommit(t *
 	}
 }
 
-// The same review applied after the promotion started the reviewer moves no commit either: the
-// daemon recorded it at the entry the re-admission ended (record.SubmittedReview.Entry), and the
-// promotion raised the next one, so the review is of the round before it. A review the reviewer's
-// claim submitted at the promoted entry is a review of the round that stands and records its head,
-// though GitHub gives it the very moment the daemon raised that entry at: no time is compared, so a
-// review the daemon's clock would put at or before its entry still moves the commit. A person's
-// request for changes then ends the promoted round (it decides the round and moves no commit), and
-// the next round's task names the commit the row holds: none after the late review, the head
-// after the control.
 func TestAReviewFromBeforeAReadmissionAppliedAfterThePromotionMovesNoCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -143,14 +123,6 @@ func TestAReviewFromBeforeAReadmissionAppliedAfterThePromotionMovesNoCommit(t *t
 	}
 }
 
-// A carried hand-over keeps its rows (admit's readmit returns before the clear), and its
-// promotion raises the reviewer's entry in the middle of the round that stands. A review
-// submitted at the entry before the promotion moves no commit, whatever time GitHub gives it: the
-// commit stays where the round before left it, and the next round reads more, which is the safe
-// side. A review submitted at the promotion's entry records its head, though GitHub times it
-// before the daemon raised that entry. Two promotions in a row write the same task text, and a
-// review of the first, applied after the second, moves nothing: only the recorded entry tells the
-// two entries apart. Round 2 here stands at headTwo, and the commit round 1 read is headOne.
 func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -202,15 +174,6 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 	}
 }
 
-// Only the reviewer's own deciding review submitted at the entry that stands moves the commit, in
-// either deciding state, and each review of the reviewer's own that decides the round and moves
-// nothing says why in one log line: the run holds no entry's task, its claim served no entry when
-// it submitted it, or it was submitted at another entry than the run's. Round 2 here stands at
-// headTwo, the commit round 1 read is headOne, and each review is at headTwo. Round 1's entry is
-// an older entry of the same issue generation. A review-App review another claim submitted at the
-// entry that stands decides nothing and moves nothing, and logs no such line, since it is not the
-// reviewer's. Each review is the review App's as production delivers it: the daemon never reads
-// write access for the review App's login (daemon's reviewerCanWrite), so AuthorCanWrite is false.
 func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 	t.Parallel()
 	const why = "workflow: the reviewer's own review moves no reviewed commit: "

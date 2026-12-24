@@ -1,26 +1,3 @@
-// scripts/e2e/lib/owner-tree-tests.ts: the owner tree step of a rehearsal. It runs the pinned
-// owner tree tests (packages/envoy/cmd/dispatch/testdata/identifier-refusals/owner-tree-tests.json)
-// on B's tree and on one other tree, each with IDENTIFIER_TREE_DUMP_DIR, once it has copied the
-// list's files from the head checkout into both, and judges the two sets of dumps with
-// TestIdentifierTreeDumpsCompareBToH from the head: by H's rule where the other tree is H's, and by
-// the rehearsal's where it is the tree a rehearsal image is built from. A pinned test that does not
-// build, does not run, skips, runs no subtest its selector names, or leaves no dump on either tree
-// fails naming it; so does a test of H's tree that fails, and a case of the list's items none of
-// whose subtests ended. Each run takes two controls: the tree's run of the first pinned test with
-// that test taken out of its file must fail naming it, and the judge must fail naming the test
-// whose dump the control changed (on H's side a stand-in's answer status, on a rehearsal's side a
-// lone CR written as a line feed).
-//
-// dispatch-identifier-refusals-recovery.sh's rehearse runs it in the harness container on the
-// image's source tree; a run on H's own tree from source claims no image execution and says so in
-// its label. It writes <out>/owner-tree-result.json, which binds every result to both trees'
-// commits and to the commit and SHA-256 of each copied file, prints one line per result, and exits
-// 0, or 1 naming each problem.
-//
-//   bun scripts/e2e/lib/owner-tree-tests.ts --head <dir> --head-commit <40 hex> --b <dir>
-//     --b-commit <40 hex> --tree <dir> --tree-commit <40 hex> --side h|rehearsal
-//     [--history <rehearsal history.json>] --label <text> --out <dir>
-//   with LEGION_TEST_PG_DSN naming the Postgres server the tests make their databases on.
 
 import { createHash } from "node:crypto";
 import {
@@ -53,9 +30,6 @@ export type Outcome = {
   subtests: number;
 };
 
-// testOutcome reads `go test -v` output of one pinned test's run: whether its package built,
-// whether the test itself ran and passed, each SKIP line under it, and how many of its subtests
-// ended.
 export function testOutcome(log: string, test: string): Outcome {
   const name = escapeRegExp(test);
   const ended = new RegExp(`^--- (PASS|FAIL): ${name} \\(`, "m").exec(log);
@@ -72,7 +46,6 @@ export function testOutcome(log: string, test: string): Outcome {
   };
 }
 
-// testProblems names each way one pinned test's run on a tree fails the step.
 export function testProblems(
   tree: string,
   entry: ListTest,
@@ -93,8 +66,6 @@ export function testProblems(
   return problems;
 }
 
-// itemProblems names each case mapped to the pinned test whose subtests, as its item says, include
-// none that ended in the test's run on a tree.
 export function itemProblems(
   tree: string,
   items: ListItem[],
@@ -115,8 +86,6 @@ export function itemProblems(
     );
 }
 
-// convertFirstLoneCR writes the first lone CR of a JSON text's strings, a \r escape that no \n
-// escape follows, as a \n escape; a \\r is a backslash and an r, and stays.
 export function convertFirstLoneCR(text: string): string | undefined {
   for (let i = text.indexOf("\\r"); i >= 0; i = text.indexOf("\\r", i + 1)) {
     let backslashes = 0;
@@ -128,8 +97,6 @@ export function convertFirstLoneCR(text: string): string | undefined {
   return undefined;
 }
 
-// changeFirstStatus gives the first exchange of a requests dump that holds an answer status
-// another status.
 export function changeFirstStatus(text: string): string | undefined {
   const match = /"status":(\d{3})/.exec(text);
   if (!match) return undefined;
@@ -206,7 +173,6 @@ function parseArgs(argv: string[]): Args {
     throw new Error("owner-tree-tests: --side rehearsal needs --history");
   if (args.side === "h" && args.history)
     throw new Error("owner-tree-tests: --history goes with --side rehearsal alone");
-  // The judge runs in the head's module, so every path it reads must hold from any directory.
   for (const key of ["head", "b", "tree", "out", "history"] as const) {
     if (args[key]) args[key] = resolve(args[key] as string);
   }
@@ -227,8 +193,6 @@ function goTest(
   return { code: run.exitCode ?? 1, log: `${run.stdout.toString()}${run.stderr.toString()}` };
 }
 
-// bound is how a tree is held to its commit: its git checkout's HEAD, or the harness's fetch of the
-// commit's archive, whose digest the evidence's source-archives.sha256 holds.
 function bound(dir: string, commit: string, problems: string[], what: string): string {
   if (!existsSync(join(dir, ".git"))) return "the harness's fetch of the commit's archive";
   const head = Bun.spawnSync(["git", "-C", dir, "rev-parse", "HEAD"]).stdout.toString().trim();
@@ -266,7 +230,6 @@ if (import.meta.main) {
     }
   }
 
-  // The same copies go into both trees: the head's bytes, checked after the copy.
   const headReal = realpathSync(args.head);
   const copied = list.copied.map((file) => {
     const bytes = readFileSync(join(args.head, file));
@@ -366,7 +329,6 @@ if (import.meta.main) {
     .filter((l) => /tree-(compare|rehearsal) |^\s*--- (PASS|FAIL)/.test(l)))
     say(`judge: ${line.trim()}`);
 
-  // Control: the first pinned test taken out of its file in the tree under test must fail by name.
   const first = list.tests[0];
   const declaring = list.copied.find(
     (file) =>
@@ -419,7 +381,6 @@ if (import.meta.main) {
       problems.push(`the missing-test control did not restore ${declaring}`);
   }
 
-  // Control: a dump of the tree's that differs must fail the judge, naming its test.
   const controlDumps = join(args.out, "control-dump");
   cpSync(join(args.out, "dumps", args.side), controlDumps, { recursive: true });
   const suffix = args.side === "h" ? ".requests.json" : ".tables.json";

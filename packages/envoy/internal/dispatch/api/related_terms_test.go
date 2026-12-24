@@ -66,8 +66,6 @@ func addIssueComment(t *testing.T, handler http.Handler, issueKey, body string) 
 	}
 }
 
-// A 10,000-word spec offers far more distinctive words than the keyword query may OR together;
-// the picker keeps relatedTermLimit of them.
 func TestRelatedTermsCapAt25(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -91,9 +89,6 @@ func TestRelatedTermsCapAt25(t *testing.T) {
 	}
 }
 
-// A word in more than a tenth of the project's items, where a tenth is past relatedCommonFloor,
-// is what made the old query match thousands of rows; the picker leaves it out and keeps the rare
-// words beside it.
 func TestRelatedTermsDropAWordInMoreThanATenthOfTheProject(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -122,8 +117,6 @@ func TestRelatedTermsDropAWordInMoreThanATenthOfTheProject(t *testing.T) {
 	}
 }
 
-// Numbers, versions, dates and hashes match nothing related, so the picker never chooses them,
-// even where they are the rarest lexemes of the text.
 func TestRelatedTermsDropNumbersAndHexRuns(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -143,9 +136,6 @@ func TestRelatedTermsDropNumbersAndHexRuns(t *testing.T) {
 	}
 }
 
-// The source's own items count toward no df: a word only the source holds, which the statistics
-// counted on its issue, its spec and its comment, is never picked, while it is for a check with
-// nothing excluded.
 func TestRelatedTermsLeaveOutAWordOnlyTheExcludedSourceHolds(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -165,8 +155,6 @@ func TestRelatedTermsLeaveOutAWordOnlyTheExcludedSourceHolds(t *testing.T) {
 	}
 }
 
-// A lexeme written since the last refresh has no statistics row; the picker probes it live,
-// leaving out the excluded source's items, and a hit counts as df 1.
 func TestRelatedTermsProbeLexemesWrittenSinceTheRefresh(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -196,7 +184,6 @@ func TestRelatedTermsProbeLexemesWrittenSinceTheRefresh(t *testing.T) {
 	}
 }
 
-// A project with no statistics is picked in probe mode, and the pick starts its refresh.
 func TestRelatedTermsProbeAProjectWithNoStatisticsAndStartItsRefresh(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -226,8 +213,6 @@ func TestRelatedTermsProbeAProjectWithNoStatisticsAndStartItsRefresh(t *testing.
 	}
 }
 
-// The pick leaves out a term whose df would take the summed df past relatedMatchBudget, which
-// bounds the rows the keyword query matches.
 // If this test fails because it is brittle, delete it.
 func TestRelatedTermsHoldToTheMatchBudget(t *testing.T) {
 	t.Parallel()
@@ -272,9 +257,6 @@ func summedDF(picked relatedTerms) int {
 	return sum
 }
 
-// A word the budget has no room for is skipped, not the end of the pick: two mid-df words a text
-// repeats outrank two rare words it names once, and once the first is chosen the second would pass
-// the budget, yet the rare words scored below it still fit and are chosen.
 func TestRelatedTermsSkipAWordPastTheMatchBudgetAndKeepTheRarerOnes(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -291,9 +273,6 @@ func TestRelatedTermsSkipAWordPastTheMatchBudgetAndKeepTheRarerOnes(t *testing.T
 	}
 }
 
-// In a project where a tenth of the items is past the budget, one allowed word can pass it alone;
-// scoring first, it is skipped and the rare words are still chosen, where stopping at it chose
-// nothing.
 func TestRelatedTermsSkipASingleWordPastTheMatchBudget(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -307,7 +286,6 @@ func TestRelatedTermsSkipASingleWordPastTheMatchBudget(t *testing.T) {
 	}
 }
 
-// The refresh reads each document at its latest version only, as search does, and counts it once.
 func TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := relatedTermsServer(t)
@@ -354,8 +332,6 @@ func TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion(t *testing.T) 
 	}
 }
 
-// The pick's tsquery is cast as it stands (relatedQOpener) and, through search's own keyword
-// body, finds the items holding the chosen words and none holding only words it left out.
 func TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -392,9 +368,6 @@ func TestRelatedTermsQueryCastsAndMatchesTheItemsHoldingTheChosenWords(t *testin
 	}
 }
 
-// A term is written as the title spells it, and as its lexeme where only the spec holds it: the
-// spec's words are never mapped, which is what keeps a 10,000-word spec's pick fast. The title
-// chooses no term: the same text picks the same lexemes with no title at all.
 func TestRelatedTermsSurfacesComeFromTheTitleAlone(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)
@@ -424,8 +397,6 @@ func TestRelatedTermsSurfacesComeFromTheTitleAlone(t *testing.T) {
 	}
 }
 
-// A text with no lexeme, blank or stopwords alone, says so, so the check can answer that it made
-// no search.
 func TestRelatedTermsSayATextHoldsNoLexeme(t *testing.T) {
 	t.Parallel()
 	handler, _, srv := relatedTermsServer(t)
@@ -438,13 +409,6 @@ func TestRelatedTermsSayATextHoldsNoLexeme(t *testing.T) {
 	}
 }
 
-// The picker tokenizes a text as a document version's vector is built: the ask blocks removed,
-// then search_text, both through search_document_text. Underscore runs either side of an ask block
-// written inline join once the block is removed, and search_text then breaks the joined run after
-// its sixteenth segment as it breaks any other: the stored vector holds the run's sixteen words and
-// the host name after them, and no host name of the whole run, and the picker reads the same.
-// Applied in the other order, search_text left the joined run whole and handed the parser a run
-// nothing had broken.
 func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T) {
 	t.Parallel()
 	handler, database, srv := relatedTermsServer(t)

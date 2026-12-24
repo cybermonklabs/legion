@@ -45,8 +45,6 @@ func init() {
 	})
 }
 
-// famClientAttemptRecord is one upload attempt the CLI sent through the proxy. key is the raw
-// Idempotency-Key, kept unexported so no failure message or log line prints it.
 type famClientAttemptRecord struct {
 	TargetRole       string
 	Method           string
@@ -71,12 +69,10 @@ type famClientAttemptRecord struct {
 	key              string
 }
 
-// answer is the answer the attempt's target gave, as the proxy recorded it.
 func (rec famClientAttemptRecord) answer() httpAnswer {
 	return httpAnswer{status: rec.Status, header: rec.Header, body: rec.Answer}
 }
 
-// sent is the request the client sent in the attempt, as the proxy recorded it.
 func (rec famClientAttemptRecord) sent() identifierBuiltRequest {
 	path := rec.Path
 	if rec.Query != "" {
@@ -85,12 +81,6 @@ func (rec famClientAttemptRecord) sent() identifierBuiltRequest {
 	return identifierBuiltRequest{Method: rec.Method, Path: path, Body: string(rec.RawBody), Headers: http.Header{"Content-Type": {rec.ContentType}}}
 }
 
-// famClientStep routes one upload attempt. A Gate holds the attempt until the test opens it and
-// sends it to the stack it opens with; an attempt its client gives up on first is recorded and
-// never forwarded. Detach forwards on a context of its own and hangs up on the client once Held
-// returns, a transport fault while the target still runs the write; the target's answer is
-// recorded when it arrives. Hooks run on the proxy's goroutines, so a test hands them a
-// famClientHandoff and makes its checks on its own goroutine.
 type famClientStep struct {
 	Target        *identifierRoleStack
 	Gate          *famClientGate
@@ -226,8 +216,6 @@ func famClientStartProxy(t *testing.T, defaultTarget *identifierRoleStack, uploa
 		}
 		famClientWriteAnswer(w, ans)
 	}))
-	// Cleanups run last-registered first: quit unblocks a handler parked in a gate or a hook, so
-	// the server's Close, which waits for every handler, can return after a failed test.
 	t.Cleanup(p.server.Close)
 	t.Cleanup(func() { close(p.quit) })
 	return p
@@ -273,8 +261,6 @@ func (p *famClientProxy) settle(idx int, rec famClientAttemptRecord) {
 	close(p.settled[idx])
 }
 
-// call runs a hook, and gives up waiting once the test has ended, so a hook a failed test never
-// released cannot hold the server's Close.
 func (p *famClientProxy) call(hook func(famClientAttemptRecord), rec famClientAttemptRecord) bool {
 	if hook == nil {
 		return true
@@ -298,7 +284,6 @@ func (p *famClientProxy) setDefaultTarget(target *identifierRoleStack) {
 	p.defaultTarget = target
 }
 
-// settledAttempt waits for upload attempt i (from 0) to arrive and settle: answered, or given up.
 func (p *famClientProxy) settledAttempt(t *testing.T, i int) famClientAttemptRecord {
 	t.Helper()
 	settled := testwait.Until(t, fmt.Sprintf("upload attempt %d to reach the proxy", i+1), func() (<-chan struct{}, bool) {
@@ -321,9 +306,6 @@ func (p *famClientProxy) recordedAttempts() []famClientAttemptRecord {
 	return slices.Clone(p.attempts)
 }
 
-// famClientForward sends a client's request on to target as the client sent it, and records what
-// it presents in the ledger the windows judge token rows by (identifierRecordPresentation), as a
-// direct send does: a token the client sends through the proxy is one a request presented.
 func famClientForward(ctx context.Context, client *http.Client, target *identifierRoleStack, method, uri string, header http.Header, body []byte) (famClientAnswer, error) {
 	outReq, err := http.NewRequestWithContext(ctx, method, target.Process.url(uri), bytes.NewReader(body))
 	if err != nil {
@@ -413,8 +395,6 @@ type famClientCLIRun struct {
 	Err      error
 }
 
-// famClientStartCLI starts the real dispatch command and answers its run once it exits; within
-// bounds it, and the test's end stops it.
 func famClientStartCLI(t *testing.T, within time.Duration, cliPath, serverURL, token string, args ...string) <-chan famClientCLIRun {
 	t.Helper()
 	bun, err := hosttool.Path("bun")
@@ -464,12 +444,6 @@ func famClientRunCLI(t *testing.T, cliPath, serverURL, token string, args ...str
 	return run
 }
 
-// famClientRunCLIHeld runs the dispatch command and takes the snapshot of tables on stack while
-// held, the BeforeForward hook of the upload's proxy step, holds the upload. The command first
-// sends its own keyed POST /api/v1/markdown/round-trip, whose request_keys row the keyed layer
-// settles before it delivers the answer, and only then the upload, so the snapshot brackets the
-// upload alone. A caller settles stack first: the command cuts an attempt silent for 20s
-// (DISPATCH_WRITE_RETRY.silenceMs) and sends it again.
 func famClientRunCLIHeld(t *testing.T, label string, held *famClientHandoff, stack *identifierRoleStack, tables []string, cliPath, serverURL, token string, args ...string) (identifierEffectSnapshot, famClientCLIRun) {
 	t.Helper()
 	cliDone := famClientStartCLI(t, 90*time.Second, cliPath, serverURL, token, args...)
@@ -492,12 +466,8 @@ func famClientRunCLIHeld(t *testing.T, label string, held *famClientHandoff, sta
 	return before, run
 }
 
-// famClientServiceUnsettledRe matches DispatchWriteUnsettledError when its last error is a
-// DispatchServiceError (such as an enforcing pre-claim 400 refusal with no Idempotency-Key echo).
 var famClientServiceUnsettledRe = regexp.MustCompile(`^([A-Z][A-Z0-9_]+): (.+) \(the last of (\d+) attempts\), and an earlier attempt of the write may have reached Dispatch, so it may or may not have taken effect\.`)
 
-// famClientUnsettledKeyRe matches the advice DispatchWriteUnsettledError prints only when the
-// write carried an Idempotency-Key (its key field is set), so it shows the error kept the key.
 var famClientUnsettledKeyRe = regexp.MustCompile(`may or may not have taken effect\. Dispatch finishes an attempt it received whatever this command does, so read the write back before you send it again: a new command sends it under a new key\.`)
 
 type famClientParsedOutcome struct {
@@ -555,8 +525,6 @@ func famClientParseOutcome(stdout, stderr []byte, exitCode int) (famClientParsed
 	return out, nil
 }
 
-// famClientOutcome parses the CLI's printed outcome and logs it by digest, exit status and error
-// class, never by value.
 func famClientOutcome(t *testing.T, label string, run famClientCLIRun) (famClientParsedOutcome, error) {
 	t.Helper()
 	out, err := famClientParseOutcome(run.Stdout, run.Stderr, run.ExitCode)
@@ -566,8 +534,6 @@ func famClientOutcome(t *testing.T, label string, run famClientCLIRun) (famClien
 	return out, err
 }
 
-// famClientCheckNoLeak scans the enforcing answer the proxy recorded, the stack's log lines since
-// beforeLog, and the CLI's printed output for either side token.
 func famClientCheckNoLeak(t *testing.T, label string, stack *identifierRoleStack, beforeLog int, rec famClientAttemptRecord, run famClientCLIRun, tokens []identifierSideTokenPair) {
 	t.Helper()
 	identifierLeakScan(t, label, rec.sent(), rec.answer(), famClientLogLinesSince(t, label, stack, beforeLog), tokens)
@@ -577,8 +543,6 @@ func famClientCheckNoLeak(t *testing.T, label string, stack *identifierRoleStack
 	}
 }
 
-// famClientLogLinesSince is each Dispatch line stack logged after the first beforeLog bytes of its
-// output.
 func famClientLogLinesSince(t *testing.T, label string, stack *identifierRoleStack, beforeLog int) []string {
 	t.Helper()
 	out := stack.Process.Output.String()
@@ -592,13 +556,6 @@ func famClientLogLinesSince(t *testing.T, label string, stack *identifierRoleSta
 	return parsed.AllLines
 }
 
-// famClientSDKDriverSource is a separately labelled SDK process, not the dispatch command: the
-// unchanged DispatchClient keyed upload (projectArtifact with the caller's key), given through its
-// declared fetchImpl seam an adapter that adds one fixed Dispatch-Going-Run header to every send
-// and records a clone of each answer, and otherwise hands the request to fetch and the response or
-// error back unchanged. No production client sends that header (envoy-client has no sender of
-// GOING_RUN_HEADER; api.GoingCaller has no production builder), so no stock client can reach
-// withinGoingRun's refused-run branch. The two %s are the client's bearer.ts and dispatch-http.ts.
 const famClientSDKDriverSource = `import { bearerCredential } from %s;
 import { DispatchClient } from %s;
 
@@ -651,7 +608,6 @@ type famClientSDK struct {
 	driver string
 }
 
-// famClientSDKCall is one projectArtifact call; the driver reads it from FAM_CLIENT_SDK_CALL.
 type famClientSDKCall struct {
 	URL     string            `json:"url"`
 	Token   string            `json:"token"`
@@ -687,8 +643,6 @@ type famClientSDKRun struct {
 	Observed []famClientSDKAnswer
 }
 
-// famClientWriteSDKDriver writes the driver to a directory of its own and binds it, by digest, to
-// the exact client modules of the tree whose dispatch command cliPath is, and to bun's version.
 func famClientWriteSDKDriver(t *testing.T, cliPath string) famClientSDK {
 	t.Helper()
 	bun, err := hosttool.Path("bun")
@@ -763,7 +717,6 @@ func famClientRunSDK(t *testing.T, sdk famClientSDK, call famClientSDKCall, toke
 	return run
 }
 
-// famClientScrub replaces each side token, so a failure can show a process's own words.
 func famClientScrub(text string, tokens []identifierSideTokenPair) string {
 	for _, tok := range tokens {
 		for _, side := range []string{tok.Left, tok.Right} {
@@ -1071,7 +1024,6 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 			}
 			ans, _, logLines := head.sendBuilt(t, req)
 			identifierLeakScan(t, "upload-clients/v1-query-precedence/explicit-empty-query-name-wins-over-lone-cr-part", req, ans, logLines, tokens)
-			// r.FormValue returns the explicit empty query value first, so the handler refuses blank name (not lone CR).
 			if ans.status != http.StatusBadRequest {
 				t.Fatalf("explicit empty ?name= status=%d, want 400", ans.status)
 			}
@@ -1196,8 +1148,6 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 
 	t.Run("v1-json-stray-closing-bracket", func(t *testing.T) {
 		left, right := fieldRowTokens("v1-stray-bracket")
-		// The clean control's tokens are its own, so the stop scan for the lone-CR label's tokens
-		// matches no label H accepted.
 		cleanLeft, cleanRight := fieldRowTokens("v1-stray-bracket-clean")
 		const cleanProj, badProj = "FUP1", "FUP2"
 		fieldRowEnsureProject(t, head, cleanProj)
@@ -1242,8 +1192,6 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 	head := h.ensureHeadStack(t)
 	var sharedBase *identifierRoleStack
 	if h.Inputs.Mode == idRefModeComplete {
-		// Run a migration-compatible warning-stage B process against H's own DB so mixed-build
-		// lost-answer retries observe the same committed artifact and request_keys rows.
 		sharedBase = h.ensureBaseOn(t, head.DatabaseURL)
 	}
 	cliPath := h.Inputs.Head.DispatchCLI
@@ -1426,8 +1374,6 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 			t.Errorf("%s: attempt 1 role=%s status=%d code=%q keyEchoed=%v, want %s 400 INVALID_ARTIFACT keyEchoed=false",
 				label, attempts[0].TargetRole, attempts[0].Status, attempts[0].Code, attempts[0].KeyEchoed, head.Role)
 		}
-		// The CLI prints the answer of B, the unprotected baseline that stored the name, so only the
-		// head's answer and lines are held to the tokens.
 		identifierLeakScan(t, label, attempts[0].sent(), attempts[0].answer(), famClientLogLinesSince(t, label, head, beforeLog), tokens)
 		if attempts[1].TargetRole != sharedBase.Role || attempts[1].Status != http.StatusCreated || !attempts[1].KeyEchoed {
 			t.Errorf("%s: attempt 2 role=%s status=%d keyEchoed=%v, want %s 201 keyEchoed=true",

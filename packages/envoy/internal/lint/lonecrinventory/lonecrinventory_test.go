@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// at is a diagnostic of api's pass at line of file, a path in api's directory.
 func at(file string, line int, message string) string {
 	return fmt.Sprintf("internal/dispatch/api: internal/dispatch/api/%s:%d: lonecrinventory: %s", file, line, message)
 }

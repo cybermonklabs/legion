@@ -21,8 +21,6 @@ const (
 	workflowSideB = "WFPATHBB"
 )
 
-// workflowAnswers serves the runs listing of every workflow path of acme/widgets with the answer a
-// row sets, so the rows of one test share one fake and change only what it answers.
 type workflowAnswers struct {
 	mu     sync.Mutex
 	answer http.HandlerFunc
@@ -41,8 +39,6 @@ func (a *workflowAnswers) serve(w http.ResponseWriter, r *http.Request) {
 	answer(w, r)
 }
 
-// textNamesTheWorkflowPath reports whether text spells the lone-CR workflow path in any form: its
-// sides, its escaped carriage return or a raw lone carriage return.
 func textNamesTheWorkflowPath(text string) bool {
 	return strings.Contains(text, workflowSideA) || strings.Contains(text, workflowSideB) ||
 		strings.Contains(text, "%0D") || lonecr.HoldsALoneCR(text)
@@ -69,7 +65,7 @@ func TestAWorkflowPathWithALoneCRStaysOutOfFailureOutputs(t *testing.T) {
 	client := fake.newTestClient()
 	reconcile := NewReconcile(pool, client, events.NewBroker(), NewAttributor())
 	until := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
-	scope := "list deploy workflow runs: " + lonecr.LoneCRPathWords + " workflow runs for acme/widgets in ["
+	scope := "list PR-checks workflow runs: " + lonecr.LoneCRPathWords + " workflow runs for acme/widgets in ["
 
 	for _, row := range []struct {
 		name   string
@@ -125,7 +121,7 @@ func TestAWorkflowPathWithALoneCRStaysOutOfFailureOutputs(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			answers.set(row.answer)
 			attemptCtx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
-			err := reconcile.reconcileWorkflow(attemptCtx, "acme", "widgets", "acme/widgets", lonePath, DeliveryRunKindDeploy, Production{}, until)
+			err := reconcile.reconcileChecksWorkflow(attemptCtx, "acme", "widgets", DeliverySettings{DeployRepo: "acme/widgets", PRChecksWorkflowPath: lonePath}, until)
 			if err == nil {
 				t.Fatal("reconcileWorkflow answered no failure")
 			}
@@ -163,12 +159,12 @@ func TestAWorkflowPathWithALoneCRStaysOutOfFailureOutputs(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(body))
 		})
-		err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", ".github/workflows/deploy.yml", DeliveryRunKindDeploy, Production{}, until)
+		err := reconcile.reconcileChecksWorkflow(ctx, "acme", "widgets", DeliverySettings{DeployRepo: "acme/widgets", PRChecksWorkflowPath: ".github/workflows/deploy.yml"}, until)
 		if err == nil {
 			t.Fatal("reconcileWorkflow answered no failure")
 		}
 		text := err.Error()
-		if !strings.HasPrefix(text, "list deploy workflow runs: .github/workflows/deploy.yml workflow runs for acme/widgets in [") ||
+		if !strings.HasPrefix(text, "list PR-checks workflow runs: .github/workflows/deploy.yml workflow runs for acme/widgets in [") ||
 			!strings.HasSuffix(text, `status 404: {"message":"Not`+"\n"+`Found"}`) || strings.Contains(text, lonecr.LoneCRPathWords) {
 			t.Errorf("clean failure = %q, want its scope and GitHub's body with a line feed", text)
 		}
@@ -235,7 +231,7 @@ func TestPermanentJobsReasonKeepsItsOutcome(t *testing.T) {
 			})
 			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
 			until := time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC)
-			if err := reconcile.reconcileWorkflow(ctx, "acme", "widgets", "acme/widgets", ".github/workflows/deploy.yml", DeliveryRunKindDeploy, Production{}, until); err != nil {
+			if err := reconcile.reconcileChecksWorkflow(ctx, "acme", "widgets", DeliverySettings{DeployRepo: "acme/widgets", PRChecksWorkflowPath: ".github/workflows/deploy.yml"}, until); err != nil {
 				t.Fatalf("reconcileWorkflow = %v, want the permanent 404 to fail nothing", err)
 			}
 			var reason *string
@@ -255,18 +251,13 @@ func TestPermanentJobsReasonKeepsItsOutcome(t *testing.T) {
 		})
 	}
 
-	// GitHub's text in a gone pull request's reason is shown as the jobs reason shows it: each lone
-	// carriage return in the body a line feed, one the cut splits from its line feed included, and
-	// every other byte as the fetch's error holds it, so a body with no lone carriage return is
-	// stored as that error's text.
 	t.Run("pull-request-reason-shows-github-text-with-line-feeds", func(t *testing.T) {
 		t.Parallel()
 		const head = "fetch acme/widgets PR #71: pull request not found or gone: status 404: "
 		cut := strings.Repeat("a", 511)
 		for _, row := range []struct {
 			name, body string
-			// stored is what the reason holds after head where it is not the fetch's own text.
-			stored string
+			stored     string
 		}{
 			{"interior", `{"message":"Not` + "\r" + `Found"}`, `{"message":"Not` + "\n" + `Found"}`},
 			{"crlf-split-by-the-cut", cut + "\r\ntail", cut + "\n… (517 bytes)"},

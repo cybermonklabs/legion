@@ -174,10 +174,6 @@ func TestCreateIssueForcedWithNoAnswerRecordsAnEmptyList(t *testing.T) {
 	}
 }
 
-// A create naming a GitHub issue runs no near-copy gate, so a forced one records nothing. A
-// `forced: {past: []}` here would say a check did not answer that was never made, and the weekly
-// count would report it as an override; `near_copy_check` has always been absent on this path,
-// and the two records must agree.
 func TestCreateIssueForcedExternalRecordsNoCheckThatNeverRan(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -207,9 +203,6 @@ func TestCreateIssueForcedExternalRecordsNoCheckThatNeverRan(t *testing.T) {
 	}
 }
 
-// An unforced create the gate could not check is written, not refused, and the filer is told
-// that no near-copy check was made. Refusing it would turn one slow read into a project nobody
-// can write to.
 func TestCreateIssueNudgeIsAbsentWhenTheGateDoesNotAnswer(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})

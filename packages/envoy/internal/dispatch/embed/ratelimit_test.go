@@ -19,9 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// countingEmbedder answers errs in order (one per call, the last repeats once exhausted) and
-// records how many times Embed was called and when each call happened, so a test can assert on
-// both the limiter's pacing and its AIMD adjustment without a real model-service call.
 type countingEmbedder struct {
 	errs  []error
 	calls []time.Time
@@ -44,11 +41,8 @@ func (c *countingEmbedder) Embed(_ context.Context, texts []string, _ InputType)
 	return make([][]float32, len(texts)), nil
 }
 
-// paceStart is where the fake clock of a pacing test stands until the test moves it.
 var paceStart = time.Date(2026, time.November, 5, 3, 0, 0, 0, time.UTC)
 
-// embedOnGoroutine calls limiter.Embed with ctx on a goroutine of its own and answers the channel
-// its error comes on, so the test can read the pace's wait armed on the embedder's clock.
 func embedOnGoroutine(ctx context.Context, limiter *RateLimitedEmbedder) <-chan error {
 	done := make(chan error, 1)
 	go func() {
@@ -58,10 +52,6 @@ func embedOnGoroutine(ctx context.Context, limiter *RateLimitedEmbedder) <-chan 
 	return done
 }
 
-// TestRateLimitedEmbedderPacesSuccessiveCallsAtLeastTheFloorApart: on a fake clock that only the
-// test moves, the first call goes out at once, on the bucket's one token, and each later one
-// arms on the embedder's clock a wait of exactly the interval, rateLimitFloor, after the call
-// before it, and goes out only once the test moves the clock to that wait's end.
 func TestRateLimitedEmbedderPacesSuccessiveCallsAtLeastTheFloorApart(t *testing.T) {
 	inner := &countingEmbedder{}
 	fake := clocktest.New(paceStart)
@@ -90,13 +80,6 @@ func TestRateLimitedEmbedderPacesSuccessiveCallsAtLeastTheFloorApart(t *testing.
 	}
 }
 
-// TestAThrottleDoublesTheNextReservationsWaitOnTheSameClock: with the embedder's clock held, a call
-// that comes back throttled doubles the interval (rateLimitBackoff), and the next call's
-// reservation, read on that same clock, arms on it a wait of the doubled interval: no token
-// arrives while the clock stands, nor a nanosecond short of the wait's end, and the call goes out
-// once the test moves the clock there. Were the change of rate read on another clock than the
-// reservation, the bucket would count the time between the two readings as passed and hand the
-// next call a token at once.
 func TestAThrottleDoublesTheNextReservationsWaitOnTheSameClock(t *testing.T) {
 	t.Parallel()
 	throttle := embedtest.FakeThrottleError{Code: "ThrottlingException"}
@@ -130,13 +113,10 @@ func TestAThrottleDoublesTheNextReservationsWaitOnTheSameClock(t *testing.T) {
 	}
 }
 
-// TestRateLimitedEmbedderRecoversGraduallyAfterSuccess: one untroubled call raises the rate by
-// rateLimitRecoveryStep calls per second (additive increase on the rate, not a fixed cut of the
-// interval), so the interval shortens but stays above the floor.
 func TestRateLimitedEmbedderRecoversGraduallyAfterSuccess(t *testing.T) {
 	inner := &countingEmbedder{}
 	limiter := NewRateLimitedEmbedder(inner, clock.Real())
-	start := rateLimitFloor + time.Second // above rateLimitFloor, as if recovering from backoff
+	start := rateLimitFloor + time.Second
 	limiter.setInterval(start)
 
 	ctx := context.Background()
@@ -149,13 +129,6 @@ func TestRateLimitedEmbedderRecoversGraduallyAfterSuccess(t *testing.T) {
 	}
 }
 
-// TestRateLimitedEmbedderRecoversFromTheCeilingWithinBoundedCalls: nine throttles take the
-// limiter from the floor to the ceiling (0.75 s x 2^9 > 300 s), and at most 32 untroubled calls
-// bring it back to the floor, waiting under 400 s in all (rateLimitRecoveryStep's arithmetic:
-// 32 calls, 393.7 s). Each call waits the interval adjust left before it (burst 1, as
-// TestRateLimitedEmbedderPacesSuccessiveCallsAtLeastTheFloorApart shows), so the row sums
-// Interval() before each adjust, as Embed calls it, rather than sleeping the waits out. Stepping
-// the interval down by a fixed 50 ms took 5,985 calls and about 10 days of waits.
 func TestRateLimitedEmbedderRecoversFromTheCeilingWithinBoundedCalls(t *testing.T) {
 	const (
 		maxCalls = 32
@@ -187,9 +160,6 @@ func TestRateLimitedEmbedderRecoversFromTheCeilingWithinBoundedCalls(t *testing.
 	}
 }
 
-// TestRateLimitedEmbedderStaysAtTheCeilingUnderASustainedThrottle: a storm of throttles halves the
-// rate on each until the interval reaches retry.MaxDelay, then holds it there however long the
-// storm lasts.
 func TestRateLimitedEmbedderStaysAtTheCeilingUnderASustainedThrottle(t *testing.T) {
 	limiter := NewRateLimitedEmbedder(&countingEmbedder{}, clock.Real())
 	throttle := embedtest.FakeThrottleError{Code: "ThrottlingException"}
@@ -201,11 +171,6 @@ func TestRateLimitedEmbedderStaysAtTheCeilingUnderASustainedThrottle(t *testing.
 	}
 }
 
-// TestRateLimitedEmbedderReadsAzuresThrottleOutageAndAnswer: through a real AzureClient, a 429 or
-// a 503 (IsThrottled) halves the rate; a 408 or another 5xx (IsOutage) leaves the pace as it is,
-// since one text Azure fails on every time gives it too (only BackOff, which embedqueue calls on
-// its canary's outage, moves it); and a 400, an answer about the request, counts as untroubled.
-// The error reaches the caller as Azure's.
 func TestRateLimitedEmbedderReadsAzuresThrottleOutageAndAnswer(t *testing.T) {
 	const start = 2 * time.Second
 	for _, tc := range []struct {
@@ -239,9 +204,6 @@ func TestRateLimitedEmbedderReadsAzuresThrottleOutageAndAnswer(t *testing.T) {
 	}
 }
 
-// A call that ran out of time, through a real AzureClient whose HTTP client times out, leaves the
-// pace where it was, as an outage does: Azure did not answer in time, which is no sign it is well.
-// Counted as untroubled, it raised the rate.
 func TestRateLimitedEmbedderLeavesThePaceAfterACallThatRanOutOfTime(t *testing.T) {
 	const start = 2 * time.Second
 	server := hangingServer(t)
@@ -256,8 +218,6 @@ func TestRateLimitedEmbedderLeavesThePaceAfterACallThatRanOutOfTime(t *testing.T
 	}
 }
 
-// TestRateLimitedEmbedderBackOffHalvesTheRate: BackOff doubles the interval as a throttle does,
-// capped at the ceiling.
 func TestRateLimitedEmbedderBackOffHalvesTheRate(t *testing.T) {
 	limiter := NewRateLimitedEmbedder(&countingEmbedder{}, clock.Real())
 	limiter.BackOff()
@@ -271,13 +231,10 @@ func TestRateLimitedEmbedderBackOffHalvesTheRate(t *testing.T) {
 	}
 }
 
-// Untroubled calls at the floor leave the interval there: adjust floors the recovery at
-// rateLimitFloor. The test runs in a synctest bubble, the limiter built inside it, so the four
-// waits of the floor between its five calls, 3s in all, pass on the bubble's clock, in no real time.
 func TestRateLimitedEmbedderNeverRecoversBelowTheFloor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		inner := &countingEmbedder{}
-		limiter := NewRateLimitedEmbedder(inner, clock.Real()) // starts at rateLimitFloor already
+		limiter := NewRateLimitedEmbedder(inner, clock.Real())
 
 		ctx := context.Background()
 		for range 5 {
@@ -291,16 +248,10 @@ func TestRateLimitedEmbedderNeverRecoversBelowTheFloor(t *testing.T) {
 	})
 }
 
-// TestRateLimitedEmbedderStopsWaitingWhenContextEnds: a call whose context ends while it waits out
-// its pace on the embedder's clock, which the test never moves, returns the context's error and
-// calls nothing, and gives its reservation back: the call after it waits the one interval from the
-// call before the cancelled one, not a second interval behind the cancelled one's.
 func TestRateLimitedEmbedderStopsWaitingWhenContextEnds(t *testing.T) {
 	inner := &countingEmbedder{}
 	fake := clocktest.New(paceStart)
 	limiter := NewRateLimitedEmbedder(inner, fake)
-	// The first call takes the bucket's one token, as if a previous call had just happened, so the
-	// next wait is forced to the full interval.
 	if _, err := limiter.Embed(context.Background(), []string{"x"}, InputDocument); err != nil {
 		t.Fatalf("first Embed: %v", err)
 	}

@@ -23,8 +23,6 @@ type commitPair struct {
 	New string `json:"new"`
 }
 
-// reachInput is what reach reads: the two pairs of commits, the root of each commit's tree, the
-// paths each pair's diff changes, and the evidence of the shards' runs at the old pair.
 type reachInput struct {
 	heads, mains commitPair
 	trees        map[string]string
@@ -45,8 +43,6 @@ type report struct {
 	Changes []finding     `json:"changes"`
 }
 
-// shardReport is one shard's verdict: carried where no change reaches it, and reached otherwise,
-// with Deciding, every change that reaches it; and, by pair, where its routes came from.
 type shardReport struct {
 	Shard    string                   `json:"shard"`
 	Verdict  string                   `json:"verdict"`
@@ -54,8 +50,6 @@ type shardReport struct {
 	Deciding []deciding               `json:"deciding"`
 }
 
-// rootsReport is where a shard's routes on one pair's build came from: the routes-hit records of
-// Evidence (source "evidence"), or every route (source "every-route") for Reason.
 type rootsReport struct {
 	Source   string       `json:"source"`
 	Reason   string       `json:"reason,omitempty"`
@@ -81,8 +75,6 @@ type deciding struct {
 	Reason      string   `json:"reason"`
 }
 
-// reach is the report for in: the shards from the new head's harness, each shard's routes from its
-// evidence, and each pair's changes judged on both of its sides.
 func reach(in reachInput) (*report, error) {
 	m, err := readModel(in.trees[in.heads.New])
 	if err != nil {
@@ -173,9 +165,6 @@ func reach(in reachInput) (*report, error) {
 	return rep, nil
 }
 
-// analyzePair is a finding for each change between the pair's two trees among paths: each Go file
-// a program of a side compiles, by its declarations on that side (classifyGo), and each other file
-// whole (classifyPath).
 func analyzePair(oldA, newA *sideAnalysis, paths []string) ([]finding, error) {
 	var out []finding
 	for _, p := range paths {
@@ -219,8 +208,6 @@ func analyzePair(oldA, newA *sideAnalysis, paths []string) ([]finding, error) {
 	return out, nil
 }
 
-// readTreeFile is the file rel of the tree at root as git holds it: a symbolic link's target, nil
-// where the tree holds no file there (none, or a directory).
 func readTreeFile(root, rel string) ([]byte, error) {
 	p := filepath.Join(root, filepath.FromSlash(rel))
 	info, err := os.Lstat(p)
@@ -240,8 +227,6 @@ func readTreeFile(root, rel string) ([]byte, error) {
 
 const summaryDeciding = 12
 
-// writeSummary writes the report for a reader: the tool and the commits, one line a shard with its
-// verdict and where its routes came from, and each reached shard's deciding changes.
 func writeSummary(w *bufio.Writer, rep *report) {
 	fmt.Fprintf(w, "%s %s\n", rep.Tool.Name, rep.Tool.Version)
 	fmt.Fprintf(w, "heads %s -> %s\nmains %s -> %s\n\n", rep.Heads.Old, rep.Heads.New, rep.Mains.Old, rep.Mains.New)

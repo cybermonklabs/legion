@@ -59,9 +59,6 @@ func eventOf(t *testing.T, database *store.Store, eventType, ownerColumn, owner 
 	return id
 }
 
-// TestAnIssueCreateStoresItsNodeBeforeItsRow holds POST /api/v1/issues to writing the issue's node
-// and its spec's node before the rows that hold them, in the issue's project, caused by the
-// issue.created event the create appends.
 func TestAnIssueCreateStoresItsNodeBeforeItsRow(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -71,11 +68,6 @@ func TestAnIssueCreateStoresItsNodeBeforeItsRow(t *testing.T) {
 	requireObjectNode(t, database, graphstore.KindArtifact, issue.Key+"/spec", graphstore.SupertagDocument, "NODE", nil, created)
 }
 
-// TestEveryUploadStoresItsDocumentsNode holds every artifact upload to writing the document's node
-// before its row: an issue's document and file, a project's document, each in that project and
-// caused by the artifact.created event, and a file or document sent in an agent's conversation,
-// which no project owns, between the parties of that conversation and at the sentinel, since such
-// an upload appends no event (artifactTarget.ownsEvents).
 func TestEveryUploadStoresItsDocumentsNode(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -138,10 +130,6 @@ func TestEveryUploadStoresItsDocumentsNode(t *testing.T) {
 	}
 }
 
-// TestABlockNodeCarriesItsDocumentsProject holds #3178's one block writer (refs.IndexBlocks, through
-// blockNode) to giving every block node it writes its document's project: the blocks of an issue's
-// spec and of a project's document, and the blocks a later version adds, changes or drops. A
-// conversation holds no document, so no block of one is written (agentOwnsFilesOnly).
 func TestABlockNodeCarriesItsDocumentsProject(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

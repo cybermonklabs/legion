@@ -1,33 +1,7 @@
-// private_project_writes_test.go holds the private-project clause of INFRA-4799's R8: a broker
-// token that names one project writes no object of a private project that it does not name. Each
-// write check that asks access.CredentialCovers has a case of its own. Each HTTP case
-// makes the write to the private project's object and the same write to a target that does not
-// exist, and holds the two answers equal in status, code and message. Each reads what the two
-// writes could add before and after them, and finds nothing written. The same write with a token
-// that names the private project is taken.
+//	the check's issue (refuseUncoveredCheck). The project check of a retraction asks about the
+//	retractCheckResult asks again in its transaction (refuseRetractionOfUncoveredCheck).
 //
-// Some checks run behind an earlier check that refuses the same key with the same answer. The
-// HTTP case of such a check holds the answer and that nothing is written, and the check's own
-// branch decides the case only where the earlier check passes the key:
-//
-//   - foreignDependencyTargets refuses a parent and a blocked_by target before the reads under
-//     the locks. TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey calls each of those
-//     reads directly, readCreateParent, validateIssueParent and writeBlockedBy, and so holds the
-//     branch of each.
-//   - resolveCheck leaves out a check of a private project before readResultRequest asks about
-//     the check's issue (refuseUncoveredCheck). The project check of a retraction asks about the
-//     check's issue before the keyed layer and the handler (secondProjectResolverFor), and
-//     retractCheckResult asks again in its transaction (refuseRetractionOfUncoveredCheck).
-//     TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne calls each of the two
-//     second checks directly, and so holds the branch of each.
-//   - withinProjectScope refuses a status change of a private project's issue before the
-//     handler runs, and planStatusChangeUnderLocks asks about the issue the call names again
-//     under its owner locks. TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne
-//     (private_project_cascade_test.go) calls the route's handler past the pre-handler check,
-//     and so holds the branch of the second.
-//
-// A status change leaves the private issue out of its cascade, and the answers 409
-// PARENT_STATUS_CONFLICT and 409 FOREIGN_CHILD_OPEN leave it out of their issues.
+// - withinProjectScope refuses a status change of a private project's issue before the
 package api
 
 import (
@@ -47,21 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken: a token that names its
-// own project writes no object of a private project that it does not name, and gets the answer of
-// an object that does not exist. Three checks read the private project from the address or the
-// body before the handler writes anything:
-//
-//   - withinProjectScope, for a comment on the private project's issue: 403 PROJECT_SCOPE, the
-//     answer for an issue key that no issue holds.
-//   - createIssue's check of the body's project, for an issue filed into the private project: 404
-//     NOT_FOUND, the answer for a project that does not exist. The check runs before the body's
-//     other fields are judged, so a create with no title gets the same 404 for both projects.
-//   - createGoingRequest's check of the body's project, for a question of the private project: 404
-//     PROJECT_NOT_FOUND, the answer for a project that does not exist, which a person still asks
-//     of as before.
-//
-// The same write with the token that names the private project is taken.
+// - withinProjectScope, for a comment on the private project's issue: 403 PROJECT_SCOPE, the
 func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -114,26 +74,6 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 	})
 }
 
-// TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsToken: a token that
-// names its own project links no blocked_by target, and names no parent, of a private project that
-// it does not name. It gets the answer of a key that no issue holds: 400 BLOCKED_BY_INPUT for a
-// target and 400 PARENT_INPUT for a parent. foreignDependencyTargets refuses both keys first, on
-// the pool, before the near-copy gate of a create and before a close settles the issue's
-// documents, so both get one answer whatever else the body holds. Each case holds that answer and
-// that neither write writes anything:
-//
-//   - foreignDependencyTargets, for a blocked_by target and for a parent: a close that also sets the
-//     field. The issue's spec holds a decision block, whose settlement opens an ask. So a check
-//     that let either key through would leave that ask and its events, even where the write under
-//     the locks refuses the key after it. The same close with a stale expected_sequence, which the
-//     write under the locks would refuse 409 ISSUE_CHANGED, gets the same 400 for both keys.
-//   - A create that names the parent, a PATCH that sets the parent, and a create that names the
-//     target, the writes whose reads under the locks are readCreateParent, validateIssueParent and
-//     writeBlockedBy. foreignDependencyTargets refuses each key first, so these cases hold the
-//     answer and that nothing is written. The create's cases also send no title, which the create
-//     judges after foreignDependencyTargets.
-//
-// The same write with the token that names the private project is taken.
 func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
@@ -230,14 +170,6 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 	})
 }
 
-// TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey: readCreateParent, validateIssueParent
-// and writeBlockedBy, the reads under the locks of a create's parent, of a PATCH's parent and of a
-// blocked_by target, each answer a parent or a target of a private project that the caller does
-// not name with the error of a key that no issue holds, parentNotFound and issueWaitsInput.notFound, in
-// status, code and message. Through HTTP, foreignDependencyTargets refuses such a key before each
-// read, so this test calls each one directly, in a transaction of the test database that it rolls
-// back, and so holds the branch of each. With a caller that names the private project, each takes
-// the key.
 // If this test fails because it is brittle, delete it.
 func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 	t.Parallel()
@@ -295,14 +227,7 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 
 // TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne: refuseUncoveredCheck and
 // refuseRetractionOfUncoveredCheck, the checks of a check's issue's project that readResultRequest
-// and retractCheckResult make after their route's first check, each answer a check of a private
-// project that the caller does not name as their route answers a target that does not exist, in
-// status, code and message: 400 UNKNOWN_CHECK, a result's answer for a check that no Verification
-// document above its issue holds, and 403 PROJECT_SCOPE, a retraction's answer for a result id
 // that no result holds. Through HTTP, resolveCheck and withinProjectScope refuse such a check
-// before either, so this test calls each one directly, in a transaction of the test database that
-// it rolls back, and so holds the branch of each. With a caller that names the private project,
-// each takes the check.
 // If this test fails because it is brittle, delete it.
 func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.T) {
 	t.Parallel()
@@ -371,32 +296,8 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 	}
 }
 
-// TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken: an issue of the
-// token's own project stands under an issue of the private project, whose Verification document
-// holds the check k1. The path names the issue of the token's own project, so each write passes
 // withinProjectScope and reaches the results route's own check of the check's issue.
-//
-//   - resolveCheck and readResultRequest: a result recorded against k1, and its dry run, answer
-//     400 UNKNOWN_CHECK, the answer for a check that no Verification document above the issue
-//     holds.
-//   - resolveCheck: a second issue of the token's own project under the private issue holds k1
-//     in its own Verification document too. The token's result against k1 and its dry run are
-//     taken on that issue's check, and name no issue of the private project. The token that
-//     names the private project gets 409 CHECK_AMBIGUOUS, which names both issues.
-//   - retractCheckResult: the retraction of a result recorded against k1 before the project was
-//     made private answers 403 PROJECT_SCOPE, the answer for a result id that no result holds,
-//     also for a body with a blank reason, and also under an Idempotency-Key: the project check
-//     asks about the check's issue before the keyed layer, so neither answer echoes the key, a
-//     second body under the key is refused as the first was, and a malformed key changes nothing.
-//
-// resolveCheck and the retraction's project check refuse k1 before the second checks of
-// readResultRequest and retractCheckResult, so these cases hold the answer and that nothing is
-// written, and TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne holds the branch of
-// each second check. The same writes with the token that names the private project are taken, and
-// so are a result against k1 and its retraction by the unlisted person's token naming the private
 // project: both ask a token's list about the check's issue (refuseUncoveredCheck,
-// secondProjectResolverFor) and no write here names a document by its id, so the two give one
-// verdict.
 // If this test fails because it is brittle, delete it.
 func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken(t *testing.T) {
 	t.Parallel()
@@ -409,6 +310,8 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 	result := decodeBody[recordedResult](t, recorded).Result.ID
 	ambiguous := rig.issue(t, brokerTestProject, "Holds a check of the private parent's id", map[string]any{"parent": parent})
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+ambiguous, "verification.md", twoChecks)
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+parent, "verification.md",
+		strings.Replace(twoChecks, "The server records a result against a check.", "The server records a result only for the current words.", 1))
 	rig.makePrivate(t)
 
 	for _, route := range []struct{ name, path string }{
@@ -423,6 +326,12 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 			}
 			rig.refusedAsMissing(t, []string{own, parent}, http.StatusBadRequest, "UNKNOWN_CHECK", "k1", "k9",
 				record(scopedToken, "k1"), record(scopedToken, "k9"))
+			for _, pin := range []string{"@v1", "@v2"} {
+				privateRef := "dispatch://" + parent + "/artifact/verification-md#b-k1" + pin
+				missingRef := "dispatch://" + own + "/artifact/verification-md#b-k9" + pin
+				rig.refusedAsMissing(t, []string{own, parent}, http.StatusBadRequest, "UNKNOWN_CHECK", privateRef, missingRef,
+					record(scopedToken, privateRef), record(scopedToken, missingRef))
+			}
 			want := http.StatusCreated
 			if strings.HasSuffix(route.path, "/dry-run") {
 				want = http.StatusOK
@@ -509,17 +418,6 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 	})
 }
 
-// TestAStatusChangeLeavesOutAPrivateProjectsIssue: planStatusChangeUnderLocks leaves out of a
-// status change of an issue of the token's own project each issue of a private project that the
-// token does not name. The call does not move or unlink that issue, and its answer and its dry run
-// name it as no step and hold its title nowhere. The rest of the cascade runs. Each case starts
-// from issues of its own:
-//
-//   - include_children into work over a private child: the parent moves and the child stays in
-//     triage.
-//   - unlink_children over a private child: the parent moves and the child stays under it.
-//
-// The token that names the private project moves or unlinks that issue in the same call.
 func TestAStatusChangeLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -630,21 +528,6 @@ func privateRow(written string) string {
 	return strings.Join(kept, "; ")
 }
 
-// TestAParentStatusConflictLeavesOutAPrivateProjectsIssue: with the parent status rule on, a
-// parent of the token's own project has an open child in the private project. The rule judges
-// every pair, the private child included, so each call below that would leave the parent out of
-// line is refused and changes nothing, and its answer names the child nowhere:
-//
-//   - a status change to done with include_children, and its dry run: 409 PARENT_STATUS_CONFLICT
-//     with no issue listed, since the call leaves the child out.
-//   - a status change to done, and its dry run: 409 PARENT_STATUS_CONFLICT with no issue listed.
-//   - a PATCH of the status to done: 409 PARENT_STATUS_CONFLICT with no issue listed.
-//
-// With the token that names the private project, the status change to done and the PATCH list the
-// child, and the status change to done with include_children moves the child and is taken. The
-// rule refuses an acceptance write over such a child before its open-child check, so
-// TestAnAcceptanceWriteLeavesOutAPrivateProjectsOpenChild holds its 409 FOREIGN_CHILD_OPEN with the
-// rule off.
 func TestAParentStatusConflictLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{parentStatusRuleProjects: []string{brokerTestProject, privateTestProject}})
@@ -726,14 +609,6 @@ func TestAParentStatusConflictLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	})
 }
 
-// TestAnAcceptanceWriteLeavesOutAPrivateProjectsOpenChild: an acceptance write, a PATCH of an
-// issue's status to done that carries refuse_open_foreign_children, on an issue of the token's own
-// project whose open child is in the private project, answers 409 FOREIGN_CHILD_OPEN with the
-// child absent from issues and from the message, and changes nothing: the child is open, so the
-// write is refused with no child listed. The token that names the private project, and a person,
-// get the same 409 with the child listed. The parent status rule is off, since with it on R24
-// refuses a close over an open child first
-// (TestTheParentStatusRuleDecidesBeforeTheOpenForeignChildCheck).
 func TestAnAcceptanceWriteLeavesOutAPrivateProjectsOpenChild(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})

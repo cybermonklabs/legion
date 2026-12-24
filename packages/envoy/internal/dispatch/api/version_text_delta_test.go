@@ -1,14 +1,3 @@
-// version_text_delta_test.go holds the delta read tests: a version stored whole and then turned
-// into a delta reads as its whole row through the SQL accessor and through every route that
-// returns version text, a corrupt delta is an error that gives no text, and turning a row into a
-// delta keeps its stored search vector.
-//
-// Each test reaches the code only through an HTTP route or a database read or write: it writes
-// its own deltas (deltaOf, deltaRow) rather than calling the versions package, and it makes the
-// version form's table itself (addVersionFormTable). Every version is written whole through the
-// server and then turned into a delta by one statement, which records the delta in the version's
-// form row and sets its markdown null, through the migrated triggers. The first assertion of each
-// test reads a delta row through GET /api/v1/artifacts/{id}/versions/{n}.
 package api
 
 import (
@@ -693,28 +682,6 @@ func deltaVersionEntries(doc any) map[int]map[string]any {
 	return entries
 }
 
-// TestADeltaRowReadsAsItsWholeRow: each version of the world (seedDeltaWorld) is written whole
-// through the routes, read through every read of the walk (deltaWorld.reads), then turned into a
-// delta (deltaRow) through the migrated triggers, by the chain rule, and read again. The
-// rows are chains of 0, 1 and 15 deltas, an empty text, a multibyte text whose copies fall beside
-// multibyte characters, a text equal to the version after it (one copy), a second artifact with
-// the same version numbers between the rows, a document an older renderer wrote, a former file
-// version of a document artifact and a real file.
-//
-// First, every delta row is read through GET /api/v1/artifacts/{id}/versions/{n}, which must
-// answer its whole text. Then the SQL accessor (artifact_version_text, after its presence) gives
-// each row the whole row's text, size, single-version hash (artifact_version_text_sha256) and
-// stored search vector, and the document_search rows do not change. Then every route the walk
-// reads (deltaWorld.reads) is walked: each read of it, at the present and,
-// where the route answers as_of, at the cut, which falls strictly inside the chain (its version 7
-// is a delta built through versions 8 to 16, which hold a word version 7 does not), answers as it
-// answered while every row was whole: status, headers and body, but for the members
-// deltaVolatileMembers names with their reasons. So the text, the size, the single-version sha256,
-// the list sha256 (absent for a document), the as-of search hits, ranks and snippets and the
-// related terms are each the whole row's. The going items' text, read through goingItemText for a
-// hit that names a block of each document's newest version, gives the passage around that block
-// and the issue's fields as before the change. Last, an approval made after the
-// change pins the hash of the whole text, as bob's approval made before it did.
 func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	t.Parallel()
 	rig := newDeltaRig(t)
@@ -1070,24 +1037,6 @@ func rewriteDelta(t *testing.T, database *store.Store, artifactID string, number
 
 const deltaCorruptCopies = 10_000
 
-// TestACorruptDeltaIsAnErrorAndNoText: a delta that cannot build its version's text gives an
-// error and no text. Each row is a document of its own, written whole through the routes, whose
-// version 1 is turned into a delta and then made corrupt by a database write: one byte of its
-// insert changed at the same length, so its SHA-256 differs; an insert one byte longer, so it
-// builds the wrong length; a changed text_sha256; a chain of 16 deltas, one past the 15 the
-// accessor follows; a missing successor (version 2 deleted); a successor that is a file row; a
-// delta that builds invalid UTF-8, whose stored length and hash are those of the bytes it builds;
-// and a delta of deltaCorruptCopies copies of its whole base, with the version's own length and
-// hash, which builds far more than that length. Version 1 is read first through GET
-// /api/v1/artifacts/{id}/versions/{n}, which must answer 500 with no text. Then the SQL accessor
-// refuses it with SQLSTATE XX001 (data_corrupted), or for the invalid UTF-8 with the 22021
-// (character_not_in_repertoire) that convert_from raises itself. It refuses the repeated copies
-// with the message of its running total of the bytes a step builds, which stops the step at the
-// first copy past its recorded length, and not with the length check of the step it built whole.
-// Every other route that serves its body answers 500 with no word of its text (each version route
-// and variant, the change sets from it, its spec form, and the text and blocks read at a cut where
-// it is the version), and the version lists still list it with its size, which they read without
-// its body.
 func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 	t.Parallel()
 	rig := newDeltaRig(t)
@@ -1271,13 +1220,6 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 	}
 }
 
-// TestTurningARowIntoADeltaKeepsItsSearchVector: a document's version 1 has its stored search
-// vector set straight to one its text does not build (search_vector of other words), and a
-// keyword search at a cut where version 1 is the document's newest version finds the document by
-// a word of that vector alone. Then version 1 is turned into a delta through the migrated
-// triggers: it reads as its whole text through GET /api/v1/artifacts/{id}/versions/{n} first,
-// its stored vector is the same bytes, and the search at the cut answers what it answered before
-// the change, hits, ranks and snippet, but for the members each search makes afresh.
 func TestTurningARowIntoADeltaKeepsItsSearchVector(t *testing.T) {
 	t.Parallel()
 	rig := newDeltaRig(t)

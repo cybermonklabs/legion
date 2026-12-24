@@ -155,19 +155,6 @@ func seedRunAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	return seeded
 }
 
-// A phase worker's start of a step it ran before raises its entry one above the highest entry the
-// role's runs hold (record.RoleEntryRun), and writes it on the run that start opens, the place's
-// second, and on no phases row (record.Store.PutPhase): on the plan `implementer tester`, the gate's
-// opening raises the implementer's entry 1 on the first run of its step, the tester's fail starts
-// that step again, and its second run holds entry 2, while the first keeps its 1. No worker's row
-// holds an entry, so a raise that read the rows alone would raise 1 again. The architect runs no
-// step: its raise (EnterArchitect) reads its own phases row (record.ArchitectRow), writes the
-// number one above that row's there, with its task and the moment of the raise, and raises the
-// entry of no run.
-//
-// The control: effects_handoffs.go's enter reading `entry := record.PhaseRowsEntry(rows, role) + 1`
-// in place of `entry := max(held.Entry.Entry, record.PhaseRowsEntry(rows, role)) + 1`, under which
-// the second start's run holds entry 1 where the test wants 2.
 func TestAWorkersSecondStartOfAStepRaisesItsEntryOneAboveItsRuns(t *testing.T) {
 	t.Parallel()
 	t.Run("a worker's second start of its step", func(t *testing.T) {

@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# The reviewed builds-linux Job launcher of the identifier refusals' exact-image recovery exercise; its guide is
-# scripts/e2e/docs/dispatch-identifier-refusals.md.
 
 usage() {
   cat <<'USAGE'
@@ -43,8 +41,6 @@ refuse() {
 }
 say() { printf '%s%s\n' "${notice:+$notice: }" "$*"; }
 
-# Runs in the harness container; the launcher passes it as text (declare -f), so it reads nothing
-# of the launcher's but its environment.
 harness_main() {
   set -euo pipefail
   exercise_passed=''
@@ -70,14 +66,10 @@ harness_main() {
     local rc=$? waited
     trap - EXIT
     set +e
-    # Bash can enter an EXIT trap with status 0 when a signal interrupts a command.
-    # Only reaching the final assertion makes that status evidence of a completed exercise.
     if [ "$rc" -eq 0 ] && [ "$exercise_passed" != 1 ]; then
       say "the harness stopped before its final assertion"
       rc=1
     fi
-    # The recovery test's cleanup already wrote /coord/done to stop the recovery sidecar, before
-    # rehearse() starts, so the rehearsal container stops on harness-done alone.
     touch /coord/done /coord/harness-done
     if [ -f /coord/start-recovery ]; then
       for waited in {1..60}; do
@@ -164,8 +156,6 @@ harness_main() {
     -run '^(TestIdentifierRefusalsRecoveryLive|TestIdentifierRecoveryOraclesRejectCorruption)$' -count=1 -v -timeout=60m 2>&1 |
     tee /work/out/go-test.log | while IFS= read -r line; do say "$line"; done || test_rc=$?
   [ "$test_rc" -eq 0 ] || { say "go test exited $test_rc"; exit "$test_rc"; }
-  # The negative control's test fails on the display trees the image adds, so a pass of it shows
-  # that the control did not hold; either way the run is no proof.
   [ "$FILL_PASS" != negative-control ] || { say "the negative control's test passed, so it did not fail on the trees the image added"; exit 1; }
   missing=$(go_tests_passed /work/out/go-test.log TestIdentifierRefusalsRecoveryLive TestIdentifierRecoveryOraclesRejectCorruption) ||
     { say "no --- PASS line for $missing"; exit 1; }
@@ -266,9 +256,6 @@ harness_main() {
   exercise_passed=1
 }
 
-# The rehearsal half of harness_main, also passed as text: it builds what the drive runs beside
-# the image, hands the image's container the start, judges the drive's record, and with every part
-# runs the owner tree step (lib/owner-tree-tests.ts).
 rehearse() {
   local rc log=/work/rehearsal/go-test.log missing build budget waited=0
   mkdir -p /work/rehearsal/out /work/rehearsal/home /work/rehearsal/tmp /work/tools
@@ -291,8 +278,6 @@ rehearse() {
   build /work/warning "$WARNING_COMMIT" /work/bin-w-listener ./cmd/listener
   build /work/prestage "$PRESTAGE_COMMIT" /work/bin-prestage ./cmd/dispatch -tags testhooks
   go -C /work/head/packages/envoy build -o /work/bin-issuer ./cmd/dev-oidc-issuer > /work/out/build-issuer.log 2>&1
-  # The nil-Envoy claim cases' API-host harness, built unchanged from each role's own tree as the
-  # main harness's prepare_apihost builds it, then removed from the tree.
   build_apihost() {
     local tree=$1 commit=$2 out=$3 src=/work/head/packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main.go.txt pkg
     if [ -d "$tree/packages/envoy/internal/dispatch/store/peoplestore" ] && [ -d "$tree/packages/envoy/poolguard" ]; then
@@ -308,8 +293,6 @@ rehearse() {
   build_apihost /work/image-src "$RECOVERY_COMMIT" /work/bin-image-apihost
   build_apihost /work/p "$P_COMMIT" /work/bin-p-apihost
   go -C /work/head/packages/envoy test -c -tags e2e -o /work/rehearsal/dispatch.test ./cmd/dispatch > /work/out/build-rehearsal-test.log 2>&1
-  # Each tree's dispatch CLI needs no install script; better-sqlite3's would build a native addon
-  # with a toolchain the harness image lacks.
   for tree in /work/base /work/image-src /work/warning; do
     (cd "$tree" && bun install --frozen-lockfile --ignore-scripts) > "/work/out/bun-install-${tree##*/}.log" 2>&1
   done
@@ -317,16 +300,11 @@ rehearse() {
   sha256sum /work/bin-b /work/bin-b-listener /work/bin-w-listener /work/bin-prestage /work/bin-issuer /work/rehearsal/dispatch.test \
     > /work/out/rehearsal-binaries.sha256
   printf '%s' "$REHEARSAL_HISTORY" > /work/rehearsal/history.json
-  # The drive's test binary times out, writing where each test stands, before the Job's deadline
-  # stops the pod: that deadline counts from before the harness starts (by 40 to 55 s on
-  # builds-linux), and the 300 s left over hold the harness's reading of the drive and the upload.
   budget=$((DEADLINE - SECONDS - 300))
   [ "$budget" -gt 0 ] || { say "rehearsal: the Job's deadline of ${DEADLINE}s leaves the drive no time after the harness's ${SECONDS}s"; exit 1; }
   printf '%s\n' "$budget" > /coord/rehearsal-start.tmp
   mv /coord/rehearsal-start.tmp /coord/rehearsal-start
   say "rehearsal: the image's own container runs the drive for at most ${budget}s (provisional until the launcher reads its imageID)"
-  # The wrapper starts the test within its 2 s poll of the start record and writes the rc as the
-  # test binary ends, so 60 s past the budget the drive has ended or cannot be read.
   drive_wait /coord "$((budget + 60))" || waited=$?
   [ ! -f "$log" ] || while IFS= read -r line; do say "rehearsal: $line"; done < "$log"
   [ "$waited" -eq 0 ] || exit 1
@@ -349,9 +327,6 @@ rehearse() {
     /work/head/packages/envoy/internal/dispatch/api/testdata/identifier-inventory.json
   say "rehearsal: every drive assertion passed in the image's container; the launcher binds its imageID"
   [ "$REHEARSAL_PARTS" = all ] || return 0
-  # The owner tree tests whose lone-CR cases no request of the drive reaches run on the tree the
-  # image is built from and on B's, and are judged by the rehearsal's rule: a tree result, bound to
-  # that tree's commit, never one of the image's executables.
   say "rehearsal: the pinned owner tree tests on the image's source tree $RECOVERY_COMMIT and on B $BASE_COMMIT"
   rc=0
   LEGION_TEST_PG_DSN=$DISPATCH_TEST_DATABASE_URL bun /work/head/scripts/e2e/lib/owner-tree-tests.ts \
@@ -363,10 +338,6 @@ rehearse() {
   [ "$rc" = 0 ] || { say "rehearsal: the owner tree step exited $rc"; exit 1; }
 }
 
-# drive_wait COORD BOUND returns once the drive's wrapper has written its test's status to
-# COORD/rehearsal.rc. Neither container can read the other's state but through such records, so
-# it fails by name when the wrapper's exit record, COORD/rehearsal.exit, which the wrapper writes
-# after any rc, comes with none, and when BOUND seconds pass with neither.
 drive_wait() {
   local coord=$1 bound=$2 end=$((SECONDS + $2))
   until [ -f "$coord/rehearsal.rc" ]; do
@@ -382,11 +353,6 @@ drive_wait() {
   done
 }
 
-# drive_evidence COORD FROM TO puts the drive's output in the evidence directory TO however the
-# harness ended: FROM's out directory, go-test.log and image-binding.json, and COORD's start, rc
-# and exit records. The harness's end (harness-done, or the pod's TERM) makes the wrapper stop its
-# test and write its exit record, so it first waits up to 60 s for that record, as finish waits
-# for the recovery container's stop.
 drive_evidence() {
   local coord=$1 from=$2 to=$3 waited f status=0
   for waited in {1..60}; do
@@ -461,8 +427,6 @@ case "$role" in
     notice=$banner
     rehearsal_parts=${rehearsal_parts:-all}
     case "$rehearsal_parts" in
-      # The drive runs every R4 case in one test binary, one case at a time: in the census at
-      # 3d119549 they ran 5843 s and 7869 s of test time in its two R4 shards.
       all) deadline=${deadline:-28800} ;;
       inventory) notice="$notice; NON-PROOF: --rehearsal-parts inventory runs no R4 case" ;;
       *) refuse "--rehearsal-parts must be all or inventory" ;;
@@ -565,7 +529,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# A --depth fetch into a complete clone would make it shallow, so only a shallow clone fetches with one.
 have_commit() {
   local flag=$1 commit=$2 depth=()
   git -C "$repo_root" cat-file -e "$commit^{commit}" 2>/dev/null && return
@@ -645,8 +608,6 @@ print(kind, hashlib.sha256(raw).hexdigest())
 PY
 )
 recovery_kind=${selection% *} selection_record_sha256=${selection#* }
-# A rehearsal image is built from T's main with the enforcement merge reverted, never from B, so
-# only a recovery run holds its unsigned candidate to B's exact commit.
 if [ "$role" = recovery ] && [ "$recovery_kind" = unsigned-candidate ]; then
   git -C "$repo_root" fetch --quiet --no-tags origin +refs/heads/main:refs/remotes/origin/main >&2 ||
     refuse "git fetch origin main failed, so the main that --head-commit $head_commit incorporates is unknown"
@@ -684,9 +645,6 @@ if index_digest:
 (p / 'index-membership.json').write_text(json.dumps(result, indent=2) + '\n')
 PY
 
-# The history the rehearsal judges each row and later write by: every first-parent commit after B
-# up to the target main T but the enforcement commit, and the commits from T to the image's source
-# that revert it, each with the files it changed.
 rehearsal_history='' rehearsal_history_sha256=''
 if [ "$role" = rehearsal ]; then
   for pair in "--base-commit:$base_commit" "--enforcement-commit:$enforcement_commit" "--target-commit:$target_commit" "--p-commit:$p_commit" "pre-first-stage seed:$prestage_commit" "warning release:$warning_commit"; do
@@ -1045,9 +1003,6 @@ case " $condition " in
   *" Complete "*) ;;
   *) refuse "Job conditions: ${condition:-none} at the launcher's deadline" ;;
 esac
-# The drive's results are provisional until the image its container ran is read here: no process
-# in the pod can read the pod's status. The read is the running pod's, since MultiKueue removes the
-# worker's copy of the Job, and its pod, once the Job completes.
 if [ "$role" = rehearsal ]; then
   rehearsal_pod_uid=$(jq -r '.items[0].metadata.uid // empty' "$work/running-pod.json")
   rehearsal_digest=${rehearsal_image_id##*@}

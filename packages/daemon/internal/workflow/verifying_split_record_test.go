@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// While the issue's merging task m verifies, nothing returns an input, so r's failure of a holds a
-// where it stands and r waits for the verifying. The hold moves no task: only the two waits
-// change. The issue must still stand where its tasks put it, in verifying (derivedStanding reads a
-// running task held for the verifying as passed), where its close reaches it: the read of its
-// checks closes it, and the close leaves no task waiting. The fault it catches is review 11141's
-// must-change on e199b683: the core's save wrote the issue's standing only on a move, so the copy
-// stayed at r's phase, testing, where no close, next change or tell reaches the issue.
 func TestTheHoldWhileATaskVerifiesStandsTheIssueInVerifyingAndCloses(t *testing.T) {
 	t.Parallel()
 	rig, gen := heldWhileVerifying(t)
@@ -31,14 +24,6 @@ func TestTheHoldWhileATaskVerifiesStandsTheIssueInVerifyingAndCloses(t *testing.
 	closeFromVerifying(t, rig, gen)
 }
 
-// The split record main leaves: the issue's merging task m verifies, and main's unguarded settle
-// rejoined r, a tester of a, which runs again. On main, r's failure of a sent a back to its
-// implementation step while the issue's own state stayed verifying: the issue stood at
-// implementing, where no close, next change or tell reached it. This engine no longer writes that
-// record (TestTheHoldWhileATaskVerifiesStandsTheIssueInVerifyingAndCloses), but the record main
-// already wrote still exists, so the test writes it by hand after the hold and runs the walk from
-// it: a passes again at head-a, the issue stands in verifying, the read of its checks closes it,
-// and the close leaves no task waiting.
 func TestTheSplitRecordMainLeavesStillClosesFromVerifying(t *testing.T) {
 	t.Parallel()
 	rig, gen := heldWhileVerifying(t)
@@ -75,12 +60,6 @@ func TestTheSplitRecordMainLeavesStillClosesFromVerifying(t *testing.T) {
 	closeFromVerifying(t, rig, gen)
 }
 
-// A hold the settle alone makes, with no report: while m verifies, r, a tester of a, runs at its
-// step waiting for its attestation, its row failed, and a passed. The settle's attestation pass
-// would rejoin r (rejoinAttester); while a task verifies it holds r instead, and r waits for the
-// verifying. That changes only r's wait, and the issue's copy must follow it from testing, r's
-// phase, to verifying. The control in the same walk is the state before the settle: the copy at
-// testing, where r's attestation wait puts it.
 func TestASettleOnlyHoldWhileATaskVerifiesStandsTheIssueInVerifying(t *testing.T) {
 	t.Parallel()
 	rig, gen := verifyingBesideAAndR(t)
@@ -122,9 +101,6 @@ func TestASettleOnlyHoldWhileATaskVerifiesStandsTheIssueInVerifying(t *testing.T
 	}
 }
 
-// A passing read closes a lingering tree's member in verifying. If the close moves only m,
-// the held running r still stands in testing and overwrites the member's done standing.
-// The control is the same close with r passed.
 func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{true, false} {

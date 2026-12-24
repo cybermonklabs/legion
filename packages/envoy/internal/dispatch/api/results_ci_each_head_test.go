@@ -1,25 +1,20 @@
-// results_ci_each_head_test.go holds GET /api/v1/issues/{key}/results to R8: for a check CI
-// proves, Dispatch derives one result at the head of each open pull request of the issue, from the
-// newest check run of the named job at that head, read in the repository of that pull request's own
-// row. A read whose bound ends before it does makes that head alone not known. The test reads the
-// route's answer as JSON into the types of this file, so it builds at a commit before the rule and
-// fails there on its own assertion.
 package api
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -30,24 +25,15 @@ const (
 	ciEachHeadH3 = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
 )
 
-// TestCIReadBoundHasDeadline holds ciReadBound to ciReadDeadline on the server's clock
-// (s.clock()), with no allowance: on a fake that stands still, the one deadline the bound
-// arms is ciReadDeadline after the fake's moment, exactly; the bound is still open a nanosecond
-// before that deadline, and ends with context.DeadlineExceeded once the fake reaches it. The fake's
-// deadline context keeps its deadline to itself (its Deadline reports the parent's, so no library
-// compares it with the wall clock), so the test reads the deadline the bound armed on the fake. A
-// bound of another length, one on the wall clock, which arms nothing on the fake, and one with no
-// deadline each fail it.
-// If this test fails because it is brittle, delete it.
 func TestCIReadBoundHasDeadline(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
-	deadline := fake.Now().Add(ciReadDeadline)
+	deadline := fake.Now().Add(10 * time.Second)
 	bound, cancel := directServer(Deps{Clock: fake}).ciReadBound(context.Background())
 	defer cancel()
 	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(deadline) {
-		t.Fatalf("ciReadBound armed %v on the server's clock at %s, want the one deadline %s, %s later",
-			armed, fake.Now(), deadline, ciReadDeadline)
+		t.Fatalf("ciReadBound armed %v on the server's clock at %s, want the one deadline %s",
+			armed, fake.Now(), deadline)
 	}
 	fake.Set(deadline.Add(-time.Nanosecond))
 	if err := bound.Err(); err != nil {
@@ -65,60 +51,32 @@ const ciEachHeadVerification = ":::check{#c1 negative_control=\"A build whose se
 	":::\n"
 
 type ciEachHeadGitHub struct {
-	mu    sync.Mutex
-	runs  map[string][]map[string]any
-	asked map[string]int
-	held  map[string]*ciHeldRead
+	record  *ciRecordRig
+	counter *githubtest.Counter
 }
 
 func newCIEachHeadGitHub() *ciEachHeadGitHub {
-	return &ciEachHeadGitHub{runs: map[string][]map[string]any{}, asked: map[string]int{}, held: map[string]*ciHeldRead{}}
+	return &ciEachHeadGitHub{}
 }
 
-func ciEachHeadKey(repo, sha string) string { return repo + "@" + sha }
-
-func (g *ciEachHeadGitHub) set(repo, sha string, runs ...map[string]any) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.runs[ciEachHeadKey(repo, sha)] = runs
-}
-
-func (g *ciEachHeadGitHub) hold(t *testing.T, repo, sha string) *ciHeldRead {
+func (g *ciEachHeadGitHub) deliver(t *testing.T, repo, sha string, runs ...map[string]any) {
 	t.Helper()
-	held := newCIHeldRead(t)
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.held[ciEachHeadKey(repo, sha)] = held
-	return held
+	deliverCIRuns(t, g.record, repo, sha, runs)
 }
 
-func (g *ciEachHeadGitHub) requests(repo, sha string) int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.asked[ciEachHeadKey(repo, sha)]
+func (g *ciEachHeadGitHub) requireNoCIRead(t *testing.T, what string) {
+	t.Helper()
+	requireNoCIReadOfGitHub(t, g.counter, what)
 }
 
-func (g *ciEachHeadGitHub) serve(w http.ResponseWriter, r *http.Request) {
-	key := ciEachHeadKey(r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha"))
-	g.mu.Lock()
-	g.asked[key]++
-	runs, listed := g.runs[key]
-	held := g.held[key]
-	g.mu.Unlock()
-	if held != nil {
-		held.wait(r)
-		return
-	}
-	if !listed {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		fmt.Fprintf(w, `{"message":"No commit found for SHA: %s"}`, r.PathValue("sha"))
-		return
-	}
-	if page, _ := strconv.Atoi(r.URL.Query().Get("page")); page > 1 {
-		runs = nil
-	}
-	body, _ := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs})
-	_, _ = w.Write(body)
+func resultsGitHubOfHeads(t *testing.T, repos map[string]bool, github *ciEachHeadGitHub) (http.Handler, *store.Store, *server) {
+	t.Helper()
+	options, counter := resultsGitHubCountedOptions(t, repos, nil, "main", func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	github.record, github.counter = newCIRecordRig(t), counter
+	options.ciRecord = github.record
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	probeGitHubOf(t, served, slices.Sorted(maps.Keys(repos))[0])
+	return handler, database, served
 }
 
 type ciEachHeadSubject struct {
@@ -174,71 +132,77 @@ func ciEachHeadWants(t *testing.T, what string, subjects map[string]ciEachHeadSu
 	}
 }
 
-// TestACheckCIProvesDerivesAResultAtEachOpenHead: R8. Dispatch reads the named job's newest check
-// run at each open head, each in its own pull request's repository, and a read whose bound ends
-// before it does makes that head alone not known.
-//
-// If this test fails because it is brittle, delete it.
-//
-// If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it writes the package variable githubapp.RequestTimeout, which every results read of the test binary reads.
 func TestACheckCIProvesDerivesAResultAtEachOpenHead(t *testing.T) {
+	t.Parallel()
 	github := newCIEachHeadGitHub()
-	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, github)
 	issue := issueInRepository(t, handler, "RESEH", "acme/widgets", "A check CI proves at each head")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	writeHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
 	writeHead(t, database, "acme/widgets", 71, ciEachHeadH2, "open", issue.Key)
 
-	github.set("acme/widgets", ciEachHeadH1, completedRun(51, "go-checks", "success"))
-	github.set("acme/widgets", ciEachHeadH2, completedRun(52, "go-checks", "success"))
+	github.deliver(t, "acme/widgets", ciEachHeadH1, completedRun(51, "go-checks", "success"))
+	github.deliver(t, "acme/widgets", ciEachHeadH2, completedRun(52, "go-checks", "success"))
 	subjects := ciEachHeadRead(t, handler, issue.Key)
 	ciEachHeadWants(t, "a success at H1", subjects, ciEachHeadH1, "yes", "")
 	ciEachHeadWants(t, "a success at H2", subjects, ciEachHeadH2, "yes", "")
-	if h1, h2 := github.requests("acme/widgets", ciEachHeadH1), github.requests("acme/widgets", ciEachHeadH2); h1 != 1 || h2 != 1 {
-		t.Fatalf("one read asked GitHub %d times at H1 and %d at H2, want once at each", h1, h2)
-	}
+	github.requireNoCIRead(t, "a read of H1 and H2")
 
-	github.set("acme/widgets", ciEachHeadH1, completedRun(53, "go-checks", "failure"))
+	github.deliver(t, "acme/widgets", ciEachHeadH1, completedRun(53, "go-checks", "failure"))
 	ciEachHeadWants(t, "a failure at H1", ciEachHeadRead(t, handler, issue.Key), ciEachHeadH1, "no", "fail")
 
-	github.set("acme/widgets", ciEachHeadH2, completedRun(54, "go-checks", "failure"), completedRun(55, "go-checks", "success"))
+	github.deliver(t, "acme/widgets", ciEachHeadH2, completedRun(54, "go-checks", "failure"), completedRun(55, "go-checks", "success"))
 	ciEachHeadWants(t, "the newer run's success at H2", ciEachHeadRead(t, handler, issue.Key), ciEachHeadH2, "yes", "")
 
 	t.Run("each head in its own repository", func(t *testing.T) {
 		writeHead(t, database, "acme/infra", 9, ciEachHeadH3, "open", issue.Key)
-		github.set("acme/infra", ciEachHeadH3, completedRun(56, "go-checks", "success"))
+		github.deliver(t, "acme/infra", ciEachHeadH3, completedRun(56, "go-checks", "success"))
+		github.deliver(t, "acme/widgets", ciEachHeadH3, completedRun(57, "go-checks", "failure"))
 		ciEachHeadWants(t, "a success at H3 in acme/infra", ciEachHeadRead(t, handler, issue.Key), ciEachHeadH3, "yes", "")
-		if infra, widgets := github.requests("acme/infra", ciEachHeadH3), github.requests("acme/widgets", ciEachHeadH3); infra != 1 || widgets != 0 {
-			t.Fatalf("H3 was read %d times in acme/infra and %d in acme/widgets, want once in its own repository alone", infra, widgets)
-		}
+		github.requireNoCIRead(t, "a read of H3 in acme/infra")
 	})
+}
 
-	t.Run("a read that does not end", func(t *testing.T) {
-		bounds := holdCIReadBounds(t, served)
-		savedTimeout := githubapp.RequestTimeout
-		githubapp.RequestTimeout = 24 * time.Hour
-		testcleanup.Add(t, func() { githubapp.RequestTimeout = savedTimeout })
-		held := github.hold(t, "acme/widgets", ciEachHeadH2)
-		started := time.Now()
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			answered <- dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice")
-		}()
-		ciAwait(t, "H2's read to reach GitHub", held.entered)
-		ciAwait(t, "the read of the first of H1 and H3 to return", bounds.ended)
-		ciAwait(t, "the read of the second of H1 and H3 to return", bounds.ended)
-		reads := time.Since(started)
-		bounds.expire(t)
-		ciAwait(t, "H2's held read to see its context end", held.cancelled)
-		subjects := ciEachHeadSubjectsOf(t, issue.Key, ciAwait(t, "the results read to answer", answered))
-		t.Logf("H1 and H3 were read %s after the results read began; H2's held read saw its bound end and the read answered %s after it began",
-			reads, time.Since(started))
-		ciEachHeadWants(t, "H2 held until its bound ended", subjects, ciEachHeadH2, "unknown", "read_failed")
-		ciEachHeadWants(t, "H1 beside the held H2", subjects, ciEachHeadH1, "no", "fail")
+func TestLegacyCIReadDeadlineLeavesOtherHeadsDecided(t *testing.T) {
+	t.Parallel()
+	held := newCIHeldRead(t)
+	handler, issue, served := legacyResultsWithCheckRuns(t, func(w http.ResponseWriter, r *http.Request) {
+		var run map[string]any
+		switch r.PathValue("sha") {
+		case ciEachHeadH2:
+			held.wait(r)
+			return
+		case headCommit:
+			run = completedRun(53, ciCheckRun, "failure")
+		case ciEachHeadH3:
+			run = completedRun(56, ciCheckRun, "success")
+		default:
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "check_runs": []map[string]any{run}})
 	})
+	writeHead(t, served.deps.Store, "acme/widgets", 71, ciEachHeadH2, "open", issue)
+	writeHead(t, served.deps.Store, "acme/widgets", 9, ciEachHeadH3, "open", issue)
+	bounds := holdCIReadBounds(t, served)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		answered <- response
+	}()
+	testwait.Receive(t, "the held head's read to reach GitHub", held.entered)
+	for range 2 {
+		testwait.Receive(t, "a sibling head's read to return", bounds.ended)
+	}
+	bounds.expire(t)
+	testwait.Receive(t, "the held GitHub request to see cancellation", held.cancelled)
+	subjects := ciEachHeadSubjectsOf(t, issue, testwait.Receive(t, "the results read to answer", answered))
+	ciEachHeadWants(t, "the held head", subjects, ciEachHeadH2, "unknown", "read_failed")
+	ciEachHeadWants(t, "the failed sibling", subjects, headCommit, "no", "fail")
+	ciEachHeadWants(t, "the passing sibling", subjects, ciEachHeadH3, "yes", "")
 }
 
 type ciHeldRead struct {
@@ -340,9 +304,4 @@ func (c *ciEndedBound) Value(key any) any {
 		return c
 	}
 	return c.parent.Value(key)
-}
-
-func ciAwait[T any](t *testing.T, what string, done <-chan T) T {
-	t.Helper()
-	return testwait.Receive(t, what, done)
 }

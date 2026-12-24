@@ -73,11 +73,6 @@ func personHandoverLines(t *testing.T, logged *bytes.Buffer, issue, source strin
 	return lines
 }
 
-// A person's approval of the primary document of a parked labelled root the daemon has no record
-// of is the person's handover of it: the daemon queues the root's todo through its outbox, observed
-// at the status the approval found so the delivery writes nothing once the status moved, marked as
-// a person's handover, and tells no architect or controller of it — the root has no tree. The
-// queue is logged once, as admission logs its own, with source approval.
 func TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"backlog", "icebox"} {
@@ -99,17 +94,6 @@ func TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon(t *tes
 	}
 }
 
-// Only a person's own approval of a parked labelled root's primary document queues it. A session's
-// review is not a person's act (Dispatch refuses a bearer's review, and the daemon checks the actor
-// as well), nor is an App's (`github_app`), a person's plan review (kind `plan_review`, which
-// Dispatch records apart from a person's approval whoever made it) or an approval that names
-// nobody: only an approval Dispatch records as a person's (dispatch.ByPerson) is one. A carried
-// approval (carries_version set) is Dispatch's bookkeeping of an earlier approval, not a new act;
-// a changes request approves nothing; a fact with no view of the issue — the gate seed's, the boot
-// catch-up's — was not prepared as a person's approval; and a child, an unlabelled root, a document
-// that is not the issue's primary one, or a root that is not parked is not Legion's handover to
-// queue. Each writes nothing and wakes nobody. The person's own approval is covered by
-// TestAPersonsApprovalOfAnUnrecordedParkedRootsSpecIsQueuedByTheDaemon.
 func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *testing.T) {
 	t.Parallel()
 	carried := approvalOf(askPerson, parkedRootView("backlog"))
@@ -152,11 +136,6 @@ func TestOnlyAPersonsApprovalOfAParkedLabelledRootsPrimaryDocumentQueuesIt(t *te
 	}
 }
 
-// An issue under a Dispatch parent of another project is at the top of a tree of its own, since
-// that parent's own project's daemon runs the parent's tree: a person's approval of the primary
-// document of such a parked labelled issue queues its todo as the person's handover, as it does for
-// a root. An issue under a parent of its own project is a child, and the same approval of its
-// document queues nothing.
 func TestAPersonsApprovalQueuesAParkedRootUnderAParentOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"backlog", "icebox"} {
@@ -192,14 +171,6 @@ func lingeringRoot(status string) record.Issue {
 		Project: "LEGION", Title: "root", Phase: phase.Done, Generation: 1, Status: status, Rank: "U", HandedOver: true, LingerUntil: &until}
 }
 
-// A parked labelled root the daemon recorded — one that ran and was parked, its tree lingering —
-// is queued by a person's approval of its spec as an unrecorded one is: the write re-admits it as a
-// new generation, as a person's todo does. The gate its earlier run registered records the approved
-// version and nothing else: no design-approved notice is written for a tree with no architect, and
-// the re-admission then keeps no stale approval pair before it clears the gate, while the new
-// architect's register_gate reads the approval from Dispatch. The step that goes from closed to
-// open on the approval logs the line applyArtifact logs of an opening, naming the approval's
-// sequence, so the opening is tied to the approval that made it.
 func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -232,12 +203,6 @@ func TestAPersonsApprovalOfARecordedParkedRootsSpecQueuesItAndRecordsItQuietly(t
 	}
 }
 
-// A person's approval that queues a parked root as their handover records on the root's gate only
-// what applyArtifact would record: an approval of a version older than the gate's latest, one the
-// gate has already seen superseded by a later changes request of that version, and any approval
-// under gates.design off leave the gate as it was, while the root is still queued. Recording any
-// of them would set an approved version the spec has moved past, which the re-admission's
-// keepStaleApproval would then hand the new architect as a stale pair.
 func TestAHandoverApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 	t.Parallel()
 	two := 2
@@ -272,12 +237,6 @@ func TestAHandoverApprovalTheGateWouldNotTakeLeavesItAsItWas(t *testing.T) {
 	}
 }
 
-// A root whose tree is live takes a person's approval on its gate as today, whatever Dispatch shows
-// of its status: a slotted root whose person approved and then parked it, the approval prepared
-// after the park and applied before the park's event, opens its gate and is told design-approved,
-// and the park's event, not the approval, takes the tree out. A lingering root that is not parked
-// — closed as done — is not one the approval queues either, and keeps today's behaviour: its gate
-// takes the approval, so a reopen inside the linger sees it.
 func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -315,10 +274,6 @@ func TestAnApprovalOfALiveOrClosedRootsSpecIsAppliedToItsGateAsToday(t *testing.
 	}
 }
 
-// A copy of the parked root's gate that a hand-over carried to a child of its tree, now a root of
-// its own, belongs to a tree that is its own and is applied as today: the approval opens the copy
-// carried closed and its architect is told carried-gate-opened. The parked owner is queued, and its
-// own gate records the approval with no notice.
 func TestACarriedCopyOfAParkedRootsGateTakesTheApprovalWhileTheOwnerIsQueued(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -353,11 +308,6 @@ func TestACarriedCopyOfAParkedRootsGateTakesTheApprovalWhileTheOwnerIsQueued(t *
 	}
 }
 
-// One row of a person's handover at a time: while a marked row is pending for the root, a second
-// approval — the stream's redelivery under another event id, or the person approving again — queues
-// nothing, since the pending row carries the same write, at either status a parked root holds. The
-// workflow's other status rows suppress nothing: a hand-over row, also a todo, pending for the root
-// leaves the person's handover queued beside it.
 func TestAPendingPersonsHandoverSuppressesASecondAndAHandOverRowDoesNot(t *testing.T) {
 	t.Parallel()
 	for _, status := range []string{"backlog", "icebox"} {
@@ -428,18 +378,6 @@ var (
 		rootApprovalEvent(), rootIssueEvent(11, "issue.updated", "icebox", "the root, renamed")}
 )
 
-// A person's approval of a parked labelled root's spec, applied after the root's status changed
-// - late, or replayed from a message the intake gave up on, however late - queues nothing.
-// Dispatch's view the approval is prepared with is the issue as it is now, so it cannot say
-// whether the park it shows came before the approval or after it; the root's Dispatch event log,
-// which the preparation reads, says, and each approval here is built as the preparation builds it
-// from the log the case states (preparedApprovalOf). The person approved the spec at sequence 9
-// and moved the root to icebox at sequence 10, and the park reached the daemon first: the
-// approval queues nothing for the recorded root, and
-// TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce holds the unrecorded one. An
-// event after the approval that changed no status, a rename after a park that came before it,
-// leaves the root queued. The root's issue events are applied before the approval, as the daemon
-// applies them, and they change nothing of the decision, which reads the log.
 func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 	t.Parallel()
 	event := func(seq int64, title string) intake.DispatchIssue {
@@ -479,15 +417,6 @@ func TestALatePersonsApprovalQueuesNoRootAPersonParkedSince(t *testing.T) {
 	}
 }
 
-// A person's approval that a later change of its parked root's status keeps from queuing the root
-// is no silent drop. Once the fact commits the daemon logs one warning naming the approval's
-// sequence and the sequence of the Dispatch event that changed the root's status after it, which
-// the preparation read from the root's event log, and the controller gets one parked-decision of
-// the approval, whose reason says it came before a change of the root's status and that todo on
-// the root brings it back. The root's own gate records the approval quietly, so it writes no
-// design-approved notice that the outbox would relay as a second parked-decision. A root the
-// daemon does not record has no tree to relay for, and is told by the warning alone. An approval
-// no later status change refuses queues the handover and tells nobody, as before.
 func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing.T) {
 	t.Parallel()
 	event := func(seq int64, title string) intake.DispatchIssue {

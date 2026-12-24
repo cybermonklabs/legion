@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A Clear on the Agents page is a per-viewer cutoff the server keeps, so it follows the human
-// across devices: written per session, read back as one map, invisible to other users and to
-// sessions.
 func TestPerUserAgentStateRoundTripsAndIsIsolated(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

@@ -171,13 +171,6 @@ func seedPlanNamingItsObject(t *testing.T, database *store.Store, memory *filest
 	return plan
 }
 
-// TestVersionChangesRefuseByteEndpointsAfterConversion holds the change set of a plan stored as
-// a file that a Markdown upload made the issue's plan: its version 1 holds the file's bytes in its
-// row and no Markdown, so 1 to 2 is 400 NOT_DOCUMENT naming version 1, never a change set against
-// an empty first version, and 2 to 3, two Markdown versions, is their change set. A number the
-// document has no version of is 404 NOT_FOUND, though the other number is that file, and a file
-// artifact is 400 NOT_DOCUMENT for the artifact. GET …/versions/{number} answers the file's version
-// with its bytes and each Markdown version with its text.
 // If this test fails because it is brittle, delete it.
 func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 	t.Parallel()
@@ -228,14 +221,6 @@ func TestVersionChangesRefuseByteEndpointsAfterConversion(t *testing.T) {
 	requireVersionBytes(t, handler, file.Artifact.ID, 1, "application/octet-stream", report)
 }
 
-// TestObjectBackedVersionIsNotEmptyMarkdown holds the change set of a plan stored as a file whose
-// version 1 names its object by hash alone, which a Markdown upload then made the issue's plan, to
-// 400 NOT_DOCUMENT naming version 1 in each state of the object: in the store, missing from it, in
-// a store this server is not configured to read, and in a store that fails. The row says the
-// version is a file, so the change set reads no store: with the failing store, which fails every
-// read, it answers the refusal too. GET …/versions/1 answers what each state serves: the object's
-// bytes, 500 FILE_MISSING, the 503 of a store not configured (FILE_STORE_UNAVAILABLE on /api/v1,
-// FILE_STORE_UNCONFIGURED on /api/v2), and 502 FILE_STORE_UNAVAILABLE.
 func TestObjectBackedVersionIsNotEmptyMarkdown(t *testing.T) {
 	t.Parallel()
 	planText := []byte("The plan, its bytes in the file store.\n")
@@ -286,14 +271,6 @@ func TestObjectBackedVersionIsNotEmptyMarkdown(t *testing.T) {
 	}
 }
 
-// TestMissingVersionIsNotEmptyPlan holds the change set of the issue's plan whose version 1
-// stores no Markdown, no bytes and no hash, and whose version 2, the Markdown upload that made the
-// file the plan, is recorded as "": GET …/versions/1 serves that row as a file whose bytes cannot
-// be had, and the change set answers what it answers, on each API: 500 FILE_MISSING with a file
-// store, and with none the 503 of a store not configured (FILE_STORE_UNAVAILABLE on /api/v1,
-// FILE_STORE_UNCONFIGURED on /api/v2). It is never NOT_DOCUMENT, which would name a type the row
-// does not hold, and never a 200 unchanged, which would compare a text no version holds. A number
-// the document has no version of is 404 NOT_FOUND first.
 // If this test fails because it is brittle, delete it.
 func TestMissingVersionIsNotEmptyPlan(t *testing.T) {
 	t.Parallel()
@@ -358,11 +335,6 @@ func TestMissingVersionIsNotEmptyPlan(t *testing.T) {
 	}
 }
 
-// TestRecordedEmptyMarkdownRemainsValid holds the change set of a document whose versions are
-// recorded as "": a document made with no content, which a person then wrote, answers the
-// change set naming what the later version added, and two versions recorded as "" answer
-// unchanged. The empty text a version recorded is a text like any other; only a version that
-// records no Markdown is no text.
 func TestRecordedEmptyMarkdownRemainsValid(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

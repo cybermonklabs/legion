@@ -1182,7 +1182,6 @@ func keptPulls(keeps string, arrays []string) string {
 	}
 }
 
-// resolve is the resolution of stmts, each classified with columns.
 func resolve(stmts []statement, columns map[string]map[string]bool) []resolution {
 	classified := map[statement][]site{}
 	for _, s := range stmts {
@@ -1256,10 +1255,6 @@ func read(kind int) string {
 	}
 }
 
-// functionStatements is the statements the census renders in the function name of src, a package
-// of the module that imports only the packages of outside, read with the struct literals and calls
-// of src alone; name.literal is the first function literal the function name holds, and
-// name.merged the function read with its calls' texts merged rather than kept apart by call path.
 func functionStatements(t *testing.T, src, name string) []statement {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -1309,9 +1304,6 @@ func functionStatements(t *testing.T, src, name string) []statement {
 	return nil
 }
 
-// outside is the source of each package of another module a package of the tests imports: a
-// codec that writes through what it is given and gives back a value of any type, and stand-ins for
-// a carrier, for errors, for fmt's Sprintf and for pgx's Identifier.
 var outside = map[string]string{
 	"example.com/codec":       "package codec\n\nfunc Decode(b []byte, v any) error { return nil }\n\nfunc Load[T any]() T { var t T; return t }\n",
 	"context":                 "package context\n\ntype Context interface{ Value(key any) any }\n\nfunc WithValue(parent Context, key, val any) Context { return parent }\n",
@@ -1320,7 +1312,6 @@ var outside = map[string]string{
 	"github.com/jackc/pgx/v5": "package pgx\n\ntype Identifier []string\n\nfunc (ident Identifier) Sanitize() string { return \"\" }\n",
 }
 
-// outsideImporter type-checks the packages of outside from their source.
 type outsideImporter struct {
 	fset *token.FileSet
 	done map[string]*types.Package
@@ -1343,7 +1334,6 @@ func (im outsideImporter) Import(path string) (*types.Package, error) {
 	return p, err
 }
 
-// siteRules is each site of stmts as its table, rule and keys, sorted.
 func siteRules(stmts []statement, columns map[string]map[string]bool) []string {
 	var out []string
 	for _, s := range stmts {
@@ -1439,8 +1429,6 @@ func TestAWholeStatementsFilterKeysTheReadACTECopies(t *testing.T) {
 		`with c as (((select a.id, a.issue_key from asks a) union all (select b.id, b.issue_key from asks b) limit 5) union all (select d.id, d.issue_key from asks d)) select c.id from c where c.issue_key = $1`, "asks")
 }
 
-// cteRules is a check that a statement reads a table keyed and one that it leaves it whole, read
-// by classifyRead with whole as given.
 func cteRules(wholeStatement bool) (keyed, whole func(t *testing.T, what, sql, table string)) {
 	columns := map[string]map[string]bool{
 		"issues":   {"key": true, "parent_key": true, "title": true},
@@ -1616,7 +1604,6 @@ func twice(other bool) string {
 	}
 }
 
-// routePackage is src type-checked as one route file of a package p, as routesAtCut reads api.
 func routePackage(t *testing.T, src string) *packages.Package {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -2209,9 +2196,6 @@ func TestABaselineStandsForTheFilesItCovers(t *testing.T) {
 	}
 }
 
-// ssaRoutes is src type-checked and built to SSA as the file route_p.go of one package of the
-// module, so the walk enters its functions (routegraph.Walkable) and the census reads its route
-// declarations.
 func ssaRoutes(t *testing.T, src string) (*ssa.Program, *packages.Package) {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -2233,7 +2217,6 @@ func ssaRoutes(t *testing.T, src string) (*ssa.Program, *packages.Package) {
 	return prog, &packages.Package{PkgPath: pkg.Path(), Types: pkg, TypesInfo: info, Syntax: []*ast.File{file}, CompiledGoFiles: []string{"route_p.go"}, Fset: fset}
 }
 
-// ssaPackage is src built as ssaRoutes builds it, with the server's method of each name.
 func ssaPackage(t *testing.T, src string) (prog *ssa.Program, methods map[string]*ssa.Function, server *types.Struct) {
 	t.Helper()
 	prog, p := ssaRoutes(t, src)
@@ -2247,9 +2230,6 @@ func ssaPackage(t *testing.T, src string) (prog *ssa.Program, methods map[string
 	return prog, methods, named.Underlying().(*types.Struct)
 }
 
-// handlersSrc is a server whose methods reach its handler called in each way a route can run
-// another route's handler, read or store its mux field, and step a loop of states each of which
-// loads the next from a field.
 const handlersSrc = `package p
 
 type mux struct{ n int }
@@ -2540,9 +2520,6 @@ func TestEachPathOfARouteHoldsItsReadsAndMembers(t *testing.T) {
 	}
 }
 
-// columnsSrc declares two routes as the route files and the keyed tables of api do: a /api/v2 row
-// whose replay wraps its method in a generic helper and whose reread is a method expression, and
-// a /api/v1 route whose replay an entry of a map keyed by its name gives through a variable.
 const columnsSrc = `package p
 
 type replay func()
@@ -2633,7 +2610,6 @@ func TestARouteHoldsWhatItsDeclarationsColumnsName(t *testing.T) {
 	}
 }
 
-// importer is the packages a test program built before the one it type-checks.
 type importer map[string]*types.Package
 
 func (i importer) Import(path string) (*types.Package, error) {
@@ -2643,11 +2619,6 @@ func (i importer) Import(path string) (*types.Package, error) {
 	return nil, fmt.Errorf("no package %s", path)
 }
 
-// ssaModule is srcs built to SSA as packages of the module, each at modulePath/<its name> and
-// type-checked in order, so each can import those before it; a source whose first line is a
-// comment "// path <path>" is the package at that path, as a dependency stands in for the one it
-// names, and one outside the module is built from its types alone, as routegraph.Load builds a
-// dependency, so its functions have no body.
 func ssaModule(t *testing.T, srcs ...string) *ssa.Program {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -2895,10 +2866,6 @@ func shadowList(cut string) string { return shadows[0].Definition(cut) }
 	}
 }
 
-// declaredSrc is a route whose declaration stores a function the route layers call through a
-// pointer column, an interface column and a helper that returns a function a map holds, and
-// layers that call those and two functions stored outside any declaration: by an assignment, and
-// in a map literal whose key is no constant.
 const declaredSrc = `package p
 
 type replay func()
@@ -2993,8 +2960,6 @@ func TestAFunctionTheLayersCallIsHeldWhereverItIsStored(t *testing.T) {
 	}
 }
 
-// otherModuleSrcs are stand-ins for packages of other modules, built without bodies as the
-// census builds a dependency, and a server whose routes take functions from them.
 var otherModuleSrcs = []string{`// path sync
 package sync
 

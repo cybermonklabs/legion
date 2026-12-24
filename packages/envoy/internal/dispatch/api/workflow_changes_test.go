@@ -65,11 +65,6 @@ func retimeWrites(t *testing.T, database *store.Store, kind, id string, times ..
 	}
 }
 
-// GET /api/v2/workflow-changes answers each write of an issue's plan, and each write of a run of
-// an acceptance step, whose time falls in the UTC day, oldest first: the node, plan or acceptance,
-// its issue and the write's time. A run of another role is no change, and a write of an issue the
-// caller does not see is left out. A read that lists every step, one that groups a node's writes
-// into one, or one that leaves out the day's bounds or the project's visibility fails here.
 func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -146,15 +141,6 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	}
 }
 
-// TestWorkflowChangesAnswersEachWriteOnce writes a plan and runs of its implementer and acceptance
-// steps through the plan and step handlers (api/plans.go, api/steps.go), at Dispatch's own clock,
-// for an issue that holds an open pull request of a repository the merge window reads. Each write
-// of the plan and of the acceptance run records one pending change of result, which the window's
-// journal takes and deletes (merge_window_journal_dispatch_changes); the read must still answer
-// each of those writes once, with its node, kind, issue and the time the handler stamped. A write
-// appends a tuple for each attribute it sets, all at that one time, so a read that answered
-// tuples, not writes, answers the plan several times and fails here, and so does a read of the
-// pending changes, which the journal has emptied.
 func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

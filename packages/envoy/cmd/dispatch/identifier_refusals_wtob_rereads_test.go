@@ -15,14 +15,8 @@ import (
 	"testing"
 )
 
-// identifierKeyedRereadsAPI is where a build's tree holds its api package, which declares the keyed
-// routes whose replay re-reads its post.
 const identifierKeyedRereadsAPI = "packages/envoy/internal/dispatch/api"
 
-// wtobWB4bReplayVary is the Vary WB-4b holds B's keyed answer to: the merged line, except on a
-// B-created replay of a route that re-reads its post at B (identifierWToBFixture.RereadRoutes, the
-// pinned identifierKeyedRereadRoutesAtB), whose Vary is the lines B's key row stored for the first
-// request (StoredHeaders), as stored. Such a replay without the stored headers is an error.
 func wtobWB4bReplayVary(c *identifierWToBCase) ([]string, error) {
 	route := identifierWToBRouteKey{strings.ToUpper(c.Request.Method), c.Request.Pattern}
 	if c.Origin != wtobReplayBCreated || !c.Fixture.RereadRoutes[route] {
@@ -35,12 +29,6 @@ func wtobWB4bReplayVary(c *identifierWToBCase) ([]string, error) {
 	return stored, nil
 }
 
-// identifierKeyedRereadRoutes is every keyed route whose replay re-reads its post, as the build
-// whose tree is dir declares them (keyedRereads, api/request_keys.go:101-110 at B d00d0711): each
-// key of its keyedRereads table, an /api/v1 method and pattern that v1Route copies onto the route
-// (api/routes_versions.go:314), and each routeRow of a route file that names its own Reread, which
-// that build mounts under /api/v2 alone (Versions: onlyV2). A row naming other versions, or a key
-// or row the reader cannot read as a method and a pattern, is an error naming it, never skipped.
 func identifierKeyedRereadRoutes(dir string) (map[identifierWToBRouteKey]bool, error) {
 	api := filepath.Join(dir, identifierKeyedRereadsAPI)
 	routes := map[identifierWToBRouteKey]bool{}
@@ -118,8 +106,6 @@ func identifierKeyedRereadRoutes(dir string) (map[identifierWToBRouteKey]bool, e
 	return routes, nil
 }
 
-// identifierKeyedRereadsTable is the composite literal of file's var keyedRereads, nil where it
-// declares none.
 func identifierKeyedRereadsTable(file *ast.File) *ast.CompositeLit {
 	for _, decl := range file.Decls {
 		gen, _ := decl.(*ast.GenDecl)
@@ -138,7 +124,6 @@ func identifierKeyedRereadsTable(file *ast.File) *ast.CompositeLit {
 	return nil
 }
 
-// identifierHTTPMethod is the method e names as net/http's constant (http.MethodPost is POST).
 func identifierHTTPMethod(e ast.Expr) (string, bool) {
 	sel, _ := e.(*ast.SelectorExpr)
 	if sel == nil {
@@ -159,32 +144,24 @@ func identifierStringLit(e ast.Expr) (string, bool) {
 	return value, err == nil
 }
 
-// identifierKeyedRereadRoutesAtB is every keyed route whose replay re-reads its post at B
-// ccd91893, as identifierKeyedRereadRoutes reads B's tree there. WB-4b takes its routes from this
-// list, never from a tree, so a rule's values hold no input from B's source;
-// identifierKeyedRereadDrift holds the list to B's tree.
 var identifierKeyedRereadRoutesAtB = map[identifierWToBRouteKey]bool{
-	{http.MethodPatch, "/api/v1/comments/{id}"}:        true, // api/request_keys.go:102
-	{http.MethodPost, "/api/v1/comments/{id}/resolve"}: true, // api/request_keys.go:103
-	{http.MethodPost, "/api/v1/comments/{id}/reopen"}:  true, // api/request_keys.go:104
-	{http.MethodPost, "/api/v1/comments/{id}/accept"}:  true, // api/request_keys.go:105
-	{http.MethodPost, "/api/v1/comments/{id}/reject"}:  true, // api/request_keys.go:106
-	{http.MethodPost, "/api/v1/comments/{id}/reply"}:   true, // api/request_keys.go:107
-	{http.MethodPatch, "/api/v1/messages/{id}"}:        true, // api/request_keys.go:108
-	{http.MethodPost, "/api/v1/messages/{id}/reply"}:   true, // api/request_keys.go:109
-	{http.MethodDelete, "/api/v2/comments/{id}"}:       true, // api/route_api_v2_comments_{id}+delete.go:11, :38
-	{http.MethodPatch, "/api/v2/comments/{id}"}:        true, // api/route_api_v2_comments_{id}+patch.go:9, :29
-	{http.MethodPost, "/api/v2/comments/{id}/replies"}: true, // api/route_api_v2_comments_{id}_replies+post.go:12, :41
-	{http.MethodPut, "/api/v2/comments/{id}/state"}:    true, // api/route_api_v2_comments_{id}_state+put.go:11, :46
-	{http.MethodDelete, "/api/v2/messages/{id}"}:       true, // api/route_api_v2_messages_{id}+delete.go:12, :31
-	{http.MethodPatch, "/api/v2/messages/{id}"}:        true, // api/route_api_v2_messages_{id}+patch.go:12, :28
-	{http.MethodPost, "/api/v2/messages/{id}/replies"}: true, // api/route_api_v2_messages_{id}_replies+post.go:12, :44
+	{http.MethodPatch, "/api/v1/comments/{id}"}:        true,
+	{http.MethodPost, "/api/v1/comments/{id}/resolve"}: true,
+	{http.MethodPost, "/api/v1/comments/{id}/reopen"}:  true,
+	{http.MethodPost, "/api/v1/comments/{id}/accept"}:  true,
+	{http.MethodPost, "/api/v1/comments/{id}/reject"}:  true,
+	{http.MethodPost, "/api/v1/comments/{id}/reply"}:   true,
+	{http.MethodPatch, "/api/v1/messages/{id}"}:        true,
+	{http.MethodPost, "/api/v1/messages/{id}/reply"}:   true,
+	{http.MethodDelete, "/api/v2/comments/{id}"}:       true,
+	{http.MethodPatch, "/api/v2/comments/{id}"}:        true,
+	{http.MethodPost, "/api/v2/comments/{id}/replies"}: true,
+	{http.MethodPut, "/api/v2/comments/{id}/state"}:    true,
+	{http.MethodDelete, "/api/v2/messages/{id}"}:       true,
+	{http.MethodPatch, "/api/v2/messages/{id}"}:        true,
+	{http.MethodPost, "/api/v2/messages/{id}/replies"}: true,
 }
 
-// identifierKeyedRereadDrift names each route that the build whose tree is dir declares as
-// re-reading its post (identifierKeyedRereadRoutes) and pinned lacks, and each route pinned holds
-// that the tree does not declare, or says why the tree is unread; it is empty where the two sets
-// are equal. WB-4b would hold B's replay of a route B added or dropped to a Vary B does not send.
 func identifierKeyedRereadDrift(pinned map[identifierWToBRouteKey]bool, dir string) []string {
 	declared, err := identifierKeyedRereadRoutes(dir)
 	if err != nil {

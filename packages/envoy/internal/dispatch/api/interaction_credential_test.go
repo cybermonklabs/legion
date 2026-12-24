@@ -68,29 +68,6 @@ func (c interactionCredential) references(t *testing.T, handler http.Handler, di
 	return c.request(t, handler, http.MethodGet, "/api/v1/references?"+direction+"="+url.QueryEscape(address), nil, "")
 }
 
-// TestInteractionNodesAreTuplesReadByTheirOwnCredential is c-interaction-declared-and-private
-// (spec requirement r-interaction). It holds the kind's declarations and its privacy in
-// one place:
-//
-//   - a count of interaction is answered and not refused, and the graph_edges view answers
-//     changed_by_run and authored_by.
-//   - A run alice's personal token records, and a comment it writes under that run, are read by
-//     bob's personal token as what an address nobody holds answers, with no changed_by_run and
-//     an unmoved count on alice's person node, although SameAs calls the two tokens one writer.
-//     The run's going_requests.author is its node's made_by. Bob's comment under alice's run is
-//     refused as the stream refuses a run nobody holds, and stores nothing; a second write of
-//     alice's comment under the run appends no second tuple; alice's cookie reads nothing of the
-//     run her token recorded, at its address, in the comment's references or in the count of her
-//     own person node; a run of model.Actor{} is read by nobody. A comment alice's token writes
-//     under her live run with an Idempotency-Key, sent again under the same key and run header
-//     once the run has ended, is answered its stored 201 with the same comment, and the store
-//     holds the one comment and its one changed_by_run; the same key with no run header is
-//     422 KEY_REUSED.
-//   - The node, its authored_by and each frame value are written before either projected row, in
-//     the one transaction of their writer: triggers in the test's own database fail the write
-//     before the projected row and after it and find neither side afterwards, and hold a write
-//     open while a second connection reads; two goroutines appending to one run take two
-//     sequences with no gap, the second queued at the run's interaction row.
 func TestInteractionNodesAreTuplesReadByTheirOwnCredential(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})

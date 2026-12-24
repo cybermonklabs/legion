@@ -60,13 +60,6 @@ const (
 	idRefRecoveryRoleRehearsal = "rehearsal"
 	idRefRehearsalBanner       = "recovery route rehearsed, not actual future image proved"
 
-	// What the target's first pass of the display tree fill finds (recoveryRemoveFillPeriod):
-	// natural, where R's pass runs only where the clock has left H's last hour behind; forced, where
-	// the record of H's last hour is removed before R starts, so R's pass runs in any hour;
-	// forced-retention, the forced pass once the legacy window has aged past its bound, so that pass
-	// retains as it does once W has long stopped (recoveryAgeLegacyWindow, recoveryRetention); and
-	// the negative control, where H leaves the fill owed and R's pass is forced, which must fail on
-	// the trees R adds and is never a proof.
 	idRefRecoveryFillNatural   = "natural"
 	idRefRecoveryFillForced    = "forced"
 	idRefRecoveryFillRetention = "forced-retention"
@@ -98,10 +91,8 @@ type recoveryInputs struct {
 	HeadBin     string
 	HeadSHA     string
 	FillPass    string
-	// BaseBin and BaseSHA are B, whose retention on a copy of the database R starts on R's is held
-	// to in the forced-retention case, and are empty in every other run.
-	BaseBin string
-	BaseSHA string
+	BaseBin     string
+	BaseSHA     string
 
 	SelectionSHA256 string
 	Expectation     recoveryStartupExpectation
@@ -749,8 +740,6 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					t.Fatalf("a stored row holding its first answer was rejected: %v", err)
 				}
 				corruptions := []string{"status", "response", "header-value", "vary-member", "successor-link", "first-vary-prefer"}
-				// A bare first answer shows no audience; the live exercise judges a bare row's stored
-				// audience against the database instead.
 				if recoveryWantsEnvelope(c.prefer) {
 					corruptions = append(corruptions, "recipients")
 				}
@@ -866,7 +855,6 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 		}
 	})
 	t.Run("startup-snapshots", func(t *testing.T) {
-		// A partition of text_trees also has its bound, from treeFrom (nil for MINVALUE) up to treeTo.
 		type startupFixture struct {
 			primaryKey  []string
 			partitionOf string
@@ -905,9 +893,6 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 			columns[column] = value
 			return row(t, columns)
 		}
-		// base is the database H leaves: a table of the exercise's compared rows, the two tables the
-		// image's migrations alter, one table of each allowance, with what each allowance judges, and
-		// text_trees with its partitions.
 		base := func(t *testing.T) startupInputs {
 			return startupInputs{
 				"issues": {primaryKey: []string{"key"},
@@ -972,8 +957,6 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 				}},
 				"meaning_vectors":         {partitioned: true, schema: map[string]map[string]string{"column": {"project_key": "text not null"}}},
 				"meaning_vectors_default": {primaryKey: []string{"id"}, partitionOf: "meaning_vectors"},
-				// W's tree in the legacy partition and H's in the partition of version 10, read through
-				// text_trees, each naming its partition (recoveryReadStartupTable).
 				"text_trees": {primaryKey: treeKey, partitioned: true, rows: []string{
 					row(t, map[string]any{"sum": `\x01`, "mode": 0, "version": 8, "tableoid": "text_trees_legacy"}),
 					row(t, map[string]any{"sum": `\x02`, "mode": 0, "version": 10, "tableoid": "text_trees_v10"}),
@@ -1056,14 +1039,6 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// startup is base as a startup that does all its allowances permit leaves it: its
-				// migrations recorded, the killed process's registry rows pruned and its own added,
-				// naming its dashboard build, the keyword fill's hold and the outbox's publisher hold
-				// taken, a pass of a lease the exercise does not hold (the reference forms drain's, an
-				// idle duty it leaves free, among them), its display tree build, its dashboard build,
-				// its announcement, the receipts of its release passes, the Legion facts cursors
-				// stamped, the keyword fill's cursor row held and its reach moved, the tables its
-				// migrations create and a partition the index build loop creates.
 				startup := func(t *testing.T) startupInputs {
 					in := base(t)
 					for _, name := range expectation.Migrations {
@@ -1116,8 +1091,6 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 					in["meaning_vectors_rcv"] = &startupFixture{primaryKey: []string{"id"}, partitionOf: "meaning_vectors"}
 					return in
 				}
-				// The before snapshot is read a minute before the after one, so a stamp of the
-				// startup's falls between the two.
 				changesOf := func(t *testing.T, expectation recoveryStartupExpectation, before, after startupInputs) []string {
 					t.Helper()
 					old := snapshot(t, before)
@@ -1130,16 +1103,13 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 				if changes := changesOf(t, expectation, base(t), startup(t)); len(changes) != 0 {
 					t.Fatalf("a startup that did only what its allowances and expectation permit was refused: %v", changes)
 				}
-				// H releases both holds as it stops, so the startup adds the rows it takes.
 				released := base(t)
 				released["duty_holds"].rows = released["duty_holds"].rows[:1]
 				if changes := changesOf(t, expectation, released, startup(t)); len(changes) != 0 {
 					t.Fatalf("a startup that took the keyword fill's hold and the outbox's publisher hold where neither had a row was refused: %v", changes)
 				}
 				type control struct {
-					name, table string
-					// dependent is the one other table the change also fails, where an allowance of
-					// that table rests on the row the control changes; "" for none.
+					name, table   string
 					dependent     string
 					before, after func(t *testing.T, in startupInputs)
 				}
@@ -1169,8 +1139,6 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 						control{name: "dropped-table", table: table, after: func(t *testing.T, in startupInputs) { delete(in, table) }},
 					)
 				}
-				// The schema entries of migration 20261215074101, which H's schema holds now as R's does,
-				// are a change of schema like any other at R's startup.
 				addSchema := func(table, kind, name, definition string) func(*testing.T, startupInputs) {
 					return func(t *testing.T, in startupInputs) {
 						if in[table].schema[kind] == nil {
@@ -1215,9 +1183,6 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 						after: add("duty_holds", map[string]any{"name": "delivery-intake-delivery-jobs", "holder": "r3", "token": "", "expires_at": at(time.Minute)})},
 					control{name: "outbox-hold-taken-over", table: "duty_holds", before: add("duty_holds", map[string]any{
 						"name": recoveryStartupOutboxHold, "holder": "h2", "token": "h-host/2", "expires_at": at(-time.Minute), "token_write": "w1"})},
-					// The fill row's holder allowance rests on the fill hold the after snapshot holds
-					// (recoveryStartupContext.fillHolder), so with that hold released the holder the
-					// startup wrote is refused too.
 					control{name: "fill-hold-released", table: "duty_holds", dependent: "search_text_versions_fill", after: func(t *testing.T, in startupInputs) {
 						in["duty_holds"].rows = slices.Delete(in["duty_holds"].rows, 1, 2)
 					}},
@@ -1264,8 +1229,6 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 						in["issues_p1"] = &startupFixture{primaryKey: []string{"id"}, partitionOf: "issues"}
 					}},
 					control{name: "partition-gone", table: "meaning_vectors_default", after: func(t *testing.T, in startupInputs) { delete(in, "meaning_vectors_default") }},
-					// A partition of text_trees the startup drops outside the forced-retention case is
-					// named, and so is each of its rows, which text_trees no longer holds.
 					control{name: "partition-dropped", table: "text_trees_legacy", dependent: "text_trees", after: func(t *testing.T, in startupInputs) {
 						delete(in, "text_trees_legacy")
 						in["text_trees"].rows = in["text_trees"].rows[1:]
@@ -1310,9 +1273,6 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 						}
 					})
 				}
-				// The partition of the image's own display tree version, which its boot makes where
-				// none stands, is no change of its own; each row the startup writes in it is a row of
-				// text_trees, judged as every row the startup writes there is.
 				withoutOwn := func(in startupInputs, trees int) startupInputs {
 					delete(in, "text_trees_v10")
 					in["text_trees"].rows = in["text_trees"].rows[:trees]
@@ -1384,8 +1344,6 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 			t.Errorf("every work owing a row was named as %v, not each once in name order", names)
 		}
 	})
-	// A window opens only through identifierDrain (recoveryOpenWindow), so one opened while a
-	// suggestion is still owed fails there, before its capture and its request.
 	t.Run("window-opened-with-work-owed", func(t *testing.T) {
 		owed := identifierOwed{"write_suggestions not swept": 1, "events past the suggestion outcome cursor": 0}
 		_, _, err := identifierDrain(0, identifierRealDrainClock(t), func() (identifierOwed, error) { return owed, nil })
@@ -1509,9 +1467,6 @@ time=2026-12-21T08:01:03.005Z level=INFO msg="dispatch duty: leased pass ran" le
 			return built
 		}
 		tree := []string{"sum", "mode", "version"}
-		// text_trees is read through the partitioned table, each row naming its partition as its
-		// tableoid (recoveryReadStartupTable): the trees the startup adds lie in the partition of
-		// version 10, and they are text_trees rows all the same.
 		snapshot := func(trees, cursors []string) recoveryStartupSnapshot {
 			return recoveryStartupSnapshot{Tables: map[string]recoveryStartupTable{
 				"text_trees": table(tree, trees...), "text_tree_rebuild": table([]string{"version"}, cursors...),
@@ -1543,9 +1498,6 @@ time=2026-12-21T08:01:03.005Z level=INFO msg="dispatch duty: leased pass ran" le
 			return built
 		}
 		tree := []string{"sum", "mode", "version"}
-		// snapshot is a database whose text_trees, partitioned into partitions, holds trees, each
-		// naming the partition that holds it as its tableoid, and whose text_tree_rebuild holds
-		// cursors, as recoveryReadStartupSnapshot reads one.
 		snapshot := func(partitions []recoveryTreePartition, trees, cursors []string) recoveryStartupSnapshot {
 			t.Helper()
 			snap := recoveryStartupSnapshot{Tables: map[string]recoveryStartupTable{
@@ -1573,15 +1525,10 @@ time=2026-12-21T08:01:03.005Z level=INFO msg="dispatch duty: leased pass ran" le
 		w1, w2 := `{"sum":"\\x01","mode":0,"version":8,"tableoid":"text_trees_legacy"}`, `{"sum":"\\x02","mode":2,"version":8,"tableoid":"text_trees_legacy"}`
 		h1 := `{"sum":"\\x03","mode":0,"version":10,"tableoid":"text_trees_v10"}`
 		c8, c10 := `{"version":8,"through":"2026-12-21T08:55:28Z","done":true}`, `{"version":10,"through":"2026-12-21T08:55:37Z","done":true}`
-		// The database the image starts on: W's trees in the legacy partition, whose upper bound 9 is
-		// below the bound 10, and H's in the partition of version 10. Retention drops the legacy
-		// partition, rows and all, and deletes the cursor of version 8.
 		before := snapshot([]recoveryTreePartition{legacy, v10}, []string{w1, w2, h1}, []string{c8, c10})
 		retained := snapshot([]recoveryTreePartition{v10}, []string{h1}, []string{c10})
 		keyOf := func(table string, row int) string { return before.Tables[table].Rows[row].Key }
 		const body = `{"id":"c1","body":"W seeded comment initial."}`
-		// judged is the problems of the record of a retention at bound 10 that took from to to on both
-		// builds, as predict predicts it, edited by edit.
 		judged := func(from, to recoveryStartupSnapshot, predict func(recoveryStartupSnapshot, int64) ([]string, map[string][]string), edit func(r *recoveryRetention)) []string {
 			r := &recoveryRetention{Bound: 10, Partitions: from.TextTreePartitions}
 			r.SelectedPartitions, r.Selected = predict(from, 10)
@@ -1600,8 +1547,6 @@ time=2026-12-21T08:01:03.005Z level=INFO msg="dispatch duty: leased pass ran" le
 			}
 			return recoveryRetentionProblems(r, 10)
 		}
-		// rowRule is the prediction before text_trees was partitioned: every tree and cursor below the
-		// bound, wherever it lies, and no partition.
 		rowRule := func(from recoveryStartupSnapshot, bound int64) ([]string, map[string][]string) {
 			rows := map[string][]string{}
 			for _, table := range recoveryRetentionTables {
@@ -1691,11 +1636,6 @@ time=2026-12-21T08:01:03.005Z level=INFO msg="dispatch duty: leased pass ran" le
 			}
 		}
 
-		// A prediction that deletes rows of a partition the bound keeps fails by name: W's trees in a
-		// legacy partition whose upper bound 11 is above the bound 10, as the migration leaves it where
-		// version 10 was stored before it ran. The row rule deletes them; retention keeps the
-		// partition whole, and so does the prediction by partition, which leaves only the case's want
-		// of a dropped tree to name.
 		wide := recoveryTreePartition{Name: "text_trees_legacy", To: 11}
 		inWide := strings.Replace(h1, `"tableoid":"text_trees_v10"`, `"tableoid":"text_trees_legacy"`, 1)
 		straddled := snapshot([]recoveryTreePartition{wide}, []string{w1, w2, inWide}, []string{c8, c10})
@@ -1713,9 +1653,6 @@ time=2026-12-21T08:01:03.005Z level=INFO msg="dispatch duty: leased pass ran" le
 			t.Errorf("the prediction by partition of a retention that keeps a legacy partition above the bound was refused for more than dropping no tree: %v", byPartition)
 		}
 
-		// A partition at or below the bound left undropped fails by name: the row rule's retention,
-		// which deletes the legacy partition's trees and leaves the partition, passes every row check,
-		// and one that leaves the partition with its trees is refused for those rows as well.
 		rowsDeleted := judged(before, snapshot([]recoveryTreePartition{legacy, v10}, []string{h1}, []string{c10}), recoveryRetentionSelection, nil)
 		if want := []string{
 			"R left text_trees_legacy [MINVALUE, 9) undropped, though its upper bound 9 is at or below the bound 10",
@@ -1733,9 +1670,6 @@ time=2026-12-21T08:01:03.005Z level=INFO msg="dispatch duty: leased pass ran" le
 			}
 		}
 
-		// The text of a tree W's edit of its seeded comment replaced lies only where the fill reads
-		// nothing: the history of the comment's bodies, the event that carried the body, a JSON text
-		// and the keyword index. A planted row of a table the fill reads that holds it fails by name.
 		initial := sha256.Sum256([]byte("W seeded comment initial."))
 		initialSum := hex.EncodeToString(initial[:])
 		history := map[string]recoveryStartupTable{
@@ -1923,11 +1857,6 @@ func TestIdentifierRecoveryFillPassAgainstARealFill(t *testing.T) {
 		t.Errorf("the fill pass record does not hold its three steps under the digest the report binds: %+v", record.Steps)
 	}
 
-	// The trees and cursor of an older version, as W leaves them, in the partition of that version,
-	// which a database this build migrated lacks; a build of the older version that recorded none and
-	// one of this version that started after it, as W's and H's rows are; and a process of the build
-	// with no version that beat just now, registered at the owner-lock protocol W and B register at,
-	// since the retired protocol 0 refuses a registry row.
 	if err := store.EnsureTextTreePartition(ctx, database.Pool, 8); err != nil {
 		t.Fatalf("make the text_trees partition of version 8: %v", err)
 	}
@@ -2017,7 +1946,6 @@ func TestIdentifierRecoveryFillPassAgainstARealFill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The one pass stands for both builds: the oracle holds what it did to the prediction.
 	r.RDropped, r.R = recoveryDroppedPartitions(before, after), recoveryDeletedRows(before.Tables, after.Tables)
 	r.BDropped, r.B = r.RDropped, r.R
 	if problems := recoveryRetentionProblems(r, pmdoc.DisplayTreeVersion); len(problems) != 0 {
@@ -2385,7 +2313,6 @@ func recoveryExpectedRecipients(t *testing.T, pool *pgxpool.Pool, after int64, f
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	// No listener serves this pod's default Envoy address, so owner-topic audiences are unknown.
 	want.Known = len(want.EventIDs) == 0
 	if follower != "" {
 		want.Items = append(want.Items, expectedRecipientItem{Kind: "session", ID: follower, State: "routed"})
@@ -2393,9 +2320,6 @@ func recoveryExpectedRecipients(t *testing.T, pool *pgxpool.Pool, after int64, f
 	return want
 }
 
-// recoveryAssertInitial204 judges the first answer of a route that answers 204 with no Prefer:
-// its status and headers (recoveryCheckAnswerHeaders), and its body, none or, under a recipients
-// Prefer, the envelope of a null value naming want.
 func recoveryAssertInitial204(t *testing.T, c recoveryHeaderCase, answer httpAnswer, te []string, window identifierTimeWindow, want expectedWriteRecipients) {
 	t.Helper()
 	if res, err := recoveryCheckAnswerHeaders(c, answer, te, window); err != nil || !res.Equal {
@@ -2485,22 +2409,13 @@ func recoveryAssertInitialArray(t *testing.T, pool *pgxpool.Pool, c recoveryHead
 	}
 }
 
-// idRefRecoveryV1Deprecation is the Deprecation the router sets on every /api/v1 answer, its
-// apiV1DeprecatedAt (internal/dispatch/routes/router.go), one instant at W, R and H.
 var idRefRecoveryV1Deprecation = "@" + strconv.FormatInt(time.Date(2026, time.November, 28, 0, 0, 0, 0, time.UTC).Unix(), 10)
 
-// idRefRecoveryV1FallbackLink is the Link the router sets on a /api/v1 answer before its route
-// runs (internal/dispatch/routes/router.go apiV1Index): a keyed answer's row stores it, and
-// linkSuccessor replaces it with the route's successor on delivery. idRefRecoveryServiceDescLink
-// is the Link ServiceDescLink sets on every /api/v2 answer (internal/dispatch/routes/service_desc.go).
-// Both are the same at W, R and H.
 const (
 	idRefRecoveryV1FallbackLink  = `</api/v2>; rel="successor-version"`
 	idRefRecoveryServiceDescLink = `</api/v2/openapi>; rel="service-desc"`
 )
 
-// recoveryV1Successors is the Successor the route table names for each /api/v1 route the exercise
-// writes through (internal/dispatch/api/route_api_v1_*.go), the same at W, R and H.
 var recoveryV1Successors = map[string]string{
 	"POST /api/v1/issues":                                   "/issues",
 	"POST /api/v1/issues/{key}/artifacts":                   "/issues/{key}/artifacts",
@@ -2511,9 +2426,6 @@ var recoveryV1Successors = map[string]string{
 	"PUT /api/v1/asks/{id}/followers/{session_id}":          "/asks/{id}/followers/{session_id}",
 }
 
-// recoveryV1SuccessorLink is the Link linkSuccessor writes on a successful answer to method and
-// path (internal/dispatch/api/v1_successor.go): the route's successor, each wildcard filled with
-// the request's own path value escaped as a path segment.
 func recoveryV1SuccessorLink(method, path string) (string, error) {
 	segments := strings.Split(path, "/")
 	for route, successor := range recoveryV1Successors {
@@ -2539,26 +2451,12 @@ func recoveryV1SuccessorLink(method, path string) (string, error) {
 	return "", fmt.Errorf("no /api/v1 route of the exercise serves %s %s", method, path)
 }
 
-// recoveryHeaderCase is an answer whose status and headers the exercise derives from its request
-// alone: the build that served it (W, H or the recovery target), the request, the status its route
-// answers with no Prefer, whether the route negotiates (a 204 or a JSON array, which a recipients
-// Prefer wraps in an envelope; an object negotiates nothing), and whether it is a replay that reads
-// its post again.
 type recoveryHeaderCase struct {
 	Writer, Method, Path, Key, Prefer string
 	Status                            int
 	Negotiated, Replayed              bool
 }
 
-// recoveryExpectedHeaders is the status and every header but Date and the framing
-// (recoveryReferenceFraming) that c answers with. On /api/v1 the router sets Deprecation and
-// linkSuccessor the route's successor (internal/dispatch/api/v1_successor.go); on /api/v2
-// ServiceDescLink sets its Link and nothing sets Deprecation. The compression layer sets nosniff on
-// every answer. W sends the outer layers' Vary lines as they stand. H and R deliver a keyed answer's
-// Vary as one line (deliverWriteAnswer), a negotiated answer, keyed or not, adds Prefer to it
-// (writeRecipientWriter.writeJSON) and names Preference-Applied where it returned an envelope, and
-// a replay that reads its post again is written past that delivery (request_keys.go replayAnswer),
-// so its Vary lines stay apart.
 func recoveryExpectedHeaders(c recoveryHeaderCase) (int, http.Header, error) {
 	if c.Negotiated && c.Writer == "W" && c.Prefer != idRefRecoveryPreferNone {
 		return 0, nil, errors.New("the exercise sends W no Prefer, so this oracle derives no negotiation of W's")
@@ -2609,9 +2507,6 @@ func recoveryExpectedHeaders(c recoveryHeaderCase) (int, http.Header, error) {
 	return status, headers, nil
 }
 
-// recoveryCheckAnswerHeaders judges got's status and every header against recoveryExpectedHeaders,
-// framed from the request window, the status and the body size. Both sides hold got's own body:
-// the body oracles judge it.
 func recoveryCheckAnswerHeaders(c recoveryHeaderCase, got httpAnswer, gotTE []string, window identifierTimeWindow) (identifierComparisonResult, error) {
 	status, want, err := recoveryExpectedHeaders(c)
 	if err != nil {
@@ -2625,10 +2520,6 @@ func recoveryCheckAnswerHeaders(c recoveryHeaderCase, got httpAnswer, gotTE []st
 	), nil
 }
 
-// recoveryCheckObjectAnswer judges a JSON object answer member by member against want, its members
-// as derived from what the write stored, and recipients, the audience derived from the events the
-// write appended, nil for a writer whose answer names none: no member may differ, be missing or go
-// unexplained, and the body is one JSON value and one LF (recoveryDecodeAnswerBody).
 func recoveryCheckObjectAnswer(body []byte, want map[string]any, recipients *expectedWriteRecipients) error {
 	decoded, err := recoveryDecodeAnswerBody(body)
 	if err != nil {
@@ -2681,9 +2572,6 @@ func recoveryCheckObjectAnswer(body []byte, want map[string]any, recipients *exp
 	return nil
 }
 
-// recoveryDifferingPath is the first path under path at which got differs from want, both decoded
-// JSON, named by members and indexes alone: a failure says where an answer differs without
-// printing what it holds, which may be a side token.
 func recoveryDifferingPath(path string, want, got any) string {
 	switch wanted := want.(type) {
 	case map[string]any:
@@ -2726,10 +2614,6 @@ func recoveryDifferingPath(path string, want, got any) string {
 	return ""
 }
 
-// recoveryDecodeAnswerBody decodes an answer body that must be one JSON value and one LF, with no
-// member named twice in any object. decodeStrictJSON alone passes trailing bytes that do not decode
-// as a second value, and Go's decoder keeps the last of two members of one name; a stored copy and
-// a replay of the same bytes would show neither.
 func recoveryDecodeAnswerBody(body []byte) (any, error) {
 	value, found := bytes.CutSuffix(body, []byte{'\n'})
 	if !found {
@@ -2746,8 +2630,6 @@ func recoveryDecodeAnswerBody(body []byte) (any, error) {
 	return decodeStrictJSON(value)
 }
 
-// recoveryCheckMembersOnce reads one JSON value from dec and refuses an object at any depth that
-// names a member twice, naming where by members and indexes alone.
 func recoveryCheckMembersOnce(dec *json.Decoder, path string) error {
 	token, err := dec.Token()
 	if err != nil {
@@ -2783,14 +2665,6 @@ func recoveryCheckMembersOnce(dec *json.Decoder, path string) error {
 	return err
 }
 
-// recoveryCheckStoredAnswer ties a key's stored row to the answer that wrote it. Served under the
-// first request's Prefer (recoveryDeriveExpectedReplayPure), the row must give that answer's status
-// and body bytes, and each public header it stored must give that answer's value, since a replay
-// copies them as stored. Date, Content-Length and the framing are each delivery's own, a /api/v1
-// row stores the router's fallback Link that linkSuccessor replaces on delivery, and a delivery
-// joins Vary lines (deliverWriteAnswer), so Vary is compared member by member. An envelope
-// re-encodes the value it wraps, so a stored response must also be one compact JSON value and one
-// LF, and a stored 204 none, for a bare replay to hold the bytes the first answer's envelope held.
 func recoveryCheckStoredAnswer(stored recoveryStoredKey, key, firstPrefer string, first httpAnswer) error {
 	status, body, headers, err := recoveryDeriveExpectedReplayPure(stored, key, firstPrefer)
 	if err != nil {
@@ -2842,16 +2716,8 @@ func recoveryVaryMembers(lines []string) []string {
 	return members
 }
 
-// recoveryCountedEventTypes are the event types for which recoveryRecipientSources holds every
-// source that can name a write_recipients item, so a judged write may append only these. The
-// selector arms and API reads keyed on any other type count nothing here: the root comment's author
-// for comment.resolved and comment.reopened (publisher.go addAuthorRoutes), the delivery attempts
-// of comment.delivery and the Inbox rows of comment.answered (write_recipients.go
-// addRecordedWriteRecipients), and the message, ask, follower and claim arms.
 var recoveryCountedEventTypes = []string{"issue.created", "artifact.created", "comment.created", "comment.edited"}
 
-// recoveryCheckWrittenTypes requires a judged write to name the types of the events it appends,
-// each one of recoveryCountedEventTypes, and to have appended events of exactly those types in order.
 func recoveryCheckWrittenTypes(got, want []string) error {
 	if len(want) == 0 {
 		return errors.New("a judged write names no event types")
@@ -2867,20 +2733,9 @@ func recoveryCheckWrittenTypes(got, want []string) error {
 	return nil
 }
 
-// recoveryRecipientSources names, in the order recoveryCountRecipientSources counts them, each
-// source that can name an item in the write_recipients of an event of recoveryCountedEventTypes.
-// The write-destination selector (internal/dispatch/outbox/publisher.go selectEventDestinations,
-// which outbox.SelectWriteDestinations runs for a write's answer) reads the issue's route, its
-// session claimant, the session credits of its primary document, a comment's reply thread, anchor
-// or document, an ask's followers, and the session or party an event's type or payload names. The
-// API's own reads (internal/dispatch/api/write_recipients.go addRecordedWriteRecipients) add a
-// comment's delivery attempts and the Inbox rows of its thread in user_threads. Owner-topic
-// subscribers come from the listener, which recoveryExpectedRecipients reads as unknown.
 var recoveryRecipientSources = []string{"route", "session claimant", "primary document session credit",
 	"comment reply, anchor or document", "ask, party or session event", "comment delivery attempt", "thread Inbox row"}
 
-// recoveryQueryer lets recoveryCountRecipientSources read inside a transaction that
-// recoveryCheckSourceCountsSeeEachSource rolls back.
 type recoveryQueryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -2913,9 +2768,6 @@ func recoveryWrittenEvents(t *testing.T, pool *pgxpool.Pool, head int64) ([]int6
 	return ids, types
 }
 
-// recoveryCountRecipientSources counts each of recoveryRecipientSources over events. Each count
-// reads more widely than its source, ignoring notify, the actor and the selector's order, so a
-// zero rules the source out.
 func recoveryCountRecipientSources(ctx context.Context, q recoveryQueryer, events []int64) (map[string]int64, error) {
 	counts := make([]int64, len(recoveryRecipientSources))
 	targets := make([]any, len(counts))
@@ -2962,10 +2814,6 @@ func recoveryCountRecipientSources(ctx context.Context, q recoveryQueryer, event
 	return out, nil
 }
 
-// recoveryCheckSourceCountsSeeEachSource plants one row of each recipient source against the event
-// of commentID, a judged person's comment on issueKey of project, each in a transaction it rolls
-// back, and requires recoveryCountRecipientSources to count that source once and no other: a count
-// whose join matched nothing would otherwise pass as a zero.
 func recoveryCheckSourceCountsSeeEachSource(t *testing.T, pool *pgxpool.Pool, project, issueKey, commentID string) {
 	t.Helper()
 	ctx := context.Background()
@@ -3028,9 +2876,6 @@ func recoveryCheckSourceCountsSeeEachSource(t *testing.T, pool *pgxpool.Pool, pr
 	}
 }
 
-// recoveryCheckNoRecipientSources accepts counts only where it counts each of
-// recoveryRecipientSources and finds none, the condition under which recoveryExpectedRecipients
-// names no item.
 func recoveryCheckNoRecipientSources(counts map[string]int64) error {
 	var problems []string
 	for _, source := range recoveryRecipientSources {
@@ -3048,9 +2893,6 @@ func recoveryCheckNoRecipientSources(counts map[string]int64) error {
 	return nil
 }
 
-// recoveryFirstWrite is a keyed write whose first answer the exercise judges: its writer, its
-// request, for a writer that names its audience the event head read before it ran and the types of
-// the events it appends, and its answer as recoverySend observed it.
 type recoveryFirstWrite struct {
 	Label        string
 	Writer       string
@@ -3065,8 +2907,6 @@ type recoveryFirstWrite struct {
 	Window       identifierTimeWindow
 }
 
-// recoveryAssertFirstAnswer judges a first answer's status and headers, and its members against
-// want; H and R name the audience its events reach, read from the database, where W names none.
 func recoveryAssertFirstAnswer(t *testing.T, pool *pgxpool.Pool, write recoveryFirstWrite, want map[string]any) {
 	t.Helper()
 	res, err := recoveryCheckAnswerHeaders(recoveryHeaderCase{Writer: write.Writer, Method: write.Method, Path: write.Path, Key: write.Key, Status: write.Status}, write.Answer, write.TE, write.Window)
@@ -3094,7 +2934,6 @@ func recoveryAssertFirstAnswer(t *testing.T, pool *pgxpool.Pool, write recoveryF
 	}
 }
 
-// recoveryTime is a stored instant as an answer writes it, and recoveryTimePtr a nullable one.
 func recoveryTime(at time.Time) string {
 	return at.UTC().Format(time.RFC3339Nano)
 }
@@ -3106,8 +2945,6 @@ func recoveryTimePtr(at *time.Time) any {
 	return recoveryTime(*at)
 }
 
-// recoveryPersonAdvice is the advice a person's write answers (internal/dispatch/api/write_advice.go
-// adviseWrite): the issue's status, with no writes and no open asks of a calling session.
 func recoveryPersonAdvice(t *testing.T, actor []byte, issueStatus string) map[string]any {
 	t.Helper()
 	var writer struct {
@@ -3119,9 +2956,6 @@ func recoveryPersonAdvice(t *testing.T, actor []byte, issueStatus string) map[st
 	return map[string]any{"issue_status": issueStatus, "session_writes_since_human": 0, "your_open_asks": []any{}}
 }
 
-// recoveryDecisionBlocks is a document write's decision_blocks for markdown, the version it stored
-// (internal/dispatch/api/write_advice.go documentBlocksOf): a document with no typed block opening
-// holds no ask block and no unparsed opener, the one count this oracle derives.
 func recoveryDecisionBlocks(t *testing.T, markdown string) int {
 	t.Helper()
 	if strings.Contains(markdown, ":::") {
@@ -3130,14 +2964,6 @@ func recoveryDecisionBlocks(t *testing.T, markdown string) int {
 	return 0
 }
 
-// recoveryIssueAnswerWant is an issue create's answer as the rows the create stored give it: the
-// one root issue of project titled title, as loadIssue reads it once the create's event is appended
-// (internal/dispatch/api/issue_queries.go issueRowSelect), and a person's advice, whose
-// decision_blocks counts the spec's blocks and whose suggestions are the related_checks row the
-// create recorded, beside the near_copy_checks row of a gate that passed, which names nothing. H
-// and R answer the issue's needs, the same list as blocked_by, and its delivery-rank revision
-// (rank_revision, from 666b4d3746, an ancestor of B d00d0711, H and R and not of W); W has neither
-// member.
 func recoveryIssueAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, project, title string) map[string]any {
 	t.Helper()
 	recoveryRetainCurrentState(t, pool, "first-answer-issue")
@@ -3190,8 +3016,6 @@ func recoveryIssueAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, project, 
 	if err := pool.QueryRow(ctx, `SELECT count(*), coalesce(min(outcome), '') FROM near_copy_checks WHERE issue_key = $1`, key).Scan(&nearCopies, &nearCopy); err != nil {
 		t.Fatalf("read the near-copy check of issue %s: %v", key, err)
 	}
-	// No other check is derivable: a related item carries a search snippet, and a forced or nudged
-	// near copy a snippet and shared terms, that no stored row holds.
 	if checks != 1 || outcome != "none" || terms != 0 || related != 0 || search == nil || nearCopies != 1 || nearCopy != "passed" {
 		t.Fatalf("issue %s recorded %d related-item checks (outcome %q, %d terms, %d related) and %d near-copy checks (outcome %q), not one check that searched, picked no term and related nothing beside one gate that passed",
 			key, checks, outcome, terms, related, nearCopies, nearCopy)
@@ -3228,9 +3052,6 @@ func recoveryIssueAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, project, 
 	}
 	if writer != "W" {
 		want["needs"] = blockedBy
-		// The create reads the revision after its blocked_by links, the one rank input it writes
-		// (issue_create.go:628, :674, store.IssueRankRevisionOf), and an issue with no revision row
-		// is at revision 0 (migration 20261212070412). W's schema has no such table.
 		var revision int64
 		if err := pool.QueryRow(ctx, `SELECT coalesce((SELECT revision FROM delivery_rank_issue_revisions WHERE issue_key = $1), 0)`, key).Scan(&revision); err != nil {
 			t.Fatalf("read the delivery-rank revision of issue %s: %v", key, err)
@@ -3240,11 +3061,6 @@ func recoveryIssueAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, project, 
 	return want
 }
 
-// recoveryUploadAnswerWant is an upload's answer as the rows it stored give it: the one document of
-// issueKey named name, as loadArtifact reads it (docs.ArtifactColumns, versionColumns), the version
-// the upload wrote, and a person's advice, whose decision_blocks counts that version's blocks. A new
-// document has no approval to supersede, no approval request to move and no delete mark, so the
-// answer holds neither approval report and, on H and R, no deleted_at or deleted_by.
 func recoveryUploadAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, issueKey, name string) map[string]any {
 	t.Helper()
 	recoveryRetainCurrentState(t, pool, "first-answer-upload")
@@ -3327,10 +3143,6 @@ func recoveryUploadAnswerWant(t *testing.T, pool *pgxpool.Pool, writer, issueKey
 	return map[string]any{"artifact": artifact, "version": versions[0], "advice": advice}
 }
 
-// recoveryCommentAnswerWant is a comment write's answer as the row it left gives it: the one comment
-// of issueKey holding body, as scanComment and hydrateWrittenComment read it
-// (internal/dispatch/api/comment_queries.go), a root comment with no anchor, mention, delivery
-// attempt or replied block, beside a person's advice for a create; an edit answers no advice.
 func recoveryCommentAnswerWant(t *testing.T, pool *pgxpool.Pool, issueKey, body string, created bool) map[string]any {
 	t.Helper()
 	recoveryRetainCurrentState(t, pool, "first-answer-comment")
@@ -3587,24 +3399,8 @@ func recoveryAssertCountsUnchanged(t *testing.T, label string, before, after map
 
 var recoveryEffectTables = []string{"artifacts", "artifact_versions", "artifact_version_counts", "artifact_version_forms", "comments", "asks", "ask_followers", "architecture_sources"}
 
-// recoveryStatusChangeTables are the tables a status change's window compares: the counts
-// recoveryCheckStatusEffects reads, the statuses and the outcome recoveryAssertStatusOutcome reads,
-// and the key row recoveryReadStoredKey reads. The window's table guard holds every other table
-// but those an accepted status change writes (recoveryStatusChangeWrites).
 var recoveryStatusChangeTables = []string{"comments", "events", "issues", "request_keys", "request_key_steps"}
 
-// recoveryStatusChangeWrites are the tables an accepted status change writes beside
-// recoveryStatusChangeTables, up to the settle that ends its window: its route's own
-// (identifierRouteWrites), and those of the comments of Dispatch's system actor it leaves, one for
-// each step of an option (issue_patch.go:951-952, display trees :1019-1020) and one on the issue
-// the call names (status_change.go:595, display trees :608), each through queueIssueComment
-// (comment_create.go:868-898). Those are what any comment's write reaches
-// (identifierCommentWrite), and two sets that no comment set of the main harness names: the
-// comment's references to the issues its body names (comment_create.go:892), which write refs
-// (refs/refs.go:255-267) and its blocks' links (comment_block_refs, refs/item_blocks.go:45,
-// :1360), and its node and tuples (comment_create.go:888, :896), which the main harness compares
-// in every window instead (defaultSnapshotTables). The lines are H's; the recovery target's own
-// writers of these rows write the same tables.
 var recoveryStatusChangeWrites = func() []string {
 	tables := identifierRouteWrites(http.MethodPost, "/api/v1/issues/{key}/status-change")
 	for _, set := range slices.Concat(identifierCommentWrite, [][]string{{"refs", "comment_block_refs"}, {"graph_nodes", "graph_tuples"}}) {
@@ -3856,7 +3652,6 @@ func recoveryCheckStoredReplay(
 	if err != nil {
 		return identifierComparisonResult{}, err
 	}
-	// W kept no outer-middleware headers, so its first delivery binds the ones absent from its row.
 	for k, vals := range firstAns.header {
 		canon := http.CanonicalHeaderKey(k)
 		switch canon {
@@ -3871,8 +3666,6 @@ func recoveryCheckStoredReplay(
 			wantHeaders[canon] = slices.Clone(vals)
 		}
 	}
-	// A /api/v1 replay runs no handler but records the stored successor values again, so linkSuccessor
-	// links what the first answer linked, not the router fallback a later build's stored headers copied.
 	if strings.HasPrefix(stored.Path, "/api/v1/") {
 		if link, linked := firstAns.header["Link"]; linked {
 			wantHeaders["Link"] = slices.Clone(link)
@@ -4032,10 +3825,6 @@ func recoveryStartLocalDispatch(t *testing.T, dbURL, binary string, in recoveryI
 			"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
 		},
 	}
-	// The writers of every replayed answer run without DISPATCH_TEST_HOOKS, so their route table
-	// and middleware match the image's; boot_config_testing refuses each DISPATCH_TEST_* setting
-	// without it. Only the process a seed kills mid-call keeps the hooks, under which writeIssue
-	// names its transaction (api.IssuePatchApplicationName) for famKeyedWaitPatchQueuedBehind.
 	if !testHooks {
 		options.Without = []string{
 			"DISPATCH_TEST_HOOKS",
@@ -4075,10 +3864,6 @@ func recoveryStopLocalDispatch(t *testing.T, proc *dispatchProcess, label string
 	proc.WaitExit(t, "stop "+label)
 }
 
-// The keyed issue creates are titled with words no other item of the project holds, so each one's
-// related-item check picks no term and relates nothing (internal/dispatch/api/related_terms.go
-// drops a word no other item holds): a related item carries a search snippet that no stored row
-// holds, which the first-answer oracle could not derive (recoveryIssueAnswerWant).
 const (
 	idRefRecoveryWObjectTitle    = "Quorvex Zemblan"
 	idRefRecoveryHObjectTitle    = "Pruxtal Vondrake"
@@ -4087,8 +3872,6 @@ const (
 	idRefRecoveryRLoneCRTitle    = "Yorvald Kemplisk"
 )
 
-// recoveryIssueRequestBody is the body of each issue create of the exercise. Its spec repeats the
-// title, so it holds no word the title does not.
 func recoveryIssueRequestBody(t *testing.T, project, title, parent string, labels []string) string {
 	t.Helper()
 	payload := map[string]any{"project": project, "title": title, "spec": "# " + title + "\n", "force": true}
@@ -4180,8 +3963,6 @@ func recoverySeedAbandonedStatusChange(
 		"actor":            map[string]string{"kind": "session", "id": idRefRecoverySession},
 	})
 
-	// A dedicated process runs the status-change call so SIGKILL abandons it after step 1
-	// commits without draining or closing the main seeding process.
 	aux := recoveryStartLocalDispatch(t, dbURL, binary, in, true)
 	holder, err := pool.Begin(ctx)
 	if err != nil {
@@ -4220,8 +4001,6 @@ func recoverySeedAbandonedStatusChange(
 		t.Fatalf("%s SIGKILL aux process: %v", writerRole, err)
 	}
 	<-aux.Exited
-	// Terminate the dead process's Postgres backend before releasing the row lock so step 2
-	// stays uncommitted for R to resume.
 	_, _ = pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, blockedPID)
 	testwait.Until(t, "killed aux backend to exit", func() (int, bool) {
 		var n int
@@ -4276,8 +4055,6 @@ func recoverySeedAbandonedStatusChange(
 
 func recoverySeedArchSource(t *testing.T, pool *pgxpool.Pool, project, repo string) {
 	t.Helper()
-	// Insert disabled so background architecture tickers never write between replay snapshots;
-	// manual POST /api/v1/projects/{key}/architecture-sources/sync still imports every project row.
 	if _, err := pool.Exec(context.Background(), `
 		INSERT INTO architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
 		VALUES ($1, $2, 'main', false, 1, $3)
@@ -4334,7 +4111,6 @@ func recoveryStartSidecarAndCheckVersions(t *testing.T, dbURL string, in recover
 	outPath := filepath.Join(in.CoordDir, "recovery-versions.out")
 	startsPath := filepath.Join(in.CoordDir, "recovery-starts")
 
-	// Registered after storetest.Empty so t.Cleanup stops R before dropping the database.
 	t.Cleanup(func() {
 		_ = os.WriteFile(donePath, []byte("done\n"), 0o644)
 		deadline := time.Now().Add(30 * time.Second)
@@ -4349,7 +4125,6 @@ func recoveryStartSidecarAndCheckVersions(t *testing.T, dbURL string, in recover
 			t.Fatalf("a %s setting holds a line break", in.targetLabel())
 		}
 	}
-	// The sidecar exports each row verbatim instead of sourcing the file, so no value is parsed by a shell.
 	dbEnv := "DATABASE_URL=" + dbURL + "\nDISPATCH_SIGNING_KEY=" + in.SigningKey + "\nDISPATCH_AGENT_TOKEN=" + in.AgentToken + "\n"
 	if err := os.WriteFile(envPath, []byte(dbEnv), 0o644); err != nil {
 		t.Fatalf("write %s: %v", envPath, err)
@@ -4409,18 +4184,11 @@ func recoveryStartSidecarAndCheckVersions(t *testing.T, dbURL string, in recover
 	return versionsRC, versionsOut, health, sidecarStarts
 }
 
-// recoveryStartupExpectation is what one recovery image's startup may change on the database H
-// migrated beyond recoveryStartupAllowances: the migrations its boot applies, its files that H's set
-// lacks, and the tables those migrations create, which the check records and does not compare. No
-// image may change the schema of a table H's schema holds.
 type recoveryStartupExpectation struct {
 	Migrations   []string `json:"migrations"`
 	RecoveryOnly []string `json:"recovery_only"`
 }
 
-// recoverySelectionRecord is what the exercise reads of the record that selected the image
-// (selection-record.json): the commit it selected and that image's startup expectation, which the
-// record carries so that a run of another image needs no change to the exercise.
 type recoverySelectionRecord struct {
 	Selected struct {
 		TagCommit string `json:"tag_commit"`
@@ -4428,8 +4196,6 @@ type recoverySelectionRecord struct {
 	StartupExpectation *recoveryStartupExpectation `json:"startup_expectation"`
 }
 
-// recoveryParseSelectionRecord answers the startup expectation of the selection record raw, and
-// refuses a record that selects another commit than commit or whose expectation lacks a list.
 func recoveryParseSelectionRecord(raw []byte, commit string) (recoveryStartupExpectation, error) {
 	var record recoverySelectionRecord
 	if err := json.Unmarshal(raw, &record); err != nil {
@@ -4449,17 +4215,11 @@ func recoveryParseSelectionRecord(raw []byte, commit string) (recoveryStartupExp
 	return *expectation, nil
 }
 
-// recoveryStartupRow is one row of a startup snapshot: its key (identifierSnapshotRowKey) and its
-// row_to_json text, each value longer than recoveryStartupLargeValue bytes kept as its digest.
 type recoveryStartupRow struct {
 	Key  string `json:"key"`
 	JSON string `json:"json"`
 }
 
-// recoveryStartupTable is one table of a startup snapshot: its kind (pg_class.relkind), the table it
-// is a partition of, its primary key, its rows in primary key order and their digest (none for a
-// partition, whose rows its partitioned table holds, recoveryReadStartupTable), and its schema by
-// kind and entry name (recoveryStartupSchemaSQL) and that schema's digest.
 type recoveryStartupTable struct {
 	Kind         string                       `json:"kind"`
 	PartitionOf  string                       `json:"partition_of,omitempty"`
@@ -4475,9 +4235,6 @@ type recoveryMigration struct {
 	Name    string `json:"name"`
 }
 
-// recoveryStartupSnapshot is every table of schema public, as the snapshot found them, the
-// database's now() it was read at, which the registry's prune reads heartbeats against, and the
-// partitions of text_trees with their bounds and rows (recoveryReadTreePartitions).
 type recoveryStartupSnapshot struct {
 	Label              string                          `json:"label"`
 	Now                time.Time                       `json:"now"`
@@ -4485,45 +4242,20 @@ type recoveryStartupSnapshot struct {
 	TextTreePartitions []recoveryTreePartition         `json:"text_tree_partitions"`
 }
 
-// recoveryStartupLargeValue is the size above which a snapshot keeps a column value's digest in
-// place of the value, so the dashboard's assets and the keyword vectors stay out of the evidence and
-// every change to them still shows.
 const recoveryStartupLargeValue = 4096
 
-// recoveryStartupFillHold is the duty hold the keyword fill takes once a process serves
-// (textversions/fill.go fillHoldName).
 const recoveryStartupFillHold = "search-text-versions-fill"
 
-// recoveryStartupOutboxHold is the events outbox's publisher hold, which a process takes once it
-// serves, with NATS or without it, to relay the delivery intents (publisherHold and tryHold,
-// outbox/lease.go:23 and :438-445; startOutbox, cmd/dispatch/startup_outbox.go:33-34 and :60-77, at
-// B d00d0711).
 const recoveryStartupOutboxHold = "dispatch-outbox"
 
-// recoveryStartupPruneAge is how old a heartbeat must be before the registry's prune deletes its row
-// (processes.PruneAge): the rows of the processes the seeds kill, which never deregister.
 const recoveryStartupPruneAge = 10 * time.Minute
 
-// recoveryFactsAheadCursor is the row of issue_facts_cursor that holds the observations read ahead,
-// whose at is the moment of the page that read them (legionfacts/consumer.go observationsAheadCursor).
 const recoveryFactsAheadCursor = "legion_observations_ahead"
 
-// recoveryStartupReachMargin is the keyword fill's reach margin, how far before its batch's clock
-// the reach it computes stands at most (store/text_versions.go textVersionsReachMargin).
 const recoveryStartupReachMargin = time.Second
 
-// recoveryStartupLiveWindow is how recent a heartbeat keeps a registry row live (processes.go:71,
-// LiveWindow, at H and R). The target's Legion facts pass counts a live row of another stamped build
-// as a roll and stamps the roll row of issue_facts_cursor (legionfacts/scope.go:185-229 at R), and
-// a row the seeds' killed processes leave beats no more, so it is live for this long after its last
-// beat.
 const recoveryStartupLiveWindow = 15 * time.Second
 
-// recoveryStartupSchemaSQL reads the schema of table $1 of schema public as entries (kind, name,
-// definition): each column with its type, not null, default, identity and generation, and each
-// constraint, index and trigger. An internal trigger, which a foreign key puts on both of its
-// tables, is named by the key's table and constraint and by its function, and its definition leaves
-// its own name out, since that name holds an oid.
 const recoveryStartupSchemaSQL = `
 	WITH rel AS (SELECT (quote_ident('public') || '.' || quote_ident($1::text))::regclass AS oid)
 	SELECT 'column', a.attname::text, format_type(a.atttypid, a.atttypmod)
@@ -4547,8 +4279,6 @@ const recoveryStartupSchemaSQL = `
 	LEFT JOIN pg_class rc ON rc.oid = c.conrelid
 	WHERE t.tgrelid = rel.oid`
 
-// recoveryStartupTableOf is the startup snapshot of a table whose rows, in primary key order, are
-// rows, as row_to_json text, and whose schema is schema.
 func recoveryStartupTableOf(primaryKey, rows []string, schema map[string]map[string]string) (recoveryStartupTable, error) {
 	table := recoveryStartupTable{PrimaryKey: primaryKey, Rows: make([]recoveryStartupRow, 0, len(rows)), Schema: schema}
 	digest := sha256.New()
@@ -4588,9 +4318,6 @@ func recoveryStartupTableOf(primaryKey, rows []string, schema map[string]map[str
 	return table, nil
 }
 
-// recoveryReadStartupSnapshot reads every table of schema public of the database at pool, as the
-// catalog lists them then, in one read-only repeatable-read transaction, so every table is read as
-// of one moment and a table no list of the exercise names is read all the same.
 func recoveryReadStartupSnapshot(t *testing.T, pool *pgxpool.Pool, label string) recoveryStartupSnapshot {
 	t.Helper()
 	ctx := context.Background()
@@ -4630,12 +4357,6 @@ func recoveryReadStartupSnapshot(t *testing.T, pool *pgxpool.Pool, label string)
 	return snap
 }
 
-// recoveryReadStartupTable reads table of schema public, of pg_class.relkind kind and a partition
-// of partitionOf ("" for none), as a startup snapshot keeps it. A partition is read for its schema
-// alone, and a partitioned table reads its partitions' rows through itself, each with the name of
-// the partition that holds it as the column tableoid, which no column of a table can be named: a
-// row is then one row of its table wherever the table keeps it, and a row that moves to another
-// partition is a changed row.
 func recoveryReadStartupTable(ctx context.Context, tx pgx.Tx, table, kind, partitionOf string) (recoveryStartupTable, error) {
 	keyRows, err := tx.Query(ctx, `
 		SELECT a.attname::text
@@ -4694,8 +4415,6 @@ func recoveryReadStartupTable(ctx context.Context, tx pgx.Tx, table, kind, parti
 	return recoveryStartupTableOf(primaryKey, rows, schema)
 }
 
-// recoveryStartupDelta is one row a startup changed: its key, its columns before (nil for a row it
-// added) and after (nil for a row it deleted), and for a changed row the columns that changed.
 type recoveryStartupDelta struct {
 	Key           string
 	Before, After map[string]json.RawMessage
@@ -4715,8 +4434,6 @@ func recoveryStartupDecode(row recoveryStartupRow) map[string]json.RawMessage {
 	return columns
 }
 
-// recoveryStartupDeltas is every row change from before to after, in before's primary key order and
-// then after's.
 func recoveryStartupDeltas(before, after recoveryStartupTable) []recoveryStartupDelta {
 	afterRows := map[string][]map[string]json.RawMessage{}
 	for _, row := range after.Rows {
@@ -4757,13 +4474,6 @@ func recoveryStartupChangedColumns(was, is map[string]json.RawMessage) []string 
 	return columns
 }
 
-// recoveryStartupContext is what the allowances judge a row change by: the recovery commit and its
-// expectation, both snapshots, and what the after snapshot holds of the target's own: the registry
-// instances added under the recovery commit, every instance registered after the startup, the
-// dashboard builds those instances name and their assets, and the holder of the keyword fill's
-// hold, "" where it holds none. retained and dropped are, in the forced-retention case alone, what
-// its retention may take (allowRetention): the keys of the rows it may delete by table, and the
-// partitions of text_trees it may drop; nil otherwise.
 type recoveryStartupContext struct {
 	commit        string
 	expectation   recoveryStartupExpectation
@@ -4777,9 +4487,6 @@ type recoveryStartupContext struct {
 	dropped       map[string]bool
 }
 
-// allowRetention lets the startup do what r predicts its retention does
-// (recoveryRetentionSelection): drop the partitions of text_trees that r.SelectedPartitions names,
-// and delete the rows that r.Selected names, the rows of those partitions among them.
 func (c *recoveryStartupContext) allowRetention(r *recoveryRetention) {
 	c.retained, c.dropped = map[string]map[string]bool{}, map[string]bool{}
 	for table, keys := range r.Selected {
@@ -4799,11 +4506,6 @@ func newRecoveryStartupContext(commit string, expectation recoveryStartupExpecta
 	for _, d := range recoveryStartupDeltas(before.Tables["server_processes"], after.Tables["server_processes"]) {
 		if d.Before == nil && recoveryStartupString(d.After, "commit") == commit {
 			c.instances[recoveryStartupString(d.After, "instance")] = true
-			// A registry row names the build of the web dist its process published (admit,
-			// processes.go:699-705; joinProcessRegistry, cmd/dispatch/startup_http.go:124-126;
-			// readinessBuildForDist, readiness_build.go:31, at B d00d0711), while the build's own row
-			// names no commit: Publish writes its build, entry and owner_lock_protocol and leaves
-			// commit at its default '' (dashboard/dashboard.go:141-143 at B d00d0711).
 			if build := recoveryStartupString(d.After, "dashboard_build"); build != "" {
 				c.builds[build] = true
 			}
@@ -4845,8 +4547,6 @@ func recoveryStartupTime(row map[string]json.RawMessage, column string) (time.Ti
 	return at, err == nil
 }
 
-// recoveryStartupMovedWithin reports whether d moved column forward, from null or an earlier time,
-// to a time no earlier than from and no later than to.
 func recoveryStartupMovedWithin(d recoveryStartupDelta, column string, from, to time.Time) bool {
 	is, ok := recoveryStartupTime(d.After, column)
 	if !ok || is.Before(from) || is.After(to) {
@@ -4859,20 +4559,15 @@ func recoveryStartupMovedWithin(d recoveryStartupDelta, column string, from, to 
 	return had && !is.Before(was)
 }
 
-// recoveryStartupOnly reports whether columns names only columns of allowed.
 func recoveryStartupOnly(columns []string, allowed ...string) bool {
 	return !slices.ContainsFunc(columns, func(column string) bool { return !slices.Contains(allowed, column) })
 }
 
-// recoveryStartupAllowance is what the target's startup may do to the rows of one table: rule says
-// it, for a failure, and allows judges one row change by it.
 type recoveryStartupAllowance struct {
 	rule   string
 	allows func(c *recoveryStartupContext, d recoveryStartupDelta) bool
 }
 
-// recoveryStartupSideAllowance is the allowance of each table that holds a registry instance's rows
-// beside its server_processes row (processes.go Register and prune).
 var recoveryStartupSideAllowance = recoveryStartupAllowance{
 	rule: "rows of its own registry instance added, and a row deleted only with its instance's registry row",
 	allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
@@ -4887,10 +4582,6 @@ var recoveryStartupSideAllowance = recoveryStartupAllowance{
 	},
 }
 
-// recoveryStartupRetainedAllowance is the allowance of table, one of recoveryRetentionTables, in the
-// forced-retention case: there R's pass drops the partitions of text_trees at or below its retention
-// bound and deletes the cursors below it, main's own cache retention, which the startup may do in
-// that case alone, and only to the rows its prediction deletes (recoveryStartupContext.retained).
 func recoveryStartupRetainedAllowance(table string) recoveryStartupAllowance {
 	return recoveryStartupAllowance{
 		rule: "in the forced-retention case alone, a row deleted that the prediction of its retention deletes",
@@ -4900,20 +4591,6 @@ func recoveryStartupRetainedAllowance(table string) recoveryStartupAllowance {
 	}
 }
 
-// recoveryStartupAllowances are the row changes R's boot code makes whatever the database holds, by
-// table: its migrations' schema_migrations rows (startup_database.go Migrate), its registry row and
-// the prune of rows ten minutes stale (processes.go Register and prune), the keyword fill's hold
-// (textversions) and the outbox's publisher hold (outbox), the passes of the leased loops the
-// exercise does not hold (duty.Exclusive), its display tree build (texttreefill.RecordBuild), its
-// dashboard build (dashboard.Publish), its build announcement (startup.Announcer), the receipts of
-// its release passes (readiness.RecordPassReceipt), the stamps of its Legion facts pass, the keyword
-// fill's hold on its cursor row with the reach its batch stores, and, in the forced-retention case
-// alone, the trees and cursors its retention deletes as predicted (recoveryStartupRetainedAllowance).
-// Every other table must keep its rows:
-// the work H owes is drained before H stops (recoveryOwedWork), and the target starts only once
-// no row of another build is live in the registry (recoveryLiveRegistryRows), so its facts pass
-// finds no roll. The registry admits a process before it serves (registry.go joinRegistry), so the
-// target's /healthz answer stands for its own registry row; the allowance takes no second one.
 var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 	"schema_migrations": {
 		rule: "rows added only for the expectation's migrations",
@@ -4939,9 +4616,6 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 	"server_process_mergeable_barriers":        recoveryStartupSideAllowance,
 	"server_process_rank_lock_order":           recoveryStartupSideAllowance,
 	"server_process_version_forms":             recoveryStartupSideAllowance,
-	// H's stop releases the outbox's publisher hold, deleting its row (publish, outbox/lease.go:575-580
-	// at B d00d0711 and H), and the target, the one process that serves between the two snapshots,
-	// takes it whether or not it has NATS (recoveryStartupOutboxHold), so its take adds the row.
 	"duty_holds": {
 		rule: "the keyword fill's hold " + recoveryStartupFillHold + " taken: its row added, or changed in holder, token and expires_at; " +
 			"the outbox's publisher hold " + recoveryStartupOutboxHold + " taken: its row added",
@@ -5013,22 +4687,12 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 			return d.Before == nil && recoveryStartupString(d.After, "commit") == c.commit
 		},
 	},
-	// A boot whose migrate step is off runs the release passes before it serves, and the version
-	// counts fill, the decisions step's first phase and, where a project is listed, the parent status
-	// repair each record their receipt for the release build (startup_database.go:201-219,
-	// startup_application.go:97-115, release_passes.go:120, :158 and :179,
-	// readiness/readiness.go:46-53 at B d00d0711): the stamped commit (release_build.go:16-24), which
-	// the image stamps from LEGION_COMMIT (docker/Dockerfile:89).
 	"release_pass_receipts": {
 		rule: "a receipt of its own build added",
 		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
 			return d.Before == nil && recoveryStartupString(d.After, "build") == c.commit
 		},
 	},
-	// A pass writes every row (legionfacts/feeds.go:981-1000 at R): each row's updated_at, and the
-	// at of the observations read ahead, are the moments of the target's pages (consumer.go:891-917);
-	// every position, the change cursor's at (the time of the change at its seq) and the roll row's
-	// at (the moment of a page that found a roll) move only for work H left or a roll.
 	"issue_facts_cursor": {
 		rule: "updated_at, and the at of " + recoveryFactsAheadCursor + ", moved forward to a time between the snapshots",
 		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
@@ -5050,10 +4714,6 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 			return true
 		},
 	},
-	// A batch that reads no event still writes the row (textversions/fill.go:363-367, :462-463 at
-	// R): holder, reach as greatest(reach, computed) and updated_at = now(); it writes no token,
-	// which only the row's insert sets (:348). The reach it computes is at least the reach margin
-	// before the batch's clock (store/text_versions.go:341-381).
 	"search_text_versions_fill": {
 		rule: "holder set to the keyword fill hold's holder, reach moved forward to no later than " + recoveryStartupReachMargin.String() +
 			" before the after snapshot, and updated_at moved forward to a time between the snapshots",
@@ -5080,18 +4740,6 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 	},
 }
 
-// recoveryStartupChanges names each change from c.before to c.after that the target's startup may
-// not make, table by table in name order: a table one snapshot holds and the other does not, but a
-// table the expectation's migrations create, a partition of meaning_vectors, which the index build
-// loop makes for a project that lacks one, the partition of text_trees the target's boot makes for
-// its own display tree version (recoveryStartupOwnTreePartition), and a partition of text_trees
-// its retention drops as predicted (recoveryStartupContext.dropped); a partition of text_trees whose
-// bound changed; each schema entry added, removed or redefined; and, in each table, the first row
-// change its allowance (recoveryStartupAllowances) does not permit, any change in a table that has
-// none. A partition's rows are its partitioned table's (recoveryReadStartupTable), so a dropped
-// partition of text_trees is also each of its rows deleted from text_trees. A row is named by its
-// key's values as identifierSnapshotValue shows them, and a changed row by the columns that
-// changed, so no change holds a stored value.
 func recoveryStartupChanges(c *recoveryStartupContext) []string {
 	changes := []string{}
 	for _, table := range sortedMapKeys(c.before.Tables, c.after.Tables) {
@@ -5120,11 +4768,6 @@ func recoveryStartupChanges(c *recoveryStartupContext) []string {
 	return changes
 }
 
-// recoveryStartupOwnTreePartition reports whether table, which only the after snapshot of c holds,
-// is the partition of text_trees that the target's boot makes for its own display tree version
-// before it serves (cmd/dispatch/startup_database.go:122 at R): text_trees_v<N> for [N, N+1), N
-// the version of the target's own text_tree_builds row. Its rows are text_trees' rows, each judged
-// as every row the startup writes there is.
 func recoveryStartupOwnTreePartition(c *recoveryStartupContext, table string) bool {
 	p, held := recoveryTreePartitionNamed(c.after.TextTreePartitions, table)
 	if !held || p.From == nil || p.DetachPending {
@@ -5139,9 +4782,6 @@ func recoveryStartupOwnTreePartition(c *recoveryStartupContext, table string) bo
 	return false
 }
 
-// recoveryStartupTreeBoundChange names how table, a partition of text_trees in both of c's
-// snapshots, changed its bound or whether its detach is pending; "" where it did neither or is no
-// such partition.
 func recoveryStartupTreeBoundChange(c *recoveryStartupContext, table string) string {
 	was, had := recoveryTreePartitionNamed(c.before.TextTreePartitions, table)
 	is, has := recoveryTreePartitionNamed(c.after.TextTreePartitions, table)
@@ -5170,8 +4810,6 @@ func recoveryStartupSchemaChanges(table string, old, next recoveryStartupTable) 
 	return changes
 }
 
-// recoveryStartupRowChanges names the first row change of table, in primary key order, that its
-// allowance does not permit, and how many more there are; "" where there is none.
 func recoveryStartupRowChanges(c *recoveryStartupContext, table string, old, next recoveryStartupTable) string {
 	allowance, allowed := recoveryStartupAllowances[table]
 	var first string
@@ -5215,7 +4853,6 @@ func recoveryStartupRowName(table recoveryStartupTable, d recoveryStartupDelta) 
 	return "row {" + strings.Join(values, ", ") + "}"
 }
 
-// recoveryStartupMigrations is the versions schema_migrations holds in snapshot, in version order.
 func recoveryStartupMigrations(snapshot recoveryStartupSnapshot) []recoveryMigration {
 	var migrations []recoveryMigration
 	for _, row := range snapshot.Tables["schema_migrations"].Rows {
@@ -5235,9 +4872,6 @@ func recoveryStartupMigrations(snapshot recoveryStartupSnapshot) []recoveryMigra
 	return migrations
 }
 
-// recoveryStartupMigrationsAdded answers the versions after records and before does not, in version
-// order, and an error naming each of them whose file expected does not name, each file of expected
-// none of them is, and each version before records and after does not.
 func recoveryStartupMigrationsAdded(before, after []recoveryMigration, expected []string) ([]recoveryMigration, error) {
 	had, recorded := map[int64]bool{}, map[int64]bool{}
 	for _, migration := range before {
@@ -5275,14 +4909,6 @@ func recoveryStartupMigrationsAdded(before, after []recoveryMigration, expected 
 	return added, nil
 }
 
-// recoveryJudgeStartup holds the image's startup to the expectation of its selection record
-// (recoveryInputs.Expectation) and to recoveryStartupAllowances, with retention the prediction of
-// what its retention may take in the forced-retention case and nil otherwise: across it, every table
-// of schema public keeps its schema and keeps its rows but what those permit
-// (recoveryStartupChanges), and schema_migrations gains exactly the expected versions. It retains
-// both snapshots, the changes, the migrations, the tables only the image's schema holds and the
-// tables it dropped in recovery-startup-state.json, binds that file in report, and fails the run
-// naming each problem.
 func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvidenceReport, before, after recoveryStartupSnapshot, retention *recoveryRetention) {
 	t.Helper()
 	expectation := in.Expectation
@@ -5339,23 +4965,10 @@ func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvide
 		in.targetLabel(), len(compared), len(applied), strings.Join(slices.Concat(recoveryOnly, partitions), ", "), strings.Join(dropped, ", "))
 }
 
-// recoveryWindowSpan bounds how long a window lasts, from its before capture to its after capture:
-// two settles, which wait out nothing due beyond the lead a settle readies a window of
-// identifierWindowSpanBound with (identifierSettleReadyLead) once recoveryAwaitNothingOwed has run,
-// and a request.
 const recoveryWindowSpan = time.Minute
 
-// recoveryPruneInterval is how often the registry's prune runs (processes.go:77, PruneInterval, at
-// H and R), deleting each row whose heartbeat is recoveryStartupPruneAge old
-// (processes.go:971-1012).
 const recoveryPruneInterval = time.Minute
 
-// recoveryFillLease is the display tree fill's lease and recoveryFillPeriod the period one pass of
-// it serves (texttreefill.go:69-72 at H and R). A pass records its period in two rows of
-// duty_passes, the period's own (recoveryFillPeriodKey) and the lease's name's, and a tick finds its
-// period served by either (readPeriod and recordPass, duty/exclusive.go:173-181 at W and :172-180
-// at H and R, with their docs at :100-103 and :167-171 at H; passKey, :184-188 at W and :183-187 at
-// H and R).
 const (
 	recoveryFillLease  = "text-tree-fill"
 	recoveryFillPeriod = time.Hour
@@ -5363,20 +4976,12 @@ const (
 
 var recoveryFillPeriodKey = recoveryFillLease + "/" + strconv.FormatInt(recoveryFillPeriod.Nanoseconds(), 10)
 
-// recoveryFillSource is one kind of row that holds stored texts as the display tree fill walks it
-// (texttreefill.go treeSource, :176-195 at H and R): what a count of it reads from, its filter
-// under the pass's bound $1, and the rows past the key a pass stopped at, past $2 or, where pair is
-// set, past ($2, $3). owner and texts are what recoveryRetentionOwners reads of a row: the name it
-// is read by and the texts the fill reads of it, as a text[] (texttreefill's columns); an ask's
-// texts are decoded as the fill decodes them instead.
 type recoveryFillSource struct {
 	kind, from, filter, after string
 	pair                      bool
 	owner, texts              string
 }
 
-// recoveryFillNodeTexts are the attributes that hold a node's stored texts, by kind
-// (texttreefill.go nodeTextAttributes, :198-204 at H and R).
 var recoveryFillNodeTexts = map[string][]string{
 	graphstore.KindRisk:        {graphstore.AttributeHeading, graphstore.AttributeEarlyWarning, graphstore.AttributePrevention},
 	graphstore.KindConstraint:  {graphstore.AttributeStandard, graphstore.AttributeReference, graphstore.AttributeMeasurement, graphstore.AttributeValue, graphstore.AttributeTakenWhere},
@@ -5385,10 +4990,6 @@ var recoveryFillNodeTexts = map[string][]string{
 	graphstore.KindLensKind:    {graphstore.AttributeWords},
 }
 
-// recoveryFillSources are the fill's kinds in the order its pass walks them, each in texttreefill's
-// own text (treeSources, nodeSource, findingSource and textSource, :213-281 at H and R), so
-// recoveryFillOwedRows counts what its countFirstQuery and countAfterQuery count (:294-296). A
-// document version is named by its document and number, the path its version read takes.
 var recoveryFillSources = func() []recoveryFillSource {
 	text := func(kind, table, column string) recoveryFillSource {
 		return recoveryFillSource{kind: kind, from: table + ` stored`,
@@ -5436,11 +5037,6 @@ var recoveryFillSources = func() []recoveryFillSource {
 	}
 }()
 
-// recoveryFillOwedRows counts the rows holding a stored text that the display tree fill's pass of
-// version has yet to read, as rowsLeft counts them (texttreefill.go:628-650 at H and R): none once
-// that pass is done, since fillVersion returns at once for a done cursor (:484-486), and otherwise
-// each row under the pass's bound, the through of its row of text_tree_rebuild or, before it writes
-// that row, now() (openCursor, :612-626), past the kind and key its cursor stopped at.
 func recoveryFillOwedRows(version int) string {
 	at := make([]string, len(recoveryFillSources))
 	counts := make([]string, len(recoveryFillSources))
@@ -5462,66 +5058,13 @@ func recoveryFillOwedRows(version int) string {
 		SELECT CASE WHEN pass.done THEN 0 ELSE %s END FROM pass`, strings.Join(at, " "), version, strings.Join(counts, " + "))
 }
 
-// recoveryFillOwedWork names the display tree fill's two entries of recoveryOwedWork: its pass of
-// H's display tree version unfinished, which a pass that reads no row also finishes by writing its
-// cursor (:580-582, :597), and the rows of texts that pass reads, every stored text that holds no
-// tree at that version (:62-64).
 var recoveryFillOwedWork = []string{
 	fmt.Sprintf("display tree fill of version %d unfinished", pmdoc.DisplayTreeVersion),
 	fmt.Sprintf("rows of texts without a tree at display tree version %d", pmdoc.DisplayTreeVersion),
 }
 
-// recoveryPruneOwedWork is the registry prune's entry of recoveryOwedWork.
 const recoveryPruneOwedWork = "server_processes rows the prune comes due for"
 
-// recoveryOwedWork is the work a loop of H or of the recovery target takes up later from rows
-// already written, each with the count of the rows it owes: the loops that run under no lease the
-// exercise holds and come due on a clock or on a later wake, so one of them could write inside a
-// window, or at the target's startup, for work no request of that window or startup did. Before H
-// stops and before each window opens, the exercise waits until none is owed. The loops, the same
-// code and the same lines at R and H where a bullet names no build apart:
-//   - the suggestion outcome sweep (startup_late_background.go:32 at R and H, no lease) judges each
-//     event past its cursor and each suggestion not swept, once each is a minute old, in passes at
-//     least a minute apart (api/suggestion_outcomes.go:35, :156-187): every such row is owed,
-//     whatever its age, since the image's startup check refuses any change to
-//     suggestion_outcome_cursor or write_suggestions;
-//   - the edit notices sweep (startup_store_loops.go:229 at R and H) sends each notice once its
-//     document has been quiet 30 s (docs/edit_notices.go:22 and :91-101 at R
-//     and H), appending an event;
-//   - the registry's prune (startup_http.go:369 at R and H) deletes each row recoveryStartupPruneAge
-//     stale, with its rows of server_process_keyword_spec_vectors and the other per-process
-//     tables, once every recoveryPruneInterval: owed for a row that comes that stale within
-//     recoveryWindowSpan;
-//   - the maintenance sweep (startup_late_background.go:67 at R and H) repairs the meaning-vector
-//     owners queued (api/maintenance.go:80 at R and H) and settles the owed delivery attempts
-//     nothing can send any more, the relay sending the others (:30-33 and :95-100;
-//     api/delivery_sweep.go settleOwedDeliveries, owedCommentAttempt);
-//   - the Legion facts consumer (startup_late_background.go:46 at R and H) reads the events,
-//     observations and delivery changes past its cursors (legionfacts/feeds.go:917-1001);
-//   - the reference excerpt reconciliation and the reference forms drain
-//     (startup_store_loops.go:201 and :246 at R and H) work their queues, and the
-//     compaction queue each process starts with its document service (docs/service.go:658 at R
-//     and H, :1196 at W) compacts the documents that process wrote or read
-//     (compaction_queue.go:31), taking one off doc_compaction_owed once a compaction leaves no row
-//     above its fold point (compaction.go:221); the hourly compaction sweep
-//     (startup_store_loops.go:206 at R and H) runs under document-compaction, an idle duty the
-//     exercise holds (identifierIdleDuties), so a document only it would compact stays owed;
-//   - delivery.DrainPending moves the pending changes at the target's boot
-//     (startup_database.go:162-168 at R and H);
-//   - the check states settler (startup_late_background.go:34 at R and H), woken by each mark of
-//     check_states_owed and by each mark's due time, deletes each mark due, in passes at least a
-//     second apart (api/check_states.go:44-47, :122-139, :255-307 and :1037 at R
-//     :44-47, :122-139, :255-308 and :1037 at H; identifierCheckStatesOwedBusy);
-//   - the display tree fill (texttreefill.go:386-392, the same at R and H), once each aligned hour
-//     under its lease, which the exercise holds only in its negative control, reads every stored
-//     text with no tree at its build's display tree version until its pass of that version is done
-//     (recoveryFillOwedRows): owed until H's pass finishes, since R's version is H's;
-//   - the kept backlink counts' worker (refs.KeptCounts, startup_late_background.go:68-72 at B
-//     d00d0711 and H, every process, no lease), woken at each commit that marks an ask, counts each
-//     marked ask, expands each pending row and, at its start among other times, fills each ask with
-//     no count (refs/kept_counts_worker.go:180-204 and :311-351 at B and R, :181-205 and :312-352
-//     at H; identifierKeptCountsOwed): owed for every mark, every pending row and every ask with no
-//     count, which R's startup would otherwise write.
 var recoveryOwedWork = []struct{ work, count string }{
 	{"events past the suggestion outcome cursor", `SELECT count(*) FROM events WHERE id > coalesce((SELECT event_id FROM suggestion_outcome_cursor), 0)`},
 	{"write_suggestions not swept", `SELECT count(*) FROM write_suggestions WHERE NOT swept`},
@@ -5552,9 +5095,6 @@ var recoveryOwedWork = []struct{ work, count string }{
 	{"asks with no backlink_counts row", `SELECT count(*) FROM asks a WHERE NOT EXISTS (SELECT FROM backlink_counts c WHERE c.target_kind = 'ask' AND c.target_id = a.id::text)`},
 }
 
-// recoveryOwedWorkFor is the work recoveryAwaitNothingOwed waits on in a run of fillPass: all of
-// recoveryOwedWork, but the display tree fill's in the negative control, whose H must leave the
-// fill owed.
 func recoveryOwedWorkFor(fillPass string) []struct{ work, count string } {
 	if fillPass != idRefRecoveryFillControl {
 		return recoveryOwedWork
@@ -5564,25 +5104,10 @@ func recoveryOwedWorkFor(fillPass string) []struct{ work, count string } {
 	})
 }
 
-// recoveryDrainBound is how long the loops may take to drain recoveryOwedWork: an edit notice goes
-// once its document has been quiet 30 s, and the suggestion outcome sweep judges the event it
-// appends, as the last row a request wrote, once it is identifierSuggestionSettle old, in a pass
-// that comes within identifierSuggestionPassGrace of that; a prune comes due within
-// recoveryWindowSpan and runs within recoveryPruneInterval, which is less. A work that takes
-// longer must owe nothing at all, and a timeout names it: the compaction queue compacts a document
-// no sooner than compactTail (docs/compaction.go:15) after its write, and under the tail-age rule
-// compactMaxTailAge (compaction_queue.go:17) after it, and the hourly compaction sweep, whose lease
-// the exercise holds, runs no pass at all.
 const recoveryDrainBound = 30*time.Second + identifierSuggestionSettle + identifierSuggestionPassGrace
 
-// recoveryDrivenDuties are the idle duties (identifierIdleDuties) the exercise leaves free: the
-// reference forms drain, whose queues recoveryAwaitNothingOwed waits to find empty before each
-// window, so its passes must be able to run between the windows.
 var recoveryDrivenDuties = []string{"refs-forms-result"}
 
-// recoveryAwaitNothingOwed waits, before label, until no timed loop owes any of work
-// (recoveryOwedWorkFor), and fails the run naming what is still owed once recoveryDrainBound has
-// passed.
 func recoveryAwaitNothingOwed(t *testing.T, pool *pgxpool.Pool, work []struct{ work, count string }, label string) {
 	t.Helper()
 	if _, _, err := identifierDrain(recoveryDrainBound, identifierRealDrainClock(t), func() (identifierOwed, error) {
@@ -5592,23 +5117,16 @@ func recoveryAwaitNothingOwed(t *testing.T, pool *pgxpool.Pool, work []struct{ w
 	}
 }
 
-// recoveryOpenWindow is a window's before capture: it first waits until no timed loop owes any of
-// work (recoveryAwaitNothingOwed), so none can write inside the window, and fails before the
-// window's request where one still does.
 func recoveryOpenWindow(t *testing.T, stack *identifierRoleStack, work []struct{ work, count string }, label string) recoveryEffects {
 	t.Helper()
 	recoveryAwaitNothingOwed(t, stack.Pool, work, label)
 	return recoveryCaptureEffects(t, stack, label)
 }
 
-// recoveryProcessLines reads what proc, a local W or H process serving the exercise's database,
-// has logged, for the database stack's settle (identifierRoleStack.servingLines).
 func recoveryProcessLines(proc *dispatchProcess) func(string) (string, error) {
 	return func(text string) (string, error) { return proc.Output.Lines(text), nil }
 }
 
-// recoveryLogFileLines reads each line holding text from path, the log of the recovery target's
-// Dispatch process, which runs in the image's own container and writes its output there.
 func recoveryLogFileLines(path string) func(string) (string, error) {
 	return func(text string) (string, error) {
 		raw, err := os.ReadFile(path)
@@ -5625,15 +5143,11 @@ func recoveryLogFileLines(path string) func(string) (string, error) {
 	}
 }
 
-// recoveryRegistryRow is one row of server_processes: its instance, its commit, and how long before
-// the database's now() it last beat.
 type recoveryRegistryRow struct {
 	Instance, Commit string
 	Age              time.Duration
 }
 
-// recoveryLiveRegistryRows names each of rows still live, its last beat younger than
-// recoveryStartupLiveWindow, in the order rows holds them.
 func recoveryLiveRegistryRows(rows []recoveryRegistryRow) []string {
 	var live []string
 	for _, row := range rows {
@@ -5644,9 +5158,6 @@ func recoveryLiveRegistryRows(rows []recoveryRegistryRow) []string {
 	return live
 }
 
-// recoveryAwaitNoLiveRegistryRow waits, before the recovery target starts, until no row of the
-// registry is live, so its first Legion facts pass finds no other build serving; it fails naming
-// each row still live once recoveryStartupLiveWindow and a heartbeat interval have passed.
 func recoveryAwaitNoLiveRegistryRow(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	r4PreparedPoll(t, "no live registry row before the recovery target starts", recoveryStartupLiveWindow+5*time.Second, func() (string, bool) {
@@ -5671,9 +5182,6 @@ func recoveryAwaitNoLiveRegistryRow(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// recoveryFillPassLine is a line where a W or H process logged a pass of the display tree fill that
-// ran (duty/exclusive.go:431 at W, :430 at H and R): the log that holds it, the line, when it
-// was logged, and the period the pass served, which its rows of duty_passes record.
 type recoveryFillPassLine struct {
 	Log    string    `json:"log"`
 	Line   string    `json:"line"`
@@ -5684,8 +5192,6 @@ type recoveryFillPassLine struct {
 var recoveryFillPassRan = regexp.MustCompile(`^time=(\S+) level=INFO msg="dispatch duty: leased pass ran" lease=` +
 	regexp.QuoteMeta(recoveryFillLease) + ` due=\S+ period=(\S+)$`)
 
-// recoveryParseFillPassLines answers each line of text, what a process logged to log, where a pass
-// of the display tree fill ran.
 func recoveryParseFillPassLines(log, text string) ([]recoveryFillPassLine, error) {
 	var lines []recoveryFillPassLine
 	for line := range strings.SplitSeq(text, "\n") {
@@ -5706,9 +5212,6 @@ func recoveryParseFillPassLines(log, text string) ([]recoveryFillPassLine, error
 	return lines, nil
 }
 
-// recoveryFillPassLines reads each pass of the display tree fill that ran from the log of every W
-// and H process the exercise has stopped, which recoveryStartLocalDispatch writes into the evidence
-// directory as the subtest that started it ends, in the order they were logged.
 func recoveryFillPassLines(in recoveryInputs) ([]recoveryFillPassLine, error) {
 	var logs []string
 	for _, binary := range []string{in.WarningBin, in.HeadBin} {
@@ -5735,9 +5238,6 @@ func recoveryFillPassLines(in recoveryInputs) ([]recoveryFillPassLine, error) {
 	return lines, nil
 }
 
-// recoveryFillPassSince is the period served by the last pass of the display tree fill that lines,
-// in the order they were logged, log after since, and the lines of every pass logged after since; an
-// error where none was.
 func recoveryFillPassSince(lines []recoveryFillPassLine, since time.Time) (time.Time, []recoveryFillPassLine, error) {
 	var after []recoveryFillPassLine
 	for _, line := range lines {
@@ -5751,16 +5251,12 @@ func recoveryFillPassSince(lines []recoveryFillPassLine, since time.Time) (time.
 	return after[len(after)-1].Period, after, nil
 }
 
-// recoveryFillPassRow is one row of duty_passes.
 type recoveryFillPassRow struct {
 	Lease    string    `json:"lease"`
 	Boundary time.Time `json:"boundary"`
 	PeriodNS int64     `json:"period_ns"`
 }
 
-// recoveryFillRowsRefusal answers why rows, each row of duty_passes keyed by the display tree fill's
-// lease or by one of its periods, are not exactly the two that a pass serving boundary records
-// (recoveryFillLease), naming each row that differs and each that is missing; nil where they are.
 func recoveryFillRowsRefusal(rows []recoveryFillPassRow, boundary time.Time) error {
 	var problems []string
 	held := map[string]bool{}
@@ -5787,10 +5283,6 @@ func recoveryFillRowsRefusal(rows []recoveryFillPassRow, boundary time.Time) err
 	return nil
 }
 
-// recoveryFillStep is one thing the exercise did to the display tree fill: held its lease
-// (recoveryHoldFill), waited for the legacy window to age (recoveryAgeLegacyWindow), or removed the
-// rows that record the period of its last pass (recoveryRemoveFillPeriod), with that period, the
-// lines of the passes it binds the rows to, and the rows.
 type recoveryFillStep struct {
 	Label       string                 `json:"label"`
 	Action      string                 `json:"action"`
@@ -5800,8 +5292,6 @@ type recoveryFillStep struct {
 	Rows        []recoveryFillPassRow  `json:"rows,omitempty"`
 }
 
-// recoveryFillRecord is recovery-fill-pass.json: the run's fill pass, the commits and selection
-// record that bind it to the run, and its steps.
 type recoveryFillRecord struct {
 	FillPass           string             `json:"fill_pass"`
 	Lease              string             `json:"lease"`
@@ -5820,8 +5310,6 @@ func newRecoveryFillRecord(in recoveryInputs) *recoveryFillRecord {
 		RecoveryCommit: in.Commit, SelectionSHA256: in.SelectionSHA256, Steps: []recoveryFillStep{}}
 }
 
-// add appends step and retains the record in dir as recovery-fill-pass.json, whose digest report
-// binds.
 func (r *recoveryFillRecord) add(t testing.TB, dir string, report *recoveryEvidenceReport, step recoveryFillStep) {
 	t.Helper()
 	r.Steps = append(r.Steps, step)
@@ -5836,10 +5324,6 @@ func (r *recoveryFillRecord) add(t testing.TB, dir string, report *recoveryEvide
 	report.FillPassSHA256 = recoverySHA256Bytes(encoded)
 }
 
-// recoveryDeleteFillPeriod deletes, in one transaction, the rows of duty_passes that record the
-// display tree fill's period boundary, once they are exactly the two a pass serving it records
-// (recoveryFillRowsRefusal); where they are not, it deletes nothing and answers why. It answers the
-// rows it deleted and the database's now() as it deleted them.
 func recoveryDeleteFillPeriod(ctx context.Context, pool *pgxpool.Pool, boundary time.Time) ([]recoveryFillPassRow, time.Time, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -5873,13 +5357,6 @@ func recoveryDeleteFillPeriod(ctx context.Context, pool *pgxpool.Pool, boundary 
 	return held, now, tx.Commit(ctx)
 }
 
-// recoveryRemoveFillPeriod removes the rows of duty_passes that record the period served by the last
-// pass of the display tree fill that a W or H process logged after since (recoveryFillPassSince), so
-// the first tick of the next process, which comes as it starts (texttreefill.go:389), runs a pass of
-// the fill in any hour. It fails the run, removing nothing, where no pass was logged after since or
-// the rows are not exactly those that pass recorded (recoveryDeleteFillPeriod). It adds the step,
-// labelled label, to record, and answers when it removed the rows, after which the next removal
-// reads its pass.
 func recoveryRemoveFillPeriod(t testing.TB, pool *pgxpool.Pool, in recoveryInputs, record *recoveryFillRecord, report *recoveryEvidenceReport, since time.Time, label string) time.Time {
 	t.Helper()
 	lines, err := recoveryFillPassLines(in)
@@ -5902,10 +5379,6 @@ func recoveryRemoveFillPeriod(t testing.TB, pool *pgxpool.Pool, in recoveryInput
 	return at
 }
 
-// recoveryHoldFill holds the display tree fill's lease, on a connection of its own, while H runs in
-// the negative control, so each tick of H skips its pass whatever the hour (duty/exclusive.go:335,
-// a tick whose lease another session holds), and answers its release. The lease is the two-key
-// session lock duty.Exclusive takes (identifierRoleStack.holdIdleDuties).
 func recoveryHoldFill(t testing.TB, dbURL string, in recoveryInputs, record *recoveryFillRecord, report *recoveryEvidenceReport, label string) func() {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -5928,9 +5401,6 @@ func recoveryHoldFill(t testing.TB, dbURL string, in recoveryInputs, record *rec
 	return release
 }
 
-// recoveryFillControlFinding names the display trees at version that the target's startup added
-// from before to after, and the cursor of its fill of that version that it recorded, the work H
-// left owed in the negative control; "" where it added no tree at version.
 func recoveryFillControlFinding(before, after recoveryStartupSnapshot, version int) string {
 	at := strconv.Itoa(version)
 	addedAt := func(table string) (int, string) {
@@ -5955,21 +5425,12 @@ func recoveryFillControlFinding(before, after recoveryStartupSnapshot, version i
 	return finding
 }
 
-// recoveryLegacyWindow is how recently a process of a build with no recorded display tree version
-// must have beaten to keep retention at the older versions (retainBoundQuery's fleet term):
-// store.OwnerLockLegacyWindow (ownerlock.go:39 at B, the same at H and R).
 var recoveryLegacyWindow = store.OwnerLockLegacyWindow
 
-// recoveryLegacyRows counts the registry rows that keep retention at the older versions: each
-// process of a build that text_tree_builds records no version of, whose heartbeat is within $1
-// seconds, the legacy window (texttreefill.go:852-856 at B, the same at H and R).
 const recoveryLegacyRows = `SELECT count(*) FROM server_processes p
 	WHERE p.heartbeat_at > now() - make_interval(secs => $1)
 	  AND NOT EXISTS (SELECT FROM text_tree_builds b WHERE b.build_commit = p.commit AND b.version IS NOT NULL)`
 
-// recoveryRetainBoundQuery is retainBoundQuery (texttreefill.go:842-863 at B, the same at H and R):
-// the oldest display tree version that a build $2 at version $1 keeps, with the legacy window $3
-// seconds.
 const recoveryRetainBoundQuery = `
 	with fallback as (
 	  select coalesce(
@@ -5993,16 +5454,6 @@ const recoveryRetainBoundQuery = `
 	  then fallback.version end)
 	  from fallback`
 
-// recoveryAgeLegacyWindow waits, once H has stopped and before R starts, until no registry row has
-// beaten within the legacy window: then none keeps retention at the older versions
-// (recoveryLegacyRows), as no row of W does in a recovery long after W stopped. It waits for the
-// rows of every build, H's among them, because the window and processes.PruneAge are both ten
-// minutes: each row the seeds' killed processes left is then one R's first prune deletes, so none
-// comes due for the prune inside a window of R's, whose drain (recoveryDrainBound) is bounded from
-// the wait's start. No process beats meanwhile, so the window stays aged. It fails naming how many
-// rows still beat within it once the window and a minute have passed, and names any work that came
-// due while it waited, which R's startup would take up, but the prune of the rows it aged, which R's
-// startup may make. It adds the step, labelled label, to record.
 func recoveryAgeLegacyWindow(t *testing.T, pool *pgxpool.Pool, in recoveryInputs, record *recoveryFillRecord, report *recoveryEvidenceReport, label string) {
 	t.Helper()
 	ctx := context.Background()
@@ -6034,15 +5485,8 @@ func recoveryAgeLegacyWindow(t *testing.T, pool *pgxpool.Pool, in recoveryInputs
 	t.Logf("%s: waited %s for no registry row to have beaten within the legacy window", label, time.Since(began).Round(time.Second))
 }
 
-// recoveryRetentionTables are the tables display tree retention takes from: text_trees, each of
-// whose partitions with an upper bound at or below its bound it drops whole, and text_tree_rebuild,
-// whose cursors below that bound it deletes (retain, texttreefill.go:883-901 at B, by
-// store.DropTextTreePartitionsBelow and retainCursorsQuery; the same at H and R).
 var recoveryRetentionTables = []string{"text_trees", "text_tree_rebuild"}
 
-// recoveryTreePartition is one partition of text_trees as store.TextTreePartitions reads it: its
-// name, its bound, from From (null for MINVALUE, the legacy partition's) up to To, not including
-// it, and whether its detach is pending; and the keys of the text_trees rows it holds.
 type recoveryTreePartition struct {
 	Name          string   `json:"name"`
 	From          *int     `json:"from"`
@@ -6051,8 +5495,6 @@ type recoveryTreePartition struct {
 	Rows          []string `json:"rows"`
 }
 
-// bound is p's bound as [From, To), From MINVALUE for the legacy partition's, and whether its
-// detach is pending.
 func (p recoveryTreePartition) bound() string {
 	from := "MINVALUE"
 	if p.From != nil {
@@ -6065,12 +5507,10 @@ func (p recoveryTreePartition) bound() string {
 	return bound
 }
 
-// describe is p's name and bound.
 func (p recoveryTreePartition) describe() string {
 	return p.Name + " " + p.bound()
 }
 
-// recoveryTreePartitionNamed is the partition of partitions named name, and whether one is.
 func recoveryTreePartitionNamed(partitions []recoveryTreePartition, name string) (recoveryTreePartition, bool) {
 	i := slices.IndexFunc(partitions, func(p recoveryTreePartition) bool { return p.Name == name })
 	if i < 0 {
@@ -6079,8 +5519,6 @@ func recoveryTreePartitionNamed(partitions []recoveryTreePartition, name string)
 	return partitions[i], true
 }
 
-// recoveryDescribePartitions names each partition of partitions that names lists, or every one
-// where names is nil, with its bound and how many rows it holds.
 func recoveryDescribePartitions(partitions []recoveryTreePartition, names []string) string {
 	described := []string{}
 	for _, p := range partitions {
@@ -6091,10 +5529,6 @@ func recoveryDescribePartitions(partitions []recoveryTreePartition, names []stri
 	return "[" + strings.Join(described, "; ") + "]"
 }
 
-// recoveryReadTreePartitions reads the partitions of text_trees on q with the store's own reader
-// (store.TextTreePartitions), the legacy partition first and then by version, and gives each the
-// keys of the rows of trees, text_trees as recoveryReadStartupTable reads it, whose tableoid names
-// it. It fails on a row that names no partition it read.
 func recoveryReadTreePartitions(ctx context.Context, q store.Queryer, trees recoveryStartupTable) ([]recoveryTreePartition, error) {
 	read, err := store.TextTreePartitions(ctx, q)
 	if err != nil {
@@ -6121,9 +5555,6 @@ func recoveryReadTreePartitions(ctx context.Context, q store.Queryer, trees reco
 	return partitions, nil
 }
 
-// recoveryReadRetentionSnapshot reads recoveryRetentionTables of the database at pool, and the
-// partitions of text_trees, as a startup snapshot reads them, in one read-only repeatable-read
-// transaction.
 func recoveryReadRetentionSnapshot(ctx context.Context, pool *pgxpool.Pool) (recoveryStartupSnapshot, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -6150,11 +5581,6 @@ func recoveryReadRetentionSnapshot(ctx context.Context, pool *pgxpool.Pool) (rec
 	return snap, nil
 }
 
-// recoveryRetentionSelection is the prediction the ruling holds R's and B's retention at bound to,
-// on before: the partitions of text_trees whose upper bound is at or below bound, pending or not,
-// which it drops (store.DropTextTreePartitionsBelow), and by table of recoveryRetentionTables the
-// keys of the rows it takes, in primary key order: every row of those partitions, and the cursors
-// below bound (retainCursorsQuery). A row of a lower version in a partition the bound keeps stays.
 func recoveryRetentionSelection(before recoveryStartupSnapshot, bound int64) ([]string, map[string][]string) {
 	partitions, rows := []string{}, map[string][]string{"text_trees": {}, "text_tree_rebuild": {}}
 	for _, p := range before.TextTreePartitions {
@@ -6175,8 +5601,6 @@ func recoveryRetentionSelection(before recoveryStartupSnapshot, bound int64) ([]
 	return partitions, rows
 }
 
-// recoveryDroppedPartitions is the names of the partitions of text_trees that before holds and
-// after does not, in before's order.
 func recoveryDroppedPartitions(before, after recoveryStartupSnapshot) []string {
 	dropped := []string{}
 	for _, p := range before.TextTreePartitions {
@@ -6187,8 +5611,6 @@ func recoveryDroppedPartitions(before, after recoveryStartupSnapshot) []string {
 	return dropped
 }
 
-// recoveryDeletedRows is, by table of recoveryRetentionTables, the keys of the rows before holds
-// and after does not.
 func recoveryDeletedRows(before, after map[string]recoveryStartupTable) map[string][]string {
 	deleted := map[string][]string{}
 	for _, table := range recoveryRetentionTables {
@@ -6202,7 +5624,6 @@ func recoveryDeletedRows(before, after map[string]recoveryStartupTable) map[stri
 	return deleted
 }
 
-// recoveryRowsByVersion counts keys, by table, by the version of their rows in tables.
 func recoveryRowsByVersion(tables map[string]recoveryStartupTable, keys map[string][]string) map[string]map[int64]int {
 	counted := map[string]map[int64]int{}
 	for _, table := range recoveryRetentionTables {
@@ -6218,9 +5639,6 @@ func recoveryRowsByVersion(tables map[string]recoveryStartupTable, keys map[stri
 	return counted
 }
 
-// recoveryRetentionOwner is a row that holds the text of a tree retention deletes: its kind, its
-// name, the display read that answers its texts ("" where the case has none for its kind), and
-// those texts.
 type recoveryRetentionOwner struct {
 	Kind  string `json:"kind"`
 	ID    string `json:"id"`
@@ -6228,10 +5646,6 @@ type recoveryRetentionOwner struct {
 	texts []string
 }
 
-// recoveryRetentionReadOf is the display read that answers every stored text of a row of a kind,
-// by kind: a comment's and an ask's own read, a document version's, and the lens catalogue's, which
-// answers each lens kind's words and its constraints' source texts. The case has none for a row of
-// any other kind.
 var recoveryRetentionReadOf = map[string]func(owner string) string{
 	"comment":                 func(id string) string { return "/api/v2/comments/" + id },
 	"ask":                     func(id string) string { return "/api/v2/asks/" + id },
@@ -6240,10 +5654,6 @@ var recoveryRetentionReadOf = map[string]func(owner string) string{
 	graphstore.KindLensKind:   func(string) string { return "/api/v2/lens-kinds" },
 }
 
-// recoveryRetentionOwners reads, from every row the display tree fill reads (recoveryFillSources)
-// whatever its time, each that holds a text whose SHA-256, the sum a tree is keyed by, is one of
-// sums, and answers them with the sums no such row holds, in order: the trees of texts an edit
-// replaced (recoveryUnheldTrees says where the database still holds them).
 func recoveryRetentionOwners(ctx context.Context, pool *pgxpool.Pool, sums map[string]bool) ([]recoveryRetentionOwner, []string, error) {
 	var owners []recoveryRetentionOwner
 	held := map[string]bool{}
@@ -6319,18 +5729,11 @@ func recoveryRetentionOwners(ctx context.Context, pool *pgxpool.Pool, sums map[s
 	return owners, unheld, nil
 }
 
-// recoveryUnheldTree is a tree retention drops whose text no row the display tree fill reads holds
-// (recoveryRetentionOwners): its sum, and each place the database the image starts on holds its
-// text, as the table, the column and, inside a JSON value, the path of keys.
 type recoveryUnheldTree struct {
 	Sum    string   `json:"sum"`
 	HeldBy []string `json:"held_by"`
 }
 
-// recoveryUnheldTrees finds the places, in every table of before, that hold the text of each of
-// sums: each string a row holds, and each string inside a JSON value or a JSON text a row holds,
-// whose SHA-256 is the sum. A value the snapshot keeps as its digest (recoveryStartupLargeValue)
-// is not searched.
 func recoveryUnheldTrees(before recoveryStartupSnapshot, sums []string) []recoveryUnheldTree {
 	places := map[string]map[string]bool{}
 	for _, sum := range sums {
@@ -6378,8 +5781,6 @@ func recoveryUnheldTrees(before recoveryStartupSnapshot, sums []string) []recove
 	return trees
 }
 
-// recoveryFillTables is the tables the display tree fill reads texts from: the first table of each
-// of recoveryFillSources (treeSources, texttreefill.go:244-265 at B, H and R).
 var recoveryFillTables = func() map[string]bool {
 	tables := map[string]bool{}
 	for _, source := range recoveryFillSources {
@@ -6389,9 +5790,6 @@ var recoveryFillTables = func() map[string]bool {
 	return tables
 }()
 
-// recoveryRetentionRead is one display read of the rows that hold the texts of trees retention
-// deletes: its path, the rows it answers, and B's and R's status and body, the bodies kept as their
-// digests.
 type recoveryRetentionRead struct {
 	Path         string   `json:"path"`
 	Owners       []string `json:"owners"`
@@ -6403,8 +5801,6 @@ type recoveryRetentionRead struct {
 	bBody, rBody []byte
 }
 
-// recoveryRetentionReads are the display reads of owners, one for each read path, in the order the
-// owners first name it.
 func recoveryRetentionReads(owners []recoveryRetentionOwner) []*recoveryRetentionRead {
 	var reads []*recoveryRetentionRead
 	byPath := map[string]*recoveryRetentionRead{}
@@ -6423,8 +5819,6 @@ func recoveryRetentionReads(owners []recoveryRetentionOwner) []*recoveryRetentio
 	return reads
 }
 
-// recoveryDisplayRead answers the status and body of base's answer to a display read of path: the
-// person's GET that asks for every stored text's display tree (Dispatch-Trees: 1).
 func recoveryDisplayRead(client *http.Client, base string, in recoveryInputs, path string) (int, []byte, error) {
 	request, err := http.NewRequest(http.MethodGet, base+path, nil)
 	if err != nil {
@@ -6441,7 +5835,6 @@ func recoveryDisplayRead(client *http.Client, base string, in recoveryInputs, pa
 	return response.StatusCode, body, err
 }
 
-// recoveryAnswerHolds reports whether body, a JSON answer, holds text as one of its string values.
 func recoveryAnswerHolds(body []byte, text string) bool {
 	var decoded any
 	if err := json.Unmarshal(body, &decoded); err != nil {
@@ -6470,15 +5863,6 @@ func recoveryAnswerHolds(body []byte, text string) bool {
 	return holds(decoded)
 }
 
-// recoveryRetention is the forced-retention case's record, recovery-retention.json: B's commit; the
-// bound retainBoundQuery answers for R before R starts; the partitions of text_trees then, each with
-// its bound and the keys of its rows; the prediction at that bound (recoveryRetentionSelection),
-// the partitions it drops and the rows it deletes, by table and by version; the partitions B, on a
-// copy of the database R starts on, and R dropped, and the rows each deleted; the keys of the trees
-// at H's display tree version, which both must keep; the rows that hold the texts of the trees the
-// prediction deletes, with the display reads that answer them, and each of those trees no such row
-// holds the text of, with the places that hold it (recoveryUnheldTrees); B's and R's answers to each
-// read; and each problem (recoveryRetentionProblems).
 type recoveryRetention struct {
 	BaseCommit         string                   `json:"base_commit"`
 	Bound              int64                    `json:"bound"`
@@ -6499,20 +5883,7 @@ type recoveryRetention struct {
 	Problems           []string                 `json:"problems"`
 }
 
-// recoveryRetentionProblems names each way the retention the case saw differs from what the ruling
-// allows: a bound other than version, which leaves the legacy window unaged; a prediction that
-// deletes no tree; a prediction that drops a partition of text_trees whose upper bound is above the
-// bound, or deletes a row of one, or that keeps a partition at or below the bound or a row of one; a
-// partition at or below the bound that R or B left undropped, or one above it that either dropped;
-// a row the prediction deletes that R or B kept, or one it keeps that R or B deleted; a row one of
-// them deleted and the other kept; a tree at version that either deleted; a row that holds the text
-// of a tree the prediction deletes and that no read of the case answers; a dropped tree that no such
-// row holds the text of, whose text a table the display tree fill reads holds all the same
-// (recoveryFillTables), so a read is owed that the case does not make; and each read that R or B
-// did not answer 200, whose answers differ, named by the first path where they do, or whose answer
-// from R does not hold a text of a row it answers.
 func recoveryRetentionProblems(r *recoveryRetention, version int64) []string {
-	// Empty, not nil, so the record holds a list the harness reads rather than null.
 	problems := []string{}
 	if r.Bound != version {
 		problems = append(problems, fmt.Sprintf("retainBoundQuery keeps version %d before R starts, not %d: the legacy window has not aged", r.Bound, version))
@@ -6644,17 +6015,10 @@ func recoveryRetentionProblems(r *recoveryRetention, version int64) []string {
 	return problems
 }
 
-// recoveryCopyDatabase copies the database of stack, which no Dispatch process serves then, as a
-// file copy on its server (famMiscReference's), and answers the copy's URL, which t's end drops.
-// Postgres copies only a database no other client is connected to, so it first closes the
-// exercise's own connections there, the idle-duty lease holder, whose release, as the last stack's
-// to share it, first names each write of a refresh of a check deferred on the database
-// (releaseIdleDuties), and stack's pool, and holds the idle duties again once the copy is made.
 func recoveryCopyDatabase(t *testing.T, stack *identifierRoleStack, suffix string) string {
 	t.Helper()
 	server, err := url.Parse(stack.DatabaseURL)
 	if err != nil {
-		// url.Parse's error quotes the URL, which carries a credential.
 		t.Fatal("the URL of the database to copy does not parse")
 	}
 	from := strings.TrimPrefix(server.Path, "/")
@@ -6695,14 +6059,6 @@ func recoveryCopyDatabase(t *testing.T, stack *identifierRoleStack, suffix strin
 	return testdb.WithConnectDeadline(t, testdb.DatabaseURL(*server, name))
 }
 
-// recoveryRetainOnB begins the forced-retention case once R's startup snapshot, before, is read,
-// with the legacy window aged and the fill's last hour unrecorded: it reads the bound
-// retainBoundQuery answers for R, the prediction at that bound (recoveryRetentionSelection), the
-// trees at H's display tree version, and the rows that hold the texts of the trees the prediction
-// deletes with the reads that answer them. It then starts B on a copy of the database, which must
-// hold before's rows of recoveryRetentionTables and before's partitions of text_trees, and once
-// B's pass of the fill has run reads what B dropped and deleted and B's answers to those reads. R's
-// side is recoveryJudgeRetention's.
 func recoveryRetainOnB(t *testing.T, stack *identifierRoleStack, in recoveryInputs, before recoveryStartupSnapshot) *recoveryRetention {
 	t.Helper()
 	ctx := context.Background()
@@ -6777,10 +6133,6 @@ func recoveryRetainOnB(t *testing.T, stack *identifierRoleStack, in recoveryInpu
 	return r
 }
 
-// recoveryJudgeRetention ends the forced-retention case once R's startup has run from before to
-// after: what R dropped and deleted, R's answers to the reads B answered, and each problem
-// (recoveryRetentionProblems), each of which fails the run by name. It retains the record in
-// recovery-retention.json, whose digest report binds.
 func recoveryJudgeRetention(t *testing.T, in recoveryInputs, report *recoveryEvidenceReport, r *recoveryRetention, before, after recoveryStartupSnapshot) {
 	t.Helper()
 	r.RDropped = recoveryDroppedPartitions(before, after)
@@ -6836,8 +6188,6 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	}
 	recoveryEvidenceDirectories.Store(pool, in.EvidenceDir)
 	t.Cleanup(func() { recoveryEvidenceDirectories.Delete(pool) })
-	// W, H and the image each skip a duty pass whose lease another session holds, so holding the
-	// leases keeps their background passes out of every before/after effect snapshot.
 	dbStack := &identifierRoleStack{Role: in.targetLabel(), DatabaseURL: dbURL, Pool: pool, Rig: &identifierSharedRig{}, natsDisabled: true}
 	dbStack.holdIdleDuties(t, recoveryDrivenDuties...)
 
@@ -7138,11 +6488,6 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		return
 	}
 
-	// W's pass of the display tree fill served the aligned hour it ran in, for H as well where H
-	// starts in that hour, and so left the fill of H's display tree version to the target. Removing
-	// W's record of that hour makes H's first tick, as it starts, run the pass a process of H runs
-	// by its next hour. The negative control holds the fill's lease while H runs instead, so H
-	// leaves the fill owed whatever the hour.
 	var fillRemoved time.Time
 	releaseFill := func() {}
 	if in.FillPass == idRefRecoveryFillControl {
@@ -7414,9 +6759,6 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		hFinLogin := famKeyedKeyLogin(t, pool, hFinKey)
 		famKeyedRequireRecoveryNotNull(t, pool, "h-status-change-finished", hFinLogin, hFinKey)
 		afterFinished := recoveryCaptureEffects(t, dbStack, "after H finished status change")
-		// The guard ends after the after capture's settle, as the core's window does, so what the
-		// change's writes start (the search index, the keyword fill, the display trees) lands inside
-		// it whenever it runs.
 		hFinGuard.endTableGuard(t, "H finished status change")
 		if err := recoveryCheckStatusEffects(beforeFinished.Counts, afterFinished.Counts, false); err != nil {
 			t.Error(err)
@@ -7451,8 +6793,6 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 			}
 		}
 
-		// Capture H's own replay of the clean recovery and re-read keys so R's replay is checked
-		// byte-for-byte against the current-resource serialization of the migrated database.
 		captureHRef := func(list []recoverySeededKey) {
 			for i := range list {
 				if !list[i].UseHReference {
@@ -7464,8 +6804,6 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 				if list[i].Stored.Status == nil || refAns.status != *list[i].Stored.Status {
 					t.Fatalf("H reference replay %s: status=%d want %v body=%s", list[i].ID, refAns.status, list[i].Stored.Status, string(refAns.body))
 				}
-				// A re-read key answers its post as it stands; the finished status change replays
-				// its stored answer.
 				var (
 					res identifierComparisonResult
 					err error
@@ -7495,9 +6833,6 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		abandonedKeys[hResumed.Login+"|"+hResumed.Key] = true
 
 		allKeysAfterH = recoverySnapshotAllKeys(t, pool)
-		// H's own loops finish the work its writes left (recoveryOwedWork, the coverage fold, the
-		// search index) while it still runs, so the startup snapshot holds what H left and none of
-		// that work falls to the recovery target's first passes.
 		recoveryAwaitNothingOwed(t, pool, owed, "H stops")
 		dbStack.quiesce(t, "before H stops")
 	}) {
@@ -7505,21 +6840,13 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	}
 	releaseFill()
 
-	// No Dispatch process serves the database between H's stop and the recovery target's start, so
-	// the rows this plants, and rolls back, meet no other writer.
 	t.Run("recipient-source-counts-see-each-source", func(t *testing.T) {
 		recoveryCheckSourceCountsSeeEachSource(t, pool, idRefRecoveryProject, hJudgedIssue, hJudgedComment)
 	})
-	// The rows of the processes the seeds killed stay in the registry, live until their last beat
-	// is recoveryStartupLiveWindow old; the target starts once none is, so its Legion facts pass
-	// counts no other build serving. Read once H has stopped and the plants above have rolled
-	// back: the database the recovery target's startup finds.
 	recoveryAwaitNoLiveRegistryRow(t, pool)
 	if in.FillPass == idRefRecoveryFillRetention {
 		recoveryAgeLegacyWindow(t, pool, in, fill, &report, "after H stops, the legacy window aged")
 	}
-	// The forced passes and the negative control remove the record of the fill's last hour, H's or,
-	// in the control, W's, so the target's first tick runs a pass of the fill whatever the hour.
 	if in.FillPass != idRefRecoveryFillNatural {
 		recoveryRemoveFillPeriod(t, pool, in, fill, &report, fillRemoved, "after H stops, before "+in.targetLabel()+" starts")
 	}
@@ -7543,8 +6870,6 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		t.Errorf("%s sidecar started %d times, want 1", in.targetLabel(), starts)
 	}
 	t.Logf("%s ready: commit=%s schema_version=%d versions_rc=%d starts=%d", in.targetLabel(), health.Commit, health.SchemaVersion, versionsRC, starts)
-	// The settle lets the target's first background passes run before the snapshot, so a write of
-	// theirs lands in this check rather than in a recovery window.
 	dbStack.quiesce(t, "after "+in.targetLabel()+" startup")
 	startupAfter := recoveryReadStartupSnapshot(t, pool, "after "+in.targetLabel()+" startup")
 	if in.FillPass == idRefRecoveryFillControl {

@@ -57,8 +57,7 @@ type pauseHarness struct {
 }
 
 func pauseCapable() config.Config {
-	return config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
-		WorkerWakesPerMinute: 8}
+	return config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}}}
 }
 
 func newPauseHarness(t *testing.T, cfg config.Config) *pauseHarness {
@@ -229,8 +228,6 @@ func (h *pauseHarness) wantActs(pauses, resumes int, endedBy, endedBySession str
 	}
 }
 
-// TestPauseRoutes is the API half of check k5 of dispatch://INFRA-3759: the pause and resume
-// routes over the real pause service and a database of their own.
 func TestPauseRoutes(t *testing.T) {
 	t.Parallel()
 	controller := PauseActorView{Kind: "controller", Session: "ses_controller"}
@@ -595,8 +592,6 @@ func TestPauseRoutes(t *testing.T) {
 	t.Run("a daemon that cannot hold a pause says which setting", func(t *testing.T) {
 		offIdle := pauseCapable()
 		offIdle.Runtime.Kubernetes.IdleRelease.IdleMinutes = 0
-		offPacing := pauseCapable()
-		offPacing.WorkerWakesPerMinute = 0
 		for _, tc := range []struct {
 			name    string
 			cfg     config.Config
@@ -604,7 +599,6 @@ func TestPauseRoutes(t *testing.T) {
 		}{
 			{"runtime: tmux", config.Config{Runtime: config.Runtime{Name: "tmux"}, WorkerWakesPerMinute: 8}, pause.SettingTmux},
 			{"idle_minutes: 0", offIdle, pause.SettingIdleReleaseOff},
-			{"worker_wakes_per_minute: 0", offPacing, pause.SettingWakePacingOff},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				h := newPauseHarness(t, tc.cfg)
@@ -635,9 +629,6 @@ func TestPauseRoutes(t *testing.T) {
 	})
 }
 
-// The state's read of the pause (PauseStateTx) over a database: nothing before any pause; while
-// paused, the pause with the claims whose stop it waits on and the rows it holds; once it has
-// ended, the last pause with who ended it and no `paused`.
 func TestPauseStateTxReadsThePauseThroughTheStatesSnapshot(t *testing.T) {
 	t.Parallel()
 	h := newPauseHarness(t, pauseCapable())

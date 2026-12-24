@@ -311,19 +311,6 @@ func requireSupersededByTheWrite(t *testing.T, handler http.Handler, fixture rea
 	}
 }
 
-// A person approves the fixture spec at a version - the agent's decision with its level of
-// certainty, its reason and a reading under it, beside an answered ask, an open one and a declined
-// one with a note (approvedReadingSpec) - and a session writes a reading under one of its
-// decisions and reads the document back once it owes no settlement; the four reads after the
-// write find the current version approved (requireApprovedAtTheCurrentVersion), the open and the
-// declined ask standing in each version that carries (requireOpenAndDeclinedAsks). The same holds
-// for a reading added inside the person's answered ask, an edit of a reading's text and the
-// removal of one, each written as an upload of the whole document and as an edit of it (the
-// reading inside the ask that offers options as an upload alone: readingWrites). A write that
-// writes a decided ask's block from the agent's text stores two versions, each carried
-// (readingWrite.carryReasons). Four writes still supersede the approval: the decision's own
-// words, prose outside any reading, both at once beside a reading, and a reading retyped into a
-// decision (requireSupersededByTheWrite).
 // If this test fails because it is brittle, delete it.
 func TestAReadingKeepsAPersonsApprovalOfTheCurrentSpec(t *testing.T) {
 	t.Parallel()

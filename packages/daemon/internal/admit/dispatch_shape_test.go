@@ -128,20 +128,6 @@ func resolvedName(resolved record.Resolved) string {
 	return priorityName(resolved.Priority) + " from " + strconv.Quote(resolved.From)
 }
 
-// Each fixture of Dispatch's bytes reaches the record through the real path the daemon reads it
-// on, and the record stores the own priority, the resolved one and the issue it comes from
-// (`priority_from`) as the bytes give them: an issue event through intake.DecodeDispatchEvent and
-// the fact path; a boot-listing row through the real client's ListIssues, intake.ListedIssue and
-// the boot's reconcile; a row read through IssueRow and intake.ObservedIssue, which records an
-// unrecorded child of a live tree (a view of a recorded issue applies nothing, intake's
-// settleObserved); and the issue a status write's PATCH answers through SetStatusAt and
-// intake.OwnStatusWrite. The issue is a child of a running tree's root. On every path but the
-// row read, which records the child from nothing, its record held another own priority and a
-// known resolved P0 (P2 where the row's is P0), so a path that kept either reads it: the answer's
-// present null replaces a P0, and so does the older capture's missing field. The capture's issue
-// is closed, so the listing, the detail and the PATCH answer read it at the status each path
-// records a running child at. The updates Dispatch appends on a child for a write above it (J3)
-// reach the record one after the other.
 func TestTheDispatchShapeReachesTheRecordFromBytes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

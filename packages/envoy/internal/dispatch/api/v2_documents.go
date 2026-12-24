@@ -979,7 +979,12 @@ func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget) {
-	body := v2Body[jsonArtifactUpload](r)
+	var body jsonArtifactUpload
+	if agent, ok := v2BodyArm(r).(jsonAgentArtifactUpload); ok {
+		body = agent.upload()
+	} else {
+		body = v2Body[jsonArtifactUpload](r)
+	}
 	var input artifactUploadInput
 	var err error
 	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -1058,6 +1063,7 @@ func formUploadInput(body jsonArtifactUpload, file *uploadFile) (artifactUploadI
 		name:         name,
 		content:      file.Content,
 		precondition: body.Precondition,
+		deleteCount:  body.DeleteCount,
 		contentType:  uploadContentType(file.ContentType, name),
 		summary:      strings.TrimSpace(body.Summary),
 		supplied:     body.Actor,

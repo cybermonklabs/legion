@@ -15,12 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// A document of the issue whose stored history does not load is one nothing can read or open, so
-// it shows nobody an ask block open, and it stays unloadable however often a write meets it: the
-// close of its issue goes on without it and withdraws the plain ask beside it, naming the closer,
-// the reopen restores that ask, and the repair passes over the issue, withdrawing for a close an
-// older release made and restoring for its reopen, succeed rather than fail on that document for
-// good.
 func TestClosingAnIssueWithAnUnloadableDocumentWithdrawsItsAsksAndReopeningRestoresThem(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureSettlingAfter(t, pastTheRun)
@@ -68,14 +62,6 @@ func TestClosingAnIssueWithAnUnloadableDocumentWithdrawsItsAsksAndReopeningResto
 	}
 }
 
-// A document the close of its issue left as it was, because its stored history does not load, is
-// rebuilt from its latest version, saved while the issue was open and showing its ask block
-// open. The rebuild writes the close's states into the rebuilt document in its own transaction,
-// so once it commits the block reads resolved, as the withdrawn ask's row does, rather than open
-// on a closed issue until a reopen. The reopen then opens the block again with its ask. A block
-// holds its ask's state only while another build serves, for that build's pages (docs'
-// rollWindowAskAttributes); on a fleet of one build the text an agent reads renders the state from
-// the store. So the test registers a process of each of two builds and reads the live tree.
 func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlockResolved(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
@@ -128,19 +114,6 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	requireLiveText(t, f.handler, notes, `#rebuilt-decision state="open"`)
 }
 
-// Rebuilding a closed issue's document writes the close's final sweep into the rebuilt document as
-// the fleet stands, as the close itself writes it (docs' readIssueAskStateWrites). The document
-// holds an ask block of its own, which the close withdrew, and a copy of the spec's decision,
-// which alice answered. While another build serves, each block of the rebuilt document carries
-// the attributes that build's pages read an ask's state from, each value as the asks row holds it:
-// the withdrawn block its resolved state, and the copy who answered and when, and the ask and
-// document it was copied from, without the answer's words, which the rebuild weighs no room for
-// (docs' answeredCopyWrite); the settlement the rebuild leaves owed writes them, in step with the
-// row. On a fleet of one build each block keeps what a version keeps for the release before's
-// readers (docs' keptAskState), live and in the version its settlement writes: the withdrawn
-// block its resolved state, and the copy who answered and when and its source, with none of the
-// answer's words; the asks member of the text an agent reads still holds both blocks' states
-// from the store.
 func TestRebuildingAClosedIssuesDocumentWritesTheAskAttributesAsTheFleetStands(t *testing.T) {
 	t.Parallel()
 	for _, twoBuilds := range []bool{false, true} {

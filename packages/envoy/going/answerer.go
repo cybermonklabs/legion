@@ -50,32 +50,22 @@ var finalSchema = json.RawMessage(`{
   "additionalProperties": false
 }`)
 
-// What a run's answer call came to, as Outcome.StructuredOutput says it.
 const (
-	// StructuredOutputAccepted is an answer that came as the Final object.
 	StructuredOutputAccepted = "accepted"
-	// StructuredOutputRefused is an answer that came as prose: the service refused the
-	// structured request with a 400, answered something that did not fit it, or had refused
-	// one before, so this run did not ask.
-	StructuredOutputRefused = "refused"
+	StructuredOutputRefused  = "refused"
 )
 
-// Final is the answer as the structured reply wrote it: the answer's text and the block drawn
-// beside it.
 type Final struct {
 	Answer string     `json:"answer"`
 	Block  FinalBlock `json:"block"`
 }
 
-// FinalBlock is a structured reply's block: its kind, BlockNone for none, its title and its
-// spec, the spec as the JSON text the model wrote.
 type FinalBlock struct {
 	Kind  string `json:"kind"`
 	Title string `json:"title"`
 	Spec  string `json:"spec"`
 }
 
-// Outcome is what a run's answer came to beyond the frames it streamed.
 type Outcome struct {
 	StructuredOutput     string
 	Final                *Final
@@ -84,9 +74,6 @@ type Outcome struct {
 	SeedBodyChars        []int
 }
 
-// Answerer answers one question from what Dispatch holds. It is built once at boot from the
-// settings and used by every request, with one share of the process's modelpace limiter and
-// one account of structured output.
 type Answerer struct {
 	model    agentloop.Model
 	pacer    *modelpace.Caller
@@ -97,15 +84,12 @@ type Answerer struct {
 	formatAccepted atomic.Bool
 }
 
-// AnswererConfig configures an Answerer.
 type AnswererConfig struct {
 	Model agentloop.Model
 	Pace  *modelpace.Caller
 	Loop  func(context.Context, agentloop.Request) (agentloop.Result, error)
 }
 
-// NewAnswerer checks cfg's shape and returns an Answerer. It makes no call, so a model service
-// that is down at boot never refuses boot.
 func NewAnswerer(cfg AnswererConfig) (*Answerer, error) {
 	switch {
 	case cfg.Model.ID == "":
@@ -122,9 +106,6 @@ func NewAnswerer(cfg AnswererConfig) (*Answerer, error) {
 	return &Answerer{model: cfg.Model, pacer: cfg.Pace, loop: loop, askAgain: answerAskAgain}, nil
 }
 
-// Blocks reports whether this process's model answers with blocks: blocks once a structured reply
-// was accepted, not once the service refused a structured request with a 400, and known false
-// while neither has happened. A refusal outweighs an acceptance, since after it no run asks.
 func (a *Answerer) Blocks() (blocks, known bool) {
 	switch {
 	case a.formatRefused.Load():
@@ -135,20 +116,11 @@ func (a *Answerer) Blocks() (blocks, known bool) {
 	return false, false
 }
 
-// Body is one hit's text as the model is given it: Passage, the hit's own text that search matched,
-// cut to contracts.GoingHitRuneMax runes and spent against the run's one rune budget of
-// contracts.GoingRequestRuneMax (answerRun.search); and Fields, an issue hit's line of fields (its
-// status, assignee, open children, claim holder and pull requests), which stands apart from both.
-// So a field cannot push a passage past its cap, and an issue past the budget still carries its
-// fields.
 type Body struct {
 	Passage string
 	Fields  string
 }
 
-// Request is one question and the reads the answerer makes through its caller, which is what
-// lets this package stay outside internal/ while the reads live in the API package. Search and
-// Bodies are required; a nil Named joins no issue the words name.
 type Request struct {
 	Words     string
 	Page      string
@@ -159,39 +131,6 @@ type Request struct {
 	OnUsage   func(agentloop.Usage)
 }
 
-// Run answers Words, emitting the stream's events in order with exactly one terminal event last.
-// The error it returns is emit's or OnOutcome's alone: everything else that fails is an event.
-//
-// A run asks for the Final object first, and its text frames are the answer property's growth
-// across the object's partial snapshots, for every kind of question, but for an answer withheld
-// keeps, which reaches the reader whole once its reply is accepted (answerRun.withheld). The
-// check reads a reply whole as its stream ends (answerRun.check). A reply it refuses is asked for
-// once more, once a run at most (answerAskAgain), with one sentence that says everything the
-// check refused: where some of the refused reply's answer had already streamed, a replace frame
-// voids it first and the answer starts again (answerRun.replace). agentloop returns the reply to
-// that ask without the check, as it returns any last reply the run has no ask or no model call
-// left to ask again for, so once it has returned the server holds such a reply to rules of its
-// own (answerRun.lastRules): a number or chart the seed does not back is refused. A reply that
-// passes is the answer the stream carries and OnOutcome is told. A reply one of them refuses is not: a
-// replace frame voids what streamed of it, the answer is the server's own sentence
-// (uncheckedAnswer), which streams after that frame as an answer's text does, and the run ends as
-// answered, with that sentence as the answer OnOutcome is told, beside no block. A replace frame
-// likewise voids the answer an earlier model call of the run wrote beside a read it called, where
-// a later call's answer goes back on it (beginAgain), so the stream carries the answer the run
-// accepts and never words the model left behind. A service that refuses that request with a 400,
-// or answers it with a reply that does not fit the schema, is asked the same again for prose,
-// whose text frames are the prose itself; the run then has no block, and reports the refusal.
-// Where that refusal came on the run's last model call, no call is left to ask for prose with,
-// and the run ends ANSWER_FAILED, as it does where the service refuses the prose call too. But
-// once the check refused a reply and the run asked the model again, such a 400 or such a reply
-// ends the run as a reply the server's own rules refuse does, with the server's sentence beside
-// no block after a replace frame where some of that reply had streamed: prose runs with no check
-// and no rule of a last reply, so the run asks for none (Answerer.refusedAgain). Where agentloop
-// waits out a 429 before it makes a model call again, the run writes a wait frame with the moment
-// the wait ends as the wait begins, and one with none once it ended (answerRun.waiting); neither
-// changes any other frame.
-// However it ends, the run says the time of each of its steps in one log line as it returns
-// (answerSteps.log).
 func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) error) error {
 	started := time.Now()
 	run := &answerRun{

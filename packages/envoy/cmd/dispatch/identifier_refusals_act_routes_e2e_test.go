@@ -36,8 +36,6 @@ func actRowID(method, pattern, field, branch string) string {
 	return "r02-" + actRowSlug(method) + "-" + actRowSlug(pattern) + "-" + actRowSlug(strings.ReplaceAll(field, "?", "q-")) + "-" + actRowSlug(branch)
 }
 
-// actRowStepID is the random (version 4) uuid a case's acceptance run takes, the same on every side
-// of one case.
 func actRowStepID(entryID, form string, seq int64) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|acceptance", entryID, form, seq)))
 	sum[6] = sum[6]&0x0f | 0x40
@@ -163,8 +161,6 @@ func actRowRegisterMount(m actRowMount) {
 			} else if credential == "broker-other-session" {
 				forms = actRowFormsBrokerOth
 			}
-			// A close of another session's ask reads the body actor first (requireActor), as a
-			// reword does, before askCloser reaches the act.
 			if strings.Contains(prefix, "reword") || strings.Contains(prefix, "other-session-ask") {
 				if credential == "person-token" && field == "actor.id" {
 					forms = actRowFormsRewordActP
@@ -325,7 +321,6 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			body["answer_event_id"], body["agreed"] = actRowSeedAnswer(t, env, id), true
 		case strings.HasSuffix(pattern, "/rewrites"):
 		case strings.Contains(entry.Branch, "other-session-ask/"):
-			// The seeded ask is the shared agent session's, so the closing session is another's.
 			state, _, _ := strings.Cut(strings.TrimPrefix(entry.Branch, "state:"), "/")
 			if entry.Version == 2 {
 				body["state"], body["reason"] = state, "Settled elsewhere."
@@ -405,13 +400,6 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		issue := actRowSeedIssue(t, env, "Document owner")
 		var id string
 		if entry.Method == http.MethodDelete && strings.HasSuffix(pattern, "/artifacts/{id}") {
-			// The removal deletes the document's own search_term_queue row, the one its
-			// document_search insert queued (20261101182522_search_term_queue_triggers.up.sql:144-162 at
-			// B d00d0711 and H), in its window (artifact_removal.go:366 at B and H, :505 at W). The
-			// related-terms refresh the issue's related check started for the case's new project drops
-			// every queue row of the project its snapshot sees (searchTermStatsRebuild, related_terms.go
-			// :276-279 at W, :169-172 at B and H), so the document waits until that refresh has committed or
-			// logged its failure (awaitTermStats), and its row stands at the request on every build.
 			if err := env.Stack.awaitTermStats(t.Name(), t.Logf, "seed", env.Project, true); err != nil {
 				t.Fatalf("%s %s/%s: %v", env.Stack.Role, entry.ID, form, err)
 			}
@@ -461,9 +449,6 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			actRowUpdateCase(env.Seq, env.Stack, func(r *actRowCaseRecord) { r.ArtifactID = id })
 			body["markdown"] = "Rebuilt document.\n"
 		case strings.HasSuffix(pattern, "/restores"):
-			// B and H refuse the restore of every document, a live one too, 409
-			// RESTORE_NOT_AVAILABLE, and W serves no restore, so each build answers the restore of
-			// this live document by its own rule.
 		case entry.Method == http.MethodPatch:
 			body["name"] = fmt.Sprintf("renamed-%d.md", env.Seq)
 		}
@@ -511,10 +496,6 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 		path = strings.ReplaceAll(path, "{id}", actRowSeedGoingRun(t, env))
 		body["state"] = "stopped"
 	case strings.Contains(pattern, "/steps/{id}"):
-		// The issue's assignee, the seeded person, records its acceptance of a pull request
-		// (requireStepWriter): the step write makes the run, and the commits write names the head it
-		// accepts of a run the person made first, under the case's own id, which the two sides of
-		// one case share.
 		issue := actRowSeedIssue(t, env, "Acceptance owner")
 		id := actRowStepID(entry.ID, form, env.Seq)
 		path = strings.ReplaceAll(strings.ReplaceAll(path, "{key}", issue.Key), "{id}", id)
@@ -526,8 +507,6 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 			body = acceptance
 			break
 		}
-		// W serves no person writer, so its step write refuses the seed as it refuses the commits
-		// write; every later build takes it.
 		seed := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodPut, version+"/issues/"+issue.Key+"/steps/"+id, actRowJSON(acceptance))
 		seededOnW := strings.HasPrefix(env.Stack.Role, "W") && seed.status == http.StatusForbidden && seed.code() == "STEP_WRITER"
 		if seed.status != http.StatusOK && !seededOnW {
@@ -588,7 +567,6 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 	}
 	req := actRowSetInput(entry, path, body, session)
 	if strings.Contains(pattern, "/access/persons/") {
-		// The person's listing route declares no body; actRowSetInput gives every PUT a {} one.
 		req.Body = ""
 	}
 	if len(headers) > 0 {
@@ -607,27 +585,6 @@ func actRowBuildWrite(t *testing.T, env *identifierCaseEnv, entry identifierInve
 	return req
 }
 
-// actRowRecipientSeeds is what the act-row seeds give B's recipient selection for entry's write
-// (identifierRecipientSeeds) on an item route refusal-build has no class for, and nil on every
-// other route. Each of these handlers resolves a person credential to the person
-// (actingPerson, api/server.go:3126-3170 at d00d0711; a comment's correction through
-// correctionActor, api/comment_actions.go:44-54), so the actor is the fixture person and each event
-// notifies (events.Broker.Notify, events/broker.go:661-672). The seeds are actRowSeedIssue's issue,
-// created by idRefSharedAgentSess with no route and no claim, whose primary document credits that
-// session; actRowSeedAsk's ask, opened by that session, which follows it (asks.PlanFollowNewAsk,
-// api/asks.go:347), and asked of the seed project's default assignee, the fixture person
-// (askedOfPersonExpression, inbox/inboxsql/asks.go:97); and actRowSeedPersonComment's comment, the
-// person's own. An ask rewrite's run answers after the request (actRowHoldRewrite), so its answer
-// names the run's start alone, quiet (events/broker.go:583-587), with an unknown audience. An agent
-// message and a broadcast, both a person's (actingPerson; api/messages.go:119, broadcasts.go:93),
-// open one steer attempt each of a message in no issue, so with no owner and no route; the
-// attempt's item is the message the write minted, which their answer names (MintedMessage). The
-// agent message answers once that attempt has settled (sendAgentMessage, api/messages.go:135-158):
-// the listener keeps it, queued, for actRowMessageTarget, a session it does not know
-// (unknownSessionTarget, envoy_resolve.go:87-93), so the write appends message.created and the
-// attempt's message.delivery. The broadcast opens its attempt pending for the session
-// actRowEnsureBroadcastSession registered (broadcasts.go:353-392) and appends message.created alone;
-// B's relay sends it after the commit (:374-385), and only after the answer (actRowHoldBroadcast).
 func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSeeds {
 	person := identifierSelectActor{Kind: "user", ID: idRefPersonEmail}
 	onIssue := func(kind string) []identifierSelectEvent {
@@ -636,8 +593,6 @@ func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSe
 	comment := func(kind string) *identifierRecipientSeeds {
 		return &identifierRecipientSeeds{Events: onIssue(kind), Actor: person, PrimaryDocumentAuthors: []string{idRefSharedAgentSess}}
 	}
-	// An open ask stays in the Inbox of the person it is asked of; an answer or a decline closes
-	// it, and the Inbox lists it no more.
 	ask := func(kind, askPerson string) *identifierRecipientSeeds {
 		return &identifierRecipientSeeds{Events: onIssue(kind), Actor: person, AskFollowers: []string{idRefSharedAgentSess}, AskPerson: askPerson}
 	}
@@ -668,7 +623,6 @@ func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSe
 	case "PUT /api/v1/asks/{id}/state":
 		switch {
 		case strings.Contains(entry.Branch, "/unchanged"):
-			// The builder sets the state first, so this write changes nothing and appends no event.
 			return &identifierRecipientSeeds{Actor: person}
 		case strings.HasPrefix(entry.Branch, "state:declined"), strings.HasPrefix(entry.Branch, "state:resolved"), strings.HasPrefix(entry.Branch, "state:retracted"):
 			return ask("ask.resolved", "")
@@ -679,9 +633,6 @@ func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSe
 	case "DELETE /api/v1/asks/{id}/followers/{session_id}":
 		return &identifierRecipientSeeds{Events: onIssue("ask.follower_removed"), Actor: person, AuthorSessions: []string{actRowFollowerTarget}}
 	case "DELETE /api/v1/issues/{key}/subscribers/{session_id}":
-		// The removal appends subscription.remove_requested (api/subscribers.go:531 at d00d0711),
-		// which the answer does not name, then subscription.removed (:450), whose author route
-		// names the removed session (addAuthorRoutes).
 		return &identifierRecipientSeeds{Events: onIssue("subscription.removed"), Actor: person, AuthorSessions: []string{actRowSubscriberTarget}}
 	case "DELETE /api/v1/artifacts/{id}/subscribers/{session_id}":
 		return &identifierRecipientSeeds{Events: []identifierSelectEvent{{Kind: "subscription.removed", Notify: true, Owned: true}}, Actor: person, AuthorSessions: []string{actRowSubscriberTarget}}
@@ -698,11 +649,6 @@ func actRowRecipientSeeds(entry identifierInventoryEntry) *identifierRecipientSe
 	return nil
 }
 
-// actRowRewriteOutcome is the ask_rewrites state a rewrite run ends in on B when the stand-in
-// answers its model call with reply: the run reads the rewritten question from the reply's body
-// (reviewer.Text, reviewer/record.go:40-51 at d00d0711), and an empty question breaks a question's
-// bound (validateAskQuestion, api/asks.go:72-76; rewriteTrouble, api/ask_rewrite.go:381), so the
-// run fails (failAskRewrite, :772); a reply with a question is written (:562).
 func actRowRewriteOutcome(reply string) string {
 	var text struct {
 		Body string `json:"body"`
@@ -714,24 +660,18 @@ func actRowRewriteOutcome(reply string) string {
 }
 
 const (
-	actRowRewritePrompt = "You write a text again for its reader."
-	actRowRewriteReply  = `{"question":"Which option should proceed?","options":[{"label":"Option A","description":"Take option A."}],"multiple":false}`
-	// actRowRewriteHoldMark is in the question of a rewrite case's ask, so the stand-in answers that
-	// case's call by the rule actRowHoldRewrite scripts for it alone.
+	actRowRewritePrompt   = "You write a text again for its reader."
+	actRowRewriteReply    = `{"question":"Which option should proceed?","options":[{"label":"Option A","description":"Take option A."}],"multiple":false}`
 	actRowRewriteHoldMark = "actrow-held-rewrite-"
 )
 
 var (
 	actRowRewriteModelsMu sync.Mutex
-	// actRowRewriteModels is each stack's stand-in model, by role.
-	actRowRewriteModels = map[string]*modeltest.Model{}
+	actRowRewriteModels   = map[string]*modeltest.Model{}
 )
 
 func actRowRewriteMark(seq int64) string { return fmt.Sprintf("%s%d", actRowRewriteHoldMark, seq) }
 
-// actRowModelTexts is the text of each request role's stand-in model got from its from-th on whose
-// text holds mark ("" for any), in the order it got them (modeltest.Model.Requests): what WB-75
-// holds each model call's input_tokens to (identifierWToBFixture.ModelTexts).
 func actRowModelTexts(role string, from int, mark string) []string {
 	actRowRewriteModelsMu.Lock()
 	model := actRowRewriteModels[role]
@@ -749,10 +689,6 @@ func actRowModelTexts(role string, from int, mark string) []string {
 	return texts
 }
 
-// actRowModelCalls reads the texts the stand-in model of the stack serving the case's request got
-// while the request ran: how many requests it had got just before the request is written, then
-// each one from there right after the answer is read. A definition's calls end before it answers
-// (createDefinition, api/definitions.go:170-231 at d00d0711).
 func actRowModelCalls(env *identifierCaseEnv) identifierExchangeHook {
 	var mu sync.Mutex
 	from := map[string]int{}
@@ -767,17 +703,6 @@ func actRowModelCalls(env *identifierCaseEnv) identifierExchangeHook {
 	}}
 }
 
-// actRowHoldRewrite holds the stand-in's answer to the rewrite run the case's request starts for
-// ask askID on env's stack until the case has read that request's answer, so the run's end event
-// (ask.edited or ask.rewrite_failed, api/ask_rewrite.go:649,785 at d00d0711) always comes after the
-// answer that names its start. The exchange hook it returns runs right after the answer is read,
-// inside the request's window (identifierAfterExchange): it fails the case by name where the run
-// had already ended, which only a stand-in answer given before the request's own makes; then it
-// lets the stand-in answer and waits for the run's end, so the rows the run writes are in the window
-// and compare. Once the run ended it fails the case by name where the run sent a side question
-// (actRowRewriteSideQuestion), and records the run on the stack, whose later quiesces fail an edit
-// of the ask after the first one that ended past it (identifierRoleStack.lateRewriteEdits). It
-// answers the texts the stand-in got for the case's own calls (actRowModelTexts).
 func actRowHoldRewrite(t *testing.T, env *identifierCaseEnv, askID string) identifierExchangeHook {
 	t.Helper()
 	mark := actRowRewriteMark(env.Seq)
@@ -806,7 +731,6 @@ func actRowHoldRewrite(t *testing.T, env *identifierCaseEnv, askID string) ident
 		}
 		before, _, err := state(ctx, at.Stack)
 		if err != nil {
-			// A request that started no run, refused or on a build without rewrites, has no call to hold.
 			release()
 			return nil, nil
 		}
@@ -834,13 +758,6 @@ func actRowHoldRewrite(t *testing.T, env *identifierCaseEnv, askID string) ident
 	}}
 }
 
-// actRowRewriteSideQuestion is why a rewrite run of ask askID that ended holding question, its row's
-// question_message (nil for none), breaks the case's inputs, nil where it holds none. The case's
-// ask is idRefSharedAgentSess's (actRowSeedAsk), and registerListenerSession registers that session
-// with no capabilities, so no build sends it a side question (sideQuestionSession,
-// api/rewrite_define.go:32-40 at d00d0711, and askRewriteSideQuestion, api/ask_rewrite.go:449-459)
-// and no quiesce waits for a refine. The error names the wait a case whose writer takes btw adds
-// first.
 func actRowRewriteSideQuestion(askID string, question *string) error {
 	if question == nil {
 		return nil
@@ -851,15 +768,6 @@ func actRowRewriteSideQuestion(askID string, question *string) error {
 		askID, *question, idRefSharedAgentSess)
 }
 
-// actRowHoldBroadcast holds the listener's send of the copy the case's broadcast, whose body is body,
-// makes on env's stack until the case has read that request's answer
-// (identifierListenerProxy.HoldSends), so the receipt B's relay appends for the send the write queued
-// (api/broadcasts.go:370-381 at d00d0711) always comes after the answer, which names
-// message.created alone. The exchange hook it returns runs right after the answer is read, inside
-// the request's window (identifierAfterExchange): it fails the case by name where the copy's
-// attempt had already left pending, which only a send the hold let through makes; then it releases
-// the send and waits for the attempt to settle, so the rows the delivery writes are in the window
-// and compare.
 func actRowHoldBroadcast(t *testing.T, env *identifierCaseEnv, body string) identifierExchangeHook {
 	t.Helper()
 	if env.Stack.Probes == nil || env.Stack.Probes.ListenerProxy == nil {
@@ -881,7 +789,6 @@ func actRowHoldBroadcast(t *testing.T, env *identifierCaseEnv, body string) iden
 		}
 		before, err := state(ctx, at.Stack)
 		if err != nil {
-			// A request that made no copy, refused, has no send to hold.
 			release()
 			return nil, nil
 		}
@@ -904,9 +811,6 @@ func actRowHoldBroadcast(t *testing.T, env *identifierCaseEnv, body string) iden
 	}}
 }
 
-// actRowDefineUseStored checks the Define use row of the case's project, the reader word a later
-// Define of the same person shows: an accepted Define records the asked word once
-// (store.RecordDefineUse), and an answer that is no success records none.
 func actRowDefineUseStored(project string) func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
 	return func(t *testing.T, stack *identifierRoleStack, ans httpAnswer) {
 		t.Helper()
@@ -996,7 +900,6 @@ func TestIdentifierActRowSeedsHoldWB1ToTheirRoutes(t *testing.T) {
 		sent := &identifierSentRequest{Method: r.method, Pattern: r.pattern, Path: r.path, ContentType: "application/json", Body: []byte(req.Body)}
 		answer := `{"id":"x-1"`
 		if strings.HasSuffix(r.pattern, "/rewrites") {
-			// A rewrite's answer says the request started its run (wtobRewriteStarted).
 			answer += `,"started":true`
 		}
 		w := wtobTestAnswer(0, http.StatusOK, answer+"}\n", nil)
@@ -1115,7 +1018,6 @@ func TestIdentifierActRowSeedsHoldWB1ToTheirRoutes(t *testing.T) {
 				value := func(state string, ids []string) string {
 					return `{"known":true,"items":[` + item(state) + `],"event_ids":[` + strings.Join(ids, ",") + `]}`
 				}
-				// answered is the message B's answer names, created the one messages row its window added.
 				answers := func(answered, created, value string, events ...r4TableRow) (identifierObservedAnswer, identifierObservedAnswer, identifierBuiltRequest) {
 					req := identifierBuiltRequest{Method: http.MethodPost, Path: c.path, Body: `{}`}
 					tables := func(side int) *identifierRequestEffectDelta {
@@ -1144,7 +1046,6 @@ func TestIdentifierActRowSeedsHoldWB1ToTheirRoutes(t *testing.T) {
 				failsNamingWB1(t, "the attempt in another state", judgeMinted("sent", ids, events...))
 				extra := wtobTestEvent(int64(7+len(c.kinds)), "message.withdrawn", map[string]any{"id": "m-1"})
 				if c.name == "broadcast" {
-					// The receipt of the relay's delivery, which comes after the answer.
 					extra = wtobTestEvent(int64(7+len(c.kinds)), "message.delivery", map[string]any{"message_id": "m-1"})
 				}
 				failsNamingWB1(t, "an event of a kind the seeds do not name", judgeMinted(c.state, append(slices.Clone(ids), fmt.Sprint(7+len(c.kinds))), append(slices.Clone(events), extra)...))
@@ -1304,9 +1205,6 @@ func TestActRowRewriteSideQuestionFailsByName(t *testing.T) {
 	}
 }
 
-// actRowOwnProject makes the person the owner of project, whose access its owner changes
-// (mayChangeAccess, api/project_access.go:139-155 at d00d0711); the project's create, through a
-// personal token, names no owner of its own.
 func actRowOwnProject(t *testing.T, env *identifierCaseEnv, project string) {
 	t.Helper()
 	if _, err := env.Stack.Pool.Exec(context.Background(), `UPDATE projects SET owner = $2 WHERE key = $1`, project, idRefPersonEmail); err != nil {
@@ -1314,9 +1212,6 @@ func actRowOwnProject(t *testing.T, env *identifierCaseEnv, project string) {
 	}
 }
 
-// actRowSeedGoingRun is a run the person queued with their own sign-in, which their tokens stop
-// (callGoingRun, api/going_run_stream.go:267-278 at d00d0711). W serves no run and answers the
-// create 404, so a case of W names a run no build holds.
 func actRowSeedGoingRun(t *testing.T, env *identifierCaseEnv) string {
 	t.Helper()
 	ans := actRowSendAs(t, env.Stack, credPersonCookie, http.MethodPost, "/api/v2/going-runs",

@@ -32,8 +32,6 @@ const (
 		":::\n"
 	famReplayWrongToken      = `{"document":"sha256:0000000000000000000000000000000000000000000000000000000000000000"}`
 	famReplayPreferRecipient = `return=representation; include="dispatch-recipients"`
-	// pmdoc's maxNesting at the warning build: a version nested past it is refused by every parse but
-	// a display read, which is how T38's unreadable approved version is made.
 	famReplayPmdocMaxNesting = 100
 )
 
@@ -44,9 +42,6 @@ type famReplayForm struct {
 
 func (f famReplayForm) loneCR() bool { return f.name == "lone-cr" || f.name == "backslash-lone-cr" }
 
-// word is base as form's value spells it: a lone-CR form, whose side tokens a send protects, keeps
-// base, and any other form takes it in lower case, so the access line of a form whose path an
-// enforcement build logs as it logs any path holds no token a lone-CR form of its row protected.
 func (f famReplayForm) word(base string) string {
 	if f.loneCR() {
 		return base
@@ -72,8 +67,6 @@ func famReplayCRForms() []famReplayForm {
 	return out
 }
 
-// famReplayField is the inventory field refusal the head answers a byte-for-byte repeat whose
-// request holds a lone CR in a field the transferred inventory validates.
 type famReplayField struct {
 	EntryID string
 	Status  int
@@ -101,10 +94,7 @@ type famReplayCase struct {
 	Tokens       []identifierSideTokenPair
 	SlotValues   []string
 	SeedErr      string
-	// WReplay is W's repeat of the key, sent once W stored the refusal and before any build migrated
-	// the database (famReplayRig.replay), which B's repeat is compared with (famReplayCompareWToB);
-	// nil where the seed failed before it.
-	WReplay *identifierObservedAnswer
+	WReplay      *identifierObservedAnswer
 }
 
 type famReplayExchange struct {
@@ -427,13 +417,6 @@ func (r *famReplayRig) store(name, template, wantCode string, ex famReplayExchan
 	return c
 }
 
-// keyed stores one template refusal under a key, in a subtest named along the family's own path
-// (keyed/legacy-refusal-replay/<template>/<variant>/w-seed), so a selector that runs a replay case
-// also seeds it, and one failed seed fails only its own case. A request whose own value the head
-// refuses (opts.early) is stored a second time under a going run that then ends, so its repeat
-// reaches the stored answer through withinGoingRun's refused-run path, which runs before the
-// head's pre-claim rule, rather than meeting the rule. W repeats each key once its run has ended,
-// as every later repeat meets it.
 func (r *famReplayRig) keyed(template, variant, wantCode string, build func() (famReplayExchange, famReplayOpts)) {
 	name := template + "/" + variant
 	parent := r.t
@@ -457,10 +440,6 @@ func (r *famReplayRig) keyed(template, variant, wantCode string, build func() (f
 	})
 }
 
-// replay repeats c's request on W under its key, in a request capture of its own, as B's repeat of
-// the key after the migration sends it (famReplaySend), and keeps W's answer on c. A repeat W does
-// not mark as replayed, or that leaves an effect, fails the seed as the fixture's, never as a
-// W-to-B difference.
 func (r *famReplayRig) replay(c *famReplayCase) {
 	r.t.Helper()
 	if c.SeedErr != "" {
@@ -479,14 +458,6 @@ func (r *famReplayRig) replay(c *famReplayCase) {
 	c.WReplay = &obs
 }
 
-// famReplayWEchoPlaces scans W's repeat of a stored refusal whose lone CR no side token can name, a
-// role name's (T7, T10, T11 and T13, whose value must spell the role exactly), where the value is
-// sent: W's legacy refusal quotes the name it refuses in its error (api/artifacts.go:3030-3032 and
-// :3122, api/artifact_rename.go:154 at W 6cece6d2), so the scan leaves out that one member, and
-// every other place of W's answer and lines must hold no lone CR the request sent
-// (identifierLoneCRPlaces). It records the scan (identifierNoteLoneCRLayerScan), so the send is
-// covered in every run that seeds it, whether or not the run holds keyed/legacy-refusal-replay. A
-// repeat whose slot carries side tokens, or that sends no lone CR, is left to them.
 func famReplayWEchoPlaces(c famReplayCase, ans httpAnswer, lines []string) []string {
 	req := identifierBuiltRequest{Method: c.Method, Path: c.Path, Body: c.Body, Headers: famKeyedCloneHeaders(c.Headers)}
 	if len(famReplayRepeatTokens(c)) > 0 || !identifierRequestHoldsLoneCR(req) {
@@ -800,8 +771,6 @@ func famReplaySeedRenames(r *famReplayRig) {
 	}
 }
 
-// resultIssue is a new issue holding a verification document and a screenshot named shot, and the
-// screenshot's dispatch:// reference.
 func (r *famReplayRig) resultIssue(shot string) (string, string) {
 	r.t.Helper()
 	key := r.newIssue(nil)
@@ -819,10 +788,6 @@ func famReplayResultRequest(screenshot string) map[string]any {
 	}
 }
 
-// famReplaySeedT15 stores the result refusals of a screenshot reference holding each form, whose
-// screenshot is named by two side tokens, which the reference spells in the screenshot's slug. An
-// interior form goes where it went in the reference to a screenshot named shot.png (slug shot-png),
-// half way along that reference, so the head's answer is the stored refusal's replay it was.
 func famReplaySeedT15(r *famReplayRig) {
 	const left, right = "frtfifteena", "frtfifteenb"
 	for _, form := range []struct {
@@ -994,9 +959,6 @@ func famReplaySeedT27(r *famReplayRig) {
 	}
 }
 
-// famReplaySeedT29 stores ISSUE_CLAIMED with a clean holder id and a live native-listener title
-// holding a lone CR, the shape the native capture admitted: a lone-CR holder id is refused by the
-// native registration (503), so the stored id slot is clean and its replay keeps every byte.
 func famReplaySeedT29(r *famReplayRig) {
 	r.keyed("T29", "s1-live-title-lone-cr", "ISSUE_CLAIMED", func() (famReplayExchange, famReplayOpts) {
 		holder := "fam-replay-t29-holder-" + strings.ToLower(uuid.NewString()[:6])
@@ -1085,8 +1047,6 @@ func famReplayT35Rows() []famReplayT35Row {
 	}
 }
 
-// H refuses lone-CR upload names, so its legacy fixture is renamed after creation.
-// Renewal locates the summary from the approval's document names, which must keep that name too.
 func (r *famReplayRig) famReplayT35Open(row famReplayT35Row, seedLegacyInDB bool) (famReplayExchange, string, string) {
 	r.t.Helper()
 	owner := "/api/v1/issues/" + r.newIssue(nil)
@@ -1187,9 +1147,6 @@ func famReplaySeedDaemonWrites(r *famReplayRig) {
 	}
 }
 
-// famReplaySeedT49 writes a legacy interest record straight into W's envoy_interests bucket, as an
-// earlier listener could have kept it, so the native admission rule cannot drop the lone-CR topic
-// before the keyed removal stores NOT_REMOVABLE.
 func famReplaySeedT49(r *famReplayRig) {
 	var (
 		ready  bool
@@ -1203,8 +1160,6 @@ func famReplaySeedT49(r *famReplayRig) {
 		}
 		js := r.stack.Probes.NATSJetStream
 		key = r.newIssue(nil)
-		// An issue's own primary artifact answers ARTIFACT_LINKED before the subscriber removal is
-		// judged, so the artifact route targets a project document, as the native capture did.
 		docID = r.document("/api/v1/projects/"+r.newProject(), "fam-replay-notrem-doc.md", "# Doc\n\nBody text.\n").Artifact.ID
 		kv, err := js.KeyValue("envoy_interests")
 		if err != nil {
@@ -1295,7 +1250,6 @@ func famReplaySeedSpecForm(r *famReplayRig) {
 			id := verification(approved.Key, "FRTTEIGHTA"+form.insert+"FRTTEIGHTB.md", "# Verification\n\n:::check{#keeps}\nDispatch keeps each record.\n:::\n")
 			r.seed(http.MethodPost, "/api/v1/artifacts/"+id+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated)
 			r.exec(`update artifact_reviews set version = 99 where artifact_id = $1::uuid`, id)
-			// The broken review would answer every later judgment under the root, so it is put back.
 			defer r.exec(`update artifact_reviews set version = 1 where artifact_id = $1::uuid`, id)
 			judged := child("Judged", "# Spec\n\nThe judged spec.\n")
 			ex := request(judged.PrimaryArtifactID)
@@ -1325,7 +1279,6 @@ func famReplaySeedSpecForm(r *famReplayRig) {
 				r.t.Fatalf("read approved version: %v", err)
 			}
 			r.exec(`update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`, id, strings.Repeat("> ", famReplayPmdocMaxNesting+1)+"deep\n")
-			// The unreadable version would answer every later judgment under the root, so it is put back.
 			defer r.exec(`update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1`, id, stored)
 			judged := child("Judged unread", "# Spec\n\nThe judged spec.\n")
 			judgedID := verification(judged.Key, "verification.md", brokenCheck("run-merge"))

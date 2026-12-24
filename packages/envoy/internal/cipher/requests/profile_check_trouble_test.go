@@ -1,16 +1,3 @@
-// packages/envoy/internal/cipher/requests/profile_check_trouble_test.go
-// Trouble that is no verdict on a profile's scope — a GitHub that cannot be reached or answers no
-// verdict, a stored value that cannot be read, the check's own bounds — ends the check mint and
-// leaves the request on the path of a request no check ran for: the person is asked, and the
-// release makes the refusal the check did not. An outage at GitHub must not stop every GitHub
-// App request of the fleet, which is a larger failure than the spent approval the check saves.
-//
-// Each row below therefore goes the whole way: the request is written pending, a person approves
-// it, and the grant is released, which is where the refusal is read. The statuses named are the
-// ones the HTTP route maps those errors to (api/handlers_requests.go, grantValues); the rows read
-// the error rather than the status because the mapping is already pinned over real HTTP
-// (api_test.go's TestAFailedMintIs502MintFailed and api/profile_test.go), while which error one
-// kind of trouble earns is this file's own subject and the Machine's own answer.
 package requests_test
 
 import (
@@ -27,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -103,6 +91,7 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		"APP_KEY":       `{"accounts": ["ada"], "repositories": ["ada/` + standInRepository + `"], "permissions": {"contents": "read", "metadata": "read"}}`,
 		"OTHER_APP_KEY": `{"accounts": ["ada"], "repositories": ["ada/missing"], "permissions": {"contents": "read", "metadata": "read"}}`,
 	}
+	st := storetest.Open(t)
 	for _, tc := range []struct {
 		name string
 		// trouble arranges it, before the request under test is made.
@@ -124,7 +113,8 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		{
 			name: "GitHub cannot be reached at all",
 			trouble: func(t *testing.T, f *profileFixture) {
-				f.Minters[policy.TypeGitHubApp] = secrets.GitHubApp{Base: "http://" + testport.Refused(t)}.Mint
+				refused := secrets.GitHubApp{Base: "http://" + testport.Refused(t)}
+				f.Minters[policy.TypeGitHubApp] = requests.TypeMinter{Mint: refused.Mint, Metadata: refused.Metadata}
 			},
 			reason: "GitHub's answer decided nothing about the narrowing",
 			want:   requests.ErrMintFailed,
@@ -222,7 +212,7 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newProfileFixture(t, map[string]int64{standInOwner: 7}, profiles)
+			f := newProfileFixtureOn(t, st, map[string]int64{standInOwner: 7}, profiles)
 			capture := &logtest.Recorder{}
 			f.Log = slog.New(capture)
 			tc.trouble(t, f)

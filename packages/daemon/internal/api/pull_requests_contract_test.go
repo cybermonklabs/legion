@@ -42,7 +42,6 @@ func (pullRequestsState) State(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	return state, nil, err
 }
 
-// Record is the state's record of one issue, answered as State answers the whole state.
 func (p pullRequestsState) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
 	return p.State(ctx, tx)
 }
@@ -52,7 +51,6 @@ func (pullRequestsState) ObservedState(ctx context.Context, tx pgx.Tx) (api.Stat
 	return observed, nil, err
 }
 
-// Claim answers no claim: the state this source answers holds none.
 func (pullRequestsState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
@@ -139,49 +137,6 @@ func stateServedAt(t *testing.T, handler http.Handler, target string, contract i
 	return recorder.Body.Bytes()
 }
 
-// `pullRequest` is the task's own pull request, open or merged, for every caller, a caller below
-// the contract entry that added `pullRequests` among them, which reads it as the issue's one pull
-// request and is served no `pullRequests`, a key its strict reader does not name. Only an issue
-// with no pull request of its own serves as `pullRequest` the newest open one of its set. The
-// plugin's completion reads it as the task's own: its exception for a branch GitHub deleted once
-// the task's pull request merged holds only where `pullRequest` is merged
-// (packages/pi-shared/src/handoff-record.ts). The state is the daemon's own projection over a real
-// store, served through the route each plugin reads, and the record route serves each issue as the
-// state does.
-//
-// Three of the four issues have no plan rows, so the pull request on an issue's own
-// branch is its task's own, its merge. The fourth stands in reviewing on its run, which the seed of
-// that phase writes (recordtest.SeedAt): its plan is the default plan, whose one task, default,
-// holds the issue's own branch, so the pull request there is that task's own. Each pull request of
-// another repository is one its issue links:
-//   - LEGION-401's own acme/widgets#40 is open beside acme/gadgets#7, which GitHub changed after #40
-//     and whose number is the lower. Its `pullRequest` is #40.
-//   - LEGION-403's own acme/widgets#43 merged and GitHub deleted its branch, which the record holds
-//     nothing of, while acme/gadgets#9 is open. Its `pullRequest` is #43, merged.
-//   - LEGION-404 has no pull request of its own, and acme/gadgets#12 and acme/gizmos#3 are open:
-//     the set's order of repositories and numbers puts #12 first, and #12 has the higher number,
-//     but GitHub changed #3 last. Its `pullRequest` is acme/gizmos#3, the newest by GitHub's clock
-//     (record.PullRequest.ChangedAfter).
-//   - LEGION-405 is in reviewing. Its own acme/widgets#45 merged, and its reviewer has decided
-//     nothing; acme/gadgets#14 is open, approved at its head, and blocked by GitHub there. Its
-//     `pullRequest` is #45, merged, with no decision, and it carries no `mergeWait`: a planned
-//     issue serves its merging task's wait (api/contract_20261204155717_tasks.go), the task's own
-//     #45 is merged and approved by no round, so that wait is nil, and a caller below the entry is
-//     served the same nil rather than a wait on #14's head. Its set serves each pull request with
-//     the decision of its own round: #14 approved, #45 none.
-//
-// A caller at the entry reads each issue's set under `pullRequests`, in the order of repositories
-// and numbers, each marked linked or not, with the task whose branch it is on: default for
-// the reviewing issue's own #45, and no task for every other pull request, since a linked pull request of
-// another repository is no task's and the other issues have no plan rows.
-//
-// The faults it catches are a `pullRequest` that is a newer open pull request of the set in place of
-// the task's own, open (LEGION-401) or merged (LEGION-403); one that is the first open pull request
-// of the set rather than the newest, where the issue has none of its own (LEGION-404); a
-// `pullRequest` built from another pull request than the task's own, a `mergeWait` on a linked
-// pull request's head served for a planned issue whose merging task waits on nothing, or the task's
-// own served with the decision of a linked pull request's round (the issue in reviewing); and a body below the
-// entry that carries `pullRequests`, which that reader refuses whole.
 func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	entry := pullRequestsEntry(t)

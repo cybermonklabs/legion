@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// Linger expiry hands over an unstarted grandchild even if its parent leaves during the
-// linger. If the parent merges first, its close still waits for that grandchild.
 func TestLingerExpiryHandsOverAnUnstartedGrandchildWhetherItsParentLeavesOrStays(t *testing.T) {
 	t.Parallel()
 	root, child, grandchild := "LEGION-208", "LEGION-209", "LEGION-210"
@@ -107,12 +105,6 @@ func TestLingerExpiryHandsOverAnUnstartedGrandchildWhetherItsParentLeavesOrStays
 	}
 }
 
-// A parent of the closing tree that is still waiting for its own Dispatch children when the
-// linger expires is handed over as every other member that never started is. Nothing held it at
-// admitted but the children-first wait (record.LineFacts.ChildWaits), which its new tree keeps:
-// its children are open in Dispatch still, so its first phase waits for them there as it waited
-// here. Left behind instead, it would stand todo at admitted in a closed tree, which is the one
-// place no slot, no status and no person's move reaches.
 func TestALingerHandsOverTheParentStillWaitingForItsChildren(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -136,13 +128,6 @@ func TestALingerHandsOverTheParentStillWaitingForItsChildren(t *testing.T) {
 	assertHandedOver(t, pool, parent, root, 4)
 }
 
-// What a closed tree keeps is what a person took out of the workflow, and nothing else. This
-// root is closed by hand at admitted, before any phase of it ran, so no phase of it was ever
-// accepted. The member's own state decides the hand-over, not the root's acceptance, so the
-// member standing todo at admitted is handed over — its tree has closed and nothing would start
-// it where it stands — while the sibling a person parked and the child its architect never
-// released stay with the tree, their Dispatch status saying they wait on nobody
-// (record.OutOfWorkflow).
 func TestAClosedTreeKeepsOnlyTheMembersThatLeftTheWorkflow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -202,23 +187,6 @@ const (
 	handsOverWorkingRef       = "dispatch://LEGION-211/ask/ask-2"
 )
 
-// Which members the close of a lingering tree hands to Legion as roots of their own, under each
-// of the two rules the root's own status picks between (unfinishedHandOvers).
-//
-// A root that stayed done hands over every member it left in the workflow, whatever phase that
-// member stands in: its tree is finished for good, so nothing of it would ever run any of them
-// again.
-//
-// A root a person or a controller parked hands over one member only: the one standing at
-// phase.Merging whose pull request is still open. Such a root can be re-admitted, and the
-// re-admission resumes a member of any other phase where it stood (admit's startMidPhaseMembers),
-// so waiting strands nothing else. The one thing no re-admission does is make the merge the park
-// stopped: the merge is the merger's own call, made in its own turn, and that turn ended with the
-// park (unfinishedHandOvers). So the member this rule rescues is exactly the one holding an open,
-// approved pull request with no live tree left to merge it. Handed over, it keeps its run and its
-// pull request, its own merger merges it under its new tree, and that merge closes it. Left
-// behind, it lost its claims and its workspace with the rest of the tree and stood at
-// awaiting_merge for good, which is where INFRA-1333 stood until a person merged it by hand.
 func TestLingerHandsOver(t *testing.T) {
 	t.Parallel()
 	t.Run("a parked root hands over the member whose merge nothing else will make", func(t *testing.T) {
@@ -394,13 +362,6 @@ func closeDecisionLines(t *testing.T, logged *bytes.Buffer) []string {
 	return lines
 }
 
-// The daemon's labelled todo that handed a child over, delivered after the reopen that cancelled
-// its hand-over and after a newer event of the child, is still consumed as a stale hand-over: its
-// fence row goes and the child's status is reasserted. It records nothing of itself on the child,
-// whose record keeps the newer event's title, sequence and Dispatch status. Here the status repair
-// put the child back to in_progress on Dispatch (sequence 3) and a person then renamed it
-// (sequence 4) before the hand-over's own todo (sequence 2) reached the daemon, as a replay of a
-// message the intake gave up on does, however late.
 func TestALateLabelledTodoAgainstACancelledHandoverKeepsTheNewerRecord(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"

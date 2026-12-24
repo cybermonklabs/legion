@@ -1,7 +1,3 @@
-// packages/envoy/internal/cipher/proxy/chain_test.go
-// The chain a leaf is signed in: a mounted intermediate and its chain to a root, today's
-// self-signed root, the roots a release carries, a leaf that ends no later than what signed it,
-// and readiness, which is whether the authority holds a certificate it may still sign with.
 package proxy
 
 import (

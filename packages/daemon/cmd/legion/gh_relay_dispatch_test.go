@@ -59,17 +59,6 @@ func ghRelayDispatchInputs(t *testing.T, request ghRelayCapturedRequest) map[str
 	return sent.Inputs
 }
 
-// GitHub's workflow dispatch takes no idempotency key, and a dispatch whose answer never reached
-// gh cannot be told from one GitHub never took. Where the workflow declares a request_id input at
-// the ref, the relay sends it, an id of the attempt's own, and journals the attempt. The workflow's
-// run-name carries that id into its run's title. A dispatch of the same session, workflow, ref and
-// inputs whose earlier attempt has no answer lists the workflow's dispatched runs at the ref since
-// a minute before that attempt, and binds the lowest run whose title holds the id: it answers gh
-// with that run as GitHub answers the send the relay made, which asked for the run, so with the
-// run's workflow_run_id, run_url and html_url even where gh's own body, as a `gh api` dispatch
-// writes it, asked for none, and it sends nothing again. A relay that answered such a dispatch
-// with a 204 would leave the agent to find the run itself. The control: a deliberate second
-// dispatch after an answered one goes through, with an id of its own.
 func TestARetriedDispatchWhoseAnswerWasLostDispatchesOnce(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -128,14 +117,6 @@ func TestARetriedDispatchWhoseAnswerWasLostDispatchesOnce(t *testing.T) {
 	}
 }
 
-// A dispatch whose answer was lost may have started its run, so a run of the same dispatch that
-// finds its journaled attempt does not send it again. It looks for the run by the attempt's key
-// until that send is 3 minutes old. Where no run's title holds the key, or GitHub refuses the read
-// of its run list, it fails gh's call with the key, which the agent can look for in run titles, and
-// it dispatches nothing. That answer settles the attempt, so the agent's next identical dispatch,
-// made knowing the outcome is unknown, goes out at once under an id of its own and lists nothing.
-// A relay that dispatched again where its look found no run would start the workflow twice
-// wherever GitHub's list lagged past the look.
 func TestADispatchWhoseLostAnswerNoRunAnswersIsAnsweredUnknownAndNotSentAgain(t *testing.T) {
 	t.Parallel()
 	for name, list := range map[string]ghRelayReply{
@@ -196,11 +177,6 @@ func TestADispatchWhoseLostAnswerNoRunAnswersIsAnsweredUnknownAndNotSentAgain(t 
 	}
 }
 
-// A session's journal that does not parse holds no attempt the relay can read, so it starts empty,
-// and a run of a dispatch whose answer was lost finds no attempt to look for and dispatches again,
-// which can start a second run. The relay says so on standard error, naming the journal's file, as
-// it does when the journal cannot be written. A relay that reset the journal with no word would
-// leave the agent no sign that its retry may have started the workflow twice.
 func TestAJournalThatDoesNotParseIsReported(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -234,11 +210,6 @@ func TestAJournalThatDoesNotParseIsReported(t *testing.T) {
 	}
 }
 
-// gh can go away while the relay looks for a lost dispatch's run: a tool's time limit, a SIGTERM,
-// a pane closing. gh then reads no answer, so the relay sends nothing and settles nothing: the
-// attempt stays open, and the next run of the same command looks for the run again and answers
-// with it. A relay that settled the attempt of a call gh had left would send that next run as a
-// new dispatch, which could start a second run.
 func TestADispatchLookCutShortLeavesItsAttemptOpen(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -280,13 +251,6 @@ func TestADispatchLookCutShortLeavesItsAttemptOpen(t *testing.T) {
 	}
 }
 
-// GitHub answers a dispatch with the run it started where the dispatch asks for it
-// (return_run_details), as gh's own `gh workflow run` does and a `gh api` dispatch need not. So
-// the relay asks for it on every keyed dispatch in API version 2022-11-28, which GitHub takes for
-// a request that names no version, whatever the agent's body asked, and gh gets the run GitHub
-// returned, its workflow_run_id, run_url and html_url, with no read of the workflow's runs. A
-// relay that sent the body as the agent wrote it would hand gh GitHub's 204, and leave the agent
-// to find its run in a list that lags.
 func TestADispatchGitHubAnswersIsAnsweredWithTheRunGitHubReturned(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -329,10 +293,6 @@ func TestADispatchGitHubAnswersIsAnsweredWithTheRunGitHubReturned(t *testing.T) 
 	}
 }
 
-// GitHub's API version 2026-03-10 removed return_run_details and answers every dispatch with its
-// run, so the relay asks for it only in an earlier version: a dispatch gh sends in that version
-// goes with the agent's own fields and the key alone. A relay that added a parameter the version
-// removed could have GitHub refuse the dispatch for a field the agent never wrote.
 func TestADispatchInAPIVersion20260310AsksForNoRunDetails(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -357,9 +317,6 @@ func TestADispatchInAPIVersion20260310AsksForNoRunDetails(t *testing.T) {
 	}
 }
 
-// A workflow that declares no request_id input at the ref is dispatched as before, with no key:
-// GitHub refuses a dispatch that carries an input the workflow does not declare. The relay reads
-// the workflow's file at the ref once, and a second dispatch at that ref reads nothing again.
 func TestADispatchOfAWorkflowWithNoRequestIDInputIsSentAsItIs(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -387,10 +344,6 @@ func TestADispatchOfAWorkflowWithNoRequestIDInputIsSentAsItIs(t *testing.T) {
 	}
 }
 
-// The relay finds a keyed dispatch's run by its title, so a workflow is keyed only where its
-// run-name carries inputs.request_id. One that declares the input without such a run-name is
-// dispatched as before, with the agent's own inputs alone: a key there could never find its run,
-// and a value the agent never asked for would reach an input that may mean something of its own.
 func TestADispatchOfAWorkflowWhoseTitleCarriesNoRequestIDIsSentAsItIs(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -412,11 +365,6 @@ func TestADispatchOfAWorkflowWhoseTitleCarriesNoRequestIDIsSentAsItIs(t *testing
 	}
 }
 
-// Two identical dispatches of one session that run at the same moment are two dispatches: the
-// relay holds a lock on an attempt while it is being sent, so the second, finding the first's
-// attempt held, gets a request_id of its own and goes out at once, and GitHub starts two runs. A
-// relay that took the first's attempt in flight for a lost one would hold the second and answer it
-// with the first's run, so an agent asking for two runs would get one.
 func TestTwoIdenticalDispatchesAtOnceStartTwoRuns(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -461,10 +409,6 @@ func TestTwoIdenticalDispatchesAtOnceStartTwoRuns(t *testing.T) {
 	}
 }
 
-// GitHub's run list lags a dispatch it has taken, so a run of a dispatch again whose run the
-// first list does not name waits and lists again before it answers. A run that answered on the
-// first list that named no run would tell the agent the outcome is unknown of a run GitHub had
-// started.
 func TestARetriedDispatchLooksAgainBeforeItAnswers(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -501,11 +445,6 @@ func TestARetriedDispatchLooksAgainBeforeItAnswers(t *testing.T) {
 	}
 }
 
-// A workflow that lost its request_id input since the relay read it refuses the keyed dispatch
-// with 422, and GitHub made no run of it. The relay reads the workflow's file at the ref again,
-// finds the key no longer taken, keeps that read, sends the agent's own body once without the key,
-// and answers gh with GitHub's answer to that send. A relay that passed the 422 on would refuse
-// the agent's dispatch for a key the agent never asked for.
 func TestAKeyedDispatchGitHubRefusesIsSentAgainWithoutTheKey(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -560,10 +499,6 @@ func TestAKeyedDispatchGitHubRefusesIsSentAgainWithoutTheKey(t *testing.T) {
 	}
 }
 
-// A keyed dispatch GitHub refuses with 422 for the agent's own input, at a ref where the workflow
-// still takes the key, is the agent's own fault: the relay reads the workflow's file again, finds
-// request_id still declared, and hands gh GitHub's 422 as it is, sending nothing without the key.
-// A relay that sent the agent's body again would dispatch twice for a refusal it cannot change.
 func TestAKeyedDispatchRefusedForTheAgentsOwnInputIsAnsweredAsGitHubAnswered(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -590,10 +525,6 @@ func TestAKeyedDispatchRefusedForTheAgentsOwnInputIsAnsweredAsGitHubAnswered(t *
 	}
 }
 
-// The relay keys a dispatch only where the workflow declares request_id as a string input, its
-// type left out or string: the attempt's id is a string, and an input of another type (a choice,
-// a number) would make GitHub refuse the dispatch with a 422 that names request_id, an input the
-// agent never wrote. Such a workflow is dispatched as before, with the agent's own inputs alone.
 func TestADispatchOfAWorkflowWhoseRequestIDIsNoStringIsSentAsItIs(t *testing.T) {
 	t.Parallel()
 	for name, declared := range map[string]string{
@@ -623,8 +554,6 @@ func TestADispatchOfAWorkflowWhoseRequestIDIsNoStringIsSentAsItIs(t *testing.T) 
 	}
 }
 
-// A request_id declared with no type is a string, as GitHub takes an input with none, so its
-// workflow is keyed.
 func TestADispatchOfAWorkflowWhoseRequestIDHasNoTypeIsKeyed(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -643,10 +572,6 @@ func TestADispatchOfAWorkflowWhoseRequestIDHasNoTypeIsKeyed(t *testing.T) {
 	}
 }
 
-// GitHub answers a dispatch it refused below 500 — 401, 403, 404, and a 422 for a missing input of
-// the workflow's own — and it made no run of it. That settles the attempt, so the same command
-// again dispatches at once, under an id of its own, and lists no runs: a relay that left the
-// attempt open would hold the agent's gh for minutes, reading a list GitHub cannot fill.
 func TestARefusedDispatchIsAnsweredSoTheNextRunDispatchesAtOnce(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -678,13 +603,6 @@ func TestARefusedDispatchIsAnsweredSoTheNextRunDispatchesAtOnce(t *testing.T) {
 	}
 }
 
-// A dispatch refused for a key its workflow no longer takes goes out again as the agent wrote it,
-// with no request_id, so its run's title carries no id and no look could tell its run from another
-// agent's. Where that resend's answer is lost, or GitHub answers it with a 5xx, the call that sent
-// it fails with an answer of the relay's: the outcome is unknown, a run may have started, where to
-// look (gh run list --workflow <w> --event workflow_dispatch), and GitHub's 422, which names the
-// request_id input the workflow would need. The relay records nothing that holds the next identical
-// dispatch, which goes out at once.
 func TestAnUnkeyedResendWhoseAnswerIsLostFailsItsCallAndHoldsNothing(t *testing.T) {
 	t.Parallel()
 	for name, lost := range map[string]ghRelayReply{
@@ -731,14 +649,6 @@ func TestAnUnkeyedResendWhoseAnswerIsLostFailsItsCallAndHoldsNothing(t *testing.
 	}
 }
 
-// A 422 to a keyed dispatch whose workflow the relay cannot read again may be the key's fault, so
-// the dispatch goes again without the key, and that send's lost answer fails the call as above. No
-// read showed the workflow without the key, so the message does not tell the agent to declare
-// request_id: the workflow may declare it already, and the 422 be the agent's own. The workflow
-// still takes the key, so the next identical dispatch is keyed: it takes an id of its own and goes
-// out at once. A relay that left the refused attempt open would have that dispatch look for a run
-// of that id, which no send made, for up to 3 minutes, and then answer that its outcome is unknown
-// rather than dispatch.
 func TestAnUnkeyedResendAfterAFailedReadHoldsNoKeyedDispatch(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)
@@ -778,12 +688,6 @@ func TestAnUnkeyedResendAfterAFailedReadHoldsNoKeyedDispatch(t *testing.T) {
 	}
 }
 
-// An identical dispatch made while a refused dispatch's unkeyed resend is in flight finds the
-// workflow's fresh read, which takes no key, and goes out as the agent wrote it with nothing
-// journaled: the relay records no keyed attempt for a send that carried no key, whose run's title
-// no look could find. Its lost answer then leaves no attempt open, and the next identical dispatch
-// goes out at once. A relay that journaled it as keyed would have a later run of it look for a
-// title that cannot exist, for up to 3 minutes.
 func TestADispatchDuringAnUnkeyedResendIsJournaledAsNoKeyedAttempt(t *testing.T) {
 	t.Parallel()
 	env, proxy := ghRelayRig(t)

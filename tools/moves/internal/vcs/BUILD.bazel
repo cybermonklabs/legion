@@ -29,6 +29,7 @@ go_test(
     ],
     deadline = 300,  # keep
     embed = [":vcs"],
+    tools = ["jj"],  # keep
     deps = [
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/refuse",

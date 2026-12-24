@@ -130,17 +130,6 @@ func seedDeclaredRoot(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
-// A person may decline to answer an ask rather than answer it, and the root whose architect asked
-// must hear so and start again, as a person's answer starts it. The task names the question they
-// would not answer, and carries the four sentences Dispatch writes for the asking agent and the
-// person's own note, each as the record holds it: the daemon writes neither itself.
-//
-// It holds for any ask of the root, the one the wait names and any other, and by either path that
-// resumes a root — the live one, and the admission pass that reads the daemon's own mirror of the
-// root's asks because the decline reached the record before the pass could put the root in the
-// wait. It holds for that one wait alone: the person's later reply in the declined ask's thread
-// answers the next wait as the reply it is, by either path. Each root below runs on a record of
-// its own.
 func TestAPersonsDeclineStartsTheWaitingRootAndNamesTheDecline(t *testing.T) {
 	t.Parallel()
 	const note = "The vendor owns that date; I do not."

@@ -81,7 +81,6 @@ func registerR4Case(c r4Case) {
 	r4NativeCaseOrder = append(r4NativeCaseOrder, name)
 }
 
-// r4RegisteredCases is every registered R4 case, sorted by name.
 func r4RegisteredCases() []r4Case {
 	r4NativeCasesMu.Lock()
 	defer r4NativeCasesMu.Unlock()
@@ -93,10 +92,6 @@ func r4RegisteredCases() []r4Case {
 	return cases
 }
 
-// identifierMainControlFamily is the family that sends every registered entry's forms to B alone
-// in a whole-schema window. Its entries are split by ID into parts, each a family of its own that
-// runs in a shard of its own (identifierShardRules), since one process cannot run them all inside a
-// build Job's run time; an entry no part's pattern matches stays with this family.
 const identifierMainControlFamily = "main-control"
 
 var identifierMainControlParts = []struct {
@@ -114,8 +109,6 @@ var identifierMainControlParts = []struct {
 	{"main-control-r03-on", regexp.MustCompile(`^r(0[3-9]|[1-9][0-9])-`)},
 }
 
-// identifierMainControlPartOf is the main-control family that runs entry id: the first part whose
-// pattern matches it, else identifierMainControlFamily.
 func identifierMainControlPartOf(id string) string {
 	for _, part := range identifierMainControlParts {
 		if part.entries.MatchString(id) {
@@ -187,11 +180,6 @@ func r4NativeRunR4Family(t *testing.T, h *identifierRefusalsHarness) {
 	}
 }
 
-// r4MainControlMayChange is the set of tables a main-control form's request may change on B
-// (identifierMayChange). B refuses no form for a lone CR, so a form B refuses was refused before
-// this release, and its 4xx is stored where the existing rule stores it: a compat form's
-// keyStoresAnswer, and for any other form a keyed route (inventory keyed; the keyed layer stores a
-// 4xx as it stores a 2xx, api/request_keys.go:1144-1149 at B, :1158-1163 at H).
 func r4MainControlMayChange(req identifierBuiltRequest, entry identifierInventoryEntry, spec identifierFormSpec, ans httpAnswer) []string {
 	storesRefusal := entry.Keyed
 	if spec.Class == formClassCompat {
@@ -200,8 +188,6 @@ func r4MainControlMayChange(req identifierBuiltRequest, entry identifierInventor
 	return identifierMayChange(req, ans, storesRefusal)
 }
 
-// r4CredentialIdentities is each identity a credential carries into what the server writes: the
-// person's login, and the session a broker or shared agent token acts as.
 func r4CredentialIdentities(kind identifierCredentialKind) []string {
 	switch kind {
 	case credPersonCookie, credPersonalPerson, credPersonalRead, credPersonalSettings:
@@ -214,10 +200,6 @@ func r4CredentialIdentities(kind identifierCredentialKind) []string {
 	return nil
 }
 
-// r4CredentialSession is the session a credential proves itself, which B's act records where a
-// request names none (model.Credential.Session, read by actingPerson, api/server.go:3151 at B
-// d00d0711): a broker token's and the shared agent token's; a personal token or a cookie proves
-// none.
 func r4CredentialSession(kind identifierCredentialKind) string {
 	switch kind {
 	case credBrokerPerson:
@@ -252,10 +234,6 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness, fa
 			continue
 		}
 		t.Run(id, func(t *testing.T) {
-			// B is served as refusal-build serves it: an App entry stack for a route that reads the
-			// repository through the GitHub App (base serves none and answers 409 SOURCE_ACCESS), and
-			// the hook stack for a test hook whose answer needs the in-memory agent relay (base is
-			// NATS-backed and answers 503 STREAM_UNAVAILABLE).
 			stack := base
 			switch {
 			case githubEntries[id]:
@@ -280,10 +258,6 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness, fa
 					if req.UserAgent == "" {
 						req.UserAgent = h.nextUserAgent("b-ctrl-" + id + "-" + form)
 					}
-					// Every table is snapshotted around B's request, which has no other side here: each
-					// changed row is judged on its own for its table and for being the request's own
-					// (identifierOwnRowProblems); refusal-build compares its values with W's, so the
-					// window leaves a token table of that comparison to it but for a token's use.
 					stack.openWindow(t, "B before "+id+"/"+form)
 					var before identifierEffectSnapshot
 					if spec.Class == formClassCompat {
@@ -354,10 +328,6 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness, fa
 	}
 }
 
-// r4NativeEnsureWarningStack returns a shared isolated W stack for read/native observations
-// inside r4 without touching h.WarningDB, which stays dedicated to W->H upgrade seeding. Complete
-// and production mode have one: production mode's W is the historical warning seed build,
-// compared with P. The rehearsal runs no W, so it answers nil there.
 func r4NativeEnsureWarningStack(t *testing.T, h *identifierRefusalsHarness) *identifierRoleStack {
 	t.Helper()
 	if !identifierRunsWarning(h) {
@@ -441,18 +411,10 @@ func r4NativeObservedFromAnswer(method string, ans httpAnswer, te []string, win 
 	}
 }
 
-// r4HealthzSent is the request a stack's GET /healthz sends, with no credential, kept on the answer
-// an R4 case observes of it so that the compatibility list sees the answer's route: WB-39 permits
-// B's missing_streams on that route alone.
 func r4HealthzSent() *identifierSentRequest {
 	return &identifierSentRequest{Method: http.MethodGet, Pattern: "/healthz", Path: "/healthz", Credential: credUnauthenticated}
 }
 
-// r4ListenerSubscribeSent is the request a native listener registration sends, body its JSON,
-// kept on the answer an R4 case observes of it so that the compatibility list sees the answer's
-// route: B's listener names subagent_direct in a stored registration's answer, which W's does not
-// (cmd/listener/api.go:2926 at B d00d0711). It carries the listener's API token, no credential of
-// Dispatch's.
 func r4ListenerSubscribeSent(body map[string]any) *identifierSentRequest {
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -461,7 +423,6 @@ func r4ListenerSubscribeSent(body map[string]any) *identifierSentRequest {
 	return &identifierSentRequest{Method: http.MethodPost, Pattern: "/v1/interests/subscribe", Path: "/v1/interests/subscribe", ContentType: "application/json", Body: raw}
 }
 
-// r4NativeRegistrationBody is the body r4NativeRegisterSession sends for sid, with overrides.
 func r4NativeRegistrationBody(sid string, overrides map[string]any) map[string]any {
 	body := map[string]any{
 		"session_id":   sid,
@@ -540,8 +501,6 @@ func TestIdentifierR4RegistrationAnswersKeepTheirRequest(t *testing.T) {
 	}
 }
 
-// r4NativeListenerCallObserved calls a listener inside an R4 request window on the Dispatch
-// database at pool, so the observed answer carries every row the call made Dispatch write.
 func r4NativeListenerCallObserved(t *testing.T, pool *pgxpool.Pool, client *http.Client, method, targetURL, bearer string, body any) (httpAnswer, identifierObservedAnswer) {
 	t.Helper()
 	window := beginR4Window(t, pool, "listener "+method)
@@ -630,10 +589,6 @@ func TestIdentifierNativeCommentWindowPairsItsListenerCallsThroughTheRoute(t *te
 	}
 }
 
-// r4NativeAssertCompareTriple fails the case on each failure of the comparisons of its head
-// observation h (r4CompareWithHead): b is B's observation in complete mode and nil in production
-// mode, which runs no B and compares W's with h's. The W-to-B or W-to-head comparison asks the
-// compatibility list for the case (r4WToBForCase).
 func r4NativeAssertCompareTriple(t *testing.T, caseID string, w, b *r4Observation, h r4Observation, wToBCfg, bToHCfg r4ComparisonConfig) {
 	t.Helper()
 	identifierInventoryLabel(t, caseID)
@@ -647,16 +602,12 @@ func r4NativeAssertCompareTriple(t *testing.T, caseID string, w, b *r4Observatio
 	}
 }
 
-// r4WToBForCase is wToB whose compatibility list case names case caseID (r4WToBCaseID) where wToB
-// names none.
 func r4WToBForCase(caseID string, wToB r4ComparisonConfig) r4ComparisonConfig {
 	return r4WithWToB(wToB, func(c *identifierWToBObservationCase) {
 		c.CaseID = cmp.Or(c.CaseID, r4WToBCaseID(caseID))
 	})
 }
 
-// r4WToBCaseID is caseID as the compatibility list names an R4 case, under r4/: the prepared
-// family names its cases without that prefix.
 func r4WToBCaseID(caseID string) string {
 	if strings.HasPrefix(caseID, "r4/") {
 		return caseID
@@ -664,10 +615,6 @@ func r4WToBCaseID(caseID string) string {
 	return "r4/" + caseID
 }
 
-// r4WithWToB is cfg with edit applied to a copy of its compatibility list case
-// (r4ComparisonConfig.WToB), a new case where cfg has none, so a configuration copied from cfg
-// before keeps the case it had. A W-to-B or W-to-head comparison asks the list only where its
-// configuration holds a case.
 func r4WithWToB(cfg r4ComparisonConfig, edit func(c *identifierWToBObservationCase)) r4ComparisonConfig {
 	var c identifierWToBObservationCase
 	if cfg.WToB != nil {
@@ -680,10 +627,6 @@ func r4WithWToB(cfg r4ComparisonConfig, edit func(c *identifierWToBObservationCa
 	return cfg
 }
 
-// r4WToBLoneCR is cfg whose list case names each value reqs send in an identifier slot of their
-// routes that holds a lone CR (identifierRequestLoneCRValues over the identifier inventory): no
-// entry permits the head to differ by such a value in a W-to-head comparison. A value the case
-// seeds into storage or the listener, and free text, are no such value.
 func r4WToBLoneCR(cfg r4ComparisonConfig, reqs ...identifierBuiltRequest) r4ComparisonConfig {
 	inventory := actorRowLoadInventory()
 	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
@@ -697,8 +640,6 @@ func r4WToBLoneCR(cfg r4ComparisonConfig, reqs ...identifierBuiltRequest) r4Comp
 	})
 }
 
-// r4WToBReplay is cfg whose list case names the request of answer a repeat of a key of origin
-// that is answered as replay: the state the case made, which neither answer shows.
 func r4WToBReplay(cfg r4ComparisonConfig, answer string, origin, replay identifierWToBReplay) r4ComparisonConfig {
 	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
 		req := c.Requests[answer]
@@ -707,8 +648,6 @@ func r4WToBReplay(cfg r4ComparisonConfig, answer string, origin, replay identifi
 	})
 }
 
-// r4WToBRequest is cfg whose list case gives req as the request of answer, an answer that keeps
-// no sent request of its own (a window's), for the registry to read the route and key from.
 func r4WToBRequest(cfg r4ComparisonConfig, answer string, req identifierWToBRequest) r4ComparisonConfig {
 	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
 		c.Requests = r4SetRequest(c.Requests, answer, req)
@@ -723,12 +662,6 @@ func r4SetRequest(requests map[string]identifierWToBRequest, answer string, req 
 	return requests
 }
 
-// r4WToHeadConfig is how production mode, which runs no B, compares W's R4 observation with the
-// head's: wToB's compatibility list case and rules and bToH's R4 permissions at once, each built for
-// W and the head, as complete mode lets W differ from H only as the list and R4 allow
-// (compareWToH). An answer's list rules join that answer's R4 permissions, and a path wToB binds
-// that bToH leaves unbound keeps wToB's binding. bToH's list case serves where wToB names none, so
-// a configuration this already merged keeps its case when merged again.
 func r4WToHeadConfig(wToB, bToH r4ComparisonConfig) r4ComparisonConfig {
 	cfg := bToH
 	cfg.Mode = compareWToH
@@ -779,7 +712,6 @@ func r4WToHeadConfig(wToB, bToH r4ComparisonConfig) r4ComparisonConfig {
 	return cfg
 }
 
-// r4MergeMissing is own with each entry of other whose key own lacks.
 func r4MergeMissing[V any](own, other map[string]V) map[string]V {
 	if len(other) == 0 {
 		return own
@@ -796,18 +728,12 @@ func r4MergeMissing[V any](own, other map[string]V) map[string]V {
 	return out
 }
 
-// r4HeadComparison is each comparison an R4 case makes of its head observation: in complete mode B's
-// with the head's and, where W was observed, W's with B's (Triple); in production mode, which runs
-// no B, W's with the head's under the compatibility list and R4 at once (WToHead, r4WToHeadConfig).
 type r4HeadComparison struct {
 	Triple  *r4TripleComparisonResult
 	WToHead *identifierComparisonResult
 	head    string
 }
 
-// r4CompareWithHead compares h with b where b was observed, and otherwise with w. The W-to-B or
-// W-to-head comparison asks the compatibility list, with the list case its configuration names or,
-// where it names none, with no case information.
 func r4CompareWithHead(w, b *r4Observation, h r4Observation, wToB, bToH r4ComparisonConfig) r4HeadComparison {
 	asksTheList := func(cfg r4ComparisonConfig) r4ComparisonConfig {
 		return r4WithWToB(cfg, func(*identifierWToBObservationCase) {})
@@ -823,15 +749,11 @@ func r4CompareWithHead(w, b *r4Observation, h r4Observation, wToB, bToH r4Compar
 	return r4HeadComparison{WToHead: &res, head: h.Role}
 }
 
-// r4NativeHeadUncompared logs a part of an R4 case whose head observation is compared with nothing
-// in production mode, which runs no B, because W predates what the part drives (why).
 func r4NativeHeadUncompared(t *testing.T, caseID, why string) {
 	t.Helper()
 	t.Logf("head-uncompared: %s: %s", caseID, why)
 }
 
-// failures is what the case fails with: each difference no rule of a comparison names, and a head
-// that neither B nor W was observed beside.
 func (c r4HeadComparison) failures(caseID string) []string {
 	switch {
 	case c.Triple != nil:
@@ -1032,12 +954,6 @@ func TestIdentifierR4SetupAnswersPairWAcrossItsStackName(t *testing.T) {
 	}
 }
 
-// r4NativeRegisterSession registers sid through stack's listener, failing t by the step's name
-// where the listener answers other than 200, and records the answer whole for its case's comparison
-// of setup answers (r4NativeRecordHelper), with what the answer names of its own side: its
-// listener's machine id and its stream's identity and the starts that stream allowed
-// (r4NotRemovableRegistration), from the session's first registration on stack on
-// (r4NativeRegistrationSpan).
 func r4NativeRegisterSession(t *testing.T, stack *identifierRoleStack, sid string, overrides map[string]any) httpAnswer {
 	t.Helper()
 	body := r4NativeRegistrationBody(sid, overrides)
@@ -1059,19 +975,13 @@ func r4NativeRegisterSession(t *testing.T, stack *identifierRoleStack, sid strin
 	return ans
 }
 
-// r4NativeRegisteredSession names one session's registrations on one stack.
 type r4NativeRegisteredSession struct {
 	stack *identifierRoleStack
 	sid   string
 }
 
-// r4NativeFirstRegistrations is, by stack and session, the session's first registration there.
 var r4NativeFirstRegistrations = map[r4NativeRegisteredSession]r4NotRemovableRegistration{}
 
-// r4NativeRegistrationSpan is registration, of sid on stack, with its window and the starts its
-// stream allowed opened back to the start of sid's first registration on stack: a registration of
-// a session the listener holds keeps that session's consumer, and so its start, and can answer the
-// stamp an earlier registration of the session wrote.
 func r4NativeRegistrationSpan(stack *identifierRoleStack, sid string, registration r4NotRemovableRegistration) r4NotRemovableRegistration {
 	r4NativeHelperMu.Lock()
 	defer r4NativeHelperMu.Unlock()
@@ -1135,11 +1045,6 @@ func TestIdentifierR4NativeReregistrationBindsFromTheFirstRegistration(t *testin
 	}
 }
 
-// r4NativeHelperAnswer is one answer a shared setup helper got (r4NativeRecordHelper): the test it
-// ran in, the step it took there, which names its stack's role past its side and what it made, the
-// side whose stack answered, for a registration what that answer names of its own side, whether
-// the stack's Envoy refused connections (r4NativeRefusedEnvoys), and for a Dispatch write the
-// write_recipients its own inputs predict (r4NativeIssueCreatedPrediction).
 type r4NativeHelperAnswer struct {
 	test, step, side string
 	answer           identifierObservedAnswer
@@ -1153,9 +1058,6 @@ var (
 	r4NativeHelperAnswers []r4NativeHelperAnswer
 )
 
-// r4NativeRecordHelper records answer, of step taken on stack in t, for the comparison of its case's
-// setup answers when the case ends (r4NativeCompareHelperAnswers); registration is nil but for a
-// listener registration, and predicted nil but for a Dispatch write.
 func r4NativeRecordHelper(t testing.TB, stack *identifierRoleStack, step string, answer identifierObservedAnswer, registration *r4NotRemovableRegistration, predicted *identifierWToBPrediction) {
 	side, identity := r4NativeHelperStep(stack.Role, step)
 	r4NativeHelperMu.Lock()
@@ -1166,11 +1068,6 @@ func r4NativeRecordHelper(t testing.TB, stack *identifierRoleStack, step string,
 	})
 }
 
-// r4NativeHelperStep is the side of the stack role names and the step it took there as its
-// identity names it: the role past its side, then step. The r4 family names each W stack of its own
-// W-r4[-<probe>] (r4NativeEnsureWarningStack, r4NativeStartProbeStack), where B's and H's of the
-// same probe are B[-<probe>] and H[-<probe>], so that segment of a W role names nothing the step
-// pairs by.
 func r4NativeHelperStep(role, step string) (side, identity string) {
 	side, rest, _ := strings.Cut(role, "-")
 	if probe, r4 := strings.CutPrefix(rest, "r4"); side == "W" && r4 && (probe == "" || probe[0] == '-') {
@@ -1179,10 +1076,6 @@ func r4NativeHelperStep(role, step string) (side, identity string) {
 	return side, strings.TrimSpace(rest + " " + step)
 }
 
-// r4NativeHelperPairs is, by identity, each side's answer among entries recorded in test or a test
-// below it. An identity is the path below test with each segment that names a side left out, the
-// step, and the step's ordinal among that side's answers of one path and step: two callers pair by
-// what they are, whatever order each side ran them in.
 func r4NativeHelperPairs(test string, entries []r4NativeHelperAnswer) map[string]map[string]r4NativeHelperAnswer {
 	out := map[string]map[string]r4NativeHelperAnswer{}
 	ordinals := map[string]int{}
@@ -1208,11 +1101,6 @@ func r4NativeHelperPairs(test string, entries []r4NativeHelperAnswer) map[string
 	return out
 }
 
-// r4NativeCompareHelperAnswers compares, as t, a case or a family, ends, each answer a shared setup
-// helper got in it with the other sides' answers of the same identity (r4NativeHelperPairs), as
-// the case's own answers compare under h's mode: a registration's under what it names of its own
-// side (r4NotRemovableRegistrationConfig), and each value an answer's own window or clock gives it
-// bound (r4NativeBindAnswerValues). It forgets those answers.
 func r4NativeCompareHelperAnswers(t *testing.T, h *identifierRefusalsHarness) {
 	t.Helper()
 	r4NativeHelperMu.Lock()
@@ -1265,9 +1153,6 @@ func r4NativeCompareHelperAnswers(t *testing.T, h *identifierRefusalsHarness) {
 	}
 }
 
-// r4NativeHelperWToB is cfg, the W-to-B comparison of the shared setup answer name, with what B's
-// own stack and step give WB-1: the write_recipients the step's inputs predict, unknown where B's
-// Envoy refused connections, since each interest read B then makes fails (InterestReadsFailed).
 func r4NativeHelperWToB(cfg r4ComparisonConfig, name string, b r4NativeHelperAnswer) r4ComparisonConfig {
 	if b.predicted == nil && !b.envoyRefused {
 		return cfg
@@ -1286,17 +1171,11 @@ func r4NativeHelperWToB(cfg r4ComparisonConfig, name string, b r4NativeHelperAns
 	})
 }
 
-// r4NativeIssueCreatedPrediction is the write_recipients B names for the shared session's issue
-// creation (r4NativeCreateIssue, r4NativeCreateIssueForced): its one issue.created event and
-// nobody. The creator is the event's actor, a new issue has no route and no claim, and no session
-// the stacks register follows the project's issues.
 func r4NativeIssueCreatedPrediction() *identifierWToBPrediction {
 	predicted := wtobPredictEvents(wtobPredictedEventOf("issue.created"))
 	return &predicted
 }
 
-// r4WB1RuleAnswer is side's (0 W, 1 B) answer to sent, a write: status with body, whose window
-// appended events.
 func r4WB1RuleAnswer(side int, sent identifierSentRequest, status int, body string, events ...r4TableRow) identifierObservedAnswer {
 	answer := wtobTestAnswer(side, status, body, nil)
 	answer.Method, answer.Sent = sent.Method, &sent
@@ -1304,16 +1183,10 @@ func r4WB1RuleAnswer(side int, sent identifierSentRequest, status int, body stri
 	return answer
 }
 
-// r4WB1RuleSide is side's R4 observation holding answers alone.
 func r4WB1RuleSide(side int, answers map[string]identifierObservedAnswer) r4Observation {
 	return r4Observation{Role: [2]string{"W", "B"}[side], Answers: answers, Tables: map[string][]r4TableRow{}, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{}}
 }
 
-// r4WB1RuleJudge is WB-1's judgment of answer name of w and b under cfg, the W-to-B configuration a
-// case builds: the answer as the list reads it from the case (identifierWToBObservationAnswer), then
-// WB-1's rules on the two answers. W's window appended the rows B's did and keeps the calls and
-// counters W's own answer records, so only write_recipients, which W does not answer, and what B's
-// window called beyond W's set the two answers apart.
 func r4WB1RuleJudge(t *testing.T, cfg r4ComparisonConfig, name string, w, b r4Observation) identifierComparisonResult {
 	t.Helper()
 	cfg.Mode = compareWToB
@@ -1334,7 +1207,6 @@ func r4WB1RuleJudge(t *testing.T, cfg r4ComparisonConfig, name string, w, b r4Ob
 	return wtobFxAnswers(compareWToB, answer, wtobWB1Answer)
 }
 
-// r4WB1RuleExpect requires res to pass, or to fail naming WB-1.
 func r4WB1RuleExpect(t *testing.T, what string, pass bool, res identifierComparisonResult) {
 	t.Helper()
 	switch {
@@ -1415,9 +1287,6 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			})
 			return r4WB1RuleJudge(t, r4WToBForCase("r4/native/rule", r4NativeAttemptWToB(t, w, b)), name, w.obs, b.obs)
 		}
-		// B's relay settles the comment's mention failed after the commit, appending its receipt outside
-		// the request, before the answer reads the attempt (r4NativeHoldMentionAnswer): the receipt is
-		// in B's window and not among the answer's events.
 		commentReceipt := wtobTestEvent(10, "comment.delivery", map[string]any{"comment_id": "c-1", "target": target, "attempt": json.Number("1")})
 		r4WB1RuleExpect(t, "the comment's routed creator and settled mention", true,
 			judge("comment", `{"known":true,"items":[`+routed+`,`+attempted("c-1", "failed", false)+`],"event_ids":[7]}`, commentCreated, commentReceipt))
@@ -1449,7 +1318,6 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 		}
 		const value = `{"known":true,"items":[{"kind":"session","id":"` + sid + `","state":"attempted","attempts":[{"item_id":"m-1","target":"session:` + sid +
 			`","session_id":"` + sid + `","state":"pending","kept":false,"attempt":1,"delivery":"aside"}]}],"event_ids":[8]}`
-		// side is side n's create answer, its window reading the interests of each of reads.
 		side := func(n int, reads ...string) r4NativeAttemptSet {
 			body := `{"id":"m-1"}` + "\n"
 			if n == 1 {
@@ -1500,8 +1368,6 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 		subjects := func(kind string) []string {
 			return []string{"notifications.dispatch.issue.IDRF-1." + kind, "notifications.dispatch.issue.IDRF.IDRF-1." + kind}
 		}
-		// The window holds the create's message.created and the receipts of B's relay giving up the
-		// aged attempt 1 before the Retry and the Retry's aged attempt 2 after its answer.
 		events := []r4TableRow{
 			wtobTestEvent(8, "message.created", map[string]any{"id": "m-1"}, subjects("message.created")...),
 			wtobTestEvent(9, "message.delivery", map[string]any{"message_id": "m-1", "attempt": json.Number("1")}, subjects("message.delivery")...),
@@ -1565,9 +1431,6 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			return `{"kind":"session","id":"` + session + `","state":"attempted","attempts":[{"item_id":"c-1","target":"` + target +
 				`","session_id":"` + session + `","state":"` + state + `","kept":false,"attempt":1,"delivery":"steer"}]}`
 		}
-		// judge is B's answer naming the mention's attempt in state, judged under plan: the hold
-		// (r4NativeHoldMentionAnswer) leaves the relay's receipt in B's window and out of the
-		// answer's events.
 		judge := func(plan identifierWToBPlannedAttempt, state string) identifierComparisonResult {
 			b := r4NativeAttemptSet{
 				plans:     map[string][]identifierWToBPlannedAttempt{"comment_create": {plan}},
@@ -1592,8 +1455,6 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 			return identifierSentRequest{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/" + kind, Path: "/api/v1/issues/IDRF-1/" + kind,
 				ContentType: "application/json", Body: []byte(`{"body":"rule","target":"role:` + role + `"}`), Credential: credPersonCookie}
 		}
-		// side is side n's observation of answer name, a post of kind minting id: W's bare, B's
-		// carrying value, each window adding the post's row beside events.
 		side := func(n int, name, kind, id, value string, events ...r4TableRow) r4Observation {
 			body := `{"id":"` + id + `"}` + "\n"
 			if n == 1 {
@@ -1670,9 +1531,6 @@ func TestIdentifierR4WB1PredictionsHoldBToTheCaseInputs(t *testing.T) {
 				judge("comment", value(false, "7,8", routed, roleItem("attempted", "", attempt("c-1", "failed", ""))), commentCreated, commentReceipt))
 		})
 
-		// message is a post to the role whose attempt plan the case resolves to the holder, as
-		// moved-role-send, slot-d/send and the d27 windows each plan it, judged under cfgOf's
-		// configuration of the case's two attempt sets.
 		message := func(t *testing.T, caseID, name string, cfgOf func(t *testing.T, w, b r4NativeAttemptSet) r4ComparisonConfig, plan identifierWToBPlannedAttempt) {
 			judge := func(v string, events ...r4TableRow) identifierComparisonResult {
 				b := r4NativeAttemptSet{obs: side(1, name, "messages", "m-1", v, events...)}
@@ -1925,8 +1783,6 @@ func TestIdentifierR4RelayGiveUpDrivesReadTheHeadsSchema(t *testing.T) {
 	exec(`insert into messages (id, target, body, author) values ($1, 'session:s1', 'b', '{"kind":"system","id":"t"}')`, message)
 	exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at)
 		select $1, n, 'aside', 's1', 'pending', now() from generate_series(1, 3) n`, message)
-	// recordIntentRetry's writes after one failed try of each attempt (api/relay_intent.go:420-445
-	// at B d00d0711).
 	exec(`insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, attempt_count, last_error, next_attempt_at)
 		select 'message', $1, 'session:s1', n, 's1', 'direct', 'aside', 'k' || n, 1, 'envoy listener: try ' || n, now() + interval '1 hour'
 		from generate_series(1, 3) n`, message)
@@ -1955,9 +1811,6 @@ func TestIdentifierR4RelayGiveUpDrivesReadTheHeadsSchema(t *testing.T) {
 		t.Errorf("the role holder wait reads B's attempt waiting for its next try as a send under way: waits=%t, %v", waits, err)
 	}
 
-	// relay stands in for the relay's past-bound pass: it settles failed each pending intent whose
-	// commit lies IntentMaxRetryAge or more back (loadDuePassIntents and settlePastBoundIntent,
-	// outbox/intents.go:543-566 and api/relay_intent.go:385-418 at B d00d0711).
 	relayCtx, stopRelay := context.WithCancel(ctx)
 	stopped := make(chan struct{})
 	go func() {
@@ -2058,9 +1911,6 @@ func r4NativeSeedLiveSessionKV(t *testing.T, js natsgo.JetStreamContext, sid, ti
 	})
 }
 
-// r4NativeCreateIssue creates an issue titled title on stack, inside an R4 window of its own, failing
-// t by the step's name where Dispatch answers other than 201, and records the answer whole for its
-// case's comparison of setup answers (r4NativeRecordHelper).
 func r4NativeCreateIssue(t *testing.T, stack *identifierRoleStack, title string) string {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{
@@ -2144,9 +1994,6 @@ func r4NativeAssertNoLeakOnH(t *testing.T, caseID string, body []byte, hdr http.
 	}
 }
 
-// r4NativeWaitUntil asks cond every 50 ms until it holds, and fails the test once within has passed.
-// Its conditions read the measured server's database, its listener or its logs
-// (testwait.UntilPolling).
 func r4NativeWaitUntil(t *testing.T, within time.Duration, what string, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(within)
@@ -2173,11 +2020,7 @@ type r4NativeEphemeralOpts struct {
 	WithoutEnv        []string
 	SkipSeedProject   bool
 	StartListenerOnly bool
-	// Background names the idle duties (identifierIdleDuties) whose passes the case drives itself,
-	// whose leases the stack leaves free; ExtraEnv sets their schedule.
-	Background []string
-	// GitHubFrontCloses closes the process's connection to its GitHub front after each answer
-	// (identifierExternalProbes.GitHubFrontCloses), for a case whose stand-in drops a connection.
+	Background        []string
 	GitHubFrontCloses bool
 }
 
@@ -2186,10 +2029,9 @@ type r4NativeEphemeralStack struct {
 	NATSServer    *testnats.Server
 	DirectNATSURL string
 	ListenerProxy *r4NativeFaultProxy
-	// What launch starts the stack's Dispatch process with.
-	env          map[string]string
-	dispatchNATS string
-	without      []string
+	env           map[string]string
+	dispatchNATS  string
+	without       []string
 }
 
 func (e *r4NativeEphemeralStack) stop(t *testing.T) {
@@ -2205,11 +2047,6 @@ func (e *r4NativeEphemeralStack) stop(t *testing.T) {
 	}
 }
 
-// r4NativeFaultProxy sits between Dispatch and a native listener so a subcase can
-// inject deterministic outage statuses, opaque reasons, or gate/hold specific reads.
-// While an intercept is set, the stack's delivery attempts are held as the case shapes them
-// (r4HoldEffects). It keeps the answer of each send it forwards (listenerProxyCall.Answer), and for
-// each call whether the case's stub answered it in place of the listener (stubbed).
 type r4NativeFaultProxy struct {
 	server    *httptest.Server
 	target    *url.URL
@@ -2311,17 +2148,6 @@ func (fp *r4NativeFaultProxy) StubbedInterestReads(from int) bool {
 	return reads > 0
 }
 
-// r4StartGitHubFront is the GitHub an R4 stack's process calls: a proxy in front of standIn, the
-// stand-in that answers, which logs each call on probes as the role stack's stand-in logs its own
-// (startIdentifierGitHubStandIn), counted on GitHubRequests as it arrives and logged once answered,
-// and whose host is the stack's GitHub endpoint (effectEndpoints, GitHubURL). Each logged call keeps
-// the time the front received it, which witnesses the clock values the call carries.
-// The stand-in receives each call as the process sent it, its Host the front's, so a URL it builds
-// from the request's Host leads back through the front, and each over a connection of its own,
-// which no transport retries. A call whose connection the stand-in drops has the process's dropped
-// too, logged with status 0 as the listener proxy logs a cut; a front that closes each connection
-// after its answer (GitHubFrontCloses) leaves the process's transport no reused connection on
-// which to send that call again.
 func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn string) string {
 	t.Helper()
 	probes.GitHubRequests = new(atomic.Int64)
@@ -2329,13 +2155,6 @@ func r4StartGitHubFront(t *testing.T, probes *identifierExternalProbes, standIn 
 	return probes.GitHubURL
 }
 
-// r4ServeGitHubFront serves the front r4StartGitHubFront describes in front of standIn, logging
-// each call on the probes probesOf answers as the call arrives, a token mint's with the token and
-// the expiry its answer carried (githubProxyCall.Answered, Expires), which the call log holds no
-// other way, and each with the process's connection it arrived on (githubProxyCall.Connection),
-// which only the front sees: the stand-in reads each call on a connection of the front's own. A
-// call that arrives while it answers none is refused with 502, so no process's call goes unlogged.
-// The front is one of r4GitHubFronts while it serves.
 func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifierExternalProbes) string {
 	t.Helper()
 	target, err := url.Parse(standIn)
@@ -2420,8 +2239,6 @@ func r4ServeGitHubFront(t *testing.T, standIn string, probesOf func() *identifie
 	return server.URL
 }
 
-// r4FrontConn is a connection a GitHub front accepted: the client's address and how many requests
-// the front has read on it.
 type r4FrontConn struct {
 	remote string
 	read   atomic.Int64
@@ -2431,13 +2248,9 @@ type r4FrontConnKey struct{}
 
 var (
 	r4GitHubFrontsMu sync.Mutex
-	// r4GitHubFronts is the URL of every R4 GitHub front that serves: a stack's process writes its
-	// own front's into the texts it stores, so a text that holds another front's is another stack's
-	// (r4NativeFrontText).
-	r4GitHubFronts = map[string]bool{}
+	r4GitHubFronts   = map[string]bool{}
 )
 
-// r4OtherGitHubFronts is every R4 GitHub front that serves but own, in order.
 func r4OtherGitHubFronts(own string) []string {
 	r4GitHubFrontsMu.Lock()
 	defer r4GitHubFrontsMu.Unlock()
@@ -2451,11 +2264,6 @@ func r4OtherGitHubFronts(own string) []string {
 	return others
 }
 
-// r4CaseGitHubFront is the one GitHub front every prepared stack of a case that calls one stand-in
-// reaches: Dispatch writes the base it calls into texts it stores (a failed read's error), so each
-// side, and a probe stack whose text seeds a prior, calls one address. A case runs its stacks of one
-// stand-in one at a time, so the front logs each call on the probes of the newest of them still
-// running (enter).
 type r4CaseGitHubFront struct {
 	url     string
 	mu      sync.Mutex
@@ -2467,8 +2275,6 @@ var (
 	r4CaseGitHubFronts   = map[string]*r4CaseGitHubFront{}
 )
 
-// r4CaseGitHubFrontOf is the case front of standIn, started under t, the case whose first stack of
-// that stand-in asks for it, and gone with t.
 func r4CaseGitHubFrontOf(t *testing.T, standIn string) *r4CaseGitHubFront {
 	t.Helper()
 	r4CaseGitHubFrontsMu.Lock()
@@ -2496,8 +2302,6 @@ func (f *r4CaseGitHubFront) current() *identifierExternalProbes {
 	return f.running[len(f.running)-1]
 }
 
-// enter makes probes, a stack's, the front's GitHub endpoint and the probes it logs each later
-// call on until leave, unless a stack that entered later still runs.
 func (f *r4CaseGitHubFront) enter(probes *identifierExternalProbes) (leave func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -2510,10 +2314,6 @@ func (f *r4CaseGitHubFront) enter(probes *identifierExternalProbes) (leave func(
 	}
 }
 
-// r4StackEnv is the settings an R4 stack's process starts with: base, the role stacks' background
-// schedule over it (identifierQuietBackground), so that no loop a setting stops runs inside a
-// case's window, and each of own over both in turn, the case's own settings among them, which give
-// each pass the case drives its schedule.
 func r4StackEnv(base map[string]string, own ...map[string]string) map[string]string {
 	env := maps.Clone(base)
 	maps.Copy(env, identifierQuietBackground())
@@ -2523,11 +2323,6 @@ func r4StackEnv(base map[string]string, own ...map[string]string) map[string]str
 	return env
 }
 
-// r4AwaitRateReading waits, as a role stack's start waits for its App's (awaitGitHubStartReading),
-// until proc, just started with a GitHub App, has logged the App's first rate reading, which reads
-// GitHub at once as the process starts (runRateReading), takes no lease and no setting stops. A
-// reading a case's stand-in answers with an App hold is that case's own, so no hold is refused here
-// as a role stack's start refuses one.
 func r4AwaitRateReading(t *testing.T, role string, proc *dispatchProcess) {
 	t.Helper()
 	r4PreparedPoll(t, role+" App's first rate reading", 30*time.Second, func() (string, bool) {
@@ -2599,8 +2394,6 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 	probes.GitHubFrontCloses = opts.GitHubFrontCloses
 	r4StartGitHubFront(t, probes, standIn)
 
-	// Every stack has a blob store of its own, so one bucket name serves them all, and the blob
-	// calls of two stacks name one bucket in their paths.
 	blobStore := filestest.NewS3Server(t, idRefBlobBucket)
 	probes.BlobStore, probes.BlobBucket = blobStore, idRefBlobBucket
 	probes.BlobProxy = startIdentifierBlobProxy(t, *blobStore.Config().BaseEndpoint)
@@ -2670,7 +2463,6 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 	if faultProxy != nil {
 		faultProxy.pool = pool
 	} else {
-		// No listener of the stack's own answers its delivery attempts.
 		t.Cleanup(r4HoldEffects(pool, r4HeldDeliveries))
 	}
 	stack.DirectHTTP = identifierDirectClient()
@@ -2682,13 +2474,8 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 	return eph
 }
 
-// r4NativeRefusedEnvoys holds each stack whose Envoy URL, the case's own for a stack with no
-// listener (r4NativeEphemeralOpts.NoListener and CustomEnvoyURL), refused a connection when the
-// stack started; a shared setup answer the stack gives names it to WB-1
-// (identifierWToBFixture.InterestReadsFailed), so the claim comes from the stack and not from a list.
 var r4NativeRefusedEnvoys sync.Map
 
-// r4NativeEnvoyRefuses is whether a TCP connection to rawURL's host is refused.
 func r4NativeEnvoyRefuses(rawURL string) bool {
 	target, err := url.Parse(rawURL)
 	if err != nil {
@@ -2702,9 +2489,6 @@ func r4NativeEnvoyRefuses(rawURL string) bool {
 	return errors.Is(err, syscall.ECONNREFUSED)
 }
 
-// launch starts the stack's Dispatch process with its settings and binds it to its build, with an
-// alignment record of its own, once the process's App has read its rate counters as it starts
-// (r4AwaitRateReading).
 func (e *r4NativeEphemeralStack) launch(t *testing.T) {
 	t.Helper()
 	s := e.Stack
@@ -2737,8 +2521,6 @@ func (e *r4NativeEphemeralStack) launch(t *testing.T) {
 	s.HTTPClient = newFrontDoorClient(t, s.Rig.pool, s.FrontDoor, nil)
 }
 
-// restart stops the stack's Dispatch process, calls beforeLaunch while no process serves its
-// database, and starts the same build again on the same database, NATS and listener.
 func (e *r4NativeEphemeralStack) restart(t *testing.T, beforeLaunch func()) {
 	t.Helper()
 	s := e.Stack
@@ -2752,19 +2534,8 @@ func (e *r4NativeEphemeralStack) restart(t *testing.T, beforeLaunch func()) {
 	e.launch(t)
 }
 
-// r4RestartHoldBound is how long a restart waits for the started process to take the holds the
-// stopped one took: one the stopped process released or lapsed as it stopped is taken at the
-// started one's first poll, and one it left held once its TTL, 15 s at most (identifierOwnHolds),
-// has run out.
 const r4RestartHoldBound = 30 * time.Second
 
-// restartHandedOver restarts the stack's Dispatch process (restart) and answers the record of the
-// handover from the stopped process to the started one, read from their own logs: the stopped one
-// deregistered before the started one registered (identifierProcessHandover), and the started one
-// took every hold the stopped one took. The started process takes its holds in the background once
-// its NATS client connects (cmd/dispatch/startup_delivery.go:71 at W 6cece6d2, :75 at B d00d0711 and H),
-// after it serves, and a take of a hold whose row still names the stopped process's holder fails
-// the window it falls in (identifierOwnRowChanges), so the handover waits for every take.
 func (e *r4NativeEphemeralStack) restartHandedOver(t *testing.T) (string, error) {
 	t.Helper()
 	s := e.Stack
@@ -2791,34 +2562,18 @@ func (e *r4NativeEphemeralStack) restartHandedOver(t *testing.T) (string, error)
 	return fmt.Sprintf("%s, and took its holds %s", record, strings.Join(held, ", ")), nil
 }
 
-// r4AppGroupStep is one step of a case on a stack whose Dispatch process serves the GitHub App: a
-// run of the case's windows that no restart of the process splits, and its budget, the bounds of
-// those windows and the cost of what the case does between them.
 type r4AppGroupStep struct {
 	name   string
 	budget time.Duration
 }
 
-// r4AppGroupPlan is where a case restarts its stack's App process among its steps
-// (r4PlanAppGroup). Every side of the case runs the one plan (run), so W, B and H restart before the
-// same steps whatever their own times, and each window the case compares runs on every side on a
-// process that started before the same step.
 type r4AppGroupPlan struct {
-	steps []r4AppGroupStep
-	// restart is whether the process restarts before each step, and spent the budget of its group
-	// then, a restart there not yet made; last is the budget of the last group.
+	steps   []r4AppGroupStep
 	restart []bool
 	spent   []time.Duration
 	last    time.Duration
 }
 
-// r4PlanAppGroup plans the restarts among steps from their budgets alone. A group, the life of one
-// process, counts from start, the budget of the stack's first launch up to its first step, or from
-// restart, a restart's up to the step it comes before, and adds each step's budget in turn. Before
-// a step whose budget would bring its group to githubrate.Interval, the App's next rate reading,
-// which a request (sendBuiltWitnessed) or a window (r4WindowReachesRateReading) of the group that
-// reaches it fails, the process restarts, and before no other. A step that reaches the reading
-// even right after a restart fails the plan, named.
 func r4PlanAppGroup(start, restart time.Duration, steps []r4AppGroupStep) (*r4AppGroupPlan, error) {
 	plan := &r4AppGroupPlan{steps: steps, restart: make([]bool, len(steps)), spent: make([]time.Duration, len(steps))}
 	spent := start
@@ -2836,7 +2591,6 @@ func r4PlanAppGroup(start, restart time.Duration, steps []r4AppGroupStep) (*r4Ap
 	return plan, nil
 }
 
-// r4AppGroupRun is one side's run of a plan, step by step.
 type r4AppGroupRun struct {
 	plan *r4AppGroupPlan
 	next int
@@ -2846,9 +2600,6 @@ func (p *r4AppGroupPlan) run() *r4AppGroupRun {
 	return &r4AppGroupRun{plan: p}
 }
 
-// before answers whether the side's process restarts before its next step, name, which must be the
-// plan's next: the plan's answer, whatever elapsed, the side's own time since its process started.
-// Where it restarts, line logs elapsed beside the plan's budget of the group the restart ends.
 func (r *r4AppGroupRun) before(name string, elapsed time.Duration) (restart bool, line string, err error) {
 	if r.next == len(r.plan.steps) {
 		return false, "", fmt.Errorf("step %s comes after the App group plan's last", name)
@@ -2864,8 +2615,6 @@ func (r *r4AppGroupRun) before(name string, elapsed time.Duration) (restart bool
 	return true, fmt.Sprintf("elapsed=%s budget=%s window=%s next=%s", elapsed.Round(time.Millisecond), r.plan.spent[i], githubrate.Interval, name), nil
 }
 
-// end answers the line that logs the side's last group, elapsed beside the plan's budget of it,
-// once the side has run every step of the plan.
 func (r *r4AppGroupRun) end(elapsed time.Duration) (string, error) {
 	if r.next != len(r.plan.steps) {
 		return "", fmt.Errorf("the case ran %d of the App group plan's %d steps", r.next, len(r.plan.steps))

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-leg=design-consumer-shard-1
+shard=${1:?consumer-browser.sh: give the shard as <n>/<total>}
+shift
+leg=design-consumer-shard-${shard%/*}
 out=${TEST_UNDECLARED_OUTPUTS_DIR:?the target sets the undeclared outputs directory}
 work=${TEST_TMPDIR:?the target sets its temporary directory}
 if (($# != 0)); then
@@ -13,6 +15,7 @@ if (($# != 0)); then
   fi
   export DESIGN_CONSUMER_WEBKIT=${webkit[0]}
 fi
+export DESIGN_CONSUMER_BUILT=$PWD/consumer_page
 mkdir -p "$out/blob-report" "$out/rows"
 export PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report"
 export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-$leg.zip"
@@ -21,7 +24,7 @@ export DESIGN_CONSUMER_LEG="$leg"
 export TMPDIR="$work"
 
 set +e
-bun x playwright test --config playwright.config.ts --workers 4 \
+bun x playwright test --config playwright.config.ts --workers 4 --shard "$shard" \
   --reporter=list,blob,./scripts/row-lists.ts 2>&1 | tee "$work/playwright-log.txt"
 status=${PIPESTATUS[0]}
 set -e

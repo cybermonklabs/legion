@@ -26,18 +26,13 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// r4FactReader is a database an R4 window's settle reads background work from: a test's pool, or
-// a store's.
 type r4FactReader interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-// r4RankCutoverMigration is the migration of the release that makes the delivery rank cutover
-// (api's deliveryRankCutoverMigration); a database without it is served by a build that makes none.
 const r4RankCutoverMigration = 20261207062052
 
-// r4RankCutoverMade mirrors the check api's cutDeliveryRankOver reads first (deliveryRankCutoverMade).
 const r4RankCutoverMade = `
 	select coalesce((
 			select pg_get_expr(d.adbin, d.adrelid) = '''one_board_order''::text'
@@ -47,24 +42,14 @@ const r4RankCutoverMade = `
 		and not exists (select from project_rank_orders where rank_order is distinct from 'one_board_order')
 		and not exists (select from projects p where not exists (select from project_rank_orders r where r.project_key = p.key))`
 
-// r4RankCutoverPending is what the database q reads still owes of the delivery rank cutover the
-// startup announcer makes on each pass while its check fails (r4RankCutoverMade): the check's
-// parts that fail, and each event the outbox has yet to publish (unpublishedEventPredicate), any
-// of which can be the cutover's project.updated. It is empty once neither is left.
 func r4RankCutoverPending(ctx context.Context, q r4FactReader) (string, error) {
 	return r4RankCutoverRead(ctx, q, unpublishedEventPredicate)
 }
 
-// r4RankCutoverEventPending is r4RankCutoverPending with only the cutover's own events among the
-// unpublished ones (model.DeliveryRankCutoverActor): a window that opens after the cutover settled
-// reads this, since events a case appends outside its windows may still be on their way.
 func r4RankCutoverEventPending(ctx context.Context, q r4FactReader) (string, error) {
 	return r4RankCutoverRead(ctx, q, unpublishedEventPredicate+` and actor ->> 'kind' = '`+model.DeliveryRankCutoverActor.Kind+`' and actor ->> 'id' = '`+model.DeliveryRankCutoverActor.ID+`'`)
 }
 
-// r4RankCutoverCheckPending is what the database q reads still owes of the delivery rank cutover's
-// check alone (r4RankCutoverMade), with none of its events: the reading for a database whose
-// serving process runs no outbox, which never publishes them (identifierAwaitRankCutover).
 func r4RankCutoverCheckPending(ctx context.Context, q r4FactReader) (string, error) {
 	return r4RankCutoverRead(ctx, q, "false")
 }
@@ -115,30 +100,14 @@ func r4RankCutoverRead(ctx context.Context, q r4FactReader, unpublished string) 
 	return strings.Join(pending, "; "), nil
 }
 
-// r4ListenerCopiesChunk is how many stream sequences one bounded read examines; reading continues
-// through the head observed for the reading, so a pending copy can be any distance past the floor.
 const r4ListenerCopiesChunk = 256
 
-// r4AgentCopy is a message on a session's agent subject whose wake the stream does not hold: its
-// stream sequence and store time, its subject, the wake's message id (empty where the copy carries
-// no dedupe key), and how a reading names that wake, which never holds a CR.
 type r4AgentCopy struct {
 	seq                 uint64
 	at                  time.Time
 	subject, key, shown string
 }
 
-// r4ListenerCopiesPending is what the listener's durable named durable has yet to decide: the
-// messages it holds undelivered or unacknowledged. The listener acknowledges a copy on a session's
-// agent subject only once it has decided it, and where it decides that the session owes a wake,
-// once the stream has stored that wake (reportNoRecordWake, cmd/listener/unplaceable_delivery.go),
-// under legion.wake.agent.<session>.<the copy's dedupe key> (agentWakeID); a build whose listener
-// holds a copy left to a live session's own consumer holds it in the stream for consumerCopyHold
-// (9 s) before that decision (decideConsumerCopy, cmd/listener/consumer_hold.go), and one that has
-// no such hold acknowledges the copy at once. So a durable with nothing undelivered or
-// unacknowledged owes no wake. The reading is empty once the durable holds nothing, and otherwise
-// names each agent copy above its ack floor whose wake the stream does not hold yet, which it also
-// answers.
 func r4ListenerCopiesPending(ctx context.Context, js natsgo.JetStreamContext, durable string) (string, []r4AgentCopy, error) {
 	info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(ctx))
 	if errors.Is(err, natsgo.ErrConsumerNotFound) {
@@ -201,8 +170,6 @@ func r4ListenerCopiesPending(ctx context.Context, js natsgo.JetStreamContext, du
 	return reading, copies, nil
 }
 
-// r4StoredWakes is when the stream stored each wake of keys it holds at or past sequence from, by
-// its message id, read as the stream holds them up to its head.
 func r4StoredWakes(ctx context.Context, js natsgo.JetStreamContext, from uint64, keys map[string]bool) (map[string]time.Time, error) {
 	stream, err := js.StreamInfo(bus.Stream, natsgo.Context(ctx))
 	if err != nil {
@@ -224,25 +191,16 @@ func r4StoredWakes(ctx context.Context, js natsgo.JetStreamContext, from uint64,
 	return stored, nil
 }
 
-// r4TextTreeFillLease is the display tree fill's duty lease at W, B and H (texttreefill's
-// fillLease). duty.Exclusive keeps it for a whole pass, and refuses a tick while another session
-// holds it.
 const r4TextTreeFillLease = "text-tree-fill"
 
-// r4LeaseNamespace is the first key of every duty lease's advisory lock (duty's leaseNamespace),
-// which a pass holds while it runs (takeLease: pg_try_advisory_lock(namespace, hashtext(name))).
 const r4LeaseNamespace = 0x4C4F4F50
 
-// r4TryHoldTextTreeFill takes the same session lease a fill pass takes.
 func r4TryHoldTextTreeFill(ctx context.Context, conn *pgx.Conn) (bool, error) {
 	var took bool
 	err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`, int32(r4LeaseNamespace), r4TextTreeFillLease).Scan(&took)
 	return took, err
 }
 
-// r4TextTreeFillPending is empty when backend pid holds the fill's lease. While it holds it, every
-// startup tick and every pass is refused by duty.Exclusive, so no fill writes in the measured read;
-// a read that does not hold it names who does and where the fill stands.
 func r4TextTreeFillPending(ctx context.Context, q r4FactReader, commit string, pid uint32) (string, error) {
 	var held bool
 	var holders []int32
@@ -263,9 +221,6 @@ func r4TextTreeFillPending(ctx context.Context, q r4FactReader, commit string, p
 	return fmt.Sprintf("the measured read does not hold the display tree fill lease (holders: %v); %s", holders, state), nil
 }
 
-// r4TextTreeFillState names the display tree version the build stamped commit reads, as
-// text_tree_builds records it, which W, a build with no text_tree_builds, records none of, and
-// every fill's row of text_tree_rebuild.
 func r4TextTreeFillState(ctx context.Context, q r4FactReader, commit string) (string, error) {
 	fills, err := r4TextTreeFills(ctx, q)
 	if err != nil {
@@ -288,8 +243,6 @@ func r4TextTreeFillState(ctx context.Context, q r4FactReader, commit string) (st
 	return fmt.Sprintf("the build reads display tree version %d; text_tree_rebuild: %s", *version, fills), nil
 }
 
-// r4TextTreeFills is every row of text_tree_rebuild as "<version> done" or "<version> through
-// <bound>", in version order, or "no row".
 func r4TextTreeFills(ctx context.Context, q r4FactReader) (string, error) {
 	rows, err := q.Query(ctx, `select version, through, done from text_tree_rebuild order by version`)
 	if err != nil {
@@ -319,21 +272,6 @@ func r4TextTreeFills(ctx context.Context, q r4FactReader) (string, error) {
 	return strings.Join(fills, ", "), nil
 }
 
-// r4EventLogResetOwed is what the database q reads still owed by the two readers of its event log
-// that key what they stored on an event's created_at, once a case has written another created_at
-// on an event they stored: to them that is a reset of the log. The keyword fill's cursor row keeps
-// the created_at of the event at its cursor (search_text_versions_fill.event_at), and its next
-// batch reads the log as reset where that event carries another (events.EventLogWasReset, read in
-// textversions/fill.go checkHoldAndLog, :671-689 at W 6cece6d2 and :724-742 at B d00d0711 and H):
-// it empties its tables and writes its cursor row again at no event, with a new token (empty,
-// :694-703 at W and :747-756 at B and H), and forgets the server's horizon (:246 at W, :259 at B
-// and H), whose next observation a second or more after its last write writes event_horizon again
-// (its persist step and persistHorizonSQL, events/horizon.go:839 and :183-188 at W, :1155 and :360-365
-// at B and H); until then the row's safe_at is no created_at of the log. Each of those writes lands in
-// whichever window is open when the fill next wakes. The reading is empty once the fill's cursor
-// stands at the newest event with the created_at the log holds there, and event_horizon's safe_at is
-// the created_at of the event at its safe, as the table guard reads that row
-// (identifierEventHorizonViolations); a table without its row owes nothing.
 func r4EventLogResetOwed(ctx context.Context, q r4FactReader) (string, error) {
 	var cursor, safe *int64
 	var newest int64
@@ -375,24 +313,13 @@ func r4EventLogResetOwed(ctx context.Context, q r4FactReader) (string, error) {
 	return strings.Join(owed, "; "), nil
 }
 
-// r4EventLogReaders is a database whose event log's readers a case wakes: a test's pool, or a
-// store's.
 type r4EventLogReaders interface {
 	r4FactReader
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// r4EventLogResetPoll is how often r4AwaitEventLogReset reads and wakes: the horizon writes its row
-// at the first observation a second past its last write (horizonPersistEvery), so a wake each
-// quarter second brings that observation within a quarter second of the earliest it can write.
 const r4EventLogResetPoll = 250 * time.Millisecond
 
-// r4AwaitEventLogReset waits until r4EventLogResetOwed reads nothing owed on db, and fails naming
-// what is still owed once bound has passed. Each poll that finds work owed sends the notification
-// an event's insert sends (api.EventsChannel; the events_notify trigger, migration 0107, fires on
-// insert alone), which wakes the keyword fill's next pass and with it an observation of the
-// horizon: a write of an existing event's created_at wakes no reader, so without it the fill would
-// read the reset at the next event's insert, inside the window that insert belongs to.
 func r4AwaitEventLogReset(ctx context.Context, db r4EventLogReaders, bound, poll time.Duration) error {
 	start := time.Now()
 	for {
@@ -417,8 +344,6 @@ func r4AwaitEventLogReset(ctx context.Context, db r4EventLogReaders, bound, poll
 	}
 }
 
-// r4ListenerDurableFor is the durable the listener command names from its environment: fixed
-// names use bus.ListenerDurable of ENVOY_MACHINE_ID.
 func r4ListenerDurableFor(env []string) (string, error) {
 	var machine, names string
 	for _, entry := range env {
@@ -610,8 +535,6 @@ func TestR4TextTreeFillPendingNamesTheFill(t *testing.T) {
 			t.Errorf("the reading %q does not name %q", pending, want)
 		}
 	}
-	// Close sends the backend its Terminate and returns; the advisory lock goes only when that
-	// backend exits, which pg_stat_activity shows.
 	closeBackend := func(name string, conn *pgx.Conn) {
 		t.Helper()
 		pid := conn.PgConn().PID()

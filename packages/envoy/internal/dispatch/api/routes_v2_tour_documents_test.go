@@ -539,12 +539,6 @@ func sameDocumentRow(t *testing.T, v1, v2 map[string]json.RawMessage, members []
 	}
 }
 
-// TestEachV2ArtifactListAnswersTheDocumentItsV1SlugReadAnswers: a
-// /api/v1 read by slug - an issue's document by its slug and by its exact file name, a project's
-// own, a conversation's file, and each one's text, blocks, summary and version - answers the
-// document the /api/v2 list filtered by that slug answers, as one row, with what include= adds;
-// and a project's slug, which never reached an issue's document of the project, matches none
-// there under issue=none either.
 // If this test fails because it is brittle, delete it.
 func TestEachV2ArtifactListAnswersTheDocumentItsV1SlugReadAnswers(t *testing.T) {
 	t.Parallel()
@@ -694,15 +688,6 @@ func newestVersionFactsOf(t *testing.T, row map[string]json.RawMessage) newestVe
 	return facts
 }
 
-// TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion: a reader shows an artifact's newest
-// version - its number, when it was written, its size - and how many versions it has from the row
-// alone, reading none of the versions. Each row of an issue's /api/v2 list carries them as
-// artifact_versions holds them: a document's second version, a file's bytes, a version that
-// records no size (its size null), and an artifact with no version at all (null, null, null and
-// 0), which the read by id and a document citing it (GET /api/v2/artifacts/{id}/references,
-// direction=out) answer alike. The upload of a version answers the row counting the version it
-// wrote, the rename of a document the facts the list answers of it, and a reference closure's
-// member the facts the list answers of it.
 func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -848,22 +833,6 @@ func TestEachV2ArtifactRowCarriesTheFactsOfItsNewestVersion(t *testing.T) {
 	}
 }
 
-// TestAV2ListsThatRenderEachRowTakeAPageOfTwenty: an include member that renders each listed row
-// whole holds a page of its list to 20 (includedPageMax): include=text and include=blocks on an
-// issue's or a project's artifacts, each document's text up to a MiB and its tree of blocks
-// (documentBlocks); include=body on an issue's handoffs, each body up to
-// contracts.DispatchHandoffBodyMax; and include=thread on each of the lists of asks, each
-// ask's replies, rewordings, answers and followers (include=blocks and include=thread by the
-// architect's rulings of 2026-11-21 on dispatch://INFRA-4071, include=blocks on test round 3). On
-// each (list, include) row, all on one store: limit=21 or limit=200 with the include is 400
-// INVALID_LIMIT before anything is read, so a missing
-// owner's list too; limit=20 with it reads a page of 20, and so does the include naming no limit;
-// and with no member that renders, limit=21, limit=200 and no limit read 21, 200 and 50, as the
-// row's own reads read theirs: include=mark, which renders nothing, on a list of asks, and the
-// handoff description's phase=<phase>&sort=-version&limit=1&include=body. Where a row counts its
-// list - 21 asks on an issue and 21 on a project document, one handoff - each page holds as many
-// rows as its limit takes, total the whole count, and each row carries the member only where the
-// query names it, a handoff's body the one recorded.
 func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -958,12 +927,6 @@ func TestAV2ListsThatRenderEachRowTakeAPageOfTwenty(t *testing.T) {
 	}
 }
 
-// TestAV2UploadWhoseAnswerCannotBeReadStoresNothing: a /api/v2 upload reads the row it answers on
-// its own transaction before it commits, so a read that fails rolls the upload back - answered
-// 500, with no version stored and no event appended - and a retry under the same Idempotency-Key
-// runs the upload afresh and stores the version once. A trigger makes the read fail: once a
-// version is written it leaves the artifact's row with no actor for its author, which no read the
-// upload makes before its answer decodes, as the /api/v1 upload, which reads nothing back, shows.
 func TestAV2UploadWhoseAnswerCannotBeReadStoresNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

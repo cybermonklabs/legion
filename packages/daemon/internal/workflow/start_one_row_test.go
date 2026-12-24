@@ -57,19 +57,6 @@ func oneStartRowsOf(t *testing.T, pool *pgxpool.Pool, issue string, now time.Tim
 	return rows
 }
 
-// A start of a phase worker is one outbox row, and that row carries the worker's task.
-//
-// The planner's completion gives the implementer its first task of the run, so every start row
-// the issue holds afterwards is that start. The row names the phase the task is for, waits for
-// the issue's admission slot while the issue holds none, and is the one row a lane may run once
-// a slot names the issue: the worker comes back with its work rather than ahead of it.
-//
-// The assertion that shows the behaviour before this change is the first one, that the issue
-// holds exactly one start row: the start used to travel as two (StartOrOwe), a task-less
-// relaunch row that was claimable the moment it was written and a second row that carried the
-// task and waited for the slot. The third assertion reads the same fault from the other side —
-// with no slot for the issue, the task-less row of the pair was claimable, so the implementer's
-// process started, and its whole first turn could run with no task to do (INFRA-1573).
 func TestAStartIsOneRowThatCarriesItsTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

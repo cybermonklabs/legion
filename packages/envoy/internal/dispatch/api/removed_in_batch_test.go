@@ -21,12 +21,6 @@ func postEdits(t *testing.T, handler http.Handler, artifactID string, ops []map[
 	return response.Code, body.Code, body.Error
 }
 
-// An operation whose target an earlier operation of the same edit removed is refused, naming the
-// operation, and the document keeps its text and its versions: the replace ahead of both is not
-// written either. Each operation reads the document as the operations before it left it, and the
-// block the insert's anchor names is gone by then, so the anchor names a block the document does
-// not carry, 404 TARGET_NOT_FOUND. Nothing settles the spec while the row runs, so its versions are
-// the ones the row read.
 func TestAnOperationWhoseBlockAnEarlierOperationRemovedIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -49,9 +43,6 @@ func TestAnOperationWhoseBlockAnEarlierOperationRemovedIsRefused(t *testing.T) {
 	}
 }
 
-// A list inserted after a list's own block, and then that block deleted, in one edit, leaves the
-// inserted items where the list stood: the insert joins the list it is anchored on, and the delete
-// removes all the list holds but what the insert wrote.
 func TestAListInsertedAfterAListTheSameEditDeletesIsKept(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -68,8 +59,6 @@ func TestAListInsertedAfterAListTheSameEditDeletesIsKept(t *testing.T) {
 	}
 }
 
-// A delete naming both a block and a find is refused before either is read, as it always was:
-// 400 INVALID_OP on find, whatever the block names, even one the document does not carry.
 func TestADeleteNamingBothABlockAndAFindIsRefused(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

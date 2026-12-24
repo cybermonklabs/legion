@@ -93,15 +93,6 @@ func saysWhatWasRead(t *testing.T, tc visibilityReadCase, printed, what string) 
 	}
 }
 
-// `legion gh` in a process of its own, for a GET of the repository and for a PATCH of one of its
-// pull requests. The stand-in check passes both and is no copy of the one the read rule was
-// proven against, so the guard reads the destination's visibility for the GET as for the write.
-// That read runs the stand-in real gh, which `legion gh`'s guard runs itself (ghGuardRead);
-// after gh could not reach GitHub, the guard reads through the stand-in curl that
-// LEGION_CMD_TEST_CURL names, with the token `legion gh auth git-credential get` answers from acme's
-// directory, which the stand-in checks. GitHub's 404 refuses the call, exit 2, with `legion gh: `
-// and the not-found words; a 500 each way refuses the GET, exit 2, with the setup error. The real
-// gh ran the guard's REST read and nothing else: not the call, and no GraphQL read.
 func TestGhTellsAVisibilityRead404AsNotFound(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -141,14 +132,6 @@ func TestGhTellsAVisibilityRead404AsNotFound(t *testing.T) {
 	}
 }
 
-// `legion leak-check pre-push origin https://github.com/acme/no-such-repo.git`, in process, as the
-// image's hook runs it, with git's line for a ref the push deletes. The guard's REST read runs
-// the stand-in real gh, which the command's guard runs itself (ghGuardRead), and after gh could
-// not reach GitHub the stand-in curl leakguardCurl names. GitHub's 404 refuses the
-// push, exit 2, with the not-found words for the push to origin; a 500 each way refuses it, exit
-// 2, with the setup error. The real gh ran the guard's REST read and nothing else, and git never
-// ran: no ls-remote reads a repository GitHub answered 404 for.
-//
 //nolint:paralleltest // it sets environment variables of the whole process (pushVisibilityReadEnv); it changes the whole process's working directory (pushVisibilityReadEnv); it sets the package variables forkReadBound (pushVisibilityReadEnv), leakCheckStdin (leakCheck) and leakguardCurl (pushVisibilityReadEnv).
 func TestLeakCheckPrePushTellsAVisibilityRead404AsNotFound(t *testing.T) {
 	root, defaultDir := gitCredentialBundle(t)

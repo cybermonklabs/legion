@@ -1,8 +1,3 @@
-// search_text_versions_r2_test.go holds INFRA-4684's R2 (dispatch://INFRA-4684/spec#b-k-deleted)
-// over dispatch://INFRA-1523's routes: the keyword table's fill reads the edit of an issue
-// message and the delete of a comment or a message, and the relation of the versions at a time
-// (store.TextVersions) gives every version of a post the post's present deleted_at: the rows
-// that INFRA-4684's plan names.
 package api
 
 import (
@@ -77,9 +72,6 @@ func requireVersions(t *testing.T, got []postKeywordVersion, kind, id string, wa
 	}
 }
 
-// TestAnEditedIssueMessageStartsAKeywordVersion: an edit of an issue message starts a version of
-// the message's text, and the relation gives the text before the edit at a time before it and the
-// edited text from the edit on.
 func TestAnEditedIssueMessageStartsAKeywordVersion(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "KVME", "Count the waders", "The count's notes.")
@@ -102,10 +94,6 @@ func TestAnEditedIssueMessageStartsAKeywordVersion(t *testing.T) {
 	}
 }
 
-// TestALongEditedIssueMessageKeepsItsWholeEarlierBody: an edit of an issue message to a body
-// longer than its event carries, edited again later, keeps its whole body in its version: the
-// row shows the later edit, so the body comes from the message's body history, the body the
-// later edit replaced (body_from history).
 func TestALongEditedIssueMessageKeepsItsWholeEarlierBody(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "KVLM", "Count the waders", "The count's notes.")
@@ -128,10 +116,6 @@ func TestALongEditedIssueMessageKeepsItsWholeEarlierBody(t *testing.T) {
 	}
 }
 
-// TestADeletedPostHasNoKeywordTextFromItsDelete: the delete of a comment and of an issue message
-// starts a version with empty text and the vector of empty text, from the event; the versions
-// before it keep their text. At and after the delete the relation gives the post no text, and at
-// every time it gives the post's deleted_at.
 func TestADeletedPostHasNoKeywordTextFromItsDelete(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "KVDL", "Count the shorebirds", "The count's notes.")
@@ -166,9 +150,6 @@ func TestADeletedPostHasNoKeywordTextFromItsDelete(t *testing.T) {
 	}
 }
 
-// TestADeletedPostCarriesItsDeletedAtBeforeTheFillReachesTheDelete: read through the relation
-// right after a comment's and an issue message's deletes commit, before the fill reads them, each
-// version of each post carries the post's deleted_at.
 func TestADeletedPostCarriesItsDeletedAtBeforeTheFillReachesTheDelete(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "KVDB", "Count the shorebirds", "The count's notes.")

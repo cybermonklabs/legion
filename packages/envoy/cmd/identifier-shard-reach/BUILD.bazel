@@ -31,6 +31,5 @@ go_test(
     name = "identifier-shard-reach_test",
     srcs = ["main_test.go"],
     embed = [":identifier-shard-reach_lib"],
-    # The tests load a module of their own, written to their temporary directory, with go list.
     tools = ["go"],  # keep
 )

@@ -16,13 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// A document holding an element this build does not know was written by a newer build while two
-// builds serve one database. Every route that starts from it - the reads, an edit (what `dispatch
-// doc-edit` calls) and a named version - answers 409 DOC_NEWER_CONTENT with one message, whether a
-// room holds the document or only the store does. The message says to try again in one minute and
-// not to replace or rebuild the document, and an upload over the document is refused, so the
-// element stays. Each refusal writes one WARN line, which names the elements the document holds
-// and carries nothing of the error (requireNewerContentWarnings).
 // If this test fails because it is brittle, delete it.
 func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
 	t.Parallel()
@@ -127,8 +120,6 @@ func requireNewerContentWarnings(t *testing.T, logs *logtest.Recorder, least int
 	}
 }
 
-// A stored unknown enum value is quoted to the caller but named by its attribute in logs.
-//
 //nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone(t *testing.T) {
 	const address = "person-7@example.com"
@@ -181,9 +172,6 @@ func TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone(t *testing.T
 	}
 }
 
-// The test hook POST /api/v1/artifacts/{id}/_test/newer-content gives a browser test a document
-// holding newer content: after it, the document answers 409 DOC_NEWER_CONTENT naming the element.
-// Without DISPATCH_TEST_HOOKS the route is not mounted, and the document is unchanged.
 func TestTheNewerContentHookWritesAnElementThisBuildDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{testHooks: false})

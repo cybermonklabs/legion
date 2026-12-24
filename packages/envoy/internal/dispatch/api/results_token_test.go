@@ -1,12 +1,4 @@
-// results_token_test.go holds Dispatch to its results list: a results token - one the secrets
-// broker minted from a result entry for one CI run, the scope results alone beside the project
-// scope results, a person, one project and the run - reaches the routes whose declarations state
-// ResultsScope and the caller-introspection routes. Every other row of the table, every other
-// /api/v2 row among them, GET /ws/live and GET /ws/doc/{room} answer it 403 RESULTS_ONLY_TOKEN
-// before the route's handler, before the sign-in check and before its Idempotency-Key is read
 // (refuseLimitedToken). The walks send the read-only walks' probes (readOnlyWalkToken.probe) with
-// this token and this list (limitedToken); the read-only token is held to the read class instead
-// (read_only_token_test.go).
 package api
 
 import (
@@ -35,6 +27,7 @@ func resultsOnlyToken(jkt, project string) ciphertoken.Introspection {
 			RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
 		},
 		ExpiresAt:  time.Now().Add(time.Hour).Unix(),
+		ValidFor:   new(int64(8)),
 		ClientID:   ciphertoken.ExchangeClientID,
 		Thumbprint: jkt,
 	}
@@ -128,15 +121,25 @@ func walkEveryChainWith(t *testing.T, token limitedToken) {
 		walked++
 	}
 
-	socketOpened := 0
-	live := rig.served.liveSocketHandler(func(http.ResponseWriter, *http.Request) { socketOpened++ })
-	response := httptest.NewRecorder()
-	live.ServeHTTP(response, caller.presenting(t, http.MethodGet, liveSocketPattern, presented, nil))
-	if socketOpened != 0 {
-		t.Errorf("GET %s opened the socket %d times for %s, want none", liveSocketPattern, socketOpened, token.kind)
-	}
-	if why := notTheGatesRefusal(response, token.refusal, ""); why != "" {
-		t.Errorf("GET %s %s for %s, want 403 %s", liveSocketPattern, why, token.kind, token.refusal)
+	room := "/ws/doc/00000000-0000-0000-0000-000000000001"
+	for _, socket := range []struct {
+		path  string
+		chain func(http.HandlerFunc) http.Handler
+	}{
+		{liveSocketPattern, rig.served.liveSocketHandler},
+		{room, func(serve http.HandlerFunc) http.Handler {
+			return rig.served.documentSocketHandler(socketStandIn(serve))
+		}},
+	} {
+		socketOpened := 0
+		response := httptest.NewRecorder()
+		socket.chain(func(http.ResponseWriter, *http.Request) { socketOpened++ }).ServeHTTP(response, caller.presenting(t, http.MethodGet, socket.path, presented, nil))
+		if socketOpened != 0 {
+			t.Errorf("GET %s opened the socket %d times for %s, want none", socket.path, socketOpened, token.kind)
+		}
+		if why := notTheGatesRefusal(response, token.refusal, ""); why != "" {
+			t.Errorf("GET %s %s for %s, want 403 %s", socket.path, why, token.kind, token.refusal)
+		}
 	}
 
 	if mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2); walked == 0 || walked != mounted {
@@ -193,17 +196,12 @@ func walkTheMountedServerWith(t *testing.T, token limitedToken) {
 	t.Logf("walked %d rows of the mounted table (test hooks in), GET %s and GET /ws/doc/{room} with %s", walked, liveSocketPattern, token.kind)
 }
 
-// TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler: a results token
-// reaches the handler of the results write and of the caller-introspection routes, and no socket.
 // If this test fails because it is brittle, delete it.
 func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	walkEveryChainWith(t, resultsLimitedToken())
 }
 
-// TestTheMountedServerServesAResultsTokenOnTheResultsListAlone: the mounted server answers a
-// results token 403 RESULTS_ONLY_TOKEN on every row but the listed one and the caller-introspection
-// routes, whose handlers answer it.
 func TestTheMountedServerServesAResultsTokenOnTheResultsListAlone(t *testing.T) {
 	t.Parallel()
 	walkTheMountedServerWith(t, resultsLimitedToken())

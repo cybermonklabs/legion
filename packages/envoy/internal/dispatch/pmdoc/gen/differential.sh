@@ -1,42 +1,4 @@
 #!/usr/bin/env bash
-# The pmdoc differential: one corpus read at two revisions, each rendering read back by Go and by
-# the browser editor's engine, and the head judged against the base (differential_test.go).
-#
-#   bash differential.sh --base <rev> [--head <rev>] [--corpus <file.jsonl|dir>]... [--out <dir>] [--rendering-reported]
-#   CI_COMPARISON_KIND=none bash differential.sh [--head <rev>] [--corpus <file.jsonl|dir>]... [--out <dir>] [--rendering-reported]
-#   bash differential.sh --base-build <dir> --head-test <binary> [--corpus <file.jsonl|dir>]... [--out <dir>] [--rendering-reported]
-#
-# --base and --head are git revisions of this repository (a jj commit id is one); --head defaults
-# to the working tree. The in-repo corpus (testdata/corpus/*.md and testdata/corpus-display/*.md)
-# is always read; each --corpus adds a JSONL file of {"id", "md"} lines, or every *.jsonl in a
-# directory, ids prefixed with the file's name. It prints the counts and exits non-zero when
-# any GATE count is above zero. With --rendering-reported, churn, engine-tree churn and lost
-# fixed points are REPORTED instead of gating. Every flagged document is in <out>/report.jsonl.
-#
-# The third form is //packages/envoy/internal/dispatch/pmdoc/gen:differential's, which reads no git
-# and builds nothing: Bazel built pmdoc's test binary at each side (differential.bzl). --head-test
-# is the head's. --base-build is the base's build directory: its `state` is the change base's
-# (bazel/change_base.bzl), and under base its `pmdoc.test` is the base's binary; under none the run
-# has the no-base fact, as CI_COMPARISON_KIND=none gives it; under unset, which names no base, the
-# script exits 2.
-#
-# Two of its gates are not base-against-head: the cross-reader gates, which hold Go's display read
-# (ReadForDisplay) against the browser's engines over the head alone. The display read does not
-# exist at every revision, and this script copies only differential_test.go into the base
-# revision, so the base has nothing to compare; and the question those two gates answer is not
-# whether the head moved but whether Go and the browser read one text the same way, which is what
-# the display read is for. The read-only engine reads what DisplayLatest must read
-# (engine-readonly.jsonl), and the editing engine what DisplayVersion must.
-#
-# With the no-base fact CI_COMPARISON_KIND=none the script archives and builds
-# no base revision and dumps the head alone; the comparison (PMDOC_DIFF_NO_BASE=1) runs the gates
-# that read the head alone, the head's panics, the engine readings Go's schema refuses and the two
-# cross-reader gates, and names each base-against-head gate as having no base, judging nothing
-# there. Each refusal of the fact, and of a third form that cannot run, exits 2 before the script
-# reads the corpus or builds anything (differential.test.sh).
-#
-# The first two forms need go, bun and jq, and `bun install` run in the repository; the third,
-# bun, jq and that install.
 set -euo pipefail
 
 gen=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -99,7 +61,6 @@ if [ -n "${CI_COMPARISON_KIND+set}" ]; then
   no_base=1
 fi
 [ -n "$base" ] || [ "$no_base" = 1 ] || [ "$built" = 1 ] || { echo "differential.sh: --base <rev> is required" >&2; exit 2; }
-# git names a revision of the repository, which the third form does not read.
 if [ "$built" = 0 ]; then
   repo=$(git -C "$gen" rev-parse --show-toplevel)
 fi
@@ -126,14 +87,7 @@ for path in "${corpora[@]}"; do
 done
 echo "corpus: $(wc -l < "$corpus") documents in $out" >&2
 
-# One test binary per revision. The head is built whole, from the working tree or from the
-# revision --head names, since it is the binary that judges. The base is built with its own
-# revision of everything but the reading, which is the head's copy (differential_test.go), and
-# with no judgment at all: it runs the dump alone, and a judgment of its own
-# (differential_gate_test.go, once a base carries this commit) would compile against the head's
-# reading and break the base build the first time that reading changes. The third form's binaries
-# are built so by Bazel (differential.bzl), and copied here.
-build() { # <name> <rev or empty for the working tree> <"drop-judgment" to build it without one>
+build() {
   local tree=$pmdoc
   if [ -n "$2" ]; then
     local root=$out/$1-tree
@@ -175,8 +129,6 @@ engineRead() {
 }
 
 engineRead "$corpus" "$out/engine.jsonl" md
-# The third pass: the same corpus through the read-only engine, which is what a reader is shown
-# and what the head's display read is held to (the cross-reader gate, above).
 engineRead "$corpus" "$out/engine-readonly.jsonl" md --read-only
 pids=() logs=()
 for side in "${sides[@]}"; do
@@ -192,9 +144,6 @@ for side in "${sides[@]}"; do
   pids+=($!)
 done
 waitAll "${pids[@]}"
-# The comparison is the whole point of the run, and a head binary that holds no judgment runs no
-# test here and still exits 0 (`testing: warning: no tests to run`), so the driver reads its
-# output: no gate line is a failure, whatever the test binary's status.
 compare=0
 if [ "$no_base" = 1 ]; then
   comparison=(-u PMDOC_DIFF_BASE -u PMDOC_DIFF_BASE_ENGINE PMDOC_DIFF_NO_BASE=1)

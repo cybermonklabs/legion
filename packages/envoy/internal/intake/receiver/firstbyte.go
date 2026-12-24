@@ -45,7 +45,6 @@ const requestLineCap = 256
 
 var answerLines = [][]byte{[]byte("HTTP/1.1 "), []byte("HTTP/1.0 ")}
 
-// CloseWrite preserves net/http's half-close when a refusal leaves an upload unread.
 func (c *requestConnection) CloseWrite() error {
 	if conn, ok := c.Conn.(interface{ CloseWrite() error }); ok {
 		return conn.CloseWrite()

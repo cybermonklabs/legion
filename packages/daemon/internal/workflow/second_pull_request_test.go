@@ -81,8 +81,6 @@ func mergeOf(t *testing.T, pool *pgxpool.Pool, key string) *record.PullRequest {
 	return merge
 }
 
-// A second pull request from an issue's branch replaces none (dispatch://INFRA-5910 D1), replaying
-// INFRA-1276 on 2026-11-16 in a neutral repository.
 func TestASecondPullRequestFromTheBranchReplacesNone(t *testing.T) {
 	t.Parallel()
 	draft := fmt.Sprintf("%s#%d", replayRepo, 3955)
@@ -180,15 +178,6 @@ func TestASecondPullRequestFromTheBranchReplacesNone(t *testing.T) {
 	})
 }
 
-// Replays OSSV-1034 (Verification v16 c-keyed 3rd test) in neutral names: pull request #4582 opens
-// on legion/LEGION-1034 onto main, #4585 opens from the same branch onto
-// scratch/LEGION-1034-c-mergebase and closes with no merge, and then the implementer completes
-// implementing at the head of #4582. The issue moves to the next step of its task (testing), and
-// the daemon sends no pull-request-missing notice.
-//
-// The fault it catches is keying pull_requests by (issue, branch), under which #4585 replaced
-// #4582 and its close left the issue holding only the closed row, stranding the implementer's
-// completion in implementing.
 func TestTheImplementersCompletionReadsTheOpenPullRequestOfItsBranch(t *testing.T) {
 	t.Parallel()
 	const (

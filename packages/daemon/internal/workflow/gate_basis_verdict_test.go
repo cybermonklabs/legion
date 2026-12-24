@@ -11,38 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The verdict on a seed's read (judgeBasisRead) asks the ancestor's leave of R1's first condition
-// where nothing else the read shows decides. An approval of the version that names nobody, which
-// only a Dispatch that records no reviewer gives, decides nothing: on an ancestor that has left, as
-// the read or the daemon's own store shows it, the wait ends with the leave's words, and on one
-// still meeting the condition nothing changes. A request no longer open with no approval of the
-// version ends the wait by whoever closed it, as the seed's read of the close names them, and on
-// an ancestor that has left the end names the leave and then that close. The closer is the end's
-// actor; a close that names no actor is named as Someone Dispatch does not name, and its end has no
-// actor. A read of a closed request that carries no read of its close is no read the seed makes,
-// and an error.
-//
-// Only a person's approval, or Dispatch's carry of one, opens the step: an approval of the basis
-// version by a session, by an App (`github_app`) or of kind `plan_review` decides nothing either,
-// so with the ancestor at work it neither opens nor ends the step, with a verdict that says why,
-// and with the ancestor done the leave alone ends the wait. A person's approval of the basis
-// version opens the step, and a person's changes request of it ends the wait as it does today.
-//
-// A carry (carries_version, the version the person approved however many carries stand between)
-// opens a step that waits on version N where Dispatch carried the person's approval onto N: a
-// person's carry at a version above N whose carries_version is N opens it with no reviews read;
-// one whose carries_version O is below N opens it only where the person's newest approved review
-// of N, older than the carry in Dispatch's list (newest first, its head the read's carry itself),
-// is a carry of O by the same person and of kind `person`; a carries_version above N, no review of
-// N, the person's own approval of N, another person's carry onto N, a plan review onto N and a
-// carry of another approval onto N each end the wait as a newer version. A carry that skips a
-// version (a restore, carries_version 1 at version 3) opens only the versions it was carried onto.
-// A carry of a session's approval or of a plan review is no person's and opens nothing; a carry of
-// a person's approval of N opens only where that approval would, so the ancestor's leave ends the
-// wait first; and in hash mode a carry that Dispatch reports standing below the latest version
-// opens the step, one whose digest Dispatch owes decides nothing, and a session's approval of the
-// basis version that Dispatch reports standing at a newer latest version is no person's, so the
-// newer version ends the wait.
 func TestTheVerdictAsksTheAncestorsLeaveWhereNothingElseDecides(t *testing.T) {
 	t.Parallel()
 	nobody := dispatch.Approval{IssueKey: basisAncestor, State: "approved", LatestVersion: 4, Version: new(4), At: basisApprovedAt.Add(24 * time.Hour), Seq: 60}

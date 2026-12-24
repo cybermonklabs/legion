@@ -251,9 +251,6 @@ func fieldRowBuildSessionGroup(t *testing.T, env *identifierCaseEnv, entry ident
 		kept := "ses-kept-" + tag
 		groupID = fieldRowCreateSessionGroup(t, env.Stack, "grp-edit-"+tag, []string{kept})
 		if entry.Field == "remove[]" && trimmed != "" {
-			// Enforcement refuses a group create whose member holds a lone CR, as the interior
-			// form's does, so each form's member is written in storage: a legacy row as the warning
-			// release stored it.
 			fieldRowSeedFollowerSQL(t, env.Stack, "session-group", groupID, trimmed)
 		}
 		path = basePath + "/" + groupID
@@ -362,9 +359,6 @@ func fieldRowBuildDeploy(t *testing.T, env *identifierCaseEnv, entry identifierI
 				fieldRowGitHubRepo, prog, sent)
 		}
 	}
-	// A new deploy owes the deploy.recorded events a worker appends after the answer, so B marks
-	// the answer's audience unknown (partialWriteRecipients, api/results_deploys.go:177-179 at
-	// d00d0711); each form's program is its own, so its deploy is new.
 	req.RecipientSeeds = &identifierRecipientSeeds{Unknown: true, Actor: identifierSelectActor{Kind: "user", ID: idRefPersonEmail}}
 	return req
 }
@@ -420,13 +414,8 @@ func fieldRowBuildDeliverySettings(t *testing.T, env *identifierCaseEnv, entry i
 	return req
 }
 
-// fieldRowDeliverySettingsTimes are the time columns of the delivery_settings row its answer
-// carries.
 var fieldRowDeliverySettingsTimes = []string{"updated_at", "last_event_at", "last_reconcile_at"}
 
-// fieldRowDeliverySettingsHook is the exchange hook of the delivery settings case keyed seq: it
-// reads each time of the one delivery_settings row, which every form of the stack rewrites, by
-// table.column.
 func fieldRowDeliverySettingsHook(seq int64) identifierExchangeHook {
 	return identifierExchangeHook{Key: strconv.FormatInt(seq, 10), Read: func(ctx context.Context, at identifierExchangePoint) (any, error) {
 		held := make([]*time.Time, len(fieldRowDeliverySettingsTimes))
@@ -492,13 +481,6 @@ func fieldRowBuildBroadcast(t *testing.T, env *identifierCaseEnv, entry identifi
 			fieldRowAssertWarningRowExists(t, stack, `SELECT COUNT(*) FROM broadcasts WHERE id = $1::uuid`, out.ID)
 		}
 	}
-	// The live session is the one recipient a session store read finds; the form's value names
-	// no session, so the broadcast excludes it (resolveBroadcastTargets, api/broadcasts.go:260-278
-	// at d00d0711). B answers once the message is committed, with no wait for its delivery, which the
-	// relay makes after the commit (:149-156 and :370-381 at B d00d0711; the attempt is written
-	// pending, :361-362 at B), so the answer names the one
-	// message.created, a targeted message with no owner, and that attempt, of the message the write
-	// minted, which B's answer names.
 	live := liveSession
 	req.RecipientSeeds = &identifierRecipientSeeds{
 		Events:        []identifierSelectEvent{{Kind: "message.created", Targeted: true}},
@@ -509,8 +491,6 @@ func fieldRowBuildBroadcast(t *testing.T, env *identifierCaseEnv, entry identifi
 	return req
 }
 
-// fieldRowBindBroadcastAfterComparison binds a broadcast's two answers once each side's deliveries
-// have left pending, then the envelope of each delivery (fieldRowBindBroadcastEnvelopes).
 func fieldRowBindBroadcastAfterComparison(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 	t.Helper()
 	var l, r struct {
@@ -535,8 +515,6 @@ type fieldRowBroadcastMessage struct {
 	envelopes  map[int]string
 }
 
-// fieldRowBroadcastMessages reads the messages broadcastID sent, in their broadcast position, each
-// with the envelope id of every delivery attempt the listener answered one for.
 func fieldRowBroadcastMessages(t testing.TB, stack *identifierRoleStack, broadcastID string) []fieldRowBroadcastMessage {
 	t.Helper()
 	rows, err := stack.Pool.Query(context.Background(), `
@@ -569,9 +547,6 @@ func fieldRowBroadcastMessages(t testing.TB, stack *identifierRoleStack, broadca
 	return out
 }
 
-// fieldRowBindBroadcastEnvelopes binds the envelope id of each delivery the two broadcasts made,
-// which the listener also publishes the message under as its event_id, to its counterpart: the
-// messages pair by broadcast position where they name one target, and their deliveries by attempt.
 func fieldRowBindBroadcastEnvelopes(t testing.TB, leftStack, rightStack *identifierRoleStack, leftID, rightID string, binder *identifierIDBinder) {
 	t.Helper()
 	lMsgs := fieldRowBroadcastMessages(t, leftStack, leftID)
@@ -727,8 +702,6 @@ func fieldRowBuildInterrupt(t *testing.T, env *identifierCaseEnv, entry identifi
 			}
 		}
 	}
-	// The stop reaches the session as an agent stream frame with no event, so B marks the answer's
-	// audience unknown (partialWriteRecipients, api/agent_interrupts.go:137 at d00d0711).
 	req.RecipientSeeds = &identifierRecipientSeeds{Unknown: true, Actor: identifierSelectActor{Kind: "user", ID: idRefPersonEmail}}
 	return req
 }
@@ -787,11 +760,6 @@ func fieldRowBuildDesignGates(t *testing.T, env *identifierCaseEnv, entry identi
 	return req
 }
 
-// fieldRowBindDesignGatePublishAfterComparison is fieldRowBindIssueAfterComparison for a design gate
-// publish, whose answer carries the published_at of the publication row its own transaction writes,
-// that row's clock_timestamp() (writeDesignGates, api/issue_design_gates.go:202 at B d00d0711, :204
-// at H). Each side's value binds to its own row of the issue its own answer names, read on its own
-// database, and to its own window; W writes no such row and answers no such member.
 func fieldRowBindDesignGatePublishAfterComparison(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 	t.Helper()
 	fieldRowBindIssueAfterComparison(t, built, leftStack, rightStack, leftAns, rightAns, binder)
@@ -808,8 +776,6 @@ func fieldRowBindDesignGatePublishAfterComparison(t testing.TB, built *identifie
 	}
 }
 
-// fieldRowDesignGatePublishedAt is the published_at of stack's own publication row of the issue ans
-// names, and false for an answer that carries no published_at.
 func fieldRowDesignGatePublishedAt(t testing.TB, stack *identifierRoleStack, ans httpAnswer) (time.Time, bool) {
 	t.Helper()
 	var answer struct {
@@ -833,7 +799,6 @@ func fieldRowBuildProjectController(t *testing.T, env *identifierCaseEnv, entry 
 	project := fieldRowIsolatedProject(t, env.Stack, entry.ID, form, env.Seq)
 	path := fmt.Sprintf("/api/v%d/projects/%s/controller", entry.Version, project)
 	rev := fieldRowNextControllerRev(env.Stack, project)
-	// A status_session goes with session null, so it alone names the controller.
 	body := map[string]any{"session": sent, "revision": rev}
 	if entry.Field == "status_session" {
 		body["session"], body["status_session"] = nil, sent
@@ -920,8 +885,6 @@ func fieldRowBuildResultScreenshots(t *testing.T, env *identifierCaseEnv, entry 
 		AfterComparison:      fieldRowBindDynamicResponse,
 	}
 	if entry.Branch == "recording" && slices.ContainsFunc(entry.Compat, func(c identifierInventoryCompat) bool { return c.Form == form }) {
-		// The refusal names the screenshot through lonecr.Diagnostic (api/results.go), which writes
-		// LoneCRWords for a value that holds a lone carriage return.
 		req.R4Permissions = append(req.R4Permissions, identifierR4TransformPermission("$.error", r4PermittedTransform{
 			RuleID: "R4/whole-identifier", Kind: r4TransformWholeIdentifier, Slot: sent, Quoted: true,
 		}))
@@ -1125,9 +1088,6 @@ func TestFieldRowSingletonTimesBindTheirOwnRequestsRead(t *testing.T) {
 		}
 		return append(b, '\n')
 	}
-	// compare binds the two answers from the reads each stack holds for the case. Each stack also
-	// holds what a later form left in the row, under that form's own key, which a read when the
-	// comparison runs would find.
 	compare := func(t *testing.T, lReads, rReads []identifierExchangeRead) identifierComparisonResult {
 		t.Helper()
 		lStack, rStack := &identifierRoleStack{Role: "W"}, &identifierRoleStack{Role: "B"}
@@ -1187,8 +1147,6 @@ func TestFieldRowDesignGatePublishedAtBindsItsOwnPublication(t *testing.T) {
 	start := time.Date(2026, 12, 20, 6, 8, 50, 0, time.UTC)
 	lWin := identifierTimeWindow{Start: start, End: start.Add(200 * time.Millisecond)}
 	rWin := identifierTimeWindow{Start: start.Add(-8 * time.Second), End: start.Add(-8*time.Second + 200*time.Millisecond)}
-	// Go writes the left time with five digits of fraction and the right with six, so the two bodies
-	// differ in length by the time's text alone.
 	lAt, rAt := lWin.Start.Add(102290*time.Microsecond), rWin.Start.Add(103514*time.Microsecond)
 	type side struct {
 		stack *identifierRoleStack

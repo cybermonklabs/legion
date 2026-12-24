@@ -507,9 +507,6 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 	})
 }
 
-// logLineTexts are the forms of a failed build's log line that a member's departure can carry,
-// each with the text EndStaging stores of it: gitHubTexts' forms, and a line whose 500-byte cut
-// (bazel-cache's logLine, which trims a line before it cuts it) ends in a lone carriage return.
 func logLineTexts() []gitHubText {
 	cut := strings.Repeat("a", 499)
 	return append(gitHubTexts(http.StatusMethodNotAllowed), gitHubText{"lone CR at the end of the cut", cut + "\r", cut + "\n"})
@@ -534,8 +531,6 @@ func TestMergeBotStagingStoresEachLoneCRInAFailedBuildsLogLineAsALineFeed(t *tes
 				t.Fatal(err)
 			}
 			r, d := pushStagingRig(t)
-			// With no teller the step tells nothing, so UntoldLeft reads the departure as the
-			// comment's tell would.
 			r.b.Teller = nil
 			d.ended = map[int64]string{100: "failure"}
 			r.g.jobs[100] = pushRedJobs()

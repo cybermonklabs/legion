@@ -18,11 +18,6 @@ func (h *harness) readyForUpdate(body claim.ReadyForUpdateRequest) *httptest.Res
 	return h.request(http.MethodPost, "/legion/v1/claims/ready-for-update", body, nil)
 }
 
-// The answer to the update round's ask travels the whole route: a worker in an open round
-// answers that round and is acknowledged, the same answer naming any other round is refused 409
-// with the sentence the agent reads, and an answer carrying no round at all is refused 400 before
-// any claim is touched. The refusal is the one the machine makes (supervise.ErrForeignUpdateRound),
-// rendered by claimFailure as every claim refusal is.
 func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -77,18 +72,6 @@ func TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother(t *testing.T) {
 	}
 }
 
-// A worker that answers a plugin update round after this release's boot has taken its claim out
-// of it is refused, and nothing of the answer is recorded (dispatch://INFRA-2712 R5). The boot
-// ends every plugin round an earlier daemon left, over every claim, because nothing of this
-// release carries such a round and one left standing holds the claim's next task behind it for
-// ever (internal/daemon's endPluginRounds). A turn that was in flight across the restart still
-// holds the round's task, and its `ready_for_update` arrives at a claim in no round at all.
-//
-// Nothing new refuses it: podUpdateSignalled already refuses an answer for a round its claim is
-// not in, and this is that case with the round removed rather than replaced. The worker reads a
-// 409 that says the daemon asks it for nothing now, and its claim is neither failed nor retired
-// for it — the answer is a request the claim's state did not allow, as every other refused
-// request of it is, and the next task the daemon sends is what the worker works.
 func TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

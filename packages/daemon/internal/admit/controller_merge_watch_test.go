@@ -97,9 +97,6 @@ func overdueMerges(t *testing.T, pool *pgxpool.Pool, admission *Admission) ([]re
 	return listed, reads
 }
 
-// The tick lists its overdue merges inside the fact's shared transaction, so the read of the pull
-// requests their runs name is one statement whatever the number of merges. Three merges are
-// overdue and a fourth, whose head moved inside the bound, is read and not listed.
 func TestTheTickReadsThePullRequestsOfEveryOverdueMergeInOneStatement(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -130,14 +127,6 @@ func TestTheTickReadsThePullRequestsOfEveryOverdueMergeInOneStatement(t *testing
 	}
 }
 
-// A task whose own pull request merged waits in merging while a pull request its issue links is
-// open (workflow's setHolds, at the take of the merge). When GitHub merges that link and neither
-// its closed nor its merge's push reaches the daemon, the tick names the link once its head has
-// not moved past the bound. The issue also links a merged pull request, an open one whose head
-// moved inside the bound, a fork's refused link with an open row and one whose read is owed, and
-// holds an open row it does not link: none of them is a recorded open pull request of its set the
-// merger can report. Another issue's overdue own pull request is the control that the list is
-// built.
 func TestTheTickNamesTheLinkedPullRequestThatStillHoldsAMergedTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
-// storedRefusalTemplate is one row of the refusal templates that print an identifier, as the
-// warning build or the main this head is based on wrote it: the code and the mounted routes
-// ("<method> <pattern>") that answer it, and its text, whose slots holds one letter for each
-// identifier capture of pattern. greedy is pattern with each raw identifier slot as long as it can
-// be, so that a message the two read differently has slot boundaries that the text alone cannot
-// fix.
 type storedRefusalTemplate struct {
 	code    string
 	routes  *regexp.Regexp
@@ -32,11 +26,6 @@ type storedRefusalTemplate struct {
 
 const storedQuotedString = `"(?:[^"\\]|\\.)*"`
 
-// storedRefusal compiles format, a template written with Go's verbs, where an upper-case verb is
-// an identifier slot: %S a raw value, %Q a %q value, %L a list of "<slug> (<name>)" labels and %A
-// a list of "session <id> on <issue>" architects. Of the other verbs, %q is a quoted value, %d a
-// number, %w a value with no space, and %s any text that holds no carriage return, so that a CR
-// the message holds can only be read as part of an identifier slot.
 func storedRefusal(code, routes, format string) storedRefusalTemplate {
 	var lazy, greedy, slots strings.Builder
 	lazy.WriteString("(?s)^")
@@ -186,8 +175,6 @@ var (
 	storedBroadcastRoute = regexp.MustCompile(`^POST /api/v[12]/broadcasts$`)
 )
 
-// show is message with each identifier slot that holds a lone carriage return shown as
-// lonecr.LoneCRWords, and whether message is this template's at all.
 func (t storedRefusalTemplate) show(message string) (string, bool) {
 	at := t.pattern.FindStringSubmatchIndex(message)
 	if at == nil {
@@ -246,9 +233,6 @@ type storedSlotChange struct {
 	value      string
 }
 
-// storedIdentifierList is text, items joined by separator, with each item read by the first of
-// templates that reads it. An item none reads is one that an identifier holding separator split,
-// so the whole list is shown as lonecr.LoneCRWords.
 func storedIdentifierList(text, separator string, templates ...storedRefusalTemplate) string {
 	if !lonecr.HoldsALoneCR(text) {
 		return text
@@ -269,10 +253,6 @@ func storedIdentifierList(text, separator string, templates ...storedRefusalTemp
 	return strings.Join(items, separator)
 }
 
-// replayedRefusal is body, a 4xx answer a key stored, as a repeat of the request is answered it:
-// each identifier that holds a lone carriage return in a refusal template that prints one, for
-// the route the request reached, shown as lonecr.LoneCRWords, and every other byte as stored. The
-// stored row itself is never rewritten.
 func replayedRefusal(r *http.Request, status int, body []byte) []byte {
 	if status < http.StatusBadRequest || status >= http.StatusInternalServerError || !bytes.Contains(body, []byte(`\r`)) {
 		return body
@@ -323,9 +303,6 @@ func replayedRefusal(r *http.Request, status int, body []byte) []byte {
 	return replacedJSONStrings(body, map[string]string{"error": shown})
 }
 
-// storedClaimHolder is message, a claim refusal, with the holder's id located from the stored
-// claim (claimHolder's "<kind> <id>" opening it, and the id a human's refusal asks to release it)
-// shown as lonecr.LoneCRWords. A title the message prints after the id stays as stored.
 func storedClaimHolder(code, message string, claim *model.IssueClaim) string {
 	if claim == nil || !lonecr.HoldsALoneCR(claim.Actor.ID) {
 		return message
@@ -347,9 +324,6 @@ func storedClaimHolder(code, message string, claim *model.IssueClaim) string {
 	return claim.Actor.Kind + " " + lonecr.LoneCRWords + rest
 }
 
-// storedApprovalQuestion is message, an APPROVAL_WAITS_ON_HUMAN refusal, with its whole quoted
-// question shown as loneCRApprovalQuestionWords where the question holds a lone carriage return.
-// A question that does not decode takes them where an unescaped \r that no \n follows is in it.
 func storedApprovalQuestion(message string) string {
 	const head = "the approval request already waits on the human, asking "
 	const tail = ", and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary"
@@ -379,8 +353,6 @@ func storedApprovalQuestion(message string) string {
 	return message
 }
 
-// replayedSpecForm is body, a stored SPEC_FORM refusal, as specFormWithoutLoneCRNames shows it,
-// each changed string written in its stored place and every other byte as stored.
 func replayedSpecForm(body []byte) []byte {
 	var stored specFormError
 	if json.Unmarshal(body, &stored) != nil {
@@ -423,13 +395,6 @@ var (
 	specFormDefinitions = []string{" already defines this term. ", " defines this term. This line has the form of a definition, "}
 )
 
-// specFormWithoutLoneCRNames is body, a SPEC_FORM refusal, with each document name it prints shown
-// as lonecr.LoneCRWords where the name holds a lone carriage return: a finding's document; the
-// name its where holds before " version <n>[ of <issue>]"; the node of a finding of a version the
-// parser refuses, which is that document's name; the place a second definition's detail names; and
-// those names in each finding's line of error, refusal and changes_reason, in the command that
-// lists the findings past the first ones and in each note of a version Dispatch cannot read. Free
-// text, an excerpt, a text's node or a parser's error, stays as it is.
 func specFormWithoutLoneCRNames(body specFormError) specFormError {
 	texts := []*string{&body.Error, &body.Refusal, &body.ChangesReason}
 	cloned := false
@@ -467,8 +432,6 @@ func specFormWithoutLoneCRNames(body specFormError) specFormError {
 	return body
 }
 
-// specFormLine is the line a refusal's words write for finding, which specform writes only as a
-// line of a listing.
 func specFormLine(finding specform.Finding) string {
 	return specform.Listing("", 0, false, []specform.Finding{finding}, 1)[0]
 }
@@ -497,9 +460,6 @@ func specFormNameShown(pattern *regexp.Regexp, text string) string {
 	return out.String()
 }
 
-// replacedJSONStrings is body with the string at each path of values ("error",
-// "findings/0/document") written as its value there, and every other byte as stored: its members'
-// order, its spacing and its last newline. A value is written as WriteJSON writes one.
 func replacedJSONStrings(body []byte, values map[string]string) []byte {
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	var out []byte

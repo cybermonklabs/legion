@@ -14,17 +14,8 @@ import (
 	"unicode/utf8"
 )
 
-// The entries of the W-to-B list for main's tip 298a7f84cee49e726c8f0e7f85faaa7d3b083517 (B''),
-// WB-67, WB-68 and WB-71 to WB-75. Each cite "at 298a7f84" is a line of that commit.
-
-// ---- WB-67: B'' records each GitHub rate limit's shared end, its write count and its revision ----
-
-// wtobWB67Columns are the columns c5102ba74b (#12170) adds to github_rate_limits, which W's lacks
-// (store/migrations/20261222194400_github_rate_limits_shared_until.up.sql at d00d0711).
 var wtobWB67Columns = []string{"shared_until", "shared_until_writes", "revision"}
 
-// wtobWB67Row takes WB-67's columns out of B's images of a github_rate_limits row of a window,
-// where W's images lack them, held to wtobWB67Write.
 func wtobWB67Row(left, right any) (any, any, bool, error) {
 	l, lok := left.(map[string]any)
 	r, rok := right.(map[string]any)
@@ -53,14 +44,6 @@ func wtobWB67Row(left, right any) (any, any, bool, error) {
 	return left, o, false, nil
 }
 
-// wtobWB67Write holds B's images of a github_rate_limits row to Record, which writes a limit a REST
-// call meets that is not a primary one (githubapp/ratelimit/ratelimit.go:281-288 at d00d0711), and
-// to the trigger that gives every write a new revision from the table's sequence
-// (github_rate_limits_write, in the migration). A row the window inserted holds no shared_until, one
-// write and a positive revision. A row it updated holds one write more than before, the window's
-// one Record, and a revision above its before's; its shared_until is the later of the before's
-// shared end (its shared_until, or its until where it had none) and the limit's end, which is the
-// after until where that moved, and the after until where the row had no shared end before.
 func wtobWB67Write(before, after map[string]any) error {
 	for _, image := range []map[string]any{before, after} {
 		for _, column := range wtobWB67Columns {
@@ -124,7 +107,6 @@ func wtobWB67Write(before, after map[string]any) error {
 	return nil
 }
 
-// wtobWB67Stamped is whether rows hold a row whose images carry one of WB-67's columns.
 func wtobWB67Stamped(rows []r4TableRow) bool {
 	return slices.ContainsFunc(rows, func(row r4TableRow) bool {
 		for _, name := range []string{"before", "after"} {
@@ -137,7 +119,6 @@ func wtobWB67Stamped(rows []r4TableRow) bool {
 	})
 }
 
-// wtobWB67Answer permits B's columns of WB-67 in a window's github_rate_limits rows (wtobWB67Row).
 func wtobWB67Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if _, b, ok := wtobFxObserved(c); ok && wtobWB67Stamped(b.Tables["github_rate_limits"]) {
 		out.Paths = append(out.Paths, wtobFxPath("WB-67", "table:github_rate_limits[*]", wtobWB67Row))
@@ -145,7 +126,6 @@ func wtobWB67Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB67Observation permits the same in an R4 observation's own github_rate_limits rows.
 func wtobWB67Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	if wtobWB67Stamped(c.B.Tables["github_rate_limits"]) {
 		out.Paths = append(out.Paths, wtobFxPath("WB-67", "table:github_rate_limits[*]", wtobWB67Row))
@@ -153,10 +133,6 @@ func wtobWB67Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return nil
 }
 
-// ---- WB-68: B'' token answers carry projects ----
-
-// wtobWB68Mint is the projects a mint's body names, sorted and each once, as tokenProjects gives
-// them to the token, and [] for a body that names none (api/agent_tokens.go:438-442 at d00d0711).
 func wtobWB68Mint(c *identifierWToBCase) []any {
 	var body struct {
 		Projects []string `json:"projects"`
@@ -169,12 +145,6 @@ func wtobWB68Mint(c *identifierWToBCase) []any {
 	return out
 }
 
-// wtobWB68Body takes projects out of each token of B's agent-token answer, an object with a prefix,
-// where W's object at the same place lacks it: every token answer is a model.AgentToken, which
-// carries projects with no omitempty (model/model.go:476-486 at d00d0711), read from
-// agent_tokens.projects, and [] for a read-only token (agentTokenColumns, agentReadTokenColumns,
-// api/agent_tokens.go:38-39). The root of a mint's answer lists mint, the mint body's projects; every
-// other token lists none, since no mint of the case's names any.
 func wtobWB68Body(mint []any) func(left, right any) (any, any, bool, error) {
 	var strip func(l, r any, root bool) (any, error)
 	strip = func(l, r any, root bool) (any, error) {
@@ -236,10 +206,6 @@ func wtobWB68Body(mint []any) func(left, right any) (any, any, bool, error) {
 	}
 }
 
-// wtobWB68Answer permits B's projects in its agent-token answers (wtobWB68Body), on WB-55's routes:
-// in the answer, in a HEAD's paired GET, which carries the HEAD's tokens and which the comparison
-// compares under these rules (verifyPairedGETs), and in the answer a keyed write stored in its
-// key's row (wtobWB68Stored).
 func wtobWB68Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	answer := c.B
 	if strings.EqualFold(c.Request.Method, http.MethodHead) && answer.PairedGET != nil {
@@ -259,10 +225,6 @@ func wtobWB68Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB68Stored takes projects out of the token B's keyed agent-token write stored in its key's
-// row, {raw, json}, where W's stored token lacks it, held as the answer's is (wtobWB68Body): from
-// the JSON and from the raw bytes. settleRequestKey stores the answer the handler wrote
-// (api/request_keys.go:1171-1204 at d00d0711), the token with its projects.
 func wtobWB68Stored(mint []any) func(left, right any) (any, any, bool, error) {
 	body := wtobWB68Body(mint)
 	return func(left, right any) (any, any, bool, error) {
@@ -291,16 +253,8 @@ func wtobWB68Stored(mint []any) func(left, right any) (any, any, bool, error) {
 
 func wtobWB68Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-71: B'' records whether a role holder's publisher proved its session ----
-
-// wtobWB71Routes are the role-holder publications, each of which inserts its by-session rows with
-// its caller's proof (api/issue_role_holders.go:482-491 at d00d0711).
 var wtobWB71Routes = []string{"/api/v1/issues/{key}/role-holders", "/api/v2/issues/{key}/role-holder-set", "/api/v2/issues/{key}/role-holder-session-set"}
 
-// wtobWB71Proven is the daemon_proven a publication of c's request writes: writer.actor.Proven, true
-// for a broker token that proves the daemon's session legion-daemon:<project>, the one session that
-// publishes, and false for a credential that proves no session, as the shared agent token; ok is
-// false for any other credential, whose proof the entry does not state.
 func wtobWB71Proven(c *identifierWToBCase) (proven, ok bool) {
 	switch c.Request.Credential {
 	case credSharedAgent, credUnauthenticated:
@@ -311,9 +265,6 @@ func wtobWB71Proven(c *identifierWToBCase) (proven, ok bool) {
 	return false, false
 }
 
-// wtobWB71Image takes daemon_proven out of B's image of an issue_role_session_holders row, where W's
-// image lacks it, held to want: migration 20261222141800 adds the column (its :12 at d00d0711) and
-// the publication writes its caller's proof into each row it inserts.
 func wtobWB71Image(want bool) func(left, right any) (any, any, bool, error) {
 	return func(left, right any) (any, any, bool, error) {
 		l, lok := left.(map[string]any)
@@ -335,7 +286,6 @@ func wtobWB71Image(want bool) func(left, right any) (any, any, bool, error) {
 	}
 }
 
-// wtobWB71Answer permits B's daemon_proven on the role-holder publications' rows (wtobWB71Image).
 func wtobWB71Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	_, b, observed := wtobFxObserved(c)
 	if !observed || !identifierWToBRoute(c, http.MethodPut, wtobWB71Routes...) {
@@ -359,19 +309,8 @@ func wtobWB71Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB71Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-72: B'' records each release pass it completes at boot ----
-
-// wtobWB72Passes are the passes a step-off boot of 298a7f84 records a receipt of, under its release
-// build (readiness.PassVersionCountsFill, PassDecisionsPhase1, PassParentStatusRepair,
-// internal/dispatch/readiness/readiness.go:18-21; cmd/dispatch/release_passes.go:109-185).
 var wtobWB72Passes = []string{"version-counts-fill", "decisions-phase-1", "parent-status-repair"}
 
-// wtobWB72Rows judges B's release_pass_receipts rows of a window, a table W's schema lacks
-// (store/migrations/20261222175000_release_pass_receipts.up.sql:9-14 at d00d0711): each a receipt
-// RecordPassReceipt upserts at a boot (internal/dispatch/readiness/readiness.go:44-52), so only where
-// the window launched a process, under the build of B's own stack (its stamped commit,
-// cmd/dispatch/release_build.go:21-24), of one of the boot's passes, with completed_at inside the
-// window and, on a row the boot updated, only completed_at moved.
 func wtobWB72Rows(rows []r4TableRow, own string, launched int, window identifierTimeWindow) error {
 	if launched == 0 {
 		return errors.New("B's window holds release_pass_receipts rows, where it launched no process whose boot records one")
@@ -402,8 +341,6 @@ func wtobWB72Rows(rows []r4TableRow, own string, launched int, window identifier
 	return nil
 }
 
-// wtobWB72Answer takes B's release_pass_receipts out of a window whose boot recorded them
-// (wtobWB72Rows), where W's window holds no such table.
 func wtobWB72Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok || len(b.Tables["release_pass_receipts"]) == 0 {
@@ -422,17 +359,11 @@ func wtobWB72Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB72Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-73: B'''s listener names a role claim's grant time and holder epoch ----
-
-// identifierWToBRoleClaim is a side's envoy_roles record of one role, as WB-73 reads it: its
-// claimed_at, in milliseconds, and its holder epoch (identifierRoleClaimHolderEpoch).
 type identifierWToBRoleClaim struct {
 	ClaimedAt   int64
 	HolderEpoch uint64
 }
 
-// identifierRoleClaimOf reads a role claim record as B”'s listener reads it (store.RoleClaim,
-// internal/store/roles.go:28-42 at d00d0711).
 func identifierRoleClaimOf(raw []byte) (identifierWToBRoleClaim, error) {
 	var record struct {
 		ClaimedAt    int64  `json:"claimed_at"`
@@ -446,11 +377,6 @@ func identifierRoleClaimOf(raw []byte) (identifierWToBRoleClaim, error) {
 	return identifierWToBRoleClaim{ClaimedAt: record.ClaimedAt, HolderEpoch: identifierRoleClaimHolderEpoch(record.GrantID, record.BoundEpoch, record.BoundGrantID)}, nil
 }
 
-// identifierRoleClaimHolderEpoch is a claim's holder epoch (RoleClaim.HolderEpoch,
-// internal/store/roles.go:74-86; parseEpochGrantID and positiveDecimal, store/role_epoch.go:44-69
-// at d00d0711): the decimal prefix, with no leading zero and above 0, of a grant id of the form
-// <epoch>-<32 lower-case hex>; else the bound epoch while the grant id it was bound to is the
-// claim's; else 0.
 func identifierRoleClaimHolderEpoch(grantID string, bound uint64, boundGrantID string) uint64 {
 	prefix, random, found := strings.Cut(grantID, "-")
 	hex := found && len(random) == 32 && strings.Trim(random, "0123456789abcdef") == ""
@@ -463,14 +389,6 @@ func identifierRoleClaimHolderEpoch(grantID string, bound uint64, boundGrantID s
 	return 0
 }
 
-// wtobWB73Answer takes claimed_at and holder_epoch out of B's answer where the case names the
-// record of the answer's role on B (identifierWToBFixture.RoleClaims): B's listener writes both
-// into a lapsed holder's 404 (roleHolderRefusal, cmd/listener/role_holder.go:83-86;
-// listenerwire.RoleRefusal, listenerwire/listenerwire.go:659,664 at d00d0711), which the role read,
-// the publish and the role-marked send answer, and holder_epoch beside a granted claim's interest
-// record (roleSetResponse, cmd/listener/api.go:83-85,2189). W's answers have neither
-// (listenerwire.go:841-871 at 6cece6d2). Each member B carries must be its record's, omitted where
-// the record holds 0, as omitempty omits it; every other member stays compared.
 func wtobWB73Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	claim, named := c.Fixture.RoleClaims[c.Answer]
 	if !named {
@@ -519,13 +437,6 @@ func wtobWB73Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB73Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-74: B'' reports its CI intake on /metrics ----
-
-// wtobWB74Gauges are the CI intake's four gauges with no labels, which every scrape of a 298a7f84
-// process with NATS carries from its start (delivery/ci_event_intake.go:39-51,77-88,
-// ci_event_intake_tuning.go:58-90, internal/metrics/metrics.go:416-422 at d00d0711), each with the
-// values a quiet intake gives it: no message held, none pending, none waiting, and bound 1 on the
-// process that holds the intake's hold and 0 on another (ci_event_intake.go:183,241-245).
 var wtobWB74Gauges = map[string][]string{
 	"envoy_dispatch_ci_intake_held_messages":          {"0"},
 	"envoy_dispatch_ci_intake_lag_messages":           {"0"},
@@ -533,7 +444,6 @@ var wtobWB74Gauges = map[string][]string{
 	"envoy_dispatch_ci_intake_bound":                  {"0", "1"},
 }
 
-// wtobWB74Families are wtobWB74Gauges as families, none with a label.
 var wtobWB74Families = func() []wtobFxMetricFamily {
 	var out []wtobFxMetricFamily
 	for _, name := range slices.Sorted(maps.Keys(wtobWB74Gauges)) {
@@ -542,8 +452,6 @@ var wtobWB74Families = func() []wtobFxMetricFamily {
 	return out
 }()
 
-// wtobWB74Judge holds B's samples of the four gauges to their shape and values: each present once,
-// with no label, at a value wtobWB74Gauges permits.
 func wtobWB74Judge(samples map[string]wtobFxMetricSample) error {
 	if err := wtobFxMetricShape(wtobWB74Families)(samples); err != nil {
 		return err
@@ -566,11 +474,6 @@ func wtobWB74Judge(samples map[string]wtobFxMetricSample) error {
 
 func wtobWB74Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
 
-// wtobWB74Observation takes B's four CI intake gauges out of a case's metrics scrape where W's holds
-// none (wtobWB74Judge). The intake's other families have no sample until a CI message, a gap or a
-// retried parked row arrives (internal/metrics/metrics.go:98-103; cievents/handlers.go:223-260 at
-// d00d0711), and no harness listener publishes a CI copy, so a sample of another
-// envoy_dispatch_ci_ family fails, named.
 func wtobWB74Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	if b := c.B.Logs[wtobFxMetricsStream]; len(b) == 1 {
 		for _, series := range slices.Sorted(maps.Keys(b[0].Attrs)) {
@@ -583,21 +486,10 @@ func wtobWB74Observation(c *identifierWToBObservationCase, out *identifierWToBRu
 	return wtobFxMetricTakeOut(c, out, "WB-74", "the CI intake's gauges", wtobWB74Families, wtobWB74Judge)
 }
 
-// ---- WB-75: B'' records each model call's wait for the pacer and its model time ----
-
-// wtobWB75Members are the members caad4bbb6d (#10285) adds to a model call's record, always present:
-// the summed pacer wait and model time of the call's tries, in whole milliseconds (reviewerCall,
-// api/ask_rewrite.go:412-413; callsOf, :417-432 at d00d0711). W's call record has neither
-// (api/ask_rewrite.go:337-347 at 6cece6d2).
 var wtobWB75Members = []string{"queued_ms", "elapsed_ms"}
 
-// wtobWB75Timeout bounds one call, its wait for the pacer included (reviewer.DefaultTimeout,
-// reviewer/model.go:21-22 at d00d0711): the span of a call whose request the case does not keep.
 const wtobWB75Timeout = 120 * time.Second
 
-// wtobWB75Calls takes WB-75's members out of each call of every calls array in B's value r, where
-// W's call at the same place, l, lacks them: each a whole number of milliseconds of 0 or more, no
-// longer than span, the request that made the call.
 func wtobWB75Calls(l, r any, span time.Duration) (any, error) {
 	switch rv := r.(type) {
 	case map[string]any:
@@ -644,7 +536,6 @@ func wtobWB75Calls(l, r any, span time.Duration) (any, error) {
 	return r, nil
 }
 
-// wtobWB75Strip is wtobWB75Calls on one calls array, call by call.
 func wtobWB75Strip(l, r any, span time.Duration) (any, error) {
 	lCalls, _ := l.([]any)
 	rCalls, _ := r.([]any)
@@ -680,9 +571,6 @@ func wtobWB75Strip(l, r any, span time.Duration) (any, error) {
 	return out, nil
 }
 
-// wtobWB75Span is the span of the request that made the calls of c's case: the definition seed's
-// POST for a reply case's row; the request's own window on B for a define or a rewrite, whose run
-// ends inside it; wtobWB75Timeout for a call of a seeded definition whose seed the case does not keep.
 func wtobWB75Span(c *identifierWToBCase) time.Duration {
 	switch {
 	case c.Fixture.DefinitionSeed != nil:
@@ -693,11 +581,8 @@ func wtobWB75Span(c *identifierWToBCase) time.Duration {
 	return wtobWB75Timeout
 }
 
-// wtobWB75Writes are the writes whose own request makes their model calls: a definition
-// (api/definitions.go:199,205 at d00d0711) and an ask's rewrite run (api/ask_rewrite.go:394).
 var wtobWB75Writes = []string{"/api/v1/definitions", "/api/v1/asks/{id}/rewrites"}
 
-// wtobWB75Timed is whether value holds a call record with one of WB-75's members.
 func wtobWB75Timed(value any) bool {
 	switch v := value.(type) {
 	case map[string]any:
@@ -714,8 +599,6 @@ func wtobWB75Timed(value any) bool {
 	return false
 }
 
-// wtobWB75Answer permits B's call times in a definition answer's calls and in the calls of a
-// window's definitions and ask_rewrites rows (wtobWB75Calls).
 func wtobWB75Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	span := wtobWB75Span(c)
 	rule := func(left, right any) (any, any, bool, error) {
@@ -747,13 +630,6 @@ func wtobWB75Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB75Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// wtobWB75Tokens takes input_tokens out of each call of every calls array W's value l and B's value
-// r hold at the same place, where each side's count is its own stand-in's count of the text it got
-// for that call, texts W's first (identifierWToBFixture.ModelTexts). The stand-in counts max(runes/4,
-// 1) of a request's texts joined by line feeds (internal/dispatch/modeltest/modeltest.go:166-172,
-// 240-243 at 298a7f84), and B” sends a call's user message in two parts where W sends one
-// (reviewer/model.go:115,294 at d00d0711), so the two counts differ where the joining line feed
-// crosses a multiple of four runes.
 func wtobWB75Tokens(l, r any, texts [2][]string) (any, any, error) {
 	lm, lok := l.(map[string]any)
 	rm, rok := r.(map[string]any)
@@ -791,8 +667,6 @@ func wtobWB75Tokens(l, r any, texts [2][]string) (any, any, error) {
 	return lo, ro, nil
 }
 
-// wtobWB75CallTokens is wtobWB75Tokens on one calls array of each side: call i of a side is the
-// call its stand-in got text i for.
 func wtobWB75CallTokens(l, r any, texts [2][]string) (any, any, error) {
 	lCalls, _ := l.([]any)
 	rCalls, _ := r.([]any)

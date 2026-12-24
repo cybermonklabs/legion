@@ -195,12 +195,6 @@ func createTitledChild(t *testing.T, handler http.Handler, title, parent string)
 	return decodeBody[model.Issue](t, response)
 }
 
-// An issue event says what its write changed, beside the issue's fields as the write left them:
-// issue.created every field the new issue holds, a PATCH the fields whose values it moved, each
-// with the issue's ancestors, parent first. A status move names everyone whose Replies row on one
-// of the issue's open asks it moves, and nobody else; a write that moves neither the status nor
-// the assignee names nobody at all, carrying no thread_logins; a retitle names the issues whose
-// panels show the title.
 func TestIssueEventsSayWhatTheWriteChanged(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -268,9 +262,6 @@ func TestIssueEventsSayWhatTheWriteChanged(t *testing.T) {
 	}
 }
 
-// A blocker's referenced_by_count counts the blocked_by edges that point at it, so an issue event
-// names every blocker its write added or removed, and no other: a create every blocker it holds, a
-// PATCH the ones that came or went. A retitle that also moves blockers names each once.
 func TestIssueEventsNameTheBlockersTheyMove(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -331,8 +322,6 @@ func TestIssueEventsNameTheBlockersTheyMove(t *testing.T) {
 	}
 }
 
-// user_state.updated says which of pinned, last_read_seq and dismissed the write moved, so a tab
-// refreshes its pinned list for a pin and not for a read mark. It carries no issue key.
 func TestUserStateEventSaysWhichFieldsMoved(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -359,11 +348,6 @@ func TestUserStateEventSaysWhichFieldsMoved(t *testing.T) {
 	put(map[string]any{"pinned": false, "last_read_seq": 5}, []string{"pinned", "last_read_seq"})
 }
 
-// TestAnsweredEventStoredWithNullSelectedServesEmptyLists: an ask.answered event written before
-// answers stored an empty list holds null in answer.selected and previous_answer.selected. The
-// issue event log and the stream's catch-up send [] there instead, the reading model.AskAnswer
-// gives an answer, so a client can read the list's length. A live frame is read through the same
-// attachAskEventFields (TestLiveAskEventFrameCarriesTheReadTimeFields).
 func TestAnsweredEventStoredWithNullSelectedServesEmptyLists(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)

@@ -42,13 +42,6 @@ func writtenBeforeTheTime(t *testing.T, pool *pgxpool.Pool, key string, role cla
 	}
 }
 
-// The reviewer's own review is its answer to a round it completed when it was submitted more than
-// answerSkew after the completion (reviewersAnswer). Before the backfill a completion a daemon older
-// than 0026 wrote holds the zero time, so every review of the reviewer's reads as its answer, and
-// its COMMENT tells the architect again. The backfill keeps that: the reviewer's row is no
-// implementer's row at a step, so it gets 1970-01-01T00:00:00.001Z. A time at the row's raise would
-// read a COMMENT submitted five seconds after that raise as sent before the completion, and tell
-// nothing.
 func TestTheReviewersAnswerReadsABackfilledCompletionAsTheZeroTime(t *testing.T) {
 	t.Parallel()
 	raised := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -82,13 +75,6 @@ func TestTheReviewersAnswerReadsABackfilledCompletionAsTheZeroTime(t *testing.T)
 	}
 }
 
-// The boot's start of a merge no start of this release counted names the merger of this visit
-// where the merger's entry was raised at or after the retro's completion (upgradedStart). The
-// retro's completion is the implementer's row at the retro, an implementer's row of no step place.
-// Before the backfill one a daemon older than 0026 wrote holds the zero time, so the merger's entry
-// is this visit's, and the start is at its raise. The backfill keeps that: the row gets
-// 1970-01-01T00:00:00.001Z. A time at the row's own raise, an hour after the merger's, would make
-// the merger's entry an earlier visit's, with no moment.
 func TestTheUpgradedMergeReadsABackfilledRetroAsTheZeroTime(t *testing.T) {
 	t.Parallel()
 	mergerRaised := stepClock.Add(-2 * time.Hour)

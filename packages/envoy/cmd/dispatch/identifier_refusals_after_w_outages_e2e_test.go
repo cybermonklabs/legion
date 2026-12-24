@@ -15,25 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// Main 7e7470c1 (#10082) opened POST /api/v2/projects/{key}/legion-outages after W. Its handler
-// reaches bearerSessionActor and loneCRLabelsRefusal only with the actor and the create input the
-// server builds (legion_outage.go:44 and :106-109, through issue_create.go:108, the same lines at B
-// e8e1d26b and at H), and its body declares neither an actor nor labels, so the decoder ignores
-// both members (decode_v2.go:768 and :808). So the inventory lists the two fields among the
-// reaches no caller input takes, with no row, and this family is the run evidence of that: on a
-// stack of its own, each of W, B and H takes a project daemon's first join of its outage, sent in
-// the ordinary form and with each lone-CR form in the body's actor.id and in a body label, every
-// form also carrying a label. W, which mounts no such route, must refuse every form 404 with no
-// row, event or effect. B and H must accept every form, the ordinary one included, as the join the
-// server builds: the same answer and rows, one issue with the server's title, no label and the
-// daemon's session as its only actor, no value of the request's own actor.id or label in any
-// stored row, no CR stored and no lone-CR warning. The side tokens of each lone-CR value must reach
-// no answer or log line of the request on H, and no lone CR, raw or escaped, may reach them either
-// (identifierLeakScan), which is the only check that sees an only form, whose bare CR carries no
-// token; nor may a token reach a line of H's stderr (the stop scan, which searches for every token
-// protectSent recorded). B is the unprotected baseline, so no scan holds its output to the protected
-// identifiers (identifierEnforcingRole).
-
 func init() {
 	registerIdentifierFamily(identifierFamilyHook{
 		Name:        "after-w-outages",
@@ -43,8 +24,6 @@ func init() {
 	})
 }
 
-// afterWOutageForm is one request of the family: the ordinary join, or the join whose body field
-// holds a lone-CR form of its ordinary value.
 type afterWOutageForm struct {
 	field, form string
 }
@@ -66,11 +45,6 @@ func afterWOutageForms() []afterWOutageForm {
 	return forms
 }
 
-// afterWOutageValue is what form sends in a field whose clean value is left+right, with the side
-// tokens around its lone CR, as actorRowValueAndTokens builds an actor id's: a clean value and the
-// only form carry none. Each request draws tokens of its own, so a token found names its request;
-// an actor.id form is built of tokens, not of the daemon's id, because every access line names that
-// id as the caller, where a scan for it would find it.
 func afterWOutageValue(form, field, left, right string) (string, []identifierSideTokenPair) {
 	switch form {
 	case "leading":
@@ -85,21 +59,14 @@ func afterWOutageValue(form, field, left, right string) (string, []identifierSid
 	return left + right, nil
 }
 
-// afterWOutageTitle is the title outageJoin gives the issue of item 1 (legion_outage.go:106).
 const afterWOutageTitle = "Legion outage 1"
 
-// afterWOutageCounted are the tables whose added rows a join's forms must agree on. The workers an
-// issue's create starts write others after the answer, at times no two requests share.
 var afterWOutageCounted = []string{"issues", "events", "comments", "request_keys", "core_outage_items", "core_outage_effects"}
 
-// afterWOutageStored is what one project's outage left stored: its issue, item and effect rows,
-// its issue's events and comments, how many actors of those are not the project's daemon session,
-// and how many rows hold a CR in any column.
 type afterWOutageStored struct {
 	issues, items, effects, events, comments, otherActors, withCR int
 }
 
-// afterWOutageIssue is one issue row of the project, as the server-built join is held to it.
 type afterWOutageIssue struct {
 	title           string
 	labels          []string
@@ -111,9 +78,6 @@ func (i afterWOutageIssue) String() string {
 	return fmt.Sprintf("[title=%q labels=%d creator_kind=%q creator_is_daemon=%t]", i.title, len(i.labels), i.creatorKind, i.creatorIsDaemon)
 }
 
-// row_to_json writes a CR in a text or JSON value as the two characters \r, which the standard
-// string '\r' is. $3 is the request's own values, lower-cased: the last column is each of them a
-// stored row holds in any spelling of its case.
 const afterWOutageStoredQuery = `
 WITH outage_issues AS (SELECT * FROM issues WHERE project_key = $1),
 outage_events AS (SELECT e.* FROM events e JOIN outage_issues i ON i.key = e.issue_key),
@@ -144,18 +108,14 @@ const afterWOutageIssueQuery = `
 SELECT title, labels, coalesce(created_by->>'kind', ''), coalesce(created_by->>'id', '')
 FROM issues WHERE project_key = $1 ORDER BY number`
 
-// afterWOutageObserved is what one stack did with one form. effects is read on W alone, and
-// warnings, stored, issues and ownStored on B and H.
 type afterWOutageObserved struct {
-	status   int
-	code     string
-	added    map[string]int
-	effects  []string
-	warnings int
-	stored   afterWOutageStored
-	issues   []afterWOutageIssue
-	// ownStored names each value of the request's own that a stored row holds, by field and side,
-	// so no failure prints the value.
+	status    int
+	code      string
+	added     map[string]int
+	effects   []string
+	warnings  int
+	stored    afterWOutageStored
+	issues    []afterWOutageIssue
 	ownStored []string
 }
 
@@ -195,8 +155,6 @@ func afterWOutageSend(t *testing.T, h *identifierRefusalsHarness, stack *identif
 	tag := fmt.Sprintf("%06d", seq)
 	labelLeft, labelRight := "OUTLBLL"+tag, "OUTLBLR"+tag
 	actorID, label := daemon, labelLeft+labelRight
-	// own is each value of the request's own, by field and side: the halves of a clean label, and
-	// the side tokens of the field's lone-CR value.
 	own := map[string]string{"labels[] left": labelLeft, "labels[] right": labelRight}
 	var tokens []identifierSideTokenPair
 	switch f.field {
@@ -249,8 +207,6 @@ func afterWOutageSend(t *testing.T, h *identifierRefusalsHarness, stack *identif
 		}
 	}
 	if !mounted {
-		// A keyed refusal may leave the key layer's record of that refusal under the request's own
-		// key, and nothing else.
 		if n, status, code := actorRowKeyRow(t, stack, req.IdempotencyKey); n > 1 || n == 1 && (status != ans.status || code != ans.code()) {
 			t.Errorf("%s %s: the key holds %d row(s), the last %d %q, want at most W's own %d %q refusal", stack.Role, f.name(), n, status, code, ans.status, ans.code())
 		}
@@ -316,9 +272,6 @@ func afterWOutageSend(t *testing.T, h *identifierRefusalsHarness, stack *identif
 	return obs
 }
 
-// afterWOutageServerBuilt is each way got's stored outage differs from the join the server
-// builds: one issue, item and effect, the issue titled by the server with no label and the
-// daemon's session as its creator, no other actor, and no value of the request's own stored.
 func afterWOutageServerBuilt(got afterWOutageObserved) []string {
 	var problems []string
 	if s := got.stored; s.issues != 1 || s.items != 1 || s.effects != 1 {

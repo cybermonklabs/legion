@@ -32,25 +32,26 @@ func referenceTargets(t *testing.T, handler http.Handler, references []string) (
 	return decodeBody[displaymodel.ReferenceTargets](t, response).Targets, etag
 }
 
-// One request resolves a whole set: a block that exists, a block a later version deleted, an
-// issue of its own, and that same issue written with whitespace around it. Each member carries
-// the kind its reference names, the words a reader is shown for its target, an issue's status,
-// and whether that target is gone — the deleted block answered, not refused, since a chip whose
-// target is gone still has to draw — and each echoes its reference as the request wrote it, so a
-// caller that matches the answer against the strings it sent finds every one of them.
-//
-// A second request names items and blocks by ids written short, which are read as GET
-// /api/v1/references reads them: a comment, a block, an ask, a message and a block pinned to a
-// version are each answered with the kind and the name of the one item of its owner that
-// carries the prefix, the comment, the ask and the message with the author each of them was
-// written by too, and each echoes the short reference as the request wrote it. The
-// comment's prefix under an issue that holds no comment names nothing, and is answered gone. A
-// prefix of a document's id is answered gone too, though it resolves: ResolvePrefixes finds the
-// document that carries it (artifactShortIDCandidates), and wholeReferences writes the document's
-// uuid into the reference's ID, where a document's reference holds its slug. The graph keys a
-// document by its slug (text.TargetID), so TargetNames finds nothing under that uuid and the
-// member is answered gone. GET /api/v1/references reads such a reference the same way
-// (wholeReference), as the design of the new issue page decided.
+func TestReferenceTargetsNamesPinnedDocumentVersions(t *testing.T) {
+	t.Parallel()
+	handler, _ := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue, ref := createShipItSpec(t, handler, "CORE")
+	editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{
+		{"op": "replace", "find": "Ship it.", "with": "Ship it now."},
+	})
+	wanted := []string{ref, ref + "@v1", ref + "@v999"}
+	response := listRead(t, handler, referenceTargetsOf(wanted...), listReadOptions{trees: true})
+	wantStatus(t, "read pin names", response, http.StatusOK)
+	targets := decodeBody[displaymodel.ReferenceTargets](t, response).Targets
+	if len(targets) != len(wanted) || targets[0].Gone || !strings.Contains(targets[0].Name, "Ship it now.") || targets[0].Pin != nil ||
+		targets[1].Gone || !strings.Contains(string(targets[1].TextTree), "Ship it now.") || targets[1].Pin == nil ||
+		!strings.Contains(targets[1].Pin.Text, "Ship it.") || !strings.Contains(string(targets[1].Pin.TextTree), "Ship it.") ||
+		targets[2].Pin != nil {
+		t.Fatalf("want current text on the original fields, a historical text for @v1, and no historical text for a missing version; got %+v", targets)
+	}
+}
+
 func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -96,7 +97,7 @@ func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 		{Ref: "dispatch://" + issue.Key + "/comment/" + comment.ID[:8], Kind: "comment", Gone: true},
 		{Ref: "dispatch://" + other.Key + "/ask/" + ask[:8], Kind: "ask", Name: "An ask named short?", Author: &asker},
 		{Ref: "dispatch://" + other.Key + "/message/" + message.ID[:8], Kind: "message", Name: "A message named short.", Author: &message.Author},
-		{Ref: shortBlock + "@v" + strconv.Itoa(edited.Number), Kind: "block", Name: "First paragraph."},
+		{Ref: shortBlock + "@v" + strconv.Itoa(edited.Number), Kind: "block", Name: "First paragraph.", Pin: &displaymodel.ReferenceTargetPin{Text: "First paragraph."}},
 		{Ref: "dispatch://" + other.Key + "/artifact/" + notes.Artifact.ID[:8], Kind: "artifact", Gone: true},
 	}
 	references := make([]string, len(wanted))
@@ -114,9 +115,6 @@ func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 	}
 }
 
-// A member that names an issue carries the issue's status as its issues.status column stores it,
-// read beside its title, and every other member carries none and no key status at all: a block,
-// a comment, a document, and an issue nothing holds, which is gone.
 func TestTheReferenceTargetsReadAnswersAnIssuesStatusAlone(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -173,11 +171,6 @@ func TestTheReferenceTargetsReadAnswersAnIssuesStatusAlone(t *testing.T) {
 	}
 }
 
-// The ETag covers the whole answer: the same set, unchanged, is answered 304 under the same tag,
-// and a set one of whose members was renamed is answered the new name under a new tag, as is a
-// set whose issue moved to another status and nothing else. Nothing else in the set moved, so a
-// tag over the references alone, or over the names alone, would tell a page holding it 304 for an
-// answer that now names the issue differently or draws it under another status.
 func TestTheReferenceTargetsETagAnswers304UntilAMemberChanges(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -238,14 +231,6 @@ func TestTheReferenceTargetsETagAnswers304UntilAMemberChanges(t *testing.T) {
 	}
 }
 
-// GET /api/v2/reference-targets answers each member as the v1 read does: a member naming an issue
-// that is not gone carries the issue's status, and every other member carries no key status at
-// all, a block, a comment, a document, and an issue nothing holds, which is gone. Its tag
-// (referenceTargetsV2ETag) hashes each member's status too: the same set, unchanged, is answered
-// 304 under the same tag, and the set whose issue moved to another status and nothing else is
-// answered the new status under a new tag. Nothing else in the set moved, so a tag that hashed no
-// status would tell a page holding it 304 for an answer that now draws the issue under another
-// status.
 func TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -321,15 +306,6 @@ func TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt(
 	requireMembers(moved, "the set whose issue moved status")
 }
 
-// A set at the cap is read, one past it is refused naming the cap, and a reference the grammar
-// cannot read - an external URL, or a reference to a person, which it reads none of - is refused
-// naming it. The cap is counted before anything is parsed, so a set past it costs no
-// reference's parse. A block id written short that two blocks of the document carry refuses
-// nothing: that reference is answered as one member, gone and ambiguous, with no name, and the
-// other member of the set is answered with its name. The other member's answer carries no key
-// ambiguous at all. The tag covers ambiguous: once no block carries the prefix, the reference is
-// gone and not ambiguous, every other field as it was, and the ambiguous answer's tag sent back
-// is answered with the new answer under a new tag, never 304.
 func TestReferenceTargetsRefuseASetPastTheCapAndAReferenceItCannotRead(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)
@@ -416,18 +392,6 @@ func TestReferenceTargetsRefuseASetPastTheCapAndAReferenceItCannotRead(t *testin
 	}
 }
 
-// A member naming a comment or an issue message, or the first block of one (#b-b1), carries its
-// post's marks as every read of the post does, with trees and without. Before any correction no
-// member carries a mark, each is named by its post's words, and each block's tree, for a caller
-// that asked for trees, holds them. After the author's edit, which leaves the first block as it
-// was, each member carries the edit's time, the block's name and tree as they were. After the
-// delete no member gives a word of either post, with trees or without: a member naming the post
-// keeps its place, not gone, named "" and carrying the delete's mark, and a member naming its
-// block is gone, with no name and no tree and the same mark, as a block read of it is refused
-// naming the deletion. Each still carries the time of the edit before the delete, whether the
-// request names the post and its block (the whole set) or the blocks alone. The tag of a set
-// naming the two blocks alone, which the edit leaves as they were, changes at the edit and again
-// at the delete: a holder of the older tag is answered the new answer, never 304.
 func TestReferenceTargetsMarkAnEditedPostAndGiveNoWordOfADeletedOne(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockIndexHandler(t)

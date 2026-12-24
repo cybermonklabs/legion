@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The completion is of the stored run, not a later phases row or a task's new standing.
-// Only an architect with no run uses the selected task's standing. The run fixture comes from
-// the real store; no test constructs a StepRef or derives a claim from a row's role.
 func TestTheClaimedRecordUsesTheCompletionsTaskStanding(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

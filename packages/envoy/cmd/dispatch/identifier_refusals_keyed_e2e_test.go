@@ -40,25 +40,20 @@ const (
 	famKeyedQuestionPlaceholder = "a question that holds a lone carriage return"
 )
 
-// The near-copy gate refuses an issue create whose title nearly repeats an open issue's in the same
-// project, and builders' titles differ only by their sequence number, so the W seeds keep a project
-// no other phase writes to.
 const famKeyedSeedProject = "FKWS"
 
 type famKeyedWarningSeed struct {
-	EntryID     string
-	Method      string
-	Path        string
-	Body        string
-	Headers     http.Header
-	Key         string
-	Login       string
-	SideTokens  []identifierSideTokenPair
-	ExtraTables []string
-	RowDigest   string
-	SeedErr     string
-	// StoredStatus and StoredCode are W's refusal stored under the key for an entry whose control
-	// form the warning build refuses (control.warningCode): a held refusal, never an accepted control.
+	EntryID      string
+	Method       string
+	Path         string
+	Body         string
+	Headers      http.Header
+	Key          string
+	Login        string
+	SideTokens   []identifierSideTokenPair
+	ExtraTables  []string
+	RowDigest    string
+	SeedErr      string
 	StoredStatus int
 	StoredCode   string
 }
@@ -93,11 +88,6 @@ type famKeyedRecoverySeed struct {
 	ChildStatus string
 }
 
-// famKeyedRefusedRunSeed is one lone-CR labels PATCH that W accepted under a going run and a key,
-// whose run W then ended, so its repeats on W, B and H all meet withinGoingRun's refusal. Held
-// repeats the stored key (answerRefusedRun); Empty names a key no request ever claimed, which the
-// refusal itself answers. Both requests are byte-identical on every build, run header included,
-// since the key's digest holds the run.
 type famKeyedRefusedRunSeed struct {
 	Path       string
 	Body       string
@@ -129,8 +119,6 @@ var (
 const famKeyedRefusedRunEntry = "r05-patch-api-v1-issues-key-labels"
 
 func init() {
-	// The control forms of the architecture-source and deploy entries read GitHub through the App
-	// (registerIdentifierGitHubEntries).
 	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "famKeyed-warning-seeds", App: true, Seed: famKeyedSeedWarning})
 	registerIdentifierFamily(identifierFamilyHook{
 		Name:            "keyed",
@@ -204,8 +192,6 @@ func famKeyedSendRaw(t *testing.T, stack *identifierRoleStack, method, path stri
 	return ans, logLines
 }
 
-// famKeyedSendObserved sends one raw request and answers it with its observation for the shared
-// comparator (window, transfer encoding, build) and the stack's log lines it caused.
 func famKeyedSendObserved(t *testing.T, stack *identifierRoleStack, method, path string, headers http.Header, body string, userAgent string) (httpAnswer, identifierObservedAnswer, []string) {
 	t.Helper()
 	h := famKeyedCloneHeaders(headers)
@@ -243,8 +229,6 @@ func famKeyedSendObserved(t *testing.T, stack *identifierRoleStack, method, path
 	return ans, obs, parsed.AllLines
 }
 
-// famKeyedReplayHeaders signs a stored DPoP proof again for the same token, since a proof is
-// single-use and dated: a repeat that carried the stored one would be refused before its key is read.
 func famKeyedReplayHeaders(t *testing.T, stack *identifierRoleStack, method, path string, stored http.Header, key string) http.Header {
 	t.Helper()
 	h := famKeyedCloneHeaders(stored)
@@ -390,10 +374,6 @@ func famKeyedAssertPreClaimRefusal(t *testing.T, label string, wantStatus int, w
 	}
 }
 
-// famKeyedAssertHeadRefusal holds ans, H's answer within window to sent, which it refuses before its
-// key claim, to want whole (identifierHeadRefusalDiffs), which names no key back and marks no
-// replay, and its answer and log lines to holding no side token and no lone CR the request sent
-// (identifierLeakScan).
 func famKeyedAssertHeadRefusal(t *testing.T, label string, want identifierHeadRefusal, sent identifierBuiltRequest, sideTokens []identifierSideTokenPair, ans httpAnswer, window identifierTimeWindow, logLines []string) {
 	t.Helper()
 	assertIdentifierHeadRefusal(t, label, want, sent.Method, ans, window)
@@ -433,12 +413,6 @@ func famKeyedWaitPatchQueuedBehind(t *testing.T, pool *pgxpool.Pool, holder pgx.
 	})
 }
 
-// famKeyedEndKilledRegistration ends the registry row of killed, a W process the seed killed on the
-// seeding database w serves, which therefore never deregistered, through W's own prune there: it
-// ages the row's heartbeat past identifierWarningPruneAge and waits at most
-// identifierWarningPruneInterval, one period of the prune's timer, for W's prune to delete it. Left
-// alone, the row would be pruned only identifierWarningPruneAge later, at a moment of whichever W
-// process's timer, inside whatever window a later seeder had open then.
 func famKeyedEndKilledRegistration(t *testing.T, w *identifierRoleStack, killed *dispatchProcess) {
 	t.Helper()
 	instance := identifierStackProcessOf(killed.Output.String()).Instance
@@ -519,8 +493,6 @@ func famKeyedSeedWarning(t *testing.T, w *identifierRoleStack) {
 	famKeyedCreateProject(t, w, famKeyedSeedProject)
 	var seq int64 = 90000
 	for _, entry := range inv.Entries {
-		// famKeyedTestHookStacks seeds the test-hook entries, whose routes W answers only on its
-		// hook stack.
 		if entry.Class != "refuses" || !entry.Keyed || entry.warningBuildMode() != "reads" || entry.TestHook {
 			continue
 		}
@@ -550,8 +522,6 @@ func famKeyedSeedWarning(t *testing.T, w *identifierRoleStack) {
 	famKeyedSeedRecoveryKeys(t, w)
 }
 
-// famKeyedSeedEntry sends entry's control form to w under a fresh key and reads back what w kept
-// under it: the finished key a later build's repeat of the same request meets.
 func famKeyedSeedEntry(t *testing.T, w *identifierRoleStack, entry identifierInventoryEntry, reg registeredEntryBuilder, form, wantCode string, seq int64) famKeyedWarningSeed {
 	t.Helper()
 	env := &identifierCaseEnv{Stack: w, Project: famKeyedSeedProject, Form: form, Seq: seq}
@@ -600,12 +570,6 @@ func famKeyedSeedEntry(t *testing.T, w *identifierRoleStack, entry identifierInv
 	return seed
 }
 
-// famKeyedTestHookStacks serves the keyed test-hook entries. Their routes answer only where the
-// agent stream is the in-memory relay a hook stack runs (DISPATCH_TEST_HOOKS); a NATS-backed W or
-// H answers them 503 STREAM_UNAVAILABLE. W's hook stack seeds each entry's finished key on a
-// database of its own and stops, and the head's hook stack then boots on that database, as the head
-// boots on W's upgraded database for every other entry. The seeds are by entry ID; the stack
-// is nil when no entry needs one.
 func famKeyedTestHookStacks(t *testing.T, h *identifierRefusalsHarness, builders map[string]registeredEntryBuilder, warningCodes map[string]string, freshProject string) (*identifierRoleStack, map[string]famKeyedWarningSeed) {
 	t.Helper()
 	var entries []identifierInventoryEntry
@@ -639,13 +603,6 @@ func famKeyedTestHookStacks(t *testing.T, h *identifierRefusalsHarness, builders
 	return head, seeds
 }
 
-// famKeyedLegacySetupEntries are the keyed entries whose fresh-key request is built once, on the
-// database famKeyedLegacySetupStack seeds, never on head. Each builder names the rows it seeds, or
-// the rows its request writes, from the entry and form alone: a session group and its kept
-// session, a created group's sessions, an external link's URL. Refusal-build sends the same
-// entry's forms to head first, so a second build there would meet those rows (409
-// SESSION_IN_GROUP or EXTERNAL_LINK_TAKEN). The remove[] entries' group also holds the lone-CR
-// member the request names, a legacy row as the warning release stored it.
 var famKeyedLegacySetupEntries = map[string]bool{
 	"r07-patch-api-v1-issues-key-external-links-url":       true,
 	"r07-patch-api-v2-issues-key-external-links-url-plain": true,
@@ -661,12 +618,6 @@ var famKeyedLegacySetupEntries = map[string]bool{
 	"r12-patch-api-v2-session-groups-id-remove":            true,
 }
 
-// famKeyedLegacySetupStack builds each such entry's fresh-key request on the historical
-// warning-build seeder (W itself in complete mode), which writes the rows the builder seeds as the
-// warning release wrote them, on a database of its own. The seeder then stops and H boots on that
-// database to serve the requests and their clean retries, as H boots on W's upgraded database for
-// every other legacy fixture. The requests are by entry ID; the stack is nil when no entry needs
-// one.
 func famKeyedLegacySetupStack(t *testing.T, h *identifierRefusalsHarness, builders map[string]registeredEntryBuilder, freshProject string) (*identifierRoleStack, map[string]identifierBuiltRequest) {
 	t.Helper()
 	var entries []identifierInventoryEntry
@@ -702,19 +653,12 @@ func famKeyedLegacySetupStack(t *testing.T, h *identifierRefusalsHarness, builde
 	return head, requests
 }
 
-// famKeyedSettler waits out what a keyed case's setup left running before the case takes its
-// "before" snapshot, each wait on its writer's own observed state, so that the snapshot pair
-// brackets the refused request alone while every table stays in it.
 type famKeyedSettler struct{}
 
 func newFamKeyedSettler() *famKeyedSettler {
 	return &famKeyedSettler{}
 }
 
-// settle readies target for a snapshot of tables: quiesce on each other stack serving target's
-// database, whose settle waits for the decisions step's node backfill too
-// (identifierNodeBackfillOwed), and on target; then the token-use stamp, last, since it holds for
-// a minute only.
 func (s *famKeyedSettler) settle(t *testing.T, label string, target *identifierRoleStack, authorization string, tables []string, others ...*identifierRoleStack) {
 	t.Helper()
 	for _, stack := range others {
@@ -724,17 +668,8 @@ func (s *famKeyedSettler) settle(t *testing.T, label string, target *identifierR
 	famKeyedSettleTokenUse(t, label, target, authorization, tables)
 }
 
-// identifierServerLiveWindow is the live window of each server process a stack starts: three of
-// its heartbeats (processes.LiveWindow = 3 * boot.ProcessHeartbeat, startup_preflight.go:42-44 at
-// W 6cece6d2, :44-46 at B d00d0711 and H), its heartbeat being identifierProcessHeartbeat under the quiet
-// schedule (identifierQuietBackground). A test binary's processes.LiveWindow keeps its 15 s default,
-// inside which a server heartbeating every 5 minutes is seldom listed.
 const identifierServerLiveWindow = 3 * identifierProcessHeartbeat
 
-// identifierLiveBuildsSQL counts the builds whose server processes heartbeated within the window
-// $1 (in seconds), each commit one build and every empty commit together one, as each server's
-// decisions step reads another build live through processes.Live's selectLive
-// (processes.go:206-214) and anotherBuildLive (docs/decision_step.go:560-572 at H).
 const identifierLiveBuildsSQL = `select count(distinct coalesce(commit, '')) from server_processes where heartbeat_at > now() - make_interval(secs => $1)`
 
 // TestIdentifierLiveBuildsCountsTheServersOwnWindow holds identifierNodeBackfillOwed's count of the
@@ -772,13 +707,6 @@ func TestIdentifierLiveBuildsCountsTheServersOwnWindow(t *testing.T) {
 	}
 }
 
-// famKeyedSettleTokenUse stamps the use of authorization's personal token before a snapshot of a
-// table that holds the token. Authentication writes the token's last_used_at at most once a
-// minute, before any route reads the request (api's personalTokenActor), so a token last used
-// over a minute ago stamps its row inside the window of whatever request it next authenticates, as
-// a W-seeded replay's token does on H. One authenticated read stamps it first, as a fresh case's
-// own setup already does, and the wait reads the stamp from the row: within the last 45 seconds,
-// so no stamp falls due during the case window.
 func famKeyedSettleTokenUse(t *testing.T, label string, stack *identifierRoleStack, authorization string, tables []string) {
 	t.Helper()
 	if !slices.Contains(tables, "agent_tokens") && !slices.Contains(tables, "agent_read_tokens") {
@@ -816,7 +744,6 @@ func famKeyedSettleTokenUse(t *testing.T, label string, stack *identifierRoleSta
 	})
 }
 
-// famKeyedBuiltAuthorization is the Authorization header sendBuilt sends for req on stack.
 func famKeyedBuiltAuthorization(stack *identifierRoleStack, req identifierBuiltRequest) string {
 	if authorization := req.Headers.Get("Authorization"); authorization != "" {
 		return authorization
@@ -894,9 +821,6 @@ func famKeyedSeedOldPathConflict(t *testing.T, w *identifierRoleStack) {
 	famKeyedSeedsMu.Unlock()
 }
 
-// famKeyedLiveRun records a command-bar run for the stack's personal-token caller and waits for
-// the frame that ends it, which a process with no answerer stores at once, so no frame of the run
-// lands inside a later effect snapshot.
 func famKeyedLiveRun(t *testing.T, stack *identifierRoleStack) string {
 	t.Helper()
 	const path = "/api/v1/going/requests"
@@ -998,8 +922,6 @@ func famKeyedSeedRefusedRun(t *testing.T, w *identifierRoleStack) {
 	famKeyedSeedsMu.Unlock()
 }
 
-// famKeyedAssertRefusedRunHeld holds a repeat whose run withinGoingRun refused to today's
-// answerRefusedRun: the key's stored answer, replayed under the key, whatever lone CR the body holds.
 func famKeyedAssertRefusedRunHeld(t *testing.T, label, key string, storedBody []byte, ans httpAnswer) {
 	t.Helper()
 	if ans.status != http.StatusOK {
@@ -1016,8 +938,6 @@ func famKeyedAssertRefusedRunHeld(t *testing.T, label, key string, storedBody []
 	}
 }
 
-// famKeyedAssertRefusedRunEmpty holds a refused run whose key holds nothing to withinGoingRun's
-// own refusal, which claims no key.
 func famKeyedAssertRefusedRunEmpty(t *testing.T, label string, ans httpAnswer) {
 	t.Helper()
 	if ans.status != http.StatusNotFound || ans.code() != "GOING_REQUEST_NOT_FOUND" {
@@ -1165,8 +1085,6 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 		})
 	})
 
-	// A separate W process holds the abandoned status change, so killing it mid-run leaves the
-	// shared W stack running while its key lapses with only the first step committed.
 	seed("abandoned-status-change", func(t *testing.T) {
 		abParent, _ := famKeyedCreateIssue(t, w, proj, "Abandoned status-change parent", "")
 		abChild, _ := famKeyedCreateIssue(t, w, proj, "Abandoned status-change child", abParent)
@@ -1234,8 +1152,6 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 		<-auxW.Exited
 		identifierRetainWStderr(t, w.Role+"-aux-abandoned-status-change", []*dispatchProcess{auxW})
 		identifierRecordRoutesHit(t, w.Input.Role, w.Role+"-aux-abandoned-status-change", auxW.Output.String())
-		// A dead client's backend still queued on the row lock would run step 2's update once the lock
-		// is released, so it is ended first.
 		_, _ = w.Pool.Exec(ctx, `SELECT pg_terminate_backend($1)`, blockedPID)
 		testwait.Until(t, "killed aux W backend to exit", func() (int, bool) {
 			var n int
@@ -1366,8 +1282,6 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 				case famKeyedLegacySetupEntries[entry.ID]:
 					target = legacyHead
 				case githubEntries[entry.ID]:
-					// The clean retry reads the repository through the GitHub App, which only an
-					// entry stack serves; head serves none and answers it 409 SOURCE_ACCESS.
 					target = h.startGitHubEntryStack(t, entry.ID, h.Inputs.Head, entry.TestHook)
 					famKeyedCreateProject(t, target, freshProject)
 				}
@@ -1418,8 +1332,6 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 				}
 			})
 
-			// An entry W predates or ignores is seeded by a migration-compatible B, which only
-			// complete mode runs.
 			if entry.warningBuildMode() == "reads" || h.Inputs.Mode == idRefModeComplete {
 				t.Run("warning-key-finished", func(t *testing.T) {
 					if entry.warningBuildMode() == "reads" {
@@ -1458,7 +1370,6 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 						assertEffectSnapshotEqual(t, "keyed/"+entry.ID+"/warning-key-finished", beforeSnap, afterSnap)
 						return
 					}
-					// W predates or ignores this entry, so migration-compatible B seeds the held finished key on H's DB.
 					reg, ok := builders[entry.ID]
 					if !ok {
 						t.Fatalf("no registered builder for %s", entry.ID)
@@ -1623,8 +1534,6 @@ func famKeyedRunInFlight(t *testing.T, h *identifierRefusalsHarness, head *ident
 	}
 }
 
-// famKeyedKeyRowObserved is login's key's request_keys row and its request_key_steps rows, whole,
-// as role's observation over win.
 func famKeyedKeyRowObserved(t *testing.T, pool *pgxpool.Pool, role, login, key string, win identifierTimeWindow) r4Observation {
 	t.Helper()
 	obs := r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{},
@@ -1659,10 +1568,6 @@ func famKeyedKeyRowObserved(t *testing.T, pool *pgxpool.Pool, role, login, key s
 	return obs
 }
 
-// famKeyedInFlightRowConfig compares the held key's rows from before H's repeat with those after
-// it: every column exactly but the lease's leased_at, which B's in-flight request takes and may
-// renew while it waits, so its value in each image binds inside the in-flight window, from before
-// B's request was sent to the read.
 func famKeyedInFlightRowConfig(login, key string) r4ComparisonConfig {
 	return r4ComparisonConfig{TableTimestamps: map[string]identifierTimestampBinding{
 		"table:request_keys[idempotency_key=" + key + "].leased_at": {SourceColumn: "request_keys.leased_at of " + login + "'s in-flight key"},
@@ -1820,8 +1725,6 @@ func famKeyedRunRecoverySeeds(t *testing.T, h *identifierRefusalsHarness, upgrad
 	}
 }
 
-// famKeyedComparisonSummary names each comparator difference by its location and a digest of
-// its text, since the text can quote a compared value.
 func famKeyedComparisonSummary(res identifierComparisonResult) string {
 	parts := make([]string, 0, len(res.Differences))
 	for _, d := range res.Differences {
@@ -1876,8 +1779,6 @@ func famKeyedRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded 
 					famKeyedAssertRefusedRunHeld(t, label+"/B", seed.HeldKey, seed.StoredBody, bAns)
 				}
 				famKeyedAssertRefusedRunHeld(t, headLabel, seed.HeldKey, seed.StoredBody, hAns)
-				// The replay is W's stored success, which holds the label W accepted: no refusal
-				// output to scan, only the head's log lines.
 				scanBody, scanHeader = nil, nil
 			} else {
 				if base != nil {
@@ -1906,12 +1807,6 @@ func famKeyedRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded 
 	}
 }
 
-// famKeyedRefusedRunWToH compares w, W's answer to a refused run's request, with h, H's answer to
-// it on the database W seeded. Where the request presents a personal token H resolves, expires is
-// its expiry (identifierGateTokenExpiry), which H's limited-token gate names on the answer before
-// the keyed layer copies W's kept headers over it, and W's kept headers hold no such header: WB-54
-// holds H's Dispatch-Token-Expires to exactly that value and W's to none. Where expires is empty,
-// the header on either side stays a difference.
 func famKeyedRefusedRunWToH(t testing.TB, w, h identifierObservedAnswer, expires string) identifierComparisonResult {
 	t.Helper()
 	cfg := identifierComparisonConfig{Mode: compareWToH}
@@ -1967,9 +1862,6 @@ func TestFamKeyedRefusedRunWToHHoldsTheGatesTokenExpiry(t *testing.T) {
 	}
 }
 
-// famKeyedRunClient is the actual dispatch CLI's equivalent of r4/outputs/keyed-lost-answer-and-
-// inflight: a fresh refusal whose key a clean request then takes, an answer W committed and the
-// transport lost retried on H, and B's in-flight first attempt met on H and completed on B.
 func famKeyedRunClient(t *testing.T, h *identifierRefusalsHarness, head *identifierRoleStack, settler *famKeyedSettler) {
 	cliPath := h.Inputs.Head.DispatchCLI
 	const proj = "FKCL"
@@ -2003,9 +1895,6 @@ func famKeyedClientFresh(t *testing.T, h *identifierRefusalsHarness, head *ident
 	beforeLog := len(head.Process.Output.String())
 	cliDone := famClientStartCLI(t, 90*time.Second, cliPath, proxy.server.URL, head.Creds.PersonalPersonToken,
 		"artifact", "--issue", issueKey, "--name", left+"\r"+right+".md", "--content", "Fresh refusal.\n", "--force")
-	// The command first sends its own keyed POST /api/v1/markdown/round-trip, whose request_keys
-	// row is stored before its answer, and only then the upload: the snapshot taken while the
-	// upload waits at the proxy brackets the refused upload alone.
 	testwait.Until(t, label+": the CLI's upload to reach the proxy", func() (bool, bool) {
 		select {
 		case <-upload.reached:
@@ -2071,8 +1960,6 @@ func famKeyedClientLostWarningCommit(t *testing.T, h *identifierRefusalsHarness,
 	)
 	ctx := context.Background()
 	tokens := []identifierSideTokenPair{{FieldID: "name", Left: left, Right: right}}
-	// W can serve only a database at its own schema, so W commits the first attempt on a database
-	// of its own and H migrates that database before the retry reaches it.
 	db := storetest.Empty(t)
 	w := startIdentifierRoleStack(t, "W-keyed-client", h.Inputs.Warning, h.Rig, db)
 	defer w.stop(t)
@@ -2085,8 +1972,6 @@ func famKeyedClientLostWarningCommit(t *testing.T, h *identifierRefusalsHarness,
 		{Target: w, Drop: true},
 		{Gate: toHead},
 	})
-	// The retries wait at the gate while H boots; the CLI cuts a silent attempt and asks again
-	// under the same key, so its own bound, not this one, decides how long it keeps asking.
 	cliDone := famClientStartCLI(t, 12*time.Minute, cliPath, proxy.server.URL, w.Creds.PersonalPersonToken,
 		"artifact", "--issue", issueKey, "--name", left+"\r"+right+".md", "--content", "Committed on the warning build.\n", "--force")
 
@@ -2197,8 +2082,6 @@ func famKeyedClientInFlight(t *testing.T, h *identifierRefusalsHarness, head *id
 	}
 	famKeyedWaitClaimQueued(t, head.Pool, holder, first.key)
 	login := famKeyedKeyLogin(t, head.Pool, first.key)
-	// B renews its lease on a connection of its own while it waits; holding the claim's row keeps
-	// leased_at still across the snapshots below, and the repeat's reads of the row take no lock.
 	if _, err := holder.Exec(ctx, `SELECT 1 FROM request_keys WHERE login = $1 AND idempotency_key = $2 FOR UPDATE`, login, first.key); err != nil {
 		t.Fatalf("%s: hold B's claim row: %v", label, err)
 	}
@@ -2271,8 +2154,6 @@ func famKeyedClientInFlight(t *testing.T, h *identifierRefusalsHarness, head *id
 	}
 	assertEffectSnapshotEqual(t, label+"/H", before, after)
 	assertEffectSnapshotEqual(t, label+"/B-in-flight", bBefore, bAfter)
-	// The CLI's settled output names the upload B stored, which is no refusal output, so only H's
-	// in-flight answer and its log lines are scanned.
 	famClientCheckNoLeak(t, label, head, beforeLog, onHead, famClientCLIRun{}, []identifierSideTokenPair{{FieldID: "name", Left: left, Right: right}})
 
 	last := attempts[2]
@@ -2291,9 +2172,6 @@ func famKeyedClientInFlight(t *testing.T, h *identifierRefusalsHarness, head *id
 	}
 }
 
-// famKeyedSameAnswerButRecipients holds a replay of a B-created object key to the stored answer.
-// B refreshes only its final write_recipients member on replay (the W-to-B compatibility list's
-// WB-5), so every other member must be the stored answer's, byte for byte.
 func famKeyedSameAnswerButRecipients(stored, replay []byte) error {
 	if bytes.Equal(stored, replay) {
 		return nil
@@ -2320,8 +2198,6 @@ func famKeyedSameAnswerButRecipients(stored, replay []byte) error {
 	return nil
 }
 
-// famKeyedWaitClaimQueued waits until B holds key in flight (claimed, unanswered) and B's write
-// waits behind holder's lock: the barrier that keeps B's first attempt running.
 func famKeyedWaitClaimQueued(t *testing.T, pool *pgxpool.Pool, holder pgx.Tx, key string) {
 	t.Helper()
 	ctx := context.Background()
@@ -2356,8 +2232,6 @@ func famKeyedWaitClaimQueued(t *testing.T, pool *pgxpool.Pool, holder pgx.Tx, ke
 	})
 }
 
-// famKeyedArtifactWriteDigest digests every version of every upload on issueKey other than its
-// primary document, by columns each build of the schema keeps.
 func famKeyedArtifactWriteDigest(t *testing.T, pool *pgxpool.Pool, issueKey string) (int, string) {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `
@@ -2399,11 +2273,6 @@ func famKeyedProbeDeltas(before, after identifierEffectSnapshot) map[string]int6
 	return deltas
 }
 
-// famKeyedRunSDKRefusedRun drives the refused-run row through the keyed SDK process: B keeps the
-// answer of a call made under a live run, and once the run's write window has ended the identical
-// call goes to B as the control and to H, both on H's database. Each must take answerRefusedRun:
-// the kept answer replayed, with no new claim, stored answer or effect. A key that holds nothing
-// would take withinGoingRun's own 404 instead, which does not reach that branch.
 func famKeyedRunSDKRefusedRun(t *testing.T, h *identifierRefusalsHarness, head *identifierRoleStack) {
 	const (
 		label = "keyed/" + famKeyedSDKEntry + "/refused-run-sdk"
@@ -2482,8 +2351,6 @@ func famKeyedRunSDKRefusedRun(t *testing.T, h *identifierRefusalsHarness, head *
 			t.Errorf("%s: %s's refused-run answer changed the kept key row", label, stack.Role)
 		}
 		obs := famClientObserved(wire, stack.Health.Commit)
-		// The replay of a B-created upload reads the listener for its recipients (WB-5), so each
-		// side's external reads are compared with the other's rather than held to zero.
 		obs.Effects = famKeyedProbeDeltas(before, after)
 		parsed, err := parseDispatchLogOutput([]byte(stack.Process.Output.String()[beforeLog:]))
 		if err != nil {
@@ -2534,14 +2401,10 @@ func famKeyedRunSDKRefusedRun(t *testing.T, h *identifierRefusalsHarness, head *
 	if res := compareIdentifierAnswers(controlObs, targetObs, identifierComparisonConfig{Mode: compareBToH}); !res.Equal {
 		t.Errorf("%s: B-to-H comparison found %d differences: %s", label, len(res.Differences), famKeyedComparisonSummary(res))
 	}
-	// The replay is B's kept success, which holds the name B accepted: only H's log lines are
-	// refusal-side output here.
 	if findings := scanIdentifierLeaks(nil, nil, targetLogs, identifierLeakScanConfig{CaseID: label, Tokens: tokens}); len(findings) != 0 {
 		t.Errorf("%s: layered R4 scanner detected leak in H's logs: %s", label, formatLeakFindingsSummary(findings))
 	}
 
-	// H's guard on this row: the SDK's exact request under a fresh key and no run meets the
-	// field's refusal, so a guard placed ahead of the refused-run branch refuses the target too.
 	guardKey := call.Key + "-guard"
 	guardHeaders := head.credentialHeaders(t, credPersonalPerson, http.MethodPost, uploadPath)
 	guardHeaders.Set("Content-Type", seedWire.ContentType)

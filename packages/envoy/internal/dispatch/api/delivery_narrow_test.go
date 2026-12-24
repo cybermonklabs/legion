@@ -88,7 +88,7 @@ func seedNarrowingFixture(t *testing.T, database *store.Store) delivery.Delivery
 		for i := range jobs {
 			jobs[i].Repo, jobs[i].RunID = "acme/widgets", run.id
 		}
-		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, jobs, true); err != nil {
+		if err := delivery.UpsertRunJobs(ctx, pool, "acme/widgets", run.id, nil, jobs, delivery.ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("seed run %d's jobs: %v", run.id, err)
 		}
 	}
@@ -144,11 +144,6 @@ func assertSameTree(t *testing.T, what string, got, want map[string]any) {
 	}
 }
 
-// TestANarrowedPopulationComputesWhatAFreshReadReturns: a population read for [from, to) and
-// narrowed to a later start computes, for that later window, what GET answers for it (except
-// computed_at): pull requests and runs leave, a deploy-repository pull request merged before the
-// new start joins the waiting line until it ships, one of another repository does not, and the
-// titles and counts keep only what the remaining rows name. Same for /measures.
 func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -222,9 +217,6 @@ func TestANarrowedPopulationComputesWhatAFreshReadReturns(t *testing.T) {
 	}
 }
 
-// TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns: the Pipeline population read at
-// `at` and narrowed to the next UTC midnight, and to just past the earliest timed result's 24-hour
-// edge, computes what GET answers for that `at` (except computed_at).
 func TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -265,6 +257,18 @@ func TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns(t *testing.T) 
 	}
 }
 
+// A pull request row keeps GitHub's spelling of its repository, and the settings hold the deploy
+// repository in lower case, so one that leaves the window still joins the waiting line.
+func TestANarrowedWaitingLineKeepsADeployPullRequestSpelledInCapitals(t *testing.T) {
+	t.Parallel()
+	merged := narrowFrom.Add(10 * time.Minute)
+	population := deliveryPopulation{withWaiting: true, prs: []delivery.DeliveryPullRequest{{Repo: "Acme/Widgets", Number: 8, MergedAt: &merged}}}
+	narrowed := population.narrowedTo(delivery.DeliverySettings{DeployRepo: "acme/widgets"}, narrowFrom.Add(time.Hour))
+	if len(narrowed.waiting) != 1 || narrowed.waiting[0].Number != 8 {
+		t.Errorf("the narrowed waiting line = %+v, want Acme/Widgets#8", narrowed.waiting)
+	}
+}
+
 // TestNextExpiryIsTheOldestMergeLeaving: with nothing else leaving sooner, a preset window's next
 // expiry is just past the oldest pull request's merge plus the window's length.
 func TestNextExpiryIsTheOldestMergeLeaving(t *testing.T) {
@@ -282,8 +286,6 @@ func TestNextExpiryIsTheOldestMergeLeaving(t *testing.T) {
 	}
 }
 
-// TestNextExpiryIsMidnightWhenNothingLeavesSooner: with every row well inside the window, the next
-// expiry is the next UTC midnight, when the daily series moves.
 func TestNextExpiryIsMidnightWhenNothingLeavesSooner(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)
@@ -299,9 +301,6 @@ func TestNextExpiryIsMidnightWhenNothingLeavesSooner(t *testing.T) {
 	}
 }
 
-// TestPipelineNextExpiryIsTheFailingWindowEdge: the Pipeline's next expiry is just past the
-// earliest timed PR-checks result's completion plus FailingWindow when that comes before the next
-// UTC midnight, and the midnight otherwise.
 func TestPipelineNextExpiryIsTheFailingWindowEdge(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC)

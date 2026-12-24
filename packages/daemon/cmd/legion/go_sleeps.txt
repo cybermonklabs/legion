@@ -2,4 +2,3 @@
 gh_relay_fixture_test.go 1 pending
 gh_relay_keys_test.go 2 pending
 merge_history_report_candidates_test.go 1 pending
-state_read_budget_test.go 1 pending

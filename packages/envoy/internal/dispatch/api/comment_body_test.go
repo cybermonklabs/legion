@@ -146,12 +146,6 @@ func commentBodyState(t *testing.T, handler http.Handler, database *store.Store,
 		stored.Body, deref(stored.EditedAt), layout, revision, replaced, edits)
 }
 
-// A save at the ETag its editor read is written, and the ids the editor carried stand where it
-// sent them: a reworded block moved to the end keeps its id, where ids that followed the text
-// would mint a new one for it, so a link to that block reads the block's new words. The read
-// answers the body and its blocks at their offsets under a strong ETag of that answer at the
-// comment's revision; the save answers the body it wrote under the ETag of the next revision's
-// answer, as the read after it does.
 func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -204,11 +198,6 @@ func TestCommentBodyPutAtItsETagKeepsTheCarriedBlocksAndTheirLinks(t *testing.T)
 	}
 }
 
-// The body's read is its own validator, under a strong tag of its answer, one for every content
-// coding: two reads of one answer send the same bytes under the same tag, plain and under gzip,
-// and a read whose If-None-Match names the tag, strong or weak (RFC 9110 13.1.2), is answered 304
-// with no body under that tag. Once a save changes the body, a read naming the old tag is
-// answered 200 with the new body under the new one.
 func TestCommentBodyReadIsItsOwnValidator(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -247,12 +236,6 @@ func TestCommentBodyReadIsItsOwnValidator(t *testing.T) {
 	}
 }
 
-// An editor reads the body at one ETag, and another save - the author's other tab - changes the
-// comment before the editor saves. The editor's save at the ETag it read is refused 409
-// PRECONDITION_FAILED, naming the ETag the body holds now, with blocks carried or without, and so
-// is one whose If-Match is the current ETag written weak, which names no body. None writes
-// anything: the body, edited_at, blocks and revision, the history and the issue's log stand as
-// the other save left them.
 func TestCommentBodyPutAtAStaleETagIsRefusedAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -300,14 +283,6 @@ func indexOwedComment(t *testing.T, database *store.Store, id string) {
 	}
 }
 
-// The body's ETag covers its block index, which moves while the revision stands. rebuild-refs
-// marks a comment owed its block index without moving its revision (refs.RebuildAll), and while
-// the comment is owed the read answers indexed false with no blocks; the reconciliation's index of
-// the body, which has not changed, keeps the revision and gives the blocks back
-// (refs.IndexOwedItemBlocks). So the owed read and the indexed read of one body at one revision
-// answer two tags. While the comment is owed, a read naming the owed tag is answered 304; once the
-// index runs, it is answered 200 with the blocks under the indexed read's tag, never 304, which
-// would leave the editor with no block ids to carry.
 func TestCommentBodyETagMovesWithTheBlockIndexAtOneRevision(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -350,13 +325,6 @@ func TestCommentBodyETagMovesWithTheBlockIndexAtOneRevision(t *testing.T) {
 	}
 }
 
-// An editor that opened a comment while it was owed its block index read no block ids, under that
-// answer's ETag. The reconciliation then indexes the body, which has not changed, so the revision
-// stands and the blocks come back (refs.IndexOwedItemBlocks). The editor's save at the ETag it
-// read carries no ids, and its blocks would take ids by their text, so a link to a block it
-// reworded could move: it is refused 409 PRECONDITION_FAILED, naming the ETag the body holds now,
-// and writes nothing - the body, edited_at, blocks and revision, the history and the issue's log
-// stand as the index left them.
 func TestCommentBodyPutAtAnETagReadWhileOwedIsRefusedOnceTheIndexRuns(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -390,9 +358,6 @@ func TestCommentBodyPutAtAnETagReadWhileOwedIsRefusedOnceTheIndexRuns(t *testing
 	}
 }
 
-// A save that names no ETag to hold it to - no If-Match, an empty one, or *, which any body
-// matches - is refused 400 PRECONDITION_REQUIRED and writes nothing, so no client of this route
-// writes over a body it did not read.
 func TestCommentBodyPutWithNoETagIsRefusedAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -416,12 +381,6 @@ func TestCommentBodyPutWithNoETagIsRefusedAndChangesNothing(t *testing.T) {
 	}
 }
 
-// Two saves made at one ETag - two tabs of the author saving at once - are not both written. The
-// test holds the comment's owner lock until both saves wait on it, so whichever takes it first,
-// neither has read the comment's body since the other's write. The save reads the body and its
-// ETag after it takes that lock, so the one that takes it second reads the body the first one
-// wrote and is refused 409 PRECONDITION_FAILED, and the comment reads the first one's body, with
-// one replaced body in its history and one comment.edited.
 func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -490,18 +449,6 @@ func TestCommentBodyTwoPutsAtOneETagWriteOnlyOne(t *testing.T) {
 	}
 }
 
-// Each read an editor takes the body and its revision from answers both from one snapshot: GET
-// /api/v2/comments/{id}/body, and GET /api/v2/comments/{id}?include=blocks. The test holds a save
-// open across the read: a transaction that takes the comment's owner lock, as every writer of a
-// comment does, locks comment_block_state, and writes what an edit writes of the body - the row at
-// the new body, edited now, and the block index of that body (refs.IndexItem), which moves the
-// revision. The read is sent while the save is open and waits on the lock at its blocks statement,
-// and the save commits while it waits (lockwaittest), so no clock decides where the save falls.
-// Read on two snapshots, the answer paired the body from before the save with the revision the
-// save wrote, and a save at that revision was taken over the saved body its editor never read.
-// Read on one, the answer is the comment as a read before the save answers it, and the editor's
-// save at the ETag GET /api/v2/comments/{id}/body answered for that comment is refused 409
-// PRECONDITION_FAILED, the saved body standing.
 func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -616,12 +563,6 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 	}
 }
 
-// PATCH /api/v1/comments/{id} and PATCH /api/v2/comments/{id} keep the answer the clients already
-// deployed rely on: no ETag guards them. At the comment's current base_revision the carried ids
-// stand; at a base_revision another save moved past, the edit is still written, its carried list
-// unchecked - it names an id the comment never had - and the ids follow the text; an edit with no
-// base_revision is written; blocks without base_revision are 400 INVALID_COMMENT. Each written
-// edit answers the comment, with no ETag.
 func TestCommentBodyLeavesBothPATCHRoutesAsTheyWere(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -665,9 +606,6 @@ func TestCommentBodyLeavesBothPATCHRoutesAsTheyWere(t *testing.T) {
 	}
 }
 
-// A PUT of the body the comment stores, with no blocks or with its current blocks where they
-// start, is the no-op of a /api/v2 PUT: it answers the body under the ETag it holds and writes
-// nothing - no edited_at, no history, no comment.edited, no revision.
 func TestCommentBodyPutOfTheStoredBodyWritesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -694,9 +632,6 @@ func TestCommentBodyPutOfTheStoredBodyWritesNothing(t *testing.T) {
 	}
 }
 
-// The body's write keeps the edit's rules: a caller who is not the author is 403 NOT_AUTHOR and a
-// deleted comment is 409 POST_DELETED, each at the ETag the body holds and writing nothing, and
-// the read of a deleted comment's body gives no part of the deleted text.
 func TestCommentBodyPutKeepsTheEditsAuthorAndDeleteRules(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

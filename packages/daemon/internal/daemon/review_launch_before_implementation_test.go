@@ -24,16 +24,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// launchWant is what one launch of a review-role test is due: refused for the missing pull request,
-// or launched told the recorded head and base or neither, with its spec's commit policy.
 type launchWant struct {
 	refused, head, commits bool
 }
 
-// Before the implementer opens a pull request there is no recorded head to give a review role the
-// issue's plan defines. After that step, a missing pull request is an error rather than a headless
-// review. The built-in reviewer is refused a launch with no pull request in every state, and a role
-// of any other type launches told no head and commits in its phase.
 func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-1"
@@ -49,9 +43,7 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 		planned, next        planwords.Type
 		after, prepared      bool
 		reviewer, failedRead bool
-		// first is what the first launch is due, and then what the launch after the plan's next
-		// version is due, where next names one.
-		first, then launchWant
+		first, then          launchWant
 	}{
 		{name: "a plan critic before the implementer", planned: planwords.TypeReview, first: headless},
 		{name: "a plan critic after the implementer without a pull request", planned: planwords.TypeReview, after: true, first: refused},
@@ -85,9 +77,6 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			// The owner's plan names the critic beside the implementer and defines it, of its planned
-			// type, of type review for the built-in reviewer's cases; the project's default steps
-			// name Legion's roles alone, so the run starts on this plan.
 			critic := tc.planned
 			if critic == "" {
 				critic = planwords.TypeReview

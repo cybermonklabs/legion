@@ -223,8 +223,9 @@ func nonEmpty(s string) *string {
 //
 // visit is called once per window with that window's own upper bound and its runs, so the caller
 // can record how far it has imported after each one rather than only at the end: maxRuns bounds
-// how much work one window is, and so how much a failed pass redoes. Every completed run costs
-// its own jobs request, so a window is far more work than its listing pages alone.
+// how much work one window is, and so how much a failed pass redoes. Every completed run whose jobs
+// the caller has not stored (ListRunIDsSkippingJobs) costs its own jobs request, so a window read
+// for the first time is far more work than its listing pages alone.
 //
 // beforePage, where it is not nil, is called before each page's installation token is minted, so
 // a caller can pace the listing's requests and count them, and a page it refuses sends nothing;
@@ -240,15 +241,11 @@ func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Cl
 	return listWorkflowRuns(ctx, waits, client, owner, repo, workflowPath, since, until, maxRuns, beforePage, visit, nil)
 }
 
-// listWorkflowRuns is ListWorkflowRuns whose failures, and the client's notes of them, are shown
-// in view (listViewedWorkflowRuns), nil for the client's own text.
 func listWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time, maxRuns int, beforePage func() error, visit func(windowUntil time.Time, runs []FetchedRun) error, view func(error) error) error {
 	scope := fmt.Sprintf("%s workflow runs for %s/%s", shownWorkflowPath(workflowPath), owner, repo)
 	return walkWindowed(since, until, scope, maxRuns, workflowRunsWindows(ctx, client, pageRetry(waits), beforePage, owner, repo, workflowPath, "", maxRuns, view), visit)
 }
 
-// shownWorkflowPath is workflowPath as a diagnostic names it: lonecr.LoneCRPathWords where it holds
-// a lone carriage return. Every request, and the progress key a walk records, keeps workflowPath.
 func shownWorkflowPath(workflowPath string) string {
 	if lonecr.HoldsALoneCR(workflowPath) {
 		return lonecr.LoneCRPathWords
@@ -256,10 +253,6 @@ func shownWorkflowPath(workflowPath string) string {
 	return workflowPath
 }
 
-// reconciledView is the view the regular reconciliation and its backfill show the failures of a
-// workflow's pages in: GET and lonecr.LoneCRPathWords with only the failure's numbers where
-// workflowPath holds a lone carriage return, since the URL, a cause and GitHub's text can each
-// spell it, and the client's text with GitHub's answer prepared otherwise.
 func reconciledView(workflowPath string) func(error) error {
 	if lonecr.HoldsALoneCR(workflowPath) {
 		return func(err error) error { return githubapp.PathFailure(http.MethodGet, err) }
@@ -335,15 +328,6 @@ func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage 
 	}
 }
 
-// listViewedWorkflowRuns is client.ListWorkflowRuns whose failures, and the client's notes of
-// them, view shows, but for those before a page's request, its token mint's and beforePage's,
-// which githubapp.PreparedError shows, since the mint's requests name no workflow path.
-//
-// The client runs a page's steps in one order, beforePage, the mint, the request (askPage) and the
-// decode, and reads the page's Link after them, so the last hook to run tells which step a failure
-// is of. A failure of the request, of GitHub's refusal of it or of the decode keeps the client's
-// words, which name no path, before view's text of what they wrap. A failure of the Link, which
-// can quote GitHub's link, is view's text alone.
 func listViewedWorkflowRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time, splitAt int, beforePage func() error, askPage githubapp.PageRetry, decode githubapp.ActionsPageDecode, view func(error) error) (int, error) {
 	const (
 		minting = iota
@@ -454,13 +438,36 @@ type stepItem struct {
 }
 
 // ListWorkflowRunJobs lists every job of one run's latest attempt via GET
-// /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest. A short listing
-// is taken as it stands. Unlike store.go's ListRunJobs, this reads from GitHub.
-// Each page waits between its tries on waits.
-func ListWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) ([]FetchedJob, error) {
-	return readActionsItems(DecodeJobsPage, func(decode githubapp.ActionsPageDecode) error {
+// /repos/{owner}/{repo}/actions/runs/{run_id}/jobs?filter=latest, and reports whether the listing
+// is whole: every page states the total the first states, and the jobs listed hold as many
+// distinct names as that total counts. Names are what UpsertRunJobs keys a run's jobs by, so a page
+// that repeats another's jobs, one that comes back empty or short, or a last page with no link to
+// the next leaves the stored rows short of GitHub's count, and the listing not whole. A listing that
+// is not whole is taken as it stands. Unlike store.go's ListRunJobs, this reads from GitHub. Each
+// page waits between its tries on waits.
+func ListWorkflowRunJobs(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, runID int64) ([]FetchedJob, bool, error) {
+	total, oneTotal := -1, true
+	decode := func(body []byte) ([]FetchedJob, int, error) {
+		page, pageTotal, err := DecodeJobsPage(body)
+		if err == nil {
+			if total < 0 {
+				total = pageTotal
+			}
+			oneTotal = oneTotal && pageTotal == total
+		}
+		return page, pageTotal, err
+	}
+	jobs, err := readActionsItems(decode, func(decode githubapp.ActionsPageDecode) error {
 		return client.ListWorkflowRunJobs(ctx, owner, repo, runID, runJobsPageSize, pageRetry(waits), decode)
 	})
+	if err != nil {
+		return nil, false, err
+	}
+	names := make(map[string]struct{}, len(jobs))
+	for _, job := range jobs {
+		names[job.Name] = struct{}{}
+	}
+	return jobs, oneTotal && len(names) >= total, nil
 }
 
 // ListWorkflowRunAttemptJobs lists every job of one attempt of a run, whichever attempt is the

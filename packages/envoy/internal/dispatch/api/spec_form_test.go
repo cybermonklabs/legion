@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The setting that names the roots of The Spec (DISPATCH_SPEC_ROOTS) holds issue keys separated by
-// commas: each is trimmed, a key named twice counts once, and blank names no root. An item that is
-// no issue key, an empty item among them, refuses startup naming the setting.
 func TestParseSpecRoots(t *testing.T) {
 	t.Parallel()
 	for raw, want := range map[string][]string{
@@ -73,9 +70,6 @@ func specFormResultOf(findings []specFormFinding) specFormResult {
 	}}}
 }
 
-// A refusal's body holds at most 500 findings and counts every one, and its error lists the first
-// 20 and names the command, which lists them, the first 500 at most. The refusal is the one the
-// judgment writes (specFormResult.refusal), so the command it names is the one the server names.
 func TestTheRefusalBodyHoldsAtMost500Findings(t *testing.T) {
 	t.Parallel()
 	findings := make([]specFormFinding, 501)
@@ -106,12 +100,6 @@ func TestTheRefusalBodyHoldsAtMost500Findings(t *testing.T) {
 	}
 }
 
-// The arrival of an issue under a root is read from the parents as the events left them at each
-// move (parentHistory.arrival): the last event at which the nearest named root above the issue
-// became the root. In each case R is a root and R2 a root under it, O and P stand outside every
-// root, L1 and L2 are levels under R, and each issue's changes are its events: its creation, then
-// each write that set its parent. A move inside the root, a move of the root itself and an issue
-// made under the root are no arrival; a move in, a move back in and a move of an ancestor are.
 func TestAnArrivalIsReadFromTheParentsAsTheyWereAtEachMove(t *testing.T) {
 	t.Parallel()
 	base := parentHistory{

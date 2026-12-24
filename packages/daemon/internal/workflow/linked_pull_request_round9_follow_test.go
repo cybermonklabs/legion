@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The next change follows the same merge its branch starts from. At equal merged_at, the
-// leave takes the last event, but the clear prefers the own pull request (D6). The change must
-// still recognize that retained merge when its events arrive again, rather than treating it as
-// a new pull request of the change and waiting for work that already merged.
 func TestANextChangeFollowsTheSnapshotItsClearKeepsAtEqualMergeTimes(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")

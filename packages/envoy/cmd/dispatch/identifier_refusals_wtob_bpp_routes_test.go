@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// The entries of the W-to-B list for the write routes main's tip 298a7f84 (B'') adds and W's router
-// does not mount: WB-76, the command-bar runs, and WB-77, the member and project-access writes. Each
-// cite "at 298a7f84" is a line of that commit, each "at 6cece6d2" one of W's. Their reads run in the
-// reads family, which compares no read of a route W does not mount (actRowRunReads,
-// "w-route-absent"), so the entries hold the writes alone.
-
-// wtobAbsentW holds W's answer of a route W does not mount to exactly its router's 404 for the
-// request's method and path (identifierWToBRouterNotFound; routes/router.go:1321-1331 at 6cece6d2):
-// Content-Type application/json, no Vary, the version's index Link, and no row, call or counter of
-// W's window, as WB-50 holds it.
 func wtobAbsentW(entry string, c *identifierWToBCase) error {
 	link := wtobLinkV2ServiceDesc
 	if wtobV1(c) {
@@ -59,9 +49,6 @@ func wtobAbsentW(entry string, c *identifierWToBCase) error {
 	return nil
 }
 
-// wtobAbsentRule permits B's answer where W's router answered 404, B's body held by judge alone,
-// with B's Vary - WB-4b's one merged line on a keyed answer, the two lines on an unkeyed one - and
-// on /api/v1 the route's successor Link (wtobV1Successor).
 func wtobAbsentRule(entry string, c *identifierWToBCase, judge func(any) error) identifierCompatibilityRule {
 	rule := wtobRule(entry)
 	rule.AllowStatusChange = &struct{ LeftStatus, RightStatus int }{LeftStatus: c.W.Status, RightStatus: c.B.Status}
@@ -83,9 +70,6 @@ func wtobAbsentRule(entry string, c *identifierWToBCase, judge func(any) error) 
 	return rule
 }
 
-// wtobAbsentSession is the request's session parameter as B was sent it, trimmed as B trims it
-// (actingPersonWithCredential, api/server.go:3149-3152 at d00d0711): the act harness sends each
-// side a value of its own.
 func wtobAbsentSession(c *identifierWToBCase) string {
 	req := c.Request
 	if c.B.Sent != nil {
@@ -95,16 +79,11 @@ func wtobAbsentSession(c *identifierWToBCase) string {
 	return strings.TrimSpace(sent)
 }
 
-// wtobAbsentMismatch reports whether B refuses the request's session parameter as another
-// session's: a broker token whose trimmed parameter is not empty and is not the session it proved
-// (internal/dispatch/api/server.go:3153-3157 at d00d0711). A personal token's parameter is its word and is never
-// refused.
 func wtobAbsentMismatch(c *identifierWToBCase) bool {
 	named := wtobAbsentSession(c)
 	return c.Request.Credential == credBrokerPerson && named != "" && named != c.Request.ProvedSession
 }
 
-// wtobAbsentRefusal holds B's body to exactly the refusal of code and text.
 func wtobAbsentRefusal(code, text string) func(any) error {
 	want := map[string]any{"code": code, "error": text}
 	return func(right any) error {
@@ -115,9 +94,6 @@ func wtobAbsentRefusal(code, text string) func(any) error {
 	}
 }
 
-// wtobAbsentCaller takes out what B's authentication of the request spends: a broker token's
-// one DPoP proof and introspection (wtobFxBrokerProof), and the request's key row
-// (wtobFxTakeRequestKey).
 func wtobAbsentCaller(entry string, c *identifierWToBCase, b *identifierRequestEffectDelta, out *identifierWToBRules) error {
 	if c.Request.Credential == credBrokerPerson {
 		if err := wtobFxBrokerProof(entry, c, b, out); err != nil {
@@ -127,8 +103,6 @@ func wtobAbsentCaller(entry string, c *identifierWToBCase, b *identifierRequestE
 	return wtobFxTakeRequestKey(entry, c, b, out)
 }
 
-// wtobAbsentToken is B's window's row of personal token id of the harness person: a token the
-// request presented, whose use moves its row.
 func wtobAbsentToken(b *identifierRequestEffectDelta, id string) (identifierWindowToken, bool) {
 	i := slices.IndexFunc(b.Tokens, func(t identifierWindowToken) bool {
 		return id != "" && t.ID == id && t.Owner == wtobFxPersonLogin && !t.ReadOnly
@@ -139,50 +113,26 @@ func wtobAbsentToken(b *identifierRequestEffectDelta, id string) (identifierWind
 	return b.Tokens[i], true
 }
 
-// wtobSameInstant reports whether a and b are RFC 3339 texts of one instant: a row image's
-// timestamptz and an answer's time differ in zone and spelling, not in the instant.
 func wtobSameInstant(a, b any) bool {
 	at, aErr := time.Parse(time.RFC3339Nano, wtobFxText(a))
 	bt, bErr := time.Parse(time.RFC3339Nano, wtobFxText(b))
 	return aErr == nil && bErr == nil && at.Equal(bt)
 }
 
-// ---- WB-76: the command-bar run writes W does not mount ----
-
-// wtobWB76Routes are the run writes 5866575079 (#11563) adds at /api/v2 alone
-// (api/route_api_v2_going-runs+post.go:12-30, api/route_api_v2_going-runs_{id}_state+put.go:9-22
-// at d00d0711).
 var wtobWB76Routes = []identifierWToBRouteKey{
 	{Method: http.MethodPost, Pattern: "/api/v2/going-runs"},
 	{Method: http.MethodPut, Pattern: "/api/v2/going-runs/{id}/state"},
 }
 
-// wtobWB76Tables are the run tables W's schema lacks (store/migrations/20261222141900_going_run_tables.up.sql,
-// 20261222194500_going_plans.up.sql at d00d0711).
 var wtobWB76Tables = []string{"going_runs", "going_run_grants", "going_run_events", "going_run_steps", "going_plans", "going_plan_rows"}
 
 const (
-	// wtobWB76CredentialText refuses a run to a credential that is no person's own sign-in or
-	// personal token (errRunNeedsPersonCredential, api/going_grant.go:92-95 at d00d0711).
 	wtobWB76CredentialText = "start a run with your own sign-in or personal agent token"
-	// wtobWB76StopReason is the reason a person's stop records (goingStoppedByPerson,
-	// api/going_run_stream.go:28 at d00d0711).
-	wtobWB76StopReason = "STOPPED: its person stopped it"
+	wtobWB76StopReason     = "STOPPED: its person stopped it"
 )
 
-// wtobWB76Used is a run's budget as a run that called nothing answers it: goingrun.Used leaves out
-// its zero timings (goingrun/run.go:47-55 at d00d0711).
 var wtobWB76Used = map[string]any{"calls": wtobFxNum(0), "working_ms": wtobFxNum(0), "tokens": wtobFxNum(0)}
 
-// wtobWB76Answer holds the run writes to W's router 404 (wtobAbsentW) and B to its answer for the
-// request's credential and session parameter (createGoingRun, api/going_run_stream.go:160-261;
-// stopMyGoingRun, :297-313 at d00d0711): a create by a broker token 403 RUN_NEEDS_PERSON_CREDENTIAL,
-// before the parameter is read; a stop whose broker token names another session 403
-// ACTOR_SESSION_MISMATCH; a personal token's create 201 with the queued run (wtobWB76Created);
-// any other stop 200 with the stopped run (wtobWB76Stopped). A refusal changes no run row. Each
-// answer's key row, and a broker token's proof and introspection, are taken out
-// (wtobAbsentCaller). A create B answers 429 GOING_RUN_QUEUE_FULL is a gap: the case records no
-// count of the person's queued runs to hold it to.
 func wtobWB76Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !wtobOnRoutes(c, wtobWB76Routes) {
 		return nil
@@ -234,15 +184,6 @@ func wtobWB76Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB76Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// wtobWB76Created binds a personal token's 201 to the rows its create's transaction added
-// (goingrun.Create, goingrun/run.go:98-169 at d00d0711): one going_runs row, queued, of the token's
-// person and the body's words trimmed, its own conversation; one going_run_grants row of kind token
-// naming a personal token of that person whose row B's window holds, the one the request
-// presented (its use moves its row); and the graph rows of the run's interaction - its node, kind
-// interaction and visibility author, beside the person's node where the graph lacked it, and
-// tuples from those nodes alone (goingrun/interaction.go:16-24, graphstore/interaction.go:114-150).
-// It answers the judge of the run the answer names: the row's id, words and created_at, the
-// standard level, the ask mode, no line, no issue, an empty budget and no later time.
 func wtobWB76Created(c *identifierWToBCase, b *identifierRequestEffectDelta, out *identifierWToBRules) (func(any) error, error) {
 	const person = wtobFxPersonLogin
 	var body struct{ Words string }
@@ -318,13 +259,6 @@ func wtobWB76Created(c *identifierWToBCase, b *identifierRequestEffectDelta, out
 	return wtobWB76Run(want, run["created_at"], nil), nil
 }
 
-// wtobWB76Stopped binds a stop's 200 to the rows its transaction changed (goingrun.Stop and endRun,
-// goingrun/terminal.go:48-62,98-140 at d00d0711): the path's run, queued before the window, now
-// stopped with the person's reason, no lease, a finished_at inside B's window and its budget's
-// zero timings, every other column as it was; and one going_run_events row, the run's first frame,
-// end, holding the state, the reason and no offer (goingrun/frames.go:75-100). It answers the judge
-// of the run as the row now stands, with no plan, since the run proposed none
-// (goingRunWithPlan, api/going_plan_adapter.go:91-94).
 func wtobWB76Stopped(c *identifierWToBCase, b *identifierRequestEffectDelta, out *identifierWToBRules) (func(any) error, error) {
 	id, _ := wtobFxParam(c.Request, "id")
 	runs := b.Tables["going_runs"]
@@ -386,8 +320,6 @@ func wtobWB76Stopped(c *identifierWToBCase, b *identifierRequestEffectDelta, out
 	return wtobWB76Run(want, after["created_at"], after["finished_at"]), nil
 }
 
-// wtobWB76Run holds an answer to the run want, its created_at the instant created names and its
-// finished_at the instant finished names, or null where finished is nil.
 func wtobWB76Run(want map[string]any, created, finished any) func(any) error {
 	return func(right any) error {
 		got, ok := right.(map[string]any)
@@ -415,13 +347,6 @@ func wtobWB76Run(want map[string]any, created, finished any) func(any) error {
 	}
 }
 
-// ---- WB-77: the member and project-access writes W does not mount ----
-
-// wtobWB77Members and wtobWB77Access are the writes b00a6a4670 (#9681) adds, each served at
-// /api/v1 and /api/v2 (api/route_api_v2_members_{email}+put.go:10-33,
-// api/route_api_v2_projects_{key}_access+put.go:9-30,
-// api/route_api_v2_projects_{key}_access_persons_{email}+put.go:9-26 and +delete.go:9-27,
-// api/routes_versions.go:334-347 at d00d0711).
 var (
 	wtobWB77Members = []identifierWToBRouteKey{
 		{Method: http.MethodPut, Pattern: "/api/v1/members/{email}"}, {Method: http.MethodPut, Pattern: "/api/v2/members/{email}"},
@@ -433,23 +358,10 @@ var (
 	}
 )
 
-// wtobWB77Tables are the tables an access write changes; a refusal changes none of them.
 var wtobWB77Tables = []string{"events", "projects", "project_access", "project_access_changes", "question_project_revisions"}
 
-// wtobWB77AdminText refuses the members write to every caller but an administrator's own sign-in
-// (requireAdmin, api/members.go:18-33 at d00d0711); the harness names no administrator
-// (DISPATCH_ADMINS), so it refuses every case.
 const wtobWB77AdminText = "only an administrator of this Dispatch (DISPATCH_ADMINS), signed in as themselves rather than through an agent's credential, reads and changes its members"
 
-// wtobWB77Answer holds the member and access writes to W's router 404 (wtobAbsentW) and B to its
-// answer for the request's credential and session parameter: a broker token naming another session
-// 403 ACTOR_SESSION_MISMATCH, read before anything else (projectAccessWriter,
-// api/project_access.go:125-137; requireAdmin, api/members.go:18-21 at d00d0711); every other
-// members write 403 ADMIN_REQUIRED; every other access write, on the case's project, which the
-// harness person owns (actRowOwnProject), 200 with the project's access as the write left it,
-// bound to its rows, its listener call and its NATS copy (wtobWB77Changed). A refusal changes none
-// of the access tables. Each answer's key row on /api/v2, and a broker token's proof and
-// introspection, are taken out (wtobAbsentCaller).
 func wtobWB77Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	members := wtobOnRoutes(c, wtobWB77Members)
 	if !members && !wtobOnRoutes(c, wtobWB77Access) {
@@ -494,25 +406,6 @@ func wtobWB77Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB77Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// wtobWB77Changed binds an access write's 200 to what its one transaction wrote and what B did once
-// it committed (writeProjectAccess, api/project_access.go:157-181; appendProjectChange,
-// access/store.go:753-798 at d00d0711):
-//   - one events row, project.access_changed of the path's project, notify false, its payload the
-//     project, the change - visibility, person_added or person_removed - the visibility public and a
-//     whole rank_revision, its actor the request's (wtobWB77Actor), its seq one past the project's;
-//   - the projects row of the path's key, whose last_seq alone moves, to that seq;
-//   - one project_access_changes row of the event: the person the path names, or "" for the
-//     visibility write, and the project's owner and visibility;
-//   - for a person's PUT, at most one project_access row added, the path's person listed by the
-//     event's actor (AddPrincipal, :531-580), and for a DELETE at most one of theirs deleted
-//     (RemovePrincipal, :587-627); either change folds the project's question-map revisions
-//     (wtobWB77Fold);
-//   - one interests read of the event's subject, for write_recipients, and one copy of the event on
-//     it, its owner topic alone, since the event does not notify (outbox/publisher.go:1484-1550,
-//     2186-2187).
-//
-// It answers the judge of the project's access as the write left it, with WB-1's known audience
-// of the one event.
 func wtobWB77Changed(c *identifierWToBCase, b *identifierRequestEffectDelta, out *identifierWToBRules) (func(any) error, error) {
 	key, _ := wtobFxParam(c.Request, "key")
 	change, principal := "visibility", ""
@@ -625,11 +518,6 @@ func wtobWB77Changed(c *identifierWToBCase, b *identifierRequestEffectDelta, out
 	}, nil
 }
 
-// wtobWB77Actor holds an access event's actor to the request's credential as actingPerson records
-// it (api/server.go:3132-3174 at d00d0711): the harness person, proven, acting through a personal
-// token - the one B's window holds, by its id, name and scopes, and the session the request's
-// parameter names, where it names one - or through a broker token, whose proved session it records
-// as proven, with the token's scopes, among them person.
 func wtobWB77Actor(c *identifierWToBCase, b *identifierRequestEffectDelta, value any) error {
 	actor, _ := value.(map[string]any)
 	act, _ := actor["act"].(map[string]any)
@@ -657,11 +545,6 @@ func wtobWB77Actor(c *identifierWToBCase, b *identifierRequestEffectDelta, value
 	return nil
 }
 
-// wtobWB77Fold is the keys of question_project_bump's fold of project key's question-map revisions
-// (store/migrations/20261203165018_question_map_revisions.up.sql:269-294 at d00d0711), which the
-// project_access trigger runs once in the write's transaction (:548-557): one row of the project
-// inserted, whose weight is 1 plus the deleted rows', and at most 16 of the project's rows deleted,
-// each older by xid than the inserted one.
 func wtobWB77Fold(rows []r4TableRow, key string) ([]string, error) {
 	var inserted map[string]any
 	var keys []string
@@ -704,9 +587,6 @@ func wtobWB77Fold(rows []r4TableRow, key string) ([]string, error) {
 	return keys, nil
 }
 
-// wtobWB77Published takes out what B did with the event once the write committed: the interests
-// read of its owner subject, for write_recipients (api/write_recipients.go:216-269 at d00d0711),
-// and its one copy on that subject (outbox/publisher.go:2186-2187), with the stream's one message.
 func wtobWB77Published(b *identifierRequestEffectDelta, id, key string, out *identifierWToBRules) error {
 	subject := "notifications.dispatch.project." + key + ".project.access_changed"
 	var reads []int

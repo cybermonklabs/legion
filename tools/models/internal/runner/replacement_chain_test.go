@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// A Go module under a linked parent is refused by the runner even without manifest validation.
-// Go would join relative replacements to the path that names the module, while the scratch tree
-// would join them to the path the link leads to. The same module named where it lies passes.
 func TestRunnerRefusesAModuleUnderALinkedParent(t *testing.T) {
 	for _, tc := range []struct {
 		name, link, module string

@@ -71,20 +71,6 @@ func assertNotAPersonsLines(t *testing.T, logged string, want []map[string]strin
 	}
 }
 
-// register_gate takes the root's approval from its one read of the root's document
-// (documentOfIssue's, which intake.ReadApproval, olderReview and registrationBasis take) by the one
-// rule of who approved: a session's approval, or a person's plan review, reads as no approval, so
-// the registration records no approval and no reviewer and the step stays closed, and the daemon
-// logs the approval it passed over, with the actor and the kind that read showed, once, with read
-// approval, before any refusal: a call that names a version above Dispatch's latest is refused
-// VERSION_NOT_IN_DISPATCH with that one line. A registration on a basis that a person's standing
-// approval of the ancestor satisfies goes on to read the root's reviews, whose newest review is the
-// same session's approval: that read logs it too, with read reviews, since the two reads share no
-// review id, so two lines name it, one for each read. A registration with no basis whose approval
-// read shows an open request behind the person's review of an older version reads the root's
-// reviews too (olderReview): where the newest review is that person's plan review, that read logs
-// it, with read reviews, and the registration carries no older approval. A person's approval of
-// the root's document opens the step and logs no such line.
 func TestRegisterGateTakesOnlyAPersonsApprovalFromTheRead(t *testing.T) {
 	t.Parallel()
 	outsider := dispatch.Actor{Kind: "session", ID: "ses-outsider"}

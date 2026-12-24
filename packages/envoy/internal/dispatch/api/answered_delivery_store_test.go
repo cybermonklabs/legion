@@ -46,17 +46,6 @@ func failingSendListener(t *testing.T, sessions ...string) string {
 	return server.URL
 }
 
-// An attempt recorded failed and then answered by the session it was pinned to is a delivery
-// from that answer on: the reply flips the row to sent (replyComment, replyMessage), and an
-// attempt that reads sent is one the listener took, which the store owes that session a node
-// for (R14, graphcensus's recordedSessions). Both replies record it the one way
-// (queueAnsweredDelivery): the node under the event that records the answer, and, where this
-// flip is what makes the attempt a delivery, the delivered_to tuple of what it carried - a
-// comment, the one thing this child gives a node, and nothing for a message, which
-// the child that moves the inbox, the messages and the read state owns.
-//
-// Without that record the flip left the census holding the store to a node nobody wrote, with
-// no later write that could ever close it.
 func TestAFailedAttemptTheSessionAnswersRecordsTheSessionItReached(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

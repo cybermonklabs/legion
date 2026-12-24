@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -38,15 +39,10 @@ func statusGroup(status string) group {
 	return ""
 }
 
-// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE_PROJECTS as the server holds it: the projects
-// that R24 holds in. The zero value holds in no project, which is the rule off. Its fields are
-// unexported, so outside this package only that zero value can be made, and NewParentStatusRule,
-// which refuses a project no row has.
 type ParentStatusRule struct {
 	projects []string
 }
 
-// On reports whether the rule holds in some project.
 func (rule ParentStatusRule) On() bool { return len(rule.projects) != 0 }
 
 func (rule ParentStatusRule) holds(project string) bool {
@@ -54,10 +50,6 @@ func (rule ParentStatusRule) holds(project string) bool {
 	return listed
 }
 
-// NewParentStatusRule is the rule in projects, as DISPATCH_PARENT_STATUS_RULE_PROJECTS names them:
-// project keys the boot read already. A key that no project has refuses it, named, so a typo
-// never leaves the rule off in the project it meant. No project is the rule off, which reads
-// nothing.
 func NewParentStatusRule(ctx context.Context, q store.Queryer, projects []string) (ParentStatusRule, error) {
 	if len(projects) == 0 {
 		return ParentStatusRule{}, nil
@@ -78,7 +70,7 @@ func NewParentStatusRule(ctx context.Context, q store.Queryer, projects []string
 	return ParentStatusRule{projects: slices.Compact(sorted)}, nil
 }
 
-var parentStatusRuleActor = model.Actor{Kind: "system", ID: "parent-status-rule"}
+var parentStatusRuleActor = model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
 
 type issueWriter struct {
 	actor         model.Actor
@@ -485,9 +477,6 @@ type parentStatusConflictBody struct {
 	Issues []parentStatusConflictIssue `json:"issues"`
 }
 
-// Error names each issue that holds the rule with its status, so a client that reads no issues
-// still shows them. Each issue is a sentence of its own. For each closed parent it names, it says
-// the two ways on.
 func (conflict *parentStatusConflict) Error() string {
 	var text, waysOn strings.Builder
 	text.WriteString("this change would leave a parent's status out of line with its children's.")
@@ -598,7 +587,7 @@ func (s *server) planReopenAbove(
 		if err != nil {
 			return reopenAbove{}, err
 		}
-		restored, err := s.recordRestoredAsksTx(documentCtx, ledger, key, restore, parentStatusRuleActor)
+		restored, err := s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, parentStatusRuleActor)
 		if err != nil {
 			return reopenAbove{}, err
 		}

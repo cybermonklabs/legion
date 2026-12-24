@@ -31,7 +31,6 @@ func TestEveryInventoryRefusalHasARow(t *testing.T) {
 				refusals[entry.ID] = entry
 			}
 		case classCompat, classReads, classUnreadAtBase:
-			// None of these is a refusal the head build makes, so no table declares a row for it.
 		default:
 			t.Errorf("%s: class %q is one this test does not read", entry.named(), entry.Class)
 		}
@@ -136,12 +135,6 @@ func TestNoCompatFormStoresItsLoneCR(t *testing.T) {
 	})
 }
 
-// compatFormsThatStoreTheirLoneCR names each compat form of entries whose answer stores something
-// that can hold the lone CR it was sent. A key that keeps the answer (keyStoresAnswer, or a
-// request_keys effect) stores its row, whose path is the request's decoded path (claimRequestKey):
-// it holds a path value's lone CR, while the body and the query reach only request_digest, a hash,
-// and the answer, a refusal, shows a lone-CR identifier only in lonecr.Diagnostic's words. Any other
-// effect is a write of the refused request that the inventory does not show leaves the value out.
 func compatFormsThatStoreTheirLoneCR(entries []identifierEntry) []string {
 	var stored []string
 	for _, entry := range entries {
@@ -160,13 +153,6 @@ func compatFormsThatStoreTheirLoneCR(entries []identifierEntry) []string {
 	return stored
 }
 
-// loneCRRowSymbols is, by row, each shared entry function of rows 1 and 2 that a reachable refusal
-// passes through, which the refusal tables must cover: the union of the via lists of the row's
-// reachable refuses entries, each a function the inventory's boundaries name or, on row 1, a direct
-// caller of bearerSessionActor. A function only compat or unreachable entries pass through is
-// proven by their own cases, so it is not required. An entry with no via fails, and its own
-// boundary stands in for it, so the rest of the check still runs. known is every function and
-// direct caller the boundaries name, which a via or a declared triple may name.
 func loneCRRowSymbols(t *testing.T, inventory identifierInventory, refusals map[string]identifierEntry) (map[int]map[string]bool, map[string]bool) {
 	t.Helper()
 	var direct []string
@@ -218,9 +204,6 @@ func loneCRRowSymbols(t *testing.T, inventory identifierInventory, refusals map[
 	return required, known
 }
 
-// exampleEntryOf is a refusal of row reached through name: one whose via names it, or whose
-// boundary names it or its file for a direct caller written file:line, and else the row's first
-// refusal.
 func exampleEntryOf(refusals map[string]identifierEntry, row int, name string) identifierEntry {
 	file, _, _ := strings.Cut(name, ":")
 	var first identifierEntry

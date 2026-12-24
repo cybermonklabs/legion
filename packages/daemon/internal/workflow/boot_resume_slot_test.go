@@ -28,17 +28,6 @@ func seedRuleSuspendedOwner(t *testing.T, pool *pgxpool.Pool, project string, is
 	}
 }
 
-// The boot's resume by rule marks its one start row for a slot when StartOrOwe finds the issue
-// needs a slot in the phase it resumes (record.SlotRule.KeepsSlotAt). In accepting, retro and
-// merging, that requires a live binding. The merger in this fixture has no live binding, so
-// its start is unmarked and runnable as soon as the boot writes it. The other issue needs a
-// slot but holds none. Its start waits for the slot rather than putting a worker to work on
-// an issue admission has not admitted.
-//
-// The unbound merger can work without a slot. Its own merge ends the phase.
-//
-// The two issues differ in their phase and in the mark their resume carries: each is a root of
-// its own running tree whose phase owner the daemon's rule suspended.
 func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -94,13 +83,6 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 	}
 }
 
-// The boot's resume by rule leaves a root's architect alone, at admitted as in accepting, though
-// the architect works both: admitted is its own, and accepting is the owner's acceptance, the step
-// its claim works (record.PlaceRole). The architect's claim
-// is started with its tree by admission and sent the work of its entry by admission's sweep, so
-// the phase owners the boot reads (suspendedPhaseOwners) name no architect, and the boot writes
-// no start for one whatever source suspended its claim. The control is a phase worker of a
-// running tree, which the same boot resumes.
 func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -141,14 +123,6 @@ func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
 	}
 }
 
-// The boot resumes both suspended agents when two open steps have the same role. The role's
-// current phases row deliberately belongs to b, not a. Each start must name its own claim, task
-// and entry work. Two steps sharing keyed agent k remain one owner and one start. Task z, needing a
-// and b and not started, is the plan's one task that no task needs, as intake requires
-// (record.HoldPlanSinks).
-//
-// Negative control: keep only the first open step before resolving suspended workers. Task b
-// then gets no start in the distinct-agents case.
 func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

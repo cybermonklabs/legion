@@ -77,9 +77,6 @@ func pagedEventsOf(appended ...model.Event) []pagedEvent {
 	return page
 }
 
-// Each type exclude_types names is gone from the issue's feed, whether it names one, two or
-// every post and receipt type in the fixture. Every other event stays where it was.
-// A blank exclude_types is no filter: the answer is the whole feed's, byte for byte.
 func TestTheEventFeedLeavesOutEachExcludedTypeAndKeepsTheRestInOrder(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -124,10 +121,6 @@ func TestTheEventFeedLeavesOutEachExcludedTypeAndKeepsTheRestInOrder(t *testing.
 	}
 }
 
-// The filter is in the statement, before its limit counts the page: ten excluded events newer
-// than the three kept ones leave a page of five holding all three, where a filter after the read
-// would answer none of them. after, before, order and ids keep their positions and their order
-// over the events that are left.
 func TestTheEventFeedExcludesTypesBeforeItCountsThePage(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -175,8 +168,6 @@ func TestTheEventFeedExcludesTypesBeforeItCountsThePage(t *testing.T) {
 	}
 }
 
-// A document's feed is paged by the same options: exclude_types leaves its types out of the page,
-// before the limit counts it, as it does on an issue's feed.
 func TestADocumentsEventFeedLeavesOutTheExcludedTypes(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -204,8 +195,6 @@ func TestADocumentsEventFeedLeavesOutTheExcludedTypes(t *testing.T) {
 	}
 }
 
-// Both feeds refuse an exclude_types that names a type Dispatch does not write, holds an empty
-// item in the list or names more than 50, with 400 INVALID_QUERY; 50 known types are read.
 func TestBothEventFeedsRefuseABadExcludeTypes(t *testing.T) {
 	t.Parallel()
 	if !slices.IsSorted(contracts.DispatchEventTypes) {
@@ -245,10 +234,6 @@ func TestBothEventFeedsRefuseABadExcludeTypes(t *testing.T) {
 	}
 }
 
-// Both feeds read an exclude_types naming access_group.changed, the event each write of an access
-// group appends (access.PutGroup, access.DeleteGroup): contracts.DispatchEventTypes lists it, as it
-// lists every type Dispatch writes (the code rule eventtypes, internal/lint/eventtypes). A group's
-// event names no owner, so no feed holds one, and the page is the whole feed.
 func TestBothEventFeedsExcludeAnAccessGroupChange(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -271,10 +256,6 @@ func TestBothEventFeedsExcludeAnAccessGroupChange(t *testing.T) {
 	}
 }
 
-// The feed's validator covers exclude_types: a filtered page and the whole feed, or two different
-// sets of types, never share an ETag, and a reader holding one is answered the other whole, never
-// the bytes kept for it. Every spelling of one set, in any order and with repeats, is one page
-// under one ETag, which a reader holding it is answered 304 for.
 func TestTheEventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

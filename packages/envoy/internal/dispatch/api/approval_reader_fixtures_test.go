@@ -256,12 +256,6 @@ func approvalStateAndKind(t *testing.T, handler http.Handler, artifactID string)
 	return artifact.Approval.State + "/" + artifact.Approval.Kind
 }
 
-// The replay tests of the approval reader inventory read what this build's real routes answer
-// about a document's review, its approval and its artifact.approved payload, never a hand-written
-// body. This test writes those answers into packages/contracts/fixtures/approval-readers under
-// -update, and otherwise holds each fixture to this build's answer, so a change of any of the
-// three shapes fails it until the fixtures are captured again and each replay that reads them is
-// run on the new answers.
 // If this test fails because it is brittle, delete it.
 func TestTheApprovalReaderFixturesAreThisBuildsAnswers(t *testing.T) {
 	t.Parallel()
@@ -352,6 +346,16 @@ func TestTheApprovalReaderFixturesAreThisBuildsAnswers(t *testing.T) {
 	} {
 		capture.keep("events.json", event.scenario, onlyEvent(t, events, event.eventType, event.artifactID, event.version))
 	}
+
+	parent := newParentApprovalFixture(t)
+	child := parent.child(t, parent.parentRequirementRef())
+	requireTaken(t, "capture the direct parent approval",
+		parent.approve(t, child.Key, parentApprovalOwnerToken, map[string]any{
+			"spec_version": 1,
+			"divides":      map[string]string{"read-title": parent.parentRequirementRef()},
+		}), http.StatusCreated)
+	capture.keep("events.json", "parent_approved", onlyEvent(t, readerEvents(t, parent.rig.handler, child.Key),
+		"artifact.approved", child.PrimaryArtifactID, 1))
 
 	documents := capture.documents()
 	if *updateFixtures {

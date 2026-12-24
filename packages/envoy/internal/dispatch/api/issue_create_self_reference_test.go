@@ -1,7 +1,3 @@
-// issue_create_self_reference_test.go holds what a new issue's spec stores and counts when it
-// cites the issue being created: the create plans the spec's references in its read phase, while
-// the issues row and the spec's artifacts row are queued for its write phase (INFRA-636), so
-// what the plan reads of those two rows it reads from what the transaction has queued.
 package api
 
 import (
@@ -40,9 +36,6 @@ func namesReference(references []model.ChangedReference, kind, id string) bool {
 	return false
 }
 
-// A spec written at issue creation can cite the issue it opens: its key bare, and its own
-// document's address. Both name rows this very transaction writes, so the edge the bare key
-// stores and the targets the issue.created event names are read from what it has queued.
 func TestIssueCreateSpecCitingTheIssueItOpensStoresAndCountsIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

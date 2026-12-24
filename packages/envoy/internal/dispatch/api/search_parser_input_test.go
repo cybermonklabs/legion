@@ -131,21 +131,6 @@ func callerFunctions(stack string) []string {
 	return names
 }
 
-// No search path hands Postgres's text-search parser a run of more than sixteen underscore-joined
-// segments from a text of ask blocks written inside underscore runs. The parser reads such a run
-// again from each letter in it, so its time grows with the square of the run, and search_text
-// breaks every run after its sixteenth segment. The document and issue vectors, the related-item
-// picker and the duplicate check removed the ask blocks after search_text, which joined the runs
-// on each side of every block into one that nothing broke (migration 20261121060636 has the
-// times). Each removes them first now, through search_document_text.
-//
-// The test reads the text where the parser receives it (recordParserInput), not search_text's
-// answer, so a path that applies search_text and then joins its runs fails here, named by the
-// function that called the parser. Each row names the functions that must hand the parser a text
-// of its shape, outermost first in the call stack, and fails when one of them handed none: a
-// recorder that sees nothing passes nothing. Every row's text also holds a plain run of 600
-// segments, so a path that hands the parser its text raw fails too, the comment, ask and message
-// triggers among them, which remove no ask block.
 func TestSearchHandsTheParserNoRunJoinedAcrossAnAskBlock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

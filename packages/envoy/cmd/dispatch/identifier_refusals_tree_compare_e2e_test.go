@@ -21,11 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// identifierTreeFiles is one test's dump files on one side, by their path.
 type identifierTreeFiles struct{ tables, requests string }
 
-// readIdentifierTreeDumpDir is each test's files under root, by the test's name: its path under
-// root without the suffix.
 func readIdentifierTreeDumpDir(root string) (map[string]identifierTreeFiles, error) {
 	out := map[string]identifierTreeFiles{}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -51,8 +48,6 @@ func readIdentifierTreeDumpDir(root string) (map[string]identifierTreeFiles, err
 	return out, err
 }
 
-// readIdentifierTreeSide reads one side's files; a test that opened no database wrote no tables
-// file, and its side has no dump and so no run window.
 func readIdentifierTreeSide(role string, files identifierTreeFiles) (identifierTreeSide, error) {
 	side := identifierTreeSide{Role: role}
 	if files.tables != "" {
@@ -79,10 +74,6 @@ func readIdentifierTreeSide(role string, files identifierTreeFiles) (identifierT
 	return side, nil
 }
 
-// The owner tests' dumps of B's run, and of the other side's: H's, or a rehearsal tree's, which
-// is judged by the rehearsal's own rule and also reads the rehearsal's history. Each run wrote its
-// dumps under the directory its variable names: IDENTIFIER_TREE_DUMP_DIR of each test package's
-// run, one subdirectory per package.
 const (
 	identifierTreeDumpBEnv            = "IDENTIFIER_TREE_DUMP_B"
 	identifierTreeDumpHEnv            = "IDENTIFIER_TREE_DUMP_H"
@@ -90,8 +81,6 @@ const (
 	identifierTreeRehearsalHistoryEnv = "IDENTIFIER_TREE_REHEARSAL_HISTORY"
 )
 
-// readIdentifierTreeDumps reads B's dumps and the other side's, and names that side: "H", or
-// "rehearsal".
 func readIdentifierTreeDumps(t *testing.T) ([2]map[string]identifierTreeFiles, string) {
 	t.Helper()
 	b, h, rehearsal := os.Getenv(identifierTreeDumpBEnv), os.Getenv(identifierTreeDumpHEnv), os.Getenv(identifierTreeDumpRehearsalEnv)
@@ -163,10 +152,6 @@ func TestIdentifierTreeDumpsCompareBToH(t *testing.T) {
 	})
 }
 
-// judgeIdentifierTreeRehearsalDumps judges each dump of the rehearsal tree against B's by the
-// rehearsal's rule (judgeIdentifierTreeRehearsal), with the commits of the rehearsal's history
-// that change its pinned test's path, and runs the rehearsal judge's controls on those dumps. A
-// dump no pinned test owns is a failure.
 func judgeIdentifierTreeRehearsalDumps(t *testing.T, names []string, pair func(name string) ([2]identifierTreeSide, error)) {
 	t.Helper()
 	list, err := readIdentifierTreeList(identifierTreeListPath)
@@ -222,8 +207,6 @@ func judgeIdentifierTreeRehearsalDumps(t *testing.T, names []string, pair func(n
 	})
 }
 
-// identifierTreePair reads name's dumps on both sides, B's and role's; a file one side holds and
-// the other lacks is an error naming it.
 func identifierTreePair(name string, dumps [2]map[string]identifierTreeFiles, role string) ([2]identifierTreeSide, error) {
 	var sides [2]identifierTreeSide
 	var missing []string
@@ -249,8 +232,6 @@ func identifierTreePair(name string, dumps [2]map[string]identifierTreeFiles, ro
 	return sides, nil
 }
 
-// identifierTreeTestFiles is each top-level test function the _test.go files of dir declare, by
-// its name, with the file, relative to root, that declares it.
 func identifierTreeTestFiles(root, dir string) (map[string]string, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*_test.go"))
 	if err != nil {
@@ -281,12 +262,6 @@ func identifierTreeTestFiles(root, dir string) (map[string]string, error) {
 	return declared, nil
 }
 
-// identifierTreeNamedCases are the lone-CR cases that Verification v18 (c-enforcement-production)
-// runs as their tree tests on the tree a rehearsal image is built from: the window's head-row and
-// queue reads, the code-owners read, the gate fault, the two writes of the log column, the stack
-// merge with no recorded request, the outside-merge refusal's merge commit id, and the direct
-// RefuseMerge retry over a reason seeded between migrations. The two reads of the window and the
-// two writes of the log column are a case each, so the list says which pinned test runs each one.
 var identifierTreeNamedCases = []string{
 	"the window's head-row reads",
 	"the window's queue read",
@@ -299,13 +274,6 @@ var identifierTreeNamedCases = []string{
 	"the direct RefuseMerge retry over a reason seeded between migrations",
 }
 
-// identifierTreeListProblems names each way the pinned list does not hold of the tree at root, the
-// repository's root: a named case its items do not map, or map twice, an item that is no named case
-// or that maps to other than one pinned test, a pinned test that runs no item, two items of one
-// test that do not each say which of its subtests run them, a file it copies that the tree lacks,
-// a pinned test that no test file of its package declares or that a file the list does not copy
-// declares, a selector that does not pick the test alone at its top level or does not compile, and
-// a path the tree holds no file of.
 func identifierTreeListProblems(list identifierTreeList, root string) []string {
 	var problems []string
 	if len(list.Tests) == 0 {

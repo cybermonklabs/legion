@@ -40,11 +40,6 @@ const (
 
 var identifierRehearsalDigestRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}$`)
 
-// identifierRehearsalImage binds the rehearsal role to the digest-pinned image its Dispatch runs
-// from. The Job runs the test inside that image's container, so the role's executable is the
-// image's own file. No process in the pod can read its pod's status, so the launcher holds the
-// container's running imageID to PlatformDigest, or to IndexDigest whose linux/amd64 member it
-// is, after the run; until then the run's evidence is provisional.
 type identifierRehearsalImage struct {
 	Image          string `json:"image"`
 	PlatformDigest string `json:"platform_digest"`
@@ -82,8 +77,6 @@ func (image identifierRehearsalImage) validate(runImage, runIndex, binary, commi
 	return nil
 }
 
-// identifierRehearsalImageProcess is what one Dispatch process of the rehearsal role ran: the
-// image it is bound to, its pid, the executable /proc names and that executable's SHA-256.
 type identifierRehearsalImageProcess struct {
 	identifierRehearsalImage
 	Role       string `json:"role"`
@@ -99,8 +92,6 @@ func identifierRehearsalRoleName() string {
 	return identifierRehearsalRole
 }
 
-// identifierRehearsalLoadImage is the image binding of the rehearsal role input, nil only for a
-// run labelled source-only, which never counts as an image run.
 func identifierRehearsalLoadImage(t *testing.T, input identifierRoleInput) *identifierRehearsalImage {
 	t.Helper()
 	if input.Role == identifierRehearsalSourceOnlyRole {
@@ -121,7 +112,6 @@ func identifierRehearsalLoadImage(t *testing.T, input identifierRoleInput) *iden
 	return &image
 }
 
-// identifierRehearsalCheckLaunch refuses to start a rehearsal role whose binding does not hold.
 func identifierRehearsalCheckLaunch(t *testing.T, input identifierRoleInput) {
 	t.Helper()
 	if input.RehearsalImage == nil {
@@ -132,8 +122,6 @@ func identifierRehearsalCheckLaunch(t *testing.T, input identifierRoleInput) {
 	}
 }
 
-// identifierRehearsalVerifyProcess records, for a process of an image-bound role, the executable
-// its /proc entry names, and fails where that is not the image's.
 func identifierRehearsalVerifyProcess(t *testing.T, input identifierRoleInput, proc *dispatchProcess, sha string) {
 	t.Helper()
 	if input.RehearsalImage == nil {
@@ -152,25 +140,18 @@ func identifierRehearsalVerifyProcess(t *testing.T, input identifierRoleInput, p
 		identifierRehearsalImageProcess{*input.RehearsalImage, input.Role, pid, executable, sha})
 }
 
-// r4ExpectsRaw reports whether h's head must keep B's stored and returned bytes: in the rehearsal,
-// a value the head converts is a kept protection.
 func r4ExpectsRaw(h *identifierRefusalsHarness) bool {
 	return h.Inputs.Mode == idRefModeRehearsal
 }
 
-// identifierRunsWarning reports whether h runs W: every mode but the rehearsal, which has no W.
 func identifierRunsWarning(h *identifierRefusalsHarness) bool {
 	return h.Inputs.Mode != idRefModeRehearsal
 }
 
-// identifierRunsBase reports whether h runs B.
 func identifierRunsBase(h *identifierRefusalsHarness) bool {
 	return h.Inputs.Mode == idRefModeComplete || h.Inputs.Mode == idRefModeRehearsal
 }
 
-// r4RawComparison is cfg with every R4 conversion permission gone, those of its answers, tables,
-// effect copies and left log line feeds included, and every binding kept: B's stored and returned
-// bytes are the only value the head may hold.
 func r4RawComparison(cfg r4ComparisonConfig) r4ComparisonConfig {
 	cfg.Permitted, cfg.TablePermissions, cfg.EffectCopies, cfg.LogLeftLineFeeds = nil, nil, nil, nil
 	if cfg.AnswerConfigs != nil {
@@ -184,7 +165,6 @@ func r4RawComparison(cfg r4ComparisonConfig) r4ComparisonConfig {
 	return cfg
 }
 
-// r4ConversionRules is the rule ID of each R4 conversion permission cfg holds, sorted.
 func r4ConversionRules(cfg r4ComparisonConfig) []string {
 	rules := map[string]bool{}
 	for _, p := range cfg.Permitted {
@@ -207,9 +187,6 @@ func r4ConversionRules(cfg r4ComparisonConfig) []string {
 	return slices.Sorted(maps.Keys(rules))
 }
 
-// compareR4Raw compares head with B under cfg's bindings and none of its R4 permissions. Each
-// difference is a kept protection and names the R4 rules the enforcement build's comparison
-// permits, so a converted value reads as the protection it is.
 func compareR4Raw(b, head r4Observation, cfg r4ComparisonConfig) identifierComparisonResult {
 	result := compareR4BToH(b, head, r4RawComparison(cfg))
 	if !result.Equal {
@@ -223,8 +200,6 @@ func compareR4Raw(b, head r4Observation, cfg r4ComparisonConfig) identifierCompa
 	return result
 }
 
-// r4AssertRaw fails t on each difference compareR4Raw finds between B's observation and the
-// rehearsal head's.
 func r4AssertRaw(t *testing.T, caseID string, b, head r4Observation, cfg r4ComparisonConfig) {
 	t.Helper()
 	identifierInventoryLabel(t, caseID)
@@ -235,17 +210,12 @@ func r4AssertRaw(t *testing.T, caseID string, b, head r4Observation, cfg r4Compa
 	}
 }
 
-// r4AssertRawWitnessed is r4AssertRaw with the values each side derives from a witnessed
-// generating operation bound on both (identifierDerivedConfig), as
-// r4NativeAssertCompareTripleWitnessed binds them for the enforcement build's comparison.
 func r4AssertRawWitnessed(t *testing.T, caseID string, b, head r4Observation, cfg r4ComparisonConfig) {
 	t.Helper()
 	identifierDerivedConfig(t, &cfg, &b, &head)
 	r4AssertRaw(t, caseID, b, head, cfg)
 }
 
-// r4RequireRaw fails where the rehearsal head's value differs from B's: a converted value is a
-// kept protection, named with the R4 rule the enforcement build applies there.
 func r4RequireRaw(t *testing.T, what, rule, baseline, head string) {
 	t.Helper()
 	if baseline != head {
@@ -253,9 +223,6 @@ func r4RequireRaw(t *testing.T, what, rule, baseline, head string) {
 	}
 }
 
-// identifierRehearsalSite is one call expression of a tree: its file, line, enclosing function,
-// the helper it calls, its expression and the whole source line it stands on, which beside the
-// other tree's line is the diff that moved it.
 type identifierRehearsalSite struct {
 	File       string `json:"file"`
 	Line       int    `json:"line"`
@@ -266,9 +233,6 @@ type identifierRehearsalSite struct {
 	Signature  string `json:"signature"`
 }
 
-// identifierRehearsalKept is one call of the lonecr package or conversion site the image keeps:
-// beside the B call of the same function and arguments it replaces, beside the H call it keeps
-// (a kept protection), or a call no B or H tree holds, which a later commit wrote.
 type identifierRehearsalKept struct {
 	Site     identifierRehearsalSite  `json:"site"`
 	BaseCall *identifierRehearsalSite `json:"b_call_replaced,omitempty"`
@@ -288,9 +252,6 @@ type identifierRehearsalCensus struct {
 	Problems        []string                        `json:"problems"`
 }
 
-// identifierRehearsalCensusSearch is the search the census runs over each tree
-// (identifierRehearsalSites), which its record names beside the commits it searched and the files
-// it read, so that an empty list of kept calls proves a census that ran.
 const identifierRehearsalCensusSearch = "each call of the lonecr package, each call of B's pmdoc lone-CR helpers and each SQL text that rewrites a lone CR, in the non-test Go files of the tree outside internal/lonecr"
 
 const (
@@ -307,11 +268,6 @@ func identifierRehearsalSyntax(node ast.Node) string {
 
 var identifierRehearsalPmdocHelpers = []string{"LoneCRLineFeeds", "HoldsALoneCR", "loneCRAt"}
 
-// identifierRehearsalSites lists each call of the lonecr package, each call of B's pmdoc lone-CR
-// helpers, and each SQL text that rewrites a lone CR, in files of a tree outside its tests and
-// the lonecr package itself, and answers how many files it read. A site's signature is its file,
-// function, helper (B's loneCRAt is lonecr's At) and arguments, so a call moved from pmdoc to
-// lonecr keeps its signature.
 func identifierRehearsalSites(files map[string][]byte) ([]identifierRehearsalSite, int, error) {
 	var sites []identifierRehearsalSite
 	read := 0
@@ -403,12 +359,7 @@ func identifierRehearsalSites(files map[string][]byte) ([]identifierRehearsalSit
 	return sites, read, nil
 }
 
-// identifierRehearsalJudgeCode lists the code the image keeps of H: each lonecr call and SQL
-// conversion of image, paired one to one with B's call of the same signature it replaces, or
-// with H's it keeps, which fails, or with neither, a later commit's.
 func identifierRehearsalJudgeCode(base, head, image map[string][]byte) (identifierRehearsalCensus, error) {
-	// An image that keeps no lonecr call, as B's own image standing in keeps none, still records its
-	// list, beside the proof that the search ran.
 	census := identifierRehearsalCensus{Search: identifierRehearsalCensusSearch, FilesRead: map[string]int{}, Calls: []identifierRehearsalKept{}}
 	var trees [3][]identifierRehearsalSite
 	for i, tree := range []struct {
@@ -458,8 +409,6 @@ func identifierRehearsalJudgeCode(base, head, image map[string][]byte) (identifi
 	return census, nil
 }
 
-// identifierRehearsalFunction is one function of a tree: where it stands, its whole text, and
-// the functions it calls, each by the directory and name it can resolve to.
 type identifierRehearsalFunction struct {
 	File  string
 	Line  int
@@ -470,11 +419,6 @@ type identifierRehearsalFunction struct {
 
 const identifierRehearsalModule = "github.com/sjawhar/envoy/"
 
-// identifierRehearsalFunctions is every function of the module's non-test files in files, by key
-// (directory|enclosing function as identifierRehearsalSites names it). A reference resolves by
-// name: pkg.F to F of pkg's directory, a bare F to F of the same directory, and x.M to each method
-// M of the same directory. A method of another package that a field or a value calls resolves to
-// nothing, so a later write only such a call reaches stays unmet rather than counted as driven.
 func identifierRehearsalFunctions(files map[string][]byte) map[string]*identifierRehearsalFunction {
 	functions := map[string]*identifierRehearsalFunction{}
 	for _, path := range slices.Sorted(maps.Keys(files)) {
@@ -528,8 +472,6 @@ func identifierRehearsalFunctions(files map[string][]byte) map[string]*identifie
 	return functions
 }
 
-// identifierRehearsalReach is each function the functions named start reach through calls, with
-// the chain of keys from a start to it.
 func identifierRehearsalReach(functions map[string]*identifierRehearsalFunction, start []string) map[string][]string {
 	methods := map[string][]string{}
 	for key := range functions {
@@ -569,9 +511,6 @@ func identifierRehearsalReach(functions map[string]*identifierRehearsalFunction,
 	return chains
 }
 
-// identifierRehearsalLaterWrite is a function of the image that calls the kept lonecr package and
-// whose text neither B's nor H's tree holds: a write a commit after H added or changed. A row
-// whose route reaches it drives it; one no row reaches stays unmet.
 type identifierRehearsalLaterWrite struct {
 	Function       string                    `json:"function"`
 	File           string                    `json:"file"`
@@ -585,9 +524,6 @@ type identifierRehearsalLaterWrite struct {
 	Verdict        string                    `json:"verdict"`
 }
 
-// identifierRehearsalLaterWrites is each function of image that calls the kept lonecr package,
-// apart from B's own calls it moved, and whose text differs from B's and from H's. A call outside
-// any function body is one too, which no route can reach and which so stays unmet.
 func identifierRehearsalLaterWrites(census identifierRehearsalCensus, base, head, image map[string]*identifierRehearsalFunction) []identifierRehearsalLaterWrite {
 	byFunction := map[string]*identifierRehearsalLaterWrite{}
 	var order []string
@@ -651,17 +587,12 @@ func identifierRehearsalWriteJSON(t testing.TB, path string, value any) {
 	}
 }
 
-// identifierRehearsalCommit is one commit of the image's history and the files it changed.
 type identifierRehearsalCommit struct {
 	Commit  string   `json:"commit"`
 	Subject string   `json:"subject"`
 	Files   []string `json:"files"`
 }
 
-// identifierRehearsalHistory is what the launcher reads from git: B, H's enforcement commit, the
-// main T the image reverts it from, the image's source, each commit after B up to T but the
-// enforcement commit (Changes, newest first), and the commits from T to the image's source that
-// revert it (Resolution).
 type identifierRehearsalHistory struct {
 	Base        string                      `json:"b_commit"`
 	Enforcement string                      `json:"enforcement_commit"`
@@ -681,8 +612,6 @@ func (history identifierRehearsalHistory) laterFiles() map[string]bool {
 	return files
 }
 
-// identifierRehearsalChangingCommit is the newest commit of history.Changes that changed one of
-// paths, "" where none did.
 func identifierRehearsalChangingCommit(paths []string, history identifierRehearsalHistory) string {
 	for _, change := range history.Changes {
 		for _, path := range paths {
@@ -694,8 +623,6 @@ func identifierRehearsalChangingCommit(paths []string, history identifierRehears
 	return ""
 }
 
-// identifierRehearsalRowFiles is each file of the image's API package that holds the row's route
-// declaration, its handler or a function of its boundary or via names.
 func identifierRehearsalRowFiles(entry identifierInventoryEntry, files map[string][]byte) []string {
 	named := regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*\.go`).FindAllString(entry.Boundary+" "+strings.Join(entry.Via, " "), -1)
 	symbols := map[string]bool{}
@@ -745,10 +672,6 @@ func identifierRehearsalRowFiles(entry identifierInventoryEntry, files map[strin
 	return slices.Sorted(maps.Keys(needed))
 }
 
-// identifierRehearsalRewrite is req with each lone CR of its path, body and headers, raw, JSON
-// escaped, percent-encoded, or JSON escaped and then percent-encoded (a JSON value in a query
-// parameter, as the ?actor of a multipart upload is sent), written as replacement; a CRLF and a
-// literal backslash-r stay. It answers how many it rewrote.
 func identifierRehearsalRewrite(req identifierBuiltRequest, replacement string) (identifierBuiltRequest, int) {
 	count := 0
 	rewrite := func(value string) string {
@@ -819,10 +742,6 @@ func identifierRehearsalAnswerOf(answer httpAnswer) identifierRehearsalAnswer {
 	return identifierRehearsalAnswer{answer.status, refusal.Code, answer.header, base64.StdEncoding.EncodeToString(answer.body)}
 }
 
-// identifierRehearsalJudgeAnswer judges the image's answer to a row's lone-CR request. A row no
-// commit after B changed gives B's answer as the inventory records it, B's own refusal included.
-// A row a later commit changed refuses no lone CR: its status and code are those of the same
-// request with an ordinary character and with the CR removed, and where B has the row, B's.
 func identifierRehearsalJudgeAnswer(changingCommit string, expected *identifierRehearsalAnswer, lone identifierRehearsalAnswer, others map[string]identifierRehearsalAnswer) []string {
 	same := func(a, b identifierRehearsalAnswer) bool { return a.Status == b.Status && a.Code == b.Code }
 	if changingCommit == "" {
@@ -976,7 +895,6 @@ type identifierRehearsalExchange struct {
 	Window  identifierTimeWindow      `json:"window"`
 }
 
-// identifierRehearsalRow is the evidence of one inventory refusal row.
 type identifierRehearsalRow struct {
 	ID             string                                  `json:"id"`
 	Method         string                                  `json:"method"`
@@ -1008,10 +926,6 @@ type identifierRehearsalReport struct {
 	Passed       bool                         `json:"passed"`
 }
 
-// identifierRehearsalAPIHost records the API-host harness a role's nil-Envoy claim cases run
-// (startR4APIHostProcess): a host built from the role's exact source tree, not the role's
-// cmd/dispatch, with the source lines that make the branch unreachable through that tree's
-// normal startup, read again from the tree the run holds.
 type identifierRehearsalAPIHost struct {
 	Role      string   `json:"role"`
 	Commit    string   `json:"commit"`
@@ -1021,10 +935,6 @@ type identifierRehearsalAPIHost struct {
 	Unreached []string `json:"normal_startup_replaces_empty_envoy_url"`
 }
 
-// identifierRehearsalDefaultEnvoy is where tree's cmd/dispatch gives an empty ENVOY_URL its
-// default: the non-empty constant defaultEnvoyURL, and the assignment of it under a test of an
-// empty value. Without both a normal start could leave Envoy nil, and the image itself would have
-// to answer the nil-Envoy cases.
 func identifierRehearsalDefaultEnvoy(files map[string][]byte) ([]string, error) {
 	var constant, assigned []string
 	for _, path := range slices.Sorted(maps.Keys(files)) {
@@ -1083,8 +993,6 @@ func TestIdentifierRehearsalDefaultEnvoyIsReadFromTheTree(t *testing.T) {
 	}
 }
 
-// identifierRehearsalForm is the row's lone-CR form the rehearsal sends: the inventory's control
-// form, or for a row with none its first lone-CR form another row answers.
 func identifierRehearsalForm(entry identifierInventoryEntry, byID map[string]identifierInventoryEntry, reg registeredEntryBuilder) (string, identifierFormSpec, error) {
 	wanted := ""
 	if entry.Control != nil {
@@ -1280,8 +1188,6 @@ func TestIdentifierRefusalsRehearsalLive(t *testing.T) {
 		})
 	}
 
-	// A later write is driven once a row whose route reaches it ran its lone-CR, ordinary-character
-	// and CR-removed requests and passed; any other stays unmet.
 	verdicts := map[string]string{}
 	for _, row := range report.Rows {
 		verdicts[row.ID] = row.Verdict
@@ -1304,9 +1210,6 @@ func TestIdentifierRefusalsRehearsalLive(t *testing.T) {
 		}
 	}
 
-	// Each R4 case runs on B and the rehearsal head, which must keep B's stored and returned bytes
-	// (r4ExpectsRaw). The nil-Envoy claim cases run an API-host harness built from each role's
-	// source, since no normal start of that source leaves Envoy nil.
 	for _, role := range []identifierRoleInput{inputs.Base, inputs.Head} {
 		unreached, err := identifierRehearsalDefaultEnvoy(tree(role.SourceTree.Dir))
 		if err != nil {
@@ -1327,10 +1230,6 @@ func TestIdentifierRefusalsRehearsalLive(t *testing.T) {
 	t.Run("r4", func(t *testing.T) { r4NativeRunR4Family(t, h) })
 }
 
-// identifierRehearsalAPIHostHead starts the rehearsal head's host of the nil-Envoy claim cases on
-// dbURL: the API-host harness built from the image's source where that source's normal startup
-// gives an empty ENVOY_URL its default, and otherwise, where a normal start can leave Envoy nil,
-// the image's own Dispatch.
 func identifierRehearsalAPIHostHead(t *testing.T, h *identifierRefusalsHarness, dbURL string) *r4APIHostProcess {
 	t.Helper()
 	head := h.Inputs.Head
@@ -1350,8 +1249,6 @@ const (
 	idRefRehearsalPAPIHostCommitEnv = "IDENTIFIER_REFUSALS_REHEARSAL_P_COMMIT"
 )
 
-// identifierRehearsalPAPIHost is the API-host harness of the enforcing P, the build the same
-// after-merge check runs, and P's commit.
 func identifierRehearsalPAPIHost(t *testing.T) (string, string) {
 	t.Helper()
 	commit := strings.TrimSpace(os.Getenv(idRefRehearsalPAPIHostCommitEnv))
@@ -1361,8 +1258,6 @@ func identifierRehearsalPAPIHost(t *testing.T) (string, string) {
 	return requireExecutableFile(t, idRefRehearsalPAPIHostBinEnv, strings.TrimSpace(os.Getenv(idRefRehearsalPAPIHostBinEnv))), commit
 }
 
-// identifierRehearsalAPIHostPair is one lone-CR title or holder answer of a nil-Envoy claim case,
-// the rehearsal's and the enforcing P's, each with the commit its harness ran.
 type identifierRehearsalAPIHostPair struct {
 	Answer          string                    `json:"answer"`
 	RehearsalCommit string                    `json:"rehearsal_commit"`
@@ -1372,9 +1267,6 @@ type identifierRehearsalAPIHostPair struct {
 	Differs         bool                      `json:"differs"`
 }
 
-// identifierRehearsalCompareAPIHostWithP records each lone-CR title and holder answer of the
-// rehearsal beside P's, and fails each that equals P's by name: a harness whose answer equals the
-// enforcing build's cannot tell a kept protection from a revert, so that case counts for neither.
 func identifierRehearsalCompareAPIHostWithP(t *testing.T, suiteName string, seeded []r4APIHostSeededClaim, rehearsalCommit string, rehearsal r4APIHostPassResult, pCommit string, p r4APIHostPassResult) {
 	t.Helper()
 	answer := func(a identifierObservedAnswer) identifierRehearsalAnswer {
@@ -1404,8 +1296,6 @@ func identifierRehearsalCompareAPIHostWithP(t *testing.T, suiteName string, seed
 	}
 }
 
-// identifierRehearsalHandler is the handler method the image's route declaration of entry names,
-// "" where no route file of the image declares it.
 func identifierRehearsalHandler(entry identifierInventoryEntry, files map[string][]byte) string {
 	method := "http.Method" + strings.ToUpper(entry.Method[:1]) + strings.ToLower(entry.Method[1:])
 	pattern := regexp.MustCompile(`Pattern:\s+` + regexp.QuoteMeta(strconv.Quote(entry.Pattern)))

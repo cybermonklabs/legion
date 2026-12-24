@@ -62,14 +62,6 @@ func taskFormCutFixtures() []taskFormFixture {
 
 const cutReach = 2 * refs.BlockExcerptRunes
 
-// Each cut of a fixture text, at every offset, leaves out of its tree only comments that the
-// reading of the whole text holds as a task's empty paragraph, each decided on the cut where a
-// whole line of the cut closes its paragraph and on the whole text otherwise, and the whole text,
-// cut nowhere, leaves out every such comment it holds. The cuts right after a comment with words
-// after it, and right after a `***`, `---` or `___` with words after them, keep the comment: a
-// reading of the cut alone, or one that took a line with no line feed of its own as closing the
-// paragraph, would leave it out, and this fails. Each fixture logs how many cuts were decided
-// each way. No cut misses: its whole text is at hand.
 func TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut(t *testing.T) {
 	t.Parallel()
 	for _, fixture := range taskFormCutFixtures() {
@@ -119,13 +111,6 @@ func TestEachCutOfATaskFormLeavesOutOnlyWhatItsWholeTextLeavesOut(t *testing.T) 
 	}
 }
 
-// A comment whose paragraph runs to the end of its cut is decided only on a whole text the cut is
-// proven to be cut from, and keeps its node, with the miss's cause, where none is at hand: a head
-// of an item and a block's text with its sum leave it out, a text with words after the comment
-// keeps it with no miss, a block's text without its sum and a text that does not hold the cut as
-// its prefix are no proven whole text, a source with no text is a gone source, and a whole text
-// whose parse the element guard stopped part-way is read no further. The cut of that last text at
-// the end of its task's heading line leaves the comment out, decided on the cut alone.
 func TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText(t *testing.T) {
 	t.Parallel()
 	const cut = "- [x] <!-- -->"
@@ -170,10 +155,6 @@ func TestACommentRunningToTheCutsEndIsDecidedOnlyOnAProvenWholeText(t *testing.T
 	})
 }
 
-// An excerpt logs one event for its cut, which holds the comment, and one miss event for each
-// cause by which comments of it kept their node, however many did: a cut of two tasks, the second
-// on a line its cut ends on, holds two comments whose paragraphs both run past a whole line of the
-// cut, and with no proven whole text both miss, logged as one event of that cause naming two.
 func TestAnExcerptLogsOneEventAndOneMissEventForEachCause(t *testing.T) {
 	t.Parallel()
 	records := &logtest.Recorder{}
@@ -192,11 +173,6 @@ func TestAnExcerptLogsOneEventAndOneMissEventForEachCause(t *testing.T) {
 	}
 }
 
-// The read of whole texts asks for a block's text only where the block's cut holds the comment on
-// its last line: with no line feed after it, with one and nothing after that, or with the line
-// after it cut short, each line ending read as the display read reads it; a second comment there,
-// after a whole line, counts too. A cut whose every comment has a whole line after its line, and
-// a cut with no comment of that value, ask for none.
 func TestOnlyACutWithTheCommentOnItsLastLineAsksForAWholeText(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -298,29 +274,6 @@ func requireExcerptDrawing(t *testing.T, name string, excerpt graphExcerptRead, 
 	}
 }
 
-// The reference graph's read draws each graph excerpt's task-form comment as its cut or the proven
-// text it was cut from decides, over a real database. A project document's blocks hold stored cuts
-// the block-cut hook writes, each with the text it was cut from; two asks' questions are cut at the
-// read, 240 runes into each, right after a comment, and two more start with a byte order mark. A
-// comment cites every block and every ask, and a second comment cites the blocks decided on their
-// cuts and the asks, and each is read from with the trees.
-//
-// Decided on their cuts, an unchecked task before a quote, a task before a heading over a table row
-// wider than its header, and the same before a text the weighed element limit refuses are each
-// drawn with the comment left out, the box, the checked state and the block kept. Taking the
-// whole-text way, a cut of the task alone over a text that holds its heading, and over the
-// weighed text, leaves the comment out, and over a text with words after the comment keeps it; a
-// cut whose text is gone, a cut of two tasks that its block's text no longer holds as its prefix,
-// and a cut over a text the element guard stops in keep their comments, as the cut alone draws
-// them, and each logs one miss event of its cause, the two tasks' one event naming two comments.
-// An ask's head is decided on the question the read holds: right after the comment, before the
-// heading, it is left out, and before words it is kept. Every excerpt whose cut holds the comment
-// logs one excerpt event in each read.
-//
-// A byte order mark is dropped where the display read drops it. An ask's question is a whole text,
-// so a task on its first line after the mark, and a later task after it, are left out; a document
-// block's cut is a piece, whose leading U+FEFF is text, so a task on that line is a plain paragraph
-// whose comment is kept, and a later task after it is left out.
 func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *testing.T) {
 	t.Parallel()
 	records := &logtest.Recorder{}

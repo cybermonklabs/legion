@@ -17,11 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// TestTheBootReadAnswersWhatTheFullReadAnswers (check c-boot-read, R3): GET
-// /api/v2/issues/{key}?exclude=artifacts answers every member of GET /api/v2/issues/{key} except
-// artifacts byte for byte the same (last_seq and inherited priority/components among them), moves
-// last_seq by one when an event is appended, refuses the same credentials with the same status and
-// code, and answers 404 ISSUE_NOT_FOUND for an unknown key.
 func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 	t.Parallel()
 	counter := &roundTrips{}

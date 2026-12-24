@@ -16,114 +16,99 @@ import (
 	"testing"
 )
 
-// identifierRefusalBuildClassCommit is the tested main whose code the route classes below cite,
-// the commit the route event census was taken at.
 const identifierRefusalBuildClassCommit = "d00d0711341df8d9c0551ca3261a506646c8ac75"
 
-// identifierRefusalBuildKinds is, by route, the events one accepted refusal-build request of the
-// route appends at B, in id order, each kind cited to the code under
-// packages/envoy/internal/dispatch that appends it at identifierRefusalBuildClassCommit. None of
-// these routes' builders seeds a recipient B's selection reads for those events
-// (outbox/publisher.go selectEventDestinations, api/write_recipients.go writeRecipients): no issue
-// route, follower, mention or delivery, no claim a person's event reaches, no previous claim by
-// another session. So each class predicts no item.
 var identifierRefusalBuildKinds = map[string][]string{
-	"DELETE /api/v1/messages/{id}":                                 {"message.deleted"},                         // api/message_corrections.go:213
-	"DELETE /api/v2/artifacts/{id}":                                {"artifact.removed"},                        // api/artifact_removal.go:227
-	"DELETE /api/v2/messages/{id}":                                 {"message.deleted"},                         // api/message_corrections.go:213
-	"PATCH /api/v1/artifacts/{id}":                                 {"artifact.renamed"},                        // api/artifact_rename.go:92
-	"PATCH /api/v1/issues/{key}":                                   {"issue.updated"},                           // api/issue_patch.go:816, :886
-	"PATCH /api/v1/messages/{id}":                                  {"message.edited"},                          // api/message_corrections.go:124
-	"PATCH /api/v1/priorities/{id}":                                {"priority.updated"},                        // api/priorities.go:566
-	"PATCH /api/v2/artifacts/{id}":                                 {"artifact.renamed"},                        // api/artifact_rename.go:92
-	"PATCH /api/v2/messages/{id}":                                  {"message.edited"},                          // api/message_corrections.go:124
-	"PATCH /api/v2/priorities/{id}":                                {"priority.updated"},                        // api/priorities.go:566
-	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":           {"decision.kept"},                           // api/decisions.go:270, :340
-	"POST /api/v1/artifacts/{id}/comments":                         {"comment.created"},                         // api/comment_create.go:650, :1003
-	"POST /api/v1/artifacts/{id}/edits":                            {"artifact.version"},                        // api/artifacts.go:1503-1504
-	"POST /api/v1/artifacts/{id}/plan-reviews":                     {"artifact.approved"},                       // docs/approval_review.go:114
-	"POST /api/v1/artifacts/{id}/rebuild":                          {"artifact.version"},                        // api/artifacts.go:1503-1504
-	"POST /api/v1/artifacts/{id}/reviews":                          {"artifact.changes_requested"},              // docs/approval_review.go:116
-	"POST /api/v1/artifacts/{id}/versions":                         {"artifact.version"},                        // api/artifacts.go:1503-1504
-	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":        {"artifact.changes_requested"},              // docs/approval_review.go:116
-	"POST /api/v1/comments/{id}/accept":                            {"artifact.version", "suggestion.accepted"}, // api/artifacts.go:1503-1504; api/comment_actions.go:603
-	"POST /api/v1/comments/{id}/reject":                            {"suggestion.rejected"},                     // api/comment_actions.go:605
-	"POST /api/v1/comments/{id}/reopen":                            {"comment.reopened"},                        // api/comment_actions.go:161
-	"POST /api/v1/comments/{id}/reply":                             {"comment.answered"},                        // api/comment_delivery.go:1079
-	"POST /api/v1/comments/{id}/resolve":                           {"comment.resolved"},                        // api/comment_actions.go:503
-	"POST /api/v1/issues":                                          {"issue.created"},                           // api/issue_create.go:694
-	"POST /api/v1/issues/{key}/artifacts":                          {"artifact.created"},                        // api/artifacts.go:847
-	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":             {"artifact.version"},                        // api/artifacts.go:1503-1504
-	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": {"document.retired"},                        // docs/retire.go:167, :173
-	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":          {"artifact.version"},                        // api/artifacts.go:1503-1504
-	"POST /api/v1/issues/{key}/claim":                              {"issue.claimed"},                           // api/issue_claim.go:477
-	"POST /api/v1/issues/{key}/comments":                           {"comment.created"},                         // api/comment_create.go:650, :1003
-	"POST /api/v1/issues/{key}/handoffs/{phase}":                   {"handoff.recorded"},                        // api/handoffs.go:137
-	"POST /api/v1/issues/{key}/messages":                           {"message.created"},                         // api/message_delivery.go:501; api/messages.go:359
-	"POST /api/v1/issues/{key}/results":                            {"result.recorded"},                         // api/results.go:387
-	"POST /api/v1/issues/{key}/status-change":                      {"issue.updated"},                           // api/issue_patch.go:816, :886
-	"POST /api/v1/issues/{key}/status-writes":                      {"issue.updated"},                           // api/issue_patch.go:816, :886
-	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept":       {"message.accepted"},                        // api/message_delivery.go:241
-	"POST /api/v1/messages/{id}/reply":                             {"message.answered"},                        // api/message_delivery.go:984
-	"POST /api/v1/priorities":                                      {"priority.updated"},                        // api/priorities.go:566
-	"POST /api/v1/projects":                                        {"project.created"},                         // api/projects.go:194
-	"POST /api/v1/projects/{key}/artifacts":                        {"artifact.created"},                        // api/artifacts.go:847
-	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":           {"artifact.version"},                        // api/artifacts.go:1503-1504
-	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":        {"artifact.version"},                        // api/artifacts.go:1503-1504
-	"POST /api/v1/results/{id}/retract":                            {"result.retracted"},                        // api/results_retract.go:114
-	"POST /api/v2/artifacts/{id}/comments":                         {"comment.created"},                         // api/comment_create.go:650, :1003
-	"POST /api/v2/artifacts/{id}/edits":                            {"artifact.version"},                        // api/artifacts.go:1503-1504
-	"POST /api/v2/artifacts/{id}/plan-reviews":                     {"artifact.approved"},                       // docs/approval_review.go:114
-	"POST /api/v2/artifacts/{id}/rebuilds":                         {"artifact.version"},                        // api/artifacts.go:1503-1504
-	"POST /api/v2/artifacts/{id}/reviews":                          {"artifact.changes_requested"},              // docs/approval_review.go:116
-	"POST /api/v2/artifacts/{id}/versions":                         {"artifact.version"},                        // api/artifacts.go:1503-1504
-	"POST /api/v2/comments/{id}/replies":                           {"comment.answered"},                        // api/comment_delivery.go:1079
-	"POST /api/v2/issues":                                          {"issue.created"},                           // api/issue_create.go:694
-	"POST /api/v2/issues/{key}/artifacts":                          {"artifact.created"},                        // api/artifacts.go:847
-	"POST /api/v2/issues/{key}/comments":                           {"comment.created"},                         // api/comment_create.go:650, :1003
-	"POST /api/v2/issues/{key}/handoffs":                           {"handoff.recorded"},                        // api/handoffs.go:137
-	"POST /api/v2/issues/{key}/messages":                           {"message.created"},                         // api/message_delivery.go:501; api/messages.go:359
-	"POST /api/v2/issues/{key}/results":                            {"result.recorded"},                         // api/results.go:387
-	"POST /api/v2/issues/{key}/status-writes":                      {"issue.updated"},                           // api/issue_patch.go:816, :886
-	"POST /api/v2/messages/{id}/replies":                           {"message.answered"},                        // api/message_delivery.go:984
-	"POST /api/v2/priorities":                                      {"priority.updated"},                        // api/priorities.go:566
-	"POST /api/v2/projects":                                        {"project.created"},                         // api/projects.go:194
-	"POST /api/v2/projects/{key}/artifacts":                        {"artifact.created"},                        // api/artifacts.go:847
-	// Each refusal-build request of a step or plan route writes a run its case has not written, or a
-	// field the run does not hold, so the write sets a field of its record and appends the record's
-	// event (commitRecordWrite, api/steps.go:277-294; a write that sets none appends none, :280-287).
-	"PUT /api/v1/issues/{key}/plans/{id}":                            {"plan.recorded"},                             // api/plans.go:97; api/steps.go:280
-	"PUT /api/v1/issues/{key}/role-holders":                          {"issue.role_holders_changed"},                // api/issue_role_holders.go:496
-	"PUT /api/v1/issues/{key}/steps/{id}":                            {"step.recorded"},                             // api/steps.go:271, :280
-	"PUT /api/v1/issues/{key}/steps/{id}/commit-set":                 {"step.recorded"},                             // api/steps.go:271, :280
-	"PUT /api/v1/issues/{key}/steps/{id}/experiment":                 {"step.recorded"},                             // api/steps.go:271, :280
-	"PUT /api/v1/issues/{key}/steps/{id}/rating":                     {"step.recorded"},                             // api/steps.go:271, :280
-	"PUT /api/v1/me/agents/{session_id}/state":                       {"user_agent_state.updated"},                  // internal/dispatch/api/state.go:300
-	"PUT /api/v1/me/asks/{id}/snooze":                                {"user_state.updated"},                        // api/ask_snooze.go:185
-	"PUT /api/v1/me/issues/{key}/state":                              {"user_state.updated"},                        // internal/dispatch/api/state.go:209
-	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}": {"settings.architecture_source.updated"},      // api/architecture_source.go:164
-	"PUT /api/v1/projects/{key}/default-assignee":                    {"settings.project_default_assignee.updated"}, // api/project_default_assignee.go:115
-	"PUT /api/v1/projects/{key}/default-repository":                  {"project.updated"},                           // api/project_default_repository.go:88
-	"PUT /api/v1/projects/{key}/gated-steps":                         {"project.updated"},                           // api/project_gated_steps.go:130
-	"PUT /api/v1/projects/{key}/proven-sessions":                     {"project.updated"},                           // api/project_proven_sessions.go:84
-	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}":         {"settings.spec_source.updated"},              // api/spec_source.go:92
-	"PUT /api/v2/issues/{key}/claim":                                 {"issue.claimed"},                             // api/issue_claim.go:477
-	"PUT /api/v2/issues/{key}/decisions/{block_id}/state":            {"decision.kept"},                             // api/decisions.go:270, :340
-	"PUT /api/v2/issues/{key}/plans/{id}":                            {"plan.recorded"},                             // api/plans.go:97; api/steps.go:280
-	"PUT /api/v2/issues/{key}/role-holder-session-set":               {"issue.role_holders_changed"},                // api/issue_role_holders.go:496
-	"PUT /api/v2/issues/{key}/role-holder-set":                       {"issue.role_holders_changed"},                // api/issue_role_holders.go:496
-	"PUT /api/v2/issues/{key}/steps/{id}":                            {"step.recorded"},                             // api/steps.go:271, :280
-	"PUT /api/v2/issues/{key}/steps/{id}/commit-set":                 {"step.recorded"},                             // api/steps.go:271, :280
-	"PUT /api/v2/issues/{key}/steps/{id}/experiment":                 {"step.recorded"},                             // api/steps.go:271, :280
-	"PUT /api/v2/issues/{key}/steps/{id}/rating":                     {"step.recorded"},                             // api/steps.go:271, :280
-	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state":           {"message.accepted"},                          // api/message_delivery.go:241
-	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {"settings.architecture_source.updated"},      // api/architecture_source.go:164
-	"PUT /api/v2/results/{id}/state":                                 {"result.retracted"},                          // api/results_retract.go:114
+	"DELETE /api/v1/messages/{id}":                                   {"message.deleted"},
+	"DELETE /api/v2/artifacts/{id}":                                  {"artifact.removed"},
+	"DELETE /api/v2/messages/{id}":                                   {"message.deleted"},
+	"PATCH /api/v1/artifacts/{id}":                                   {"artifact.renamed"},
+	"PATCH /api/v1/issues/{key}":                                     {"issue.updated"},
+	"PATCH /api/v1/messages/{id}":                                    {"message.edited"},
+	"PATCH /api/v1/priorities/{id}":                                  {"priority.updated"},
+	"PATCH /api/v2/artifacts/{id}":                                   {"artifact.renamed"},
+	"PATCH /api/v2/messages/{id}":                                    {"message.edited"},
+	"PATCH /api/v2/priorities/{id}":                                  {"priority.updated"},
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":             {"decision.kept"},
+	"POST /api/v1/artifacts/{id}/comments":                           {"comment.created"},
+	"POST /api/v1/artifacts/{id}/edits":                              {"artifact.version"},
+	"POST /api/v1/artifacts/{id}/plan-reviews":                       {"artifact.approved"},
+	"POST /api/v1/artifacts/{id}/rebuild":                            {"artifact.version"},
+	"POST /api/v1/artifacts/{id}/reviews":                            {"artifact.changes_requested"},
+	"POST /api/v1/artifacts/{id}/versions":                           {"artifact.version"},
+	"POST /api/v1/artifacts/{id}/versions/{number}/reviews":          {"artifact.changes_requested"},
+	"POST /api/v1/comments/{id}/accept":                              {"artifact.version", "suggestion.accepted"},
+	"POST /api/v1/comments/{id}/reject":                              {"suggestion.rejected"},
+	"POST /api/v1/comments/{id}/reopen":                              {"comment.reopened"},
+	"POST /api/v1/comments/{id}/reply":                               {"comment.answered"},
+	"POST /api/v1/comments/{id}/resolve":                             {"comment.resolved"},
+	"POST /api/v1/issues":                                            {"issue.created"},
+	"POST /api/v1/issues/{key}/artifacts":                            {"artifact.created"},
+	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":               {"artifact.version"},
+	"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert":   {"document.retired"},
+	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":            {"artifact.version"},
+	"POST /api/v1/issues/{key}/claim":                                {"issue.claimed"},
+	"POST /api/v1/issues/{key}/comments":                             {"comment.created"},
+	"POST /api/v1/issues/{key}/handoffs/{phase}":                     {"handoff.recorded"},
+	"POST /api/v1/issues/{key}/messages":                             {"message.created"},
+	"POST /api/v1/issues/{key}/results":                              {"result.recorded"},
+	"POST /api/v1/issues/{key}/status-change":                        {"issue.updated"},
+	"POST /api/v1/issues/{key}/status-writes":                        {"issue.updated"},
+	"POST /api/v1/messages/{id}/deliveries/{attempt}/accept":         {"message.accepted"},
+	"POST /api/v1/messages/{id}/reply":                               {"message.answered"},
+	"POST /api/v1/priorities":                                        {"priority.updated"},
+	"POST /api/v1/projects":                                          {"project.created"},
+	"POST /api/v1/projects/{key}/artifacts":                          {"artifact.created"},
+	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":             {"artifact.version"},
+	"POST /api/v1/projects/{key}/artifacts/{slug}/versions":          {"artifact.version"},
+	"POST /api/v1/results/{id}/retract":                              {"result.retracted"},
+	"POST /api/v2/artifacts/{id}/comments":                           {"comment.created"},
+	"POST /api/v2/artifacts/{id}/edits":                              {"artifact.version"},
+	"POST /api/v2/artifacts/{id}/plan-reviews":                       {"artifact.approved"},
+	"POST /api/v2/artifacts/{id}/rebuilds":                           {"artifact.version"},
+	"POST /api/v2/artifacts/{id}/reviews":                            {"artifact.changes_requested"},
+	"POST /api/v2/artifacts/{id}/versions":                           {"artifact.version"},
+	"POST /api/v2/comments/{id}/replies":                             {"comment.answered"},
+	"POST /api/v2/issues":                                            {"issue.created"},
+	"POST /api/v2/issues/{key}/artifacts":                            {"artifact.created"},
+	"POST /api/v2/issues/{key}/comments":                             {"comment.created"},
+	"POST /api/v2/issues/{key}/handoffs":                             {"handoff.recorded"},
+	"POST /api/v2/issues/{key}/messages":                             {"message.created"},
+	"POST /api/v2/issues/{key}/results":                              {"result.recorded"},
+	"POST /api/v2/issues/{key}/status-writes":                        {"issue.updated"},
+	"POST /api/v2/messages/{id}/replies":                             {"message.answered"},
+	"POST /api/v2/priorities":                                        {"priority.updated"},
+	"POST /api/v2/projects":                                          {"project.created"},
+	"POST /api/v2/projects/{key}/artifacts":                          {"artifact.created"},
+	"PUT /api/v1/issues/{key}/plans/{id}":                            {"plan.recorded"},
+	"PUT /api/v1/issues/{key}/role-holders":                          {"issue.role_holders_changed"},
+	"PUT /api/v1/issues/{key}/steps/{id}":                            {"step.recorded"},
+	"PUT /api/v1/issues/{key}/steps/{id}/commit-set":                 {"step.recorded"},
+	"PUT /api/v1/issues/{key}/steps/{id}/experiment":                 {"step.recorded"},
+	"PUT /api/v1/issues/{key}/steps/{id}/rating":                     {"step.recorded"},
+	"PUT /api/v1/me/agents/{session_id}/state":                       {"user_agent_state.updated"},
+	"PUT /api/v1/me/asks/{id}/snooze":                                {"user_state.updated"},
+	"PUT /api/v1/me/issues/{key}/state":                              {"user_state.updated"},
+	"PUT /api/v1/projects/{key}/architecture-sources/{owner}/{repo}": {"settings.architecture_source.updated"},
+	"PUT /api/v1/projects/{key}/default-assignee":                    {"settings.project_default_assignee.updated"},
+	"PUT /api/v1/projects/{key}/default-repository":                  {"project.updated"},
+	"PUT /api/v1/projects/{key}/gated-steps":                         {"project.updated"},
+	"PUT /api/v1/projects/{key}/proven-sessions":                     {"project.updated"},
+	"PUT /api/v1/projects/{key}/spec-sources/{owner}/{repo}":         {"settings.spec_source.updated"},
+	"PUT /api/v2/issues/{key}/claim":                                 {"issue.claimed"},
+	"PUT /api/v2/issues/{key}/decisions/{block_id}/state":            {"decision.kept"},
+	"PUT /api/v2/issues/{key}/plans/{id}":                            {"plan.recorded"},
+	"PUT /api/v2/issues/{key}/role-holder-session-set":               {"issue.role_holders_changed"},
+	"PUT /api/v2/issues/{key}/role-holder-set":                       {"issue.role_holders_changed"},
+	"PUT /api/v2/issues/{key}/steps/{id}":                            {"step.recorded"},
+	"PUT /api/v2/issues/{key}/steps/{id}/commit-set":                 {"step.recorded"},
+	"PUT /api/v2/issues/{key}/steps/{id}/experiment":                 {"step.recorded"},
+	"PUT /api/v2/issues/{key}/steps/{id}/rating":                     {"step.recorded"},
+	"PUT /api/v2/messages/{id}/deliveries/{attempt}/state":           {"message.accepted"},
+	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {"settings.architecture_source.updated"},
+	"PUT /api/v2/results/{id}/state":                                 {"result.retracted"},
 }
 
-// identifierRefusalBuildNoEvent is each route of refusal-build whose handler reaches no event type
-// at all at identifierRefusalBuildClassCommit: the route event census lists none for it, so its
-// accepted answer names no event and no recipient.
 var identifierRefusalBuildNoEvent = []string{
 	"DELETE /api/v2/credential-grants/{id}",
 	"DELETE /api/v2/machine-logins/{id}",
@@ -156,22 +141,13 @@ var identifierRefusalBuildNoEvent = []string{
 	"PUT /api/v2/settings/delivery",
 }
 
-// identifierRefusalBuildChoice is the class of a route whose request chooses what it appends: Choose
-// gives the kinds, in id order, from the request's path values and, where Body is set, its decoded
-// JSON body, and Kinds is every kind it can give, which the census check holds to the route's reach.
-// A choice that reads no body takes none, so a body that is no JSON object, as a multipart upload's,
-// leaves it its class. As for identifierRefusalBuildKinds, the class predicts no item.
 type identifierRefusalBuildChoice struct {
 	Kinds  []string
 	Body   bool
 	Choose func(path map[string]string, body map[string]any) ([]string, error)
 }
 
-// identifierRefusalBuildChosen is, by route, the classes whose request chooses the kinds, each
-// branch cited to the code at identifierRefusalBuildClassCommit that decides it.
 var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
-	// A patch whose only field is design_gates changes no issue field, so it appends nothing
-	// (api/issue_patch.go:753-771); any other field is an issue.updated (:816, :886).
 	"PATCH /api/v2/issues/{key}": {Kinds: []string{"issue.updated"}, Body: true, Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
 		fields := slices.DeleteFunc(slices.Sorted(maps.Keys(body)), func(field string) bool { return field == "actor" })
 		if slices.Equal(fields, []string{"design_gates"}) {
@@ -182,13 +158,6 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 	"PATCH /api/v2/me/marks/{kind}/{id}": {Kinds: identifierMarkEventKinds, Choose: func(path map[string]string, _ map[string]any) ([]string, error) {
 		return identifierMarkKinds(path["kind"])
 	}},
-	// Named items are each written as their kind's mark (api/v2_me.go:581-597). A filter with set
-	// writes the reads or the dismissals of the Inbox's threads it narrows to (:1056-1077 at B): a read
-	// appends one user_thread_state.updated for each project whose threads' marks it moves and one
-	// user_agent_state.updated for each session whose replies it marks (markInboxReadThreads,
-	// api/inbox_read.go:426-430 and :438-440), and a dismissal appends as a dismissal mark does. The
-	// case's filter reads through 2020-01-01, before any thread's mark (inboxReadMarkThreads,
-	// :81-85), so it moves nothing and appends nothing.
 	"PATCH /api/v2/me/marks": {Kinds: identifierMarkEventKinds, Body: true, Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
 		items, _ := body["items"].([]any)
 		var kinds []string
@@ -203,13 +172,6 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 		}
 		return kinds, nil
 	}},
-	// patchProjectV2's writes in order (api/v2_projects.go:194-225): the default assignee
-	// (api/project_default_assignee.go:115), proven_sessions, gated steps
-	// (api/project_gated_steps.go:130), then the default repository
-	// (api/project_default_repository.go:88). proven_sessions appends project.updated only where
-	// it changes the stored value (api/project_proven_sessions.go:73-84), and a refusal-build
-	// case's project is its own, whose proven_sessions is false as created
-	// (store/migrations/20261120204136_spec_writer_guard.up.sql:45).
 	"PATCH /api/v2/projects/{key}": {Kinds: []string{"settings.project_default_assignee.updated", "project.updated"}, Body: true, Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
 		var kinds []string
 		if _, ok := body["default_assignee"]; ok {
@@ -225,44 +187,27 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 		}
 		return kinds, nil
 	}},
-	// A controller write appends project.controller_changed only where it changes the stored session
-	// (api/project_controller.go:244,268-270), and a refusal-build case's project is its own
-	// (fieldRowIsolatedProject), which holds no controller: a body whose session is null, as a
-	// status_session case sends it, appends nothing.
-	"PUT /api/v1/projects/{key}/controller": {Kinds: []string{"project.controller_changed"}, Body: true, Choose: identifierControllerChosen},
-	"PUT /api/v2/projects/{key}/controller": {Kinds: []string{"project.controller_changed"}, Body: true, Choose: identifierControllerChosen},
-	// The delete sets proven_sessions false, which a refusal-build case's own project already holds
-	// (as for PATCH /api/v2/projects/{key} above), so it appends nothing.
+	"PUT /api/v1/projects/{key}/controller":         {Kinds: []string{"project.controller_changed"}, Body: true, Choose: identifierControllerChosen},
+	"PUT /api/v2/projects/{key}/controller":         {Kinds: []string{"project.controller_changed"}, Body: true, Choose: identifierControllerChosen},
 	"DELETE /api/v1/projects/{key}/proven-sessions": {Choose: identifierNoEventChosen},
-	// An upload into an agent's conversation appends no event: the conversation owns none
-	// (artifactTarget.ownsEvents, api/agent_artifacts.go:48-50; api/artifacts.go:849 at
-	// d00d0711).
-	"POST /api/v1/agents/{session_id}/artifacts": {Choose: identifierNoEventChosen},
-	"POST /api/v2/agents/{session_id}/artifacts": {Choose: identifierNoEventChosen},
-	// A definition records its run and appends no event (api/definitions.go holds no event write);
-	// it reaches a session only by a side question on an ask (:190-198), and a refusal-build case
-	// defines words of a project document, no ask.
-	"POST /api/v1/definitions": {Choose: identifierNoEventChosen},
-	"POST /api/v2/definitions": {Choose: identifierNoEventChosen},
-	// The Inbox's mark-all and dismissal read the threads and agent replies at or before the mark
-	// the request names (readInboxReadThreads, api/inbox_read.go:468-487; its two statements, :56
-	// and :72); a refusal-build case marks through 2020-01-01, before any row of its run, so
-	// nothing changes, and a request that changes nothing appends nothing (commitInboxMarks,
-	// :445-450; the dismissal ends in it too, api/inbox_dismiss.go:205).
-	"POST /api/v1/me/inbox/read":            {Choose: identifierNoEventChosen},
-	"POST /api/v1/me/inbox/read-by-type":    {Choose: identifierNoEventChosen},
-	"POST /api/v1/me/inbox/dismiss":         {Choose: identifierNoEventChosen},
-	"POST /api/v1/me/inbox/dismiss-by-type": {Choose: identifierNoEventChosen},
+	"POST /api/v1/agents/{session_id}/artifacts":    {Choose: identifierNoEventChosen},
+	"POST /api/v2/agents/{session_id}/artifacts":    {Choose: identifierNoEventChosen},
+	"POST /api/v1/definitions":                      {Choose: identifierNoEventChosen},
+	"POST /api/v2/definitions":                      {Choose: identifierNoEventChosen},
+	"POST /api/v1/me/inbox/read":                    {Choose: identifierNoEventChosen},
+	"POST /api/v1/me/inbox/read-by-type":            {Choose: identifierNoEventChosen},
+	"POST /api/v1/me/inbox/dismiss":                 {Choose: identifierNoEventChosen},
+	"POST /api/v1/me/inbox/dismiss-by-type":         {Choose: identifierNoEventChosen},
 	"PUT /api/v2/comments/{id}/state": {Kinds: []string{"artifact.version", "suggestion.accepted", "comment.reopened", "suggestion.rejected", "comment.resolved"}, Body: true,
 		Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
 			switch state, _ := body["state"].(string); state {
-			case "accepted": // api/artifacts.go:1503-1504; api/comment_actions.go:603
+			case "accepted":
 				return []string{"artifact.version", "suggestion.accepted"}, nil
-			case "open": // api/comment_actions.go:161
+			case "open":
 				return []string{"comment.reopened"}, nil
-			case "rejected": // api/comment_actions.go:605
+			case "rejected":
 				return []string{"suggestion.rejected"}, nil
-			case "resolved": // api/comment_actions.go:503
+			case "resolved":
 				return []string{"comment.resolved"}, nil
 			default:
 				return nil, fmt.Errorf("no comment state %q", state)
@@ -270,12 +215,8 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 		}},
 }
 
-// identifierNoEventChosen is the choice of a route whose request, as refusal-build builds it,
-// appends no event, for the reason its entry cites.
 func identifierNoEventChosen(map[string]string, map[string]any) ([]string, error) { return nil, nil }
 
-// identifierControllerChosen is what a controller write of body appends in a project that holds no
-// controller: project.controller_changed where its session is not null, nothing where it is.
 func identifierControllerChosen(_ map[string]string, body map[string]any) ([]string, error) {
 	if body["session"] == nil {
 		return nil, nil
@@ -283,20 +224,8 @@ func identifierControllerChosen(_ map[string]string, body map[string]any) ([]str
 	return []string{"project.controller_changed"}, nil
 }
 
-// identifierMarkEventKinds is every kind a mark write appends as refusal-build sends it (identifierMarkKinds).
 var identifierMarkEventKinds = []string{"user_state.updated", "user_agent_state.updated"}
 
-// identifierMarkKinds is what one mark write of kind appends as refusal-build sends it (planMarkWrite,
-// api/v2_me.go:875-935): an issue's mark user_state.updated (:891), as an ask's snooze
-// (planAskMark, :1008-1035; api/ask_snooze.go:185); an agent's user_agent_state.updated
-// (api/v2_me.go:912); a document's read nothing (:920-921). A thread's read_through appends
-// user_thread_state.updated where it moves the read mark (planThreadMark, :937-972; moveThreadReadIn,
-// api/replies.go:781-783 and :792-794), and a dismissal or a restore appends one
-// user_thread_state.updated for each project of the threads it moves, or one user_agent_state.updated
-// for each session of the conversations it moves (api/v2_me.go:760-767; api/inbox_dismiss.go:245-249
-// and :258-260). The case's thread and message marks are restores, dismissed false, of rows no one
-// dismissed (actRowBuildMark), which move nothing (api/inbox_dismiss.go:76-79 and :48-49), so
-// they append nothing.
 func identifierMarkKinds(kind string) ([]string, error) {
 	switch kind {
 	case "issue", "ask":
@@ -309,10 +238,6 @@ func identifierMarkKinds(kind string) ([]string, error) {
 	return nil, fmt.Errorf("no mark kind %q", kind)
 }
 
-// identifierRefusalBuildPredicted is what WB-1's positive contract holds B's accepted answer to
-// sent, a refusal-build request, to: the events its route's class appends, each bound to B's row of
-// its kind, and no item. False where the route has no class, or its choice cannot read sent: such a
-// case is judged as before it had one.
 func identifierRefusalBuildPredicted(sent *identifierSentRequest) (identifierWToBPrediction, bool) {
 	route := sent.Method + " " + sent.Pattern
 	kinds, ok := identifierRefusalBuildKinds[route]
@@ -340,8 +265,6 @@ func identifierRefusalBuildPredicted(sent *identifierSentRequest) (identifierWTo
 	return wtobPredictEvents(events...), true
 }
 
-// identifierNamedPathValues is values, pattern's wildcard values in order (identifierPathValues),
-// by each wildcard's name.
 func identifierNamedPathValues(pattern string, values []string) map[string]string {
 	out := map[string]string{}
 	for segment := range strings.SplitSeq(pattern, "/") {
@@ -355,14 +278,6 @@ func identifierNamedPathValues(pattern string, values []string) map[string]strin
 	return out
 }
 
-// identifierRefusalBuildFixture is fixture with the prediction of right, B's answer to the request
-// refusal-build sent it, in a W-to-B comparison: its route's class where the route has one, else
-// the builder's seeds (identifierSeededPrediction) where it filled them and B accepted the write,
-// each delivery whose item is "" taking the message the write minted (identifierMintedMessage).
-// Fixture unchanged in any other mode, with neither, or where B refused a seeded write, which
-// minted no message and appended no event. An error names a route with both, seeds the selection
-// predictor cannot follow, a seeded kind outside the route's reach in the census, or a minted
-// message the answer and the write's window do not agree on.
 func identifierRefusalBuildFixture(mode identifierComparisonMode, right identifierObservedAnswer, seeds *identifierRecipientSeeds, fixture identifierWToBFixture) (identifierWToBFixture, error) {
 	sent := right.Sent
 	if mode != compareWToB || sent == nil {
@@ -409,10 +324,6 @@ func identifierRefusalBuildFixture(mode identifierComparisonMode, right identifi
 	return fixture, nil
 }
 
-// identifierMintedMessage is the message right's write minted: the id at member of B's answer
-// (object keys and array indexes joined by "."), which must be the one messages row the write's
-// window added. An id is a value the case cannot know before the write, so it binds only to that
-// row of the request's own; any other answer is an error naming the id and the rows added.
 func identifierMintedMessage(right identifierObservedAnswer, member string) (string, error) {
 	var value any
 	if json.Unmarshal(right.Body, &value) != nil {
@@ -457,9 +368,6 @@ var identifierRouteReachOnce struct {
 	err   error
 }
 
-// identifierRouteReach is the route event census, read once: by route, the event types its handler
-// can reach. It fails where the census does not decode or was taken at another commit than the
-// one the route classes cite.
 func identifierRouteReach() (map[string][]string, error) {
 	once := &identifierRouteReachOnce
 	once.Do(func() {
@@ -493,13 +401,8 @@ func identifierRouteReach() (map[string][]string, error) {
 	return once.reach, once.err
 }
 
-// identifierRouteEventsPath is the route event census (cmd/identifier-event-census).
 var identifierRouteEventsPath = filepath.Join("testdata", "identifier-refusals", "route-events.json")
 
-// identifierRefusalBuildOutsideCensus is each place the route classes (kinds, noEvent) leave the
-// census's route reach (census, by route, the event types its handler can reach): a predicted kind
-// the route cannot write, a class of a route the census does not list, or a no-event route whose
-// handler reaches a type. Each names the route and the kind.
 func identifierRefusalBuildOutsideCensus(kinds map[string][]string, noEvent []string, census map[string][]string) []string {
 	var out []string
 	for _, route := range slices.Sorted(maps.Keys(kinds)) {
@@ -659,7 +562,6 @@ func TestIdentifierRefusalBuildComparisonHoldsWB1ToTheClass(t *testing.T) {
 		}
 	}
 
-	// A message the write minted binds to the one messages row the request's own window added.
 	live := "ses-live"
 	sendSeeds := &identifierRecipientSeeds{Events: []identifierSelectEvent{{Kind: "message.created", Targeted: true}}, Actor: identifierSelectActor{Kind: "user", ID: "ada@example.test"},
 		Deliveries:    []expectedRecipientAttempt{{Target: "session:" + live, SessionID: &live, State: "pending", Delivery: "btw", Attempt: 1}},
@@ -698,8 +600,6 @@ func TestIdentifierRefusalBuildComparisonHoldsWB1ToTheClass(t *testing.T) {
 		}
 	}
 
-	// A refused write minted no message, so the seeds give it no prediction; the census still holds
-	// the seeds to the route's reach.
 	refused := broadcast("")
 	refused.Status, refused.Body = http.StatusBadRequest, []byte(`{"code":"BROADCAST_INPUT","error":"x"}`+"\n")
 	if f, err := identifierRefusalBuildFixture(compareWToB, refused, sendSeeds, identifierWToBFixture{}); err != nil || f.Predicted != nil {

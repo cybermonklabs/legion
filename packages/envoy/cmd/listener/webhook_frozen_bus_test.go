@@ -11,8 +11,11 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -136,6 +139,104 @@ func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.
 	heads, err := r.CIRecorder.RecordHeld(ctx, observation)
 	r.run <- err
 	return heads, err
+}
+
+func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	const consumer = "ci-cache-roll"
+	oldClient, holder := durableHeldElsewhere(t, uri, consumer)
+	logger := logging.New("test")
+	gate := newStartingGate("v1", logger)
+	gate.open(http.NewServeMux())
+	open := func(client *bus.Client) (*listenerDeps, http.Handler, http.Handler) {
+		store, err := cistore.Open(testwait.Context(t), client.Conn, logger)
+		if err != nil {
+			t.Fatalf("open the CI store: %v", err)
+		}
+		t.Cleanup(store.StopWatch)
+		deps := &listenerDeps{client: client, consumer: consumer, ciStore: store}
+		served := new(atomic.Pointer[listenerDeps])
+		served.Store(deps)
+		route := webhook.GitHubHandler(webhookSecret, "@legion", "", client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+		return deps, readyzHandler(gate, served), route
+	}
+	probe := func(ready http.Handler) readyzAnswer {
+		rec := httptest.NewRecorder()
+		ready.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
+		return readReadyz(t, rec.Result())
+	}
+	bustest.Fixture(oldClient.Conn)
+	old, oldReady, oldRoute := open(oldClient)
+	if err := old.ciStore.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	serving := readyzAnswer{code: http.StatusOK, status: "serving"}
+	if got := probe(oldReady); got != serving {
+		t.Fatalf("old listener readiness = %+v, want %+v", got, serving)
+	}
+
+	proxy := testnats.StartProxy(t, uri)
+	client := connectWebhookBus(t, proxy.URL())
+	scan := proxy.Withhold("", `"deliver_policy":"last_per_subject"`)
+	t.Cleanup(scan.Release)
+	replacement, newReady, newRoute := open(client)
+	testwait.Receive(t, "the new listener's initial CI scan request", scan.Held())
+	refilling := readyzAnswer{code: http.StatusServiceUnavailable, status: "starting", err: "ci cache refilling"}
+	if got := probe(newReady); got != refilling {
+		t.Fatalf("new listener readiness with its scan held = %+v, want %+v", got, refilling)
+	}
+
+	clk := clocktest.New(time.Unix(0, 0))
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	bound := make(chan bindOutcome, 1)
+	go func() {
+		bind, err := bindStartupListenerDurable(ctx, clk, replacement, func(msg *nats.Msg) { _ = msg.Ack() }, logger, nil)
+		bound <- bindOutcome{bind: bind, err: err}
+	}()
+	awaitBindRetry(t, clk, bound, clk.Now().Add(listenerDurableBindInterval), "the first retry while the cache is cold")
+	clk.Advance(durableBindDeadline + listenerDurableBindInterval)
+	awaitBindRetry(t, clk, bound, clk.Now().Add(listenerDurableBindInterval), "a retry after the old bind deadline while the CI scan is still held")
+
+	const repo = `,"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
+	const commit = `"head_sha":"abcdef1234567890abcdef1234567890abcdef12","pull_requests":[]`
+	delivery := map[string]string{
+		"check_run": `{"action":"completed","check_run":{"id":123,"name":"unit-tests","status":"completed","conclusion":"success",` +
+			`"completed_at":"2026-10-26T03:00:00Z","app":{"id":15368},"check_suite":{"id":900},` + commit + `}` + repo,
+		"check_suite": `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
+			`"updated_at":"2026-10-26T03:01:00Z","app":{"id":15368},` + commit + `}` + repo,
+	}
+	send := func(route http.Handler, phase string) {
+		for _, event := range []string{"check_run", "check_suite"} {
+			rec := httptest.NewRecorder()
+			route.ServeHTTP(rec, githubDelivery(event, phase+"-"+event, delivery[event]).WithContext(t.Context()))
+			if rec.Code != http.StatusOK {
+				t.Errorf("%s %s answered %d %q, want 200", phase, event, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	send(oldRoute, "while the CI scan is held")
+	if got := probe(newReady); got != refilling {
+		t.Fatalf("new listener readiness after a bind window with its scan held = %+v, want %+v", got, refilling)
+	}
+	scan.Release()
+	testwait.Eventually(t, "the new listener to become ready", func() bool { return probe(newReady) == serving })
+	clk.Advance(listenerDurableBindInterval)
+	deadline := clk.Now().Add(durableBindDeadline)
+	awaitBindRetry(t, clk, bound, clk.Now().Add(listenerDurableBindInterval), "the first retry after the CI scan")
+	if !holder.IsValid() || !oldClient.SubOK() || client.SubOK() {
+		t.Fatal("the old listener must still own the durable when the replacement becomes ready")
+	}
+	send(newRoute, "after the CI scan")
+	clk.Set(deadline.Add(-time.Millisecond))
+	awaitBindRetry(t, clk, bound, deadline, "the final retry at the new bind deadline")
+	bustest.Close(t, oldClient)
+	awaitPushBound(t, client, consumer, false, "the old listener to release the durable")
+	clk.Set(deadline)
+	if outcome := testwait.Receive(t, "the replacement to bind the released durable", bound); outcome.err != nil || !client.SubOK() {
+		t.Fatalf("handoff did not bind the replacement: %+v, SubOK = %t", outcome, client.SubOK())
+	}
 }
 
 func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {

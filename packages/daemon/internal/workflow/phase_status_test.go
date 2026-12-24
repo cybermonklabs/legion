@@ -11,11 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The status of every phase, written out here rather than read from the mapping, because the
-// mapping is the only place these values live: a phase given another phase's status is a wrong
-// status on the board for as long as the issue stands there, and nothing else would catch it. A
-// phase added to the mapping and not to this list fails too, so the value a new phase shows is
-// decided here as well.
 func TestEachPhaseShowsItsOwnDispatchStatus(t *testing.T) {
 	t.Parallel()
 	want := map[phase.Phase]string{
@@ -46,10 +41,6 @@ func TestEachPhaseShowsItsOwnDispatchStatus(t *testing.T) {
 	}
 }
 
-// Every phase the daemon has stands in the mapping. The list is phase.All, never one written here:
-// a phase added to the daemon and left out of the mapping is what this catches. A phase with no
-// entry reads as the empty status, which is no write at all, so the two-value lookup is what tells
-// it from the four phases that mean the empty status.
 func TestEveryPhaseHasAStatusEntry(t *testing.T) {
 	t.Parallel()
 	for _, at := range phase.All {
@@ -59,16 +50,6 @@ func TestEveryPhaseHasAStatusEntry(t *testing.T) {
 	}
 }
 
-// A transition writes the status of the phase it enters, in the transaction that records the
-// phase: the move into implementing queues nothing more, because in_progress is the status the
-// issue already shows and it keeps it, and the move on into testing queues that phase's own.
-// No status repair runs here — each write comes from the transition itself.
-//
-// Recording a child under a tree whose gate is open is no longer one of those transitions. The
-// cap counts the issues at work, so the child's first phase takes a slot of its own: the fact
-// records the child at admitted, in the waiting line, and admission's promotion is what moves it
-// into planning and writes its in_progress (dispatch://INFRA-980, acceptance A3 and A4). Before
-// this release the one fact did both, which is what this test asserted when main wrote it.
 func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

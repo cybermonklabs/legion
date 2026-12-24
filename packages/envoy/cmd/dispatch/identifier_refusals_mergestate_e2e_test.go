@@ -29,9 +29,7 @@ func init() {
 }
 
 const (
-	r4MergeStateCaseID = "r4/outputs/merge-state-resolution"
-	// r4MergeStateRule names R4's whole-identifier rule as it reaches this further sink: a Dispatch
-	// log line no Design row lists.
+	r4MergeStateCaseID  = "r4/outputs/merge-state-resolution"
 	r4MergeStateRule    = "R4-merge-state-resolution"
 	r4MergeStateMsg     = "merge state repository resolution failed"
 	r4MergeStateStream  = "resolution_failed"
@@ -40,32 +38,20 @@ const (
 	r4MergeStateNumber  = "7"
 )
 
-// r4MergeStateListenerEnv turns on a listener's GitHub webhook route, beside which alone the
-// listener runs its merge-state scan, the writer of topic records (cmd/listener main).
 var r4MergeStateListenerEnv = []string{
 	"ENVOY_WEBHOOKS=github",
 	"ENVOY_GITHUB_WEBHOOK_SECRET=r4-f1-merge-state-webhook",
 	"ENVOY_VERDICT_APP_ID=4242",
 }
 
-// r4MergeStateForms is the owner tokens the case seeds, one topic record each. A backslash is no
-// character of a bucket key, so the listener stores no record for an owner that spells one: the
-// literal form is left out here, and internal/mergestate's unit test holds it.
 func r4MergeStateForms() []r4NativeOutputForm {
 	return slices.DeleteFunc(r4NativeOutputForms("F1OWN", "F1OWNAA\rF1OWNBB"), func(form r4NativeOutputForm) bool {
 		return form.name == "literal"
 	})
 }
 
-// r4MergeStateRepo is form's repository token, its own so that the head's lines of two lone-CR
-// owners, which both show the same words, still name their record.
 func r4MergeStateRepo(form r4NativeOutputForm) string { return "f1-" + form.name }
 
-// r4MergeStateTopics is the interest topics that make the listener write each form's topic record
-// with the form's own tokens: the topic as the form spells it and, where the subject's spelling
-// differs, the topic as the subject spells it, through which alone the listener finds the session
-// subscribed (mergeStateSubscribers.Sessions). A row stores its topics sorted, and a CR or LF sorts
-// before `_`, so the form's own spelling makes the record.
 func r4MergeStateTopics(forms []r4NativeOutputForm) []string {
 	var topics []string
 	for _, form := range forms {
@@ -79,8 +65,6 @@ func r4MergeStateTopics(forms []r4NativeOutputForm) []string {
 	return topics
 }
 
-// r4MergeStateSide is what one build showed: for each form, its first resolution failure line,
-// that line's attributes and its topic record (obs), and every Dispatch line of the window.
 type r4MergeStateSide struct {
 	obs    map[string]r4Observation
 	fields map[string]map[string]string
@@ -88,10 +72,6 @@ type r4MergeStateSide struct {
 	lines  []string
 }
 
-// r4MergeStateCaseResolution drives Dispatch's merge-state reader to fail the resolution of topic
-// records whose owner a session's stored interest topic spells, on B and the head: each owner
-// token that holds a lone CR is shown as LoneCRWords in the line's repo and error, every other
-// byte is B's, the records keep their tokens, and the head's lines show no seeded identifier.
 func r4MergeStateCaseResolution(t *testing.T, h *identifierRefusalsHarness) {
 	forms := r4MergeStateForms()
 	var tokens []identifierSideTokenPair
@@ -153,8 +133,6 @@ func r4MergeStateCaseResolution(t *testing.T, h *identifierRefusalsHarness) {
 	r4NativeAssertShown(t, raw, r4MergeStateCaseID, r4MergeStateRule, baseShown, r4NativeShown{lines: head.lines}, tokens, nil)
 }
 
-// r4MergeStateRequireLine holds a resolution failure line's attributes to shown, the repository
-// the line names, which its error names too.
 func r4MergeStateRequireLine(t *testing.T, what string, fields map[string]string, shown string) {
 	t.Helper()
 	wantError := "merge-state topic " + shown + " resolves to no installed repository"
@@ -163,10 +141,6 @@ func r4MergeStateRequireLine(t *testing.T, what string, fields map[string]string
 	}
 }
 
-// r4MergeStateObserve starts a stack of input whose GitHub App is installed nowhere, so every topic
-// record resolves to no installed repository, and whose listener runs the merge-state scan;
-// registers one session to every form's topics through that listener; and waits for Dispatch's
-// first resolution failure line of each form's record.
 func r4MergeStateObserve(t *testing.T, h *identifierRefusalsHarness, role string, input identifierRoleInput, forms []r4NativeOutputForm) r4MergeStateSide {
 	t.Helper()
 	standIn := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -195,8 +169,6 @@ func r4MergeStateObserve(t *testing.T, h *identifierRefusalsHarness, role string
 	}
 	var lines []string
 	firsts := map[string]string{}
-	// The listener scans for subscribers every mergestate.ScanInterval and Dispatch reads due
-	// records every mergestate.PassInterval.
 	r4NativeWaitUntil(t, 2*time.Minute, role+" Dispatch's resolution failure of every form's topic record", func() bool {
 		lines = strings.Split(eph.Stack.Process.Output.String()[from:], "\n")
 		clear(firsts)
@@ -243,19 +215,10 @@ func r4MergeStateObserve(t *testing.T, h *identifierRefusalsHarness, role string
 	return side
 }
 
-// r4MergeStateHorizon is the furthest past its clock a time a topic record holds can be: the
-// listener's interest, three scans on (mergestate's ScanInterval), the reader's next read, a
-// ladder wait on (LadderWait), and a claim's end, a claim wait on (ClaimWait).
 var r4MergeStateHorizon = max(3*mergestate.ScanInterval, mergestate.LadderWait, mergestate.ClaimWait)
 
-// r4MergeStateTimeMembers are the members of a topic record and of the events, reads and claim it
-// holds that hold a time as epoch milliseconds.
 var r4MergeStateTimeMembers = []string{"next_read_at", "interest_until", "closed_at", "confirmed_at", "at", "until"}
 
-// r4MergeStateRecordTimes binds, in cfg's comparison of left's topic records with right's, each
-// time a record holds as epoch milliseconds (r4MergeStateTimeMembers) to its own side: a time its
-// listener or reader took from its clock inside its side's window, or that clock plus at most
-// r4MergeStateHorizon.
 func r4MergeStateRecordTimes(cfg *r4ComparisonConfig, left, right r4Observation) {
 	if cfg.TableTimestamps == nil {
 		cfg.TableTimestamps = map[string]identifierTimestampBinding{}
@@ -296,9 +259,6 @@ func r4MergeStateRecordTimes(cfg *r4ComparisonConfig, left, right r4Observation)
 	}
 }
 
-// r4MergeStateLoggedLine is line as the run's own log may hold it: each seeded lone-CR owner, in the
-// escaped spelling slog's text handler writes, replaced by a marker, so that log holds none of the
-// identifiers the stop scan protects.
 func r4MergeStateLoggedLine(line string, forms []r4NativeOutputForm) string {
 	for _, form := range forms {
 		if form.hasLoneCR {

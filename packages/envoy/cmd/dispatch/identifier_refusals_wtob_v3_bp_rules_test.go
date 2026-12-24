@@ -14,18 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The rule tests of WB-54 to WB-65, B' ccd91893's entries. No census has recorded them yet: each
-// case is built from the values B' writes, as the entry states them.
-
 func wtobV3JSONHeader() http.Header {
 	return http.Header{"Content-Type": {"application/json"}}
 }
 
-// wtobV3TestWB54 holds B's Dispatch-Token-Expires on the answer to a request that presented a
-// personal token to the expires_at of B's row of the token its Authorization presented, read as the
-// request was sent (identifierSentRequest.Token), where W's answer has none, whichever credential
-// kind carried the token; and holds the copy B's request_keys row keeps with its answer, in a
-// request's effects, in a refused write's kept row and in an R4 table, to the same line.
 func wtobV3TestWB54(t *testing.T) {
 	person := time.Date(2098, 3, 17, 12, 0, 0, 123456000, time.UTC)
 	expires := person.Format(time.RFC3339Nano)
@@ -46,8 +38,6 @@ func wtobV3TestWB54(t *testing.T) {
 	}
 	recorded := build(personal, credPersonalPerson, nil, []string{expires})
 	wtobFxExpect(t, "the token's expiry on B", true, wtobFxAnswers(compareWToB, recorded, wtobWB54Answer))
-	// An approval's personal token rides in the request's own Authorization, under no fixture
-	// credential (actRowApplyCredential).
 	wtobFxExpect(t, "a personal token in the request's own Authorization", true, wtobFxAnswers(compareWToB,
 		build(personal, credUnauthenticated, nil, []string{expires}), wtobWB54Answer))
 	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxAnswers(compareBToH, recorded, wtobWB54Answer))
@@ -197,8 +187,6 @@ func wtobV3TestWB54(t *testing.T) {
 	})
 }
 
-// wtobV3TestWB55 holds B's expires_at in its agent-token answers and rows to 90 days after the
-// token's created_at, or to the expiry the mint named, where W's lack it.
 func wtobV3TestWB55(t *testing.T) {
 	const created, expires = "2026-12-17T12:01:00.5Z", "2027-03-17T12:01:00.5Z"
 	tokenJSON := func(id, expiry string) string {
@@ -239,8 +227,6 @@ func wtobV3TestWB55(t *testing.T) {
 	}
 
 	t.Run("rows", func(t *testing.T) {
-		// A rename changes the token's row and leaves its last use, which the comparator holds to
-		// each side's own exchange, as it was.
 		image := func(name, expiry string) map[string]any {
 			row := map[string]any{"id": "t-1", "owner": wtobFxPersonLogin, "name": name, "created_at": "2026-12-17T12:01:00.5+00:00", "last_used_at": nil}
 			if expiry != "" {
@@ -263,9 +249,6 @@ func wtobV3TestWB55(t *testing.T) {
 		wtobV3ExpectNamed(t, "another expiry", "B's agent_tokens row", wtobFxEffects(compareWToB, stamped("", "2027-03-18T12:01:00.5+00:00"), wtobWB55Answer))
 		wtobV3ExpectNamed(t, "the column on W", "W's agent_tokens row holds expires_at", wtobFxEffects(compareWToB, stamped(rowExpiry, rowExpiry), wtobWB55Answer))
 
-		// A use stamps last_used_at alone. Where W's window holds a use of the same token, both rows
-		// compare and the entry judges B's images; where it holds none, the comparison takes B's lone
-		// use out (dropOneSidedTokenUses), and the entry leaves no rule of it unused.
 		use := func(win identifierTimeWindow, expiry string) r4TableRow {
 			at := func(used string) map[string]any {
 				row := image("idref-person", expiry)
@@ -287,8 +270,6 @@ func wtobV3TestWB55(t *testing.T) {
 	})
 }
 
-// wtobV3TestWB56 holds B's authentication histogram on a metrics scrape to its one label, its
-// credentials, its ten buckets and WB-40's histogram shape, where W's scrape has none of it.
 func wtobV3TestWB56(t *testing.T) {
 	const name = "envoy_dispatch_auth_duration_seconds"
 	bounds := []string{"0.0025", "0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "+Inf"}
@@ -320,9 +301,6 @@ func wtobV3TestWB56(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB57 holds B's tie of a broker token's session to its person to the one session_owners
-// row of the session the token the request presented proved and the token's person, whether the
-// stack presents the token or the case's builder signs it (an approval form's).
 func wtobV3TestWB57(t *testing.T) {
 	person := model.CanonicalLogin(wtobFxPersonLogin)
 	inWindow := wtobFxRWin.Start.Add(time.Second).Format(time.RFC3339Nano)
@@ -341,8 +319,6 @@ func wtobV3TestWB57(t *testing.T) {
 	wtobFxExpect(t, "the tie of the token's session", true, wtobFxEffects(compareWToB, recorded, wtobWB57Answer))
 	wtobFxExpect(t, "the same rule in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB57Answer))
 	wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, recorded))
-	// An approval form signs a broker token of its own, which proves another session, into the
-	// headers of a request the stack sends with no credential of its own.
 	const approveSession = "0195d1a0-3242-7000-8000-00000000a2b1"
 	approval := build(credUnauthenticated, identifierBrokerTie{Session: approveSession, Login: person}, nil, tie("ctid=(0,1)", approveSession, person, inWindow))
 	wtobFxExpect(t, "the tie of an approval form's token's session", true, wtobFxEffects(compareWToB, approval, wtobWB57Answer))
@@ -376,16 +352,11 @@ func wtobV3TestWB57(t *testing.T) {
 	wtobV3ExpectNamed(t, "an R4 window's tie of no broker token's session", "which no broker token", wtobFxR4(compareWToB, unproved, wtobWB57Observation))
 }
 
-// wtobV3TestWB58 holds B's scheduled architecture pass's lines to their attributes, their pass_at
-// inside the life of the process that logged them and their one finished line per pass, wherever
-// they stand in the stream.
 func wtobV3TestWB58(t *testing.T) {
 	const stream = "architecture-log"
 	at := func(seconds int) string {
 		return wtobFxStart.Add(time.Duration(seconds) * time.Second).Format(time.RFC3339Nano)
 	}
-	// The life identifierSplitScheduledPasses gives each pass line: from its process's first line
-	// of output to the read of that output.
 	life := identifierTimeWindow{Start: wtobFxStart.Add(-3 * time.Second), End: wtobFxStart.Add(30 * time.Second)}
 	line := func(seconds int, msg string, attrs ...any) r4LogEntry {
 		out := r4LogEntry{Attrs: map[string]any{"time": at(seconds), "level": "INFO", "msg": msg}}
@@ -416,10 +387,6 @@ func wtobV3TestWB58(t *testing.T) {
 	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 	wtobFxExpect(t, "a pass of one source", true, wtobFxR4(compareWToB, recorded, wtobWB58Observation))
 	wtobFxExpect(t, "a pass of no source", true, wtobFxR4(compareWToB, obs(wLines, finished(pass, wtobFxNum(0)), failed), wtobWB58Observation))
-	// Run 20261223T060900Z-3d1195491db5-69e4, r4/architecture-failure/leased-loop: B's pass began
-	// at 06:44:03.396 and its sync logged the stream's first line at 06:44:03.441, in a process
-	// that started at about 06:44:03.14 (since_start_ms=466 at 06:44:03.604); the observation keeps
-	// the pass's lines in a stream of their own, which W's observation does not hold.
 	split := identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/architecture-failure/leased-loop",
 		W: r4Observation{Logs: map[string][]r4LogEntry{stream: wLines}},
 		B: r4Observation{Logs: map[string][]r4LogEntry{stream: wLines,
@@ -450,9 +417,6 @@ func wtobV3TestWB58(t *testing.T) {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxR4(compareWToB, tc.c, wtobWB58Observation))
 	}
 	t.Run("loop-log-beside-WB-21", func(t *testing.T) {
-		// A window's loop log holds the pass's lines beside the sweep's, as run
-		// 20261223T020444Z-617d8fa00156-dbc4 recorded in r4/cause/*/cut (W 1 line, B 3), so WB-21
-		// counts its sweep line with WB-58's lines out.
 		read := line(1, "webhook redelivery sweep read a page", "status", "200")
 		sweep := line(2, wtobFxSweepText, "status", "200", "path", "/app/hook/deliveries")
 		loop := func(b ...r4LogEntry) identifierWToBObservationCase {
@@ -475,9 +439,6 @@ func wtobV3TestWB58(t *testing.T) {
 	})
 }
 
-// wtobV3TestWB59 holds the record event a step or plan write B accepts appends, and its publish,
-// to the write: the route's type, no owner, seq 0, quiet, B's answer record, the write's
-// transaction and maker, and one publish on the record subject carrying the event's issue.
 func wtobV3TestWB59(t *testing.T) {
 	const run = "8c1e5f8a-1b2c-4d3e-8f40-5a6b7c8d9e0f"
 	daemon := map[string]any{"kind": "session", "id": "legion-daemon:K7"}
@@ -539,9 +500,6 @@ func wtobV3TestWB59(t *testing.T) {
 	}
 	recorded := step(nil)
 	wtobFxExpect(t, "a step write's record event", true, wtobFxEffects(compareWToB, recorded, wtobWB59Answer))
-	// The outbox records the publish in a statement of its own (recordBatch, outbox/publisher.go:
-	// 1145-1156 at B d00d0711), which writes the row again: a published row's xmin is that
-	// statement's.
 	published := func(f *fixture) {
 		f.events = []r4TableRow{eventRow("step.recorded", func(e map[string]any) { e["published_at"] = "2026-12-23T06:55:01.20688+00:00" })}
 		f.xmin = "950"
@@ -605,12 +563,6 @@ func wtobV3TestWB59(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB60 holds each side's own build's announcement row: B's row its two lists, the emits
-// run 20261223T020444Z-617d8fa00156-dbc4 at B' ccd91893 recorded in r4/cause/*/cut and the
-// emits_fields field B d00d0711 adds (wtobWB60Fields), where W's lacks both columns, and each row
-// its own build's tuple_kinds as that run recorded them, W's 18 kinds and B's 19, attests the one
-// B adds. Each side's answer carries its stack's build, which the comparator holds the row's
-// commit to.
 func wtobV3TestWB60(t *testing.T) {
 	const wOwn, own, third = "6cece6d2631cdcae657df24b08c873a9acc6e08d", "d00d0711341df8d9c0551ca3261a506646c8ac75", "3a5572c9c4d533bb2cdce69e6510d41e1de11e61"
 	const announcements = "server_build_announcements"
@@ -681,8 +633,6 @@ func wtobV3TestWB60(t *testing.T) {
 	})
 }
 
-// wtobV3TestWB61 holds the subagent_direct member B's listener adds to a stored registration's
-// answer to true, where W's answer lacks it.
 func wtobV3TestWB61(t *testing.T) {
 	const registered = `{"id":"i-1","session_id":"ses-a","subjects":["notifications.dispatch.issue.K-1.>"],"delivery":{"mode":"steer"}`
 	build := func(pattern string, status int, wBody, bBody string) identifierWToBCase {
@@ -711,8 +661,6 @@ func wtobV3TestWB61(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB62 holds B's status_session and published_status_session to their partners, where
-// the request names no status_session and W's record and row lack both.
 func wtobV3TestWB62(t *testing.T) {
 	const pattern, path = "/api/v2/projects/{key}/controller", "/api/v2/projects/P7/controller"
 	const written = `"written_at":"2026-12-17T12:01:01Z","revision":1}`
@@ -761,8 +709,6 @@ func wtobV3TestWB62(t *testing.T) {
 	})
 }
 
-// wtobV3TestWB63 holds B's artifact_version_forms rows to the version each is written or deleted
-// with, where W's schema lacks the table.
 func wtobV3TestWB63(t *testing.T) {
 	version := func(op, id string) r4TableRow {
 		image := map[string]any{"id": id, "artifact_id": "d-1", "number": wtobFxNum(1), "markdown": "# D\n"}
@@ -816,8 +762,6 @@ func wtobV3TestWB63(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB64 holds B's two counters on a metrics scrape: taken out at the declaration's 0
-// where W's scrape has no sample of them, compared where W counted too.
 func wtobV3TestWB64(t *testing.T) {
 	const replacements, repairs = "envoy_dispatch_document_replacements_unguarded_total", "envoy_dispatch_document_repairs_total"
 	noRule := func(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
@@ -836,9 +780,6 @@ func wtobV3TestWB64(t *testing.T) {
 		wtobV3Scrape(wtobV3ScrapeCommon, wtobV3Series(wtobV3ScrapeCommon, map[string]any{replacements: "0", repairs: "2"})), wtobWB64Observation))
 }
 
-// wtobV3TestWB65 holds B's record of the person, with the closing session in act, at each place a
-// person-scoped session's close of another session's ask writes its actor, where W records the
-// session.
 func wtobV3TestWB65(t *testing.T) {
 	const ask = "a3c1e5f8-1b2c-4d3e-8f40-5a6b7c8d9e0f"
 	person := model.CanonicalLogin(wtobFxPersonLogin)
@@ -933,8 +874,6 @@ func wtobV3TestWB65(t *testing.T) {
 	})
 
 	t.Run("refusal", func(t *testing.T) {
-		// B's actingPerson refuses a broker token whose session parameter names another session;
-		// W closes the ask as the session the token proved.
 		mismatch := `{"code":"ACTOR_SESSION_MISMATCH","error":"` + wtobWB30BSessionMismatchText + `"}` + "\n"
 		proven := map[string]any{"kind": "session", "id": wtobFxBrokerSession}
 		varied := func(vary []string) http.Header {
@@ -1051,9 +990,6 @@ func wtobV3TestWB65(t *testing.T) {
 			wtobV3ExpectNamed(t, name, tc.want, wtobFxEffects(compareWToB, effects(tc.edit), wtobWB65Answer))
 		}
 
-		// Both sides' event reaches the asker's agent subject through the ask's follower route,
-		// which reads no notify (addFollowerRoutes, outbox/publisher.go:1675-1703 at B d00d0711), and
-		// B's reaches its issue's project-keyed subject too, the copy WB-10a takes out.
 		const keyOnly = "notifications.dispatch.issue.P7-1.ask.resolved"
 		bActor := closer(person, "ses-a")
 		beside := build(credPersonalPerson, resolve, body, other, session, session)
@@ -1067,10 +1003,6 @@ func wtobV3TestWB65(t *testing.T) {
 	})
 }
 
-// wtobV3TestWB66 holds the access line of a request for an ask both builds refuse alike, as census
-// 22's r01-other-3 shard recorded r4/outputs/successor-link/lone-cr/ask-id-refusal (PUT
-// /api/v1/asks/not-an-ask/followers/{session_id}, 400 ASK_ID_INPUT on both): W's anonymous caller
-// beside B's caller of the request's own person cookie.
 func wtobV3TestWB66(t *testing.T) {
 	const stream, follow = "access|foll", "/api/v1/asks/{id}/followers/{session_id}"
 	line := func(kind, caller string) r4LogEntry {
@@ -1108,10 +1040,6 @@ func wtobV3TestWB66(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB69 holds the request_started_at B's access line carries under test hooks, where W's
-// line at the same place has none, to an RFC 3339 time inside B's window of the line, as run
-// 20261223T060900Z-3d1195491db5-69e4 recorded it in r4/delivery-title/resolve-error/ordinary
-// (access|comment_create, B 07:28:58.314902479).
 func wtobV3TestWB69(t *testing.T) {
 	const stream = "access|comment_create"
 	inWindow := wtobFxRWin.Start.Add(314902479 * time.Nanosecond).Format(time.RFC3339Nano)
@@ -1148,9 +1076,6 @@ func wtobV3TestWB69(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB70 holds a handoff write whose body names no step_session to B's added handoffs row,
-// which carries step_session null where W's row lacks the column, as refusal-build's
-// r01-post-api-v1-issues-key-handoffs-phase-actor-id cases recorded it.
 func wtobV3TestWB70(t *testing.T) {
 	const pattern, path = "/api/v1/issues/{key}/handoffs/{phase}", "/api/v1/issues/K7-1/handoffs/plan"
 	image := func(extra map[string]any) map[string]any {
@@ -1188,10 +1113,6 @@ func wtobV3TestWB70(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB79 holds the access line of an unkeyed release the shared agent token sent, as run
-// 20261223T091634Z-9482ef335261-75a9 recorded r4/claim-title/unconfigured/api-host/origin-fallback
-// (access/crlf/v1-delete/nopref, 503 ENVOY_UNAVAILABLE on both): W's shared-token caller beside B's
-// caller of the session the body named, with credential shared-token.
 func wtobV3TestWB79(t *testing.T) {
 	const stream, name, claimant = "access/crlf/v1-delete/nopref", "crlf/v1-delete/nopref", "ahst-claimant-origin-fallback-crlf"
 	releaseBody := func(id string) []byte {

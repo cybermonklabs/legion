@@ -10,10 +10,8 @@ import (
 	"testing"
 )
 
-// tree is a repository tree, each file's path to its text.
 type tree map[string]string
 
-// with is t with each of edits' files set to its text, and each of removed removed.
 func (t tree) with(edits map[string]string, removed ...string) tree {
 	out := maps.Clone(t)
 	maps.Copy(out, edits)
@@ -46,7 +44,6 @@ func (t tree) write(tb testing.TB, dir string) {
 	}
 }
 
-// changed is each path whose text differs between a and b, or that one of them lacks.
 func changed(a, b tree) []string {
 	var out []string
 	for p := range a {
@@ -63,12 +60,6 @@ func changed(a, b tree) []string {
 	return out
 }
 
-// base is a module laid out as Envoy's: Dispatch's API with three routes (/api/v1/a runs package
-// a, /api/v1/b package b, /api/v1/c package c) and a keyed layer, Dispatch's and the listener's and
-// the issuer's commands, and a harness of four shards: s-a holds the entry ra-1 (GET /api/v1/a),
-// s-b the entry rb-1 (GET /api/v1/b) and the family fam-b, which its own harness file registers,
-// main-control-r the main-control part that sends both entries' forms to B, and main-control the
-// rest.
 var base = tree{
 	"packages/envoy/go.mod": "module github.com/sjawhar/envoy\n\ngo 1.22\n",
 	"packages/envoy/internal/dispatch/api/server.go": `package api
@@ -195,7 +186,6 @@ var families = map[string]identifierFamilyHook{}
 
 func registerIdentifierFamily(h identifierFamilyHook) { families[h.Name] = h }
 
-// send stands in for a request the harness sends a stack.
 func send(method, path string) string { return method + " " + path }
 
 func TestIdentifierRefusalsLive(t *testing.T) {
@@ -261,7 +251,6 @@ func runFamB(t *testing.T) {
 	"scripts/e2e/dispatch-identifier-refusals.sh": "#!/usr/bin/env bash\nidentifier_shards=(s-a s-b main-control main-control-r)\n",
 }
 
-// runRoutes is the routes each shard's previous run served on H and on B.
 var runRoutes = map[string]map[string]string{
 	"s-a":            {"H": "GET /api/v1/a\n", "B": "GET /api/v1/a\n"},
 	"s-b":            {"H": "GET /api/v1/b\nGET /auth/start\n", "B": "GET /api/v1/b\n"},
@@ -276,8 +265,6 @@ const (
 	newMain = "4444444444444444444444444444444444444444"
 )
 
-// writeEvidence writes a shard run's evidence directory as the harness leaves it: its record, and
-// a routes-hit record for each role of routes.
 func writeEvidence(t *testing.T, shard, head, main string, routes map[string]string) string {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "evidence")
@@ -296,9 +283,6 @@ func writeEvidence(t *testing.T, shard, head, main string, routes map[string]str
 	return dir
 }
 
-// verdicts runs the tool on the pairs oldHeadTree to newHeadTree and the same trees without the
-// harness (B's trees, which hold none) as the mains, with the evidence of each shard of evidence,
-// and answers the report.
 func verdicts(t *testing.T, oldHeadTree, newHeadTree tree, evidence map[string]string) *report {
 	t.Helper()
 	in := reachInput{
@@ -338,8 +322,6 @@ func evidenceOfEveryShard(t *testing.T) map[string]string {
 	return out
 }
 
-// requireVerdicts holds rep's verdicts to want, shard by shard, and each reached shard to a
-// deciding change in file.
 func requireVerdicts(t *testing.T, rep *report, want map[string]string, file string) {
 	t.Helper()
 	for _, s := range rep.Shards {

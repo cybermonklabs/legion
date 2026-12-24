@@ -19,36 +19,22 @@ import (
 	"github.com/sjawhar/envoy/cmd/internal/routegraph"
 )
 
-// harnessFileRE names the harness's own files; the other tests of cmd/dispatch build into the same
-// test binary.
 var harnessFileRE = regexp.MustCompile(`^identifier_refusals_.*_test\.go$`)
 
-// sideAnalysis is what the programs of one commit run, by shard. A declaration is keyed by its file,
-// relative to the tree's root, and the line its declaration starts on (declKey). every holds each
-// function every shard runs; routes, by shard, each function a shard's routes run; harness, each
-// function of the harness's test binary or one it calls, by the shards whose cases run it;
-// packages, each package by the shards that run any function of it; testDecls, each package-level
-// declaration of a test file of cmd/dispatch by the shards whose cases read it; compiled, each Go
-// file a program builds, by its package; embedded, each file a package embeds.
 type sideAnalysis struct {
-	kind      pairKind
-	dir       string
-	model     *model
-	every     map[string]bool
-	routes    map[string]shardSet
-	harness   map[string]shardSet
-	packages  map[string]shardSet
-	testDecls map[string]shardSet
-	compiled  map[string]string
-	embedded  map[string]string
-	// harnessOwners is the shards of each harness file: its owners, or every shard.
+	kind          pairKind
+	dir           string
+	model         *model
+	every         map[string]bool
+	routes        map[string]shardSet
+	harness       map[string]shardSet
+	packages      map[string]shardSet
+	testDecls     map[string]shardSet
+	compiled      map[string]string
+	embedded      map[string]string
 	harnessOwners map[string]shardSet
 }
 
-// analyzeSide loads the programs a shard's run builds from the tree at dir and walks them. A head
-// commit builds Dispatch, its harness test binary (cmd/dispatch's tests with the e2e tag), the
-// listener and the sign-in issuer; a main commit builds Dispatch and the listener. roots gives each
-// shard's routes as "METHOD /pattern", and nil for a shard that takes every route.
 func analyzeSide(kind pairKind, dir string, m *model, roots map[int][]string) (*sideAnalysis, error) {
 	a := &sideAnalysis{
 		kind: kind, dir: dir, model: m,
@@ -87,7 +73,6 @@ func analyzeSide(kind pairKind, dir string, m *model, roots map[int][]string) (*
 	return a, nil
 }
 
-// rel is the file at pos relative to the tree's root, and false for a file outside it.
 func (a *sideAnalysis) rel(fset *token.FileSet, pos token.Pos) (string, int, bool) {
 	if !pos.IsValid() {
 		return "", 0, false
@@ -100,10 +85,6 @@ func (a *sideAnalysis) rel(fset *token.FileSet, pos token.Pos) (string, int, boo
 	return filepath.ToSlash(r), p.Line, true
 }
 
-// keyOf is the declaration fn's code is part of: its top-level function or method, or, for the
-// package initializer and the closures its variables' initializers hold, the package itself
-// ("init:<path>"), whose package-level declarations a change is judged by; false for a function the
-// program made with no source.
 func (a *sideAnalysis) keyOf(prog *ssa.Program, fn *ssa.Function) (string, bool) {
 	if o := fn.Origin(); o != nil {
 		fn = o
@@ -138,7 +119,6 @@ func pkgOf(fn *ssa.Function) string {
 	return fn.Pkg.Pkg.Path()
 }
 
-// walk records what one program runs.
 func (a *sideAnalysis) walk(p *routegraph.Program, roots map[int][]string) error {
 	prog := p.SSA
 	g := newGraph(prog)
@@ -191,10 +171,6 @@ func (a *sideAnalysis) walk(p *routegraph.Program, roots map[int][]string) error
 		}
 	}
 
-	// Every shard's run starts each program, so what starting runs is every shard's: the walk enters
-	// a route's handler only where code it reaches calls it, never where a route table names it as
-	// a value or a wrapper the program made for that value calls it. The harness's test binary
-	// imports the API package too, whose route tables it holds but whose handlers it never runs.
 	enters := func(from *ssa.Function, e edge) bool {
 		return !handlers[e.to] || e.call && from.Synthetic == ""
 	}
@@ -268,8 +244,6 @@ func (a *sideAnalysis) walk(p *routegraph.Program, roots map[int][]string) error
 	return nil
 }
 
-// keyedAndDecoder is every function of the keyed layer (request_keys.go) and of the request decoder
-// (decode_v2.go, and decodeJSON and its kin), which every route's request can run.
 func keyedAndDecoder(prog *ssa.Program, api *packages.Package) []*ssa.Function {
 	sp := prog.Package(api.Types)
 	if sp == nil {
@@ -303,13 +277,6 @@ func keyedAndDecoder(prog *ssa.Program, api *packages.Package) []*ssa.Function {
 	return out
 }
 
-// walkHarness records what the harness's test binary runs, by shard. Each harness file is a shard's
-// where every case it registers is a family or R4 case of named shards (registrations), and every
-// shard's otherwise: the driver, the comparators, the builders the families share. The other tests
-// of cmd/dispatch build into the same binary: their init functions, TestMain and package-level
-// initializers run in every shard, and the rest only where a harness function calls them. From
-// these seeds each function's shards pass to every function it calls or refers to, the module's
-// among them, as the harness runs them in its own process.
 func (a *sideAnalysis) walkHarness(g *graph, p *routegraph.Program, testPkg *packages.Package, enters func(*ssa.Function, edge) bool) {
 	prog := p.SSA
 	sp := prog.Package(testPkg.Types)
@@ -378,10 +345,6 @@ func (a *sideAnalysis) walkHarness(g *graph, p *routegraph.Program, testPkg *pac
 			}
 		}
 	}
-	// The package initializer runs the variables' initializers of every file, then each file's
-	// init: an instruction of a test file's initializer seeds what it reaches by its file, an
-	// imported package's initializer is every shard's, and the server's own files are the
-	// server's, which every shard starts.
 	if init := sp.Func("init"); init != nil {
 		for _, anon := range init.AnonFuncs {
 			if m, isTest := maskAt(anon.Pos()); isTest {
@@ -422,12 +385,6 @@ func (a *sideAnalysis) walkHarness(g *graph, p *routegraph.Program, testPkg *pac
 	a.testDeclMasks(prog, testPkg)
 }
 
-// testDeclMasks records the shards of each package-level declaration of a test file of the
-// harness's binary: a shared harness file's are every shard's, an owned one's its owners' and its
-// readers'; another test file's init is every shard's, and its variables, constants and types are
-// their readers' shards, every shard's for a variable whose initializer calls or holds a function.
-// A reader is a function, by the shards that run it, or a package-level declaration, which is
-// every shard's but in an owned harness file, which is its owners'.
 func (a *sideAnalysis) testDeclMasks(prog *ssa.Program, testPkg *packages.Package) {
 	all := a.model.all()
 	info := testPkg.TypesInfo
@@ -522,7 +479,6 @@ func (a *sideAnalysis) testDeclMasks(prog *ssa.Program, testPkg *packages.Packag
 	}
 }
 
-// holdsCode reports whether any of values calls a function or holds a function literal.
 func holdsCode(values []ast.Expr) bool {
 	found := false
 	for _, v := range values {
@@ -537,8 +493,6 @@ func holdsCode(values []ast.Expr) bool {
 	return found
 }
 
-// graph is a program's call graph, built as the walks ask for each function's edges. byName is the
-// method of each module type, by its name, that a call on an interface can reach.
 type graph struct {
 	prog    *ssa.Program
 	byName  map[string][]*types.Selection
@@ -564,7 +518,6 @@ func newGraph(prog *ssa.Program) *graph {
 	for _, t := range routegraph.ModuleTypes(prog) {
 		add(t)
 	}
-	// The instances of the module's generic types a program converts to an interface.
 	for _, t := range prog.RuntimeTypes() {
 		base := t
 		if p, ok := t.(*types.Pointer); ok {
@@ -579,18 +532,11 @@ func newGraph(prog *ssa.Program) *graph {
 	return g
 }
 
-// edge is a function another one reaches: by a call (call), or by naming it as a value.
 type edge struct {
 	to   *ssa.Function
 	call bool
 }
 
-// out is each function fn reaches: each it calls, statically or on an interface (each method of a
-// module type the call can reach), each it names as a value, its closures, and each exported
-// method of a module type a value of which it converts to an interface, as the standard library
-// calls a value's methods (String, MarshalJSON) through interfaces of its own or by reflection; an
-// unexported method can be called through an interface of its own package alone, which the call
-// on that interface reaches.
 func (g *graph) out(fn *ssa.Function) []edge {
 	if es, ok := g.edges[fn]; ok {
 		return es
@@ -636,10 +582,6 @@ func (g *graph) instrEdges(instr ssa.Instruction) []edge {
 	return es
 }
 
-// implementations is each method of a module type that a call on an interface method can reach:
-// each method of that name and signature, of that package where its name is unexported, of a type
-// whatever interface it satisfies, so that a call on any interface holding the method, the
-// standard library's and an interface type the code spells in place among them, reaches it.
 func (g *graph) implementations(c *ssa.CallCommon) []*ssa.Function {
 	m := c.Method
 	if fns, ok := g.impls[m]; ok {
@@ -658,8 +600,6 @@ func (g *graph) implementations(c *ssa.CallCommon) []*ssa.Function {
 	return fns
 }
 
-// methodsOf is each exported method of each module type a value of t holds: t itself, what it
-// points to, its elements, keys and fields, to any depth.
 func (g *graph) methodsOf(t types.Type) []*ssa.Function {
 	if v := g.methods.At(t); v != nil {
 		return v.([]*ssa.Function)
@@ -711,8 +651,6 @@ func (g *graph) methodsOf(t types.Type) []*ssa.Function {
 	return out
 }
 
-// propagate is the shards of each function seeds reach: a function's shards pass to every function
-// it reaches, through every edge enters accepts (every edge where enters is nil).
 func (g *graph) propagate(seeds map[*ssa.Function]shardSet, enters func(*ssa.Function, edge) bool) map[*ssa.Function]shardSet {
 	mask := map[*ssa.Function]shardSet{}
 	var queue []*ssa.Function

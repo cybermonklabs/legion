@@ -1,4 +1,3 @@
-// The worker image runs this probe with its real kubectl and temporary fake credentials.
 package main
 
 import (

@@ -2,9 +2,6 @@ package positions
 
 import "github.com/sjawhar/envoy/internal/kvpublish"
 
-// Outage is a failure of a write that asking again can clear: NATS down or the connection closed,
-// a publish no stream answered, one no answer reached within its context with no permissions
-// violation of its subject, and a stream that cannot answer now (kvpublish.Unavailable).
 type Outage struct {
 	Op  string
 	Err error
@@ -14,11 +11,6 @@ func (e *Outage) Error() string { return "positions: " + e.Op + ": " + e.Err.Err
 
 func (e *Outage) Unwrap() error { return e.Err }
 
-// Refused is a failure of a write that asking again cannot clear: a publish the connection's grant
-// does not cover, which the server drops and reports to the connection as a permissions violation;
-// a publish the stream answers with a refusal, among them the conflict of a write or a delete at a
-// revision the key has moved past, for which errors.Is(err, jetstream.ErrKeyRevisionMismatch)
-// holds; and a write this package refuses before sending it, such as a position the codec refuses.
 type Refused struct {
 	Op  string
 	Err error

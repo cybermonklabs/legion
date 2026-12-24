@@ -6,7 +6,7 @@ import { type ReactNode, useContext, useId, useRef, useState } from "react";
 import { apiErrorMessage, type DeclineAskInput, declineAskRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { heldOrDisabled, heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -110,6 +110,7 @@ function DeclineDialog({
   const tones = TONES[palette];
   const [note, setNote] = useState(initialNote);
   const countId = useId();
+  const held = useHeldThroughAnswer(saving);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const close = () => {
     if (!saving) onClose();
@@ -120,7 +121,9 @@ function DeclineDialog({
     open: true,
   });
   const left = DISPATCH_EVENT_BODY_MAX - note.length;
-  const canSend = !saving && left >= 0;
+  const send = () => {
+    if (!held && left >= 0) onSubmit(note.trim());
+  };
 
   return (
     <>
@@ -148,19 +151,13 @@ function DeclineDialog({
             fieldRef={(handle) => {
               textareaRef.current = handle?.textarea() ?? null;
             }}
-            held={saving}
+            held={held}
             issueKey={issueKey}
             label={ASK_DECLINE_WORDS.note}
             labelClassName={tones.label}
             maxLength={DISPATCH_EVENT_BODY_MAX}
             onChange={(change) => setNote(change.body)}
-            onKeyDown={(event) =>
-              submitOnModifiedEnter(event, {
-                onFormlessSubmit: () => {
-                  if (canSend) onSubmit(note.trim());
-                },
-              })
-            }
+            onKeyDown={(event) => submitOnModifiedEnter(event, { onFormlessSubmit: send })}
             project={project}
             writing={dispatchWritingBox("ask-decline-note", "ask-decline")}
           />
@@ -185,12 +182,12 @@ function DeclineDialog({
             </button>
             <button
               className={`rounded-lg px-3 py-1.5 text-sm font-medium ${tones.decline}`}
-              {...heldPress(saving, () => onSubmit(note.trim()))}
-              disabled={left < 0}
+              {...heldOrDisabled(held, left < 0)}
+              onClick={send}
               type="button"
               {...marks?.pageChrome}
             >
-              {saving ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
+              {held ? ASK_DECLINE_WORDS.declining : ASK_DECLINE_WORDS.decline}
             </button>
           </div>
         </div>
@@ -236,7 +233,7 @@ export function DeclineControl({
         );
       }
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-      invalidateOwnerReads(queryClient, press.ask);
+      void invalidateOwnerReads(queryClient, press.ask);
       onDeclined?.(press.ask.id);
     },
   };

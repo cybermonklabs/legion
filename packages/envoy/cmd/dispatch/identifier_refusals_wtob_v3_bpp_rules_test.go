@@ -10,12 +10,6 @@ import (
 	"time"
 )
 
-// The rule tests of WB-67, WB-68 and WB-71 to WB-75, B'' 298a7f84's entries. No census has recorded
-// them yet: each case is built from the values 298a7f84 writes, as the entry states them.
-
-// wtobV3TestWB67 holds B's github_rate_limits columns to Record and the table's revision trigger: a
-// row the window inserted, a row it updated whose shared end the window's limit moves, and one whose
-// shared end stays past the limit's end pass; each near miss fails by name.
 func wtobV3TestWB67(t *testing.T) {
 	at := func(d time.Duration) string { return wtobFxStart.Add(d).Format(time.RFC3339Nano) }
 	row := func(until string, extra map[string]any) map[string]any {
@@ -67,9 +61,6 @@ func wtobV3TestWB67(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB68 holds the projects B's agent-token answers carry: a mint's root lists its body's
-// projects, sorted and each once, and every other token of a mint, a list or a scope change lists
-// none; each near miss fails by name.
 func wtobV3TestWB68(t *testing.T) {
 	token := func(id string, extra map[string]any) map[string]any {
 		out := map[string]any{"id": id, "name": "idref-" + id, "prefix": "dsp_" + id, "scopes": []any{"person"}, "created_at": "2026-12-17T12:01:00.5Z",
@@ -128,7 +119,6 @@ func wtobV3TestWB68(t *testing.T) {
 		build(mint(`{"name":"idref-t-1"}`), http.StatusCreated, token("t-1", nil),
 			token("t-1", map[string]any{"projects": []any{}, "expires_at": "2027-03-17T12:01:00.5Z"})), wtobWB55Answer, wtobWB68Answer))
 
-	// A keyed mint stores its answer in its key's row on each side, W's token with no projects.
 	keyed := func(stored map[string]any) identifierWToBCase {
 		const key = "k-68"
 		c := build(wtobTestKeyed(http.MethodPost, "/api/v2/me/agent-tokens", "/api/v2/me/agent-tokens", key).with(func(r *wtobTestRequest) { r.body = `{"name":"idref-t-1"}` }),
@@ -144,8 +134,6 @@ func wtobV3TestWB68(t *testing.T) {
 	wtobV3ExpectNamed(t, "a stored token with a project its mint did not name", `B's stored answer: B's token lists projects ["P1"], where its mint's body names []`,
 		wtobFxAnswers(compareWToB, keyed(token("t-1", projects("P1"))), wtobWB68Answer))
 
-	// A HEAD's tokens are in its paired GET, compared under the HEAD's rules; each HEAD names its
-	// own GET's length.
 	head := func(items ...any) identifierWToBCase {
 		c := build(wtobTestUnkeyed(http.MethodHead, "/api/v2/me/agent-tokens", "/api/v2/me/agent-tokens"), http.StatusOK, map[string]any{}, map[string]any{})
 		get := func(side identifierObservedAnswer, items []any) *identifierObservedAnswer {
@@ -163,9 +151,6 @@ func wtobV3TestWB68(t *testing.T) {
 		wtobFxAnswers(compareWToB, head(token("t-1", projects("P1"))), wtobWB68Answer))
 }
 
-// wtobV3TestWB71 holds B's daemon_proven on a role-holder publication's rows to the request's
-// credential: false on the shared agent token, true on a broker token proving the daemon's session;
-// each near miss fails by name.
 func wtobV3TestWB71(t *testing.T) {
 	row := func(extra map[string]any) map[string]any {
 		out := map[string]any{"issue_key": "K7-1", "role": "architect", "session": "legion-daemon:K7", "claim": "", "works_step": false, "recorded_at": "2026-12-17T12:01:00.5+00:00"}
@@ -203,9 +188,6 @@ func wtobV3TestWB71(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB72 holds B's release_pass_receipts to the boot of a process the window launched: its
-// own build's receipts of the boot's passes, completed inside the window, taken out whole; each near
-// miss fails by name.
 func wtobV3TestWB72(t *testing.T) {
 	const own, other = "298a7f84cee49e726c8f0e7f85faaa7d3b083517", "6cece6d2631cdcae657df24b08c873a9acc6e08d"
 	in := wtobFxRWin.Start.Add(500 * time.Millisecond).Format(time.RFC3339Nano)
@@ -245,9 +227,6 @@ func wtobV3TestWB72(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB74 holds B's CI intake gauges on a case's metrics scrape: the four, each with no
-// label, held messages, lag and oldest pending at 0 and bound 0 or 1, taken out where W's scrape
-// holds none; each near miss fails by name.
 func wtobV3TestWB74(t *testing.T) {
 	const held, lag, oldest, bound = "envoy_dispatch_ci_intake_held_messages", "envoy_dispatch_ci_intake_lag_messages",
 		"envoy_dispatch_ci_intake_oldest_pending_seconds", "envoy_dispatch_ci_intake_bound"
@@ -280,10 +259,6 @@ func wtobV3TestWB74(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB75 holds B's call times to the request that made each call: a definition answer's and
-// its row's within the request's window, a reply case's definition row's within its seed's POST,
-// a rewrite's row's within the request's window, and a read's within one call's bound; each near
-// miss fails by name.
 func wtobV3TestWB75(t *testing.T) {
 	call := func(extra map[string]any) map[string]any {
 		out := map[string]any{"purpose": "define", "deployment": "define", "served": "stand-in", "input_tokens": wtobFxNum(12), "output_tokens": wtobFxNum(3),
@@ -352,8 +327,6 @@ func wtobV3TestWB75(t *testing.T) {
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB75Answer))
 	}
-	// W's stand-in got 11 runes, 2 tokens; B's the same text in two parts joined by a line feed, 12
-	// runes, 3 tokens. Each side's count is held to its own text.
 	counted := func(in int64, extra map[string]any) map[string]any {
 		out := map[string]any{"input_tokens": wtobFxNum(in)}
 		maps.Copy(out, extra)
@@ -379,10 +352,6 @@ func wtobV3TestWB75(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB73 holds B's claimed_at and holder_epoch to B's record of the answer's role: a lapsed
-// holder's 404 of a record the case wrote itself carries its claimed_at alone, and a granted
-// claim's 200 its holder epoch alone. Each near miss fails by name, and the same rule in B-to-H, no
-// rule and an answer the case names no record for fail. The epoch is read as the listener reads it.
 func wtobV3TestWB73(t *testing.T) {
 	const claimedAt, epoch = int64(1766491200123), uint64(1766491200123456)
 	build := func(name string, status int, wBody, bBody string, claims map[string]identifierWToBRoleClaim) identifierWToBCase {

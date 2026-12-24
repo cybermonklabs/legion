@@ -13,11 +13,6 @@ import (
 
 const closedBefore = "LEGION-210"
 
-// A fail recorded after an issue closed on its checks tells the controller once, in one
-// closed-check-failed notice that names the issue, the check and the result, and reopens nothing:
-// the issue stays done, and nothing else is queued for it. A pass after the fail tells nothing
-// more. A fail on an issue that an earlier release closed, with no mark, tells nobody and moves
-// nothing either.
 func TestAFailAfterACloseOnChecksTellsTheControllerOnce(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -57,12 +52,6 @@ func TestAFailAfterACloseOnChecksTellsTheControllerOnce(t *testing.T) {
 	}
 }
 
-// A merge whose close waits for nothing the moment it lands, a read stamped after the merge already
-// passing every check, closed the issue at the merge's own row, which left no mark of a close on its
-// checks (issues.closed_on_checks_at): a fail recorded after that close told nobody. The merge now
-// enters verifying whatever its close waits for, and the controller's tick after it closes the issue
-// through the judge (closeOnChecks), which marks the close, so the fail after it tells the
-// controller once. Against the merge's own row into done, no notice is queued.
 func TestAFailAfterTheCloseOfAMergeWhoseChecksAlreadyPassedTellsTheController(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")

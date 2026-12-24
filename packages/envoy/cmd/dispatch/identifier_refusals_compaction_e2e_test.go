@@ -19,23 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// identifierCompactionWait is a settle's wait for the document compactions the stack's serving
-// process makes that may land within its lead (identifierCompactionOwed): its queue's, a document
-// the settle noted on that queue itself among them (identifierCompactionNotes), and the one the
-// eviction of a room it wrote makes. Each compaction it starts waiting for must land by its own
-// due moment plus identifierCompactionGrace, its due moment the time of the read that first found
-// it owed plus how long that read put its latest landing off (identifierCompactionCompactsIn); one
-// already overdue by more than the grace fails at once. The whole wait must end by the latest due
-// moment of any compaction at its first read plus the grace, or of a document the settle noted
-// after it, read when the wait first finds it noted: no request runs during a settle, so no
-// document is written that a compaction could come due for later. A compaction has landed once its
-// document leaves the reading, comes due again later than the moment the wait recorded, or is no
-// longer one the serving process will make.
 type identifierCompactionWait struct {
 	lead  time.Duration
 	bound time.Time
 	owed  map[string]time.Time
-	// noted is each document the settle noted that the bound counts.
 	noted map[string]bool
 }
 
@@ -43,14 +30,10 @@ func newIdentifierCompactionWait(lead time.Duration) *identifierCompactionWait {
 	return &identifierCompactionWait{lead: lead, owed: map[string]time.Time{}, noted: map[string]bool{}}
 }
 
-// identifierCompactionMoment is how a compaction's failure names a moment: UTC to the millisecond.
 func identifierCompactionMoment(at time.Time) string {
 	return at.UTC().Format("2006-01-02T15:04:05.000Z")
 }
 
-// observe takes one reading of the documents (compactionReading), read at now, and answers a busy
-// reason for each compaction still owed, by artifact, or the failure of the first bound the wait
-// has passed, naming the documents.
 func (w *identifierCompactionWait) observe(now time.Time, docs map[string]identifierCompactionDoc) ([]string, error) {
 	first := w.bound.IsZero()
 	if first {
@@ -108,9 +91,6 @@ func (w *identifierCompactionWait) observe(now time.Time, docs map[string]identi
 	return busy, nil
 }
 
-// identifierAwaitCompactions reads the documents (read) until no compaction is owed within lead
-// (identifierCompactionWait), asking again by clock, and answers how long it waited, zero where its
-// first read owed none, or the failure of the first bound passed.
 func identifierAwaitCompactions(lead time.Duration, clock identifierDrainClock, read func() (map[string]identifierCompactionDoc, error)) (time.Duration, error) {
 	wait := newIdentifierCompactionWait(lead)
 	began := clock.now()
@@ -140,23 +120,15 @@ func identifierAwaitCompactions(lead time.Duration, clock identifierDrainClock, 
 	return waited, failed
 }
 
-// identifierSettleBudget is how a settle's polls spend its deadline: of the time from one poll to
-// the next that finds work busy, time in which a document compaction alone was busy moves the
-// deadline later by as much, since a compaction has bounds of its own (identifierCompactionWait),
-// and time in which any other kind was busy, beside a compaction or not, counts against it in full.
 type identifierSettleBudget struct {
 	polled          time.Time
 	compactionAlone time.Duration
 }
 
-// identifierCompactionAlone reports whether a settle's poll found a document compaction the only
-// work busy.
 func identifierCompactionAlone(kinds map[string]bool) bool {
 	return len(kinds) == 1 && kinds["compaction"]
 }
 
-// spent accounts the poll at now, which found kinds busy, and reports whether the settle has run
-// past deadline.
 func (b *identifierSettleBudget) spent(now, deadline time.Time, kinds map[string]bool) bool {
 	alone := identifierCompactionAlone(kinds)
 	if alone {
@@ -166,8 +138,6 @@ func (b *identifierSettleBudget) spent(now, deadline time.Time, kinds map[string
 	return !alone && now.After(deadline.Add(b.compactionAlone))
 }
 
-// servingLines is each line holding text that the Dispatch process serving the stack's database
-// has logged: its own Process's, or, on a stack that runs none, what its servingOutput reads.
 func (s *identifierRoleStack) servingLines(text string) (string, error) {
 	switch {
 	case s.Process != nil:
@@ -178,10 +148,6 @@ func (s *identifierRoleStack) servingLines(text string) (string, error) {
 	return "", fmt.Errorf("the stack has no serving Dispatch process")
 }
 
-// servingSince is when the stack's serving Dispatch process registered, as its own log says
-// ("dispatch: registered this server process", cmd/dispatch/registry.go:82 at W 6cece6d2, :83 at B
-// ccd91893 and H). It serves no request before then (joinRegistry, registry.go), so a document
-// row created since is that process's write, and one created before an earlier process's.
 func (s *identifierRoleStack) servingSince() (time.Time, error) {
 	registered, err := s.servingLines("dispatch: registered this server process")
 	if err != nil {
@@ -201,13 +167,8 @@ func (s *identifierRoleStack) servingSince() (time.Time, error) {
 	return time.Time{}, fmt.Errorf("the serving Dispatch process has logged no registration")
 }
 
-// identifierUnfoldableMessage is the line a Dispatch process logs once for each fold point of a
-// room whose rows a compaction found do not fold (recordUnfoldable, compaction.go:375-376 at W
-// 6cece6d2, :286-287 at B d00d0711 and H, on misreadWarning, persistence.go:26 at W, :24 at B and H), naming the
-// room.
 const identifierUnfoldableMessage = "dispatch: a document's stored updates do not fold into a state that reads back as them; compaction leaves them as stored"
 
-// identifierUnfoldableRooms is, by room, when output last logged identifierUnfoldableMessage.
 func identifierUnfoldableRooms(output string) map[string]time.Time {
 	rooms := map[string]time.Time{}
 	for line := range strings.Lines(output) {
@@ -228,13 +189,6 @@ func identifierUnfoldableRooms(output string) map[string]time.Time {
 	return rooms
 }
 
-// compactionReading is compactionsDue for the stack's serving process, registered at serving
-// (servingSince), as a settle with lead reads it: it notes on that process's compaction queue each
-// document such a settle notes itself (identifierCompactionToNote, noteCompaction) and reads the
-// documents again after any note, so each document it has noted reads as noted, and how long ago
-// (identifierCompactionNotes.mark), and each reads Unfoldable whose room that process logged as
-// not folding (identifierUnfoldableRooms) at or after its last write of the document's rows, or at
-// all where it wrote none of them: its queue let the room go then.
 func (s *identifierRoleStack) compactionReading(ctx context.Context, serving time.Time, lead time.Duration) (map[string]identifierCompactionDoc, error) {
 	docs, read, err := s.compactionReadingOnce(ctx, serving, lead)
 	if err != nil {
@@ -250,9 +204,6 @@ func (s *identifierRoleStack) compactionReading(ctx context.Context, serving tim
 	return docs, err
 }
 
-// compactionReadingOnce is one reading of compactionReading, with no note, and the moment just
-// before it read the database: it reads the log only where a document would otherwise be owed or
-// noted within lead, the only reading the Unfoldable mark changes for a settle with that lead.
 func (s *identifierRoleStack) compactionReadingOnce(ctx context.Context, serving time.Time, lead time.Duration) (map[string]identifierCompactionDoc, time.Time, error) {
 	read := time.Now()
 	docs, err := s.compactionsDue(ctx, serving)
@@ -281,23 +232,14 @@ func (s *identifierRoleStack) compactionReadingOnce(ctx context.Context, serving
 	return docs, read, nil
 }
 
-// identifierCompactionNotes is each document of a stack a settle noted on the compaction queue of
-// the stack's serving process itself (compactionReading), by artifact, the only notes of a room the
-// harness sees but that process's own writes (identifierNextCompaction); mu guards it. Where off is
-// set, a control's, the settle notes no document.
 type identifierCompactionNotes struct {
 	mu  sync.Mutex
 	off bool
 	by  map[string]identifierCompactionNote
 }
 
-// identifierCompactionNote is one note: when it was taken, once Dispatch had answered the read
-// that took it, and the document's due moment read before it.
 type identifierCompactionNote struct{ at, due time.Time }
 
-// mark marks each document of docs, read at read, that a settle has noted since the serving process
-// registered at serving, with how long before read it did, and forgets each note whose document has
-// left the reading or comes due later than at the note: its compaction has landed.
 func (n *identifierCompactionNotes) mark(docs map[string]identifierCompactionDoc, serving, read time.Time) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -312,10 +254,6 @@ func (n *identifierCompactionNotes) mark(docs map[string]identifierCompactionDoc
 	}
 }
 
-// note notes, through note, each document of docs, read at read, that a settle with lead notes
-// itself (identifierCompactionToNote), in artifact order, keeping when now says each note was
-// taken, and reports whether it noted any. It notes none while off is set, and fails on the first
-// note that fails.
 func (n *identifierCompactionNotes) note(docs map[string]identifierCompactionDoc, lead time.Duration, read time.Time, now func() time.Time, note func(artifact string) error) (bool, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -340,15 +278,12 @@ func (n *identifierCompactionNotes) note(docs map[string]identifierCompactionDoc
 	return noted, nil
 }
 
-// setOff sets whether a settle on the stack notes documents itself, for a control that removes the
-// note.
 func (n *identifierCompactionNotes) setOff(off bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.off = off
 }
 
-// holds reports whether a settle has noted artifact and its compaction has not landed since.
 func (n *identifierCompactionNotes) holds(artifact string) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -356,22 +291,10 @@ func (n *identifierCompactionNotes) holds(artifact string) bool {
 	return ok
 }
 
-// identifierCompactionNoteAgent is the User-Agent of the read by which a settle notes a document.
 const identifierCompactionNoteAgent = "identifier-compaction-note"
 
-// identifierServingAPI is how a settle reaches the Dispatch process serving a stack's database:
-// its base URL, the Host its requests carry ("" for the URL's own) and its shared agent token.
 type identifierServingAPI struct{ URL, Host, AgentToken string }
 
-// noteCompaction notes artifact's room on the compaction queue of the Dispatch process serving the
-// stack's database, its own Process or, on a stack that runs none, the one servingAPI reaches: it
-// reads the document's text (GET /api/v1/artifacts/{id}/text) as the shared agent, a credential
-// whose check reads and writes no row (credentialOf, api/server.go), on a route that writes
-// nothing (readWritesNothing), so the read leaves no row a window could compare. The read either
-// loads the document, which notes its room once the load's transaction has ended
-// (PgVersioned.loadStored, docs/persistence.go), before the answer, or answers from a room or a
-// cached read of the same stored state, which a load or a write of that process noted when it made
-// them.
 func (s *identifierRoleStack) noteCompaction(ctx context.Context, artifact string) error {
 	api, client := s.servingAPI, s.DirectHTTP
 	if s.Process != nil {
@@ -407,45 +330,21 @@ func (s *identifierRoleStack) noteCompaction(ctx context.Context, artifact strin
 	return nil
 }
 
-// identifierCompactionSweepLease is the lease Dispatch's hourly document compaction sweep runs
-// under (compactionSweepLease, internal/dispatch/docs/compaction_sweep.go:25 at W 6cece6d2, :16 at B
-// d00d0711 and H), which every stack holds among its idle duties (identifierIdleDuties).
 const identifierCompactionSweepLease = "document-compaction"
 
-// identifierMaintenanceSweepLease is the lease Dispatch's maintenance sweep runs under
-// (maintenanceLease, internal/dispatch/api/maintenance.go:26 at W 6cece6d2, :24 at B d00d0711 and
-// H), one pass each DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL, a day on a comparing stack
-// (identifierQuietBackground), the first one interval after the start (duty.TickAfterInterval,
-// maintenance.go:67 at W, :59 at B and H). The pass ends with the delivery sweep (resumeDeliveries,
-// :93 at W, :98 at B and H), which sends each pending attempt no claim holds past the claim lease:
-// the attempts no window's settle waits for (identifierDeliveryOwedSQL). The lease carries the
-// suggestion outcome sweep's old name, but the hold a window takes of that sweep
-// (identifierTakeSweepHold, a lock of its cursor table) does not hold this one.
 const identifierMaintenanceSweepLease = "suggestion-outcomes"
 
-// identifierWindowSweeps names, by its lease, each leased sweep whose pass no window may start
-// inside, since the pass writes what the window's settle did not wait for.
 var identifierWindowSweeps = map[string]string{
 	identifierCompactionSweepLease:  "the hourly document compaction sweep",
 	identifierMaintenanceSweepLease: "the maintenance sweep, whose delivery sweep sends the attempts no claim holds",
 }
 
-// identifierSweepPass is one pass of a sweep of identifierWindowSweeps that a process's own log
-// records: duty.Exclusive writes "dispatch duty: leased pass ran" naming the lease once the pass ends
-// (duty/exclusive.go:431 at W 6cece6d2, :430 at B d00d0711 and H), with the moment its tick was due,
-// after which the pass starts (Due), and the aligned period it served; the maintenance sweep's
-// duty.RunLeasedOn runs each pass through it too (duty/ticker.go:155 at W, :164 at B and H). The
-// compaction sweep's only caller is the goroutine each process starts with its store loops
-// (startup_store_loops.go:149 at W, :206 at B and H), a tick at its start and one each hour
-// (compaction_sweep.go:38-41); the maintenance sweep's is startup_late_background.go:51 at W, :67 at
-// B and H.
 type identifierSweepPass struct {
 	Lease       string
 	Due, Logged time.Time
 	Period      string
 }
 
-// identifierSweepPassesIn is each pass of a sweep of identifierWindowSweeps output records.
 func identifierSweepPassesIn(output string) []identifierSweepPass {
 	var passes []identifierSweepPass
 	for line := range strings.Lines(output) {
@@ -473,8 +372,6 @@ func identifierSweepPassesIn(output string) []identifierSweepPass {
 	return passes
 }
 
-// identifierSweepPassesOn is each pass of a sweep of identifierWindowSweeps that a process the
-// stack launched on the database at databaseURL records in its log now (identifierLaunches).
 func identifierSweepPassesOn(databaseURL string) []identifierSweepPass {
 	identifierPresentedMu.Lock()
 	outputs := slices.Clone(identifierLaunches[identifierDatabaseKey(databaseURL)])
@@ -486,10 +383,6 @@ func identifierSweepPassesOn(databaseURL string) []identifierSweepPass {
 	return passes
 }
 
-// identifierSweepsStartedIn is a line naming each of passes that started inside window: its tick
-// was due there. A pass still running as the window closes logs its line only once it ends, so
-// this reads it at the next window's close; a write it made inside this one fails this window's
-// table guard (identifierCompactionLandings).
 func identifierSweepsStartedIn(passes []identifierSweepPass, window identifierTimeWindow) []string {
 	var lines []string
 	for _, pass := range passes {
@@ -501,13 +394,6 @@ func identifierSweepsStartedIn(passes []identifierSweepPass, window identifierTi
 	return lines
 }
 
-// identifierCompactionStandIn is one document of a stand-in compaction schedule: listed from
-// written, the moment the serving process wrote its first row after the first, or an earlier
-// process did where earlier is set; written again by the serving process at edited, where set, with
-// two rows the eviction of its room then folds, or folds only if it comes late enough where late is
-// set; due by docs' due rule at due; and gone from the reading from compacted on, or, where
-// compacted is zero, never, or where compactsOnNote is set from the queue's compaction after a
-// settle noted it at noted: the later of its due moment and the queue's first check after that note.
 type identifierCompactionStandIn struct {
 	artifact                        string
 	written, edited, due, compacted time.Time
@@ -516,8 +402,6 @@ type identifierCompactionStandIn struct {
 	compactsOnNote                  bool
 }
 
-// identifierCompactionReading is the stand-in schedule's reading at now, as compactionReading reads
-// the database: each document listed then.
 func identifierCompactionReading(now time.Time, docs []identifierCompactionStandIn) map[string]identifierCompactionDoc {
 	reading := map[string]identifierCompactionDoc{}
 	for _, d := range docs {
@@ -546,10 +430,6 @@ func identifierCompactionReading(now time.Time, docs []identifierCompactionStand
 	return reading
 }
 
-// identifierCompactionNotedReading reads the stand-in schedule at *now as compactionReading reads
-// the database through notes for a settle with lead: it marks each document notes holds, notes each
-// such a settle notes itself at *now, the stand-in's noted, and reads the schedule again after a
-// note. The serving process registered an hour before identifierCompactionTestStart.
 func identifierCompactionNotedReading(now *time.Time, docs []identifierCompactionStandIn, notes *identifierCompactionNotes, lead time.Duration) func() (map[string]identifierCompactionDoc, error) {
 	serving := identifierCompactionTestStart.Add(-time.Hour)
 	once := func() map[string]identifierCompactionDoc {
@@ -574,14 +454,10 @@ func identifierCompactionNotedReading(now *time.Time, docs []identifierCompactio
 	}
 }
 
-// identifierCompactionLongAgo is when a stand-in document due at due was written under the tail-age
-// rule, so its due moment, not the queue's first check, is when it is compacted.
 func identifierCompactionLongAgo(due time.Time) time.Time {
 	return due.Add(-identifierCompactMaxTailAge)
 }
 
-// identifierCompactionTestClock is a drain clock that starts at start and moves by step after each
-// question that answers false, and the time it stands at.
 func identifierCompactionTestClock(start time.Time, step time.Duration) (*time.Time, identifierDrainClock) {
 	now := start
 	return &now, identifierDrainClock{now: func() time.Time { return now }, until: func(_ string, done func() bool) {
@@ -1080,13 +956,6 @@ func init() {
 	})
 }
 
-// The compaction-run family's run: identifierCompactionRunDocuments documents, one edited every
-// identifierCompactionRunSpacing, in project identifierCompactionRunProject. Each comes due
-// identifierCompactMaxTailAge after its edit, its oldest row after its first: rows written before
-// a request under the identifierCompactMinRows rule all come due within identifierCompactTail of
-// the request, which a capture's 120 s outlasts, so only the tail-age rule can make a run that
-// outlasts it. The capture's request is sent identifierCompactionRunLead before the run's first
-// due moment.
 const (
 	identifierCompactionRunProject   = "CMPRUN"
 	identifierCompactionRunDocuments = 14
@@ -1094,15 +963,6 @@ const (
 	identifierCompactionRunLead      = 25 * time.Second
 )
 
-// runIdentifierCompactionRunFamily proves on one stack of H, on a database of its own, that a
-// request capture sent amid a run of compactions owes none of them and opens its window clear of
-// them: the pre-settle before the capture (sendBuiltWitnessed) waits out the whole run, which
-// lasts past the capture's own 120 s, and logs that wait on its quiesce-phases line. The stack's
-// serving process writes every row through its own routes, so its queue holds each room and
-// compacts it at its due moment (identifierCompactionCompactsIn). It then proves that a capture
-// sent identifierCompactionEvictionLead after an edit of a document whose two rows the edit's
-// room's eviction folds opens after that eviction's compaction has landed, and last that a settle
-// notes and waits out each document only an earlier process wrote (runCompactionNotes).
 func runIdentifierCompactionRunFamily(t *testing.T, h *identifierRefusalsHarness) {
 	stack := startIdentifierRoleStackWith(t, h.Inputs.Head.Role+"-compaction-run", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: storetest.Empty(t)})
 	t.Cleanup(func() { stack.stop(t) })
@@ -1123,7 +983,6 @@ func runIdentifierCompactionRunFamily(t *testing.T, h *identifierRefusalsHarness
 		if ans.status != http.StatusOK {
 			t.Errorf("%s GET the run's project artifacts: status=%d body=%s", stack.Role, ans.status, string(ans.body))
 		}
-		// The run's identifiers are synthetic, so the failure's text names no seeded identifier.
 		if effects.Failure != nil {
 			t.Errorf("%s: the capture failed at %s: %s", stack.Role, effects.Failure.Stage, effects.FailureError)
 		}
@@ -1201,22 +1060,8 @@ func runIdentifierCompactionRunFamily(t *testing.T, h *identifierRefusalsHarness
 	})
 }
 
-// identifierCompactionNotesAge is how far back the notes step puts the rows of each document it
-// has an earlier process write, while no process serves the database: 5 minutes past their due
-// moment under the tail age.
 const identifierCompactionNotesAge = 20 * time.Minute
 
-// runCompactionNotes is the compaction-run family's proof of the settle's notes
-// (identifierCompactionToNote), on its stack: it writes four documents, relaunches the stack's
-// process and, while none serves the database, puts three of them identifierCompactionNotesAge
-// back, so each reads as an earlier process's and overdue, which no queue of the new process holds.
-// With the note removed (identifierCompactionNotes.setOff), the read that notes a document, made as
-// T6's load was, leaves every table as it was, and the window that holds that document's
-// compaction, landing at that read's first check, names it in its table guard, as T6's did. With
-// the note, a document loaded so and one never loaded are both compacted before the window the
-// settle readies opens, the latter by the settle's note alone, and the window names neither. Last,
-// the window's own edit of the fourth document, which the settle does not note, makes its room's
-// eviction fold its older rows inside the window, and the window's table guard names that fold.
 func (s *identifierRoleStack) runCompactionNotes(t *testing.T, ctx context.Context) {
 	t.Helper()
 	s.ensureSeedProject(t, identifierCompactionRunProject)
@@ -1343,8 +1188,6 @@ func (s *identifierRoleStack) runCompactionNotes(t *testing.T, ctx context.Conte
 	})
 }
 
-// identifierSnapshotChanges is a line for each table two snapshots of one stack hold different
-// rows of, compared or not, and for each document compaction between them, recording nothing.
 func identifierSnapshotChanges(before, after identifierEffectSnapshot) []string {
 	var out []string
 	for _, table := range sortedMapKeys(before.Tables, after.Tables) {
@@ -1358,8 +1201,6 @@ func identifierSnapshotChanges(before, after identifierEffectSnapshot) []string 
 	return out
 }
 
-// compactionRunFirstRow is the version of document artifact's oldest stored row, which a compaction
-// moves up.
 func (s *identifierRoleStack) compactionRunFirstRow(t *testing.T, artifact string) int64 {
 	t.Helper()
 	var version int64
@@ -1369,9 +1210,6 @@ func (s *identifierRoleStack) compactionRunFirstRow(t *testing.T, artifact strin
 	return version
 }
 
-// compactionRunTables is every table of the stack's database outside the system schemas as the
-// guards name one (identifierGuardedTable), a partitioned table by its root's name and none of its
-// partitions, named as a snapshot names a table of schema public, schema-qualified elsewhere.
 func (s *identifierRoleStack) compactionRunTables(t *testing.T, ctx context.Context) []string {
 	t.Helper()
 	rows, err := s.Pool.Query(ctx, `
@@ -1397,8 +1235,6 @@ func (s *identifierRoleStack) compactionRunTables(t *testing.T, ctx context.Cont
 	return tables
 }
 
-// compactionRunRead reads document artifact's text as the shared agent, which loads it as a request
-// of the compaction-run family's, not a settle's.
 func (s *identifierRoleStack) compactionRunRead(t *testing.T, artifact string) {
 	t.Helper()
 	path := "/api/v1/artifacts/" + artifact + "/text"
@@ -1409,14 +1245,8 @@ func (s *identifierRoleStack) compactionRunRead(t *testing.T, artifact string) {
 	}
 }
 
-// identifierCompactionEvictionLead is how long after the edit the eviction step sends its capture:
-// the edit's room's eviction may come from identifierRoomIdleTimeout after it, within the capture's
-// pre-settle lead, and its window, at most a window's bound long, would close before that eviction
-// if no settle waited for it.
 const identifierCompactionEvictionLead = 30 * time.Second
 
-// compactionRunPost sends one POST of the compaction-run family through Dispatch's own routes as
-// kind, failing t on any status but want.
 func (s *identifierRoleStack) compactionRunPost(t *testing.T, kind identifierCredentialKind, path string, body map[string]any, want ...int) httpAnswer {
 	t.Helper()
 	raw, err := json.Marshal(body)
@@ -1432,8 +1262,6 @@ func (s *identifierRoleStack) compactionRunPost(t *testing.T, kind identifierCre
 	return ans
 }
 
-// compactionRunEdit replaces find with with in the compaction-run family's document artifact,
-// through the document's room (POST /api/v1/artifacts/{id}/edits), which gives it a row.
 func (s *identifierRoleStack) compactionRunEdit(t *testing.T, artifact, find, with string) {
 	t.Helper()
 	s.compactionRunPost(t, credPersonalPerson, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
@@ -1442,9 +1270,6 @@ func (s *identifierRoleStack) compactionRunEdit(t *testing.T, artifact, find, wi
 	}, http.StatusOK, http.StatusCreated)
 }
 
-// compactionRunDocument writes document n of the compaction-run family's run through Dispatch's
-// own routes: it creates the document in the run's project and edits it once, which gives it a
-// row after its first, and answers its artifact id.
 func (s *identifierRoleStack) compactionRunDocument(t *testing.T, n int) string {
 	t.Helper()
 	created := s.compactionRunPost(t, credSharedAgent, "/api/v1/projects/"+identifierCompactionRunProject+"/artifacts", map[string]any{

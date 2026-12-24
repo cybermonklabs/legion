@@ -47,8 +47,6 @@ func checkMovingBody(t *testing.T, raw []byte, generation int64, recoveryID stri
 	}
 }
 
-// An advance whose recovery id the object already holds changes nothing and answers the current
-// generation, so a recovery that runs its advance again makes no second step.
 func TestAdvanceIsIdempotentOnItsRecoveryID(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -78,8 +76,6 @@ func TestAdvanceIsIdempotentOnItsRecoveryID(t *testing.T) {
 	}
 }
 
-// Many advances with one recovery id, released together, make one step between them: one write
-// lands, and every other reads it after its 412 and answers its generation.
 func TestConcurrentAdvancesWithOneIDMakeOneStep(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -118,9 +114,6 @@ func TestConcurrentAdvancesWithOneIDMakeOneStep(t *testing.T) {
 	}
 }
 
-// Two advances with different recovery ids, released together, make two steps, one after the
-// other: the second reads the first's write, after its 412 or before its own read, and raises it.
-// Across every round no landed write's generation falls below or skips past the one before it.
 func TestConcurrentAdvancesWithTwoIDsMakeTwoSteps(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -184,8 +177,6 @@ func TestConcurrentAdvancesWithTwoIDsMakeTwoSteps(t *testing.T) {
 	}
 }
 
-// An advance with no object refuses, naming the missing object, and writes nothing: only CreateAt
-// creates.
 func TestAdvanceRefusesAMissingObjectWithoutCreateAt(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -202,8 +193,6 @@ func TestAdvanceRefusesAMissingObjectWithoutCreateAt(t *testing.T) {
 	}
 }
 
-// CreateAt writes only when Cloud Storage accepts the create-only precondition.
-// With an existing object it returns the stored generation without replacing it.
 func TestCreateAtOnlyCreates(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -230,7 +219,6 @@ func TestCreateAtOnlyCreates(t *testing.T) {
 	}
 }
 
-// An advance writes from and stamp as JSON null, whatever the move before it set.
 func TestAdvanceClearsFromAndStamp(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -256,8 +244,6 @@ func rigWithCompetingAdvance(t *testing.T, recoveryID string) (rig, int64) {
 	return r, first
 }
 
-// An update whose copy another writer replaced before it landed is refused (412), and the advance
-// reads again and raises the other writer's generation.
 func TestAStaleUpdateMakesAdvanceReadAgain(t *testing.T) {
 	t.Parallel()
 	r, first := rigWithCompetingAdvance(t, "X")
@@ -277,9 +263,6 @@ func TestAStaleUpdateMakesAdvanceReadAgain(t *testing.T) {
 	checkMovingBody(t, versions[2].Raw, 6, "B")
 }
 
-// An update refused because another advance with the same recovery id landed first ends at that
-// advance's generation: the reread finds the id and the advance writes nothing more, so two
-// advances with one id make one step.
 func TestAnAdvanceWhoseIDLandedFirstMakesNoSecondStep(t *testing.T) {
 	t.Parallel()
 	r, first := rigWithCompetingAdvance(t, "B")

@@ -26,15 +26,6 @@ func countExcerptLeaseLines(logged, message, lease string) int {
 	return count
 }
 
-// Two envoy-dispatch processes reconcile one database's reference excerpts, each through
-// RunReferenceExcerptReconciliation itself and each on a pool of its own (storetest.SecondProcess,
-// as a second process has): one takes the reference-excerpts lease and runs its pass, and the
-// other finds it held and does not run the same pass beside it. The first pass is held inside its
-// own first statement (MarkStaleExcerpts' read of reference_excerpt_freshness) by an access
-// exclusive lock this test takes on reference_excerpt_freshness, which is the moment the lease is
-// about - both processes' loops woken at once. The second keeps trying, and once the first pass is
-// done it runs a pass of its own: the first may have read before whatever woke the second, so a
-// woken loop never gives its pass up to another process's.
 func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

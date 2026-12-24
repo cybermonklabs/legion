@@ -7,32 +7,22 @@ import (
 	"strings"
 )
 
-// The two labels an answer takes.
 const (
 	LabelPass = "pass"
 	LabelFail = "fail"
 )
 
-// Labels is labels.json: who labelled, and each labelled answer. Each label is given to the answer
-// as the person reads it in the bar: rendered by chips.RenderAnswer against the seed's store, as it
-// stands before any task - the first link to each issue as its chip, a later link to that issue and
-// a link to another item with words of its own as those words - which is also what the judge reads
-// it as. Every label of the file was given on that rendering.
 type Labels struct {
 	Labellers []Labeller       `json:"labellers"`
 	Answers   []LabelledAnswer `json:"answers"`
 }
 
-// Labeller is one agent that labelled: its name, its model and the model's family.
 type Labeller struct {
 	Name   string `json:"name"`
 	Model  string `json:"model"`
 	Family string `json:"family"`
 }
 
-// LabelledAnswer is one answer of an answer task, its label and how the label was reached. The
-// label is given to the answer as the person reads it, rendered by chips.RenderAnswer against the
-// seed's store.
 type LabelledAnswer struct {
 	Task       string  `json:"task"`
 	Answer     string  `json:"answer"`
@@ -41,17 +31,12 @@ type LabelledAnswer struct {
 	Discussion string  `json:"discussion,omitempty"`
 }
 
-// Label is one labeller's label of an answer.
 type Label struct {
 	By    string `json:"by"`
 	Label string `json:"label"`
 	Why   string `json:"why"`
 }
 
-// LoadLabels reads labels.json from fsys (Files, for the committed labels) and refuses a file that
-// is not the calibration R13 asks for: other than JudgeCalibrationAnswers answers, two labellers
-// of one model family, an answer to no answer task of tasks, a label other than pass and fail, an
-// answer each labeller did not label, or two own labels that differ with no discussion.
 func LoadLabels(fsys fs.FS, tasks []Task) (*Labels, error) {
 	var labels Labels
 	if err := decodeFile(fsys, "labels.json", &labels); err != nil {

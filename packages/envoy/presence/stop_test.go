@@ -17,28 +17,6 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-// StopIf's outcomes for a user holding natsgrant.KVRead("envoy_presence") and the delete of a key
-// at a revision (a publish on $KV.envoy_presence.>), the Legion daemon's grant on the bucket, on a
-// three-server cluster. Each row stops the presence of an ended process with the conditions the
-// daemon's read of it gives (ReadSession), and reads the session again after. Each read follows the
-// writes before it at once, with no wait for the stream's copies, as only a read at the stream's
-// leader is sure to see them:
-//   - the process's entry, stored exactly at the moment it ended, is stopped, and a successor under
-//     a new instance id keeps its own entry;
-//   - a session with no entry is absent;
-//   - a session whose only entry is another instance's, the ended process's own key holding a
-//     delete marker, is kept as other_instance;
-//   - a relaunch under the same key that registered after the process ended, before the stop's
-//     read, is kept as registered_after;
-//   - the process's own heartbeat, written after the daemon's read and before the stop, is kept as
-//     newer_write: the delete at the revision the read answered is refused, where a delete at any
-//     revision would remove the heartbeat;
-//   - the control, a user holding KVRead alone, has its stop refused naming the key's subject, and
-//     the entry stays;
-//   - against a stand-in of the stream's JetStream API (startStandIn), which answers the stop's read
-//     with the process's entry and captures no publish, a delete the server answers "no
-//     responders" is refused when a stream info then shows the bucket's stream gone, and an outage
-//     when it shows the stream standing, as one electing a leader answers no publish either.
 func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 	read := natsgrant.KVRead(native.PresenceBucket)
 	daemonSeed, daemonKey := testnats.User(t)

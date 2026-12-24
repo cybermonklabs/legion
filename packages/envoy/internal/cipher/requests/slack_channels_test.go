@@ -1,6 +1,3 @@
-// packages/envoy/internal/cipher/requests/slack_channels_test.go
-// #t-d-12's release half: the airlock hands the proxy the channels a private project's
-// credential may post to, and the limit is a flag, never a non-nil list.
 package requests
 
 import (
@@ -178,7 +175,7 @@ func TestAJobPodsSlackTokenIsLimitedByItsList(t *testing.T) {
 	t.Run("with no proxy profile a list naming a private project is denied project-channels-need-airlock", func(t *testing.T) {
 		m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
 		for _, pod := range jobPods(t, m, privateLists...) {
-			request, err := m.Create(t.Context(), pod.enrollmentID, signRequest(t, m, pod.key, "post the release notes", slackToken), "")
+			request, err := m.Create(t.Context(), fixturePrincipal(t, m, pod.enrollmentID), signRequest(t, m, pod.key, "post the release notes", slackToken), "")
 			deniedFor(t, "a request for "+slackToken+", which no proxy profile serves, from the pod of the job list "+pod.list, request, err, slackToken, policy.ReasonProjectChannelsNeedAirlock)
 		}
 	})

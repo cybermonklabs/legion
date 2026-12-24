@@ -52,7 +52,7 @@ func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number),
 		"head_sha": head, "base_ref": base, "draft": "false"})
 	seedWriterApproval(t, ctx, pool, number, "alice", head)
-	recordGreenSettlement(t, ctx, pool, number, head)
+	recordGreenChecks(t, ctx, pool, number, head)
 }
 
 func seedRankedWindowPair(t *testing.T, ctx context.Context, pool *store.Pool, high, low int, base string) {
@@ -545,7 +545,6 @@ func testWindowHeadRepairReasons(t *testing.T) {
 		return r
 	}
 	forbidden := func(fake *windowTestGitHub) { fake.restForbidden = true }
-	// refusedWith has GitHub answer the REST read of #44 at status with body.
 	refusedWith := func(status int, body string) func(*windowTestGitHub) {
 		return func(fake *windowTestGitHub) {
 			fake.app.handle("GET /repos/acme/widgets/pulls/44", func(w http.ResponseWriter, _ *http.Request) {
@@ -644,7 +643,6 @@ func testWindowHeadRepairReasons(t *testing.T) {
 			name   string
 			status int
 			body   string
-			// stored is the body as the reason keeps it, where that is not the body itself.
 			stored string
 		}{
 			{"403-interior", http.StatusForbidden, `{"message":"Resource not` + "\r" + `accessible"}`, `{"message":"Resource not` + "\n" + `accessible"}`},
@@ -672,15 +670,10 @@ func testWindowHeadRepairReasons(t *testing.T) {
 		}
 	})
 
-	// factsVersion is one transaction's last update of #44's facts: its state reason, and whether
-	// the transaction woke the window.
 	type factsVersion struct {
 		cause string
 		woke  bool
 	}
-	// recordVersions has each later update of #44's facts record its state reason, and notify the
-	// window's channel as the update begins and as its transaction commits: the window's own wake
-	// carries no payload, so only these markers tell the update's wake from another transaction's.
 	recordVersions := func(t *testing.T, r *WindowReconcile) {
 		t.Helper()
 		notify := func(word string) string {
@@ -707,8 +700,6 @@ func testWindowHeadRepairReasons(t *testing.T) {
 			}
 		}
 	}
-	// passVersions runs a pass and answers each transaction of it that updated #44's facts, in the
-	// order they began.
 	passVersions := func(t *testing.T, r *WindowReconcile) []factsVersion {
 		t.Helper()
 		ctx := t.Context()
@@ -749,9 +740,6 @@ func testWindowHeadRepairReasons(t *testing.T) {
 	refusal := `{"message":"Resource not` + "\r" + `accessible"}`
 	raw := "the read of its head row failed: fetch acme/widgets PR #44: the GitHub App cannot read the repository: acme/widgets: status 403: " + refusal
 	kept := strings.ReplaceAll(raw, "\r", "\n")
-	// A reason stored with GitHub's lone carriage return is written once with the line feed whether
-	// GitHub's refusal still holds the lone carriage return or now holds the line feed: either way
-	// the reason kept differs from the one stored.
 	t.Run("a refused head repair's reason stored with a lone carriage return is written again with a line feed once", func(t *testing.T) {
 		t.Parallel()
 		for _, row := range []struct{ name, body string }{

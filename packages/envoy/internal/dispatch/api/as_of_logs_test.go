@@ -1,7 +1,3 @@
-// as_of_logs_test.go holds the three event logs at a cut to the cases the equality harness
-// (as_of_equality_test.go) does not write: the events of posts deleted after the cut in each log,
-// beside a post deleted before it and an edited message; the page of the whole log that reaches
-// the cut; and the validator of an issue's log at a cut.
 package api
 
 import (
@@ -48,16 +44,6 @@ func loggedEventIDs(t *testing.T, body []byte) []int64 {
 	return ids
 }
 
-// TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody: each event log at a cut gives the
-// events of a post that its author deleted after the cut as the present log gives them: with the
-// post's delete and no body. The answer names /*/payload/body absent. A reply's event keeps the
-// preview that it froze of the deleted message. The events of a message edited before and after
-// the cut read as written, with the edit mark at the cut. A comment deleted before the cut was
-// deleted at the cut, so a page that holds only it and the edited message names nothing absent.
-// The logs are an issue's (a comment, a message and the reply), a project document's (a comment
-// on the document) and the whole log (all of them). Each answer at the cut is held to the answer
-// read at the cut by the harness's comparison, which takes each deleted post's body and marks out
-// of both answers and compares the rest.
 func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASDE")
@@ -172,14 +158,6 @@ func TestAPostDeletedAfterTheCutAnswersItsOwnEventsWithNoBody(t *testing.T) {
 	}
 }
 
-// TestAPastTimeEventLogPageStopsAtTheCut: a page of the whole log at a cut gives the events at or
-// before the cut and none after it, and ends its id range at the newest event id at the cut
-// (decision 13). Paged two events at a time from the start, the log at the cut is the events whose
-// transaction began at or before the cut, in id order, and the page after the newest of them is
-// empty, though the log holds later events. Each page's read stops at that id: without the bound
-// the page that reaches the newest event at the cut reads each event written after it (1,367 ms
-// against 3 ms on a copy of production's log). An issue's log, paged newest first, starts at the
-// issue's newest event at the cut.
 func TestAPastTimeEventLogPageStopsAtTheCut(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -259,11 +237,6 @@ func TestAPastTimeEventLogPageStopsAtTheCut(t *testing.T) {
 	}
 }
 
-// TestAPastTimeEventLogPageUnderTheFallbackHorizonPool: where the event horizon's own pool does
-// not open, the horizon observes through the shared request pool (server.horizon), which binds
-// each statement it sends under a cut. The page's wait for the horizon reads no table as it stood
-// at the cut, so it waits under no cut: the page at a cut is answered, and the observation that it
-// shares with the readers at the present is not refused.
 // If this test fails because it is brittle, delete it.
 func TestAPastTimeEventLogPageUnderTheFallbackHorizonPool(t *testing.T) {
 	t.Parallel()
@@ -284,13 +257,6 @@ func TestAPastTimeEventLogPageUnderTheFallbackHorizonPool(t *testing.T) {
 	}
 }
 
-// TestAnIssueLogETagAtACutIsNotThePresentsETag: an issue's log at a cut goes out under an ETag
-// that names its cut (decision 13). With no write after the cut, the log at the cut holds the
-// bytes of the present log, and still its ETag is not the present's: a reader that holds the
-// present's validator is answered the log at the cut whole, with its cut named, and never 304.
-// The ETag at the cut answers 304 at that cut, at no other cut and never at the present. Once a
-// comment is written after the cut, the present log holds it and the log at the cut does not:
-// neither is answered from what the other kept.
 func TestAnIssueLogETagAtACutIsNotThePresentsETag(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASDT")

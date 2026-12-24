@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/lonecr"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func parseAskID(r *http.Request) (string, error) {
@@ -95,7 +96,7 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	sessionID, ok := followerPathSession(w, r)
+	sessionID, ok := followerPathSession(w, r, follow)
 	if !ok {
 		return
 	}
@@ -109,7 +110,7 @@ func (s *server) changeAskFollower(w http.ResponseWriter, r *http.Request, follo
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func followerPathSession(w http.ResponseWriter, r *http.Request) (string, bool) {
+func followerPathSession(w http.ResponseWriter, r *http.Request, follow bool) (string, bool) {
 	sent := r.PathValue("session_id")
 	sessionID := strings.TrimSpace(sent)
 	if sessionID == "" {
@@ -118,6 +119,10 @@ func followerPathSession(w http.ResponseWriter, r *http.Request) (string, bool) 
 	}
 	if err := loneCRFollowerRefusal(sent); err != nil {
 		writeAPIError(w, r, err)
+		return "", false
+	}
+	if follow && !native.ValidSubjectToken(sessionID) {
+		writeError(w, r, apicode.FollowerInput, "follower session id must be one literal notification address token")
 		return "", false
 	}
 	return sessionID, true
@@ -134,17 +139,6 @@ func (s *server) askFollowerActor(
 	return resolved, ok
 }
 
-// sessionOrPersonActor is whom a credential that is no person at a browser acts as on a write to
-// the session sessionID's own state, a follow or a subscription: the session it acts as, where
-// that is sessionID, since that is its own act and no person's (bearerSessionActor: the session a
-// broker-issued token proved, else the one named names); otherwise, where person says the
-// credential holds the person scope, its person with the agent named names beside them
-// (actingPerson, actSessionFromBody), since acting on another session is the person's act. It
-// writes each refusal those calls make, and a lone-CR named actor.id that is sessionID itself.
-// denied is true where it wrote nothing because the credential may not act on another session:
-// its caller words that refusal. A bearer that names no session is told that first, as it always
-// was (400 ACTOR_KIND). A lone-CR acting session on the person branch is refused before
-// bearerSessionActor runs, since that call notes the broker session in the access log.
 func (s *server) sessionOrPersonActor(
 	w http.ResponseWriter, r *http.Request, caller model.Actor, person bool, sessionID string, named *model.Actor,
 ) (actor model.Actor, ok, denied bool) {
@@ -162,8 +156,6 @@ func (s *server) sessionOrPersonActor(
 			return model.Actor{}, false, true
 		}
 	}
-	// actingPerson cannot refuse the scope here, which the caller has just read; it still refuses a
-	// `session` parameter naming a session other than the one a broker-issued token proved.
 	acting, ok := s.actingPerson(w, r)
 	if !ok {
 		return model.Actor{}, false, false

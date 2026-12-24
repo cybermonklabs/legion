@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// journalBindingRows are TestTheHoldJournal's rows of a journal bound to its history: each entry
-// names the hold row it was written under (Operation.Row, the row Admit read for an intent, the row
-// read when a done or stop entry is written), and the restore reads a journal as unknown (409
-// below_floor, naming the hold, the entry and the hand repair) when an entry's row is not in the
-// verified log, or when an entry names no row. Another history's journal of the live hold, written
-// over this one's at a higher gen without the log entries it names, then frees no client; put back
-// together with them, it binds and stores (residualRows' FORK-WHOLE, which B5-JOURNAL controls).
 func TestHoldJournalHistoryBinding(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

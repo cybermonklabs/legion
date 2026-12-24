@@ -62,28 +62,6 @@ func assertWaitsOnce(t *testing.T, pool *pgxpool.Pool, key string) {
 	}
 }
 
-// The slot an issue gave back for a wait comes back to it with nobody acting, the moment the
-// last issue it waits on is done, and in the line's own order. Nothing outside the daemon moves:
-// no controller takes the issue again, no person admits it, no operator command is run. The pass
-// that reads the wait ended is whichever pass comes next — a Dispatch event of the blocker, the
-// close of the last open child, the periodic turn's own re-read — and each of the three is read
-// here, because each is a way the daemon learns a wait is over and none of them is the others.
-//
-// The order is the whole of the second half. An issue whose wait ended stands among the issues
-// whose work came back, at the moment its row was taken away (record.Issue.ReleasedForWaitAt),
-// so it takes a free slot before every issue whose first phase has yet to start, and two issues
-// whose waits end in one pass take theirs in the order they gave them back. That is a limit on
-// work in progress finishing started work first: the issue was at work when the wait began, and
-// the wait stopped nothing of it.
-//
-// While the wait stands the issue is no taker for the slot it freed: the controller is told of a
-// free slot (Admission.slotFree, the `slot-free` notice), because a slot held open for an issue
-// that cannot run would hide the project's capacity from the one reader that may hand Legion
-// work. And an issue whose phase ended while it held no row owes its next worker a start with
-// no mark beside it: the owed start is then the whole of what says the daemon started it, so it
-// stands in the line once as a waiting issue, holds no row while its blocker is open, and the
-// start waits on the row as every phase worker's start does
-// (record.SuperviseRequest.NeedsSlot) until the row's return delivers it.
 func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 	t.Parallel()
 	t.Run("the wait begins, the slot goes to the candidate behind it, and the last done brings it back", func(t *testing.T) {

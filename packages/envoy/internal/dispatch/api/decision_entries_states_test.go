@@ -13,19 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// R12 of the spec: no read takes live to mean present, and R5: a proposed node is
-// drawn wherever the node is drawn, and each read of a node answers its node state. The Decisions
-// read holds a decision, an ask and a reading at every state but gone, each answering its state.
-//
-// The agent's choices.md holds a decision, d1, with a reading, g1, under it; alice's asks.md holds
-// an ask bob answers. With her cookie alice writes each of the three proposed, settles each, and
-// writes each overtaken, and after each step GET /api/v1/issues/{key}/decisions still lists the
-// decision with its reading and the ask, and each of the three answers the state that step wrote.
-//
-// A decision a version above the deferral bound drops is gone whatever state it held: the agent's
-// drops.md holds d1 and d2, indexed by its own write; alice writes d2 proposed; the agent's next
-// version, past the bound, holds d1 alone, and the typed-node pass in that write states d2 gone,
-// so the read no longer lists it, while d1 stays.
 func TestTheDecisionsReadListsADecisionAnAskAndAReadingAtEveryStateButGone(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})

@@ -1,13 +1,3 @@
-// scripts/e2e/lib/rehearsal-judge.ts: the judge of a rehearsal drive's record, which
-// dispatch-identifier-refusals-recovery.sh's rehearse runs in the harness container from the head's
-// tree once the image's container has written the record. The record must bind the run's image,
-// pod and history, pass every reachable refusal row of the inventory, carry a kept-code census with
-// the proof that its search ran, name no problem, and show that each Dispatch process it started
-// was the image's own executable.
-//
-//   bun scripts/e2e/lib/rehearsal-judge.ts <drive evidence directory> <identifier-inventory.json>
-//     with RECOVERY_IMAGE, RECOVERY_INDEX_DIGEST, RECOVERY_COMMIT, BASE_COMMIT, ENFORCEMENT_COMMIT
-//     and POD_UID set as the launcher sets them; it exits 0, or throws naming each problem.
 
 export type RehearsalRun = {
   recoveryImage: string;
@@ -28,9 +18,6 @@ function fields(value: unknown): Fields {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Fields) : {};
 }
 
-// censusProblems tells a census that ran and found no kept call, as B's own image standing in
-// finds none, from one that never ran: only the first names the commits it searched, the search
-// it ran and how many files of each tree it read.
 function censusProblems(value: unknown, run: RehearsalRun): string[] {
   const census = fields(value);
   if (!Array.isArray(census.kept_code) || !Array.isArray(census.later_writes)) {

@@ -1,7 +1,3 @@
-// comment_delete_version_test.go holds R3 of dispatch://INFRA-1523 on a document's versions: an
-// accept names the version it makes after the suggestion's body (acceptedVersionName) and records
-// that version by the comment's id (artifact_versions.accepted_from), and the delete of that
-// comment renames the version (renameAcceptedVersion, comment_delete.go).
 package api
 
 import (
@@ -99,9 +95,6 @@ func acceptSuggestionNamed(t *testing.T, handler http.Handler, issueKey, quote, 
 	return comment
 }
 
-// The delete renames the version the accept made to the name an accept gives a suggestion with no
-// body, and touches no other version; the artifact.version event keeps the name it carried, as
-// every event keeps its payload.
 func TestDeletingAnAcceptedSuggestionRenamesTheVersionItMade(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
@@ -134,10 +127,6 @@ func TestDeletingAnAcceptedSuggestionRenamesTheVersionItMade(t *testing.T) {
 	}
 }
 
-// A version no link names - one an accept made before the accept recorded the link - is found by
-// the time its accept wrote it, so another named version of the document carrying that same time
-// makes the lookup ambiguous: the delete renames neither, rather than one it cannot tell is the
-// accept's, and stands.
 func TestADeleteRenamesNoVersionWhenTwoCarryTheAcceptsTime(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
@@ -162,9 +151,6 @@ func TestADeleteRenamesNoVersionWhenTwoCarryTheAcceptsTime(t *testing.T) {
 	}
 }
 
-// The accept records the version it made, so the delete renames that version by the record: a
-// second named version of the document carrying the accept's very time, which leaves the lookup by
-// time no single version, is no candidate, and keeps the name it was given.
 func TestADeleteRenamesTheVersionItsAcceptRecordedWhereAnotherCarriesTheAcceptsTime(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)
@@ -194,9 +180,6 @@ func TestADeleteRenamesTheVersionItsAcceptRecordedWhereAnotherCarriesTheAcceptsT
 	}
 }
 
-// A version no link names - one an accept made before the accept recorded the link - is still
-// found by the time its accept wrote it, and renamed, where no other named version of the document
-// carries that time.
 func TestADeleteFindsAnAcceptedVersionNoLinkNamesByTheAcceptsTime(t *testing.T) {
 	t.Parallel()
 	_, handler, database := browserDocumentService(t)

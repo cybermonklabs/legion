@@ -1,9 +1,13 @@
 package workflow
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -46,12 +50,6 @@ func assertDefaultPlan(t *testing.T, stored *record.StoredPlan, key string, gene
 	}
 }
 
-// An issue whose owner gives no plan stores the project's default steps at the start of its work
-// (StartFirstPhase's gateOpened): one version 0 of the source default, one task default, the
-// project's default_steps, and the first of them running, which is planning for a project that
-// names none and implementing for `default_steps: [implementer, reviewer]`, whose run starts no
-// planner. An owner's plan whose one block names no steps stores the project's default steps under
-// the block's id, and the first step writes no default plan beside it.
 func TestAnIssueWithNoPlanStoresTheDefaultSteps(t *testing.T) {
 	t.Parallel()
 	t.Run("a project that names no default_steps stores today's line and starts planning", func(t *testing.T) {
@@ -114,14 +112,6 @@ func TestAnIssueWithNoPlanStoresTheDefaultSteps(t *testing.T) {
 	})
 }
 
-// An owner's plan starts its first step: `implementer reviewer` given while the root stands
-// at admitted starts implementing at its first step, and no planner claim starts. A plan the owner
-// gave at generation 0 for a child the daemon had not recorded is carried to the child's
-// generation when its first step starts (StartFirstPhase), each task from its start, and the child
-// walks it; the rows at generation 0 stay. Where the first step passes over an earlier owner's
-// plan of the child's own generation and carries the owner's plan of generation 0, the log line
-// and the notice name the plan it runs: the carried one. The twin: a child whose owner gave no
-// plan runs the default steps, from planning.
 func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 	t.Parallel()
 	const notTaken = "workflow: a plan of an earlier owner is not taken"
@@ -229,15 +219,95 @@ func TestAnOwnersPlanStartsItsFirstStep(t *testing.T) {
 	})
 }
 
-// An issue admitted in this release that its owner gave no plan holds the rows of the task
-// default from its first step, so a plan its owner gives later is judged as a later version over
-// them, never with the text of an issue that started its work before Legion took plans: a version
-// that replaces default is refused while default runs, and still once the owner stopped it, since
-// default holds implementation work (its branch, the issue's pull request and the run of its step
-// 1) whose removal needs a recorded disposition; a version that keeps default and gives it new
-// steps is taken once it is stopped, and default starts again at its first step. The twin: an issue
-// that started its work before the release, with no plan rows, is refused with that earlier
-// release's text.
+func givenAs(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, giver string, generation uint64, version int, task string) {
+	t.Helper()
+	fact := ownersPlan(t, key, generation, version, keyed(t, task, "", []string{"implementer:" + task, "reviewer:" + task}))
+	fact.GivenBy = claim.Token(treeRoleToken(t, giver, claim.RoleArchitect))
+	given, tasks, steps := givenRows(fact, givenVersion{source: record.PlanSourceOwner}, engine.cfg.DefaultSteps, engine.cfg.Deployment, stepClock)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return engine.store.PutPlan(t.Context(), tx, given, tasks, steps)
+	})
+}
+
+func TestAFirstStepPassesOverAnEarlierOwnersPlanWhoseWorkItsOwnPlanKeeps(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, former string
+		version      int
+	}{
+		{name: "a task id the owner's plan keeps", former: "a", version: 1},
+		{name: "control: a task id the owner's plan leaves out", former: "z", version: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			const present, former = "LEGION-209", "LEGION-210"
+			recordedAt(t, pool, present, root.Tree)
+			givenAs(t, pool, engine, root.Key, present, 0, 1, "a")
+			givenAs(t, pool, engine, root.Key, former, root.Generation, 2, tc.former)
+			if got := pullRequestsOf(t, pool, root.Key)[42].Task; got != tc.former {
+				t.Fatalf("before the first step #42 is the work of task %q, want the former owner's task %q: the case's own premise", got, tc.former)
+			}
+
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				return engine.planFirstStep(ctx, tx, root)
+			})
+
+			now := planStandingOf(t, pool, engine, root.Key, root.Generation)
+			if now.plan == nil || now.plan.Version.Source != record.PlanSourceOwner || now.plan.Version.Version != tc.version || len(now.versions) != 1 {
+				t.Fatalf("generation %d holds %+v (versions %v), want version %d of an owner's plan alone", root.Generation, now.plan, now.versions, tc.version)
+			}
+			if got := pullRequestsOf(t, pool, root.Key)[42].Task; got != tc.former {
+				t.Errorf("after the first step #42 is the work of task %q, want task %q: the work stays with its task id", got, tc.former)
+			}
+		})
+	}
+}
+
+func TestAFirstStepThatKeepsAnEarlierPlanPassesOverNoOtherWithWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		ran  bool
+	}{
+		{name: "an earlier plan with work the owner's plan keeps", ran: true},
+		{name: "control: an earlier plan with no work"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := returnEngine()
+			root := stepRootAt(t, pool, "LEGION-208", phase.Admitted, 3)
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return engine.store.DeletePullRequest(t.Context(), tx, root.Repo, 42)
+			})
+			const present, former = "LEGION-209", "LEGION-210"
+			recordedAt(t, pool, present, root.Tree)
+			givenAs(t, pool, engine, root.Key, present, 0, 1, "b")
+			givenAs(t, pool, engine, root.Key, former, 1, 2, "b")
+			givenAs(t, pool, engine, root.Key, former, 2, 3, "a")
+			implementer := claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer))
+			if tc.ran {
+				seedRun(t, pool, root.Key, 1, "b", 1, implementer, false)
+			}
+			seedRun(t, pool, root.Key, 2, "a", 1, implementer, false)
+
+			factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				return engine.planFirstStep(ctx, tx, root)
+			})
+
+			if walked := planStandingOf(t, pool, engine, root.Key, root.Generation).plan; walked == nil || walked.Version.Version != 3 {
+				t.Fatalf("generation %d holds %+v, want the former owner's version 3, kept for a's work: the case's own premise", root.Generation, walked)
+			}
+			if stands := planStandingOf(t, pool, engine, root.Key, 1).plan != nil; stands != tc.ran {
+				t.Errorf("generation 1's plan stands: %t, want it to stand exactly where its task b holds work", stands)
+			}
+		})
+	}
+}
+
 func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 	t.Parallel()
 	t.Run("the default task's work refuses its removal, running or stopped, and the stopped default takes new steps", func(t *testing.T) {

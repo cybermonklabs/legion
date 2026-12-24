@@ -51,10 +51,6 @@ func assertMemoryNotice(t *testing.T, pool *pgxpool.Pool, issue string, token cl
 	}
 }
 
-// The kill is told to the role whose connection reported it, as one role message addressed to its
-// claim token: the note names the process by its executable, its size, the pod's reading and its
-// limit, and points to where heavy work runs. Nothing else is queued for the issue: no architect
-// notice, no Dispatch message.
 func TestMemoryGuardAKillIsToldToTheReportingRoleAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -74,11 +70,6 @@ func TestMemoryGuardAKillIsToldToTheReportingRoleAlone(t *testing.T) {
 	}
 }
 
-// A process a microVM pod's own kernel stopped is told to the role whose connection reported it
-// with the kernel's note, not the guard's: the process named and escaped as the guard's note names
-// it, its size, the pod's memory counter (not the guard's anonymous reading) and its limit, in the
-// guard's units, and where heavy work runs. The guard's own note, for a report with no cause, is
-// TestMemoryGuardAKillIsToldToTheReportingRoleAlone's, pinned whole.
 func TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -100,12 +91,6 @@ func TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess(t *testing.T) {
 	}
 }
 
-// One of the processes that run a role's session, which the microVM pod's own kernel stopped, is
-// told to the role whose connection reported it in words of its own: the process, its size, the
-// pod's memory counter and its limit as the kernel's note of a command gives them; that it was no
-// command the role ran; that, were it the agent, its turn and every process of the role ended with
-// it; and what the daemon does next, the relaunch of the same session and the failed launch it
-// counts. It never says the session goes on, and it still says where heavy work runs.
 func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -127,16 +112,6 @@ func TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped(t *testin
 	}
 }
 
-// A role's agent that the launcher's memory guard stopped (cause guard-agent) is told to the role
-// whose connection reported it, in words of its own: that the guard stopped its agent, with the
-// agent's executable, its size and the pod's reading against its limit; why, in words true at both
-// places the guard does so, where the commands held less than the floor and where the wait after a
-// kill passed while flat commands held more; that its turn and every process of the role ended
-// with the agent; and what the daemon does next, the same session started again with the task the
-// turn was running sent again, as for one of the processes that run the session that a microVM's
-// kernel stopped. It never says the session goes on, and it still says where heavy work runs. One
-// report is of each place, and each is applied twice under its own id, as a report a launcher sends
-// again on its next connection is: the role is told of each once.
 func TestAGuardAgentKillTellsItsRoleTheGuardStoppedItsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -187,8 +162,6 @@ func TestAGuardAgentKillTellsItsRoleTheGuardStoppedItsAgent(t *testing.T) {
 	}
 }
 
-// A kill that names an issue the daemon does not record has no role of the workflow's to tell:
-// it queues nothing and says so in one line.
 func TestMemoryGuardAKillOfAnIssueTheDaemonDoesNotRecordIsLoggedAndDropped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -219,14 +192,6 @@ func applyControllerKill(t *testing.T, pool *pgxpool.Pool, engine *Engine, token
 	}
 }
 
-// A kill of one of the controller's own processes is told to the project's controller as one
-// controller notice of kind memory-guard-kill, filed under the project key as a tick is. Its
-// reason names the process by its executable alone, with none of its arguments, its pid, its size,
-// the pod's reading and its limit, says that the controller's session goes on and that the same
-// program is not to be run again unchanged, and points to no skill of the controller's, which has
-// no section for this notice (dispatch://INFRA-3368/ask/aa99c6ba-8a58-4830-998c-7f8102f65dd0).
-// Nothing else is queued. A second kill is a second notice, though the first is still unsent: each
-// is a program the controller lost.
 func TestMemoryGuardAControllerKillIsOneControllerNoticeUnderTheProjectKey(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -263,9 +228,6 @@ func TestMemoryGuardAControllerKillIsOneControllerNoticeUnderTheProjectKey(t *te
 	}
 }
 
-// A kill whose token is not this project's controller's is no kill of this controller's program:
-// another project's controller token and an issue role's token each queue nothing, and each says
-// so in one line.
 func TestMemoryGuardAControllerKillOfATokenThatIsNotTheControllersIsLoggedAndDropped(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -289,19 +251,6 @@ func TestMemoryGuardAControllerKillOfATokenThatIsNotTheControllersIsLoggedAndDro
 	}
 }
 
-// A process the controller's microVM pod's own kernel stopped is told to the controller with the
-// kernel's note and not the guard's, as a role's is
-// (TestAKernelKillTellsItsRoleTheKernelStoppedItsProcess,
-// TestAKernelKillOfARolesOwnProcessTellsItsRoleItsSessionWasStopped), each in the controller
-// notice a guard's kill is told in. One of a command (cause kernel) names the process, escaped as
-// the guard's note names it, its size, the pod's memory counter and its limit, says the
-// controller's session goes on and the same program is not to be run again unchanged. One of the
-// processes that run the controller's session (cause kernel-protected) says it was no command the
-// controller ran, that were it the agent its turn and every command it was running ended with it,
-// and that the daemon starts the same session again; it never says the session goes on. No note
-// points to the controller's skill, which has no section for this notice. A report of no cause,
-// the guard's of a gVisor controller pod, is still told in the guard's words, and the line logged
-// for each kill names what stopped the process and its cause.
 func TestAKernelKillInTheControllersPodTellsTheControllerTheKernelStoppedIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -353,10 +302,6 @@ func TestAKernelKillInTheControllersPodTellsTheControllerTheKernelStoppedIt(t *t
 	}
 }
 
-// The executable's name sits in a code span that nothing in it can end or spread over lines: a file
-// name can hold any character but `/` and NUL, so the fence is longer than any run of backticks the
-// name holds, a name that begins or ends with a backtick is padded, and a character that does not
-// print is written as its escape.
 func TestMemoryGuardTheNoteKeepsTheExecutableInsideItsCodeSpan(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, want string }{
@@ -376,8 +321,6 @@ func TestMemoryGuardTheNoteKeepsTheExecutableInsideItsCodeSpan(t *testing.T) {
 	}
 }
 
-// Sizes are written in the largest binary unit they reach, with two decimals, and in whole bytes
-// below a KiB; a size two decimals would round up to 1024.00 of a unit is the next unit's 1.00.
 func TestMemoryGuardTheNoteWritesSizesInBinaryUnits(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

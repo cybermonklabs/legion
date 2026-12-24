@@ -92,16 +92,6 @@ func competing(t *testing.T, pool *pgxpool.Pool, competitor string) {
 }
 
 // If this test fails because it is brittle, delete it.
-// An issue keeps its admission slot from the reviewer's approval through its acceptance and its
-// merge: accepting, retro and merging keep the slot the issue held in reviewing when the
-// effective review approval of its head binds it (record.SlotRule.KeepsSlotAt). Each worker's
-// start waits on that slot, which the issue already holds, so it is claimable as soon as it is written.
-//
-// Every case runs under a full cap with an issue at work that holds no slot (heldWithNoSlot), so a
-// slot released by any pass goes to that issue, and a slot granted again carries the pass's clock
-// rather than keptAdmittedAt: a kept slot is the same issue, index and grant time. The readings of
-// claimability are the outbox's own (record.Store.DueRows, through startsOf); nothing here launches
-// an agent.
 func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 	t.Parallel()
 	const competitor = "LEGION-300"
@@ -274,11 +264,6 @@ func TestSlotKeptFromApprovalToMerge(t *testing.T) {
 	})
 }
 
-// TestASendBackFromRetroOrMergingKeepsItsSlot applies a real approval and then sends the same
-// task back to implementing while another issue waits for the only slot. The implementer acts
-// from retro and the merger acts from merging: a BackwardMove belongs to the current phase's
-// role, and both moves are allowed while the pull request remains open. The engine handles the
-// move alone so the start must be claimable before any pass can grant another slot.
 func TestASendBackFromRetroOrMergingKeepsItsSlot(t *testing.T) {
 	t.Parallel()
 	for _, from := range []phase.Phase{phase.Retro, phase.Merging} {

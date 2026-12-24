@@ -8,11 +8,6 @@ import (
 	"time"
 )
 
-// The rule tests of WB-84, WB-87, WB-88, WB-89, WB-90 and WB-91, B''' d00d0711's entries. No census
-// has recorded them yet: each case is built from the values d00d0711 writes, as the entry states
-// them.
-
-// wtobV3Text is v's JSON text and a line feed, as an answer carries it.
 func wtobV3Text(t *testing.T, v any) string {
 	t.Helper()
 	raw, err := json.Marshal(v)
@@ -22,9 +17,6 @@ func wtobV3Text(t *testing.T, v any) string {
 	return string(raw) + "\n"
 }
 
-// wtobV3TestWB84 holds the scopes of the fixture token's act on a settings write: W's ["person"]
-// and B's ["person","settings"] taken out of the event's actor, its stream copy and the answer;
-// each near miss fails by name.
 func wtobV3TestWB84(t *testing.T) {
 	const tokenID, subject = "0195d1a0-3242-7000-8000-0000000000e4", "notifications.dispatch.project.P7.project.updated"
 	act := func(name string, scopes ...any) map[string]any {
@@ -83,9 +75,6 @@ func wtobV3TestWB84(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB91 holds the fixture token's item of the harness person's token list: W's scopes
-// ["person"] and B's ["person","settings"] taken out of that item alone; each near miss fails by
-// name.
 func wtobV3TestWB91(t *testing.T) {
 	item := func(name string, scopes ...any) map[string]any {
 		return map[string]any{"id": "0195d1a0-3242-7000-8000-0000000000" + name[6:8], "name": name, "prefix": "dsp_" + name[6:], "scopes": scopes,
@@ -120,10 +109,6 @@ func wtobV3TestWB91(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB87 holds a settings write W refuses for the person scope to B's answer by caller: a
-// personal token naming ?session writes as that session with the token's owner and no act, one
-// naming none is 400 ACTOR_KIND, and a broker token naming another session is 403
-// ACTOR_SESSION_MISMATCH; each near miss fails by name.
 func wtobV3TestWB87(t *testing.T) {
 	const subject = "notifications.dispatch.project.P7.project.updated"
 	tokens := []identifierWindowToken{{ID: "t-s", Owner: wtobFxPersonLogin, Name: wtobFxSettingsToken}}
@@ -207,10 +192,6 @@ func wtobV3TestWB87(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB88 holds the new-issue setting writes to W's router 404 and B's answers: a PUT stores
-// the trimmed label and session with the writer the body's actor names, a DELETE removes the row, a
-// token without the settings scope is refused at the gate, and a PUT naming no session actor is 400
-// ACTOR_KIND; each near miss fails by name.
 func wtobV3TestWB88(t *testing.T) {
 	const key = "k-88"
 	tokens := []identifierWindowToken{{ID: "t-s", Owner: wtobFxPersonLogin, Name: wtobFxSettingsToken}}
@@ -296,10 +277,6 @@ func wtobV3TestWB88(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB89 holds a bearer's legion-daemon removal naming a session to W's 400 ACTOR_KIND and
-// B's 204 deleting the project's setting and resetting its cursor, or B's 404 where the project
-// names no daemon, and the removal's access lines to B's caller of the body's session; each near
-// miss fails by name.
 func wtobV3TestWB89(t *testing.T) {
 	const project = "P9"
 	req := identifierWToBRequest{Method: http.MethodDelete, Pattern: "/api/v1/projects/{key}/legion/daemon", Path: "/api/v1/projects/" + project + "/legion/daemon",
@@ -370,9 +347,6 @@ func wtobV3TestWB89(t *testing.T) {
 	})
 }
 
-// wtobV3TestWB90 holds W's API held-delivery warning and W's two held-send gauges taken out of W's
-// copy where B has neither, the outbox's line and gauges staying compared; each near miss fails by
-// name.
 func wtobV3TestWB90(t *testing.T) {
 	const comment, stream = "0195d1a0-3242-7000-8000-0000000000c9", "held_warn"
 	const outbox = "dispatch outbox: a fallback copy of a mention waits behind an earlier event of its owner"

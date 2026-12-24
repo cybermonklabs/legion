@@ -16,21 +16,6 @@ import (
 
 const sessionHeldSentence = "is recorded for another claim of this daemon; a claim registers only a session it recorded itself, or one no claim has recorded"
 
-// A Legion session id is held to the first claim that recorded it, whatever that claim's state
-// (plan E's t-e-54). The daemon enrolls the session a claim's agent reports
-// with the secrets broker, and the broker's enrollment takes over the grants and pending requests
-// of every other enrollment of the same principal and session (packages/envoy/internal/cipher/
-// enroll's adopt), while every pod of a project enrolls as that project's one principal. So a role
-// that registered a sibling's session id, or the id of another claim of its project, live or
-// ended, took that session's secret grants. Through POST /legion/v1/claims/register on the real
-// store: a registration of an id another claim recorded is refused with 409 before anything of the
-// claim changes, and nothing is enrolled; an id no claim recorded is admitted for the first claim
-// that reports it and refused to a second; and a claim's own earlier id is admitted again, after
-// it moved to a new session and when its relaunched process resumes it.
-//
-// The controls (the pull request records both runs): the daemon before the hold admitted the
-// three refused rows and enrolled them; and a hold of live claims alone, a reported id refused only
-// while a live claim's current session is that id, admits the ended and the suspended rows.
 func TestAReclaimRegistersANewIdNoOtherClaimHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

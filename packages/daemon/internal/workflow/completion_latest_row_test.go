@@ -32,16 +32,6 @@ func twoRoleKeyIssue(t *testing.T) (record.Issue, *record.StoredPlan) {
 	return issue, stored
 }
 
-// A completion that names no task, of a claim whose agent runs no step now, is judged on the task
-// of the run that claim started last (completionScope, claimRunTask and record.Store.RunOfClaim).
-// On twoRoleKeyIssue's plan, the stored runs of k's tester claim are a's test at tester entry 4
-// and b's review at reviewer entry 1. Each role numbers entries separately. With b's review
-// started after a's test, its late completion is judged on b; with b's review before a's test, on a.
-//
-// The fault it catches is selecting a claim's latest run by entry across roles instead of by
-// start time. The control is Postgres.RunOfClaim ordering ended runs by entry desc before
-// started_at desc, leaving the claim, generation and open-run predicates unchanged:
-// b's later entry 1 then loses to a's older entry 4, so the late review is judged on a.
 func TestALateCompletionOfAKeyOfTwoRolesIsJudgedOnTheStepItRanLast(t *testing.T) {
 	t.Parallel()
 	tester, err := claim.AgentToken("legion", roundKey, "tester")

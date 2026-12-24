@@ -31,6 +31,11 @@ SERVICES = {
         },
         data = [],
     ),
+    "postgres_autovacuum": struct(
+        label = "//bazel/postgres:server_autovacuum",
+        env = {"DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum"},
+        data = [],
+    ),
     "postgres_bun": struct(
         label = "//bazel/postgres:server_bun",
         env = {
@@ -44,6 +49,13 @@ SERVICES = {
         label = "//bazel/postgres:server_pg_stat",
         env = {
             "DISPATCH_PG_STAT_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
+        },
+        data = [],
+    ),
+    "postgres_commit_ts": struct(
+        label = "//bazel/postgres:server_commit_ts",
+        env = {
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_commit_ts",
         },
         data = [],
     ),
@@ -152,6 +164,13 @@ JOB_URLS = [
 def with_job_urls(env_inherit, urls):
     """env_inherit, with each of urls it does not name added."""
     return list(env_inherit) + [key for key in urls if key not in env_inherit]
+
+def go_program_inherit(target, env_inherit):
+    """Refuse explicit job service inputs for Go steps that do not inherit them."""
+    for key in env_inherit:
+        if key in JOB_URLS:
+            fail("%s: env_inherit names %s; use services for a Go test that needs a server" % (target, key))
+    return env_inherit
 
 def external_job_env_inherit(env_inherit, fixed_env):
     """Job URLs fill only the variables the external test does not set itself."""

@@ -87,17 +87,11 @@ func fieldRowEnsureProject(t *testing.T, stack *identifierRoleStack, key string)
 	c.projects[key] = true
 }
 
-// fieldRowOwnProjects holds each Seq whose build takes a project of its own while the build runs:
-// mixed-build's H request, built on the database H shares with B (famMiscMixed.runEntry), so the
-// rows H's builder seeds never land in the project B's builder seeds there. Every other build of an
-// entry and form shares its project: the keyed family's W seeds and mixed-build's B and B-own
-// builds meet it.
 var fieldRowOwnProjects = struct {
 	sync.Mutex
 	seqs map[int64]bool
 }{seqs: map[int64]bool{}}
 
-// fieldRowOwnProject gives the build of seq a project of its own until release is called.
 func fieldRowOwnProject(seq int64) (release func()) {
 	fieldRowOwnProjects.Lock()
 	defer fieldRowOwnProjects.Unlock()
@@ -109,9 +103,6 @@ func fieldRowOwnProject(seq int64) (release func()) {
 	}
 }
 
-// fieldRowIsolatedProject gives each (row, version, form) class its own project key so
-// tests-only lone-CR writes accepted on H cannot shift issue numbers or near-copy state
-// on ordinary/lf/crlf twins compared B-to-H, and a build fieldRowOwnProject names one of its own.
 func fieldRowIsolatedProject(t *testing.T, stack *identifierRoleStack, tag, form string, seq int64) string {
 	t.Helper()
 	key := fieldRowIsolatedProjectKey(tag, form, seq)
@@ -119,7 +110,6 @@ func fieldRowIsolatedProject(t *testing.T, stack *identifierRoleStack, tag, form
 	return key
 }
 
-// fieldRowIsolatedProjectKey is fieldRowIsolatedProject's key.
 func fieldRowIsolatedProjectKey(tag, form string, seq int64) string {
 	name := tag + "|" + form
 	fieldRowOwnProjects.Lock()
@@ -350,7 +340,6 @@ func fieldRowUploadDocument(t *testing.T, stack *identifierRoleStack, issueKey, 
 
 func fieldRowUploadImage(t *testing.T, stack *identifierRoleStack, issueKey, name string) (id string, slug string) {
 	t.Helper()
-	// Minimal valid 1x1 PNG bytes so upload MIME sniffing accepts image/png.
 	pngBytes := []byte{
 		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
 		0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
@@ -462,7 +451,6 @@ func fieldRowEnsureDaemonToken(t *testing.T, stack *identifierRoleStack, project
 			Thumbprint:   stack.Rig.agentCaller.JKT(),
 		})
 		c.daemonTokens[project] = true
-		// Warm the server's broker introspection cache before effect snapshots run.
 		signed := stack.Rig.agentCaller.Signed(t, http.MethodGet, idRefCanonicalOrigin+"/api/v1/whoami", token)
 		h := http.Header{
 			"Authorization": {signed.Header.Get("Authorization")},
@@ -492,8 +480,6 @@ func fieldRowNextControllerRev(stack *identifierRoleStack, project string) int64
 	return c.controllerRev[project]
 }
 
-// fieldRowRegisterLiveSession registers a session directly with the stack's native listener,
-// bypassing ListenerProxy so setup does not alter the proxy's request counter.
 func fieldRowRegisterLiveSession(t *testing.T, stack *identifierRoleStack, sessionID, title string) {
 	t.Helper()
 	c := fieldRowCacheOf(stack)
@@ -525,9 +511,6 @@ func fieldRowRegisterLiveSession(t *testing.T, stack *identifierRoleStack, sessi
 	c.broadcastSessions[sessionID] = true
 }
 
-// fieldRowEnsureInterruptResponder subscribes to the agent stream control subject on the
-// stack's NATS server so interrupt requests complete deterministically, and keeps each frame
-// Dispatch sends there in the agent-stream call log (recordAgentStreamFrame).
 func fieldRowEnsureInterruptResponder(t *testing.T, stack *identifierRoleStack, sessionID string) {
 	t.Helper()
 	c := fieldRowCacheOf(stack)
@@ -569,8 +552,6 @@ func fieldRowAwaitBroadcastDeliveries(t testing.TB, stack *identifierRoleStack, 
 func fieldRowAwaitStopLog(t testing.TB, stack *identifierRoleStack, beforeLen int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	// A request refused before it reaches the relay logs no stop line, so the bound, not a failure,
-	// ends this wait.
 	testwait.Until(t, stack.Role+": the agent stop line, or 5s to pass", func() (bool, bool) {
 		out := stack.Process.Output.String()
 		logged := beforeLen <= len(out) && strings.Contains(out[beforeLen:], "dispatch: agent stop")
@@ -613,8 +594,6 @@ func fieldRowSeedFollowerSQL(t *testing.T, stack *identifierRoleStack, kind, tar
 		return
 	}
 	if kind == "session-group" {
-		// The warning release's group write stores a member as this one row; the members table's
-		// trigger writes its delivery_changes row as it does for that write's insert.
 		_, err := stack.Pool.Exec(ctx,
 			`INSERT INTO delivery_session_group_members (session_id, group_id) VALUES ($2, $1::uuid)`,
 			targetID, sessionID)
@@ -684,8 +663,6 @@ func fieldRowObjectResource(obj map[string]any, parent fieldRowBindingResource) 
 	return parent
 }
 
-// fieldRowSingletonTimes is each time column of a row its table holds alone, by table.column, as one
-// exchange hook read it; a row not yet written holds none.
 type fieldRowSingletonTimes map[string]time.Time
 
 func fieldRowTimestampSource(t testing.TB, stack *identifierRoleStack, built *identifierBuiltRequest, obj map[string]any, res fieldRowBindingResource, key string) (time.Time, string, bool) {
@@ -709,9 +686,6 @@ func fieldRowTimestampSource(t testing.TB, stack *identifierRoleStack, built *id
 		args = []any{res.Value, obj["attempt"].(json.Number).String()}
 		table = "message_deliveries"
 	case res.Table != "" && res.Key == "" && fieldRowIsTimestampKey(key):
-		// A resource with no key is the one row its table holds, which every form of the stack
-		// rewrites: its time binds as the row stood right after the side's own request, which the
-		// case's exchange hook read (fieldRowDeliverySettingsHook), never as a later form left it.
 		at, ok := identifierBoundExchangeRead[fieldRowSingletonTimes](stack, built)[table+"."+column]
 		return at, table + "." + column, ok
 	case res.Table != "" && fieldRowIsTimestampKey(key):
@@ -934,12 +908,8 @@ func fieldRowBindRequestPath(t testing.TB, built *identifierBuiltRequest, leftSt
 	}
 }
 
-// fieldRowAskScope reads an ask's scope with Dispatch's own expressions (refs.AskScopeColumn), the
-// document every ask.* event of the ask names as scope_artifact_id; null for an ask on no document.
 var fieldRowAskScope = `SELECT ` + refs.AskScopeColumn("a", "sp") + `::text FROM asks a ` + refs.AskScopeJoin("a", "sp") + ` WHERE a.id = $1::uuid`
 
-// fieldRowBindAskScope binds the scope of each side's own ask to its counterpart. A side whose ask
-// belongs to no document binds nothing, so a scope the other side names stays a difference.
 func fieldRowBindAskScope(t testing.TB, leftStack, rightStack *identifierRoleStack, leftAsk, rightAsk string, binder *identifierIDBinder) {
 	t.Helper()
 	var lScope, rScope *string
@@ -988,8 +958,6 @@ func fieldRowBindIssueAfterComparison(t testing.TB, built *identifierBuiltReques
 func fieldRowBindExternalLinksIssueAfterComparison(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 	t.Helper()
 	fieldRowBindIssueAfterComparison(t, built, leftStack, rightStack, leftAns, rightAns, binder)
-	// An external_links-only PATCH reads the returned issue before events.Append bumps
-	// issues.updated_at, so the response's updated_at equals the preexisting issues.created_at.
 	if created, ok := built.TimestampPaths["$.created_at"]; ok {
 		built.TimestampPaths["$.updated_at"] = identifierTimestampBinding{
 			SourceColumn:  "issues.created_at",
@@ -1000,10 +968,6 @@ func fieldRowBindExternalLinksIssueAfterComparison(t testing.TB, built *identifi
 	}
 }
 
-// fieldRowBindDesignGatesIssueAfterComparison is fieldRowBindIssueAfterComparison for a
-// design_gates-only PATCH, which answers the issue's updated_at as the request found it: the value
-// binds to each side's stored issues.updated_at as preexisting, so a request that moved it answers
-// a value its own row no longer holds and fails.
 func fieldRowBindDesignGatesIssueAfterComparison(t testing.TB, built *identifierBuiltRequest, leftStack, rightStack *identifierRoleStack, leftAns, rightAns httpAnswer, binder *identifierIDBinder) {
 	t.Helper()
 	fieldRowBindIssueAfterComparison(t, built, leftStack, rightStack, leftAns, rightAns, binder)

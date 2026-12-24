@@ -298,10 +298,6 @@ func requireQueries(t *testing.T, github *snippetGitHub, sent, want int, what st
 	}
 }
 
-// A reader of a project whose repositories include the repository reads its lines; a reader who
-// sees no such project reads none, even of a file the process keeps, and the route asks GitHub
-// nothing for them. bob is a full member and alice's private project VAULT, which names
-// acme/widgets as its default repository, lists neither him nor a group of his.
 func TestASnippetIsReadOnlyByAReaderOfAProjectThatNamesItsRepository(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
@@ -318,9 +314,6 @@ func TestASnippetIsReadOnlyByAReaderOfAProjectThatNamesItsRepository(t *testing.
 	requireQueries(t, rig.github, sent, 0, "bob's reads")
 }
 
-// The repositories of a project include the repository an issue of it names as its own: bob, who
-// sees the public project OPEN, reads the lines of the repository its issue names, which no
-// project names as its default.
 func TestASnippetIsReadByAReaderOfAProjectWhoseIssueNamesItsRepository(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
@@ -338,8 +331,6 @@ func TestASnippetIsReadByAReaderOfAProjectWhoseIssueNamesItsRepository(t *testin
 	requireLines(t, answer, snippetCommit, 3, 3)
 }
 
-// A link at a branch reads the file at the commit the branch names, in one GraphQL request that
-// resolves the branch and reads the file in that commit, and the answer names that commit.
 func TestASnippetOfABranchIsReadAtTheCommitTheBranchNames(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
@@ -355,12 +346,6 @@ func TestASnippetOfABranchIsReadAtTheCommitTheBranchNames(t *testing.T) {
 	requireQueries(t, rig.github, sent, 0, "a second read of main within its fresh window")
 }
 
-// A link at a branch whose name holds a / is read at that branch's commit, its splits all read in
-// one GraphQL request: the route asks for the ref feature, which names no commit, beside
-// feature/snippets, and answers main.go at that commit. Where a shorter ref names a commit that
-// does not hold the rest as a file (the tag v1, which holds no fix/main.go), the longer ref that
-// does (the branch v1/fix) is the answer's. Both refs name snippetSlashHead, so each case reads on
-// a rig of its own: on one rig the second would be answered from the file the first kept.
 func TestASnippetOfABranchWhoseNameHoldsASlashIsReadAtThatBranch(t *testing.T) {
 	t.Parallel()
 	for _, ref := range []string{"feature/snippets", "v1/fix"} {
@@ -380,9 +365,6 @@ func TestASnippetOfABranchWhoseNameHoldsASlashIsReadAtThatBranch(t *testing.T) {
 	}
 }
 
-// A link at a branch of twenty names is read at that branch's commit: every split of its blob is
-// tried in the one GraphQL request, and the nineteen shorter refs, which name no commit, give way
-// to the branch.
 func TestASnippetOfABranchOfTwentyNamesIsReadAtThatBranch(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
@@ -405,9 +387,6 @@ func TestASnippetOfABranchOfTwentyNamesIsReadAtThatBranch(t *testing.T) {
 	}
 }
 
-// A path may hold a space, as `test data/main.go` does once a link's %20 is read, at a commit and
-// at a branch, whose split at the space's directory names no commit; a control character in the
-// blob is still 400 INVALID_QUERY.
 func TestASnippetOfAPathThatHoldsASpaceIsRead(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
@@ -432,8 +411,6 @@ func TestASnippetOfAPathThatHoldsASpaceIsRead(t *testing.T) {
 	}
 }
 
-// A link at a branch stands for the commit it was read at for store.GitHubSnippetBranchFresh, and
-// is read again, at the commit the branch names then, once that is past.
 func TestASnippetOfABranchIsReadAgainOnceItsAnswerIsNoLongerFresh(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
@@ -459,8 +436,6 @@ func TestASnippetOfABranchIsReadAgainOnceItsAnswerIsNoLongerFresh(t *testing.T) 
 	requireQueries(t, rig.github, sent, 1, "a read of main once its answer is no longer fresh")
 }
 
-// A range that ends past the file's last line, or starts past it, is no snippet, while the range
-// up to that line is one.
 func TestASnippetPastTheFilesEndIsNoSnippet(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
@@ -473,8 +448,6 @@ func TestASnippetPastTheFilesEndIsNoSnippet(t *testing.T) {
 	}
 }
 
-// A file the commit does not hold, a path no split's commit holds, and a branch that names no
-// commit are no snippet and no error, each read in one GraphQL request.
 func TestASnippetOfAFileGitHubCannotReadIsNoSnippet(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
@@ -489,11 +462,6 @@ func TestASnippetOfAFileGitHubCannotReadIsNoSnippet(t *testing.T) {
 	}
 }
 
-// A path a commit holds no file at is a fact of that commit, kept as the file it is not: a second
-// read of it asks GitHub nothing, and nor does a read at the commit a branch's read resolved to
-// where that read found no file. A ref that names no commit, a repository GitHub answers none of,
-// and a GitHub that did not answer are no fact of a commit, so each is asked again, and the file
-// a failed read missed is read once GitHub answers.
 func TestAFileMissingAtACommitIsReadOnceAndEveryOtherMissIsReadAgain(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
@@ -544,8 +512,6 @@ func TestAFileMissingAtACommitIsReadOnceAndEveryOtherMissIsReadAgain(t *testing.
 	requireQueries(t, rig.github, sent, 1, "the read after GitHub answered again")
 }
 
-// A file over the bound Dispatch reads a file within (notes.MaxFileSize) is no snippet, and that
-// fact of the file at its commit is kept: a second read of it asks GitHub nothing.
 func TestASnippetOfAFileOverTheBoundIsNoSnippet(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
@@ -565,7 +531,6 @@ func TestASnippetOfAFileOverTheBoundIsNoSnippet(t *testing.T) {
 	requireQueries(t, rig.github, sent, 0, "the second read of huge.go")
 }
 
-// A second draw of a link at a commit, of the same lines or of others, asks GitHub nothing.
 func TestASecondSnippetAtACommitAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
@@ -584,9 +549,6 @@ func TestASecondSnippetAtACommitAsksGitHubNothing(t *testing.T) {
 	requireQueries(t, rig.github, sent, 0, "the second reads")
 }
 
-// A read at a commit that a branch's read resolved to asks GitHub nothing: the branch's read kept
-// the file under that commit. The link at the branch and the one at its commit are two links, so
-// read cold at once each asks GitHub, but read one after the other the second asks nothing.
 func TestASnippetAtTheCommitABranchWasReadAtAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetRig(t)
@@ -599,12 +561,6 @@ func TestASnippetAtTheCommitABranchWasReadAtAsksGitHubNothing(t *testing.T) {
 	requireQueries(t, rig.github, sent, 0, "a read at the commit main resolved to")
 }
 
-// Twenty requests at once for two files, ten each, read each file from GitHub once, in one GraphQL
-// request each, whether the links name a commit, a branch or a branch whose name holds a /:
-// GitHub holds both requests until the other eighteen requests wait on them, and is sent the two
-// alone. The App's installation lookup and token are read first, through a read of a file at a
-// commit, so they are no request of the twenty. Each ref reads on a rig of its own, so no case is
-// answered from what another kept.
 func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 	t.Parallel()
 	for _, ref := range []string{snippetCommit, "main", "feature/snippets"} {

@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lonecr"
 )
 
-// A refusal of a step, plan or attestation write that prints a value the request names shows a
-// value that holds a lone carriage return as lonecr.LoneCRWords, where %q would print its escaped
-// spelling, and prints every other value as it did: an LF, a CRLF and a literal backslash-r among
-// them.
-
-// loneCRForms are the values each refusal below takes in its slot. The first four hold a lone
-// carriage return. Each of the others is outside the form of every slot, so the slot's refusal
-// prints it.
 var loneCRForms = []struct {
 	name, value string
 	lone        bool
@@ -31,22 +23,16 @@ var loneCRForms = []struct {
 	{"alone", "\r", true},
 	{"lf", "SLOTAA\nSLOTBB", false},
 	{"crlf", "SLOTAA\r\nSLOTBB", false},
-	// The space keeps the value outside an agent's text, which a backslash-r alone is inside.
 	{"backslash-r", `SLOTAA\r SLOTBB`, false},
 	{"ordinary", "SLOTAA SLOTBB", false},
 }
 
-// loneCRSlot is one refusal's slot: refuse sends a write that holds value in the slot and answers
-// its error, and want is the refusal's text with shown in the slot.
 type loneCRSlot struct {
 	name   string
 	refuse func(value string) error
 	want   func(shown string) string
 }
 
-// checkLoneCRSlots holds each slot's refusal of each form to sentinel and to the slot's text, with
-// lonecr.LoneCRWords in the slot for a form that holds a lone carriage return and the form's own
-// value for every other.
 func checkLoneCRSlots(t *testing.T, sentinel error, slots []loneCRSlot) {
 	t.Helper()
 	for _, slot := range slots {
@@ -110,7 +96,6 @@ func TestAStepWriteRefusalShowsALoneCRValueAsWords(t *testing.T) {
 		{"variant", daemonWrite(func(write *StepWrite, value string) {
 			write.Experiment = &StepExperiment{Experiment: "trial", Variant: value}
 		}), func(shown string) string { return fmt.Sprintf("variant %q must match %s", shown, nameForm) }},
-		// The repository's own refusal prints the value a second time.
 		{"repo", daemonWrite(func(write *StepWrite, value string) {
 			write.PullRequest = &StepPullRequest{Repo: value, Number: 7}
 		}), func(shown string) string {

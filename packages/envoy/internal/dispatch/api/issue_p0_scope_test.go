@@ -1,16 +1,3 @@
-// issue_p0_scope_test.go holds Dispatch to G1 of dispatch://INFRA-5637: a write that makes an
-// issue's own priority 0 (P0) needs a credential that holds the p0 scope (model.ScopeP0). A
-// priority of 0 on a new issue, or on an issue whose own priority is another or none, from any
-// other credential is refused 403 OAUTH_SCOPE_REQUIRED with the challenge naming p0, before every
-// refusal that reads the issue, and the write writes nothing of its request. A write that keeps P0,
-// lowers it or sets 1 to 3 needs no scope. For a priority of 0 the issue's own priority decides,
-// never the one it inherits. A clear, a move and a new issue with no priority can make work P0 by
-// the priority it takes from an issue above it, and then need p0 too: J2 of dispatch://INFRA-5793,
-// which issue_resolved_priority_test.go holds.
-//
-// The tests send their writes from the credentials of one inventory (p0Inventory): those of
-// newLegionStatusRigOn, and three personal tokens. They need
-// DISPATCH_TEST_DATABASE_URL, as every test of this package that opens a store.
 package api
 
 import (
@@ -241,14 +228,6 @@ var p0IssueWrites = map[string]p0IssueWrite{
 	"PATCH /api/v2/issues/{key}": p0Patch("/api/v2"),
 }
 
-// TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero: for each write of p0IssueWrites, for
-// an issue whose own priority is none and one at 2 (a create has the first
-// alone), and for each credential of p0Inventory, it writes priority 0 on an issue of its own,
-// made for that credential and that case, so no earlier write makes a later one a write that
-// keeps P0. A credential that holds p0 writes it, and the stored own priority is 0. Every other
-// credential that reaches the handler is refused 403 OAUTH_SCOPE_REQUIRED naming p0, and the
-// issue keeps its priority and last_seq, or, for a create, the project holds no issue with its
-// title. The two credentials a check in front of the handler refuses keep their own codes.
 func TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero(t *testing.T) {
 	t.Parallel()
 	writes := slices.Sorted(maps.Keys(p0IssueWrites))
@@ -269,14 +248,6 @@ func TestEveryOperationThatTakesAnIssuePriorityNeedsP0ForZero(t *testing.T) {
 	}
 }
 
-// TestARefusedP0WriteWritesNothingElseOfItsRequest: the shared token's write of priority 0 is
-// refused whole, and nothing else of its request is written. A PATCH that sends a title and
-// labels_add beside it leaves the title, the labels and the issue's newest event as they were. A
-// create that sends a title and labels beside it leaves no issue and no near_copy_checks row for
-// that title. A PATCH that closes an open issue at priority 2 beside it, whose document holds an
-// edit the close's settlement would save, leaves the issue open, its document with no new version,
-// and no ask event appended. A create naming an external ref already imported is answered that
-// issue as before, and the issue's priority does not change.
 func TestARefusedP0WriteWritesNothingElseOfItsRequest(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRigOn(t, testServerOptions{settle: time.Hour})
@@ -348,11 +319,6 @@ func TestARefusedP0WriteWritesNothingElseOfItsRequest(t *testing.T) {
 	})
 }
 
-// TestTheIssuesOwnPriorityDecidesTheP0Check: under a root that a browser made P0, the shared
-// token's write of priority 0 on a child with no own priority is refused 403 naming p0, and so is
-// a create of a child at priority 0: the priority the child inherits is not its own. A create of a
-// child that names no priority is refused too, since the new child would read P0 from the root and
-// the shared token's session is no architect of it (J2 of dispatch://INFRA-5793).
 func TestTheIssuesOwnPriorityDecidesTheP0Check(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -389,10 +355,6 @@ func TestTheIssuesOwnPriorityDecidesTheP0Check(t *testing.T) {
 	})
 }
 
-// TestAWriteThatKeepsOrLowersP0OrSetsAnotherPriorityNeedsNoScope: the shared token, which holds no
-// scope, writes priority 0 on an issue at P0, moves an issue from P0 to 1 and to none, moves one
-// from 2 to 1, and creates issues at priority 1, at 3 and with none. None of them makes an issue's
-// own priority 0.
 func TestAWriteThatKeepsOrLowersP0OrSetsAnotherPriorityNeedsNoScope(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)
@@ -446,11 +408,6 @@ func TestAWriteThatKeepsOrLowersP0OrSetsAnotherPriorityNeedsNoScope(t *testing.T
 	}
 }
 
-// TestTheP0RefusalComesBeforeTheClosedAndChangedRefusals: the p0 check is the first refusal of a
-// PATCH. On a closed issue with no priority, the shared token's write of priority 0 is refused 403
-// naming p0, where a browser's, which holds p0, is 409 ISSUE_CLOSED. On an open issue, the same
-// write with a stale expected_sequence is refused 403 naming p0 from the shared token, and 409
-// ISSUE_CHANGED from a browser. No refusal changes the issue.
 func TestTheP0RefusalComesBeforeTheClosedAndChangedRefusals(t *testing.T) {
 	t.Parallel()
 	rig := newLegionStatusRig(t)

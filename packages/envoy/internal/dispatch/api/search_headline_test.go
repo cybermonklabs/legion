@@ -25,18 +25,6 @@ func headlineOptionsFor(start, stop string) string {
 	return "StartSel=" + start + ", StopSel=" + stop + ", " + headlineOptions
 }
 
-// TestSearchScanTakesARowWithANullHeadline: scanSearchRows dereferenced the headline pointer, so
-// one row whose headline is null took the process down for every search on it - a nil-pointer
-// panic inside the scan, which no caller recovers (dispatch://INFRA-988). ts_headline answers
-// null when the text it is given is null, and the document arm of the search's text join reads
-// the latest artifact_versions row alone, so a document whose latest version carries no markdown
-// over an earlier one that holds the markdown the keyword leg matched is such a row. The write
-// path refuses that shape - a blob version under a document artifact answers
-// ARTIFACT_KIND_MISMATCH - so the row is reachable by raw SQL rather than through the API, and
-// the scan holds against it anyway: a snippet of nothing is an empty snippet, and the row beside
-// it still carries its marks. The display-tree reading of the same headline is asked for here
-// too (scanSearchRows' trees), since it reads the headline a second time and a null one is the
-// snippet tree of no text.
 func TestSearchScanTakesARowWithANullHeadline(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -81,12 +69,6 @@ func TestSearchScanTakesARowWithANullHeadline(t *testing.T) {
 	}
 }
 
-// TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom: ts_headline drops the
-// punctuation it does not count as words, so for a search of CORE-1 it answers "CORE-1` locally
-// please" for the comment "Run `CORE-1` locally please", and the snippet read from that headline
-// alone showed the key as prose, and as a reference, where the comment holds it in code
-// (a code span). The scan reads the snippet out of the text the headline was cut from, which the
-// row carries beside it, so both the HTML snippet and its tree keep the key in its code span.
 func TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -9,15 +9,6 @@ import (
 	"testing"
 )
 
-// A delivery reply's quote is checked above the route's row locks, with the block it names, and
-// its refusal is held back to where the block's refusal is raised (deferredRefusal): after the
-// mention and the attempt are checked, so no answer of either delivery-reply route moves. Each
-// attempt the route refuses - one no delivery has, one sent to another session, and on the comment
-// route a target the comment does not mention - answers a reply whose quote its block does not
-// hold, past its last match, or held twice with no occurrence, byte for byte as it answers a reply
-// naming a block the post does not hold. So does an attempt the session already answered, which
-// hands back the reply it holds. The control: an attempt the route takes answers the quote's own
-// refusal, which is not the block's.
 // If this test fails because it is brittle, delete it.
 func TestADeliveryReplysQuoteRefusalComesWhereItsBlockRefusalComes(t *testing.T) {
 	t.Parallel()
@@ -95,13 +86,6 @@ func TestADeliveryReplysQuoteRefusalComesWhereItsBlockRefusalComes(t *testing.T)
 	}
 }
 
-// A reply naming a block of an item owed its index reads that block from the index its own
-// transaction plans (refs.PlanItemIfOwed), so its quote is checked on the block's whole text there
-// (refs.ItemRepair.BlockText): not on the 480-rune excerpt the plan keeps, nor on a text an older
-// build never recorded. Each answered post holds the quoted word past its block's 480th character:
-// a comment and a message an older build wrote, with no block state, answered on the comment and
-// the message routes, whose write phase queues the repair, and a comment and a message whose
-// blocks are marked owed, answered on the two delivery-reply routes, which write it at once.
 func TestAReplyQuoteOnAnItemThatOwesItsIndexIsCheckedOnItsWholeText(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newQuoteHandler(t)

@@ -25,9 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The refused-squash and failed-stack runs of runtimeLandRefusal, two on B's server and two on H's,
-// each written under MERGE_BOT_RUNTIME_COMPARE_DIR/<B|H>/<1|2>/ by its own go test, compare B's
-// first run with H's first and B's second with H's second.
 const runtimeCompareDirEnv = "MERGE_BOT_RUNTIME_COMPARE_DIR"
 
 type runtimeComparisonManifest struct {
@@ -51,36 +48,18 @@ type runtimeComparisonRun struct {
 	GitHub, Worker []runtimeHTTP
 }
 
-// runtimeComparisonProjection is one run as the comparator takes it: the whole database, which
-// keeps every table but those the rules of the runtime comparison record only, and one table for
-// each rule's view of the run. Canonical names each generated value the run holds by its role,
-// the same role on B's run and H's, so a projected row's key is the same on both trees.
 type runtimeComparisonProjection struct {
 	Side      identifierTreeSide
 	Canonical map[string]string
 	Recorded  map[string]int
-	// Summaries is each head's last merge-window summary, as the run posted it.
 	Summaries map[string]string
 	proxyHost string
 }
 
-// runtimeSetTables are the projected tables whose rows are distinct contents: a pass, read or
-// post that timing repeats adds no row, and a content only one run holds is a row only one side
-// has.
 var runtimeSetTables = []string{"runtime_groups", "runtime_window_posts", "runtime_decided_events", "runtime_distinct_reads", "runtime_mergeability_reads", "runtime_evaluator_asks", "runtime_read_token_mints", "runtime_recorded_events"}
 
-// runtimeRecordedEventTypes are the events a run appends for what timing repeats: a group record
-// with each group row the merge bot records (mergebotstore.GroupRecordedEventType and RecordGroup,
-// mergebot/mergebotstore/store.go:48,260-278 at B d00d0711 and H), and a completed pass's change of
-// a repository's stack lending, which a process's first pass of the repository appends whatever the
-// lending (mergewindow.StackLendingChangedEventType and storeStackLending,
-// mergewindow/evaluator_state.go:170,197-240). Each compares as a distinct content of
-// runtime_recorded_events (projectRecordedEvents) and leaves the events table (runtimeTakeOutRecordedEvents).
 var runtimeRecordedEventTypes = []string{"merge_bot.group_recorded", "merge_window.stack_lending_changed"}
 
-// runtimeSeqPastRecorded stands for an owner sequence value that a recorded event advanced: the seq
-// of an event of the owner after one, the owed_seq the outbox recorded from such a seq, and the
-// owner's projects.last_seq, which are recorded only.
 const runtimeSeqPastRecorded = "<owner seq past a recorded group or lending event>"
 
 func TestMergeBotRuntimeBToHComparison(t *testing.T) {
@@ -153,9 +132,6 @@ func projectRuntimeRuns(t *testing.T, runs [2][2]runtimeComparisonRun) [2][2]run
 	return projected
 }
 
-// compareRuntimePairs compares B's first run with H's first and B's second with H's second. Outside
-// a control it also compares each tree's two runs: content one tree's runs do not agree on fails as
-// variation within a tree, which no binding explains.
 func compareRuntimePairs(t *testing.T, runs [2][2]runtimeComparisonRun, control bool) [2]identifierComparisonResult {
 	t.Helper()
 	projected := projectRuntimeRuns(t, runs)
@@ -185,9 +161,6 @@ func compareRuntimePairs(t *testing.T, runs [2][2]runtimeComparisonRun, control 
 	return results
 }
 
-// reportRuntimeVariation names each projected content a run holds that another of the four lacks:
-// one present in one of a tree's runs and absent from its other fails as variation within a tree;
-// one each tree's two runs agree on that B and H do not fails as a difference of the builds.
 func reportRuntimeVariation(t *testing.T, runs [2][2]runtimeComparisonRun) {
 	t.Helper()
 	projected := projectRuntimeRuns(t, runs)
@@ -242,8 +215,6 @@ func runtimeValueJSON(value any) string {
 	return string(data)
 }
 
-// runtimeContentKey is a projected row's key: its content with each generated value written as
-// its role, longest value first so no value replaces part of a longer one.
 func runtimeContentKey(value any, canonical map[string]string) string {
 	keys := slices.SortedFunc(maps.Keys(canonical), func(a, b string) int {
 		if len(a) != len(b) {
@@ -266,7 +237,6 @@ func projectRuntimeRun(run runtimeComparisonRun) (runtimeComparisonProjection, e
 		Recorded:  map[string]int{},
 		Summaries: map[string]string{},
 	}
-	// A merge-window summary names a head by its first seven characters, as git abbreviates it.
 	for _, role := range slices.Sorted(maps.Keys(run.Manifest.Commits)) {
 		commit := run.Manifest.Commits[role]
 		if out.Canonical[commit] == "" {
@@ -331,10 +301,6 @@ func projectRuntimeRun(run runtimeComparisonRun) (runtimeComparisonProjection, e
 	return out, nil
 }
 
-// bindHorizon writes the event horizon's safe id, the highest event id at or below which every
-// event is final (events/horizon.go:8), as the events it covers, each by its runtimeSourceRoles
-// name: which of two pull requests' events takes the lower id is the run's timing, not its content.
-// A recorded event (runtimeRecordedEventTypes), whose count follows timing, is not named.
 func (p *runtimeComparisonProjection) bindHorizon() error {
 	roles, err := runtimeSourceRoles(p.Side.Dump)
 	if err != nil {
@@ -365,13 +331,6 @@ func (p *runtimeComparisonProjection) bindHorizon() error {
 	return unread
 }
 
-// projectRecordedEvents takes each recorded event (runtimeRecordedEventTypes) as a distinct content
-// of runtime_recorded_events: its type, owner, actor and notify, and its payload but the counters
-// and generated values a group row's are (a group record's group id, judgement and pass_at; a
-// lending change's pass number, which storeStackLending draws from merge_window_judgements, and
-// pass_at), each pass_at held to its run's window. It counts each type in Recorded. The owner
-// sequence such an event advances is recorded only: each later event's seq of that owner, the
-// owed_seq the outbox recorded at or past the first such seq, and the owner's projects.last_seq.
 func (p *runtimeComparisonProjection) projectRecordedEvents(run runtimeComparisonRun) error {
 	rows, err := runtimeRows(run.Dump, "events")
 	if err != nil {
@@ -431,8 +390,6 @@ func (p *runtimeComparisonProjection) projectRecordedEvents(run runtimeCompariso
 	})
 }
 
-// runtimeTakeOutRecordedEvents takes each recorded event out of the events table on both sides:
-// runtime_recorded_events compares it by its content (projectRecordedEvents).
 func runtimeTakeOutRecordedEvents(table string, left, right []r4TableRow) (leftKeys, rightKeys []string, why string, err error) {
 	if table != "events" {
 		return nil, nil, "", nil
@@ -640,8 +597,6 @@ func TestMergeBotRuntimeLendingFirstPassNumbersTwoHigherUpToTheChange(t *testing
 	t.Logf("must-fail control the stored pass one higher, not two: %v", err)
 }
 
-// projectGroups is merge_bot_groups by SameGroup's fields: the group the staging started from, the
-// run's last group, and every group row as a distinct content.
 func (p *runtimeComparisonProjection) projectGroups(run runtimeComparisonRun) error {
 	groups, err := runtimeRows(run.Dump, "merge_bot_groups")
 	if err != nil {
@@ -670,9 +625,6 @@ func (p *runtimeComparisonProjection) projectGroups(run runtimeComparisonRun) er
 	return nil
 }
 
-// projectDecisionJournal pairs each merge_window_events row with the same event of the other run
-// before anything it decided is compared: its repository, pull request, head, kind, source and
-// bound source_id, and among rows that share those, the order of event_at.
 func (p *runtimeComparisonProjection) projectDecisionJournal(run runtimeComparisonRun) error {
 	journal, err := runtimeRows(run.Dump, "merge_window_events")
 	if err != nil {
@@ -715,9 +667,6 @@ func (p *runtimeComparisonProjection) projectDecisionJournal(run runtimeComparis
 	return nil
 }
 
-// runtimeJournalSources are the tables whose rows a Dispatch journal row of each kind takes its
-// source_id from (merge_window_dispatch_rows' callers, store/migrations/20261217165232_merge_window_events.up.sql:178-217).
-// A group row's source_id is its staging's id, which the run's Canonical names.
 var runtimeJournalSources = map[string][]string{
 	"rank":        {"events"},
 	"issue_link":  {"events"},
@@ -725,8 +674,6 @@ var runtimeJournalSources = map[string][]string{
 	"design_gate": {"design_gate_changes"},
 }
 
-// runtimeJournalSourceRole is the name of the row a Dispatch journal row of kind takes its
-// source_id from, or "" for a kind whose source no table here holds.
 func runtimeJournalSourceRole(sources map[string]map[string]string, kind, id string) (string, error) {
 	var found []string
 	for _, table := range runtimeJournalSources[kind] {
@@ -745,9 +692,6 @@ func runtimeJournalSourceRole(sources map[string]map[string]string, kind, id str
 	return "", nil
 }
 
-// runtimeSourceRoles names each row of the tables a Dispatch journal row can take its source_id
-// from, by table and id: the table, the fields that say what the row is, and its place by id among
-// that table's rows of those fields.
 func runtimeSourceRoles(dump storetest.DatabaseDump) (map[string]map[string]string, error) {
 	roles := map[string]map[string]string{}
 	for _, table := range []string{"events", "design_gate_changes", "workflow_nodes"} {
@@ -779,7 +723,6 @@ func runtimeSourceRoles(dump storetest.DatabaseDump) (map[string]map[string]stri
 	return roles, nil
 }
 
-// runtimeSameGroup is a merge_bot_groups row as mergebot.SameGroup compares groups.
 func runtimeSameGroup(row map[string]any) map[string]any {
 	group := map[string]any{}
 	for _, column := range []string{"repo", "mode", "base_sha", "size", "waits"} {
@@ -826,12 +769,6 @@ func runtimeDecodeBody(text string) any {
 	return text
 }
 
-// projectRequests sorts the run's requests by the rules: the mergeability queries as the pull
-// requests they name with GitHub's head and base, every other read as a distinct method, URL and
-// body, each installation token minted with read permissions alone as a distinct method, URL and
-// body, each merge-window post (create or patch) as a distinct content with each head's last one
-// apart, the evaluator's worker asks as distinct contents, and every other write exactly, as many
-// times as it was made.
 func (p *runtimeComparisonProjection) projectRequests(requests []runtimeHTTP, worker bool, brokerCA string) error {
 	created := map[string]map[string]any{}
 	last := map[string]map[string]any{}
@@ -903,12 +840,8 @@ func (p *runtimeComparisonProjection) projectRequests(requests []runtimeHTTP, wo
 	return nil
 }
 
-// runtimeInstallationTokenPath is GitHub's mint of an installation access token.
 var runtimeInstallationTokenPath = regexp.MustCompile(`^/app/installations/[0-9]+/access_tokens$`)
 
-// runtimeReadTokenMint is whether a request mints an installation token whose permissions are all
-// read. Such a token serves only reads, and githubapp.Client.token mints after a cache miss with no
-// singleflight, so two first reads at once mint it twice in some runs and once in others.
 func runtimeReadTokenMint(method, path string, body map[string]any) bool {
 	permissions, _ := body["permissions"].(map[string]any)
 	if method != http.MethodPost || !runtimeInstallationTokenPath.MatchString(path) || len(permissions) == 0 {
@@ -942,9 +875,6 @@ func (p *runtimeComparisonProjection) projectMergeability(query map[string]any, 
 	return nil
 }
 
-// projectWindowPost is one merge-window post as the check run stands after it: the head and the
-// conclusion of the create or of the last write that completed the run, and the output of this
-// post's request. It answers nil for a patch of a check run that is no merge-window run.
 func (p *runtimeComparisonProjection) projectWindowPost(request runtimeHTTP, path string, object map[string]any, answer any, created map[string]map[string]any) (map[string]any, error) {
 	var run map[string]any
 	if request.Method == http.MethodPost {
@@ -967,9 +897,6 @@ func (p *runtimeComparisonProjection) projectWindowPost(request runtimeHTTP, pat
 	return post, nil
 }
 
-// bindWorkerCredentials writes a worker request's broker grant as its profile: the placeholder
-// the worker fetches or pushes with, and the airlock proxy's URL, which carries the grant's
-// password, at the host and with the certificate of the run's own broker.
 func (p *runtimeComparisonProjection) bindWorkerCredentials(body map[string]any, profile, ca string) {
 	if body == nil || profile == "" {
 		return
@@ -992,10 +919,6 @@ func (p *runtimeComparisonProjection) bindWorkerCredentials(body map[string]any,
 	}
 }
 
-// bindGeneratedRequestValues takes out of a recorded write what the rules record only, a check
-// run's id in GitHub's answer, and writes each clock value the run made as its clock's role once
-// it lies in the run's own window: a post's completion time, and a minted token's expiry an hour
-// after.
 func (p *runtimeComparisonProjection) bindGeneratedRequestValues(row map[string]any) {
 	var walk func(any)
 	walk = func(value any) {
@@ -1066,9 +989,6 @@ func runtimeComparisonConfig(left, right runtimeComparisonProjection, control bo
 	return cfg, nil
 }
 
-// runtimeGenerated are the values a runtime run mints beyond the owner tests' own
-// (identifierTreeOwnerGenerated), each named with the code that mints it; that code is the same at
-// B and at H.
 var runtimeGenerated = []identifierTreeGenerated{
 	{Column: "design_gate_publications.published_at", Kind: identifierTreeGeneratedTime, Source: "now() of the runtime harness's gate insert (merge_bot_runtime_harness_test.go, startMergeBotRuntime)"},
 	{Column: "events.published_at", Kind: identifierTreeGeneratedTime, Source: "now() of the outbox's publish (outbox/publisher.go:1157)"},
@@ -1098,9 +1018,6 @@ var runtimeGenerated = []identifierTreeGenerated{
 	{Column: "merge_window_decision_inputs.decided_at", Kind: identifierTreeGeneratedTime, Source: "the evaluator pass's moment (mergewindow/evaluator.go)"},
 }
 
-// runtimePeriodBoundary binds a duty pass's period boundary: on each side a multiple of period, from
-// the period its run's window starts in through the window's end, as duty.Exclusive records a
-// pass's period (periodBoundary).
 func runtimePeriodBoundary(period time.Duration, left, right storetest.DatabaseDump) func(string, any, any, func(any, any) error, *identifierComparisonResult) {
 	return func(path string, l, r any, _ func(any, any) error, res *identifierComparisonResult) {
 		for i, side := range []struct {
@@ -1118,9 +1035,6 @@ func runtimePeriodBoundary(period time.Duration, left, right storetest.DatabaseD
 	}
 }
 
-// runtimePairPermissions are the permissions of values a run derives from what it generated: an
-// issue's search coverage inputs, which hold the issue's created_at in seconds and its embedding's
-// xmin (search_coverage_issue_inputs, store/migrations/20261124011834_search_coverage_counts.up.sql:200).
 func runtimePairPermissions(left, right runtimeComparisonProjection) func(table, leftKey string, l, r map[string]any) []r4TablePermission {
 	return func(table, leftKey string, l, r map[string]any) []r4TablePermission {
 		if table != "search_coverage_issues" {
@@ -1133,16 +1047,6 @@ func runtimePairPermissions(left, right runtimeComparisonProjection) func(table,
 	}
 }
 
-// bindCopies writes each value a row copies from another value of its own run as that source,
-// once it equals the source, in a copy of the run's dump:
-//   - a project.updated event's payload created_at, the created_at of the project the payload is
-//     (the delivery rank cutover appends the project row, api/delivery_rank_cutover.go:142-146);
-//   - a staging member's own and effective rank times, each the created_at of an issue of the run,
-//     as the window's delivery rank reads it;
-//   - a verdict's summary digest, the SHA-256 of the summary the run last posted on its head
-//     (merge_window_verdicts.summary_sha256), which names that head abbreviated.
-//
-// A copy that equals no source stays as it is, and compares exactly.
 func (p *runtimeComparisonProjection) bindCopies() error {
 	issues, err := runtimeRows(p.Side.Dump, "issues")
 	if err != nil {
@@ -1210,8 +1114,6 @@ func (p *runtimeComparisonProjection) bindCopies() error {
 	})
 }
 
-// editRows replaces table's rows in the projection's own copy of the dump with each row as edit
-// leaves it.
 func (p *runtimeComparisonProjection) editRows(table string, edit func(map[string]any)) error {
 	dumped, found := p.Side.Dump.Tables[table]
 	if !found {
@@ -1232,9 +1134,6 @@ func (p *runtimeComparisonProjection) editRows(table string, edit func(map[strin
 	return nil
 }
 
-// runtimeCoverageInputs checks two issues' search coverage inputs, "<created_at epoch>:<key>:<embedding
-// xmin>:...": the epoch lies in its run's window, the xmin is a transaction id, and every other
-// field is equal.
 func runtimeCoverageInputs(l, r string, left, right storetest.DatabaseDump) error {
 	lf, rf := strings.Split(l, ":"), strings.Split(r, ":")
 	if len(lf) != len(rf) || len(lf) < 3 {
@@ -1257,8 +1156,6 @@ func runtimeCoverageInputs(l, r string, left, right storetest.DatabaseDump) erro
 	return nil
 }
 
-// runtimeHeldClaims binds table's one claim on each side to its own value once each lies a day
-// ahead of its run's start, where the run's holds put it, so no step of the run took it after.
 func runtimeHeldClaims(table string, left, right storetest.DatabaseDump) (identifierTimestampBinding, error) {
 	var held [2]time.Time
 	for i, dump := range []storetest.DatabaseDump{left, right} {
@@ -1278,10 +1175,6 @@ func runtimeHeldClaims(table string, left, right storetest.DatabaseDump) (identi
 	return identifierTimestampBinding{SourceColumn: table + ".claimed_at held a day ahead", LeftExpected: held[0], RightExpected: held[1], Preexisting: true}, nil
 }
 
-// runtimeComparisonControls changes copies of H's two runs, never the runs themselves. Each change
-// must add a difference, beyond the pair's own, in the table that names it; the extra pass, which
-// repeats contents both trees hold and renumbers what the rules record only, must add none. The
-// pair's own differences are the comparison's to report.
 func runtimeComparisonControls(t *testing.T, runs [2][2]runtimeComparisonRun) {
 	t.Helper()
 	baseline := compareRuntimePairs(t, runs, true)
@@ -1478,9 +1371,6 @@ func runtimeReplaceEverywhere(t *testing.T, run *runtimeComparisonRun, old, repl
 	run.Manifest = manifest
 }
 
-// runtimeAddRepeatedPass gives H's run one more evaluator pass, after its last, that repeats what
-// the run's last pass held: a group row of the same contents and its group record at the next
-// judgement number, and the pass's posts (runtimeRepeatPassPosts).
 func runtimeAddRepeatedPass(t *testing.T, run *runtimeComparisonRun) {
 	t.Helper()
 	groups := run.Dump.Tables["merge_bot_groups"]
@@ -1498,9 +1388,6 @@ func runtimeAddRepeatedPass(t *testing.T, run *runtimeComparisonRun) {
 	runtimeRepeatPassPosts(t, run)
 }
 
-// runtimeRepeatPassPosts gives run the posts of one more pass that repeats its last: a
-// post-attempt row, a merge-window create and a conflict ask, with every later post-attempt id and
-// check-run id one higher.
 func runtimeRepeatPassPosts(t *testing.T, run *runtimeComparisonRun) {
 	t.Helper()
 	attempts := run.Dump.Tables["merge_window_post_attempts"]
@@ -1534,7 +1421,6 @@ func runtimeRepeatPassPosts(t *testing.T, run *runtimeComparisonRun) {
 	}
 }
 
-// runtimeDumpRows decodes table's rows of run's dump with their numbers kept as written.
 func runtimeDumpRows(t *testing.T, run *runtimeComparisonRun, table string) []map[string]any {
 	t.Helper()
 	rows, err := runtimeRows(run.Dump, table)
@@ -1544,7 +1430,6 @@ func runtimeDumpRows(t *testing.T, run *runtimeComparisonRun, table string) []ma
 	return rows
 }
 
-// runtimeSetRows writes rows as table's rows of run's dump.
 func runtimeSetRows(run *runtimeComparisonRun, table string, rows []map[string]any) {
 	dumped := run.Dump.Tables[table]
 	dumped.Rows = make([]json.RawMessage, len(rows))
@@ -1554,7 +1439,6 @@ func runtimeSetRows(run *runtimeComparisonRun, table string, rows []map[string]a
 	run.Dump.Tables[table] = dumped
 }
 
-// runtimeNumber is value, a whole number a dump holds, or fails naming what.
 func runtimeNumber(t *testing.T, value any, what string) int64 {
 	t.Helper()
 	n, err := strconv.ParseInt(fmt.Sprint(value), 10, 64)
@@ -1564,9 +1448,6 @@ func runtimeNumber(t *testing.T, value any, what string) int64 {
 	return n
 }
 
-// runtimeAppendRecordedEvent appends to run's events a copy of its last event of kind whose
-// payload from accepts (any, where from is nil), with mutate applied to the copy's payload
-// (runtimeAppendEvent).
 func runtimeAppendRecordedEvent(t *testing.T, run *runtimeComparisonRun, kind string, from func(map[string]any) bool, mutate func(map[string]any)) {
 	t.Helper()
 	var last map[string]any
@@ -1583,8 +1464,6 @@ func runtimeAppendRecordedEvent(t *testing.T, run *runtimeComparisonRun, kind st
 	runtimeAppendEvent(t, run, last)
 }
 
-// runtimeAppendEvent appends row to run's events at the next id and its owner's next seq, which
-// the owner's projects.last_seq then holds, with no owed_seq, as a pass of the run appends one.
 func runtimeAppendEvent(t *testing.T, run *runtimeComparisonRun, row map[string]any) {
 	t.Helper()
 	var maxID int64
@@ -1607,12 +1486,6 @@ func runtimeAppendEvent(t *testing.T, run *runtimeComparisonRun, row map[string]
 	runtimeSetRows(run, "projects", projects)
 }
 
-// runtimeLendingStore is run's last lending change (lending), its pass number, and stored, the
-// judgement of the pass that stored it: a pass draws its judgement from merge_window_judgements as
-// it starts (mergewindow/evaluator.go:765 at B d00d0711 and H) and a change's pass number from it
-// as it completes (storeStackLending, evaluator_state.go:236), so stored is the greatest group
-// judgement below the change's pass. A run with no lending change, or no group judged before it,
-// fails by name.
 func runtimeLendingStore(t *testing.T, run *runtimeComparisonRun) (stored, pass int64, lending map[string]any) {
 	t.Helper()
 	for _, row := range runtimeDumpRows(t, run, "events") {
@@ -1639,11 +1512,6 @@ func runtimeLendingStore(t *testing.T, run *runtimeComparisonRun) (stored, pass 
 	return stored, pass, lending
 }
 
-// runtimeLendingFirstShift is the number a run whose extra pass stores the lending change first
-// holds for each number n the run without it held, where that run's pass judged stored stored the
-// change at pass: the extra pass, inserted before the stored pass, takes stored and the change
-// stored+1, so n from stored up to the change's pass is two higher, every n past it one higher,
-// and every n before stored is as it was.
 func runtimeLendingFirstShift(stored, pass int64) func(int64) int64 {
 	return func(n int64) int64 {
 		switch {
@@ -1656,12 +1524,6 @@ func runtimeLendingFirstShift(stored, pass int64) func(int64) int64 {
 	}
 }
 
-// runtimeAddPassStoringLendingFirst gives H's run one more evaluator pass, just before the pass
-// that stored the run's last lending change (runtimeLendingStore), that repeats that pass's group
-// and stores the change first: the extra pass's group row and group record take the stored pass's
-// judgement and the change the number after it, the stored pass stores no change, every other
-// judgement number, group record judgement, lending change pass and judgement marker moves by
-// runtimeLendingFirstShift, and the pass posts as runtimeRepeatPassPosts has it.
 func runtimeAddPassStoringLendingFirst(t *testing.T, run *runtimeComparisonRun) {
 	t.Helper()
 	stored, pass, lending := runtimeLendingStore(t, run)
@@ -1708,9 +1570,6 @@ func runtimeAddPassStoringLendingFirst(t *testing.T, run *runtimeComparisonRun) 
 	runtimeRepeatPassPosts(t, run)
 }
 
-// runtimeJudgementNumbers is each number merge_window_judgements issued that run holds, by where:
-// each group's judgement, each judgement marker, each group record's judgement and each lending
-// change's pass, each list in order.
 func runtimeJudgementNumbers(t *testing.T, run *runtimeComparisonRun) map[string][]int64 {
 	t.Helper()
 	out := map[string][]int64{}
@@ -1735,12 +1594,6 @@ func runtimeJudgementNumbers(t *testing.T, run *runtimeComparisonRun) map[string
 	return out
 }
 
-// runtimeLendingFirstNumbering is nil where changed holds the judgement numbers Verification's
-// extra-pass pair gives a run whose extra pass stores the lending change first, against original,
-// the run without it: original's stored pass judged stored stored the change at pass
-// (runtimeLendingStore); changed holds each of original's numbers from stored up to pass two
-// higher and each past pass one higher, one more group and group record judged stored, and the
-// change at stored+1 in place of pass. It names each place whose numbers are otherwise.
 func runtimeLendingFirstNumbering(t *testing.T, original, changed *runtimeComparisonRun) error {
 	t.Helper()
 	stored, pass, _ := runtimeLendingStore(t, original)
@@ -1781,7 +1634,6 @@ func runtimeLendingFirstNumbering(t *testing.T, original, changed *runtimeCompar
 	return nil
 }
 
-// runtimeShiftCheckRunID puts each check-run id from first on one higher in r's path and answer.
 func runtimeShiftCheckRunID(t *testing.T, r *runtimeHTTP, first int64) {
 	t.Helper()
 	prefix := runtimeRepoPath + "/check-runs/"

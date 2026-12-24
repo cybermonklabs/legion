@@ -1,29 +1,3 @@
-// profilescheck_kinds_test.go holds `profiles check` to the move of a deployment's profiles file
-// to kinds, on the proxied profiles of a real deployment's file. The three fixtures under
-// testdata/ are that file and its move:
-//
-//   - profiles-proxy-blocks.json is the deployment repository main's broker/profiles.json at
-//     f62fbb2bdbe8 (read 2026-11-25), with its 18 proxied profiles verbatim: the 17 of the move's
-//     plan and AWS_ADMIN, which main gained after the plan read it. It leaves out the 16 profiles
-//     of persons' own Apps, which no proxy block names, writes owner@example.com for each person's
-//     address and example for the company's name in the one profile name and the one Google Cloud
-//     project that hold it, and leaves one GitHub account no proxy rule reads out of the accounts
-//     lists.
-//   - profiles-kinds.json is its move to kinds: the kinds of the spec's table for those profiles'
-//     hosts; each profile whose source is its own name loses its proxy block, and
-//     GITHUB_ENTERPRISE_ADMIN keeps its five rows as its own allow, each on api.github.com,
-//     the three ANTHROPIC_ADMIN_* profiles their three rows under the anthropic kind, and AWS_ADMIN
-//     its one row on iamcredentials.googleapis.com; the four profiles made from a source the broker
-//     also serves by its own name take the proxy string "github". It is at generation 1, a change
-//     of the file in force, which writes none and so is generation 0, as a changed file must be.
-//   - secrets-tagged.json is the store after the move's tags, as `gcloud secrets list
-//     --format='json(name,annotations)'` prints it: each own-name source tagged with its kind, the
-//     five narrowed ones tagged proxy-narrowed=true, and each source of a name behind a kind given
-//     a max-grant within that kind's max_grant, which the policy load requires. Its ids write
-//     123456789012 for the store's project number and example for the company's name.
-//
-// The helpers are this file's, and runCheck and profilesFile, which a build of the subcommand from
-// before kinds also has, so this file runs against that build and shows what it cannot do.
 package main
 
 import (

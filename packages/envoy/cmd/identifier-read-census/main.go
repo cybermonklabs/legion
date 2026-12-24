@@ -74,60 +74,35 @@ import (
 
 const modulePath = routegraph.ModulePath
 
-// serverTags are the build tags the harness builds every Dispatch server it starts with (the tags
-// each build_dispatch_bin call passes in scripts/e2e/dispatch-identifier-refusals.sh, and
-// cmd/dispatch's serverTag), so the census loads the files of the program the harness runs.
 const serverTags = "testhooks"
 
-// serverPath is the Dispatch command, the server the harness runs.
 const serverPath = modulePath + "/cmd/dispatch"
 
-// serverLoad is how the census loads the module at dir: with the tags the harness builds each
-// server with (serverTags), and for linux, the platform CI runs the harness on, whatever platform
-// the census runs on, so it loads the files a build constraint keeps in the server CI runs and no
-// other. errors takes each module package's load errors.
 func serverLoad(dir string, errors io.Writer) routegraph.LoadConfig {
 	return routegraph.LoadConfig{Dir: dir, BuildFlags: []string{"-tags=" + serverTags}, Env: append(os.Environ(), "GOOS=linux"), Errors: errors}
 }
 
 var (
-	sqlVerb     = regexp.MustCompile(`(?i)\b(select|insert|update|delete)\b`)
-	sqlClause   = regexp.MustCompile(`(?i)\b(from|into|set|join)\b`)
-	verbRE      = regexp.MustCompile(`%(?:\[([0-9]+)\])?[-+# 0-9.*]*[a-zA-Z%]`)
-	placeholder = regexp.MustCompile(`⟨[^⟩]*⟩`)
-	unreadPart  = regexp.MustCompile(`\$?⟨[^⟩]*⟩`)
-	// namedBefore, subqueryBefore, aliasListBefore, inBefore and setBefore end the text before an
-	// unread part that names a table or column, that opens a subquery's parentheses, that is first
-	// in the column list of an alias, that is IN's list or a VALUES row, and that is an UPDATE's SET
-	// list, and distinctOnBefore before one that starts the select list after DISTINCT ON's
-	// expressions; columnListAfter starts the text after one that ends the column list of a common
-	// table expression, nameAfter after one that is an alias written before its column, and
-	// suffixAfter after one that is the start of a name; lastWord is the word a text ends in.
-	namedBefore      = regexp.MustCompile(`(?i)(\b(from|join|into|update|with|recursive)\s+(only\s+)?|\binto\s+[A-Za-z0-9_.⟨⟩]+\s*\(\s*|\bconflict\s*\(\s*)$`)
-	subqueryBefore   = regexp.MustCompile(`(?i)\b(from|join|lateral|exists|as|materialized)\s*\(\s*$`)
-	aliasListBefore  = regexp.MustCompile(`(?i)\bas\s+[A-Za-z_][A-Za-z0-9_]*\s*\(\s*$`)
-	columnListAfter  = regexp.MustCompile(`(?i)^\s*\)\s*as\s+(not\s+)?(materialized\s+)?\(`)
-	inBefore         = regexp.MustCompile(`(?i)\b(in|values)\s*$`)
-	setBefore        = regexp.MustCompile(`(?i)\bset\s*$`)
-	distinctOnBefore = regexp.MustCompile(`(?i)\bdistinct\s+on\s*\([^()]*\)\s*$`)
-	nameAfter        = regexp.MustCompile(`^[A-Za-z]`)
-	suffixAfter      = regexp.MustCompile(`^_`)
-	lastWord         = regexp.MustCompile(`[A-Za-z0-9_]+$`)
-	// cteDefAfter starts the text after an unread part that a common table expression's definition
-	// follows, perhaps past further unread parts of the list, and nameDefAfter after one that is the
-	// name of such a definition; withBefore ends the text before one that is first in a WITH list,
-	// endedCTEBefore before one that follows an ended definition or another unread part of the list,
-	// and selectAfter starts the text after one the statement's SELECT follows; caseBefore and
-	// armsEndAfter mark one that is a CASE's WHEN arms.
-	cteDefAfter    = regexp.MustCompile(`(?i)^\s*(,?\s*\$?⟨[^⟩]*⟩\s*)*,?\s*[A-Za-z_][A-Za-z0-9_]*\s*(\([^()]*\))?\s+as\s+(not\s+)?(materialized\s+)?\(`)
-	nameDefAfter   = regexp.MustCompile(`(?i)^\s*(\([^()]*\)\s*)?as\s+(not\s+)?(materialized\s+)?\(`)
-	withBefore     = regexp.MustCompile(`(?i)\bwith\s+(recursive\s+)?$`)
-	endedCTEBefore = regexp.MustCompile(`[)⟩]\s*,\s*$`)
-	selectAfter    = regexp.MustCompile(`(?i)^(\s*\$?⟨[^⟩]*⟩)*\s*select\b`)
-	// materializedBefore ends the text before an unread part that is a common table expression's
-	// body written after AS [NOT] MATERIALIZED, setOpBefore before one that is an arm of a UNION,
-	// EXCEPT or INTERSECT; clauseAfter starts the text after one that a clause of its query
-	// follows, and joinAfter after one that a join follows.
+	sqlVerb            = regexp.MustCompile(`(?i)\b(select|insert|update|delete)\b`)
+	sqlClause          = regexp.MustCompile(`(?i)\b(from|into|set|join)\b`)
+	verbRE             = regexp.MustCompile(`%(?:\[([0-9]+)\])?[-+# 0-9.*]*[a-zA-Z%]`)
+	placeholder        = regexp.MustCompile(`⟨[^⟩]*⟩`)
+	unreadPart         = regexp.MustCompile(`\$?⟨[^⟩]*⟩`)
+	namedBefore        = regexp.MustCompile(`(?i)(\b(from|join|into|update|with|recursive)\s+(only\s+)?|\binto\s+[A-Za-z0-9_.⟨⟩]+\s*\(\s*|\bconflict\s*\(\s*)$`)
+	subqueryBefore     = regexp.MustCompile(`(?i)\b(from|join|lateral|exists|as|materialized)\s*\(\s*$`)
+	aliasListBefore    = regexp.MustCompile(`(?i)\bas\s+[A-Za-z_][A-Za-z0-9_]*\s*\(\s*$`)
+	columnListAfter    = regexp.MustCompile(`(?i)^\s*\)\s*as\s+(not\s+)?(materialized\s+)?\(`)
+	inBefore           = regexp.MustCompile(`(?i)\b(in|values)\s*$`)
+	setBefore          = regexp.MustCompile(`(?i)\bset\s*$`)
+	distinctOnBefore   = regexp.MustCompile(`(?i)\bdistinct\s+on\s*\([^()]*\)\s*$`)
+	nameAfter          = regexp.MustCompile(`^[A-Za-z]`)
+	suffixAfter        = regexp.MustCompile(`^_`)
+	lastWord           = regexp.MustCompile(`[A-Za-z0-9_]+$`)
+	cteDefAfter        = regexp.MustCompile(`(?i)^\s*(,?\s*\$?⟨[^⟩]*⟩\s*)*,?\s*[A-Za-z_][A-Za-z0-9_]*\s*(\([^()]*\))?\s+as\s+(not\s+)?(materialized\s+)?\(`)
+	nameDefAfter       = regexp.MustCompile(`(?i)^\s*(\([^()]*\)\s*)?as\s+(not\s+)?(materialized\s+)?\(`)
+	withBefore         = regexp.MustCompile(`(?i)\bwith\s+(recursive\s+)?$`)
+	endedCTEBefore     = regexp.MustCompile(`[)⟩]\s*,\s*$`)
+	selectAfter        = regexp.MustCompile(`(?i)^(\s*\$?⟨[^⟩]*⟩)*\s*select\b`)
 	materializedBefore = regexp.MustCompile(`(?i)\bas\s+(not\s+)?materialized\s*$`)
 	setOpBefore        = regexp.MustCompile(`(?i)\b(union|except|intersect)(\s+all)?\s*$`)
 	clauseAfter        = regexp.MustCompile(`(?i)^\s*(order\s+by|group\s+by|limit|offset|union|except|intersect|where|having|from|fetch)\b`)
@@ -136,15 +111,10 @@ var (
 	armsEndAfter       = regexp.MustCompile(`(?i)^\s*(else|end)\b`)
 	mentionedRE        = regexp.MustCompile(`(?i)\b(?:from|join|update|into)\s+(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)`)
 	nameWord           = regexp.MustCompile(`[a-z_][a-z0-9_]*`)
-	// formatVerb is a verb of a fmt format string: a text that holds one is formatted, and the call
-	// that formats it sends its result in its place.
-	formatVerb   = regexp.MustCompile(`%(?:\[[0-9]+\])?[-+# 0-9.]*[sdvqgw](?:[^A-Za-z0-9_]|$)`)
-	migrationsAt = filepath.Join("internal", "dispatch", "store", "migrations")
+	formatVerb         = regexp.MustCompile(`%(?:\[[0-9]+\])?[-+# 0-9.]*[sdvqgw](?:[^A-Za-z0-9_]|$)`)
+	migrationsAt       = filepath.Join("internal", "dispatch", "store", "migrations")
 )
 
-// site is one table one statement reads: its rule, keyed (by Keys and Prefix, with Match), matched
-// (by Match), conflict (by Inserted) or a whole-table read. A Prefix column is read where its value
-// starts with a value the request carries, as an id prefix's range reads it.
 type site struct {
 	Table    string                   `json:"table"`
 	Pos      string                   `json:"pos"`
@@ -155,8 +125,6 @@ type site struct {
 	Inserted map[string]insertedValue `json:"inserted,omitempty"`
 }
 
-// insertedValue is what an INSERT puts into one column: a bound value (a parameter or another
-// table's column), constants, or a value of any other kind.
 type insertedValue struct {
 	Bound   bool     `json:"bound,omitempty"`
 	Const   []string `json:"const,omitempty"`
@@ -170,22 +138,6 @@ type census struct {
 	Statements []resolution     `json:"statements"`
 }
 
-// resolution is how the census read the tables of the statements at one position, so a reader can
-// hold the set it read against the code: by a rebuild, by the field rule (a struct field read as
-// each composite literal of its type gives it), by the parameter rule (a parameter read as each
-// text the calls of its function pass), by the part rule (each part of a text that reads a table
-// the census cannot name read as each text it takes alone, partTexts), by the completion rule (a
-// name a part completes read as each schema table it can complete to, completions), by the walk
-// rule (a walk start the closure cannot reach, which reads graph_tuples whole), by the unparsed
-// rule (texts that do not parse, each schema table they name held whole, unparsedTexts: how many,
-// and the parser's error on the first), by the shadow rule (a read of a shadowed table, by a route
-// that reads at a cut, read as the shadow the store binds in front of it, shadowSites: Shadows
-// names those tables), or by the classifier alone; the tables its sites name; and, by field
-// (Type.field, or variable.field), by parameter (function(parameter)), by part ("part" and its
-// source) and by completed name ("completed" and the name, … where the part stands), the texts
-// each rule read. A field, parameter or part whose texts hold one the census cannot read is no
-// closed set: its texts are under unread, and its rule is not named. A value read in its place by
-// another statement (inlined) has none.
 type resolution struct {
 	Pos           string              `json:"pos"`
 	Rules         []string            `json:"rules"`
@@ -197,8 +149,6 @@ type resolution struct {
 	Shadows       []string            `json:"shadows,omitempty"`
 }
 
-// resolutions is the resolution of each position stmts hold, each statement's sites as classified
-// names them, in position order.
 func resolutions(stmts []statement, classified map[statement][]site, sch migrated) []resolution {
 	byPos := map[string]*resolution{}
 	for _, s := range stmts {
@@ -283,40 +233,18 @@ type review struct {
 	ParseError string   `json:"parse_error,omitempty"`
 }
 
-// rebuild is a statement the census renders only in part (⟨...⟩ marks a part it cannot read), or
-// a fragment naming the alias of the statement it is sent in, rebuilt by hand from its source at
-// the tested main. template is the text rendered at its position, which must match, so a changed
-// statement fails the census rather than keeping a stale rebuild; sql is each statement the code
-// sends there; sites is how those read each table, by the classifier's rules.
 type rebuild struct {
 	template string
 	sql      []string
 	sites    []site
 }
 
-// rebuilds are the statements the census reads by hand, each by its own comment, among them
-// refs/prefix.go's reads of the items an id prefix names (ResolvePrefix). Each of those reads
-// its prefix as uuidRange's range (refs/prefix.go:624-650): the ids whose text starts with the
-// prefix, lowercased, which the sql writes as starts_with and the site as a Prefix column. A scope
-// (an issue key, a document) only narrows a read, so each rebuild leaves its filter out, but keeps
-// the read of the artifact whose ref_key a document scope names.
-// andVisible and andReads add access fragments the census reads where they are rendered:
-// andReads's clause (access.OwnedRowClause, access.MessageClause, access.DocumentClause) reads
-// the joins of the statement it is sent in, and any table of its own where access writes it. A
-// fragment a statement's local is assigned is rebuilt on its own, where it classifies unless it is
-// inlined (renderedStatements), and the statement's rebuild holds its reads too.
 var rebuilds = map[string]rebuild{
-	// The document scope of an ask or comment prefix: the artifact whose ref_key the scope names,
-	// which is a document's ref_key a held artifacts row (api/id_prefix.go:321) or the text carries.
 	"internal/dispatch/refs/prefix.go:286": {
 		template: `and item.artifact_id = (select id from artifacts where ref_key = ⟨args.param(scope.Document)⟩)`,
 		sql:      []string{`select id from artifacts where ref_key = $1`},
 		sites:    []site{{Table: "artifacts", Rule: "keyed", Keys: []string{"ref_key"}}},
 	},
-	// itemPrefixCandidates: the asks or comments (table, prefix.go:271-274) whose id the prefix
-	// starts, each with its issue and document by its own keys, and the artifact whose ref_key a
-	// document scope names (:286). Its visibility clause (access.OwnedRowClause) reads the issue's
-	// and the document's columns these joins give.
 	"internal/dispatch/refs/prefix.go:291": {
 		template: `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.⟨column⟩, ⟨ItemKind(kind).postMarkColumns("item")⟩ from ⟨table⟩ item left join issues issue on issue.key = item.issue_key left join artifacts doc on doc.id = item.artifact_id where item.id >= ⟨low⟩::uuid and item.id <= ⟨high⟩::uuid⟨scoped⟩⟨visible⟩ order by item.id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
 		sql: []string{
@@ -332,14 +260,11 @@ var rebuilds = map[string]rebuild{
 			{Table: "artifacts", Rule: "keyed", Keys: []string{"ref_key"}},
 		},
 	},
-	// messagePrefixCandidates' candidates: the messages whose id the prefix starts.
 	"internal/dispatch/refs/prefix.go:335": {
 		template: `select m.id, m.issue_key, m.body, ⟨ItemMessage.postMarkColumns("m")⟩ from messages m where m.id >= ⟨args.param(lower)⟩::uuid and m.id <= ⟨args.param(upper)⟩::uuid`,
 		sql:      []string{`select m.id, m.issue_key, m.body from messages m where starts_with(m.id::text, lower($1)) order by m.id limit 21`},
 		sites:    []site{{Table: "messages", Rule: "keyed", Prefix: []string{"id"}}},
 	},
-	// A direct message candidate's thread: up reads each candidate and then each message it replies
-	// to, by id; thread reads each reply to a message held, by in_reply_to.
 	"internal/dispatch/refs/prefix.go:346": {
 		template: `, up as ( select c.id as candidate, m.id as node, m.target, m.in_reply_to from candidates c join messages m on m.id = c.id where c.issue_key is null union all select u.candidate, m.id, m.target, m.in_reply_to from up u join messages m on m.id = u.in_reply_to ), root as (select candidate, node, target from up where in_reply_to is null), thread as ( select candidate, node from root union all select t.candidate, m.id from thread t join messages m on m.in_reply_to = t.node )`,
 		sql: []string{
@@ -351,19 +276,11 @@ var rebuilds = map[string]rebuild{
 			{Table: "messages", Rule: "keyed", Keys: []string{"in_reply_to"}},
 		},
 	},
-	// inConversation: whether a message of a candidate's thread, by its id, was written by the
-	// viewer's session.
 	"internal/dispatch/refs/prefix.go:361": {
 		template: `coalesce((select r.target from root r where r.candidate = c.id) = ⟨args.param("session:" + viewer.Session)⟩, false) or exists ( select 1 from thread t join messages m on m.id = t.node where t.candidate = c.id and m.author->>'kind' = 'session' and m.author->>'id' = ⟨args.param(viewer.Session)⟩ )`,
 		sql:      []string{`select exists (select 1 from messages m where m.id = $1 and m.author->>'kind' = 'session' and m.author->>'id' = $2)`},
 		sites:    []site{{Table: "messages", Rule: "keyed", Keys: []string{"id"}}},
 	},
-	// messagePrefixCandidates: the messages whose id the prefix starts (candidates, :335), held to
-	// the viewer where access.MessageClause is written; a direct message candidate's thread
-	// (threads, :346): up reads each candidate and then each message it replies to, by id, and
-	// thread reads each reply to a message held, by in_reply_to; whether the viewer's session wrote
-	// a message of the thread, by its id (inConversation, :361); and each candidate's issue by its
-	// key.
 	"internal/dispatch/refs/prefix.go:367": {
 		template: `with recursive candidates as (⟨candidates⟩)⟨threads⟩ select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by, ⟨inConversation⟩ from candidates c left join issues i on i.key = c.issue_key order by c.id`,
 		sql: []string{
@@ -378,18 +295,11 @@ var rebuilds = map[string]rebuild{
 			{Table: "issues", Rule: "keyed", Keys: []string{"key"}},
 		},
 	},
-	// standingWalkSQL's part_of walk: each step reads the current part_of tuple out of a node it
-	// holds (CurrentFarEndSQL, :226-235), keyed by the node's id, the walk's start or the far end of
-	// a tuple a step read, which the closure carries to its fixpoint. A start the closure cannot
-	// reach reads the table whole (walkStartParams, renderedStatements).
 	"internal/dispatch/refs/reasoning_nodes.go:132": {
 		template: "with recursive ⟨name⟩ (⟨columns⟩) as ( select (⟨kindExpr⟩)::text, (⟨idExpr⟩)::text⟨start⟩ union select placed.to_kind, placed.to_id⟨step⟩ from ⟨name⟩ cross join lateral ( ⟨CurrentFarEndSQL(storedKindSQL(name + `.kind`), name + `.id`, graphstore.TuplePartOf)⟩ ) placed where ⟨graphstore.AddressKindSQL(name + `.kind`, name + `.id`)⟩ in (⟨store.QuoteLiterals(standingKinds)⟩) )",
 		sql:      []string{`select newest.to_kind, newest.to_id from (select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.seq, t.asserted from graph_tuples t where t.from_id = $1 and t.kind = 'part_of' order by t.to_kind, t.to_id, t.seq desc) newest where newest.asserted`},
 		sites:    []site{{Table: "graph_tuples", Rule: "keyed", Keys: []string{"from_id"}}},
 	},
-	// StaleSQL: the walk (:132), the lens at its foot by its id, which a tuple the walk read names,
-	// and the document of the foot's address by its ref_key, the part of the address before '#',
-	// which the closure adds for every owner#block value.
 	"internal/dispatch/refs/reasoning_nodes.go:178": {
 		template: "exists (⟨standingWalkSQL(`stale_walk`, kindExpr, idExpr, &below)⟩ select 1 from stale_walk stale_foot cross join lateral ( select stale_lens.attributes->>'artifact_id' as recorded from graph_nodes stale_lens where stale_lens.kind = 'lens' and stale_lens.id = stale_foot.below offset 0 ) stale_lens where ⟨foot⟩ not in (⟨store.QuoteLiterals(standingKinds)⟩) and stale_lens.recorded is not null and (select stale_row.id::text from artifacts stale_row where stale_row.ref_key = split_part(stale_foot.id, '#', 1)) is distinct from stale_lens.recorded)",
 		sql: []string{
@@ -402,10 +312,6 @@ var rebuilds = map[string]rebuild{
 			{Table: "artifacts", Rule: "keyed", Keys: []string{"ref_key"}},
 		},
 	},
-	// queueBlockRefs' insert of an item's block mentions (tables, the receiver's itemTables, one of
-	// refs/item_blocks.go:44-50's three): the conflict it meets on the kind's block-mention table,
-	// whose key holds the item ($1), so keyed by the item's column, a superset of the rows the
-	// target meets; and each mention's own refs row by its from_id, the item.
 	"internal/dispatch/refs/item_blocks.go:1359": {
 		template: `insert into ⟨tables.refs⟩ (⟨tables.item⟩, block_id, from_node, to_kind, to_id, kind, created_at, source_seq) select $1::uuid, p.block_id, $6::text || '/' || $1::uuid::text || '#' || p.block_id, p.to_kind, p.to_id, p.kind, coalesce(case when $8::boolean then r.created_at end, $7::timestamptz), case when $8::boolean then r.source_seq end from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id) left join refs r on r.from_kind = $6 and r.from_id = $1::uuid::text and r.to_kind = p.to_kind and r.to_id = p.to_id on conflict (⟨tables.item⟩, block_id, to_kind, to_id, kind) do nothing`,
 		sql: []string{
@@ -421,14 +327,11 @@ var rebuilds = map[string]rebuild{
 			{Table: "refs", Rule: "keyed", Keys: []string{"from_id"}},
 		},
 	},
-	// artifactPrefixCandidates: the documents whose id the prefix starts.
 	"internal/dispatch/refs/prefix.go:443": {
 		template: `select ⟨documentColumns("a")⟩, a.name from artifacts a where a.id >= ⟨low⟩::uuid and a.id <= ⟨high⟩::uuid⟨scoped⟩⟨visible⟩ order by a.id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
 		sql:      []string{`select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary, a.name from artifacts a where starts_with(a.id::text, lower($1)) order by a.id limit 21`},
 		sites:    []site{{Table: "artifacts", Rule: "keyed", Prefix: []string{"id"}}},
 	},
-	// blockPrefixCandidates at a pinned version: the document the scope's ref_key names, the texts
-	// of its blocks whose id the prefix starts, and its indexed version.
 	"internal/dispatch/refs/prefix.go:501": {
 		template: `select t.block_id, t.text, ⟨documentColumns("a")⟩ from artifacts a cross join lateral ( select distinct on (b.block_id) b.block_id, b.text from document_block_texts b where b.artifact_id = a.id and b.version <= ⟨version⟩ and starts_with(lower(b.block_id), ⟨written⟩) order by b.block_id, b.version desc ) t where a.ref_key = ⟨document⟩ and t.text is not null and exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = ⟨version⟩)⟨visible⟩ order by t.block_id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
 		sql:      []string{`select t.block_id, t.text, a.id::text from artifacts a cross join lateral (select distinct on (b.block_id) b.block_id, b.text from document_block_texts b where b.artifact_id = a.id and b.version <= $3 and starts_with(lower(b.block_id), $2) order by b.block_id, b.version desc) t where a.ref_key = $1 and t.text is not null and exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = $3) order by t.block_id limit 21`},
@@ -438,8 +341,6 @@ var rebuilds = map[string]rebuild{
 			{Table: "document_indexed_versions", Rule: "keyed", Keys: []string{"artifact_id"}},
 		},
 	},
-	// blockPrefixCandidates at the latest version: the document the scope's ref_key names and its
-	// blocks whose id the prefix starts.
 	"internal/dispatch/refs/prefix.go:517": {
 		template: `select d.block_id, d.excerpt, ⟨documentColumns("a")⟩ from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = ⟨document⟩ and starts_with(lower(d.block_id), ⟨written⟩)⟨visible⟩ order by d.block_id limit ⟨strconv.Itoa(prefixCandidateLimit)⟩`,
 		sql:      []string{`select d.block_id, d.excerpt, a.id::text from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $1 and starts_with(lower(d.block_id), $2) order by d.block_id limit 21`},
@@ -448,27 +349,14 @@ var rebuilds = map[string]rebuild{
 			{Table: "document_blocks", Rule: "keyed", Keys: []string{"artifact_id"}, Prefix: []string{"block_id"}},
 		},
 	},
-	// IssueComponentChainOn's comp_chain reads chain, a walk the statement it is sent in defines
-	// (refs.IssueChainTerm), and every caller names one: api/issue_queries.go:439's subjects_chain,
-	// through issueComponentsTermsOn and issueComponentsTermsAtCutOn (api/issue_components.go:315,
-	// :319, passed as values at api/issue_queries.go:448, :456, :459), and
-	// graphcensus/issue_resolved.go:44's census_chain. It reads no table; the walk's reads are held
-	// where the walk is written.
 	"internal/dispatch/refs/issues.go:405": {
 		template: `comp_chain as ( select c.start, c.project_key, c.key, c.parent_key, c.depth from ⟨chain⟩ c where c.in_project )`,
 	},
-	// searchBM25ConditionFirst's scan reads name, the condition_<kind> CTE the read's WITH defines
-	// (:600, kind each of searchIndexedKinds), and ordered, a body scan each caller writes
-	// (searchBM25BodyScan, searchBM25RescoredScan), under answered, the gate over the
-	// condition_candidates CTE (:607, searchBM25ConditionGate). It reads no table; the tables the
-	// CTEs, the scans and the gate read are held where each is written.
 	"internal/dispatch/api/search_bm25.go:608": {
 		template: `(select matched.kind, matched.id, matched.written_at, matched.item, matched.name, matched.body, matched.score from ⟨name⟩ matched where ⟨answered⟩) union all (select ordered.kind, ordered.id, ordered.written_at, ordered.item, ordered.name, ordered.body, ordered.score from ⟨ordered⟩ ordered where not (⟨answered⟩))`,
 	},
 }
 
-// rebuilt is the sites of s where rebuilds holds its position, and false otherwise; a rebuild whose
-// template is not s's text fails the census (drift).
 func rebuilt(s statement) ([]site, bool) {
 	r, ok := rebuilds[s.pos]
 	if !ok {
@@ -483,8 +371,6 @@ func rebuilt(s statement) ([]site, bool) {
 	return out, true
 }
 
-// drift is the error naming s's position where s's text is not the one r was rebuilt from, so a
-// changed source fails the census rather than keeping a stale rebuild; nil where it is.
 func (r rebuild) drift(s statement) error {
 	if got := strings.Join(strings.Fields(s.text), " "); got != r.template {
 		return fmt.Errorf("the statement at %s is not the one its rebuild was made from: %q", s.pos, got)
@@ -492,10 +378,6 @@ func (r rebuild) drift(s statement) error {
 	return nil
 }
 
-// unusedRebuilds is the error naming each rebuild that no statement of stmts takes, and nil where
-// each is taken. A statement that moves off its rebuild's line is classified as any other is, and
-// its rebuild would stand unread. A walk's unreached start takes none, as classify reads it whole
-// before it looks for a rebuild.
 func unusedRebuilds(stmts []statement) error {
 	taken := map[string]bool{}
 	for _, s := range stmts {
@@ -516,33 +398,6 @@ func unusedRebuilds(stmts []statement) error {
 	return fmt.Errorf("no statement is rendered at the position of the rebuild at %s: move the rebuild to its statement's line, or remove it where the code no longer sends that statement", strings.Join(unused, ", "))
 }
 
-// unnamedRelations is the error naming, by position, each name a statement of stmts reads as a
-// table that is neither a table nor a view of the migrations (unknown, by statement, as classify
-// gives it) and none of these, which hold none of the rows of Dispatch's database a request reads;
-// nil where there is none. Each is read in the texts of every statement of stmts and in literals,
-// every string literal of the module (a WITH list's fragment one function writes is read where
-// another fragment of the same statement names it, and the census renders only the functions a
-// route reaches):
-//   - a common table expression a text defines (cteDefinition), its query's parenthesis after a
-//     part or a verb of a format where the code writes it there, whose reads are the defining
-//     text's sites;
-//   - a name a run-time part completes that completes no table or view (classify writes it with
-//     …), where a text defines a common table expression that starts with it or that a part
-//     completes after it (cteStart), as the meaning arms name each kind's meaning_<kind>;
-//   - a name a text hands, as a string literal, to a part the census leaves unread, the call that
-//     writes the common table expression of that name, as refs.standingWalkSQL does;
-//   - the alias a text writes after a part (⟨part⟩ name), or a literal begins with after the space
-//     the code writes it after (` part on …`), which a text reads as the table only where the census
-//     renders the part before it empty, a text no run sends;
-//   - the census's own stand-ins for a part it cannot read (census_unread_N, census_outer:
-//     unreadParts, parseText), whose reads unreadStatements and completions rule;
-//   - a PostgreSQL system catalog: pg_catalog's, which every search path reads before its own
-//     schemas, and information_schema's;
-//   - a relation of the events database, the store telemetry's Reader reads, a ClickHouse database,
-//     not Dispatch's;
-//   - broker_schema_migrations, the broker's migration runner's table (cipher/store's
-//     versionTable), which pgmigrate's statements read on the broker's database, the census reading
-//     them with each store's table as their callers pass it.
 func unnamedRelations(stmts []statement, literals []string, unknown map[statement][]string) error {
 	texts := slices.Clone(literals)
 	for _, s := range stmts {
@@ -589,7 +444,6 @@ func unnamedRelations(stmts []statement, literals []string, unknown map[statemen
 	return fmt.Errorf("these statements read as a table a name that no migration creates as a table or a view, so the census cannot name the rows they read: give the census the relation, or a reason it holds none of Dispatch's rows (unnamedRelations):\n\t%s", strings.Join(slices.Compact(failed), "\n\t"))
 }
 
-// moduleLiterals is each string literal of pkgs' source, unquoted.
 func moduleLiterals(pkgs []*packages.Package) []string {
 	var out []string
 	for _, p := range pkgs {
@@ -607,20 +461,11 @@ func moduleLiterals(pkgs []*packages.Package) []string {
 	return out
 }
 
-// cteDefinition is a common table expression a text defines: its name, before AS and its query's
-// parenthesis, its column list and MATERIALIZED between them, and between AS and the parenthesis a
-// part or a format's verb, or after MATERIALIZED a part, which the code writes there; cteStart is
-// one whose name a part completes, by the name's start before the part.
 var (
 	cteDefinition = regexp.MustCompile(`(?i)(?:^|[\s,(])([a-z_][a-z0-9_]*)\s*(?:\([^)]*\)\s*)?as\s+(?:(?:(?:not\s+)?materialized\s+)?(?:(?:⟨[^⟩]*⟩|%(?:\[\d+\])?[a-z])\s*)?\(|(?:not\s+)?materialized\s+⟨)`)
 	cteStart      = regexp.MustCompile(`(?i)(?:^|[\s,(])([a-z_][a-z0-9_]*)⟨[^⟩]*⟩[a-z0-9_]*\s*(?:\([^)]*\)\s*)?as\s+(?:(?:not\s+)?materialized\s+)?\(`)
 )
 
-// unreadStatements is the error naming, by position, text and reason, each statement of stmts that
-// has no rebuild and of whose last reading a text reads a table whose name the census cannot read
-// (readsUnreadTable), whatever tables the others name: no site can hold such a read, so the census
-// fails rather than hold it short. A text that does not parse holds the tables it names whole
-// instead (unparsedTexts). nil where there is none.
 func unreadStatements(stmts []statement) error {
 	var unread []string
 	for _, s := range stmts {
@@ -642,16 +487,6 @@ func unreadStatements(stmts []statement) error {
 	return fmt.Errorf("the census cannot read the table of %d statements: give each the set of tables its code can name, or a rebuild:\n%s", len(unread), strings.Join(unread, "\n"))
 }
 
-// statement is one SQL string expression: its position, its text as render reads it (which a
-// rebuild's template matches), its variants as the renderer reads it, the texts it can take, of
-// those the ones that parse, its own texts, its variants read with every module call left unread
-// (renderScope.ownText), and the texts of its last reading, the wider one's where the census read
-// it again and each part rule text in place of the texts that rule read again (reading), each
-// joined by variantSep. inlined marks a value assigned to a local variable that another statement
-// of the function renders in its place; walkUnreached, a call that passes a part_of walk a start
-// the closure cannot reach, its text the call's. read is each field, parameter and part its
-// variants read, with the texts each gives, as JSON; and why is why a table of it is left unread
-// (whyUnread).
 type statement struct {
 	pos           string
 	text          string
@@ -665,11 +500,6 @@ type statement struct {
 	why           string
 }
 
-// unparsedTexts is each text of s's last reading (readingTexts) that does not parse but a format
-// string, whose call sends its result in its place: the census cannot classify its reads, so it
-// holds whole each schema table whose name stands as a word of the text's SQL, wherever it stands,
-// but in a string literal, a comment (sqlCode) or a part it could not read (classify), records it
-// (resolutions) and counts it.
 func (s statement) unparsedTexts() []string {
 	if s.inlined || s.walkUnreached {
 		return nil
@@ -680,7 +510,6 @@ func (s statement) unparsedTexts() []string {
 	})
 }
 
-// parserError is the parser's error on text, its unread parts stood in for (unreadParts).
 func parserError(text string) string {
 	if _, err := parseJSON(unreadParts(text, false)); err != nil {
 		return err.Error()
@@ -843,8 +672,6 @@ func main() {
 			c.Statements[i].Tables = slices.Compact(slices.Sorted(slices.Values(append(res.Tables, cut.tables[res.Pos]...))))
 		}
 	}
-	// Sites are listed in siteID order, not walk order, so the file's bytes depend only on what the
-	// census found.
 	order := make([]int, len(c.Sites))
 	for i := range order {
 		order[i] = i
@@ -894,14 +721,12 @@ func main() {
 	fmt.Fprintf(os.Stderr, "routes %d, sites %d, base %s\n", len(c.Routes), len(c.Sites), c.BaseCommit)
 }
 
-// siteList is the census's sites, each once by its identity (siteID), with the review of each.
 type siteList struct {
 	sites   []site
 	reviews []review
 	index   map[string]int
 }
 
-// add is st's place in l, where it is added, reviewed as r, if l holds no such site.
 func (l *siteList) add(st site, r review) int {
 	id := siteID(st)
 	if at, held := l.index[id]; held {
@@ -913,11 +738,6 @@ func (l *siteList) add(st site, r review) int {
 	return l.index[id]
 }
 
-// cutReads reads a route that reads at a cut: each of its sites of a shadowed table, but a
-// conflict's (an INSERT, which asof.Bind refuses at a cut), is read again as that table's shadow
-// (read, shadowSites), and the sites the shadow reads are the route's too. derived holds them by
-// the site they are read for, shadowsAt the shadowed tables at each position, and tables the
-// tables their shadows read there.
 type cutReads struct {
 	list      *siteList
 	shadowed  map[string]bool
@@ -935,7 +755,6 @@ func newCutReads(list *siteList, read func(site) ([]site, string, error)) *cutRe
 	return r
 }
 
-// expand is ids, places of the list's sites, with the places of what each reads at a cut.
 func (r *cutReads) expand(ids []int) ([]int, error) {
 	out := slices.Clone(ids)
 	for _, from := range ids {
@@ -962,11 +781,6 @@ func (r *cutReads) expand(ids []int) ([]int, error) {
 	return slices.Compact(out), nil
 }
 
-// completeRoutes completes routes, each route's site places by name: a route that reads at a cut
-// (atCut) holds what its reads read there (expand), and a route that serves other routes through a
-// mux (members, by the route; routeMuxes) holds each member's reads, at the present and, for a
-// member that reads at a cut, there too. It is how many routes read at a cut, and fails naming a
-// member that routes does not hold.
 func (r *cutReads) completeRoutes(routes map[string][]int, atCut map[string]bool, members map[string][]string) (int, error) {
 	readAtCut := 0
 	for _, name := range slices.Sorted(maps.Keys(routes)) {
@@ -1004,20 +818,6 @@ func (r *cutReads) completeRoutes(routes map[string][]int, atCut map[string]bool
 	return readAtCut, nil
 }
 
-// routeMuxes is, for each field of api's server that holds a mux of other routes, the routes it
-// serves ("<method> <pattern>"), of names, the routes the census holds. A function of api that uses
-// the server's routeLayers or routeHandler builds such a mux, but routeHandler itself and the
-// router: a mount of routeHandler in a mux the function's caller gives it, of each row of a range
-// over the server's route table (routes), called in the range or given to a variable the function
-// writes nowhere else (writes), that stands in the function's body, the mount a statement of the
-// range's body that no condition holds and no statement before it can skip (routerMounts). A
-// builder ranges over one package variable that lists the routes it mounts, and its result is
-// stored in one field of the server. The router may also mount the row's handler, given to a
-// variable once, in a mux a local variable holds, stored in one field of the server, under a
-// condition on the row the census reads (rowFilter): that field serves each route of names the
-// condition admits. A route whose walk reads such a field serves those routes (readsField), each
-// through its own layers, so it reads what they read. It fails naming a builder or a mount it
-// cannot read so, and where api declares no server, or the server no routeLayers or routeHandler.
 func routeMuxes(api *packages.Package, names []string) (map[*types.Var][]string, error) {
 	out := map[*types.Var][]string{}
 	server, ok := api.Types.Scope().Lookup("server").(*types.TypeName)
@@ -1193,8 +993,6 @@ func routeMuxes(api *packages.Package, names []string) (map[*types.Var][]string,
 	return out, nil
 }
 
-// writes counts each variable body writes: assigns or declares with a value, steps, takes the
-// address of, or writes an element or a field of.
 func writes(info *types.Info, body ast.Node) map[types.Object]int {
 	out := map[types.Object]int{}
 	target := func(e ast.Expr) {
@@ -1248,22 +1046,12 @@ func writes(info *types.Info, body ast.Node) map[types.Object]int {
 	return out
 }
 
-// conditionalMount is a mount of the row of a range over the route table, in a mux a local variable
-// of the function holds (mux), under a condition on the row (cond) (routerMounts).
 type conditionalMount struct {
 	mux, row types.Object
 	cond     ast.Expr
 	at       token.Pos
 }
 
-// routerMounts is the routeHandler selector of each statement of body, a range's body over the
-// route table whose row is row, that mounts that row in a mux a parameter of the function holds
-// (params): a call on the parameter one argument of which is routeHandler(row), or a variable a
-// statement of body gives it once, standing as a statement of body itself, with no statement
-// before it that can leave the iteration (a break, a continue, a goto or a return), and none in
-// body that writes row, so it mounts every row; and each mount of that variable, in an if
-// statement of body alone, in a mux a local variable holds, under the if's condition. A variable
-// used otherwise mounts nothing the census reads.
 func routerMounts(info *types.Info, body []ast.Stmt, row types.Object, params, mounts map[types.Object]bool) ([]*ast.SelectorExpr, []conditionalMount) {
 	for _, stmt := range body {
 		if writes(info, stmt)[row] > 0 {
@@ -1284,8 +1072,6 @@ func routerMounts(info *types.Info, body []ast.Stmt, row types.Object, params, m
 	}
 	written := writes(info, &ast.BlockStmt{List: body})
 	bound := map[types.Object]*ast.SelectorExpr{}
-	// mountIn is the variable whose value a call statement mounts the row's handler on, the
-	// handler's selector, and the variable the handler is given to, nil where it is the call.
 	mountIn := func(stmt ast.Stmt) (types.Object, *ast.SelectorExpr, types.Object) {
 		es, ok := stmt.(*ast.ExprStmt)
 		if !ok {
@@ -1380,11 +1166,6 @@ func routerMounts(info *types.Info, body []ast.Stmt, row types.Object, params, m
 	return routers, conditional
 }
 
-// rowFilter is the condition cond on row, a row of the route table, as a test of a route's method
-// and pattern: conjunctions, disjunctions and negations of a comparison of the row's Method or
-// Pattern with a constant, and of a call, on one of them, of a function of api (funcs) that
-// answers a constant by a switch over its parameter's constant cases. It fails naming any other
-// condition.
 func rowFilter(info *types.Info, cond ast.Expr, row types.Object, funcs map[types.Object]*ast.FuncDecl) (func(method, pattern string) bool, error) {
 	field := func(e ast.Expr) (func(method, pattern string) string, bool) {
 		sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
@@ -1460,10 +1241,6 @@ func rowFilter(info *types.Info, cond ast.Expr, row types.Object, funcs map[type
 	return nil, unread
 }
 
-// switchAnswer is what fd, a function of one string parameter, answers for each value of it: the
-// constant its body returns, by a switch over the parameter whose cases are constants and whose
-// clauses each return a constant, and a constant return after the switch or a default clause. It
-// fails naming any other function.
 func switchAnswer(info *types.Info, fd *ast.FuncDecl) (func(string) bool, error) {
 	if fd == nil || fd.Body == nil || fd.Recv != nil || len(fd.Type.Params.List) != 1 || len(fd.Type.Params.List[0].Names) != 1 {
 		return nil, fmt.Errorf("a call of a function the census cannot read as a switch over its one parameter")
@@ -1540,11 +1317,6 @@ func switchAnswer(info *types.Info, fd *ast.FuncDecl) (func(string) bool, error)
 	}, nil
 }
 
-// walkRoute is each function a route reaches from roots, its handler, the functions its
-// declaration gives the route layers (routeColumnRoots, flows.attribute) or the route layers: each
-// successor (flows.successors) of one it reaches, but a function of another module
-// (routegraph.Walkable). It enters another route's handler as any function, so that handler's
-// reads are held on this route too, an over-read where the route names it and never runs it.
 func walkRoute(roots []*ssa.Function, successors func(*ssa.Function) []*ssa.Function) []*ssa.Function {
 	seen := map[*ssa.Function]bool{}
 	var order []*ssa.Function
@@ -1565,8 +1337,6 @@ func walkRoute(roots []*ssa.Function, successors func(*ssa.Function) []*ssa.Func
 	return order
 }
 
-// servedMuxes is each field of muxes (routeMuxes) a function of reached reads (readsField), by the
-// fields' names: a route whose walk is reached serves its routes through a mux of their layers.
 func servedMuxes(reached []*ssa.Function, muxes map[*types.Var][]string) []*types.Var {
 	var out []*types.Var
 	for _, field := range slices.SortedFunc(maps.Keys(muxes), func(a, b *types.Var) int { return strings.Compare(a.Name(), b.Name()) }) {
@@ -1577,13 +1347,6 @@ func servedMuxes(reached []*ssa.Function, muxes map[*types.Var][]string) []*type
 	return out
 }
 
-// routeReads is each route's sites ("<method> <path>", at each path it is mounted at), those
-// sitesOf gives the functions its walk (reach) reaches from its handler and from the functions its
-// declaration names beside it (extra, by route), and the routes each serves through each mux field
-// its walk reads (servedMuxes). A field of muxes no route reads that a function of program reads
-// serves no route, as only code outside every route's walk serves its routes: outside names each
-// such field and the functions that read it. It fails naming a route of extra no route is, and a
-// field of muxes no function of program reads, whose readers the census cannot see.
 func routeReads(routes []routegraph.Route, extra map[string][]*ssa.Function, muxes map[*types.Var][]string, program []*ssa.Function, reach func([]*ssa.Function) []*ssa.Function, sitesOf func([]*ssa.Function) []int) (map[string][]int, map[string][]string, []string, error) {
 	sites := map[string][]int{}
 	members := map[string][]string{}
@@ -1643,25 +1406,19 @@ func routeReads(routes []routegraph.Route, extra map[string][]*ssa.Function, mux
 	return sites, members, outside, nil
 }
 
-// routeNameRE is a route's name as a key of a map of api writes it: "<METHOD> <path>".
 var routeNameRE = regexp.MustCompile(`^[A-Z]+ /\S*$`)
 
-// declarations is what the route declarations of api give the route layers, for each route
-// ("<method> <path>"): the functions its declaration names (roots), those of its columns but its
-// handler (given), and the extent of each declaration and table entry with its routes (extents).
 type declarations struct {
 	roots   map[string][]*ssa.Function
 	given   map[string][]*ssa.Function
 	extents []extent
 }
 
-// extent is the source of one route declaration or table entry, and the routes it declares.
 type extent struct {
 	start, end token.Pos
 	routes     []string
 }
 
-// add makes fns roots of route, each once.
 func (d *declarations) add(route string, fns []*ssa.Function) {
 	for _, fn := range fns {
 		if !slices.Contains(d.roots[route], fn) {
@@ -1670,14 +1427,6 @@ func (d *declarations) add(route string, fns []*ssa.Function) {
 	}
 }
 
-// routeColumnRoots is, for each route ("<method> <path>") of held, the functions its declaration
-// names in each column (a routeDecl or routeRow literal of a route file, as routegraph.Routes reads
-// them), its handler among them, and in an entry of a map literal of api keyed by its name, as the
-// keyed tables of /api/v1 are (columnReader). The route layers call these columns, a keyed write's
-// replay, reread and refusal among them, so their reads are the route's; what a column holds
-// through a value the census does not name here, flows.attribute reads from the program. It fails
-// naming each column or entry that holds a function it cannot name, and each entry keyed by a route
-// held does not hold.
 func routeColumnRoots(prog *ssa.Program, api *packages.Package, held map[string]bool) (*declarations, error) {
 	c := newColumnReader(prog, api)
 	info := api.TypesInfo
@@ -1787,17 +1536,12 @@ func routeColumnRoots(prog *ssa.Program, api *packages.Package, held map[string]
 	return d, nil
 }
 
-// columnReader reads the functions an expression of api names (funcs).
 type columnReader struct {
-	prog *ssa.Program
-	info *types.Info
-	// callees is the static callee of each call of api's functions, by its Lparen, a generic
-	// function's instance among them.
+	prog    *ssa.Program
+	info    *types.Info
 	callees map[token.Pos]*ssa.Function
 	lits    map[*ast.FuncLit]*ssa.Function
-	// defs is each value a variable of api is given: its initializer and the right-hand side of
-	// each assignment to it alone.
-	defs map[types.Object][]ast.Expr
+	defs    map[types.Object][]ast.Expr
 }
 
 func newColumnReader(prog *ssa.Program, api *packages.Package) *columnReader {
@@ -1871,11 +1615,6 @@ func newColumnReader(prog *ssa.Program, api *packages.Package) *columnReader {
 	return c
 }
 
-// funcs is each function e names: a function or a method, as a value or a method expression; a
-// function literal; the function a call calls (callees), with those its arguments that hold a
-// function name; those the elements of a composite literal that hold a function name; and a
-// variable's, through each value it is given. nil names none. unread is each part of e that holds
-// a function the census cannot name: a field, a parameter, a call of a function value.
 func (c *columnReader) funcs(e ast.Expr, following map[types.Object]bool) (out []*ssa.Function, unread []ast.Expr) {
 	join := func(fns []*ssa.Function, u []ast.Expr) {
 		out = append(out, fns...)
@@ -1934,8 +1673,6 @@ func (c *columnReader) funcs(e ast.Expr, following map[types.Object]bool) (out [
 	return nil, []ast.Expr{e}
 }
 
-// object is the functions obj, the object e names, names: a function, or a variable through each
-// value it is given (funcs); nil names none.
 func (c *columnReader) object(e ast.Expr, obj types.Object, following map[types.Object]bool) (out []*ssa.Function, unread []ast.Expr) {
 	switch o := obj.(type) {
 	case *types.Nil:
@@ -1963,10 +1700,6 @@ func (c *columnReader) object(e ast.Expr, obj types.Object, following map[types.
 	return nil, []ast.Expr{e}
 }
 
-// holdsFunc reports whether a value of t holds a function: t is a function type, or a struct,
-// array, slice or map type one of whose fields, elements or keys holds one. A pointer or an
-// interface refers to a value elsewhere, which columnReader does not follow: flows.attribute reads
-// what a declaration stores through one.
 func holdsFunc(t types.Type) bool {
 	return holdsFuncIn(t, map[types.Type]bool{})
 }
@@ -1995,9 +1728,6 @@ func holdsFuncIn(t types.Type, seen map[types.Type]bool) bool {
 	return false
 }
 
-// handsFunc reports whether a value of t can hand code of another module a function: t carries
-// one (carriesFunc), an interface value among them, or t is a pointer to, or a slice, array,
-// channel, map or struct of, values that can.
 func handsFunc(t types.Type) bool {
 	return handsFuncIn(t, map[types.Type]bool{})
 }
@@ -2031,34 +1761,15 @@ func handsFuncIn(t types.Type, seen map[types.Type]bool) bool {
 	return false
 }
 
-// flows is where each function value of the program comes from, so that the walk enters every
-// function a call can run where the call names none (callees): the writers of each struct field,
-// element type, global and local variable that holds a function or an interface value, a store
-// through a pointer parameter at each address its function's calls pass among them, and the
-// module types each interface method can run on. A writer inside a route's declaration gives its
-// routes alone (attribute, perRoute). With complete, prog holds the server's whole program, its
-// main package and every package that one imports, built with the tags the harness builds the
-// server with, so a field, element type or global no code of prog writes is nil wherever the
-// program runs, as a hook only a test sets is; a store through an address the census cannot place
-// in a slot (unplaced) fails each read of a slot of its type instead.
 type flows struct {
-	prog     *ssa.Program
-	complete bool
-	position func(token.Pos) string
-	writers  []writer
-	bySlot   map[string][]int
-	byMethod map[string][]types.Type
-	impls    map[string][]*ssa.Function
-	perRoute map[ssa.Instruction]bool
-	// calls, closures, asValue, dynamic, ranges, stdlib, thirdlib and boxed are where a function's
-	// parameters and free variables come from: each call that names it (StaticCallee), each
-	// MakeClosure of it, whether the program also uses it as a value, each call through a value by
-	// its signature (signatureKey), each sync.Map Range it is handed to, each call of the standard
-	// library it is handed to (the call of a standard-library function, or the call that gave the
-	// function value it is handed to), each call of a third-party package it is handed to (handOn),
-	// and each value of a function type with methods the program converts to an interface, by its
-	// type, a receiver an invoke passes, foreignBoxed naming those of another module's types in
-	// order; invokes is every interface method call, and invokers each one a method runs for.
+	prog         *ssa.Program
+	complete     bool
+	position     func(token.Pos) string
+	writers      []writer
+	bySlot       map[string][]int
+	byMethod     map[string][]types.Type
+	impls        map[string][]*ssa.Function
+	perRoute     map[ssa.Instruction]bool
 	calls        map[*ssa.Function][]*ssa.CallCommon
 	closures     map[*ssa.Function][]*ssa.MakeClosure
 	asValue      map[*ssa.Function]bool
@@ -2068,105 +1779,67 @@ type flows struct {
 	thirdlib     map[*ssa.Function][]thirdCall
 	boxed        map[string][]ssa.Value
 	foreignBoxed []string
-	// handed is, for each third-party package (thirdParty), each value that can carry a function
-	// (handsFunc), or whose methods its code can call, the program hands it: an argument of a call
-	// of its function, of a function it returns or of an invoke of its interface, a receiver among
-	// them, or a value stored into a field of its type, whose type's slots hold what the program
-	// stores into it. global is those it hands the package's own state, not a value's: an argument
-	// of a call of a function that is no method, of a function such a call returns, and a value
-	// stored into a field of a global of the package; held is, for each interface the package
-	// declares, the arguments of the program's invokes of it. exchanged is each type of the values
-	// that can carry a function that a function of the package that is no method takes or gives
-	// (fillers).
-	handed    map[string][]handedValue
-	global    map[string][]handedValue
-	held      map[string][]handedValue
-	exchanged map[string][]types.Type
-	filled    map[string][]string
-	// standard is each call of a standard-library function that hands it a function, third each
-	// call of a third-party package that hands it one, and through each call through a value that
-	// hands it a value that can carry one (handOn).
-	standard []*ssa.CallCommon
-	third    []*ssa.CallCommon
-	through  []*ssa.CallCommon
-	invokes  []*ssa.CallCommon
-	invokers map[*ssa.Function][]*ssa.CallCommon
-	unplaced []unplacedStore
-	// memo is each value's resolution; active the depth of each one still resolving, partial what
-	// it has resolved so far, and lowest the least depth of an active resolution one has read since
-	// it began (resolve).
-	memo    map[resolveKey]valueFuncs
-	active  map[resolveKey]int
-	partial map[resolveKey]valueFuncs
-	depth   int
-	lowest  int
-	// unresolved is each call site the walk met whose functions the census cannot account for,
-	// with why.
-	unresolved map[string][]string
-	// functions is each module function of prog the index visits, every function a walk can reach.
-	functions []*ssa.Function
+	handed       map[string][]handedValue
+	global       map[string][]handedValue
+	held         map[string][]handedValue
+	exchanged    map[string][]types.Type
+	filled       map[string][]string
+	standard     []*ssa.CallCommon
+	third        []*ssa.CallCommon
+	through      []*ssa.CallCommon
+	invokes      []*ssa.CallCommon
+	invokers     map[*ssa.Function][]*ssa.CallCommon
+	unplaced     []unplacedStore
+	memo         map[resolveKey]valueFuncs
+	active       map[resolveKey]int
+	partial      map[resolveKey]valueFuncs
+	depth        int
+	lowest       int
+	unresolved   map[string][]string
+	functions    []*ssa.Function
 }
 
-// resolveKey is one resolution: of v, leaving out the writers that give their routes alone (skip),
-// as a value a store writes (stored), without what a closure's bindings can be (bare), or as what
-// a value handed to a third-party package can carry (inside); or, where global is set, of each
-// function the program hands the third-party package global's own state (globalFuncs).
 type resolveKey struct {
 	v                          ssa.Value
 	skip, stored, bare, inside bool
 	global                     string
 }
 
-// thirdCall is a call of a third-party package's code a function is handed to: the call, the
-// package, and whether the call is of a function that is no method (thirdPartyCall).
 type thirdCall struct {
 	call   *ssa.CallCommon
 	pkg    string
 	global bool
 }
 
-// unplacedStore is a store the census cannot place in a slot: of a value of typ through an address,
-// or into a sync/atomic or sync.Map value (holder, its slot's prefix).
 type unplacedStore struct {
 	at     string
 	typ    types.Type
 	holder string
 }
 
-// writer is one instruction that stores value into slot.
 type writer struct {
 	slot  string
 	instr ssa.Instruction
 	value ssa.Value
 }
 
-// handedValue is a value the program hands a third-party package, and where; methods is set where
-// the package's code can call the value's methods, as a type parameter's constraint names them.
 type handedValue struct {
 	v       ssa.Value
 	at      token.Pos
 	methods bool
 }
 
-// valueFuncs is the functions a value can be, why the census cannot name the rest, and each call
-// of another module's function, one with no body, whose result it can be (made).
 type valueFuncs struct {
 	fns  []*ssa.Function
 	why  []string
 	made []madeCall
 }
 
-// madeCall is a call of a function with no body, and that function.
 type madeCall struct {
 	call   *ssa.CallCommon
 	callee *ssa.Function
 }
 
-// newFlows indexes every function of the module in prog: each package member, each method of a
-// module type and of each instance of a generic one that the program converts to an interface, and
-// each function one of them calls, names or declares. A store through an address other than a
-// field, an element, a global or a local variable is placed once every writer is indexed (placed),
-// and so is each function another module's code is handed through a value (handOn).
 func newFlows(prog *ssa.Program, complete bool, position func(token.Pos) string) *flows {
 	f := &flows{
 		prog: prog, complete: complete, position: position, bySlot: map[string][]int{}, byMethod: map[string][]types.Type{},
@@ -2300,14 +1973,6 @@ func newFlows(prog *ssa.Program, complete bool, position func(token.Pos) string)
 	return f
 }
 
-// handOn records each function another module's code is handed, once every writer is indexed: for
-// each call of a standard-library function (standard) or of a third-party package's code (third),
-// each function of the argument's type an argument can be; for each call through a value a call of
-// another module's function of the value's type gave (through), each function of the argument's
-// type an argument can be, and, where that function is a third-party package's, each value an
-// argument is, as one handed to the package, and to its own state where that function is no
-// method. What it records widens what the census resolves, so it records again, from no
-// resolution, until nothing grows, and the walk resolves afresh.
 func (f *flows) handOn() {
 	for grew := true; grew; {
 		grew = false
@@ -2384,8 +2049,6 @@ func (f *flows) handOn() {
 	f.memo = map[resolveKey]valueFuncs{}
 }
 
-// gives reports whether a result of the call c is of a function type with t's underlying type,
-// so that a value of type t can be what c returns.
 func gives(c *ssa.CallCommon, t types.Type) bool {
 	results := c.Signature().Results()
 	for i := range results.Len() {
@@ -2396,10 +2059,6 @@ func gives(c *ssa.CallCommon, t types.Type) bool {
 	return false
 }
 
-// serverPackages is, where complete and prog holds the Dispatch command (serverPath), the path of
-// that package and of each package it imports, and they in turn: the server's program, outside
-// which no code runs in it, so no other package's type is a value it holds; nil, every package,
-// where prog does not hold the command.
 func serverPackages(prog *ssa.Program, complete bool) map[string]bool {
 	main := prog.ImportedPackage(serverPath)
 	if !complete || main == nil {
@@ -2419,16 +2078,6 @@ func serverPackages(prog *ssa.Program, complete bool) map[string]bool {
 	return out
 }
 
-// uses records where instr uses each function it calls or names, and visits each: a call that
-// names it, a MakeClosure of it, a sync.Map Range it is handed to, and any other use as a value;
-// each call through a value, each call of the standard library or of a third-party package that
-// hands it a function, each value of a function type with methods it converts to an interface,
-// and each value it hands a third-party package that can carry a function (handsFunc) or whose
-// methods the package's code can call (constrained): an argument of a call of its function or of
-// an invoke of its interface, or a value stored into a field of its type; the package's own state
-// among them where the function is no method or the field is a global's (global), and the
-// interface's where it is an invoke (held); and the types of the values a function of such a
-// package that is no method takes or gives (exchange).
 func (f *flows) uses(instr ssa.Instruction, visit func(*ssa.Function)) {
 	hand := func(pkg string, at token.Pos, callee *ssa.Function, to []map[string][]handedValue, key string, vs ...ssa.Value) {
 		if pkg == "" {
@@ -2540,14 +2189,11 @@ func (f *flows) uses(instr ssa.Instruction, visit func(*ssa.Function)) {
 	}
 }
 
-// rangeArgument reports whether op is the function c hands a sync.Map's Range.
 func rangeArgument(c *ssa.CallCommon, op *ssa.Value) bool {
 	holder, name := heldMethod(c)
 	return holder == "syncmap" && name == "Range" && len(c.Args) == 2 && op == &c.Args[1]
 }
 
-// constrained reports whether argument i of a call of fn is of a type parameter of the generic
-// function fn instantiates whose constraint names methods, which fn's code can call on the value.
 func constrained(fn *ssa.Function, i int) bool {
 	o := fn.Origin()
 	if o == nil {
@@ -2567,8 +2213,6 @@ func constrained(fn *ssa.Function, i int) bool {
 	return ok && iface.NumMethods() > 0
 }
 
-// exchange records the type of each parameter and result of sig, a function of the third-party
-// package pkg the program calls, whose values can carry a function (fillers).
 func (f *flows) exchange(pkg string, sig *types.Signature) {
 	if pkg == "" {
 		return
@@ -2583,9 +2227,6 @@ func (f *flows) exchange(pkg string, sig *types.Signature) {
 	}
 }
 
-// fillers is each third-party package the program exchanges a value with whose type holds a list
-// of elements of type elem (holdsElems): that package's code can fill such a list with what the
-// program hands it.
 func (f *flows) fillers(elem types.Type) []string {
 	key := types.TypeString(elem, nil)
 	if out, ok := f.filled[key]; ok {
@@ -2601,8 +2242,6 @@ func (f *flows) fillers(elem types.Type) []string {
 	return out
 }
 
-// holdsElems reports whether a value of t holds a map, slice, array or channel of elements of type
-// elem: t is one, or a pointer to, a list of, or a struct with an exported field that holds, one.
 func holdsElems(t, elem types.Type, seen map[types.Type]bool) bool {
 	if seen[t] {
 		return false
@@ -2624,8 +2263,6 @@ func holdsElems(t, elem types.Type, seen map[types.Type]bool) bool {
 	return false
 }
 
-// simpleAddress reports whether a is a field, an element, a global or a local variable, which
-// index places in a slot at once.
 func simpleAddress(a ssa.Value) bool {
 	switch a.(type) {
 	case *ssa.FieldAddr, *ssa.IndexAddr, *ssa.Global, *ssa.Alloc:
@@ -2634,10 +2271,6 @@ func simpleAddress(a ssa.Value) bool {
 	return false
 }
 
-// placed is each slot the address a can name: a field, an element, a global or a local variable,
-// each one an edge of a phi names, each one the program's calls pass for a parameter (arguments),
-// each one a closure binds for a free variable, and each one a pointer a load reads is stored as
-// (writers); ok is false where some address is one the census cannot place.
 func (f *flows) placed(a ssa.Value, seen map[ssa.Value]bool) (slots []string, ok bool) {
 	if seen[a] {
 		return nil, true
@@ -2691,13 +2324,6 @@ func (f *flows) placed(a ssa.Value, seen map[ssa.Value]bool) (slots []string, ok
 	return nil, false
 }
 
-// ownElements is each value the program stores into an element of the list v, where v is the
-// slice of a local array, as a variadic call's list or a literal is, a nil list, as a variadic
-// call's with no argument in the list is, which holds none, or a parameter each call of whose
-// function passes such a list (arguments): the array is used for nothing but stores into its
-// elements, loads of them and that one slice, and the list itself only for loads of its elements
-// and calls that write none (onlyRead), so nothing else can be an element. ok is false for any
-// other list, whose elements are read by their type (typed).
 func (f *flows) ownElements(v ssa.Value, seen map[ssa.Value]bool) (elems []ssa.Value, ok bool) {
 	if seen[v] {
 		return nil, true
@@ -2755,10 +2381,6 @@ func (f *flows) ownElements(v ssa.Value, seen map[ssa.Value]bool) (elems []ssa.V
 	return nil, false
 }
 
-// onlyRead reports whether every use of the list v reads its elements and writes none: a load of
-// an element, len or cap, a call of another module's code, which holds no module function it was
-// not handed, and a call of each module function it can run whose parameter it is passed as is
-// itself only read.
 func (f *flows) onlyRead(v ssa.Value, seen map[ssa.Value]bool) bool {
 	if seen[v] {
 		return true
@@ -2805,12 +2427,6 @@ func (f *flows) onlyRead(v ssa.Value, seen map[ssa.Value]bool) bool {
 	return true
 }
 
-// index records instr as a writer where it stores a function, an interface value, the address of
-// a variable that holds one, or the address of a value heldMethod reads (holderAddress) into a
-// field, an element, a key of a map, a global or a local variable, a channel's element a send or a
-// select's send writes among them. newFlows places the rest once it has indexed these: a store
-// through any other address, into a sync/atomic Pointer or Value or a sync.Map, or as a context's
-// value (context.WithValue) under its key's type.
 func (f *flows) index(instr ssa.Instruction) {
 	switch v := instr.(type) {
 	case *ssa.Store:
@@ -2849,14 +2465,10 @@ func (f *flows) index(instr ssa.Instruction) {
 	}
 }
 
-// writable reports whether a store of v is one index records: v can be a function, an interface
-// value, the address of a variable that holds an interface value, or the address of a value
-// heldMethod reads.
 func writable(v ssa.Value) bool {
 	return carriesFunc(v.Type()) || addressOfInterface(v.Type()) || holderAddress(v.Type())
 }
 
-// addressOfInterface reports whether t is a pointer to an interface type.
 func addressOfInterface(t types.Type) bool {
 	_, ok := t.Underlying().(*types.Pointer)
 	return ok && types.IsInterface(pointee(t))
@@ -2867,9 +2479,6 @@ func (f *flows) add(slot string, instr ssa.Instruction, value ssa.Value) {
 	f.writers = append(f.writers, writer{slot, instr, value})
 }
 
-// heldMethod is the method c calls of a sync/atomic Pointer or Value ("atomic") or of a sync.Map
-// ("syncmap"), and its name: what Store, Swap and CompareAndSwap give, and LoadOrStore too, Load
-// and Swap return, and LoadOrStore, LoadAndDelete and Range give back; "" for any other call.
 func heldMethod(c *ssa.CallCommon) (holder, name string) {
 	callee := c.StaticCallee()
 	if callee == nil || len(c.Args) == 0 || callee.Signature.Recv() == nil {
@@ -2885,8 +2494,6 @@ func heldMethod(c *ssa.CallCommon) (holder, name string) {
 	return holder, name
 }
 
-// holderOf is "atomic" where t is a sync/atomic Pointer or Value, "syncmap" where it is a
-// sync.Map, and "" otherwise.
 func holderOf(t types.Type) string {
 	named, ok := types.Unalias(t).(*types.Named)
 	if !ok || named.Obj().Pkg() == nil {
@@ -2901,15 +2508,11 @@ func holderOf(t types.Type) string {
 	return ""
 }
 
-// holderAddress reports whether t is a pointer to a value heldMethod reads, which a variable that
-// holds it gives a call of one of its methods (heldSlots, placed).
 func holderAddress(t types.Type) bool {
 	_, ok := t.Underlying().(*types.Pointer)
 	return ok && holderOf(pointee(t)) != ""
 }
 
-// heldStore is the value c stores into the value whose method it calls (heldMethod), and its
-// holder; nil where c stores nothing.
 func heldStore(c *ssa.CallCommon) (ssa.Value, string) {
 	switch holder, name := heldMethod(c); {
 	case holder == "atomic" && (name == "Store" || name == "Swap" || name == "CompareAndSwap"),
@@ -2919,9 +2522,6 @@ func heldStore(c *ssa.CallCommon) (ssa.Value, string) {
 	return nil, ""
 }
 
-// heldSlots is the slot of each value whose method c calls (heldMethod) can be, by the field,
-// global or variable that holds it (placed), after holder; ok is false where the census cannot
-// place one.
 func (f *flows) heldSlots(holder string, c *ssa.CallCommon) (slots []string, ok bool) {
 	placed, ok := f.placed(c.Args[0], map[ssa.Value]bool{})
 	for _, slot := range placed {
@@ -2930,8 +2530,6 @@ func (f *flows) heldSlots(holder string, c *ssa.CallCommon) (slots []string, ok 
 	return slots, ok
 }
 
-// isFunc reports whether fn is a function of package pkg named one of names, or an instance of
-// one.
 func isFunc(fn *ssa.Function, pkg string, names ...string) bool {
 	if fn == nil || fn.Signature.Recv() != nil {
 		return false
@@ -2943,26 +2541,16 @@ func isFunc(fn *ssa.Function, pkg string, names ...string) bool {
 	return obj != nil && obj.Pkg() != nil && obj.Pkg().Path() == pkg && slices.Contains(names, obj.Name())
 }
 
-// inStandardLibrary reports whether fn is a function of the standard library, whose function
-// result runs its own code and calls a module function only where the module handed it one, each
-// entered where it was handed: a context's cancel function starts what context.AfterFunc was
-// handed, and an iterator (strings.SplitSeq, maps.Keys) calls the body a range over it hands it.
 func inStandardLibrary(fn *ssa.Function) bool {
 	path := packagePath(fn)
 	first, _, _ := strings.Cut(path, "/")
 	return path != "" && !strings.Contains(first, ".")
 }
 
-// thirdParty is the path of fn's package where it is neither the module's nor the standard
-// library's (thirdPartyPath), and "" otherwise. Such a package's code, in a call of its function
-// and in a function it returns, runs its own code and what the program hands that package
-// (handed).
 func thirdParty(fn *ssa.Function) string {
 	return thirdPartyPath(packagePath(fn))
 }
 
-// thirdPartyPath is path where it is a package neither of the module nor of the standard library,
-// and "" otherwise.
 func thirdPartyPath(path string) string {
 	if first, _, _ := strings.Cut(path, "/"); !strings.Contains(first, ".") || strings.HasPrefix(path, routegraph.ModulePath) {
 		return ""
@@ -2970,7 +2558,6 @@ func thirdPartyPath(path string) string {
 	return path
 }
 
-// packagePath is the path of the package that declares fn, or of the function it instantiates.
 func packagePath(fn *ssa.Function) string {
 	if o := fn.Origin(); o != nil {
 		fn = o
@@ -2981,16 +2568,12 @@ func packagePath(fn *ssa.Function) string {
 	return ""
 }
 
-// isContextValue reports whether c invokes a context.Context's Value.
 func isContextValue(c *ssa.CallCommon) bool {
 	named, ok := types.Unalias(c.Value.Type()).(*types.Named)
 	return c.IsInvoke() && c.Method.Name() == "Value" && ok && named.Obj().Pkg() != nil &&
 		named.Obj().Pkg().Path() == "context" && named.Obj().Name() == "Context"
 }
 
-// contextKeys is the slot of the context values stored under each type key can have: the type of
-// a value converted to the interface, through each value the program's calls pass for a parameter
-// (arguments) and each edge of a phi; ok is false where the census cannot type one.
 func (f *flows) contextKeys(key ssa.Value) (slots []string, ok bool) {
 	ok = true
 	seen := map[ssa.Value]bool{}
@@ -3023,18 +2606,11 @@ func (f *flows) contextKeys(key ssa.Value) (slots []string, ok bool) {
 	return slots, ok
 }
 
-// declaredInModule reports whether t is a type the module declares.
 func declaredInModule(t types.Type) bool {
 	named, ok := types.Unalias(t).(*types.Named)
 	return ok && named.Obj().Pkg() != nil && strings.HasPrefix(named.Obj().Pkg().Path(), routegraph.ModulePath)
 }
 
-// arguments is each value the program's calls pass for p: at each call that names p's function,
-// at each invoke of an interface method that function implements (invokersOf), the receiver of
-// such an invoke being each value of its function type the program converts to an interface
-// (boxed), and, where the program also uses the function as a value, at each call through a value
-// of its signature (dynamic). Another module's code calls a function only where the module handed
-// it one, and passes it what passed reads.
 func (f *flows) arguments(p *ssa.Parameter) []ssa.Value {
 	fn := p.Parent()
 	i := slices.Index(fn.Params, p)
@@ -3063,14 +2639,11 @@ func (f *flows) arguments(p *ssa.Parameter) []ssa.Value {
 	return args
 }
 
-// isReceiver reports whether p is its method's receiver, which an invoke passes as the value its
-// interface holds.
 func isReceiver(p *ssa.Parameter) bool {
 	fn := p.Parent()
 	return fn.Signature.Recv() != nil && len(fn.Params) > 0 && fn.Params[0] == p
 }
 
-// signatureKey is a function type's parameter and result types, whatever its parameters' names.
 func signatureKey(sig *types.Signature) string {
 	var b strings.Builder
 	for _, tuple := range []*types.Tuple{sig.Params(), sig.Results()} {
@@ -3085,7 +2658,6 @@ func signatureKey(sig *types.Signature) string {
 	return b.String()
 }
 
-// invokersOf is each invoke of an interface method that runs fn (implementations).
 func (f *flows) invokersOf(fn *ssa.Function) []*ssa.CallCommon {
 	if out, ok := f.invokers[fn]; ok {
 		return out
@@ -3100,8 +2672,6 @@ func (f *flows) invokersOf(fn *ssa.Function) []*ssa.CallCommon {
 	return out
 }
 
-// carriesFunc reports whether a value of t can be a function the program calls: t is a function
-// type, a pointer to one, or an interface, which a type assertion can turn back into one.
 func carriesFunc(t types.Type) bool {
 	switch u := t.Underlying().(type) {
 	case *types.Signature, *types.Interface:
@@ -3124,8 +2694,6 @@ func fieldSlot(structType types.Type, field int) string {
 	return "field " + types.TypeString(structType, nil) + "#" + strconv.Itoa(field)
 }
 
-// elemSlot is the slot of every element of every map, slice, array or channel whose elements are of
-// the element type of container.
 func elemSlot(container types.Type) string {
 	if elem := elemType(container); elem != nil {
 		return "elem " + types.TypeString(elem, nil)
@@ -3133,13 +2701,10 @@ func elemSlot(container types.Type) string {
 	return ""
 }
 
-// keySlot is the slot of every key of every map whose keys are of the key type of m.
 func keySlot(m types.Type) string {
 	return "key " + types.TypeString(pointee(m).Underlying().(*types.Map).Key(), nil)
 }
 
-// elemType is the type of the elements of container, a map, a slice, an array, a pointer to one
-// or a channel; nil for any other type.
 func elemType(container types.Type) types.Type {
 	switch u := pointee(container).Underlying().(type) {
 	case *types.Map:
@@ -3162,10 +2727,6 @@ func allocSlot(a *ssa.Alloc) string {
 	return fmt.Sprintf("alloc %p", a)
 }
 
-// isShadowDefinition reports whether field i of structType is the Definition of asof's shadow:
-// the function that writes the statement the store binds in front of a statement at a cut
-// (asof.Bind). The census writes that statement itself for each route that reads at a cut and
-// classifies it (shadowSites), so a call through the field runs nothing the walk must enter.
 func isShadowDefinition(structType types.Type, i int) bool {
 	named, ok := types.Unalias(structType).(*types.Named)
 	st, isStruct := structType.Underlying().(*types.Struct)
@@ -3173,18 +2734,10 @@ func isShadowDefinition(structType types.Type, i int) bool {
 		named.Obj().Pkg().Path() == modulePath+"/internal/dispatch/asof" && st.Field(i).Name() == "Definition"
 }
 
-// owned reports whether a slot of type t in a type of pkg is the module's own and holds a
-// function: no package of another module writes it, so in a program the census does not hold
-// whole (complete), a slot no code of the program writes is one it cannot account for. A slot of
-// an interface type holds a function only through a type assertion, and one of another module's
-// type is that module's to write.
 func owned(pkg *types.Package, t types.Type) bool {
 	return (pkg == nil || strings.HasPrefix(pkg.Path(), routegraph.ModulePath)) && passes(t)
 }
 
-// addressTaken reports whether code other than a load, a store into it and a closure that binds
-// it uses the variable a, which can then be written through its address where the census does
-// not index the write.
 func addressTaken(a *ssa.Alloc) bool {
 	return slices.ContainsFunc(*a.Referrers(), func(r ssa.Instruction) bool {
 		switch r := r.(type) {
@@ -3197,7 +2750,6 @@ func addressTaken(a *ssa.Alloc) bool {
 	})
 }
 
-// slotName names a slot to a reader of the census's failure.
 func slotName(slot string) string {
 	if strings.HasPrefix(slot, "alloc ") {
 		return "a local variable"
@@ -3205,12 +2757,6 @@ func slotName(slot string) string {
 	return slot
 }
 
-// attribute makes the functions each writer inside a route's declaration stores (extents) roots of
-// that declaration's routes, whatever the route layers then call them through, and so does a writer
-// of the same slot in a function the declaration's own columns reach (given, reach): such a writer
-// gives its routes alone, so a call the walk resolves leaves it out (perRoute). A writer in a
-// function literal of the declaration runs when that function does, so it is the program's. It
-// fails naming a writer whose functions the census cannot account for.
 func (f *flows) attribute(d *declarations, reach func([]*ssa.Function) []*ssa.Function) error {
 	extents := slices.Clone(d.extents)
 	slices.SortFunc(extents, func(a, b extent) int { return cmp.Compare(a.start, b.start) })
@@ -3268,9 +2814,6 @@ func (f *flows) attribute(d *declarations, reach func([]*ssa.Function) []*ssa.Fu
 	return nil
 }
 
-// callees is each function c can run: the function it names, each module method an interface
-// method it invokes runs on (implementations), or each function the value it calls can be
-// (resolve), with why the census cannot name the rest.
 func (f *flows) callees(c *ssa.CallCommon) ([]*ssa.Function, []string) {
 	if callee := c.StaticCallee(); callee != nil {
 		return []*ssa.Function{callee}, nil
@@ -3284,14 +2827,10 @@ func (f *flows) callees(c *ssa.CallCommon) ([]*ssa.Function, []string) {
 	return f.resolve(c.Value, true, false)
 }
 
-// implementations is the method each module type, or instance of a generic one, that implements
-// the interface c invokes runs for c's method, whoever declares the interface.
 func (f *flows) implementations(c *ssa.CallCommon) []*ssa.Function {
 	return f.implementers(c.Value.Type(), c.Method)
 }
 
-// implementers is the method each module type, or instance of a generic one, that implements the
-// interface iface runs for method.
 func (f *flows) implementers(iface types.Type, method *types.Func) []*ssa.Function {
 	key := types.TypeString(iface, nil) + "." + method.Name()
 	if fns, ok := f.impls[key]; ok {
@@ -3313,46 +2852,16 @@ func (f *flows) implementers(iface types.Type, method *types.Func) []*ssa.Functi
 	return out
 }
 
-// resolve is each function v can be: a function or closure it is, and each one stored into a
-// field, element type, global or local variable it is loaded from, returned by a call it is the
-// result of, converted to or from an interface, or given by a range over a map or a select's
-// receive (an element of the map or the channel); skip leaves out the writers that give their
-// routes alone (perRoute). A parameter or a free variable the code calls or passes on adds none,
-// as it is resolved where it is passed or bound (successors); one a store writes (stored, and
-// each writer's value) or an interface holds, a free variable that holds an interface, and a
-// method's receiver, is each value the program's calls pass for it (arguments) or its closures
-// bind, and a closure a store writes is also each function its bindings can be. A parameter of a
-// function the program hands the standard library is also each element of each slice, array, map
-// or channel that call is handed, as an iterator's yield takes one, and one of a function the
-// program hands a third-party package's call what that call's receiver and arguments carry and,
-// where it calls a function that is no method, what the program hands the package's own state
-// (passed). A function a call of a standard-library function returns (inStandardLibrary) is each
-// function the call hands it, as sync.OnceFunc's, OnceValue's and OnceValues's is, and that
-// library's own code; one a third-party package's function returns (thirdParty) is that package's
-// own code and each function any value the program hands the package can carry (handed, inside),
-// and one a field of the package's type or a list it can fill (fillers) holds is what the program
-// hands the package's own state. A context's Value is each value context.WithValue stores under
-// its key's type, and a sync.Map's what its stores give. why names each slot no code of the
-// program writes, each store into a slot of its type the census cannot place, and each value it
-// cannot trace: any other function another module's function gives, a parameter the standard
-// library passes from no list it was handed, a field of a standard-library type only that library
-// writes, a value handed to a third-party package that the census cannot follow, and any
-// interface another module's code gives, among them.
 func (f *flows) resolve(v ssa.Value, skip, stored bool) ([]*ssa.Function, []string) {
 	r := f.resolution(resolveKey{v: v, skip: skip, stored: stored})
 	return r.fns, r.why
 }
 
-// globalFuncs is each function the third-party package pkg's own state can run of the module's:
-// each one a value the program hands that state can carry (global, inside), with why the census
-// cannot name the rest; skip as for resolve.
 func (f *flows) globalFuncs(pkg string, skip bool) ([]*ssa.Function, []string) {
 	r := f.resolution(resolveKey{skip: skip, global: pkg})
 	return r.fns, r.why
 }
 
-// resolution is the resolution key names (values). One it re-enters while still resolving it
-// reads what it has so far, and it resolves again until that stops growing.
 func (f *flows) resolution(key resolveKey) valueFuncs {
 	if r, ok := f.memo[key]; ok {
 		return r
@@ -3387,10 +2896,6 @@ func (f *flows) resolution(key resolveKey) valueFuncs {
 	return r
 }
 
-// addressOf keys the resolution of a value as an address in values' seen, apart from its
-// resolution as a value, writtenValue its resolution as a value a store writes, insideOf the
-// reading of the functions a value handed to a third-party package can carry, and typedOf that of
-// the slots of a type, by its name.
 type (
 	addressOf    struct{ ssa.Value }
 	writtenValue struct{ ssa.Value }
@@ -3398,7 +2903,6 @@ type (
 	typedOf      struct{ string }
 )
 
-// values is one pass of resolution over key.
 func (f *flows) values(key resolveKey) valueFuncs {
 	skip, bare := key.skip, key.bare
 	var r valueFuncs
@@ -3408,24 +2912,8 @@ func (f *flows) values(key resolveKey) valueFuncs {
 		written = 1
 	}
 	var value, address func(ssa.Value)
-	// inside is each function a value handed to a third-party package can carry: a function it is;
-	// for a module type's value an interface holds, each of its methods and what the value holds;
-	// for any other value of an interface with methods, each module method it can run
-	// (implemented); for any other empty interface value, what the conversion, parameter, free
-	// variable, call, holder or slot that gives it gives, why naming any other; for a pointer
-	// to a variable that holds a function or an interface value, what that variable holds (placed);
-	// for a list the program builds and only reads, what it stores into that list (ownElements);
-	// and for any other value, what its type's slots hold (typed).
 	var inside func(ssa.Value, token.Pos)
-	// typed is each function a value of a type can hold, through the slots the program writes into:
-	// each field of a struct the module can write, each element of a slice, array, map or channel,
-	// each key of a map, what a pointer points to, and, for a pointer to an interface variable, what
-	// each variable the program stores such a pointer as holds; why names a pointer to such a
-	// pointer, whose variable the census cannot name.
 	var typed func(types.Type, token.Pos)
-	// A value the census cannot trace fails it where the value is a function, or an interface, whose
-	// functions the census resolves where a type assertion asks for one or where the program hands
-	// it to a third-party package.
 	untraced := func(why string, t types.Type) {
 		if passes(t) || types.IsInterface(t) {
 			r.why = append(r.why, why)
@@ -3455,8 +2943,6 @@ func (f *flows) values(key resolveKey) valueFuncs {
 			if skip && f.perRoute[w.instr] {
 				continue
 			}
-			// A function's store into its own local variable, a parameter a closure captures among
-			// them, holds a value of that call, which the walk resolves where the call is made.
 			if store, ok := w.instr.(*ssa.Store); ok {
 				if _, local := store.Addr.(*ssa.Alloc); local {
 					value(w.value)
@@ -3476,8 +2962,6 @@ func (f *flows) values(key resolveKey) valueFuncs {
 		}
 		slots(keys, false)
 	}
-	// methods is each method of a value of the module type t, or a pointer to one, which another
-	// module's code can call once it holds the value.
 	methods := func(t types.Type) {
 		if !declaredInModule(pointee(t)) {
 			return
@@ -3487,10 +2971,6 @@ func (f *flows) values(key resolveKey) valueFuncs {
 			value(f.prog.MethodValue(set.At(i)))
 		}
 	}
-	// carried is each function the values hs a third-party package is handed can carry, each read
-	// for the functions it can carry (inside), and for its methods where the package's code can
-	// call them: handedTo of those the program hands the package pkg (handed), and globalTo of
-	// those it hands the package's own state (global).
 	carried := func(hs []handedValue) {
 		written++
 		for _, h := range hs {
@@ -3503,10 +2983,6 @@ func (f *flows) values(key resolveKey) valueFuncs {
 	}
 	handedTo := func(pkg string) { carried(f.handed[pkg]) }
 	globalTo := func(pkg string) { carried(f.global[pkg]) }
-	// callCarries is what the receiver and the arguments of the call c of a third-party package's
-	// code carry but the functions it is handed, which the walk enters at the call; madeBy is what
-	// a value such a call gives can carry: that, and, where it calls a function that is no method,
-	// what the program hands the package's own state.
 	callCarries := func(c *ssa.CallCommon, at token.Pos) {
 		written++
 		if c.IsInvoke() {
@@ -3525,10 +3001,6 @@ func (f *flows) values(key resolveKey) valueFuncs {
 			globalTo(pkg)
 		}
 	}
-	// field is what field i of structType holds: what the program writes there, and, for a type
-	// of a third-party package, what that package's own state can write, each function the program
-	// hands it; why names a field of a standard-library type no code of the program writes, which
-	// only that library's code fills.
 	field := func(structType types.Type, i int) {
 		st, ok := structType.Underlying().(*types.Struct)
 		if !ok || isShadowDefinition(structType, i) {
@@ -3549,9 +3021,6 @@ func (f *flows) values(key resolveKey) valueFuncs {
 			untraced(fmt.Sprintf("%s, a field of a standard-library type no code of the program writes, which only that library's code fills", key), st.Field(i).Type())
 		}
 	}
-	// elem is what an element of container holds: what the program writes into an element of its
-	// type, and what the own state of each third-party package that can fill such a list (fillers)
-	// is handed.
 	elem := func(container types.Type) {
 		key := elemSlot(container)
 		if key == "" {
@@ -3564,8 +3033,6 @@ func (f *flows) values(key resolveKey) valueFuncs {
 			globalTo(pkg)
 		}
 	}
-	// mapKey is what a key of the map m holds: what the program writes as a key of a map of its
-	// type.
 	mapKey := func(m types.Type) {
 		unplaced(pointee(m).Underlying().(*types.Map).Key(), "")
 		slots([]string{keySlot(m)}, false)
@@ -3587,13 +3054,6 @@ func (f *flows) values(key resolveKey) valueFuncs {
 			each(mc.Bindings[i])
 		}
 	}
-	// passed is each value another module's code passes for p, where the program hands p's
-	// function to it: for the standard library (stdlib), an element of each slice, array, map or
-	// channel that call of the standard library is handed, a key of each map among them, as an
-	// iterator's yield and a sort's comparison take theirs, while an iterator it is handed takes
-	// the library's own yield; for a call of a third-party package's code (thirdlib), what that
-	// call's receiver and arguments carry, and, where it calls a function that is no method, what
-	// the program hands the package's own state.
 	passed := func(p *ssa.Parameter) {
 		for _, c := range f.stdlib[p.Parent()] {
 			if isYield(p) {
@@ -3734,8 +3194,6 @@ func (f *flows) values(key resolveKey) valueFuncs {
 			}
 		case *ssa.MakeClosure:
 			value(v.Fn)
-			// A closure a store writes runs where the code that made it does not, so what its
-			// bindings can be is resolved with it.
 			if written > 0 && !bare {
 				for _, b := range v.Bindings {
 					if passes(b.Type()) {
@@ -3787,13 +3245,11 @@ func (f *flows) values(key resolveKey) valueFuncs {
 					received--
 				}
 			default:
-				// The other tuples are comma-ok forms, whose second value is a bool.
 				value(t)
 			}
 		case *ssa.Call:
 			returns(v.Common(), 0)
 		case *ssa.UnOp:
-			// A load and a receive are the only operators whose value can be a function.
 			if v.Op == token.ARROW {
 				elem(v.X.Type())
 			} else {
@@ -3854,10 +3310,6 @@ func (f *flows) values(key resolveKey) valueFuncs {
 			}
 		}
 	}
-	// implemented is what a value of the interface t another module's code is handed can run, for
-	// each of its methods: the method of each module type that implements t, and each function a
-	// value of another module's function type that implements t can be, of those the program
-	// converts to an interface (boxed).
 	implemented := func(t types.Type) {
 		iface := t.Underlying().(*types.Interface)
 		for i := range iface.NumMethods() {
@@ -3873,8 +3325,6 @@ func (f *flows) values(key resolveKey) valueFuncs {
 			}
 		}
 	}
-	// readHeld is what the values whose method c calls hold, for holder (heldSlots), or what a
-	// context's Value stores under its key's type (contextKeys).
 	readHeld := func(holder string, c *ssa.CallCommon, held types.Type, at token.Pos) {
 		var keys []string
 		var ok bool
@@ -3935,11 +3385,6 @@ func (f *flows) values(key resolveKey) valueFuncs {
 		unread := func(what string) {
 			r.why = append(r.why, fmt.Sprintf("%s, an empty interface value handed to a third-party package at %s, %s the census cannot follow", v.Name(), f.position(at), what))
 		}
-		// result is the empty interface value at index of what c returns: what the callee's return
-		// statements give, what a standard-library function is handed, what a sync/atomic or
-		// sync.Map value or a context holds, and, for a third-party function, or an interface
-		// another module declares whose value a third-party package's function gave, what the
-		// program hands that package.
 		result := func(c *ssa.CallCommon, index int) {
 			if holder, _ := heldMethod(c); holder != "" {
 				readHeld(holder, c, t, at)
@@ -4008,7 +3453,6 @@ func (f *flows) values(key resolveKey) valueFuncs {
 				inside(e, at)
 			}
 		case *ssa.UnOp:
-			// A load and a receive are the only operators whose value can be an interface value.
 			if v.Op == token.ARROW {
 				read(elemSlot(v.X.Type()), t, at)
 			} else {
@@ -4069,8 +3513,6 @@ func (f *flows) values(key resolveKey) valueFuncs {
 	return r
 }
 
-// passes reports whether an argument or a binding of type t hands the callee or the closure a
-// function it can call: t is a function type or a pointer to one.
 func passes(t types.Type) bool {
 	switch u := t.Underlying().(type) {
 	case *types.Signature:
@@ -4082,9 +3524,6 @@ func passes(t types.Type) bool {
 	return false
 }
 
-// isYield reports whether p is the yield of an iterator, a function whose one parameter p is a
-// function that returns a bool and which returns nothing, as iter.Seq and iter.Seq2 are: the
-// standard library that is handed the iterator passes its own yield, which runs no module code.
 func isYield(p *ssa.Parameter) bool {
 	sig := p.Parent().Signature
 	if sig.Recv() != nil || sig.Params().Len() != 1 || sig.Results().Len() != 0 || p.Parent().Params[len(p.Parent().Params)-1] != p {
@@ -4098,14 +3537,6 @@ func isYield(p *ssa.Parameter) bool {
 	return ok && b.Kind() == types.Bool
 }
 
-// successors is each function fn's code can run: each function a call can run (callees), each
-// function a call's argument or a closure's binding can be (resolve), so that a function's call of
-// its own parameter or free variable runs what each caller in the walk passes, each function a
-// call of a third-party package's code can run (thirdPartyCall): what its receiver and arguments
-// carry (inside), as the hooks the program stores into an exported field of a value whose method
-// it calls, and, where it calls a function that is no method, what the program hands the
-// package's own state (globalFuncs); and each function fn names and each closure it declares. It
-// records each call site whose functions the census cannot account for in unresolved.
 func (f *flows) successors(fn *ssa.Function) []*ssa.Function {
 	var next []*ssa.Function
 	record := func(pos token.Pos, why []string) {
@@ -4176,9 +3607,6 @@ func (f *flows) successors(fn *ssa.Function) []*ssa.Function {
 	return append(next, fn.AnonFuncs...)
 }
 
-// thirdPartyCall is the third-party package whose code c runs where it calls a function of that
-// package or invokes an interface it declares, and "" otherwise; global is whether it calls a
-// function that is no method, which can run what the package's own state holds.
 func thirdPartyCall(c *ssa.CallCommon) (pkg string, global bool) {
 	if callee := c.StaticCallee(); callee != nil {
 		if callee.Blocks != nil {
@@ -4192,7 +3620,6 @@ func thirdPartyCall(c *ssa.CallCommon) (pkg string, global bool) {
 	return "", false
 }
 
-// err is the census's failure naming each call site in unresolved.
 func (f *flows) err() error {
 	if len(f.unresolved) == 0 {
 		return nil
@@ -4204,8 +3631,6 @@ func (f *flows) err() error {
 	return fmt.Errorf("the census cannot account for every function these calls a route reaches can run, so it cannot hold those functions' reads: give each value it calls a writer in the program (flows):\n\t%s", strings.Join(lines, "\n\t"))
 }
 
-// readsField reports whether a function of fns reads field, a field of api's server, other than
-// by storing into it.
 func readsField(fns []*ssa.Function, field *types.Var) bool {
 	for _, fn := range fns {
 		for _, b := range fn.Blocks {
@@ -4234,16 +3659,8 @@ func readsField(fns []*ssa.Function, field *types.Var) bool {
 	return false
 }
 
-// asOfAnswersKind is the as_of kind of a read class (api's readEntry.AsOf) on which the as_of gate
-// runs a route's handler at a cut, whether the request names as_of or its read-only token carries
-// a cut (api's asOfGate, answers := route.Read.AsOf == asOfAnswers, then serveAtCut). Only under
-// that cut does the store bind each statement it sends to the cut (store.Pool, asof.Bind).
 const asOfAnswersKind = "asOfAnswers"
 
-// routesAtCut is each route ("<method> <path>", at each path it is mounted at) that a route file of
-// api declares, a routeDecl or a routeRow literal as routegraph.Routes reads them, whose read class
-// (its Read) can hold the kind asOfAnswersKind: its handler can run at a cut (readClass). It fails
-// naming a route whose class it cannot read.
 func routesAtCut(api *packages.Package) (map[string]bool, error) {
 	answers, ok := api.Types.Scope().Lookup(asOfAnswersKind).(*types.Const)
 	if !ok {
@@ -4349,14 +3766,6 @@ func routesAtCut(api *packages.Package) (map[string]bool, error) {
 	return out, nil
 }
 
-// readClass reads the as_of kinds a read class (api's readEntry, class) can hold, its AsOf field:
-// a composite literal's, a package variable's initializer's, a field of a value it does not follow
-// (such as the class of the route another route file declares) as any kind (domain), and a call
-// of a function of api as each kind its return statements give, run once for each kind of each
-// class argument: an if whose condition compares a class's AsOf with a kind takes the branch it
-// decides, else both; an assignment sets a class's AsOf to a kind, or a class variable to each
-// kind its value can hold. Any other read class, or statement in a function it runs, it cannot
-// read.
 type readClass struct {
 	info   *types.Info
 	funcs  map[*types.Func]*ast.FuncDecl
@@ -4365,7 +3774,6 @@ type readClass struct {
 	class  types.Type
 }
 
-// readDepth bounds how deep readClass follows calls.
 const readDepth = 8
 
 func (r *readClass) expr(e ast.Expr, env map[types.Object]constant.Value, depth int) ([]constant.Value, error) {
@@ -4447,7 +3855,6 @@ func (r *readClass) expr(e ast.Expr, env map[types.Object]constant.Value, depth 
 	return nil, fmt.Errorf("%s is no read class it reads", types.ExprString(e))
 }
 
-// block is each kind stmts, a function's statements from one on, can return under env.
 func (r *readClass) block(stmts []ast.Stmt, env map[types.Object]constant.Value, depth int) ([]constant.Value, error) {
 	env = maps.Clone(env)
 	for i, st := range stmts {
@@ -4532,8 +3939,6 @@ const (
 	condUnknown
 )
 
-// cond is whether e holds under env: condTrue, condFalse, or condUnknown where it compares
-// anything but a class's AsOf with a kind.
 func (r *readClass) cond(e ast.Expr, env map[types.Object]constant.Value) int {
 	switch v := e.(type) {
 	case *ast.ParenExpr:
@@ -4571,7 +3976,6 @@ func (r *readClass) cond(e ast.Expr, env map[types.Object]constant.Value) int {
 	return condUnknown
 }
 
-// value is the kind e holds under env: a class's AsOf, or a constant.
 func (r *readClass) value(e ast.Expr, env map[types.Object]constant.Value) (constant.Value, bool) {
 	if sel, ok := ast.Unparen(e).(*ast.SelectorExpr); ok && sel.Sel.Name == "AsOf" {
 		if id, ok := sel.X.(*ast.Ident); ok {
@@ -4584,11 +3988,6 @@ func (r *readClass) value(e ast.Expr, env map[types.Object]constant.Value) (cons
 	return tv.Value, tv.Value != nil
 }
 
-// censusSchema is the tables and views the census can name: those the migrations in dir leave
-// (schemaOf), and the migration runner's own table (migrationVersionsTable), which B's statements
-// read like any table: the store's health check reads its newest version, and a document step's
-// catch-up, a post's history read at a cut and the comments, messages and projects shadows the
-// time a migration applied.
 func censusSchema(dir string, pkgs []*packages.Package) (migrated, error) {
 	sch, err := schemaOf(dir)
 	if err != nil {
@@ -4602,9 +4001,6 @@ func censusSchema(dir string, pkgs []*packages.Package) (migrated, error) {
 	return sch, nil
 }
 
-// migrationVersionsTable is the table the migration runner records Dispatch's applied migrations in
-// (store's versionTable), which no migration creates, and the columns its create statement in the
-// store's source declares by name.
 func migrationVersionsTable(pkgs []*packages.Package) (name string, columns map[string]bool, err error) {
 	for _, p := range pkgs {
 		if p.PkgPath != modulePath+"/internal/dispatch/store" {
@@ -4640,19 +4036,8 @@ func migrationVersionsTable(pkgs []*packages.Package) (name string, columns map[
 	return "", nil, errors.New("internal/dispatch/store declares no versionTable, the table its migration runner records Dispatch's migrations in")
 }
 
-// shadowCut is the cut the census binds a read to: every cut gives the same tables, keys and
-// constants, so one fixed cut keeps the census's bytes the same from run to run.
 var shadowCut = asof.CutAt(time.Unix(0, 0))
 
-// shadowSites is the sites of the read st holds of a shadowed table (asof.ShadowedTables) when a
-// route reads at a cut. The store then sends each statement bound to the cut (asof.Bind), the
-// table's shadow in front of it, so st's read is the shadow's: bound is a statement that reads the
-// table as st does, by its keys, its prefix columns and its constants, bound as the store binds
-// it, and the classifier carries those filters into the shadow's read of each table it copies a
-// column of row for row (cteBase). A prefix column is filtered as a key and named a prefix again.
-// sch is the tables and views the census can name, the migration runner's own table among them
-// (migrationVersionsTable). It fails where bound does not parse, or names a table or view sch does
-// not hold, which the classifier would drop.
 func shadowSites(st site, sch migrated) (sites []site, bound string, err error) {
 	var where []string
 	n := 0
@@ -4706,9 +4091,6 @@ func shadowSites(st site, sch migrated) (sites []site, bound string, err error) 
 	return sites, bound, nil
 }
 
-// initCallees is each module function called in the initializer of a module global fn reads: a
-// statement fn sends from that global runs those functions' text, which the census reads where it
-// is written, so they count among fn's successors.
 func initCallees(prog *ssa.Program, fn *ssa.Function, globals map[types.Object]globalSource) []*ssa.Function {
 	var next []*ssa.Function
 	seen := map[types.Object]bool{}
@@ -4778,9 +4160,6 @@ func isString(t types.Type) bool {
 	return ok && b.Info()&types.IsString != 0
 }
 
-// sprintfText is format with each verb replaced by the text of the argument it formats, as
-// fmt.Sprintf takes them: in order, or from the one an explicit index ([n]) names and on from
-// there; %% is %, and a verb past the arguments stays as written.
 func sprintfText(format string, args []string) string {
 	next := 0
 	return verbRE.ReplaceAllStringFunc(format, func(verb string) string {
@@ -4799,9 +4178,6 @@ func sprintfText(format string, args []string) string {
 	})
 }
 
-// render is the text of a string expression: constants, concatenations, fmt.Sprintf and
-// strings.Join of a literal list read through, a module global as renderGlobals rendered it, and
-// every other part as ⟨its source⟩.
 func render(info *types.Info, e ast.Expr, globals map[types.Object]string) string {
 	if tv, ok := info.Types[e]; ok && tv.Value != nil && tv.Value.Kind() == constant.String {
 		return constant.StringVal(tv.Value)
@@ -4853,21 +4229,6 @@ func render(info *types.Info, e ast.Expr, globals map[types.Object]string) strin
 	return "⟨" + types.ExprString(e) + "⟩"
 }
 
-// renderer reads a string expression as each text it can take: render's reading, and besides each
-// local variable of the enclosing function, and a parameter a call binds that the body assigns, as
-// each value its assignments give it (a value, alone and with what += appends to it, or the result
-// a call of several gives it), each module global as each text its initializer can take (global),
-// each field of a struct value as each composite literal it can be gives it (field, literalsOf),
-// and each call of a module function as each value its return statements give, its parameters
-// bound to the call's arguments, but for opaque's. A part it cannot read, or one of more than
-// maxVariants texts, is render's reading of it. walks is, by module function, its parameter that
-// is a part_of walk's start (walkStartParams); structs and varStructs are moduleStructs', calls and
-// escapes moduleCalls'; position names a position as the census does. choices caches
-// structChoices by body, bound paramTexts by function and siteBound its call paths kept apart
-// (bindParams), reassigns written by body and parameter, binding holds each function being
-// bound, and unbound is why each parameter paramTexts leaves out is left out; trace, while a
-// statement is read, is each field (fieldName) and parameter it reads by a closed set, with that
-// set's texts.
 type renderer struct {
 	globals     map[types.Object]string
 	globalExprs map[types.Object]globalSource
@@ -4889,14 +4250,6 @@ type renderer struct {
 	trace       map[string][]string
 }
 
-// structSource is every composite literal of one module struct type that names a field, each read
-// in the function it is written in; the fields that hold another value somewhere, each by the
-// first position that gives it one: a statement that assigns it or takes its address, or, for
-// every field (""), a literal that names its fields by position; the first call or generic
-// instance that a value of the type goes to by reference, or comes from, where the census cannot
-// follow it (taken, takenBy naming the call or the instance, and why takenWhy), which can give
-// every field another value; and whether some value of the type holds every field's zero value
-// (zero): a literal that names none, a variable declared without a value, or new's.
 type structSource struct {
 	lits     []structLiteral
 	open     map[string]token.Pos
@@ -4906,9 +4259,6 @@ type structSource struct {
 	zero     bool
 }
 
-// openAt is the first position that gives field another value than a literal of the type does, a
-// statement's, a literal's that names its fields by position, or a call's the census does not
-// read (taken), and whether there is one.
 func (s *structSource) openAt(field string) (token.Pos, bool) {
 	if s == nil {
 		return token.NoPos, false
@@ -4922,8 +4272,6 @@ func (s *structSource) openAt(field string) (token.Pos, bool) {
 	return s.taken, s.taken.IsValid()
 }
 
-// moduleStructs is, by module struct type, its literals and its open fields (structSource), and,
-// by package variable a composite literal initializes, that literal.
 func moduleStructs(pkgs []*packages.Package) (map[*types.TypeName]*structSource, map[types.Object]structLiteral) {
 	structs := map[*types.TypeName]*structSource{}
 	vars := map[types.Object]structLiteral{}
@@ -5074,22 +4422,12 @@ func moduleStructs(pkgs []*packages.Package) (map[*types.TypeName]*structSource,
 	return structs, vars
 }
 
-// carriers are the standard-library packages whose functions hold, hand back, order, compare or
-// print the values they are given and write no field of one, as their documentation states; fmt
-// is one too but for its Scan functions, which write through the pointers they are given. errors
-// is none, since errors.As sets its target.
 var carriers = map[string]bool{
 	"bytes": true, "cmp": true, "context": true, "iter": true, "log": true, "log/slog": true,
 	"maps": true, "slices": true, "sort": true, "strconv": true, "strings": true, "sync": true,
 	"sync/atomic": true, "time": true,
 }
 
-// calleeKind is how the census reads the body of the function a call calls: calleeModule, a
-// function of the module, a method of an interface the module declares, whose implementations the
-// census reads as its walk does, or a function value of a type no function of another module the
-// module names as a value has (externalFuncValues); calleeUnread, a function of another module but
-// a carrier, a method of an interface another module declares, or any other function value;
-// calleeNone, a builtin, a conversion or a carrier.
 type calleeKind int
 
 const (
@@ -5098,7 +4436,6 @@ const (
 	calleeUnread
 )
 
-// calleeReading names the function call calls and how the census reads its body (calleeKind).
 func calleeReading(info *types.Info, call *ast.CallExpr, external []*types.Signature) (string, calleeKind) {
 	if tv, ok := info.Types[call.Fun]; ok && tv.IsType() {
 		return "", calleeNone
@@ -5144,10 +4481,6 @@ func calleeReading(info *types.Info, call *ast.CallExpr, external []*types.Signa
 	return "the function value " + types.ExprString(call.Fun), calleeUnread
 }
 
-// externalFuncValues is the signature of each function of another module, a carrier's but fmt's
-// Scan functions among them, that the module names other than as a call: a function value whose
-// type is none of these is one the module makes itself, a function or a literal whose body the
-// census reads.
 func externalFuncValues(pkgs []*packages.Package) []*types.Signature {
 	var out []*types.Signature
 	for _, p := range pkgs {
@@ -5185,8 +4518,6 @@ func externalFuncValues(pkgs []*packages.Package) []*types.Signature {
 	return out
 }
 
-// paramType is the type of the parameter of sig the call's argument at index takes, a variadic
-// one's element where the call does not spread a slice into it; nil past the parameters.
 func paramType(sig *types.Signature, index int, spread bool) types.Type {
 	if sig == nil {
 		return nil
@@ -5205,10 +4536,6 @@ func paramType(sig *types.Signature, index int, spread bool) types.Type {
 	return nil
 }
 
-// isEmptyInterface reports whether t is an interface with no method, such as any, but not a type
-// parameter: a value a call takes as one is handled by its dynamic type, so the call can hand it to
-// any other. A value a type parameter takes is read by the instances of the generic code
-// (typeParamEscapes).
 func isEmptyInterface(t types.Type) bool {
 	if _, ok := t.(*types.TypeParam); ok {
 		return false
@@ -5217,9 +4544,6 @@ func isEmptyInterface(t types.Type) bool {
 	return ok && i.Empty()
 }
 
-// structsReached calls visit with each module struct type t reaches by reference: through a
-// pointer, a slice, a map or a channel, or t itself where ref is true, and the field types of each
-// struct it reaches so.
 func structsReached(t types.Type, ref bool, seen map[types.Type]bool, visit func(*types.TypeName)) {
 	typesReached(t, ref, seen, func(t types.Type, ref bool) {
 		if tn := namedStruct(t); tn != nil && ref {
@@ -5228,8 +4552,6 @@ func structsReached(t types.Type, ref bool, seen map[types.Type]bool, visit func
 	})
 }
 
-// typesReached calls visit with each named type and type parameter t reaches, and whether by
-// reference, as structsReached reads them.
 func typesReached(t types.Type, ref bool, seen map[types.Type]bool, visit func(types.Type, bool)) {
 	if t == nil || seen[t] {
 		return
@@ -5265,19 +4587,11 @@ func typesReached(t types.Type, ref bool, seen map[types.Type]bool, visit func(t
 	}
 }
 
-// paramEscape is how a value of a type parameter reaches a call whose body the census does not
-// read: ref where it does so by reference whatever type an instance gives the parameter (a pointer
-// to the value, say), else only where that type is itself a reference; why names the way.
 type paramEscape struct {
 	ref bool
 	why string
 }
 
-// typeParamEscapes is, by type parameter of a generic function or type of the module, how a value
-// of it reaches a call whose body the census does not read, or a module function that takes it as
-// an empty interface, as moduleStructs reads those calls: in the generic code itself, or through an
-// instance of other generic code it makes with the parameter. A method's receiver type parameter
-// stands for its type's.
 func typeParamEscapes(pkgs []*packages.Package, external []*types.Signature) map[*types.TypeParam]paramEscape {
 	recv := map[*types.TypeParam]*types.TypeParam{}
 	for _, p := range pkgs {
@@ -5376,8 +4690,6 @@ func typeParamEscapes(pkgs []*packages.Package, external []*types.Signature) map
 	return out
 }
 
-// instanceOf is the name and the type parameters of the generic function or type id makes an
-// instance of, and false where id makes none.
 func instanceOf(info *types.Info, id *ast.Ident) (string, *types.TypeParamList, bool) {
 	if _, ok := info.Instances[id]; !ok {
 		return "", nil, false
@@ -5393,7 +4705,6 @@ func instanceOf(info *types.Info, id *ast.Ident) (string, *types.TypeParamList, 
 	return "", nil, false
 }
 
-// namedStruct is the module struct type t is, or points to; nil for any other type.
 func namedStruct(t types.Type) *types.TypeName {
 	if p, ok := t.(*types.Pointer); ok {
 		t = p.Elem()
@@ -5408,13 +4719,11 @@ func namedStruct(t types.Type) *types.TypeName {
 	return n.Origin().Obj()
 }
 
-// globalSource is a module global's initializer and its package's types.
 type globalSource struct {
 	info *types.Info
 	expr ast.Expr
 }
 
-// moduleGlobals is the initializer of each string global of pkgs.
 func moduleGlobals(pkgs []*packages.Package) map[types.Object]globalSource {
 	out := map[types.Object]globalSource{}
 	for _, p := range pkgs {
@@ -5439,8 +4748,6 @@ func moduleGlobals(pkgs []*packages.Package) map[types.Object]globalSource {
 	return out
 }
 
-// global is each text the initializer of obj, a module global, can take; nil for any other object
-// or a global being read.
 func (r *renderer) global(sc renderScope, obj types.Object) []string {
 	src, ok := r.globalExprs[obj]
 	if !ok || sc.visiting[obj] {
@@ -5451,10 +4758,6 @@ func (r *renderer) global(sc renderScope, obj types.Object) []string {
 	return r.alts(renderScope{info: src.info, depth: sc.depth, visiting: sc.visiting, ownText: sc.ownText}, src.expr)
 }
 
-// opaque are the module functions whose text the renderer never reads into a caller's: each has a
-// rebuild a caller's reading would undo, its walk keyed through the closure (StaleSQL,
-// standingWalkSQL), or the prior-state check evaluates it in place of its rows (PersonClause,
-// famMiscPersonClausePos). Its own statement is read where it is written.
 var opaque = map[string]bool{
 	modulePath + "/internal/dispatch/refs.standingWalkSQL": true,
 	modulePath + "/internal/dispatch/refs.StaleSQL":        true,
@@ -5482,8 +4785,6 @@ func moduleFuncs(pkgs []*packages.Package) map[*types.Func]funcSource {
 	return out
 }
 
-// callSite is one call of a module function: its package's types, the call, and the body of the
-// function it is written in and that function, both nil for a package variable's initializer.
 type callSite struct {
 	info *types.Info
 	call *ast.CallExpr
@@ -5491,9 +4792,6 @@ type callSite struct {
 	in   *types.Func
 }
 
-// moduleCalls is, by module function, each call of it, and, by function an expression names other
-// than as the function a call calls, the first such position: such a function has no calls here,
-// since what calls it then cannot all be read.
 func moduleCalls(pkgs []*packages.Package) (map[*types.Func][]callSite, map[*types.Func]token.Pos) {
 	calls := map[*types.Func][]callSite{}
 	escapes := map[*types.Func]token.Pos{}
@@ -5541,7 +4839,6 @@ func moduleCalls(pkgs []*packages.Package) (map[*types.Func][]callSite, map[*typ
 	return calls, escapes
 }
 
-// at names pos as the census names a position, or "" where the renderer is given no way to.
 func (r *renderer) at(pos token.Pos) string {
 	if r.position == nil {
 		return ""
@@ -5549,13 +4846,8 @@ func (r *renderer) at(pos token.Pos) string {
 	return r.position(pos)
 }
 
-// callerDepth is how many calls up paramTexts reads a parameter's texts: a caller that passes on
-// its own parameter is bound by its callers in turn.
 const callerDepth = 3
 
-// paramTexts is, by string parameter of fn, a function with no receiver, the texts every call of
-// it passes there (bindParams); none for a method, or a function something names other than as a
-// call, or that nothing calls, since its calls then cannot all be read.
 func (r *renderer) paramTexts(fn *types.Func, depth int) map[types.Object][]string {
 	src, ok := r.funcs[fn]
 	if fn == nil || !ok || depth == 0 {
@@ -5574,10 +4866,6 @@ func (r *renderer) paramTexts(fn *types.Func, depth int) map[types.Object][]stri
 	return r.bindParams(boundKey{fn: fn, depth: depth}, fn.Name(), src.info, src.decl.Type.Params, sites, whole, depth)
 }
 
-// literalTexts is, by string parameter of lit, a function literal written in body, the body of in
-// (nil where in is itself a function literal), the texts each call of the one local variable body
-// gives lit passes there (bindParams); none where lit is given to no local, or the local is given
-// another value or named other than as a call, since its calls then cannot all be read.
 func (r *renderer) literalTexts(lit *ast.FuncLit, info *types.Info, body ast.Node, in *types.Func, name string, depth int) map[types.Object][]string {
 	var local types.Object
 	assigned := 0
@@ -5631,15 +4919,6 @@ func (r *renderer) literalTexts(lit *ast.FuncLit, info *types.Info, body ast.Nod
 	return r.bindParams(boundKey{lit: lit, depth: depth}, name, info, lit.Type.Params, sites, whole, depth)
 }
 
-// bindParams is, by string parameter of the function key names, name as a reader finds it, the
-// texts every call of it, each of sites, passes there, each read where the call is written with
-// that function's own parameters so bound (paramTexts), depth calls up. It leaves a parameter
-// out, saying why in r.unbound, where whole says why none can be read, or a call passes a text the
-// census cannot read (a runtime value, or a parameter of a caller more than depth calls up), passes
-// it in a list, or the calls pass more than maxVariants texts. It also keeps, in r.siteBound, the
-// texts of each call path apart: each call, read once with each such keeping of its caller's and
-// each choice of the struct values its body reads (structChoices), binds its arguments together,
-// so a statement read with each is read only with texts one path and one value pass.
 func (r *renderer) bindParams(key boundKey, name string, info *types.Info, params *ast.FieldList, sites []callSite, whole string, depth int) map[types.Object][]string {
 	if bound, ok := r.bound[key]; ok {
 		return bound
@@ -5739,10 +5018,6 @@ func (r *renderer) bindParams(key boundKey, name string, info *types.Info, param
 	return out
 }
 
-// neverRuns reports whether fn is a module function, no method and neither main nor init, that
-// nothing in the module calls or names, so no call written in it runs: bindParams leaves out a
-// text such a call passes that it cannot read, and the call's path with it, where any other would
-// leave the parameter unread.
 func (r *renderer) neverRuns(fn *types.Func) bool {
 	if fn == nil || fn.Name() == "main" || fn.Name() == "init" {
 		return false
@@ -5752,8 +5027,6 @@ func (r *renderer) neverRuns(fn *types.Func) bool {
 	return ok && src.decl.Recv == nil && !named && len(r.calls[fn]) == 0
 }
 
-// siteEnvs is fn's call paths as bindParams keeps them apart, depth calls up; nil where it keeps
-// none: for a function whose calls cannot all be read, at depth 0, or past maxVariants paths.
 func (r *renderer) siteEnvs(fn *types.Func, depth int) []map[types.Object][]string {
 	if fn == nil || depth == 0 {
 		return nil
@@ -5762,8 +5035,6 @@ func (r *renderer) siteEnvs(fn *types.Func, depth int) []map[types.Object][]stri
 	return r.siteBound[boundKey{fn: fn, depth: depth}]
 }
 
-// boundKey is a function, by its object or its literal, and the depth bindParams reads its calls
-// to; unboundKey a parameter and that depth.
 type (
 	boundKey struct {
 		fn    *types.Func
@@ -5776,9 +5047,6 @@ type (
 	}
 )
 
-// callerWhy is why text, which a call written in caller passes, holds a part the census cannot
-// read where that part is one of caller's parameters: one more than callerDepth calls up, or one
-// bindParams left out for the reason it gives; "" for any other part.
 func (r *renderer) callerWhy(caller *types.Func, text string, depth int) string {
 	src, ok := r.funcs[caller]
 	if caller == nil || !ok {
@@ -5798,14 +5066,11 @@ func (r *renderer) callerWhy(caller *types.Func, text string, depth int) string 
 	return ""
 }
 
-// stringParam is a parameter of string type of a function and its index among the parameters.
 type stringParam struct {
 	obj   types.Object
 	index int
 }
 
-// stringParams is each parameter of params, read with info, that is of string type and not
-// variadic.
 func stringParams(info *types.Info, params *ast.FieldList) []stringParam {
 	var out []stringParam
 	index := 0
@@ -5821,24 +5086,15 @@ func stringParams(info *types.Info, params *ast.FieldList) []stringParam {
 	return out
 }
 
-// walkEntry is standingWalkSQL, every part_of walk's statement, and the index of its idExpr, the
-// walk's start address.
 const (
 	walkEntry   = modulePath + "/internal/dispatch/refs.standingWalkSQL"
 	walkEntryAt = 2
 )
 
-// reachableStart is a walk start the closure reaches: a parameter, or a column of a row the
-// statement reads (alias.column, the alias or the column perhaps a caller's), which the row's read
-// holds.
 var reachableStart = regexp.MustCompile(`(?i)^\(*\s*(\$\d+|([a-z_][a-z0-9_]*|⟨[^⟩]*⟩)\.([a-z_][a-z0-9_]*|⟨[^⟩]*⟩))\s*\)*(::[a-z]+)*$`)
 
-// forwardedRE is a text that is one unread name, through parentheses and casts alone.
 var forwardedRE = regexp.MustCompile(`^\(*\s*⟨([A-Za-z_][A-Za-z0-9_]*)⟩\s*\)*(::[a-z]+)*$`)
 
-// forwardedParam is the index, among params (paramIndex), of the parameter that arg, an argument
-// a function passes, is in every text it can take; false where it is anything else. A parameter's
-// own text is its unread name.
 func (r *renderer) forwardedParam(sc renderScope, params map[string]int, arg ast.Expr) (int, bool) {
 	at := -1
 	for _, text := range r.alts(sc, arg) {
@@ -5855,7 +5111,6 @@ func (r *renderer) forwardedParam(sc renderScope, params map[string]int, arg ast
 	return at, at >= 0
 }
 
-// paramIndex is, by name, the index of each parameter of a function of type ft.
 func paramIndex(ft *ast.FuncType) map[string]int {
 	out := map[string]int{}
 	i := 0
@@ -5868,8 +5123,6 @@ func paramIndex(ft *ast.FuncType) map[string]int {
 	return out
 }
 
-// calleeOf is the module or library function call names, its generic origin; nil for a call of a
-// function value.
 func calleeOf(info *types.Info, call *ast.CallExpr) *types.Func {
 	var fn *types.Func
 	switch fun := call.Fun.(type) {
@@ -5884,9 +5137,6 @@ func calleeOf(info *types.Info, call *ast.CallExpr) *types.Func {
 	return fn.Origin()
 }
 
-// walkStartParams is, by module function, its parameter that is the start address of a part_of
-// walk: walkEntry's, and each a function passes on as one (forwardedParam), to a fixpoint. Where
-// a call passes anything else, renderedStatements judges the start there.
 func (r *renderer) walkStartParams() map[*types.Func]int {
 	out := map[*types.Func]int{}
 	for fn := range r.funcs {
@@ -5927,9 +5177,6 @@ func (r *renderer) walkStartParams() map[*types.Func]int {
 	return out
 }
 
-// maxVariants is how many texts the renderer reads a part as: narrowVariants, or wideVariants while
-// it reads again a statement that reads a table it cannot name, before the census fails naming it,
-// which is also how many texts that statement is read again as at most.
 var maxVariants = narrowVariants
 
 const (
@@ -5937,22 +5184,12 @@ const (
 	wideVariants   = 4096
 )
 
-// opensTable reports whether text, which a call passes for a parameter, holds a part the census
-// cannot read where a table is named: after FROM, JOIN, INTO, UPDATE, USING or a comma that
-// continues a FROM list (unreadTableParts), or first in the text, which names a table where the
-// text is a from-list.
 func opensTable(text string) bool {
 	return len(unreadTableParts(text)) > 0 || leadingUnread.MatchString(text)
 }
 
 var leadingUnread = regexp.MustCompile(`^[\s(]*\$?⟨`)
 
-// renderScope is where an expression is read: its package's types, the body whose assignments give
-// its local variables their values, the values an inlined call binds its parameters to, the
-// composite literal each struct value is read as, by its source (structChoices), how deep the
-// inlining is, the variables and fields being read, each of which a value that names it reads no
-// further, and ownText, which leaves every module call unread: a call's reads are those of the
-// callee's statements, which the census reads where they are written.
 type renderScope struct {
 	info     *types.Info
 	body     ast.Node
@@ -5963,8 +5200,6 @@ type renderScope struct {
 	ownText  bool
 }
 
-// structLiteral is a composite literal a module function returns and the scope its fields are read
-// in.
 type structLiteral struct {
 	lit   *ast.CompositeLit
 	scope renderScope
@@ -6027,7 +5262,6 @@ func (r *renderer) alts(sc renderScope, e ast.Expr) []string {
 	return []string{render(sc.info, e, r.globals)}
 }
 
-// product is each text of left followed by each of right, and false past maxVariants.
 func product(left, right []string) ([]string, bool) {
 	if len(left)*len(right) > maxVariants {
 		return nil, false
@@ -6041,11 +5275,6 @@ func product(left, right []string) ([]string, bool) {
 	return out, true
 }
 
-// assigned is each value local takes in sc.body: given, a parameter's texts as its calls bind it,
-// and each value an = or := or var gives it (an unset var's ""), or the one result of a call that
-// gives several, alone, with each value one += appends, and with every += in order; nil where any
-// assignment is of a kind it cannot read (several values from anything but one call, a range, an
-// address taken) or it has no value.
 func (r *renderer) assigned(sc renderScope, local *types.Var, given []string) []string {
 	var bases, appends []ast.Expr
 	type callResult struct {
@@ -6158,10 +5387,6 @@ func (r *renderer) assigned(sc renderScope, local *types.Var, given []string) []
 	return out
 }
 
-// written reports whether sc.body writes param, a parameter its calls bind: assigns it, ranges
-// into it or takes its address. Such a parameter is read as a local variable is (assigned), with
-// the texts its calls bind as its first value, and stays unread where assigned cannot read a
-// write.
 func (r *renderer) written(sc renderScope, param *types.Var) bool {
 	key := reassignKey{sc.body, param}
 	if held, ok := r.reassigns[key]; ok {
@@ -6190,18 +5415,11 @@ func (r *renderer) written(sc renderScope, param *types.Var) bool {
 	return held
 }
 
-// reassignKey is a parameter and the body written reads it in.
 type reassignKey struct {
 	body  ast.Node
 	param *types.Var
 }
 
-// field is each text sel, a field of a struct value, holds in the composite literals the value can
-// be: the one sc.chosen holds for the value (structChoices), or else each of literalsOf, and also,
-// for a string field, "" where a literal names no such field or, read over every literal of the
-// type, some value of it is zero (structSource.zero); nil where it holds no text, past maxVariants,
-// or while the field is being read. A statement being read (renderer.trace) records each field it
-// reads so, by fieldName, with its texts.
 func (r *renderer) field(sc renderScope, sel *ast.SelectorExpr) []string {
 	if s, ok := sc.info.Selections[sel]; !ok || s.Kind() != types.FieldVal {
 		return nil
@@ -6252,7 +5470,6 @@ func (r *renderer) field(sc renderScope, sel *ast.SelectorExpr) []string {
 	return out
 }
 
-// isVarStruct reports whether x names a package variable a composite literal initializes.
 func (r *renderer) isVarStruct(sc renderScope, x ast.Expr) bool {
 	id, ok := x.(*ast.Ident)
 	if !ok {
@@ -6262,8 +5479,6 @@ func (r *renderer) isVarStruct(sc renderScope, x ast.Expr) bool {
 	return ok
 }
 
-// fieldName names the field sel reads as a reader finds it in the code: the package variable and
-// its field, or the struct type and its field.
 func (r *renderer) fieldName(sc renderScope, sel *ast.SelectorExpr) string {
 	if id, ok := sel.X.(*ast.Ident); ok {
 		if _, ok := r.varStructs[sc.info.Uses[id]]; ok {
@@ -6276,10 +5491,6 @@ func (r *renderer) fieldName(sc renderScope, sel *ast.SelectorExpr) string {
 	return types.ExprString(sel)
 }
 
-// literalsOf is each composite literal the struct value x can be where its field is read: the
-// literal a package variable is initialized with, those the module function whose call gives a
-// local its value returns (structLiterals), or else every literal of its type (moduleStructs);
-// nil where the type's field holds another value somewhere, or every field does.
 func (r *renderer) literalsOf(sc renderScope, x ast.Expr, field string) []structLiteral {
 	var lits []structLiteral
 	if id, ok := x.(*ast.Ident); ok {
@@ -6304,10 +5515,6 @@ func (r *renderer) literalsOf(sc renderScope, x ast.Expr, field string) []struct
 	return out
 }
 
-// instances is lit once with each choice of a composite literal for every struct value its field
-// values read a field of (literalsOf), so two fields a value takes from one struct agree with each
-// other; lit alone where its values read none, while lit is being expanded, or past maxVariants
-// choices.
 func (r *renderer) instances(lit structLiteral) []structLiteral {
 	if out, ok := r.expanded[lit.lit]; ok {
 		return out
@@ -6356,8 +5563,6 @@ func (r *renderer) instances(lit structLiteral) []structLiteral {
 	return out
 }
 
-// chooseEach is each of sets with key chosen as each of lits, where lits holds more than one and
-// the choices stay within maxVariants; sets as it is otherwise.
 func chooseEach(sets []map[string]structLiteral, key string, lits []structLiteral) []map[string]structLiteral {
 	if len(lits) < 2 || len(sets)*len(lits) > maxVariants {
 		return sets
@@ -6373,8 +5578,6 @@ func chooseEach(sets []map[string]structLiteral, key string, lits []structLitera
 	return next
 }
 
-// boundLiteral is the one composite literal the struct value x is where sc holds it: the one
-// sc.chosen holds for it, or the one literalsOf finds.
 func (r *renderer) boundLiteral(sc renderScope, x ast.Expr) (structLiteral, bool) {
 	if namedStruct(sc.info.TypeOf(x)) == nil {
 		return structLiteral{}, false
@@ -6388,9 +5591,6 @@ func (r *renderer) boundLiteral(sc renderScope, x ast.Expr) (structLiteral, bool
 	return structLiteral{}, false
 }
 
-// structLiterals is each composite literal, naming a field, that the module function whose call
-// gives local its value in sc.body returns as its first result; nil where local is given no such
-// call's value or a return statement gives anything else.
 func (r *renderer) structLiterals(sc renderScope, local *types.Var) []structLiteral {
 	var call *ast.CallExpr
 	ast.Inspect(sc.body, func(n ast.Node) bool {
@@ -6436,11 +5636,6 @@ func (r *renderer) structLiterals(sc renderScope, local *types.Var) []structLite
 	return out
 }
 
-// structChoices is sc once with each choice of a composite literal for every struct value of
-// sc.body that the body reads a field of and that can be more than one (literalsOf), each value,
-// by its source, read from the one literal chosen, so the fields of one value are never mixed; sc
-// alone where the body reads none. The values with the fewest literals are chosen first, so the
-// choices that maxVariants leaves out are of the values that can be the most.
 func (r *renderer) structChoices(sc renderScope) []renderScope {
 	if sc.body == nil {
 		return []renderScope{sc}
@@ -6489,28 +5684,19 @@ func (r *renderer) structChoices(sc renderScope) []renderScope {
 	return out
 }
 
-// choiceKey is a struct value a body reads a field of, by its source, and the literals it can be.
 type choiceKey struct {
 	key  string
 	lits []structLiteral
 }
 
-// call is each text a call can give: fmt.Sprintf's and strings.Join's of a literal list, pgx's
-// Identifier.Sanitize of a literal whose every part it reads (sanitized), and a module function's
-// or method's, or a function literal's that a local variable of sc.body is given once, each value
-// its return statements give with its parameters and receiver bound to the call's; nil for any
-// other call, or past maxVariants.
 func (r *renderer) call(sc renderScope, v *ast.CallExpr) []string {
 	return r.callResult(sc, v, 0)
 }
 
-// sanitized is part as pgx's Identifier.Sanitize writes one part of a name (pgx/v5 conn.go,
-// Identifier.Sanitize): its NUL bytes dropped, each double quote doubled, within double quotes.
 func sanitized(part string) string {
 	return `"` + strings.ReplaceAll(strings.ReplaceAll(part, "\x00", ""), `"`, `""`) + `"`
 }
 
-// callResult is call's reading of the result at index result, for a call that gives several.
 func (r *renderer) callResult(sc renderScope, v *ast.CallExpr, result int) []string {
 	var callee *types.Func
 	var recv ast.Expr
@@ -6626,13 +5812,6 @@ func (r *renderer) callResult(sc renderScope, v *ast.CallExpr, result int) []str
 	return r.inlined(sc, src.info, src.decl.Type.Params, v.Args, env, chosen, src.decl.Body, sig.Results().Len(), result)
 }
 
-// inlined is each value the return statements of body, a function's whose parameters are params
-// in info, give as their result at index result, or the result at that index of the call a
-// return statement gives alone, each parameter but a variadic one bound to the texts of its
-// argument in args beside env's bindings, a struct parameter to the literal its argument is where
-// the caller holds one (boundLiteral) beside chosen's, and each other struct value the body reads
-// under each choice of its literal (structChoices); nil where a return statement gives other than
-// results values, or past maxVariants.
 func (r *renderer) inlined(sc renderScope, info *types.Info, params *ast.FieldList, args []ast.Expr, env map[types.Object][]string, chosen map[string]structLiteral, body *ast.BlockStmt, results, result int) []string {
 	if env == nil {
 		env = map[types.Object][]string{}
@@ -6692,7 +5871,6 @@ func (r *renderer) inlined(sc renderScope, info *types.Info, params *ast.FieldLi
 	return out
 }
 
-// soleCall is the call a return statement gives as its one result.
 func soleCall(ret *ast.ReturnStmt) (*ast.CallExpr, bool) {
 	if len(ret.Results) != 1 {
 		return nil, false
@@ -6701,8 +5879,6 @@ func soleCall(ret *ast.ReturnStmt) (*ast.CallExpr, bool) {
 	return call, ok
 }
 
-// funcLitOf is the function literal that id, a local variable of sc.body, is given, where its one
-// assignment there gives it one; nil otherwise.
 func funcLitOf(sc renderScope, id *ast.Ident) *ast.FuncLit {
 	local, ok := sc.info.Uses[id].(*types.Var)
 	if !ok || local.IsField() || sc.body == nil {
@@ -6731,9 +5907,6 @@ func funcLitOf(sc renderScope, id *ast.Ident) *ast.FuncLit {
 	return lit
 }
 
-// paramChoices is env, the texts a call binds each parameter to, as each choice of one text for
-// every parameter, so a parameter the callee reads twice is one text in both places; nil where env
-// binds every parameter to one text already, or past maxVariants choices.
 func paramChoices(env map[types.Object][]string) []map[types.Object][]string {
 	choices := []map[types.Object][]string{{}}
 	many := false
@@ -6758,12 +5931,6 @@ func paramChoices(env map[types.Object][]string) []map[types.Object][]string {
 	return choices
 }
 
-// renderedStatements is each outermost string expression of fn's own body whose text, as render
-// reads it, reads as SQL; fn's closures are functions of their own. A value assigned to a local
-// variable is marked inlined where each of its variants is in a text of another statement that
-// parses, which classifies in its place. Each call that passes a part_of walk a start the closure
-// cannot reach (reachableStart), rather than passing on fn's own parameter, is a statement too,
-// which reads the walk's table whole (walkUnreached).
 func renderedStatements(fn *ssa.Function, infos map[*types.Package]*types.Info, r *renderer, rel func(token.Pos) string) []statement {
 	src := fn
 	if src.Syntax() == nil && fn.Origin() != nil {
@@ -6809,9 +5976,6 @@ func renderedStatements(fn *ssa.Function, infos map[*types.Package]*types.Info, 
 	return r.bodyStatements(info, body, ftype, b, rel)
 }
 
-// binder is how the string parameters of the function a body belongs to are bound: its name as a
-// reader finds it, its parameters, bind, the texts every call of it passes each (paramTexts,
-// literalTexts), and paths, once bind has run, those texts by call path (bindParams).
 type binder struct {
 	name   string
 	params *ast.FieldList
@@ -6819,10 +5983,6 @@ type binder struct {
 	paths  func() []map[types.Object][]string
 }
 
-// bodyStatements is renderedStatements of the function whose body and type are body and ftype,
-// read with its package's info. A statement that reads a table whose name the census cannot read
-// is read again with the function's string parameters bound to the texts every call of it passes
-// them (b).
 func (r *renderer) bodyStatements(info *types.Info, body *ast.BlockStmt, ftype *ast.FuncType, b binder, rel func(token.Pos) string) []statement {
 	assignedValue, target := map[ast.Expr]bool{}, map[ast.Expr]bool{}
 	ast.Inspect(body, func(n ast.Node) bool {
@@ -6988,9 +6148,6 @@ func (r *renderer) bodyStatements(info *types.Info, body *ast.BlockStmt, ftype *
 	return out
 }
 
-// tableRef is one table a statement reads, under one alias, the schema the statement names it in
-// ("" where it names none), and the columns or JSON members (column.member) its constraints set
-// equal to a parameter or another table's column.
 type tableRef struct {
 	table    string
 	schema   string
@@ -6999,8 +6156,6 @@ type tableRef struct {
 	inserted map[string]insertedValue
 }
 
-// scope is the tables, subqueries and functions one SELECT (or the statement around it) reads, by
-// alias, with each common table expression it defines, by name, and the aliases that read one.
 type scope struct {
 	aliases  map[string]*tableRef
 	refs     []*tableRef
@@ -7013,7 +6168,6 @@ func (s *scope) cte(name string) bool {
 	return s.cteDef(name) != nil
 }
 
-// cteDef is the definition of the common table expression name, in s or a scope around it.
 func (s *scope) cteDef(name string) map[string]any {
 	for ; s != nil; s = s.parent {
 		if def := s.ctes[name]; def != nil {
@@ -7023,8 +6177,6 @@ func (s *scope) cteDef(name string) map[string]any {
 	return nil
 }
 
-// names reports whether s or a scope around it names alias: a table, a subquery or a function read
-// under it, or a common table expression of that name.
 func (s *scope) names(alias string) bool {
 	for ; s != nil; s = s.parent {
 		if _, held := s.aliases[alias]; held || s.ctes[alias] != nil {
@@ -7034,8 +6186,6 @@ func (s *scope) names(alias string) bool {
 	return false
 }
 
-// cteOf is the common table expression alias reads, in s or a scope around it; "" for an alias of
-// anything else.
 func (s *scope) cteOf(alias string) string {
 	for ; s != nil; s = s.parent {
 		if _, held := s.aliases[alias]; held {
@@ -7045,8 +6195,6 @@ func (s *scope) cteOf(alias string) string {
 	return ""
 }
 
-// classifier holds the tables one statement reads (refs) and, by the address of each SELECT's
-// parse node, the scope it reads in (scopes); a read of a view is a read of its definition's query.
 type classifier struct {
 	schema  migrated
 	refs    []*tableRef
@@ -7055,19 +6203,6 @@ type classifier struct {
 	pushes  bool
 }
 
-// classify is the sites of statement s: none for a value another statement renders in its place
-// (inlined), whose reads that statement's sites hold, though a rebuild at its position is held to
-// its text (drift); graph_tuples whole for a walk start the closure cannot reach (walkUnreached);
-// those of its rebuild where it has one (rebuilds); and otherwise the union of each parsing text's
-// (classifyTree), read whole and unclassified each schema table whose name, or the name of a view
-// that reads it (baseTables), stands as a word of the SQL of a text of its reading that does not
-// parse (unparsedTexts), whatever a parsing text reads of it, each table a name completed at run
-// time can complete to, read whole (completions), and, read whole and unclassified, each table
-// that none of them reads and that one of s's own texts (its calls left unread, as their callees'
-// statements read their tables where they are written) mentions, itself or through a view, where
-// it does not parse, or in a ⟨part⟩ where it does. unknown is each name a parsing text reads as a
-// table that is no table or view of sch and that no completion reads, a name a run-time part
-// completes to none of them written with a trailing … (unnamedRelations).
 func classify(s statement, sch migrated) (out []site, unknown []string) {
 	if s.inlined {
 		if r, ok := rebuilds[s.pos]; ok {
@@ -7140,8 +6275,6 @@ func classify(s statement, sch migrated) (out []site, unknown []string) {
 	return out, names
 }
 
-// named is the tables a read of name reads: the table name, or each table the view name's
-// definition reads (baseTables); none for any other name.
 func (sch migrated) named(name string) []string {
 	if sch.tables[name] != nil {
 		return []string{name}
@@ -7149,7 +6282,6 @@ func (sch migrated) named(name string) []string {
 	return sch.baseTables(name)
 }
 
-// baseTables is each table the definition of the view name reads, through each view it reads.
 func (sch migrated) baseTables(name string) []string {
 	var out []string
 	var walk func(v any)
@@ -7176,8 +6308,6 @@ func (sch migrated) baseTables(name string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(out)))
 }
 
-// copyTree is a copy of the parse tree v that shares no map or list with it, so a classifier that
-// keys a scope by the address of its SELECT reads each copy on its own.
 func copyTree(v any) any {
 	switch tv := v.(type) {
 	case map[string]any:
@@ -7196,18 +6326,8 @@ func copyTree(v any) any {
 	return v
 }
 
-// completedName is a name written where a table is named, after a word that names the place or a
-// comma that continues a FROM list (fromListComma), that a part the census cannot read completes
-// (its start, and the name characters after the part), or that ends a text, which the code can
-// complete when it writes the next.
 var completedName = regexp.MustCompile(`(?i)(\b(?:from|join|into|update|using)\s+|,\s*)(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)(?:(⟨[^⟩]*⟩)([a-z0-9_]*)|$)`)
 
-// completions is, by "completed" and each name completed at run time in a text of s (completedName),
-// with … where the run-time part stands, the schema tables it can complete to: those whose names
-// start with its start and end with what follows the part, and those each view so named reads
-// (baseTables). A name that ends a text is one only where it is no schema table or view and no
-// common table expression the text defines, since a text that ends a complete name is read as
-// that name.
 func completions(s statement, sch migrated) map[string][]string {
 	out := map[string][]string{}
 	texts := append([]string{s.text}, strings.Split(s.variants, variantSep)...)
@@ -7239,13 +6359,6 @@ func completions(s statement, sch migrated) map[string][]string {
 	return out
 }
 
-// parseText is the parse tree of one text of a statement, its unread parts stood in for as in a
-// statement and then as in a fragment of a WITH list (unreadParts), read whole or as a fragment of
-// a statement: the body of a SELECT or of its WHERE, a predicate an AND or OR continues, closed
-// where the text leaves its parentheses open for the code to close, a list of common table
-// expressions or the rest of one, the comma that continues the list after it included, a WITH
-// list whose SELECT the code appends, a FROM list or a join to the statement's own tables
-// (census_outer), or the arms of a CASE; nil where it parses as none.
 func parseText(statementText string) any {
 	for _, fragment := range []bool{false, true} {
 		text := unreadParts(statementText, fragment)
@@ -7272,9 +6385,6 @@ func parseText(statementText string) any {
 	return nil
 }
 
-// parseError is, for a statement none of whose texts parses, the parser's error on its own text
-// with its unread parts stood in for (unreadParts), and on its first variant, for reading why the
-// census left it unclassified; "" for a statement a text of which parses.
 func parseError(s statement) string {
 	if s.parsed != "" || s.inlined || s.walkUnreached {
 		return ""
@@ -7288,22 +6398,6 @@ func parseError(s statement) string {
 	return strings.Join(out, "; ")
 }
 
-// unreadParts is text with each ⟨part⟩ the census could not read, and a $ written before one (a
-// placeholder's number), replaced by what can stand in its place: the start of a name where a
-// suffix follows it, a table or column name beside a dot, a common table expression's definition
-// where one stands in a WITH list (after WITH, before another definition, after one the list ended
-// and before the statement's SELECT, or, with the WITH, first in parentheses or in the text and
-// before a definition or SELECT), WHEN arms where a CASE's arms stand, a name where one is named
-// (after FROM, JOIN, INTO, UPDATE or WITH [RECURSIVE], or first in an INSERT's column list or a
-// conflict target), an alias and its dot where a name follows it at once, a subquery where it is
-// alone in the parentheses of FROM, JOIN, LATERAL, EXISTS or a common table expression's AS [NOT]
-// MATERIALIZED, a name where it is first in the column list of an alias or last in that of a
-// common table expression, a list after IN or a row after VALUES, one assignment where it is an
-// UPDATE's SET list (the rows an UPDATE changes are its WHERE's, whatever it sets), nothing where
-// it follows a finished operand (appended), and otherwise a parameter. A fragment text is read as
-// part of a WITH list: one first in it takes no WITH, and one that ends it after a definition the
-// list ended is a definition too. A part's reads are those of the code that renders it, which the
-// census reads there.
 func unreadParts(text string, fragment bool) string {
 	var b strings.Builder
 	last, n := 0, 900
@@ -7362,9 +6456,6 @@ func unreadParts(text string, fragment bool) string {
 	return b.String()
 }
 
-// caseOperandBefore reports whether before ends in the operand of a simple CASE, where its WHEN
-// arms stand next: read back over the operand, at its own depth of parentheses and past each CASE
-// it holds, the CASE comes before any WHEN, THEN, ELSE or clause.
 func caseOperandBefore(before string) bool {
 	s := strings.ToLower(placeholder.ReplaceAllString(before, " "))
 	depth, nested := 0, 0
@@ -7411,10 +6502,6 @@ func caseOperandBefore(before string) bool {
 	return false
 }
 
-// appended reports whether an unread part that follows before is appended to a finished operand,
-// a fragment the code renders on its own (a further condition, a join, a clause) rather than an
-// operand: before ends in a closing parenthesis, a quote or a quoted name, another unread part, or
-// a word that is not a keyword an operand follows.
 func appended(before string) bool {
 	trimmed := strings.TrimRight(before, " \t\r\n")
 	switch {
@@ -7427,7 +6514,6 @@ func appended(before string) bool {
 	return word != "" && !operandBefore[strings.ToLower(word)]
 }
 
-// operandBefore are the keywords an operand follows.
 var operandBefore = map[string]bool{
 	"select": true, "where": true, "and": true, "or": true, "not": true, "on": true, "by": true,
 	"when": true, "then": true, "else": true, "case": true, "is": true, "set": true, "values": true,
@@ -7437,14 +6523,8 @@ var operandBefore = map[string]bool{
 	"from": true, "join": true, "into": true, "update": true, "with": true, "recursive": true,
 }
 
-// unreadTablePart is a part the census could not read written where a table is named, after a word
-// that names the place or a comma that continues a FROM list (fromListComma), with the name
-// characters that follow it, and its source.
 var unreadTablePart = regexp.MustCompile(`(?i)(\b(?:from|join|into|update|using)\s+|,\s*)(?:only\s+)?(?:public\.)?\$?(⟨([^⟩]*)⟩\w*)`)
 
-// unreadTableParts is the source of each part of text the census could not read where a table is
-// named, but of a name text itself defines as a common table expression, and of the target of an
-// INSERT with no ON CONFLICT (plainInsertTarget), which read no table.
 func unreadTableParts(text string) []string {
 	var out []string
 	for _, loc := range unreadTablePart.FindAllStringSubmatchIndex(text, -1) {
@@ -7460,11 +6540,6 @@ func unreadTableParts(text string) []string {
 	return out
 }
 
-// plainInsertTarget reports whether the table part of text that ends at end, after the INTO that
-// starts at into, is the target of an INSERT with no ON CONFLICT, which reads none of its target's
-// rows, as a plain INSERT reads no row (classifier.insert): the word before INTO is INSERT, and no
-// ON CONFLICT follows at the INSERT's own depth of parentheses before its statement ends, past
-// each quoted literal and unread part.
 func plainInsertTarget(text string, into, end int) bool {
 	if !insertBefore.MatchString(text[:into]) {
 		return false
@@ -7497,10 +6572,6 @@ var (
 	onConflict   = regexp.MustCompile(`^on\s+conflict\b`)
 )
 
-// fromListComma reports whether a comma that follows before continues a FROM list or the USING
-// list of a DELETE or a MERGE: read back over the comma's own depth of parentheses and past each
-// quoted literal and unread part, its clause is FROM, JOIN, USING or the ON of a join, not that of
-// DISTINCT ON.
 func fromListComma(before string) bool {
 	s := strings.ToLower(placeholder.ReplaceAllString(before, " "))
 	depth := 0
@@ -7543,16 +6614,6 @@ func fromListComma(before string) bool {
 	return false
 }
 
-// partTexts is s read by the part rule, where a text of s's last reading (readingTexts) reads a
-// table the census cannot name: each such text (replaced) with each such part that is an
-// expression of e as each text the part takes alone, every part read from the same struct choice
-// (structChoices), and every other part as that text holds it, again for each part those texts
-// then hold where a table is named (a part after a table part that takes ""), up to partRounds
-// times; and each text that names a table, or a part where one is named, of each that each other
-// part of those texts that is an expression of e takes alone, so the tables a part such as a join
-// names are read too. A part that is no expression of e stays unread. read records each part's
-// texts by "part" and its source, an other part's that name a table. nil past wideVariants texts
-// of either kind.
 func (r *renderer) partTexts(sc renderScope, e ast.Expr, s statement, read map[string][]string) (texts, replaced []string) {
 	bases := slices.DeleteFunc(s.readingTexts(), func(t string) bool { return len(unreadTableParts(t)) == 0 })
 	var parts, others []string
@@ -7625,12 +6686,8 @@ func (r *renderer) partTexts(sc renderScope, e ast.Expr, s statement, read map[s
 	return slices.Compact(slices.Sorted(slices.Values(append(out, slices.Collect(maps.Keys(extra))...)))), bases
 }
 
-// partRounds is how many times the part rule reads again the parts its own texts hold where a
-// table is named.
 const partRounds = 3
 
-// partExpr is the expression of e whose source is part, the first one Inspect reaches; nil where
-// none is.
 func partExpr(e ast.Expr, part string) ast.Expr {
 	var x ast.Expr
 	ast.Inspect(e, func(n ast.Node) bool {
@@ -7642,8 +6699,6 @@ func partExpr(e ast.Expr, part string) ast.Expr {
 	return x
 }
 
-// whyUnread is why each part of e, the statement s of fn's body, that names a table the census
-// cannot read is left unread (partWhy): the parts the texts of its last reading hold.
 func (r *renderer) whyUnread(info *types.Info, b binder, body ast.Node, e ast.Expr, s statement) string {
 	read := s.readingTexts()
 	parts := map[string]bool{}
@@ -7659,11 +6714,6 @@ func (r *renderer) whyUnread(info *types.Info, b binder, body ast.Node, e ast.Ex
 	return strings.Join(slices.Compact(slices.Sorted(slices.Values(why))), "; ")
 }
 
-// partWhy is why part, the source of a part of e, the statement s, that names a table, is left
-// unread: where the part alone takes texts that name its table, the texts of s that read one of them
-// parse none, or with s's other parts they number past maxVariants; otherwise the field and why
-// the census cannot read it (fieldWhy); the parameter and why paramTexts leaves it out; the local
-// and the parameters its value holds; or the part itself where it is none of those.
 func (r *renderer) partWhy(info *types.Info, b binder, body ast.Node, e ast.Expr, s statement, part string) string {
 	x := partExpr(e, part)
 	if x == nil {
@@ -7734,10 +6784,6 @@ func (r *renderer) partWhy(info *types.Info, b binder, body ast.Node, e ast.Expr
 	return part + ": the census cannot read it"
 }
 
-// fieldWhy is why the census cannot read the field sel names as a closed set: a statement assigns
-// it, a literal of its type names fields by position, no literal names it, a literal gives it a
-// value the census cannot read, its literals give it more than maxVariants texts, or it is read
-// while one of its own values is.
 func (r *renderer) fieldWhy(info *types.Info, sel *ast.SelectorExpr) string {
 	name := r.fieldName(renderScope{info: info}, sel)
 	tn := namedStruct(info.TypeOf(sel.X))
@@ -7794,15 +6840,10 @@ func (r *renderer) fieldWhy(info *types.Info, sel *ast.SelectorExpr) string {
 	return fmt.Sprintf("field %s is read while one of its own values is being read", name)
 }
 
-// readsUnreadTable reports whether a text of s's last reading (readingTexts) reads a table whose
-// name the census could not read, so its sites cannot name every table it reads; unreadStatements
-// fails the census naming each such statement that has no rebuild.
 func readsUnreadTable(s statement) bool {
 	return slices.ContainsFunc(s.readingTexts(), func(t string) bool { return len(unreadTableParts(t)) > 0 })
 }
 
-// readingTexts is the texts of s's last reading (reading), its variants where it has none, or its
-// own text where it has neither.
 func (s statement) readingTexts() []string {
 	for _, texts := range []string{s.reading, s.variants} {
 		if texts != "" {
@@ -7812,19 +6853,10 @@ func (s statement) readingTexts() []string {
 	return []string{s.text}
 }
 
-// classifyTree is the sites of one parsed text of the statement at pos: each table it reads, keyed,
-// matched, a conflict or whole, a view's read being its definition's; and each name it reads as a
-// table that is neither a table nor a view of the migrations, schema-qualified where the text
-// qualifies it (unknown).
 func classifyTree(pos string, tree any, sch migrated) (sites []site, unknown []string) {
 	return classifyRead(pos, tree, sch, false)
 }
 
-// classifyRead is classifyTree, and where whole is true, tree being a whole statement the census
-// writes itself (shadowSites), each filter of the statement on a column of a common table
-// expression keys the read that column copies (cteBase). A text of B's code is read as a fragment
-// of its statement where it does not parse whole (parseText), and a read of the expression outside
-// the fragment can take rows past the filter, so B's own texts push none.
 func classifyRead(pos string, tree any, sch migrated, whole bool) (out []site, unknown []string) {
 	c := &classifier{schema: sch, cteUses: map[string]int{}, pushes: whole}
 	var count func(v any)
@@ -7981,19 +7013,11 @@ func (c *classifier) walk(v any, sc *scope) {
 	}
 }
 
-// qual is a filter a statement applies, its WHERE or a join's condition, and keyable, the tables
-// whose rows it filters (nil for every table of its own scope): an outer join's condition filters
-// only the rows of its nullable side.
 type qual struct {
 	expr    any
 	keyable map[*tableRef]bool
 }
 
-// filter keys the tables keyable allows, by default those sc itself reads, never an outer query's,
-// by the equalities expr, a filter, requires: each conjunct of its top-level AND chain that sets a
-// column equal to a parameter or another table's column (equality), or an IN subquery whose single
-// column a bound value meets. An equality under OR, NOT, CASE or any other expression does not
-// restrict which rows are read, so it keys nothing.
 func (c *classifier) filter(expr any, sc *scope, keyable map[*tableRef]bool) {
 	kind, body, ok := node(expr)
 	if !ok {
@@ -8020,12 +7044,6 @@ func (c *classifier) filter(expr any, sc *scope, keyable map[*tableRef]bool) {
 	}
 }
 
-// insert adds the sites of an INSERT: its source's, and the rows its ON CONFLICT can meet. With a
-// conflict target, the target's columns key the read where the value inserted into each is bound
-// (a parameter or another table's column), and a constant inserted into one matches that constant;
-// with no target, the read is a conflict site that names the value inserted into each column, and
-// the check meets it on every unique index the catalog names (famMiscReadSite). A value of any other
-// kind leaves a whole-table read. A plain INSERT reads no row.
 func (c *classifier) insert(body map[string]any, sc *scope) {
 	inner := &scope{aliases: map[string]*tableRef{}, parent: sc}
 	c.withClause(body, inner)
@@ -8050,9 +7068,6 @@ func (c *classifier) insert(body map[string]any, sc *scope) {
 	c.walk(body["returningList"], inner)
 }
 
-// conflictTarget keys ref by the columns of infer, an ON CONFLICT target, each bound in values, and
-// matches each a constant was inserted into; a target column with any other value, or an index
-// expression, leaves ref a whole-table read.
 func (c *classifier) conflictTarget(ref *tableRef, infer map[string]any, values map[string]insertedValue) {
 	keys, match := map[string]bool{}, map[string][]string{}
 	for _, e := range list(infer["indexElems"]) {
@@ -8074,9 +7089,6 @@ func (c *classifier) conflictTarget(ref *tableRef, infer map[string]any, values 
 	}
 }
 
-// insertedValues is, by column, the values an INSERT (body) puts into it across its VALUES rows or
-// its SELECT's targets: bound (a parameter or a column of a table its source, the scope of its
-// SELECT, reads), constants, or unknown; nil where its columns or rows cannot be read.
 func (c *classifier) insertedValues(body map[string]any, source *scope, ref *tableRef) map[string]insertedValue {
 	at := map[string]int{}
 	for i, col := range list(body["cols"]) {
@@ -8132,8 +7144,6 @@ func (c *classifier) insertedValues(body map[string]any, source *scope, ref *tab
 	return out
 }
 
-// sqlConst is the text of v, a constant (A_Const, through any cast): a string as itself, a number
-// as its digits and a boolean as true or false, as a row's JSON scalar reads; NULL is none.
 func sqlConst(v any) (string, bool) {
 	kind, body, ok := node(unwrap(v))
 	if !ok || kind != "A_Const" {
@@ -8168,25 +7178,15 @@ func sqlConst(v any) (string, bool) {
 	return "", false
 }
 
-// standsUnread reports whether a literal holds a part the census cannot read (unreadParts): it
-// names no value B writes, so it is neither a constant a site filters by nor a JSON member it keys.
 func standsUnread(literal string) bool {
 	return strings.Contains(literal, "census_unread_")
 }
 
-// quoted reports whether a part that follows before stands inside a quoted literal: before, outside
-// the parts the census could not read, leaves a single-quoted string open (sqlCode).
 func quoted(before string) bool {
 	_, open := sqlCode(placeholder.ReplaceAllString(before, ""))
 	return open
 }
 
-// sqlCode is s with each single-quoted string (the backslash escapes of one written E'...' among
-// them), dollar-quoted string and comment a space and each double-quoted name its name between
-// spaces, so the words left are the SQL's own. A quote, a comment or a dollar quote s does not
-// close is no literal to it: the rest of s stays as it is written, since the text the code sends
-// can close it, so no word after it is dropped; open reports whether s ends inside a single-quoted
-// string.
 func sqlCode(s string) (code string, open bool) {
 	var b strings.Builder
 	for i := 0; i < len(s); i++ {
@@ -8246,10 +7246,8 @@ func sqlCode(s string) (code string, open bool) {
 	return b.String(), false
 }
 
-// dollarTag opens or closes a dollar-quoted string: $$ or $tag$.
 var dollarTag = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$`)
 
-// isWordByte reports whether b can be part of a SQL name.
 func isWordByte(b byte) bool {
 	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
@@ -8280,8 +7278,6 @@ func (c *classifier) selectOf(v any, sc *scope) *scope {
 	return nil
 }
 
-// subselectScope is the scope of v, a subquery selectStmt has walked already, so a filter can
-// resolve the subquery's single column.
 func (c *classifier) subselectScope(v any, sc *scope) *scope {
 	kind, body, ok := node(v)
 	if !ok || kind != "SelectStmt" {
@@ -8320,8 +7316,6 @@ func (c *classifier) selectStmt(body map[string]any, sc *scope) *scope {
 	return inner
 }
 
-// from adds a from-list item to sc and answers the join conditions it holds, which are applied
-// once every item is in scope, each with the tables its join lets it filter.
 func (c *classifier) from(v any, sc *scope) []qual {
 	kind, body, ok := node(v)
 	if !ok {
@@ -8351,9 +7345,6 @@ func (c *classifier) from(v any, sc *scope) []qual {
 			return nil
 		}
 		if def := c.schema.views[table]; def != nil && (schema == "" || schema == "public") {
-			// The definition's names were resolved where the view was created, not among this
-			// statement's common table expressions, so its query is walked in no scope of the
-			// statement's.
 			c.walk(copyTree(def), nil)
 			sc.aliases[alias] = nil
 			return nil
@@ -8399,7 +7390,6 @@ func refSet(refs []*tableRef) map[*tableRef]bool {
 	return out
 }
 
-// colRef is a column, or a member of a JSON column, of a table one scope reads.
 type colRef struct {
 	ref *tableRef
 	key string
@@ -8415,7 +7405,6 @@ func unwrap(v any) any {
 	}
 }
 
-// svals is the text of each String node of fields, and * for any other node.
 func svals(fields []any) []string {
 	var out []string
 	for _, f := range fields {
@@ -8430,7 +7419,6 @@ func svals(fields []any) []string {
 	return out
 }
 
-// column resolves v, a ColumnRef or a JSON member of one, to the tables in scope it can name.
 func (c *classifier) column(v any, sc *scope) []colRef {
 	v = unwrap(v)
 	kind, body, ok := node(v)
@@ -8499,14 +7487,6 @@ func isParam(v any) bool {
 	return ok && kind == "ParamRef"
 }
 
-// bound reports whether v, the other side of an equality with target, is a parameter, a column of
-// a table other than target's, or a COALESCE of such values, whose result is one of them. A column
-// of an alias no scope names is one of the statement a fragment is sent in (parseText's
-// fragments), a table other than any the fragment reads. A column of a common table expression
-// that copies a column of rows the closure selects (cteColumnCopied), and a subquery whose one
-// target is a column of a table its own read keys, give values of rows the closure holds, which it
-// carries to its fixpoint, so they bind as a walk's steps do; copied from a read the census holds
-// whole, or computed, they bind nothing.
 func (c *classifier) bound(v any, sc *scope, target *colRef) bool {
 	if isParam(v) {
 		return true
@@ -8548,11 +7528,6 @@ func (c *classifier) bound(v any, sc *scope, target *colRef) bool {
 	return false
 }
 
-// cteColumnCopied reports whether column col of the common table expression name, defined in sc or
-// a scope around it, holds in each arm of its query a parameter or a column of a table that arm
-// reads keyed (or of target, the read whose key the column is being judged for, as a recursive
-// arm's step is), or such a column of a common table expression; a recursive reference to a column
-// being judged counts as copied, its rows being the arms' own.
 func (c *classifier) cteColumnCopied(name, col string, sc *scope, target *tableRef, judging map[string]bool) bool {
 	if judging[name+"."+col] {
 		return true
@@ -8619,16 +7594,6 @@ func (c *classifier) cteColumnCopied(name, col string, sc *scope, target *tableR
 	return len(arms) > 0
 }
 
-// cteBase is the column of a table read that v, a column of a common table expression or a JSON
-// member of one, copies row for row in each arm of the expression's query that does: the arm's
-// target of that name is that read's column, or the arm selects * of one read alone, and the arm
-// keeps each row of its own (rowLocal). Where the statement reads the expression once (cteUses),
-// in sc itself, a filter of sc on v passes only rows of that read whose column passes it, whether
-// or not PostgreSQL inlines the expression, so it keys that read as a filter on the column itself
-// does; read twice, the other read can take rows past the filter. A recursive expression keys
-// none: its walk reads rows past the filter; nor does an expression any set operation of which,
-// at its top or nested in an arm, limits or offsets its own rows, which it takes whatever their
-// column holds (setOpLimits).
 func (c *classifier) cteBase(v any, sc *scope) []colRef {
 	kind, body, ok := node(unwrap(v))
 	member := ""
@@ -8721,9 +7686,6 @@ func (c *classifier) cteBase(v any, sc *scope) []colRef {
 	return out
 }
 
-// rowLocal reports whether each row a SELECT gives comes from one row of what it reads, its other
-// rows apart: it groups none, filters no groups, takes no distinct rows, limits and offsets none,
-// and computes and names no window.
 func rowLocal(arm map[string]any) bool {
 	for _, k := range []string{"groupClause", "havingClause", "distinctClause", "limitCount", "limitOffset", "windowClause"} {
 		if arm[k] != nil {
@@ -8751,8 +7713,6 @@ func rowLocal(arm map[string]any) bool {
 	return !window
 }
 
-// setOpLimits reports whether query, or a set operation nested in its arms, is a set operation
-// that limits or offsets its own rows.
 func setOpLimits(query map[string]any) bool {
 	if query["larg"] == nil {
 		return false
@@ -8775,7 +7735,6 @@ func setOpLimits(query map[string]any) bool {
 	return false
 }
 
-// setArms is each SELECT a set operation's query is made of, in order, or query itself.
 func setArms(query map[string]any) []map[string]any {
 	var out []map[string]any
 	for _, arm := range []string{"larg", "rarg"} {
@@ -8794,7 +7753,6 @@ func setArms(query map[string]any) []map[string]any {
 	return out
 }
 
-// targetName is the name a SELECT's target answers as: its alias, or the column it names.
 func targetName(rt map[string]any) string {
 	if name, _ := rt["name"].(string); name != "" {
 		return name
@@ -8827,12 +7785,6 @@ func (c *classifier) singleTarget(v any, sc *scope) *colRef {
 	return &cols[0]
 }
 
-// equality keys each column of a table keyable holds that an = (or IN, or = ANY) of body sets equal
-// to a bound value, and matches each one an = or IN sets equal to constants alone to those
-// constants; a row expression on both sides pairs its members in order. Where keyable is nil, the
-// filter is the statement's own (its WHERE or an inner join's condition), and in a statement whose
-// filters push (classifyRead) it keys too the read a column of a common table expression copies
-// row for row (cteBase).
 func (c *classifier) equality(body map[string]any, sc *scope, keyable map[*tableRef]bool) {
 	pushable := keyable == nil && c.pushes
 	if keyable == nil {
@@ -8916,27 +7868,17 @@ func (c *classifier) equality(body map[string]any, sc *scope, keyable map[*table
 	}
 }
 
-// siteID is st's identity among the census's sites: its whole JSON.
 func siteID(st site) string {
 	raw, err := json.Marshal(st)
 	fail(err)
 	return string(raw)
 }
 
-// migrated is what the migrations leave: each table with its columns, and each view, plain or
-// materialized, with the query its definition runs, a SelectStmt parse node.
 type migrated struct {
 	tables map[string]map[string]bool
 	views  map[string]any
 }
 
-// schemaOf is the tables and views the migrations leave, read in file order: a table created,
-// its columns added, renamed and dropped, and the table renamed and dropped; a view created,
-// replaced (CREATE OR REPLACE VIEW), renamed and dropped. A baseline (pgmigrate's, a file whose
-// first line is baselineMarker) builds for an empty database what the files it covers build,
-// which stay beside it, so the census reads those files and not the baseline, whose tables would
-// put back the columns of its cut over what the files that sort before it and it does not cover
-// add; it fails naming a covered file the directory does not hold.
 func schemaOf(dir string) (migrated, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.up.sql"))
 	if err != nil {
@@ -9058,13 +8000,10 @@ func schemaOf(dir string) (migrated, error) {
 	return migrated{tables: tables, views: views}, nil
 }
 
-// baselineMarker is the first line of a baseline, and coversRE a line of its header that names a
-// file it covers (pgmigrate's baselineMarker and coversForm).
 const baselineMarker = "-- pgmigrate:baseline"
 
 var coversRE = regexp.MustCompile(`^-- pgmigrate:covers (\S+\.up\.sql) `)
 
-// baselineCovers is each file the baseline sql covers, and whether sql is a baseline.
 func baselineCovers(sql string) ([]string, bool) {
 	lines := strings.Split(sql, "\n")
 	if strings.TrimSuffix(lines[0], "\r") != baselineMarker {

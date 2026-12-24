@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A backstop of an issue that waits for its admission slot fires and wakes no one. The issue owes
-// its worker a start of its current phase and generation that the outbox holds until the slot
-// comes (record.SuperviseRequest.NeedsSlot), and the idle rule releases its pod meanwhile; a wake
-// would put that worker to work while the admission cap says the issue may not run, and would
-// repeat at every backstop of the wait. Once a slot of the issue stands, the start is due and the
-// backstop wakes the worker as before. A start of an earlier phase or generation silences nothing:
-// admission finishes it without acting (finishFencedStarts), so it brings no worker back, and a
-// backstop it silenced would leave the released worker with nothing to wake it.
-//
-// A custom step's queued start uses the same run/task fence as admission. A start of a step the
-// task left must not silence the current worker's only wake.
 func TestABackstopWakesNoWorkerOfAnIssueThatWaitsForItsSlot(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

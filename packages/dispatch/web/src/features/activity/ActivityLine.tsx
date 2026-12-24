@@ -2,8 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { issueQuery } from "../../api/queries";
-import type { Artifact, DispatchEvent } from "../../api/types";
+import { issueArtifactsQuery, issueQuery } from "../../api/queries";
+import type { DispatchEvent } from "../../api/types";
 import { linkText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
@@ -60,9 +60,13 @@ function SavedVersionLine({
   oneLine: boolean;
 }): ReactNode {
   const issue = useQuery(issueQuery(issueKey));
-  const artifact: Artifact | undefined = issue.data?.artifacts?.find(
-    ({ id }) => id === event.payload.artifact_id
-  );
+  const id = event.payload.artifact_id;
+  const document = issue.data?.artifacts?.find((artifact) => artifact.id === id);
+  const attachments = useQuery({
+    ...issueArtifactsQuery(issueKey),
+    enabled: document === undefined && issue.data?.artifact_count !== undefined,
+  });
+  const artifact = document ?? attachments.data?.find((attachment) => attachment.id === id);
   if (artifact === undefined) {
     return (
       <span>

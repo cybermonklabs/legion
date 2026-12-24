@@ -88,20 +88,7 @@ func storedBlockNodes(t *testing.T, database *store.Store, refKey string) map[st
 	return nodes
 }
 
-// An issue's close made for a run settles the issue's documents first (settleIssueBeforeClose),
 // on the request's own context, which carries the run (withinGoingRun), and that settlement is
-// made for no run: it saves what the room's writers left in it, whoever they were, in a
-// transaction of its own, so nothing it writes is the run's (spec requirement r-interaction:
-// a write appends the tuple from each node it created or changed, in its own transaction), as the
-// same settlement on the room's timer writes none. alice's browser, in one update, deletes the
-// block of an open decision, rewords the spec's first paragraph and adds a paragraph; the room
-// stores the update, and the document owes the settlement that saves it, which no timer runs
-// while the test does. alice then closes the issue through PATCH /api/v1/issues/{key} under the
-// header of her run. The close's settlement saves the update: it retracts the decision in its own
-// name and indexes the blocks it moved - the deleted block's node gone, the reworded and the added
-// paragraph's live. Neither the retracted ask's node nor any block node of the spec holds a
-// changed_by_run to the run, in the store or in what alice reads out of it, while the issue node
-// holds the one the close's own write appends, and nothing else does.
 func TestACloseMadeForARunSettlesTheIssuesDocumentsForNoRun(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})

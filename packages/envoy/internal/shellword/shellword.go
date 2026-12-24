@@ -1,6 +1,3 @@
-// Package shellword quotes text as POSIX shell words, for any caller that writes shell text: the
-// command lines the agent-secrets CLI and its secret stores print for a person to run, and the
-// scripts a test writes with a temporary path in them. It holds no state, so any package imports it.
 package shellword
 
 import (
@@ -17,9 +14,6 @@ func Word(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// Command is the agent-secrets command line a form prints for the person to run: prefix (the
-// writer's RerunPrefix, which carries the sign-in), agent-secrets, then words, each a Word, so
-// running it signs in the same way.
 func Command(prefix string, words ...string) string {
 	quoted := make([]string, len(words))
 	for i, w := range words {

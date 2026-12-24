@@ -7,14 +7,6 @@ import (
 	"testing"
 )
 
-// TestAV1ConditionalReadAnswersIfNoneMatchAsItDidBefore holds that on /api/v1 the reads that
-// answer 304 to a validator of their own (answerNotModified) — an issue's comment list, its event
-// feed, its references, and the event feed read at a past cut (writePastListAnswer) — compare the
-// first If-None-Match field line with their tag (Header.Get): `*`, the tag marked weak, a list
-// that names the tag, and two field lines whose second line is the tag answer 200 with the whole
-// body, while a first field line equal to the tag answers 304. On /api/v2 the field is read by
-// RFC 9110 §13.1.2, while /api/v1 keeps the comparison of the first field line so that each
-// /api/v1 status stays as it is.
 // If this test fails because it is brittle, delete it.
 func TestAV1ConditionalReadAnswersIfNoneMatchAsItDidBefore(t *testing.T) {
 	t.Parallel()

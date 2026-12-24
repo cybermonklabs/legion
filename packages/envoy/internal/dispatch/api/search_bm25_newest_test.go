@@ -17,23 +17,6 @@ import (
 
 const searchConditionsReadBound = 2
 
-// A query of conditions alone, whose words hold no lexeme BM25 could rank by (`the -ferry` is
-// !'ferri'), takes as its body list each asked kind's newest contracts.SearchKindDepth items that
-// meet its conditions, newest first and then by id (searchBM25NewestSQL), and reads search_items
-// only as far as it takes to find them: at most searchConditionsReadBound times the rows it
-// answers, and it tests the reader's visibility as often at most, though ten times the depth of
-// comments meet the conditions. The control is the numbered-newest read (numberedNewestRead), the
-// body list the read took for such a query before search_items_kind_written_at existed, which
-// numbered every item of every asked kind that met the conditions and kept each kind's first ones,
-// run without that index: it reads every comment, and the check fails it. On production's shape
-// that read kept 399,689 of 701,617 rows and tested the visibility of each, 5.4 to 6.1 s warm,
-// where this one tests 500 in 12 to 14 ms. (With the index, the numbered-newest read of one kind
-// stops at its depth too, as Postgres drops a window's partition by a kind the scan holds constant
-// and ends the scan at the window's run condition; of two kinds or more it still numbers every
-// item.) The read answers in the order the rule names: the three newest comments hold the
-// excluded word and are left out, the two
-// newest of the rest come first, and the others, of one written time and more of them than the
-// depth, are told apart by their ids.
 func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

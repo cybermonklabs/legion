@@ -1,14 +1,3 @@
-// packages/envoy/internal/cipher/proxy/anthropic_kind_test.go
-//
-// The anthropic kind behind the proxy, end to end in one process: a real requests.Machine whose
-// profiles file declares the kind as the spec writes it, two stored anthropic-federation secrets
-// behind it by their proxy tag, the production minter (secrets.AnthropicFederation) reading each
-// secret's Google identity token at a stand-in of IAM and trading it at a stand-in of Anthropic's
-// token exchange, and the rig's stand-in service answering as api.anthropic.com. Secret N is
-// narrowed by its one profile, which holds ANTHROPIC_ADMIN_HDO's three allow rows; secret K has no
-// profile, so only the kind's allow bounds it. What the rows read is what each layer did: the
-// policy's rules, the identity tokens IAM was asked for, the exchanges Anthropic was sent, what
-// reached the API and what the broker logged.
 package proxy
 
 import (
@@ -173,15 +162,16 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 	k := &anthropicRig{st: storetest.Open(t), iam: ciphertokentest.NewIAMStand(t), exchange: newExchangeStand(t)}
 	file := policytest.KindsFileOf(anthropicKindJSON, `{"name": "`+secretN.name+`", "allow": `+adminRowsJSON+`}`)
 	local := memory.New(secretN.stored(), secretK.stored())
+	federation := &secrets.AnthropicFederation{
+		Accounts:      map[string]string{secretN.name: secretN.account, secretK.name: secretK.account},
+		IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: k.iam.Server.URL}).Read,
+		TokenURL:      k.exchange.server.URL + "/v1/oauth/token",
+	}
 	k.machine = &requests.Machine{
 		Store: k.st, Policy: policytest.BoundProfiled(t, local, k.st, file), Secrets: local,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
-		Replay: (&enroll.Service{Store: k.st}).Replay,
-		Minters: map[string]requests.Minter{policy.TypeAnthropicFederation: (&secrets.AnthropicFederation{
-			Accounts:      map[string]string{secretN.name: secretN.account, secretK.name: secretK.account},
-			IdentityToken: (&ciphertoken.GoogleAccounts{Audience: secrets.AnthropicAudience, IAMCredentialsURL: k.iam.Server.URL}).Read,
-			TokenURL:      k.exchange.server.URL + "/v1/oauth/token",
-		}).Mint},
+		Replay:          (&enroll.Service{Store: k.st}).Replay,
+		Minters:         map[string]requests.TypeMinter{policy.TypeAnthropicFederation: {Mint: federation.Mint, Metadata: federation.Metadata}},
 		AirlockProxyURL: "http://127.0.0.1:13381", ProxyRoots: func() string { return "-----BEGIN CERTIFICATE-----\nanthropic-rig\n-----END CERTIFICATE-----\n" },
 	}
 	k.machine.Chain = requests.NewChainVerifier(k.st, profileAudience, time.Minute, k.machine.Policy)
@@ -209,7 +199,7 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 // proxy, and the placeholder of the name's one value slot.
 func (k *anthropicRig) grant(t *testing.T, name string) (grantID string, released *requests.AirlockRelease, placeholder string) {
 	t.Helper()
-	request, err := k.machine.Create(t.Context(), k.enrollmentID, k.sign(name), "")
+	request, err := k.machine.Create(t.Context(), fixturePrincipal(t, k.machine, k.enrollmentID), k.sign(name), "")
 	if err != nil || request.State != "pending" || request.RecordID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want it pending on a person, as an admin's federation secret is", name, request, err)
 	}
@@ -348,8 +338,8 @@ func TestTheAnthropicKindCarriesTheAdminAPIAlone(t *testing.T) {
 
 			identities := k.iam.Requests()[askedBefore:]
 			exchanged := asked[len(exchangedBefore):]
-			if len(exchanged) != 2 || len(identities) != len(exchanged) {
-				t.Fatalf("%s's release and calls made %d exchanges and %d identity tokens; want two of each, the release's and the proxy's", s.name, len(exchanged), len(identities))
+			if len(exchanged) != 1 || len(identities) != len(exchanged) {
+				t.Fatalf("%s's release and calls made %d exchanges and %d identity tokens; want one of each, the proxy's", s.name, len(exchanged), len(identities))
 			}
 			for _, identity := range identities {
 				if identity.Path != "/v1/projects/-/serviceAccounts/"+s.account+":generateIdToken" || identity.Body["audience"] != "https://api.anthropic.com" {

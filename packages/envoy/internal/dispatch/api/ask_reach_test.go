@@ -137,14 +137,6 @@ func requireAskReaches(t *testing.T, handler http.Handler, roster *fakeRoster, e
 	}
 }
 
-// A person's answer and replies on an issue's ask reach the session holding the issue's claim and
-// the issue's route as well as the followers, so every ask read that renders whom an ask reaches
-// carries both, and the route's reach now (the issue reads' route_status and route_holder), so a
-// reader counts each session once: the single-ask read, an Inbox row's thread and an issue ask
-// list's thread. Only a session's claim names a claimant (a person has no Envoy topic); the route
-// is live with the routed session while the listener lists it, or with the role's live holder,
-// and no_holder with a null holder for a route nobody holds; a project document's ask has no
-// issue, so none of the four.
 func TestAskReadsCarryTheIssueClaimantAndRoute(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}

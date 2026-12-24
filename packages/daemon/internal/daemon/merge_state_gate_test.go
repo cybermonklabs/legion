@@ -15,10 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A rate limit met again soon after the installation's last hold ended - here 10 s after it, as
-// the queries resume - holds twice as long as the last hold, up to queryHoldMost, as GitHub asks of
-// a client its secondary limit keeps meeting, and never less than GitHub asks. A query GitHub
-// answers with no limit ends the backoff, and so does a limit that comes long after the hold.
 func TestARepeatedLimitDoublesTheInstallationsHoldUpToItsCap(t *testing.T) {
 	t.Parallel()
 	gate := newQueryGate(config.DefaultGitHubGraphQLShare)
@@ -53,12 +49,6 @@ func TestARepeatedLimitDoublesTheInstallationsHoldUpToItsCap(t *testing.T) {
 	held("a limit longer after the hold than the hold lasted", limit(time.Minute), time.Minute)
 }
 
-// A query that reached no answer of GitHub's - a connection that failed, its own deadline, a token
-// that could not be minted for it, whose error queryChunk hands the gate as the mint returned it -
-// says nothing of whether GitHub still limits the installation, so it leaves the backoff as it
-// stands: a limit, then such a failure, then a limit within one hold-length of the hold's end
-// doubles the hold. An answer of GitHub's own that is no limit - a 502, GraphQL errors - ends the
-// backoff as an answer with the data does.
 func TestATransportFailureKeepsTheBackoff(t *testing.T) {
 	t.Parallel()
 	limit := &githubrest.Answer{Method: http.MethodPost, Path: "/graphql", Status: http.StatusForbidden, RateLimited: true, RetryAfter: time.Minute, Budget: githubrest.BudgetSecondary}
@@ -94,12 +84,6 @@ func TestATransportFailureKeepsTheBackoff(t *testing.T) {
 	}
 }
 
-// The pause after each query is (1 - share) / share of the time it took: the same again at the
-// default share of one half, three times it at the share of a quarter a deployment of four daemons
-// sets, nothing at 1, and at most queryHoldMost. At the floor share, 0.01, a long query is capped;
-// at a share far below it, which the loader refuses, whose pause a time.Duration could not hold,
-// the pause is still the cap, never a wrapped value below nothing. A runtime takes the share the
-// configuration names and the default when it names none.
 func TestAShareOfAQuarterWaitsThreeTimesTheQuerysTime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -164,7 +148,6 @@ func TestAShareOfAQuarterWaitsThreeTimesTheQuerysTime(t *testing.T) {
 	}
 }
 
-// A ctx that has ended makes no query, even when the gate's turn is free and nothing holds it.
 func TestAnEndedContextMakesNoQuery(t *testing.T) {
 	t.Parallel()
 	gate := newQueryGate(config.DefaultGitHubGraphQLShare)

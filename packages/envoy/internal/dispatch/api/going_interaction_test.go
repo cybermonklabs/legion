@@ -132,12 +132,6 @@ func requireFramesHeldAsValues(t *testing.T, database *store.Store, run string, 
 	}
 }
 
-// A run is an interaction node, and its two rows are its projections. The going POST's record
-// writes the node, its authored_by tuple and its author's own person node before the
-// going_requests row, and each frame writes its value before its going_events row, each in one
-// transaction: the trigger on each table finds what the store holds of the row's run as the row
-// is inserted, and the id of the transaction that inserted it, which is the id that wrote the
-// node, the tuple and the author's node.
 // If this test fails because it is brittle, delete it.
 func TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction(t *testing.T) {
 	t.Parallel()
@@ -232,10 +226,6 @@ func TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction(t *testing.T
 	}
 }
 
-// Two writers appending frames of one run at once - the answer and a reader ending it at its
-// deadline, say - queue at the run's interaction node, so every frame takes the sequence after
-// the one before it: no sequence is taken twice, none is skipped, and each frame's value and row
-// are both there.
 func TestTwoWritersAppendingFramesOfOneRunTakeGaplessSequences(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -281,11 +271,6 @@ func TestTwoWritersAppendingFramesOfOneRunTakeGaplessSequences(t *testing.T) {
 	requireFramesHeldAsValues(t, rig.database, run.ID, 2*each)
 }
 
-// A run is read by the credential that asked it, through its kind's predicate, which compares the
-// whole credential: a run alice's personal token asked is answered to that token, with its words
-// as the excerpt of the edge at it, and to neither her cookie nor bob's token, each of which reads
-// exactly what an address nobody holds answers. A run whose author is nobody, which only a direct
-// call writes, is answered to nobody at all and states no authored_by.
 func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)
@@ -353,11 +338,6 @@ func TestARunIsReadByTheWholeCredentialThatAskedIt(t *testing.T) {
 	}
 }
 
-// A pod of the release before records a run with no node, during a roll, and stores its frames with
-// no frame value. A frame this build writes of that run writes the run's node from its row first,
-// through the one writer of a run's node from its row, which the backfill shares
-// (graphstore.WriteRun), with its authored_by, its author's node and a frame value of every frame
-// that pod stored, and then the frame itself, all in the frame's one transaction.
 func TestAFrameOfARunWithNoNodeWritesTheNodeFirst(t *testing.T) {
 	t.Parallel()
 	rig := newGoingRig(t)

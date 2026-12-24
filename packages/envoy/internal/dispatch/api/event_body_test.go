@@ -31,11 +31,6 @@ func eventPayloads(t *testing.T, handler http.Handler, issueKey, eventType strin
 	return payloads
 }
 
-// A body is bounded block by block, so it can be far longer than one event carries. The comment
-// is stored and read back whole; its event carries the first contracts.DispatchEventBodyMax
-// units of it, cut at the last blank line inside that, and says so with body_truncated. A body
-// that fits rides whole and the event says nothing: no reader of an older build sees a key it
-// does not know on an event that carries everything.
 func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -77,7 +72,6 @@ func TestACommentEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	}
 }
 
-// A message event carries its body the same way: the first part of a long one, all of a short.
 func TestAMessageEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -106,9 +100,6 @@ func TestAMessageEventCarriesALongBodyInPartAndSaysSo(t *testing.T) {
 	}
 }
 
-// An anchor refresh rewrites the comment's event payload from the stored row, so it takes the
-// same share: a long body refreshed carries its first part and says so, rather than the whole
-// body no event can hold.
 func TestAnAnchorRefreshCarriesTheCutBody(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

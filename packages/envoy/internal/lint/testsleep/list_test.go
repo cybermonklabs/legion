@@ -17,25 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/testsleep"
 )
 
-// baseName names the change base in findings: the test holds the base's bytes and not its commit
-// id, which LEGION_BASE_SHA gives.
 const baseName = "LEGION_BASE_SHA"
 
-// TestList judges every package's list and the seed alone (testsleep.JudgeList): their form, and
-// their lines against the lists and the seed at the change base, which TESTSLEEP_BASE_STATE names
-// as the state file of @testsleep_base (base.bzl) in the runfiles, through the maps since the base
-// in the order they apply, which TESTSLEEP_MOVES names (@moves_since_base's moves.json, moves.bzl).
-// The lists come to it through //:go_sleeps_tree, and each package's go_sleep_test judges its files
-// against its list (defs.bzl). Under state base it compares the lists with the base's; under none,
-// the no-base fact of a run that has no base, and under unset, a run that named none, it judges the
-// lists against the seed alone, which proves no shrink-only result, but where LEGION_BASE_REQUIRED
-// is 1 (.bazelrc's ci configuration) unset fails, naming LEGION_BASE_SHA. It prints the state it
-// compared under and, last, its result, which ends with the base state and the lines and sleeps of
-// each category at the base and at the head, and records the state, the sha256 of the base's seed
-// and one list, the sha256 and count of the base's lists (each package's, or the one list where the
-// base still holds it), and those totals as test attributes, legion.base.state,
-// legion.base.sha256.<path>, legion.base.lists.sha256, legion.base.lists.count, legion.classes.base
-// and legion.classes.head, which a passing test's test.xml keeps where its test.log is not kept.
 func TestList(t *testing.T) {
 	srcdir := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
 	workspace := os.Getenv("TEST_WORKSPACE")
@@ -79,13 +62,6 @@ func TestList(t *testing.T) {
 	fmt.Printf("testsleep: the lists and the seed pass%s; %s\n", notes, totals)
 }
 
-// changeBase reads @testsleep_base: the lists and the seed at the change base under state base,
-// nil for a run with no base, the state, and a line that says which state the test compares under.
-// It records the state and the sha256 of the base files it read as attributes of t: one for the
-// seed and one for the repository's one list, each by its path, and, over the base's lists, each
-// package's go_sleeps.txt or, where the base still holds it, the one list sleeps.txt,
-// legion.base.lists.sha256, the sha256 of their "<path> <sha256>" lines in byte order, each ended
-// by a newline, and legion.base.lists.count, their count.
 func changeBase(t *testing.T, srcdir string) (*testsleep.Base, string, string) {
 	t.Helper()
 	rel := os.Getenv("TESTSLEEP_BASE_STATE")

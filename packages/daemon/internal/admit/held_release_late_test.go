@@ -46,7 +46,6 @@ func TestAReleaseClearsOnlyTheHoldsItApplied(t *testing.T) {
 	}
 }
 
-// The rehold writes the summary the release applied, so only the hold itself tells the two apart.
 func TestAReholdSinceTheReleaseStaysHeld(t *testing.T) {
 	t.Parallel()
 	admission, releasing := lateRelease(t)

@@ -18,13 +18,6 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-// The claim grant finds its claim by one read of the request's issue, tree and session
-// (Supervisor.GrantClaim, which reads with the daemon's configured claim project), among the
-// fixture's 10,000 retired claims of other issues and trees, poisoned: a grant mints for its own
-// claim; a wrong tree, issue, session or secret is refused as on main, 403 INVALID_SESSION_SECRET;
-// each request makes exactly one GrantClaim read, naming its own issue, tree and session, and no
-// read of every claim of the project; a body whose tree holds a NUL is refused by its decoder,
-// 400.
 func TestTheGrantFindsItsClaimAmongTenThousandRetiredClaims(t *testing.T) {
 	t.Parallel()
 	h := newCredentialHarness(t, &tokenSource{})
@@ -83,14 +76,6 @@ func claimOfPod(t *testing.T, issue string, role claim.Role, pod string, state s
 }
 
 // If this test fails because it is brittle, delete it.
-// A caller that states no contract is placed by its pod, read from that pod's own claims alone:
-// in an issue pod, the claims of the issue its pod names (Supervisor.IssueClaims by that key, a
-// key longer than 63 characters included), in any state, so a retired claim that keeps a locator
-// naming the pod counts, as on main; in the controller's pod, the controller's claim
-// (Supervisor.ReadClaim by its token); and in a repository cache's pod, no claim, so it is served
-// the daemon's own body. Over the fixture's 10,000 retired claims of other issues and trees, each
-// case makes the one read it names, and its pod's lowest and highest contracts are its own
-// claims', not those of another issue's claim recorded in the same pod.
 func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -159,11 +144,6 @@ func TestAHeadlessCallerIsPlacedByItsPodsIssue(t *testing.T) {
 	}
 }
 
-// A caller that states no contract, in the pod of an issue of another tree whose only claim
-// naming that pod is retired, keeps its locator and records a contract below this daemon's, asks
-// for the record of an issue it does not belong to: the answer is shaped to that contract and is
-// that issue's entry in the whole state answered to the same caller, and is the entry a caller
-// stating that contract is served.
 func TestAHeadlessCallerGetsItsRecordShapedAsItsWholeState(t *testing.T) {
 	t.Parallel()
 	const other = "LEGION-210"

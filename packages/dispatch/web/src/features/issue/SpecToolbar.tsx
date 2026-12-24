@@ -11,6 +11,7 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
 } from "../../theme/shell-classes";
+import { useVersionPages } from "../artifacts/useVersionPages";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -38,8 +39,14 @@ export function SpecToolbar({
   const [copyFeedback, setCopyFeedback] = useState<"copied" | "failed" | undefined>(undefined);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const shown = version === undefined ? "" : String(version);
+  const { afterOptions, onScrollEnd, versions } = useVersionPages(
+    toolbar.artifactId,
+    toolbar.versionCount,
+    toolbar.versions,
+    versionsOpen
+  );
   const versionLabels = new Map(
-    toolbar.versions.map((item) => [
+    versions.map((item) => [
       String(item.number),
       `Version ${item.number}${item.named && item.summary !== null ? ` — ${item.summary}` : ""}`,
     ])
@@ -48,6 +55,7 @@ export function SpecToolbar({
     <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto">
       {}
       <MultiSelect
+        afterOptions={afterOptions}
         emptyMessage="No version matches that."
         label="Version"
         mode="single"
@@ -55,23 +63,29 @@ export function SpecToolbar({
         onPick={(value) => {
           if (value !== shown) onVersionChange(value === "" ? null : Number(value));
         }}
+        onScrollEnd={onScrollEnd}
         open={versionsOpen}
+        optionDetail={(value) =>
+          toolbar.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
+            ? "Approved"
+            : undefined
+        }
         optionLabel={(value) =>
           value === "" ? "Current version" : (versionLabels.get(value) ?? `Version ${value}`)
         }
-        options={["", ...toolbar.versions.map((item) => String(item.number))]}
+        options={["", ...versions.map((item) => String(item.number))]}
         searchLabel="Search versions"
         triggerClassName={`min-h-11 min-w-0 max-w-48 rounded border px-2 py-2 text-left text-sm md:min-h-8 md:py-1 ${inputClasses(false)}`}
         value={shown}
       />
       <button
-        aria-label="Name version"
+        aria-label={toolbar.isNamingVersion ? "Naming version…" : "Name version"}
         className={`${toolbarButton} ${secondaryButtonDisabledText}`}
         disabled={isClosed}
         {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
         type="button"
       >
-        Name
+        {toolbar.isNamingVersion ? "Naming…" : "Name"}
       </button>
       <ConnectionDot
         artifactId={toolbar.artifactId}

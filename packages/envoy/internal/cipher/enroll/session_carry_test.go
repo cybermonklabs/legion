@@ -10,25 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
-// carryKinds are the two enrollment kinds a session's grant has to follow, each named as its
-// launcher names it. Both carry: a session's box is replaced by a restart, a rebuild or a second
-// sign-in, and a pod is replaced by its own role generation, whose predecessor the daemon revokes
-// before the successor enrols.
 var carryKinds = []string{"session", "pod"}
 
-// carryDaemonAccount is the account the daemon of these tests logs in as, and carryPodAccount the
-// account the pods it launches run as, which daemonLogin binds to that daemon's service.
 const (
 	carryDaemonAccount = "system:serviceaccount:legion:legion-daemon"
 	carryPodAccount    = "system:serviceaccount:legion:worker"
 )
 
-// daemonLogin is the token login a Legion daemon enrols its pods under: carryDaemonAccount logged
-// in, whose pods (carryPodAccount) BROKER_SERVICES binds to its service. It logs in again at each
-// call, as a daemon does at a restart, and the broker keeps one live
-// credential per account bound to no pod, so each call moves that one row and answers the same
-// credential (IssueTokenLoginTx's upsert). A pod's grants follow the pair of its account and this
-// login's (carryPrincipal), so the carry of a pod is measured under it.
 func daemonLogin(t *testing.T, svc *Service) Credential {
 	t.Helper()
 	if svc.ServiceLogins == nil {
@@ -42,10 +30,6 @@ func daemonLogin(t *testing.T, svc *Service) Credential {
 	return podRig{svc: svc}.login(t, carryDaemonAccount, "")
 }
 
-// carryEnrollment enrols one named session of kind, under the credential that kind's launcher
-// holds: a person's own machine login for a session, the daemon's token login for a pod. name is
-// the runtime id, the session id and the thumbprint's suffix at once, so every row of one subtest
-// is that subtest's.
 func carryEnrollment(t *testing.T, svc *Service, issuer *oidctest.Issuer, key *oidctest.Key, kind, name string) (Credential, Enrollment) {
 	t.Helper()
 	ctx := context.Background()
@@ -62,9 +46,6 @@ func carryEnrollment(t *testing.T, svc *Service, issuer *oidctest.Issuer, key *o
 	return cred, enr
 }
 
-// carryState is what an end left on an enrollment: whether the row has ended, whether it is
-// dormant (holding what it held for the session's next enrollment), when it ended, and how many
-// live grants and pending requests still hang off it.
 type carryState struct {
 	Ended      bool
 	Dormant    bool
@@ -89,7 +70,6 @@ func readCarryState(t *testing.T, svc *Service, id uuid.UUID) carryState {
 	return s
 }
 
-// lapse puts an enrollment's lease in the past, the state EndLapsed selects.
 func lapseLease(t *testing.T, svc *Service, id uuid.UUID) {
 	t.Helper()
 	if _, err := svc.Store.Pool.Exec(context.Background(), `update enrollments set lease_expires_at = now() - interval '1 minute' where id=$1`, id); err != nil {
@@ -97,8 +77,6 @@ func lapseLease(t *testing.T, svc *Service, id uuid.UUID) {
 	}
 }
 
-// backdateDormancy moves an enrollment's dormant_since into the past, so the carry sweep reads it
-// as a window that has run out.
 func backdateDormancy(t *testing.T, svc *Service, id uuid.UUID, by time.Duration) {
 	t.Helper()
 	if _, err := svc.Store.Pool.Exec(context.Background(), `update enrollments set dormant_since = dormant_since - make_interval(secs => $2) where id=$1`,
@@ -107,10 +85,6 @@ func backdateDormancy(t *testing.T, svc *Service, id uuid.UUID, by time.Duration
 	}
 }
 
-// clearCarryPrincipal nulls an enrollment's carry_principal, the one row shape Create cannot
-// make and the deploy is full of: every enrollment live when migration 0027 applies has the
-// column null, every daemon pod enrollment among them, and those name a session
-// (packages/daemon/internal/supervise/secrets.go).
 func clearCarryPrincipal(t *testing.T, svc *Service, id uuid.UUID) {
 	t.Helper()
 	if _, err := svc.Store.Pool.Exec(context.Background(), `update enrollments set carry_principal=null where id=$1`, id); err != nil {
@@ -118,7 +92,6 @@ func clearCarryPrincipal(t *testing.T, svc *Service, id uuid.UUID) {
 	}
 }
 
-// auditRows counts the audit rows of kind written for an enrollment.
 func auditRows(t *testing.T, svc *Service, id uuid.UUID, kind string) int {
 	t.Helper()
 	var rows int
@@ -128,10 +101,6 @@ func auditRows(t *testing.T, svc *Service, id uuid.UUID, kind string) int {
 	return rows
 }
 
-// insertSignIn records person's sign-in on the box whose launcher credential cred is, the pair
-// RevokePersonSignIn reads: the sign-in holds the box key's thumbprint, which is how that revoke
-// finds the credential the sign-in's trades minted (a live credential holds one key). It answers
-// the sign-in's id.
 func insertSignIn(t *testing.T, svc *Service, cred Credential, person string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -147,11 +116,6 @@ func insertSignIn(t *testing.T, svc *Service, cred Credential, person string) st
 	return id
 }
 
-// TestAnEndOfTheBoxLeavesANamedSessionsGrantAndPendingRequestStanding is the carry's first half:
-// the two ends a move makes — the lease lapsing when the box stops renewing (EndLapsed) and the
-// launcher's own revoke when it lets the session's process go (Revoke) — take nothing from a
-// session that named itself and still holds something. The row is marked ended and dormant, its
-// grant stays live, its pending request stays pending, and no approver's list loses it.
 func TestAnEndOfTheBoxLeavesANamedSessionsGrantAndPendingRequestStanding(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -159,9 +123,8 @@ func TestAnEndOfTheBoxLeavesANamedSessionsGrantAndPendingRequestStanding(t *test
 	for _, kind := range carryKinds {
 		for _, end := range []struct {
 			name string
-			// tag names this end's rows, so the two ends of one kind never share a runtime id.
-			tag string
-			end func(cred Credential, enr Enrollment)
+			tag  string
+			end  func(cred Credential, enr Enrollment)
 		}{
 			{"its lease lapsed", "lapse", func(cred Credential, enr Enrollment) {
 				lapseLease(t, svc, enr.ID)
@@ -206,11 +169,6 @@ func TestAnEndOfTheBoxLeavesANamedSessionsGrantAndPendingRequestStanding(t *test
 	}
 }
 
-// TestTheCarrySweepRevokesWhatADormantEnrollmentHeldOnceItsWindowPasses: a dormant enrollment is
-// left alone while its window runs and ended for good once it has passed — its grants revoked,
-// its pending requests cancelled, and its own enrollment.carry_expired audit row naming why — and
-// the end it already had is the one it keeps, since the box ended then and not now. A second
-// sweep finds it no longer dormant and changes nothing.
 // If this test fails because it is brittle, delete it.
 func TestTheCarrySweepRevokesWhatADormantEnrollmentHeldOnceItsWindowPasses(t *testing.T) {
 	svc := newService(t)
@@ -272,9 +230,6 @@ func TestTheCarrySweepRevokesWhatADormantEnrollmentHeldOnceItsWindowPasses(t *te
 	}
 }
 
-// TestTheCarrySweepTurnedOffEndsADormantEnrollmentAtOnce pins the floor of
-// BROKER_SESSION_CARRY_SECONDS: 0 is no carry at all, so the next sweep ends every dormant
-// enrollment it finds and the broker behaves as it did before the carry.
 func TestTheCarrySweepTurnedOffEndsADormantEnrollmentAtOnce(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -292,21 +247,14 @@ func TestTheCarrySweepTurnedOffEndsADormantEnrollmentAtOnce(t *testing.T) {
 	}
 }
 
-// TestAPersonsRevokeTakesTheSessionsGrantAtOnce: the three ends a person makes are terminal,
-// whatever the session still holds and whichever kind it is. A person revoking their own machine
-// login, a service's login, or their sign-in on a box means every secret that login reached, so
-// the grant is revoked and the pending request cancelled in the same transaction, with no
-// dormancy and nothing left for another box to adopt.
 // If this test fails because it is brittle, delete it.
 func TestAPersonsRevokeTakesTheSessionsGrantAtOnce(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
 	issuer, key := withPodVerifier(t, svc)
 	for _, path := range []struct {
-		name string
-		kind string
-		// credential mints the login the enrollment is made under, and revoke ends it as that
-		// path's person does.
+		name       string
+		kind       string
 		credential func(name string) Credential
 		revoke     func(cred Credential)
 	}{
@@ -370,10 +318,6 @@ func TestAPersonsRevokeTakesTheSessionsGrantAtOnce(t *testing.T) {
 	}
 }
 
-// TestRevokingAMachineLoginTakesBackWhatItsDormantEnrollmentHeld is the hole a carry would leave
-// otherwise: a dormant enrollment's row is already marked revoked, so a read of the login's live
-// enrollments alone would pass over it and leave its grant for the next enrollment of that session
-// name to adopt — on a box the person has not revoked. The revoke takes the dormant rows too.
 func TestRevokingAMachineLoginTakesBackWhatItsDormantEnrollmentHeld(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -404,11 +348,6 @@ func TestRevokingAMachineLoginTakesBackWhatItsDormantEnrollmentHeld(t *testing.T
 	}
 }
 
-// TestAnEndThatCarriesNothingEndsTheEnrollmentAsItAlwaysDid: dormancy is for a named session
-// holding something, and nothing else. An enrollment that names a session and holds nothing, and
-// one that holds a grant and names no session — a launcher that stated none — are both ended
-// outright, grants revoked and requests cancelled, with no dormant_since for the carry sweep to
-// find.
 func TestAnEndThatCarriesNothingEndsTheEnrollmentAsItAlwaysDid(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -449,20 +388,11 @@ func TestAnEndThatCarriesNothingEndsTheEnrollmentAsItAlwaysDid(t *testing.T) {
 	}
 }
 
-// TestAnEnrollmentWithNoPrincipalEndsAsItAlwaysDidAndOneWithAPrincipalGoesDormant: dormancy is
-// the promise that a later enrolment can take what the ended row still holds, and adopt matches
-// on the whole pair (carry_principal, session_id), so a row with no principal can be taken by
-// nobody. Leaving it dormant would only delay its revoke by the carry window and leave a card in
-// an approver's Inbox that no approval could grant. Every enrollment live when migration 0027
-// applies is such a row, so the probe reads the principal as well as the name. A named
-// enrollment that does record one goes dormant on either end of its box, as it always did.
 func TestAnEnrollmentWithNoPrincipalEndsAsItAlwaysDidAndOneWithAPrincipalGoesDormant(t *testing.T) {
 	svc := newService(t)
 	issuer, key := withPodVerifier(t, svc)
 	for _, tc := range []struct {
-		name string
-		// principal says whether the row keeps the principal its caller proved, or is left as
-		// the rows the deploy migrates are, with a session name and no principal at all.
+		name      string
 		principal bool
 	}{
 		{"no principal, as every row live at the deploy has", false},

@@ -6,9 +6,6 @@ import (
 	"testing"
 )
 
-// TestASourcesQuestionMapIsKeptByTheBrowserForAMinute: a source map (ask, comment, message)
-// answers `Cache-Control: private, max-age=60` and `Vary: Cookie`; the document map and a refusal
-// answer neither (sourceQuestionsCacheControl says why).
 // If this test fails because it is brittle, delete it.
 func TestASourcesQuestionMapIsKeptByTheBrowserForAMinute(t *testing.T) {
 	t.Parallel()

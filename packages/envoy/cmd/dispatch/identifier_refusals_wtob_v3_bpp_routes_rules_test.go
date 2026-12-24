@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// The rule tests of WB-76 and WB-77, the write routes B'' 298a7f84 adds and W's router does not
-// mount. No census has compared them yet: each case is built from the values 298a7f84 writes, as
-// the entry states them.
-
-// wtobV3AbsentCase is a refusal-build case of a route W does not mount: W's router 404 for the
-// request's method and path, its window holding each table and log B's holds, as both stacks
-// capture the same ones, with no row and no call, beside B's answer and window.
 func wtobV3AbsentCase(req identifierWToBRequest, bStatus int, bBody string, bHeader http.Header, b *identifierRequestEffectDelta) identifierWToBCase {
 	sent := &identifierSentRequest{Method: req.Method, Pattern: req.Pattern, Path: req.Path, RawQuery: req.RawQuery, Body: req.Body, Credential: req.Credential, IdempotencyKey: req.IdempotencyKey}
 	code, hint, link := "NO_ROUTE", "GET /api/v2 lists every route", wtobLinkV2ServiceDesc
@@ -41,23 +34,16 @@ func wtobV3AbsentCase(req identifierWToBRequest, bStatus int, bBody string, bHea
 		B: wtobFxAnswer(req.Method, bStatus, bBody, bHeader, b, sent)}
 }
 
-// wtobV3AbsentKeyRow is B's request_keys row of a keyed answer, with WB-4a's stored headers.
 func wtobV3AbsentKeyRow(key string, status int, body, link string) r4TableRow {
 	return wtobFxRow("login=ada@example.test,idempotency_key="+key, "added", nil, map[string]any{"idempotency_key": key, "status": wtobFxNum(int64(status)),
 		"response": identifierEffectPayload([]byte(body)), "headers": map[string]any{"Idempotency-Key": []any{key}, "X-Content-Type-Options": []any{"nosniff"},
 			"Vary": []any{"Accept-Encoding", "Dispatch-Trees"}, "Link": []any{link}, "Content-Type": []any{"application/json"}}})
 }
 
-// wtobV3AbsentHeader is B's header of a keyed /api/v2 answer.
 func wtobV3AbsentHeader(key string) http.Header {
 	return http.Header{"Content-Type": {"application/json"}, "Link": {wtobLinkV2ServiceDesc}, "Vary": wtobVaryMerged, "Idempotency-Key": {key}}
 }
 
-// wtobV3TestWB76 holds the run writes to W's router 404 and B's answers: a personal token's create
-// queues a run bound to its rows, a stop stops the path's run and appends its end frame, a broker
-// token's create is refused before its session parameter is read, and a broker token naming
-// another session is refused its stop. Each near miss fails by the entry's name, and the same rules
-// in B-to-H and no rule fail.
 func wtobV3TestWB76(t *testing.T) {
 	const run, key, tokenID = "0195d1a0-3242-7000-8000-00000000a076", "k-76", "0195d1a0-3242-7000-8000-0000000000a7"
 	const words = "Which way does act row run 7 go?"
@@ -234,11 +220,6 @@ func wtobV3TestWB76(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB77 holds the member and access writes to W's router 404 and B's answers: a person's
-// PUT and DELETE on the list and the visibility write, each bound to its event, its project's seq,
-// its record, its list row, its revision fold, its recipients read and its copy; the members write
-// refused ADMIN_REQUIRED; a broker token naming another session refused first. Each near miss fails
-// by the entry's name, and the same rules in B-to-H and no rule fail.
 func wtobV3TestWB77(t *testing.T) {
 	const project, listed, key, tokenID = "A7", "actrow-listed-7@example.com", "k-77", "0195d1a0-3242-7000-8000-0000000000b7"
 	const subject = "notifications.dispatch.project." + project + ".project.access_changed"
@@ -422,9 +403,6 @@ func wtobV3TestWB77(t *testing.T) {
 	} {
 		wtobV3ExpectNamed(t, name, tc.want, wtobFxAnswers(compareWToB, tc.c, wtobWB77Answer))
 	}
-	// The approval token rides in the request's own Authorization; WB-54 reads its row by that
-	// header (identifierSentRequest.Token), whatever credential kind carried it, and WB-77's take-out
-	// of B's key row holds the expiry the row keeps to the same token (wtobFxStoredHeaders).
 	const expires = "2027-03-17T12:01:00.5Z"
 	expiring := func(token identifierSentToken, stored string) identifierWToBCase {
 		c := put(changed("person_added", listed, personalAct, nil), added)

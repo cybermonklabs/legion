@@ -9,16 +9,10 @@ import (
 	"time"
 )
 
-// The rule tests of WB-80, WB-82 and WB-83, the delivery intents 8c455a1c7d (#10316) adds at B'''
-// d00d0711. No census has recorded them yet: each case is built from the values d00d0711 writes, as
-// the entry states them.
-
-// wtobV3At is a timestamptz as a row image holds it, d into the window that starts at start.
 func wtobV3At(start time.Time, d time.Duration) string {
 	return start.Add(d).Format("2006-01-02T15:04:05.999999-07:00")
 }
 
-// wtobV3With is image with each member of members, name then value, set.
 func wtobV3With(image map[string]any, members ...any) map[string]any {
 	out := maps.Clone(image)
 	for i := 0; i+1 < len(members); i += 2 {
@@ -27,10 +21,6 @@ func wtobV3With(image map[string]any, members ...any) map[string]any {
 	return out
 }
 
-// wtobV3TestWB80 holds the delivery_intents rows B's window adds, and the intent: destinations of
-// its events, to the attempts and the write of the window: a comment's mention settled by the
-// relay, a direct message's attempt still pending, and a Retry's attempt; each near miss fails by
-// name.
 func wtobV3TestWB80(t *testing.T) {
 	const comment, target, intentID = "0195d1a0-3242-7000-8000-0000000000c1", "session:sess-b", "0195d1a0-3242-7000-8000-0000000000e1"
 	const message, roleTarget = "0195d1a0-3242-7000-8000-0000000000d1", "role:reviewer"
@@ -175,9 +165,6 @@ func wtobV3TestWB80(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB83 holds a direct message whose inputs make B retry its send, and one whose send B
-// holds past the relay's bound, to B's pending answer, pending and claimed attempt, intent counts,
-// sends under the intent's key and backed-off event; each near miss fails by name.
 func wtobV3TestWB83(t *testing.T) {
 	const message, intentID = "0195d1a0-3242-7000-8000-0000000000d1", "0195d1a0-3242-7000-8000-0000000000e1"
 	const target, key = "session:sess-b", message + ":aside"
@@ -299,10 +286,6 @@ func wtobV3TestWB83(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB82 holds a comment create that mentions a session and a role to what B commits
-// before its relay resolves them: the answer's attempts pending with no session, the role mention
-// with no session, the payload's route suppression, the comment_mentions rows, and the relay's
-// lookups paired with W's; each near miss fails by name.
 func wtobV3TestWB82(t *testing.T) {
 	const comment, session, role = "0195d1a0-3242-7000-8000-0000000000c1", "session:sess-b", "role:reviewer"
 	mention := func(target string, sid any) map[string]any {
@@ -326,10 +309,8 @@ func wtobV3TestWB82(t *testing.T) {
 		after              [2]map[string]any
 		suppression        map[string]any
 		lookups            []map[string]any
-		// keyed gives the window a stored answer and a notification copy of comment.created,
-		// whose mentions are stored and copied where set, else the answer's.
-		keyed          bool
-		stored, copied []any
+		keyed              bool
+		stored, copied     []any
 	}
 	or := func(mentions, fallback []any) []any {
 		if mentions != nil {

@@ -18,11 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A comment's write records its blocks, and the windows of those blocks are the block-index tick's
-// window arm's to write, in a transaction of its own (refs.queueRecordIndexed, docs.windowItem,
-// INFRA-988). One pass of the reconciliation writes them, and once the embed queue has run every
-// block of the comment is embedded - the comment is found by meaning search one tick after it is
-// written.
 func TestACommentLeavesItsWindowsToTheBlockIndexTick(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})

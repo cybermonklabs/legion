@@ -12,21 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// OpenKnownSessions opens the envoy_known_sessions bucket if it exists, and starts the watcher
-// that keeps its records in memory and the sweep (sweepUntilStopped) that gives back the memory of
-// records that aged out and touches the records WithKnownSessionTouches names. It creates no
-// bucket: the operator's `envoy-infra buckets` creates it, with a 30-day
-// TTL (KnownSessionRetention) on file storage (bus.CopiedBucketConfig), and so does a test fixture
-// on a server of its own (internal/bus/bustest). A bucket the server says it does not hold leaves
-// the store answering no record and writing none until an attempt opens it (BucketMissing).
-//
-// A bucket that does not open - a listener whose NATS user may not open it, on a hub whose grant
-// does not carry the bucket - is no error and stops no start: the store is returned, logs the one
-// WARN below, answers no record and writes nothing, and goes on attempting the bucket in the
-// background until one succeeds (repairUntilStopped). A refused request waits out the grant
-// backoff even across a reconnect. If building the JetStream context fails, the caller receives
-// the error and a nil *KnownSessions, which answers and writes nothing. ctx bounds the first
-// attempt, the one the start waits on (openKnownBucket).
 func OpenKnownSessions(ctx context.Context, conn *nats.Conn, options ...KnownSessionsOption) (*KnownSessions, error) {
 	opts := knownSessionsDefaults()
 	for _, o := range options {

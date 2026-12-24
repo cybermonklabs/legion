@@ -108,6 +108,13 @@ func issuesTourSteps() []tourStep {
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/labels", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, tour.issue(t))}, As: alice}
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}", Status: http.StatusOK,
 			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},
@@ -369,9 +376,6 @@ func (tour *routeTour) subscribeToIssue(t *testing.T, key string) string {
 	return session
 }
 
-// TestAProjectsIssuesAreTheIssuesItsProjectFilterLists holds R1.3: GET
-// /api/v2/projects/{key}/issues and GET /api/v2/issues?project={key} answer the same rows for the
-// same filters, the project's own and none of another's.
 // If this test fails because it is brittle, delete it.
 func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 	t.Parallel()
@@ -424,10 +428,6 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 	}
 }
 
-// TestIssueChangedNamesTheSequenceTheCallerReadUnderBothVersions is the parent's R10.2, which R3
-// lets /api/v1 change too: a fenced patch whose expected_sequence the issue has moved past is 409
-// ISSUE_CHANGED saying the issue changed since the sequence the caller read, and naming no
-// hand-over, which the write never was, under /api/v1 and /api/v2 alike.
 func TestIssueChangedNamesTheSequenceTheCallerReadUnderBothVersions(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -446,10 +446,6 @@ func TestIssueChangedNamesTheSequenceTheCallerReadUnderBothVersions(t *testing.T
 	}
 }
 
-// TestAChecksTextAndARequirementsTextKeepALinksText is R10's first case (the parent's R9.2), which
-// R3.3 lets /api/v1 change too: a check whose words hold [the link text](https://example.com)
-// answers "the link text" and no URL in the checks read, and a requirement holding the same link
-// answers it so in the coverage report, under both versions; a bare URL is still left out.
 func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -493,13 +489,6 @@ func TestAChecksTextAndARequirementsTextKeepALinksText(t *testing.T) {
 	}
 }
 
-// TestAChecksTextAndARequirementsTextKeepADispatchAddress: a check's text and a requirement's
-// keep each dispatch:// address their words write, as written, bare or as an autolink's words,
-// where a link written [words](dispatch://...) keeps its words alone, as every link does, and a
-// URL with a host is still left out, including one written straight after an address in the same
-// word. `dispatch results` prints a check's text as the read answers it, and
-// the Spec tab a requirement's, so a sentence that names an issue still names it there. The
-// pull-request line still leaves the address out (lineWords, ciVerdictLine).
 func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -549,10 +538,6 @@ func TestAChecksTextAndARequirementsTextKeepADispatchAddress(t *testing.T) {
 	}
 }
 
-// TestAResultsDryRunAnswersOneLineUnderBothVersions: POST /api/v2/issues/{key}/results/dry-run
-// answers the line POST /api/v1/issues/{key}/results/dry-run answers for the same body, the line
-// the /api/v2 record then answers, and records nothing, no result and no event. The line leaves
-// out the issue's own key, a key of a project this Dispatch holds, under both versions.
 // If this test fails because it is brittle, delete it.
 func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 	t.Parallel()
@@ -586,11 +571,6 @@ func TestAResultsDryRunAnswersOneLineUnderBothVersions(t *testing.T) {
 	}
 }
 
-// TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange is the other half of decision 8's rule for
-// the keep and the retraction, whose no-op TestV2Retries holds: the same body from a caller who set
-// nothing is a change. Bob's keep of the text alice kept moves the keep to him and appends its
-// decision.kept; bob's retraction of the result alice retracted, and alice's own with another
-// reason, are each 409 RESULT_RETRACTED with nothing written.
 func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -642,12 +622,6 @@ func TestAnEqualKeepOrRetractionFromAnotherCallerIsAChange(t *testing.T) {
 	})
 }
 
-// TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith is R10's second case (the parent's
-// R9.3): GET /api/v2/issues/{key}/checks names compared_nothing no_pull_request for a check whose
-// issue resolves to a repository Dispatch can read and holds no pull request, and no_repository
-// for one whose issue resolves to no repository, where GET /api/v1/issues/{key}/results keeps the
-// one reason no_pull_request_or_branch for both, which the deployed dispatch command keys a
-// record by.
 func TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _ := readThroughGitHub(t, "acme/widgets")

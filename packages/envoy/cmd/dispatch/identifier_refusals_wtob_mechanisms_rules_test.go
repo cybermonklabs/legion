@@ -74,8 +74,6 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 			return b.Path == path && b.Kind == kind && strings.HasPrefix(b.Source, source)
 		})
 	}
-	// dropMember is a path rule's unwrap that permits the right object one member the left lacks,
-	// with exactly the value want, and nothing else.
 	dropMember := func(id, member string, want any) identifierCompatibilityRule {
 		return identifierCompatibilityRule{ID: id, UnwrapBody: func(left, right any, _ identifierComparisonConfig, _ *identifierComparisonResult) (any, any, bool, error) {
 			l, lOK := left.(map[string]any)
@@ -92,7 +90,6 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 			return l, out, false, nil
 		}}
 	}
-	// exactPair is a path rule's unwrap that permits exactly left to right at its location.
 	exactPair := func(id string, left, right any) identifierCompatibilityRule {
 		return identifierCompatibilityRule{ID: id, UnwrapBody: func(l, r any, _ identifierComparisonConfig, _ *identifierComparisonResult) (any, any, bool, error) {
 			if !jsonEqualExact(l, left) || !jsonEqualExact(r, right) {
@@ -650,9 +647,6 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 			t.Fatal("the reworded line with no rule must stay a difference")
 		}
 
-		// A rule that fails is a difference and applies nothing, binding included, and the comparison
-		// goes on over the values as they were: the rules after it at the same location still run, and
-		// every other member still compares.
 		const stream = "effect:nats-calls[0].headers.Nats-Expected-Stream"
 		failing := header
 		failing.UnwrapBody = func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
@@ -677,9 +671,6 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 			t.Errorf("the path rule after a failing one must still apply: %v", res.Differences)
 		}
 
-		// A path rule at a log attribute runs before the attribute's run-scoped check, and takes out
-		// only the difference it names: the rest of the value, and each other attribute of the line,
-		// still meets its own check.
 		pageText := identifierCompatibilityRule{ID: "WB-36", UnwrapBody: func(left, right any, _ identifierComparisonConfig, _ *identifierComparisonResult) (any, any, bool, error) {
 			r, _ := right.(string)
 			rest, ok := strings.CutPrefix(r, "list workflow runs (page 1): ")
@@ -929,7 +920,6 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 			t.Fatal("with no rule the bodies must differ")
 		}
 
-		// Where both bodies are empty every rule still runs, so each one that fails is named.
 		refusalOnW := identifierCompatibilityRule{ID: "WB-12a", UnwrapBody: func(left, right any, _ identifierComparisonConfig, _ *identifierComparisonResult) (any, any, bool, error) {
 			if left == nil {
 				return nil, nil, false, fmt.Errorf("WB-12a requires W's refusal")
@@ -1027,8 +1017,6 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 		comment := func(id, body string) map[string]json.RawMessage {
 			return map[string]json.RawMessage{"id": json.RawMessage(strconv.Quote(id)), "body": json.RawMessage(strconv.Quote(body))}
 		}
-		// Beside comments, which the list's builders read, each snapshot reads search_items, which
-		// none reads, so its rows must not outlive the delta.
 		snapshot := func(at time.Time, read, written string) identifierEffectSnapshot {
 			return identifierEffectSnapshot{At: at, Probes: map[string]int64{}, Calls: map[string][]map[string]any{},
 				Rows: map[string]identifierSnapshotTable{
@@ -1040,8 +1028,6 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 					}},
 				}}
 		}
-		// A write that reads c-1 and rewrites c-2: the delta's rows hold c-2 alone, so c-1 can
-		// reach a builder only through the after rows.
 		captured := func(at time.Time, read string) identifierObservedAnswer {
 			d, err := identifierRequestEffectsDelta(snapshot(at, read, "old"), snapshot(at.Add(time.Second), read, "new"))
 			if err != nil {
@@ -1096,8 +1082,6 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 			t.Errorf("a side without a capture must give nil after rows: %v", c.LeftAfter)
 		}
 
-		// The windows' name order is neither their order in time nor its reverse, so only the
-		// window that ends last gives the observation's rows.
 		observation := func(role string) r4Observation {
 			return r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{
 				"a-mid":   captured(start.Add(time.Minute), role+"-mid"),

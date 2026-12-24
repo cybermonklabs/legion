@@ -10,31 +10,17 @@ import (
 	"testing"
 )
 
-// identifierWToBPrediction is the write_recipients value one B write answer must carry, predicted
-// from the case's own inputs and its route's class, never from B's answer or B's rows.
 type identifierWToBPrediction struct {
-	// Known is false only where the case's inputs make B's interest reads fail (InterestReadsFailed)
-	// or the route's class answers an unknown audience (an interrupt, a deploy's create, a started
-	// rewrite).
-	Known bool
-	// Items are the value's items in B's order (per event: routed sessions, the event's attempts, then
-	// person inboxes; api/write_recipients.go:247-273). An attempt's ItemID is the id of the comment or
-	// message the case's own answer or seed names.
-	Items []expectedRecipientItem
-	// Events are the events the write appends, in id order, each by its kind. Their ids are the one
-	// value the case cannot know before the write.
+	Known  bool
+	Items  []expectedRecipientItem
 	Events []identifierWToBPredictedEvent
 }
 
-// identifierWToBPredictedEvent is one event a write appends: its events.type, and the payload
-// members its row holds (Match), the case's own values such as the answer's id, where the write
-// appends more than one event of Kind; nil where Kind alone names one row.
 type identifierWToBPredictedEvent struct {
 	Kind  string
 	Match map[string]string
 }
 
-// errWtobUnpredicted is a write answer whose case predicts no recipients for it.
 var errWtobUnpredicted = errors.New("no predicted recipients")
 
 func wtobPredictNoEvent() identifierWToBPrediction { return identifierWToBPrediction{Known: true} }
@@ -43,7 +29,6 @@ func wtobPredictEvents(events ...identifierWToBPredictedEvent) identifierWToBPre
 	return identifierWToBPrediction{Known: true, Events: slices.Clone(events)}
 }
 
-// wtobPredictedEventOf is an event of kind whose payload holds match, given as key, value pairs.
 func wtobPredictedEventOf(kind string, match ...string) identifierWToBPredictedEvent {
 	if len(match)%2 != 0 {
 		panic("wtobPredictedEventOf: match is key, value pairs")
@@ -107,11 +92,6 @@ func (p identifierWToBPrediction) Person(logins ...string) identifierWToBPredict
 	return p
 }
 
-// wtobPredictedWant is the want a positive-contract builder judges B's write answer by: the case's
-// fixture recipients where it gives them, otherwise its prediction for c.Answer with its events
-// bound to B's window rows (wtobPredictedEventIDs). Rows of kinds the prediction does not name are
-// not read, so an event B's answer names beyond the prediction fails the comparison. A case that
-// predicts nothing for c.Answer is errWtobUnpredicted.
 func wtobPredictedWant(c *identifierWToBCase) (expectedWriteRecipients, error) {
 	if want, ok := wtobFixtureRecipients(c); ok {
 		return want, nil
@@ -132,9 +112,6 @@ func wtobPredictedWant(c *identifierWToBCase) (expectedWriteRecipients, error) {
 	return want, nil
 }
 
-// wtobPredictedEventIDs binds events, a prediction's events, each to the id of an events row of its
-// kind (and Match) B's own request effects show its window appended, in id order. A predicted kind
-// that matches another number of rows than the prediction names is an error naming the kind.
 func wtobPredictedEventIDs(c *identifierWToBCase, events []identifierWToBPredictedEvent) ([]int64, error) {
 	ids := []int64{}
 	if len(events) == 0 {

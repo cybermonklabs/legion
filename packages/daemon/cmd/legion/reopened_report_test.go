@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -261,11 +262,6 @@ func fieldsOf(lines map[string][][]string, kind, key string) [][]string {
 	return of
 }
 
-// `legion reopened-report` reads each issue through the controller's Dispatch credential and
-// prints its row by field: the category, the interval's start and end, the change, each version
-// in the interval with the check blocks it changed, what it could not read, and each category's
-// count with its keys. It exits 1 when a row could not be read, 0 otherwise. A call it cannot run
-// as written is a usage error, and a file that names no credential reads nothing and says so.
 func TestReopenedReportPrintsEachRowByField(t *testing.T) {
 	t.Parallel()
 	const token = "dispatch-token-7c1e"
@@ -358,22 +354,22 @@ func TestReopenedReportPrintsEachRowByField(t *testing.T) {
 	})
 	t.Run("the broker route", func(t *testing.T) {
 		t.Parallel()
-		broker := newStubBroker(t, "")
-		d := newReportDispatch(t, "DPoP", controllerBrokerToken, reportIssues(t))
+		broker := legiontest.NewStubBroker(t, "")
+		d := newReportDispatch(t, "DPoP", legiontest.ControllerBrokerToken, reportIssues(t))
 		config := reportConfig(t, d.url, "dispatch_token_broker: true")
 		projected := writeFile(t, "projected-token", "projected.service.account.token\n")
-		env := map[string]string{"AGENT_SECRETS_URL": broker.url, "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE": projected}
+		env := map[string]string{"AGENT_SECRETS_URL": broker.URL, "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE": projected}
 		var stdout, stderr bytes.Buffer
 		code := runReopenedReport(context.Background(), config, []string{"ACME-1"}, func(name string) string { return env[name] }, &stdout, &stderr)
 		lines := reportLines(stdout.String())
-		if code != 0 || !reflect.DeepEqual(lines["row"], [][]string{{"ACME-1", "checks_written"}}) || broker.trades.Load() == 0 {
+		if code != 0 || !reflect.DeepEqual(lines["row"], [][]string{{"ACME-1", "checks_written"}}) || broker.Trades.Load() == 0 {
 			t.Fatalf("legion reopened-report on the broker route = %d with rows %q after %d trades, want 0, ACME-1 checks_written and a trade; stdout %q, stderr %q",
-				code, lines["row"], broker.trades.Load(), stdout.String(), stderr.String())
+				code, lines["row"], broker.Trades.Load(), stdout.String(), stderr.String())
 		}
 		if asked := d.requests(); len(asked) == 0 {
 			t.Fatal("the broker route asked Dispatch nothing")
 		}
-		if sessions := broker.tradedSessions(); len(sessions) == 0 || !strings.HasPrefix(sessions[0], "legion-reopened-report-") {
+		if sessions := broker.TradedSessions(); len(sessions) == 0 || !strings.HasPrefix(sessions[0], "legion-reopened-report-") {
 			t.Fatalf("the report traded under the sessions %q, want one of its own", sessions)
 		}
 	})

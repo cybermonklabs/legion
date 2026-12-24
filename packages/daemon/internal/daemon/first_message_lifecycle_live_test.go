@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestAClosedOrLingeringTreeCannotTakeAFirstMessage checks both states on a held outbox.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAClosedOrLingeringTreeCannotTakeAFirstMessage(t *testing.T) {
 	for _, state := range []string{"closed", "lingering"} {

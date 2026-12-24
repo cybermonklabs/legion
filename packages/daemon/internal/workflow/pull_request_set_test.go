@@ -52,8 +52,6 @@ func planRoot(t *testing.T, pool *pgxpool.Pool) record.Issue {
 	return seedTestingRoot(t, pool)
 }
 
-// The set of an issue's pull requests is the pull request of each of its tasks and each pull
-// request it links in Dispatch, in any repository, and no other (dispatch://INFRA-5910 D2, D3).
 func TestThePullRequestsOfAnIssueAreItsTasksAndItsLinks(t *testing.T) {
 	t.Parallel()
 	const status = "in_progress"

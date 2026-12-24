@@ -1,6 +1,6 @@
 ---
 title: Reference graph
 parent: dispatch-graph
-depends_on: [clock, contracts, dispatch-model, dispatch-pmdoc, dispatch-projects, dispatch-store, dispatch-text, dispatch-versions, lone-cr-diagnostics]
+depends_on: {clock: build, contracts: build, dispatch-model: build, dispatch-pmdoc: build, dispatch-projects: build, dispatch-store: build, dispatch-text: build, dispatch-versions: build, lone-cr-diagnostics: build}
 paths: [packages/envoy/internal/dispatch/refs]
 ---

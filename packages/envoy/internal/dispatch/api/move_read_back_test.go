@@ -5,13 +5,6 @@ import (
 	"testing"
 )
 
-// A move of one of the document's own blocks to beside a block inside a typed block, a list item
-// or a quote lands it inside that parent, under the id it had. The read-back of that move names no
-// block removed: the document still holds the moved block, and a read-back that says it removed it
-// tells the caller its text is gone, so the caller may write it again and hold it twice. The
-// read-back names the moved block as moved into the parent, by the parent's type and id, never as
-// removed or emptied, since the document holds it, and shows the parent the block landed in,
-// holding it (INFRA-6228 R3, INFRA-4345 R13).
 // If this test fails because it is brittle, delete it.
 func TestTheReadBackOfAMoveIntoAParentNamesNoBlockRemoved(t *testing.T) {
 	t.Parallel()

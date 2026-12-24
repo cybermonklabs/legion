@@ -30,12 +30,6 @@ func searchPlaceOf(body displaymodel.SearchResponse, kind, id string) int {
 	return -1
 }
 
-// A search of the present ranks its keyword half by BM25: any word of the
-// query may match, and an item that holds every word ranks above items that hold some of them.
-// So the page holds each decoy, which holds one of the query's words, below the comment holding
-// all of them, and it still does when the query adds a word no item holds. A build that ANDs the
-// words answers the first query with the comment alone and the second with nothing; one that
-// weighs a match by nothing but its kind or its time can put a decoy first.
 func TestSearchRanksTheItemHoldingEveryWordAboveItemsHoldingSome(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

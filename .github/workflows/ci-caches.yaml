@@ -3,10 +3,6 @@ name: CI caches
 # (docs/deployment.md); a run of any other start keeps GitHub's own title.
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
-# why: .github/ci-notes/ci-caches.md#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main
-# why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
-
-# why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
 on:
   push:
     branches: [main]
@@ -27,13 +23,11 @@ on:
         default: ""
 
 # One running fill per ref and `only` value, never cut short: a cancelled run saves nothing.
-# why: .github/ci-notes/ci-caches.md#one-fill-at-a-time-per-ref-and-no-cancellation
 concurrency:
   group: ci-caches-${{ github.ref }}-${{ inputs.only || 'all' }}
   cancel-in-progress: false
 
 # Read-only, but for the *-superseded jobs, which take `actions: write` to delete entries.
-# why: .github/ci-notes/ci-caches.md#why-the-superseded-jobs-alone-may-delete-entries
 permissions:
   contents: read
 
@@ -43,8 +37,7 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # go-daemon: the e2e vet on both legs, and the test and race builds on the x86_64 leg.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg
+  # go-daemon: the e2e vet on both legs, and the test build on the x86_64 leg.
   daemon:
     if: (inputs.only || 'all') == 'all'
     strategy:
@@ -74,8 +67,6 @@ jobs:
           cache: false
 
       # The newest entry of the family, which the builds below compile on.
-      # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
-      # why: .github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family
       # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - id: go-daemon
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -86,7 +77,6 @@ jobs:
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
-      # why: .github/ci-notes/ci-caches.md#why-each-fill-keeps-only-what-its-own-build-used
       - name: Mark the restored build cache's entries unused until the builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-daemon-working-set"
 
@@ -95,17 +85,18 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone; the test binaries are compiled, never run, and the race build's
-      # reader is forced_order_daemon_test in ci.yaml's test-x86_64 legs
-      # (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
-      - name: Build the daemon module's test binaries and race build
-        if: runner.arch == 'X64'
-        run: |
-          go test -c -o /dev/null ./...
-          go test -c -o /dev/null -race ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
+      # The staging fault seam (internal/daemon/stagefault_on.go) builds only behind its tag. This
+      # vet fills the build cache for it on Linux; //packages/daemon:go_vet_darwin compiles it too.
+      - name: Build the daemon's vet behind the staging fault tag
+        run: go vet -tags legion_stagefault ./internal/daemon/ ./internal/stagefault/
         working-directory: packages/daemon
 
-      # why: .github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips
+      # The x86_64 leg alone; the test binaries are compiled, never run
+      - name: Build the daemon module's test binaries
+        if: runner.arch == 'X64'
+        run: go test -c -o /dev/null ./...
+        working-directory: packages/daemon
+
       - name: Delete the build cache's entries the builds did not use, and the module zips
         run: .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/go-daemon-working-set"
 
@@ -125,7 +116,6 @@ jobs:
         run: echo "go-daemon-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
   # go-envoy: the listener, natsd and fixturebuckets on both legs.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:
     if: (inputs.only || 'all') == 'all'
     strategy:
@@ -201,7 +191,6 @@ jobs:
 
   # go-envoy-test, on go-envoy's Go and runners, in a job of its own: its restore comes before
   # every build that writes what it restores.
-  # why: .github/ci-notes/ci-caches.md#why-go-envoy-test-is-filled-in-a-job-of-its-own
   envoy-test:
     if: (inputs.only || 'all') == 'all'
     strategy:
@@ -254,7 +243,6 @@ jobs:
       # x86_64: build and start envoy's test binaries, running no test and needing no Postgres or
       # image, for the package objects of the test-x86_64 legs' command builds. No reader makes a
       # natslive host build.
-      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
         if: runner.arch == 'X64'
         run: go test -count=1 -run '^$' ./...
@@ -262,7 +250,6 @@ jobs:
 
       # arm64: every package of the module in its plain build, no test binary: the test-arm64 legs'
       # host go builds commands of the module and tests none of its packages.
-      # why: .github/ci-notes/ci-caches.md#why-the-arm64-go-envoy-test-fill-builds-no-test-binary
       - name: Build every package of the envoy module
         if: runner.arch == 'ARM64'
         run: go build -o /dev/null ./...
@@ -286,7 +273,6 @@ jobs:
 
   # go-envoy-race: the race build the host go of ci.yaml's test-arm64 legs reads (the forced-order
   # targets' race builds), on ubuntu-24.04-arm. Bazel's own caches hold the race targets' objects.
-  # why: .github/ci-notes/ci-caches.md#the-go-envoy-race-family
   envoy-race:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04-arm
@@ -349,7 +335,6 @@ jobs:
 
   # go-envoy-darwin-vet: the build cache of //packages/envoy:go_vet_darwin alone, in a directory of
   # its own, on ubuntu-24.04, the runner of the test-x86_64 legs that run that vet.
-  # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-darwin-vet-fill-builds
   envoy-darwin-vet:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04
@@ -426,7 +411,6 @@ jobs:
 
   # The entries of each refilled family that the fills above replaced, deleted once each fill has
   # saved its new one.
-  # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
     needs: [daemon, envoy, envoy-test, envoy-race, envoy-darwin-vet]
     if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
@@ -469,7 +453,6 @@ jobs:
 
   # go-envoy-infra, on the infra module's Go, one leg per runner, its key carrying the hash of the
   # module files it builds from.
-  # why: .github/ci-notes/ci-caches.md#the-go-envoy-infra-fill-and-the-hash-in-its-key
   envoy-infra:
     if: (inputs.only || 'all') == 'all'
     strategy:
@@ -538,7 +521,6 @@ jobs:
 
       # Under the key the lookup computed, not a hashFiles() taken again: the build above can add
       # checksums to the module files that key hashes.
-      # why: .github/ci-notes/ci-caches.md#why-a-lookups-save-takes-the-lookups-key
       - if: steps.go-envoy-infra.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -548,7 +530,6 @@ jobs:
           key: ${{ steps.go-envoy-infra.outputs.cache-primary-key }}
 
   # The go-envoy-infra entries the fill above superseded, deleted once it has saved the new one.
-  # why: .github/ci-notes/ci-caches.md#what-envoy-infra-superseded-deletes
   envoy-infra-superseded:
     needs: envoy-infra
     if: needs.envoy-infra.outputs.filled-x64 == 'true' || needs.envoy-infra.outputs.filled-arm64 == 'true'
@@ -580,7 +561,6 @@ jobs:
         run: .github/scripts/cache-superseded.sh hash go-envoy-infra
 
   # The earlier Dispatch builds ci.yaml's test-x86_64 legs restore, filled in main's scope.
-  # why: .github/ci-notes/ci-caches.md#the-two-dispatch-builds
   dispatch-builds:
     # Main alone: a dispatched run on another branch would save the builds in that branch's scope,
     # which only that branch's runs read. No bazel dispatch: it fills the Bazel caches alone.
@@ -660,7 +640,6 @@ jobs:
           key: ${{ steps.dispatch-first-rollout.outputs.cache-primary-key }}
 
   # The entries of the Dispatch builds this repository keeps no more.
-  # why: .github/ci-notes/ci-caches.md#what-dispatch-builds-superseded-deletes
   dispatch-builds-superseded:
     needs: dispatch-builds
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.only != 'bazel' }}
@@ -692,109 +671,6 @@ jobs:
           SHA: ${{ github.sha }}
         run: .github/scripts/cache-superseded.sh build
 
-  # why: .github/ci-notes/ci-job-worker-image.md#how-ci-reuses-the-tar-compile
-  worker-tar-cache:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    outputs:
-      key: ${{ steps.lookup.outputs.cache-primary-key }}
-      filled: ${{ steps.lookup.outputs.cache-hit != 'true' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          # BuildKit reads just these local inputs when the build targets tar.
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /.dockerignore
-            /packages/daemon/docker/worker.Dockerfile
-            /packages/daemon/docker/tar/apply-patches.sh
-            /packages/daemon/docker/tar/patches/
-      - id: lookup
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tar-cache
-          key: worker-tar-v1-${{ runner.arch }}-${{ hashFiles('packages/daemon/docker/worker.Dockerfile', 'packages/daemon/docker/tar/apply-patches.sh', 'packages/daemon/docker/tar/patches/**', '.dockerignore') }}
-          lookup-only: true
-      - id: restore-prior
-        if: steps.lookup.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tar-cache
-          key: ${{ steps.lookup.outputs.cache-primary-key }}
-          restore-keys: worker-tar-v1-${{ runner.arch }}-
-      - name: Keep the imported archive separate from the new export
-        if: steps.restore-prior.outputs.cache-matched-key != ''
-        run: mv -- "$RUNNER_TEMP/worker-tar-cache" "$RUNNER_TEMP/worker-tar-cache-prior"
-      - if: steps.lookup.outputs.cache-hit != 'true'
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          cleanup: false
-          driver-opts: |
-            provenance-add-gha=false
-            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      - name: Export the compiled and tested tar stage
-        if: steps.lookup.outputs.cache-hit != 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: 'false'
-        with:
-          context: .
-          file: packages/daemon/docker/worker.Dockerfile
-          platforms: linux/amd64
-          target: tar
-          provenance: false
-          outputs: type=cacheonly
-          cache-from: ${{ steps.restore-prior.outputs.cache-matched-key && format('type=local,src={0}/worker-tar-cache-prior', runner.temp) || '' }}
-          cache-to: type=local,dest=${{ runner.temp }}/worker-tar-cache,mode=min
-      - name: Check that the export has its manifest and blobs
-        if: steps.lookup.outputs.cache-hit != 'true'
-        run: |
-          archive="$RUNNER_TEMP/worker-tar-cache"
-          blob() {
-            if [[ ! $1 =~ ^sha256:[0-9a-f]{64}$ ]] || [ ! -s "$archive/blobs/sha256/${1#sha256:}" ]; then
-              echo "::error::The BuildKit export is missing a manifest or blob: $1" >&2
-              return 1
-            fi
-          }
-          manifest=$(jq -er '.manifests | map(select(.annotations["org.opencontainers.image.ref.name"] == "latest")) | select(length == 1) | .[0].digest' "$archive/index.json")
-          blob "$manifest"
-          digests=$(jq -er 'select(.layers | length > 0) | .config.digest, .layers[].digest' "$archive/blobs/sha256/${manifest#sha256:}")
-          while IFS= read -r digest; do
-            blob "$digest"
-          done <<< "$digests"
-      - if: github.ref == 'refs/heads/main' && steps.lookup.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tar-cache
-          key: ${{ steps.lookup.outputs.cache-primary-key }}
-
-  # why: .github/ci-notes/ci-job-worker-image.md#how-ci-reuses-the-tar-compile
-  worker-tar-cache-superseded:
-    needs: worker-tar-cache
-    if: needs.worker-tar-cache.outputs.filled == 'true'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
-    env:
-      JOB_TIMEOUT_MINUTES: 5
-    permissions:
-      actions: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - name: Delete superseded tar cache entries
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          KEEP: ${{ needs.worker-tar-cache.outputs.key }}
-          REF: ${{ github.ref }}
-        run: .github/scripts/cache-superseded.sh hash worker-tar-v1
-
-  # why: .github/ci-notes/ci-caches.md#the-prepush-strace-recorder
   prepush-strace:
     if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
     runs-on: ubuntu-24.04
@@ -825,7 +701,6 @@ jobs:
           path: ${{ runner.temp }}/prepush-strace
           key: ${{ steps.strace-cache.outputs.cache-primary-key }}
 
-  # why: .github/ci-notes/ci-caches.md#the-prepush-strace-recorder
   prepush-strace-superseded:
     needs: prepush-strace
     if: needs.prepush-strace.outputs.filled == 'true'
@@ -849,7 +724,6 @@ jobs:
         run: .github/scripts/cache-superseded.sh hash prepush-strace
 
   # The elan home ci.yaml's test legs restore, keyed on the airlock model's Lean toolchain pin.
-  # why: .github/ci-notes/ci-caches.md#the-elan-home
   elan:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04-arm
@@ -885,7 +759,6 @@ jobs:
           path: ${{ runner.temp }}/elan
           key: ${{ steps.elan-cache.outputs.cache-primary-key }}
 
-  # why: .github/ci-notes/ci-caches.md#the-zsh-packages
   zsh-debs:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04-arm
@@ -915,7 +788,6 @@ jobs:
 
   # The Bazel repository cache each job of ci.yaml restores through .github/actions/setup-bazel:
   # one shared entry per OS and architecture (platforms).
-  # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-platforms:
     if: inputs.only != 'dispatch-builds'
     runs-on: ubuntu-24.04-arm
@@ -936,7 +808,6 @@ jobs:
   # over the class population of each test job on that platform, and the module graph
   # bazel-diff reads, then kept to what this fill used and saved under this commit
   # (bazel/cache-fill.sh says how).
-  # why: .github/ci-notes/ci-caches.md#the-bazel-caches
   bazel-repository:
     needs: bazel-platforms
     if: inputs.only != 'dispatch-builds'
@@ -974,7 +845,6 @@ jobs:
         run: bazel/cache-fill.sh repository "$OS" "$ARCH"
       # setup-bazel's path, outside the runner's work directory: a container job's restore hashes
       # this same string into the entry's version, where it would see runner.temp as /__w/_temp/...
-      # (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/legion-bazel/repository-cache

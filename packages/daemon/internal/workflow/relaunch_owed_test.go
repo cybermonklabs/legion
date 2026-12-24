@@ -12,19 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A relaunch on another role profile (splitAtProfile) starts the same step again under the same
-// claim and entry (startAgainAt), at the launch's ClaimLaunched fact: the process started, so the
-// task the core owed it has not reached it yet (the delivery comes at the claim's ready). That
-// start is the one the core owes, and it must stay owed: its step obligation open until its
-// delivery or its run's report. LEGION-208's implementer start of step 2 is handed to the core and
-// owed at once (a free agent), its run opened with the owed entry and its start queued with the
-// owed effect; then the split starts that run again, as splitAtProfile does at a switched launch.
-//
-// The fault it catches: the split's own settle (startStep → settleStart) ends the run through the
-// core as a run of the place starting again, and the core's run end withdraws, as run end, the
-// owed task of that run's entry (core/workflow settle.go endOverRuns): the start is still queued
-// and still sent, but the core no longer owes it, so nothing watches it reach its claim, and a
-// later hand-off of the same start is not "already owed".
 func TestARelaunchOnAnotherProfileKeepsTheOwedStartOfTheRunItStartsAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

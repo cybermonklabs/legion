@@ -22,13 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// keptAskWithLoneCR is an ask id as a link row can hold it where the text it was parsed from met
-// no refusal of a control character: its lone carriage return is the byte R4's whole-identifier
-// display rule keeps out of every Dispatch log line, raw or escaped.
 const keptAskWithLoneCR = "an-old-link\rto-an-ask"
 
-// requireKeptAskShown fails t where text, which names the ask keptAskWithLoneCR by want, holds
-// the ask's own bytes, raw or as an escape's spelling, or lacks want with the display rule's words.
 func requireKeptAskShown(t *testing.T, what, text, want string) {
 	t.Helper()
 	if !strings.Contains(text, want+lonecr.LoneCRWords) {
@@ -45,7 +40,6 @@ func requireKeptAskShown(t *testing.T, what, text, want string) {
 // whole-identifier display rule, through the Dispatch process's text handler.
 func TestAUnitThatFailsOnAnAskIDWithALoneCRLogsItsDisplayForm(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault), which the
-	// worker's line for a failed unit writes to.
 	w := newKeptWorld(t)
 	w.write(`alter table backlink_counts add constraint a_count_names_no_lone_cr check (strpos(target_id, E'\r') = 0)`)
 	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'a-marking-writer', 'ask', $1, 'mentions')`, keptAskWithLoneCR)

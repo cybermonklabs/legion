@@ -33,16 +33,6 @@ func slotsReadingSaid(t *testing.T, reading record.SlotsReading) string {
 	return string(encoded)
 }
 
-// The controller's tick notice carries the project's slots reading: a tick applied
-// through intake.ApplyFact queues a tick notice whose `slots` counts the five holders by what each
-// is doing — one at work, one held, one waiting on a person's answer to an ask, one that took its
-// slot and has had no turn yet, and one that starts outside the cap because Dispatch resolves it
-// to P0 — under a full cap, so the slots in use stand at five of four and one of them is P0. It
-// names the queued root that waits for a slot and the three holders the cap counts ranked below
-// it, and carries the line that one function writes of it. The notice is read back through the
-// outbox payload's validator, as the executor reads it before it publishes, and the reading is
-// compared with the state's own over the same records: one reading read two ways, so neither
-// answer is copied from the other.
 func TestTickNoticeCarriesTheSlotsLine(t *testing.T) {
 	t.Parallel()
 	const slotCap = 4
@@ -145,12 +135,6 @@ func (s *unreadHolderClaims) HolderClaims(ctx context.Context, tx pgx.Tx, _, _ s
 	return nil, errors.New("select 1/0 answered a row")
 }
 
-// A tick whose slots reading fails leaves its admission as it would be without the reading: the
-// read of the holders' claims fails with a real SQL error on the tick's own transaction
-// (unreadHolderClaims), which aborts that transaction, and the tick still promotes the root the
-// free slot takes, still wakes the controller with its lists — the blocked rows and the held issue
-// — and its fact commits. Its notice carries no slots reading, which the payload validator takes
-// on a tick, and the daemon logs the failure with its error in place of the reading's line.
 func TestATickWhoseSlotsReadingFailsStillPromotesAndWakesTheController(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

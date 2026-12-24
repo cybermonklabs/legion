@@ -32,13 +32,6 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-// r4NativeAttemptSet is what a case observed of one write's attempts; plans, by answer name, the
-// attempts the case's own inputs make B record for that answer's write (WB-1's
-// identifierWToBFixture.AttemptPlans); predicted, by answer name, the write_recipients those
-// inputs predict for it (identifierWToBFixture.Predicted); roleRoutes, by answer name, the role
-// the case claimed before that answer's write (identifierWToBFixture.RoleRoutes); and nested, by
-// answer name, the answers whose requests the case sends inside that answer's window
-// (identifierWToBFixture.Nested).
 type r4NativeAttemptSet struct {
 	obs        r4Observation
 	plans      map[string][]identifierWToBPlannedAttempt
@@ -47,8 +40,6 @@ type r4NativeAttemptSet struct {
 	nested     map[string][]string
 }
 
-// r4NativePlannedFor is plans as attempts to target: to a role, each names the role and holder,
-// the session the case makes the role resolve to ("" for none); to a session, plans as they are.
 func r4NativePlannedFor(target, holder string, plans ...identifierWToBPlannedAttempt) []identifierWToBPlannedAttempt {
 	role, isRole := strings.CutPrefix(target, "role:")
 	if !isRole {
@@ -61,26 +52,17 @@ func r4NativePlannedFor(target, holder string, plans ...identifierWToBPlannedAtt
 	return out
 }
 
-// r4NativeMessagePlanFor is the planned attempts of a message the case's write created, messageID,
-// to target resolving to holder (r4NativePlannedFor), and the write_recipients B's answer to that
-// write names for them (r4NativeMessageWritePrediction).
 func r4NativeMessagePlanFor(messageID, target, holder string, plans ...identifierWToBPlannedAttempt) ([]identifierWToBPlannedAttempt, identifierWToBPrediction) {
 	planned := r4NativePlannedFor(target, holder, plans...)
 	return planned, r4NativeMessageWritePrediction(messageID, true, target, holder, planned...)
 }
 
-// planMessage sets s's plans and prediction to answer's alone: the attempts of message messageID,
-// which answer's write created, to target resolving to holder (r4NativeMessagePlanFor).
 func (s *r4NativeAttemptSet) planMessage(answer, messageID, target, holder string, plans ...identifierWToBPlannedAttempt) {
 	planned, predicted := r4NativeMessagePlanFor(messageID, target, holder, plans...)
 	s.plans = map[string][]identifierWToBPlannedAttempt{answer: planned}
 	s.predicted = map[string]identifierWToBPrediction{answer: predicted}
 }
 
-// r4NativeListenerAttempt is attempt number attempt of a send in mode delivery to a session the
-// case registered with capabilities and started no consumer for: the listener keeps the copy,
-// queued, where the session advertises the mode, and B refuses the send, failed, where it does not
-// (api.resolveDeliveryTarget's does-not-advertise branch).
 func r4NativeListenerAttempt(attempt int64, delivery string, capabilities []string) identifierWToBPlannedAttempt {
 	if slices.Contains(capabilities, delivery) {
 		return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "queued", Kept: true}
@@ -88,13 +70,6 @@ func r4NativeListenerAttempt(attempt int64, delivery string, capabilities []stri
 	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "failed"}
 }
 
-// r4NativeCommentAttempt is attempt number attempt of a comment's mention delivered in mode
-// delivery to a session the case registered with capabilities, as an answer read after the relay's
-// settle names it (r4NativeHoldMentionAnswer): a mode the session does not advertise is a
-// resolution refusal, which B's relay settles failed in its first pass (resolveDeliveryTarget,
-// internal/dispatch/api/envoy_resolve.go:68-70; sendResolvedDelivery, api/comment_delivery.go:106-110;
-// retryableDeliveryFailure, api/envoy_resolve.go:144-156 at B d00d0711), and one it advertises is
-// the listener's (r4NativeListenerAttempt).
 func r4NativeCommentAttempt(attempt int64, delivery string, capabilities []string) identifierWToBPlannedAttempt {
 	if slices.Contains(capabilities, delivery) {
 		return r4NativeListenerAttempt(attempt, delivery, capabilities)
@@ -102,24 +77,14 @@ func r4NativeCommentAttempt(attempt int64, delivery string, capabilities []strin
 	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "failed"}
 }
 
-// r4NativeSupersededAttempt is a pending attempt the case staged in mode delivery, which a retry
-// in another mode supersedes as failed (recordPendingMessageDelivery).
 func r4NativeSupersededAttempt(attempt int64, delivery string) identifierWToBPlannedAttempt {
 	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "failed"}
 }
 
-// r4NativeAnsweredAttempt is a send in mode delivery that the case holds at the listener until the
-// session has replied, as the create's answer names it: B's relay sends after the commit, and the
-// create waits one second for its outcome before it answers the attempt as it stands
-// (awaitRelayOutcome, internal/dispatch/api/delivery_intent_wait.go:14,70-107 at B d00d0711), so the
-// held send leaves it pending; the reply later settles it sent.
 func r4NativeAnsweredAttempt(attempt int64, delivery string) identifierWToBPlannedAttempt {
 	return identifierWToBPlannedAttempt{Attempt: attempt, Delivery: delivery, State: "pending"}
 }
 
-// r4NativeAttemptOf is plan as B's answer names it: an attempt of the comment or message itemID to
-// target, for session where B resolved the target to one and naming none where it resolved none
-// ("").
 func r4NativeAttemptOf(itemID, target, session string, plan identifierWToBPlannedAttempt) expectedRecipientAttempt {
 	attempt := expectedRecipientAttempt{ItemID: itemID, Target: target, State: plan.State, Delivery: plan.Delivery, Kept: plan.Kept, Attempt: plan.Attempt}
 	if session != "" {
@@ -128,9 +93,6 @@ func r4NativeAttemptOf(itemID, target, session string, plan identifierWToBPlanne
 	return attempt
 }
 
-// r4NativeAttemptedItem is p with the item B's answer names for attempts to target: an attempted
-// session, or the role attempted for session where B resolved its holder. A role attempt that
-// names no holder and was not kept leaves the audience unknown (writeRecipients' add).
 func r4NativeAttemptedItem(p identifierWToBPrediction, target, session string, attempts []expectedRecipientAttempt) identifierWToBPrediction {
 	role, isRole := strings.CutPrefix(target, "role:")
 	switch {
@@ -146,11 +108,6 @@ func r4NativeAttemptedItem(p identifierWToBPrediction, target, session string, a
 	return p
 }
 
-// r4NativeMessageWritePrediction is the write_recipients B's answer to a write of message messageID
-// names: the message.created event where the write stores the message (created), and the
-// message.delivery receipt of each planned attempt the request settles, every one not left pending
-// (completeMessageDelivery, and a superseded attempt's, recordPendingMessageDelivery); then the
-// planned attempts to target for session as one item (r4NativeAttemptedItem).
 func r4NativeMessageWritePrediction(messageID string, created bool, target, session string, plans ...identifierWToBPlannedAttempt) identifierWToBPrediction {
 	var events []identifierWToBPredictedEvent
 	if created {
@@ -166,11 +123,6 @@ func r4NativeMessageWritePrediction(messageID string, created bool, target, sess
 	return r4NativeAttemptedItem(wtobPredictEvents(events...), target, session, attempts)
 }
 
-// r4NativeCommentWritePrediction is the write_recipients B's answer to a person's comment commentID
-// names: its comment.created event; the sessions its event's routes reach (routed), first; then
-// the planned attempts of its one mention, to target for session (r4NativeAttemptedItem). The
-// answer names the request's own events alone (nameWriteRecipients, api/write_recipients.go:93-103
-// at B d00d0711 and H): a receipt B's relay appends after the commit, outside the request, is not one.
 func r4NativeCommentWritePrediction(commentID string, routed []string, target, session string, plans ...identifierWToBPlannedAttempt) identifierWToBPrediction {
 	attempts := make([]expectedRecipientAttempt, len(plans))
 	for i, plan := range plans {
@@ -185,8 +137,6 @@ func r4NativeCaptureAttemptSet(t *testing.T, s *identifierRoleStack, commentID, 
 	return r4NativeCaptureAttemptSetPast(t, s, commentID, messageID, start, sendsBefore, 0)
 }
 
-// r4NativeCaptureAttemptSetPast is r4NativeCaptureAttemptSet with only the receipts past event
-// after, where a case staged its attempt on a receipt the staged write left behind.
 func r4NativeCaptureAttemptSetPast(t *testing.T, s *identifierRoleStack, commentID, messageID string, start time.Time, sendsBefore, after int64) r4NativeAttemptSet {
 	t.Helper()
 	out := r4NativeAttemptSet{obs: r4Observation{
@@ -218,9 +168,6 @@ func r4NativeCaptureAttemptSetPast(t *testing.T, s *identifierRoleStack, comment
 			t.Fatalf("%s %s has no attempt row", s.Role, entry.table)
 		}
 		out.obs.Tables[entry.table] = rows
-		// The outbox writes a receipt's publish columns after the attempt settles, so the receipts
-		// are read once a window's end would find them settled (r4SettleRules), or the two sides'
-		// copies can differ only by when each was read.
 		eventColumns := columnsOf("events")
 		publication := r4SettleRules["events"][slices.IndexFunc(r4SettleRules["events"], func(rule r4SettleRule) bool { return rule.held == r4HeldPublication })]
 		var receipts []r4TableRow
@@ -258,17 +205,10 @@ func r4NativeCaptureAttemptSetPast(t *testing.T, s *identifierRoleStack, comment
 			}
 		}
 	}
-	// The window closes once the receipts are read: their published_at is a time the outbox wrote
-	// while the capture waited for it.
 	out.obs.Window.End = time.Now().UTC()
 	return out
 }
 
-// r4NativeAttemptComparison is how right's attempt set compares with left's: each id an attempt row
-// names bound to the other side's at the same key, each source time to the other side's, ruleID's
-// kind permitted at slot in each attempt row and receipt, and in each copy of one in the rows a
-// window both sides observed changed (r4WindowCopies), and what those windows need bound from each
-// side's own capture (r4BindWindows).
 func r4NativeAttemptComparison(t *testing.T, left, right r4NativeAttemptSet, ruleID, slot string, kind r4TransformKind) r4ComparisonConfig {
 	t.Helper()
 	cfg := r4ComparisonConfig{
@@ -365,15 +305,6 @@ func r4NativeAttemptComparison(t *testing.T, left, right r4NativeAttemptSet, rul
 	return cfg
 }
 
-// r4NativeBindAnswerValues adds to cfg, which compares left with right, a binding at each path of
-// each answer both sides hold under one name where the two values differ: the pair's own source
-// where cfg's binder already pairs the two values, an id each side's own row holds, or where each
-// is an id of one column of a row its own answer's window wrote (r4NativeWindowValueSources), a
-// number only a table's own id (r4NativeBindNumberID); the window binding where both are times
-// inside their own answers' windows, so written by the requests that answered them; and the source
-// binding where both are the two sides' times of one column cfg's table bindings hold
-// (TableTimestamps), or of one path of another answer that holds them so. Any other pair stays a
-// difference.
 func r4NativeBindAnswerValues(cfg *r4ComparisonConfig, left, right r4Observation) {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -498,11 +429,6 @@ func r4NativeBindAnswerValues(cfg *r4ComparisonConfig, left, right r4Observation
 	}
 }
 
-// r4NativeBindNumberID binds, in answer, the numbers lv and rv the answers l and r hold at path: by
-// the pair's own source where binder already pairs them, or where each is the id of a row of one
-// table its own answer's window wrote (r4NativeWindowValueSources), an id the window's request drew,
-// as an event's is. A number that is only another column's value stays a difference: on a fresh
-// stack a count or a version is often the value of some row's foreign key too.
 func r4NativeBindNumberID(binder *identifierIDBinder, answer *identifierComparisonConfig, path string, l, r identifierObservedAnswer, lv, rv json.Number) {
 	if _, bound := answer.IDPaths[path]; bound || lv == rv {
 		return
@@ -520,9 +446,6 @@ func r4NativeBindNumberID(binder *identifierIDBinder, answer *identifierComparis
 	}
 }
 
-// r4NativeWindowValueSources is each id column, table.column, of a row delta's window wrote whose
-// image after the window holds value there, a table's own id or key column first: an id the
-// window's request drew, as an issue's key is.
 func r4NativeWindowValueSources(delta *identifierRequestEffectDelta, value string) []string {
 	if delta == nil {
 		return nil
@@ -551,8 +474,6 @@ func r4NativeWindowValueSources(delta *identifierRequestEffectDelta, value strin
 	return slices.Compact(sources)
 }
 
-// r4NativeEachText calls found with the path and value of each text under node, a decoded JSON
-// value at path.
 func r4NativeEachText(path string, node any, found func(path, text string)) {
 	switch v := node.(type) {
 	case string:
@@ -568,12 +489,6 @@ func r4NativeEachText(path string, node any, found func(path, text string)) {
 	}
 }
 
-// r4NativeCompareAttemptSets compares head's attempt set with b's, permitting ruleID's kind at
-// slot, and w's with b's where W was observed, under the compatibility list; b is nil in production
-// mode, which runs no B, and there head's is compared with w's under the same permission and the
-// list. Under raw, the rehearsal's expectation, head's is held to b's with no conversion permitted
-// (r4NativeAssertHead). An attempt set's requests carry its slot in no identifier field: the slot
-// is a value the case seeds or a message target.
 func r4NativeCompareAttemptSets(t *testing.T, raw bool, caseID string, w, b *r4NativeAttemptSet, head r4NativeAttemptSet, ruleID, slot string, kind r4TransformKind) {
 	t.Helper()
 	if b == nil {
@@ -589,8 +504,6 @@ func r4NativeCompareAttemptSets(t *testing.T, raw bool, caseID string, w, b *r4N
 	r4NativeAssertHead(t, raw, caseID, wo, &b.obs, head.obs, wb, r4NativeAttemptComparison(t, *b, head, ruleID, slot, kind))
 }
 
-// r4NativeAttemptWToB is the W-to-B comparison of w's attempt set with b's: no conversion
-// permitted, and WB-1's planned attempts and predicted recipients those b's case inputs give.
 func r4NativeAttemptWToB(t *testing.T, w, b r4NativeAttemptSet) r4ComparisonConfig {
 	t.Helper()
 	cfg := r4NativeAttemptComparison(t, w, b, "", "", "")
@@ -609,8 +522,6 @@ func r4NativeAttemptObs(s *r4NativeAttemptSet) *r4Observation {
 	return &s.obs
 }
 
-// r4NativeAttemptPair is r4NativeAttemptComparison of left with right, or no configuration where
-// left was not observed.
 func r4NativeAttemptPair(t *testing.T, left *r4NativeAttemptSet, right r4NativeAttemptSet, ruleID, slot string, kind r4TransformKind) r4ComparisonConfig {
 	t.Helper()
 	if left == nil {
@@ -755,8 +666,6 @@ func TestIdentifierR4ComposedCopiesHoldEachWindowCopyAndNotification(t *testing.
 	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
 	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
 	type receipt struct{ err, title string }
-	// side is a retry window whose receipt rows store stored and whose receipt's i-th notification
-	// carries sent[i].
 	side := func(win identifierTimeWindow, stored receipt, sent ...receipt) r4NativeAttemptSet {
 		var calls []map[string]any
 		for i, subject := range []string{"notifications.dispatch.issue.RCP-1.message.delivery", "notifications.dispatch.issue.RCP.RCP-1.message.delivery"} {
@@ -848,8 +757,6 @@ func (f r4NativeIdentifierForm) shown() string {
 	return f.value
 }
 
-// protect records a lone-CR form's side tokens, so each enforcement build's stop scans its whole
-// stderr for the identifier the form seeds (identifierSharedRig.protectTokens).
 func (f r4NativeIdentifierForm) protect(h *identifierRefusalsHarness, fieldID string) {
 	if r4NativeHoldsLoneCR(f.value) {
 		h.Rig.protectTokens(identifierSideTokenPair{FieldID: fieldID, Left: f.left, Right: f.right})
@@ -903,9 +810,6 @@ func TestIdentifierNativeLogSessionLinesNameEachSpelling(t *testing.T) {
 	}
 }
 
-// r4NativeFormTriple compares a form's observations (r4NativeAssertHead), with no R4 permission
-// where the form holds no lone CR, each comparison with what the windows both its sides' answers
-// hold need bound from each side's own capture (r4BindWindows); b is nil in production mode.
 func r4NativeFormTriple(t *testing.T, raw bool, form r4NativeIdentifierForm, caseID string, w, b *r4Observation, head r4Observation, wb, bh r4ComparisonConfig) {
 	t.Helper()
 	if !r4NativeHoldsLoneCR(form.value) {
@@ -928,10 +832,6 @@ func r4NativeFormTriple(t *testing.T, raw bool, form r4NativeIdentifierForm, cas
 	r4NativeAssertHead(t, raw, caseID+"/"+form.name, w, b, head, wb, bh)
 }
 
-// r4NativeAssertHead compares the head's observation h as the run expects it. Under raw, the
-// rehearsal's expectation, the head keeps B's raw values, so h is compared with B's alone under
-// bToH's bindings and none of its R4 conversions (r4AssertRaw); otherwise as
-// r4NativeAssertCompareTriple compares it.
 func r4NativeAssertHead(t *testing.T, raw bool, caseID string, w, b *r4Observation, h r4Observation, wToB, bToH r4ComparisonConfig) {
 	t.Helper()
 	if !raw {
@@ -944,9 +844,6 @@ func r4NativeAssertHead(t *testing.T, raw bool, caseID string, w, b *r4Observati
 	r4AssertRaw(t, caseID, *b, h, bToH)
 }
 
-// r4NativeAssertHeadWitnessed is r4NativeAssertHead for observations whose texts carry what each
-// side's passes derived from their own clocks: the enforcement build's comparison binds them as
-// r4NativeAssertCompareTripleWitnessed does, and the rehearsal's as r4AssertRawWitnessed does.
 func r4NativeAssertHeadWitnessed(t *testing.T, raw bool, caseID string, w, b *r4Observation, h r4Observation, wToB, bToH r4ComparisonConfig) {
 	t.Helper()
 	if !raw {
@@ -959,11 +856,6 @@ func r4NativeAssertHeadWitnessed(t *testing.T, raw bool, caseID string, w, b *r4
 	r4AssertRawWitnessed(t, caseID, *b, h, bToH)
 }
 
-// r4NativeRequireRawText holds a stored text of the rehearsal head to B's where the two also differ
-// by what each side's own run put in them (its GitHub front, its windows' times): the head keeps
-// B's raw values, so it holds as many carriage returns as B's text and names each of words as many
-// times. A lone CR written as LF, or a raw value named by placeholder words, is a kept protection
-// of rule.
 func r4NativeRequireRawText(t *testing.T, what, rule, b, head string, words ...string) {
 	t.Helper()
 	for _, word := range append([]string{"\r"}, words...) {
@@ -974,8 +866,6 @@ func r4NativeRequireRawText(t *testing.T, what, rule, b, head string, words ...s
 	}
 }
 
-// r4NativeRequireRawError holds the error of the rehearsal head's answer to the error of B's
-// (r4RequireRaw): a converted error is a kept protection of rule.
 func r4NativeRequireRawError(t *testing.T, what, rule string, b, head []byte) {
 	t.Helper()
 	_, bErr := r4NativeJSONErrorField(t, b)
@@ -983,20 +873,12 @@ func r4NativeRequireRawError(t *testing.T, what, rule string, b, head []byte) {
 	r4RequireRaw(t, what, rule, bErr, hErr)
 }
 
-// r4NativeShown is what one side's process showed a caller and wrote while it did: an answer's
-// body and header, and the Dispatch lines it logged.
 type r4NativeShown struct {
 	body   []byte
 	header http.Header
 	lines  []string
 }
 
-// r4NativeAssertShown holds what the head showed where tokens are the side tokens of a lone-CR
-// identifier. The enforcement build shows none of them (r4NativeAssertNoLeakOnH). Under raw, the
-// rehearsal's expectation, the head keeps B's raw values, so the leak scan finds a token in the
-// head's output at each surface, place, layer and side it finds one in B's, and nowhere else: a
-// place where the head hides B's token is a value it converted, which fails as a kept protection
-// of rule.
 func r4NativeAssertShown(t *testing.T, raw bool, caseID, rule string, b, head r4NativeShown, tokens []identifierSideTokenPair, exceptions []identifierStructuredException) {
 	t.Helper()
 	if !raw {
@@ -1016,9 +898,6 @@ func r4NativeAssertShown(t *testing.T, raw bool, caseID, rule string, b, head r4
 	}
 }
 
-// r4NativeShownTokens is each place the leak scan finds one of tokens in shown, by surface, field,
-// location, layer and side. A log line's place leaves out its index: which attributes of the lines
-// carry a token is compared, and how many lines a process wrote beside them is not.
 func r4NativeShownTokens(caseID string, shown r4NativeShown, tokens []identifierSideTokenPair, exceptions []identifierStructuredException) map[string]bool {
 	out := map[string]bool{}
 	for _, f := range scanIdentifierLeaks(shown.body, shown.header, shown.lines, identifierLeakScanConfig{CaseID: caseID, Tokens: tokens, StructuredExceptions: exceptions}) {
@@ -1033,8 +912,6 @@ func r4NativeShownTokens(caseID string, shown r4NativeShown, tokens []identifier
 	return out
 }
 
-// r4NativeLogSelect names one stream of a case's native log lines: the lines process ("listener"
-// or "dispatch") logged under msg whose attribute attr holds one of values, the case's own subject.
 type r4NativeLogSelect struct {
 	process, msg, attr string
 	values             []string
@@ -1062,28 +939,19 @@ func (sel r4NativeLogSelect) of(lines []r4LogEntry) []r4LogEntry {
 	return out
 }
 
-// The listener store's lines about an interest record it cannot decode: each read of it
-// (internal/store/interest_chunks.go malformedRecord) and the watcher's eviction of it, which the
-// watcher logs off the write that stored it (internal/store/interest_cache.go Apply).
 const (
 	r4NativeLogUnboundRead   = "registry read an interest record that is no row of its key"
 	r4NativeLogUndecodedRead = "registry read an interest record it cannot decode"
 	r4NativeLogWatcherEvict  = "registry watcher evicted malformed value"
 )
 
-// The listener's one line for each request to its send and publish routes
-// (cmd/listener/request_record.go requestRecord.write).
 const (
 	r4NativeLogSend    = "listener send"
 	r4NativeLogPublish = "listener publish"
 )
 
-// The outbox's line for an event every failed send of which waits on its role's holder, naming
-// the holders and their failures (internal/dispatch/outbox/publisher.go waitForHolders).
 const r4NativeLogHolderWait = "dispatch outbox: event waits for its role's holder"
 
-// r4NativeLogInterestLines is every line the listener's store logs about the interest record
-// stored under one of keys.
 func r4NativeLogInterestLines(keys ...string) []r4NativeLogSelect {
 	return []r4NativeLogSelect{
 		r4NativeListenerLog(r4NativeLogWatcherEvict, "key", keys...),
@@ -1092,15 +960,10 @@ func r4NativeLogInterestLines(keys ...string) []r4NativeLogSelect {
 	}
 }
 
-// r4NativeLogSessionLines is every line the listener logs about a session one of sids names: its
-// store's lines about the session's interest record and the send route's line of each send to the
-// session. A case whose session id holds a lone CR names it as it stands and as the head shows it.
 func r4NativeLogSessionLines(sids ...string) []r4NativeLogSelect {
 	return append(r4NativeLogInterestLines(sids...), r4NativeListenerLog(r4NativeLogSend, "target_session", sids...))
 }
 
-// r4NativeLogRoleLines is the send route's line of each send marked with role and the publish
-// route's line of each publish to role's topic.
 func r4NativeLogRoleLines(role string) []r4NativeLogSelect {
 	return []r4NativeLogSelect{
 		r4NativeListenerLog(r4NativeLogSend, "role", role),
@@ -1108,8 +971,6 @@ func r4NativeLogRoleLines(role string) []r4NativeLogSelect {
 	}
 }
 
-// r4NativeLogMark is where a stack's listener and Dispatch outputs stood before a case's first
-// operation, and the start of the window every line after it binds its times to.
 type r4NativeLogMark struct {
 	stack              *identifierRoleStack
 	listener, dispatch int
@@ -1123,7 +984,6 @@ func r4NativeLogMarkOf(s *identifierRoleStack) r4NativeLogMark {
 	}
 }
 
-// since is every line process wrote after m, parsed.
 func (m r4NativeLogMark) since(process string) []r4LogEntry {
 	out, from := m.stack.Process.Output.String(), m.dispatch
 	if process == "listener" {
@@ -1132,19 +992,12 @@ func (m r4NativeLogMark) since(process string) []r4LogEntry {
 	return parseR4LogEntries(strings.Split(out[from:], "\n"), identifierTimeWindow{})
 }
 
-// dispatchLines is every line the stack's Dispatch process wrote after m, as written.
 func (m r4NativeLogMark) dispatchLines() []string {
 	return strings.Split(m.stack.Process.Output.String()[m.dispatch:], "\n")
 }
 
-// r4NativeLogSentinels numbers the sentinel sends collect has a listener refuse.
 var r4NativeLogSentinels atomic.Int64
 
-// r4NativeLogs is what one side's native processes logged for a case: a stream for each
-// r4NativeLogSelect, every line bound to the window from the mark to its collection, with what
-// binds the lines' run-scoped values on this side: the listener's ENVOY_MACHINE_ID, the bucket
-// revision of each interest record the case stored (readRevisions), and the events row of each
-// event a Dispatch line names.
 type r4NativeLogs struct {
 	role, machine string
 	streams       map[string][]r4LogEntry
@@ -1153,13 +1006,6 @@ type r4NativeLogs struct {
 	events        map[string]string
 }
 
-// collect is the stream of each of selects since m. It first waits, ten seconds at most in all,
-// for a line of each of awaits, a line a process logs off the operation that caused it; one still
-// missing is compared as missing. It then has the listener refuse a send that names only a
-// sentinel target_session, which the send route answers 400 before any bus work
-// (cmd/listener/api.go sendHandler, "message is required"), and waits for that line: the listener
-// writes every line on one pipe in order, so each line it logged before is read. A Dispatch line is
-// read once an await or the access line its request waits for (sendBuiltWitnessed) is.
 func (m r4NativeLogMark) collect(t *testing.T, awaits []r4NativeLogSelect, selects ...r4NativeLogSelect) r4NativeLogs {
 	t.Helper()
 	s := m.stack
@@ -1196,8 +1042,6 @@ func (m r4NativeLogMark) collect(t *testing.T, awaits []r4NativeLogSelect, selec
 	return logs
 }
 
-// readRevisions records the bucket revision of each interest record keys names, which every store
-// line about that record carries as revision.
 func (l r4NativeLogs) readRevisions(t *testing.T, s *identifierRoleStack, keys ...string) {
 	t.Helper()
 	kv := r4NativeOpenKV(t, s.Probes.NATSJetStream, "envoy_interests")
@@ -1210,15 +1054,10 @@ func (l r4NativeLogs) readRevisions(t *testing.T, s *identifierRoleStack, keys .
 	}
 }
 
-// r4NativeLogPermits permits, from the left side to H, ruleID's kind at the error of every left
-// line that holds slot, as it stands or as %q writes it. The left side is B, or W in production
-// mode (r4NativeLogsLeft).
 func r4NativeLogPermits(b r4NativeLogs, ruleID, slot string, kind r4TransformKind) []r4PermittedTransform {
 	return r4NativeLogAttrPermits(b, ruleID, slot, kind, "error")
 }
 
-// r4NativeLogsLeft is the log streams H's are compared with: B's, or W's in production mode, which
-// runs no B (b nil).
 func r4NativeLogsLeft(w, b *r4NativeLogs) r4NativeLogs {
 	if b != nil {
 		return *b
@@ -1229,7 +1068,6 @@ func r4NativeLogsLeft(w, b *r4NativeLogs) r4NativeLogs {
 	return r4NativeLogs{}
 }
 
-// r4NativeLogAttrPermits is r4NativeLogPermits at attribute attr.
 func r4NativeLogAttrPermits(b r4NativeLogs, ruleID, slot string, kind r4TransformKind, attr string) []r4PermittedTransform {
 	var out []r4PermittedTransform
 	for _, stream := range slices.Sorted(maps.Keys(b.streams)) {
@@ -1246,13 +1084,6 @@ func r4NativeLogAttrPermits(b r4NativeLogs, ruleID, slot string, kind r4Transfor
 	return out
 }
 
-// r4NativeLogConfig binds what the native log streams of left and right hold beyond exact bytes.
-// Each line's time (and the listener's ts) binds to its side's window. machine_id is each side's
-// own listener's. A listener request line's peer is a loopback address, and its request_id and
-// event_id, each a new id.New of the request it records, are 32 lower-case hex digits (event_id is
-// empty on both sides for a request refused before its envelope is built) bound one to one through
-// the ID binder, line by line. A store line's revision binds to its side's bucket revision of the
-// record, and a Dispatch line's event_id to its side's events row. Every other attribute is exact.
 func r4NativeLogConfig(t *testing.T, left, right r4NativeLogs) r4ComparisonConfig {
 	t.Helper()
 	binder := newIdentifierIDBinder()
@@ -1318,11 +1149,6 @@ func r4NativeLogNewID(value string) bool {
 	return true
 }
 
-// r4NativeLogCompare compares the native log streams of B and H, with bToH permitted, and of W and
-// B where W was observed, then proves the comparison rejects each corruption of H's streams
-// (r4NativeLogControls). b is nil in production mode, which runs no B: there W's streams are
-// compared with H's, under the same permissions (r4WToHeadConfig), and the controls run on them.
-// Under raw, the rehearsal's expectation, H's streams are B's with no conversion (r4NativeAssertHead).
 func r4NativeLogCompare(t *testing.T, raw bool, caseID string, w, b *r4NativeLogs, h r4NativeLogs, bToH []r4PermittedTransform) {
 	t.Helper()
 	left := r4NativeLogsLeft(w, b)
@@ -1351,19 +1177,12 @@ func r4NativeLogCompare(t *testing.T, raw bool, caseID string, w, b *r4NativeLog
 	r4NativeAssertHead(t, raw, caseID+"/logs", wObs, &bObs, h.observation(), wToB, headCfg)
 	controls := bToH
 	if raw {
-		// The rehearsal head keeps B's lines, so no location takes B's value back, and each lone CR
-		// it shows written as LF is a converted value the comparison must refuse.
 		controls = nil
 	}
 	r4NativeLogControls(t, caseID+"/logs", compareBToH, *b, h, controls)
 	r4NativeLogNoteListenerLoneCR(t, caseID+"/logs", h)
 }
 
-// r4NativeLogNoteListenerLoneCR notes each attribute of H's listener lines that holds a lone CR,
-// the raw holder of a send or publish line (cmd/listener/request_record.go requestRecord.write)
-// among them, by its digest and length alone. The listener's own lines are no Dispatch process log
-// line, so no H assertion or scan covers them: they are compared with B exactly, as observations,
-// and this note records what was observed, never a pass.
 func r4NativeLogNoteListenerLoneCR(t *testing.T, caseID string, h r4NativeLogs) {
 	t.Helper()
 	for _, stream := range slices.Sorted(maps.Keys(h.streams)) {
@@ -1385,7 +1204,6 @@ func (l r4NativeLogs) observation() r4Observation {
 	return r4Observation{Role: l.role, Logs: l.streams, Window: l.window}
 }
 
-// clone is l with streams, lines and binding maps of its own, for a control to corrupt.
 func (l r4NativeLogs) clone() r4NativeLogs {
 	c := l
 	c.streams = make(map[string][]r4LogEntry, len(l.streams))
@@ -1400,14 +1218,6 @@ func (l r4NativeLogs) clone() r4NativeLogs {
 	return c
 }
 
-// r4NativeLogControls proves, on the observed b and h, that the log comparison of mode (B-to-H, or
-// W-to-H in production mode, where b is W's streams) under r4NativeLogConfig with bToH rejects each
-// corruption of H: a byte appended to an exact attribute (msg), the last line of a stream dropped,
-// the revisions, events rows and machine ids the lines bind to swapped between the sides (a
-// binding to the other side's row), H's value set to the left side's at each permitted location,
-// and each lone CR H shows at a location no permission names converted to LF. A corruption the
-// comparison takes as equal fails the test. A case whose H streams hold no line has nothing to
-// corrupt, which is logged.
 func r4NativeLogControls(t *testing.T, caseID string, mode identifierComparisonMode, b, h r4NativeLogs, bToH []r4PermittedTransform) {
 	t.Helper()
 	rejects := func(what string, mb, mh r4NativeLogs) {
@@ -1449,8 +1259,6 @@ func r4NativeLogControls(t *testing.T, caseID string, mode identifierComparisonM
 		t.Logf("r4-log-controls case=%s none: H logged no line the case selects", caseID)
 		return
 	}
-	// other is the value a side's binding takes in place of its own: the other side's, or, where
-	// both sides hold the same, one that names neither side's row.
 	other := func(own, theirs string) string {
 		if own != theirs {
 			return theirs
@@ -1534,9 +1342,6 @@ func r4NativeResetRoleFixtures(t *testing.T, js natsgo.JetStreamContext, role st
 	}
 }
 
-// r4NativeRoleClaimRevision is the role bucket revision of role's claim record, which a role
-// answer names as claim_revision (listenerwire.RoleRefusal): a generated value of each side's own
-// bucket, whose writes before the case differ between stacks.
 func r4NativeRoleClaimRevision(t *testing.T, js natsgo.JetStreamContext, role string) string {
 	t.Helper()
 	entry, err := r4NativeOpenKV(t, js, "envoy_roles").Get(role)
@@ -1546,15 +1351,11 @@ func r4NativeRoleClaimRevision(t *testing.T, js natsgo.JetStreamContext, role st
 	return strconv.FormatUint(entry.Revision(), 10)
 }
 
-// r4NativeBindClaimRevision binds $.claim_revision of each of answers to the claim record each
-// side's revision names (r4NativeRoleClaimRevision), left and right.
 func r4NativeBindClaimRevision(t *testing.T, cfg *r4ComparisonConfig, left, right string, answers ...string) {
 	t.Helper()
 	r4NativeBindClaimMember(t, cfg, "$.claim_revision", "envoy_roles revision", left, right, answers...)
 }
 
-// r4NativeRoleClaimRecord is s's envoy_roles record of role as WB-73 reads it
-// (identifierRoleClaimOf): its claimed_at and its holder epoch.
 func r4NativeRoleClaimRecord(t *testing.T, js natsgo.JetStreamContext, role string) identifierWToBRoleClaim {
 	t.Helper()
 	entry, err := r4NativeOpenKV(t, js, "envoy_roles").Get(role)
@@ -1568,16 +1369,11 @@ func r4NativeRoleClaimRecord(t *testing.T, js natsgo.JetStreamContext, role stri
 	return claim
 }
 
-// r4NativeBindClaimedAt binds $.claimed_at of each of answers to the claim record each side holds,
-// left and right: B” and the head after it both answer a lapsed holder's 404 with their own
-// record's claimed_at (roleHolderRefusal, cmd/listener/role_holder.go:83-86 at d00d0711), each the
-// moment the case wrote that side's record.
 func r4NativeBindClaimedAt(t *testing.T, cfg *r4ComparisonConfig, left, right identifierWToBRoleClaim, answers ...string) {
 	t.Helper()
 	r4NativeBindClaimMember(t, cfg, "$.claimed_at", "envoy_roles claimed_at", strconv.FormatInt(left.ClaimedAt, 10), strconv.FormatInt(right.ClaimedAt, 10), answers...)
 }
 
-// r4NativeBindClaimMember binds path of each of answers to the pair left, right, of kind.
 func r4NativeBindClaimMember(t *testing.T, cfg *r4ComparisonConfig, path, kind, left, right string, answers ...string) {
 	t.Helper()
 	if cfg.IDBinder == nil {
@@ -1599,8 +1395,6 @@ func r4NativeBindClaimMember(t *testing.T, cfg *r4ComparisonConfig, path, kind, 
 	}
 }
 
-// r4NativeWithRoleClaims is cfg whose W-to-B case names right's record of the role each of
-// answers names (identifierWToBFixture.RoleClaims), which WB-73 holds the right side's members to.
 func r4NativeWithRoleClaims(cfg r4ComparisonConfig, right identifierWToBRoleClaim, answers ...string) r4ComparisonConfig {
 	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
 		c.Fixture.RoleClaims = maps.Clone(c.Fixture.RoleClaims)
@@ -1653,13 +1447,6 @@ func TestR4NativeClaimMembersBindEachSidesRecord(t *testing.T) {
 	}
 }
 
-// r4NativeCutListenerNATS cuts s's listener off its bus at proxy once that listener has decided
-// every message its outbox gave it, and returns once the listener logs a disconnect (bus/connect.go
-// DisconnectedErrCB), so the reads that follow start on a client that is already reconnecting
-// rather than racing the cut. A cut listener acknowledges nothing until the case restores proxy
-// after its windows, so a message its durable took and had not yet acknowledged would stay owed
-// through each of them (r4ListenerCopiesPending); the wait for that decision
-// (r4NativeCopiesUndecided) fails the case, named, at r4WindowSettleBound.
 func r4NativeCutListenerNATS(t *testing.T, s *identifierRoleStack, proxy *testnats.Proxy) {
 	t.Helper()
 	r4PreparedPoll(t, s.Role+" listener deciding every message before its bus is cut", r4WindowSettleBound, func() (string, bool) {
@@ -1677,31 +1464,13 @@ func r4NativeCutListenerNATS(t *testing.T, s *identifierRoleStack, proxy *testna
 	})
 }
 
-// r4NativeListenerReconnectBound bounds the wait for a listener's bus clients to connect again once
-// the proxy a cut closed them at is restored. Each client sleeps its connection's ReconnectWait,
-// 1 s, and up to nats.go's ReconnectJitter, 100 ms by default, before each round of dials
-// (doReconnect, nats.go:3671 and :3708-3710 of the nats.go H's go.mod names, the default at :57;
-// ReconnectWait at internal/bus/connect.go:410 at W, :245 at B and H), so a dial the cut refused
-// just before the restore is followed within that sleep by one that reaches NATS, and a dial and its
-// handshake take at most the connection's Timeout, connectTimeout, 5 s (connect.go:404 and :533 at
-// W, :243 and :329 at B and H).
 const r4NativeListenerReconnectBound = time.Second + 100*time.Millisecond + 5*time.Second
 
-// r4NativeListenerBusLines is what a listener's lines since a mark say of its bus clients: the
-// disconnects they log (bus options' DisconnectedErrCB, internal/bus/connect.go:426-428 at W,
-// :253-255 at B and H) and, by client name, each client with more disconnects than reconnects
-// (ReconnectedCB, :469 at W, :275 at B and H), down, and each other client that disconnected, back,
-// each with both counts.
 type r4NativeListenerBusLines struct {
 	disconnects int
 	down, back  []string
 }
 
-// r4NativeListenerReconnects reads lines, a listener's lines since a mark taken while each of its
-// bus clients was connected (r4NativeListenerBusLines). The bus writes them through Go's default
-// logger, as "<date> <time> INFO <message> name=<client> ..." (callbackLines,
-// internal/bus/callback_lines.go, under the process's default slog handler), not as the
-// listener's own JSON lines.
 func r4NativeListenerReconnects(lines []string) r4NativeListenerBusLines {
 	const disconnected, reconnected = "envoy nats disconnected", "envoy nats reconnected"
 	disconnects, reconnects := map[string]int{}, map[string]int{}
@@ -1732,14 +1501,6 @@ func r4NativeListenerReconnects(lines []string) r4NativeListenerBusLines {
 	return out
 }
 
-// r4NativeRestoreListenerBus restores s's listener's bus at proxy. Where a cut closed any of the
-// listener's connections since the last restore, it waits until the listener has logged as many
-// disconnects since mark, an offset of its output taken while each client was connected, and a
-// reconnect for each, failing t at r4NativeListenerReconnectBound with each client still down; then
-// it reads role once on the listener, which must answer from its bus again, the lapsed or absent
-// holder's 404 or a live holder's 200, and fails t at once with any other answer's status and
-// error, the text masked by mask. It logs what it saw, and returns the mark the next restore reads
-// from.
 func r4NativeRestoreListenerBus(t *testing.T, s *identifierRoleStack, proxy *identifierNATSProxy, client *http.Client, mark int, role string, mask func(string) string) int {
 	t.Helper()
 	closed := proxy.Restore()
@@ -1813,8 +1574,6 @@ func TestR4NativeListenerReconnectsNamesEachClientStillDown(t *testing.T) {
 	}
 }
 
-// r4NativeEventsHighWater is the newest event id in s's database, read before a write so that
-// r4NativeRetryWriteRecipients can name the events the write appended.
 func r4NativeEventsHighWater(t *testing.T, s *identifierRoleStack) int64 {
 	t.Helper()
 	var id int64
@@ -1824,10 +1583,6 @@ func r4NativeEventsHighWater(t *testing.T, s *identifierRoleStack) int64 {
 	return id
 }
 
-// r4NativeEventSubjects is each event s's database appended after after and up to through, in id
-// order, and by event id the dispatch subjects (notifications.dispatch.) the outbox published it
-// on, read once the outbox has published every one of them: the stored audience a later replay
-// of the write reads the interests of (identifierWToBFixture.EventSubjects).
 func r4NativeEventSubjects(t *testing.T, s *identifierRoleStack, after, through int64) ([]int64, map[int64][]string) {
 	t.Helper()
 	var ids []int64
@@ -1862,8 +1617,6 @@ func r4NativeEventSubjects(t *testing.T, s *identifierRoleStack, after, through 
 	return ids, subjects
 }
 
-// r4NativeSendRouted sends req as r4NativeSendObserved does and records req on the answer as sent on
-// the route pattern names: the compatibility list chooses an answer's entries by its request.
 func r4NativeSendRouted(t *testing.T, s *identifierRoleStack, req identifierBuiltRequest, pattern string) (httpAnswer, identifierObservedAnswer, []string) {
 	t.Helper()
 	ans, observed, lines := r4NativeSendObserved(t, s, req)
@@ -1871,10 +1624,6 @@ func r4NativeSendRouted(t *testing.T, s *identifierRoleStack, req identifierBuil
 	return ans, observed, lines
 }
 
-// r4NativeObservedSend sends req on s and answers what came back as r4NativeObservedOf observes
-// it, with no window of its own: for a request inside a window its case opened and ends only once
-// the work the request started has landed, which then puts the answer beside that window
-// (r4ObserveWindow).
 func r4NativeObservedSend(t *testing.T, s *identifierRoleStack, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer, []string) {
 	t.Helper()
 	ans, te, win, logs, clocks := s.sendBuiltWitnessed(t, req)
@@ -1885,11 +1634,6 @@ func r4NativeObservedSend(t *testing.T, s *identifierRoleStack, req identifierBu
 	return ans, observed, logs
 }
 
-// r4NativeObservedOf is ans, the answer to req on s, as r4NativeObservedFromAnswer observes it,
-// with clocks, the build s serves and req as sent on its route in the identifier inventory, as
-// r4NativeSendRouted records it. It fails where the answer holds no request: the compatibility list
-// chooses an answer's entries by its request (identifierWToBClassify), so an answer without one
-// stands outside every entry that names a route or a write.
 func r4NativeObservedOf(s *identifierRoleStack, req identifierBuiltRequest, ans httpAnswer, te []string, win identifierTimeWindow, clocks map[string]identifierClockValue) (identifierObservedAnswer, error) {
 	observed := r4NativeObservedFromAnswer(req.Method, ans, te, win, s.Health.Commit)
 	observed.Clocks, observed.BuiltCommit = clocks, s.Input.DispatchCommit
@@ -1920,9 +1664,6 @@ func TestIdentifierR4NativeObservedAnswerHoldsItsRequest(t *testing.T) {
 	}
 }
 
-// r4NativeObserveWindowAnswer is r4ObserveWindow of delta on obs as window:<name>, with observed,
-// the answer of the request that window holds, as that window's answer: the answer compares whole
-// beside the rows its request changed, under the window's own name.
 func r4NativeObserveWindowAnswer(obs *r4Observation, name string, observed identifierObservedAnswer, delta *identifierRequestEffectDelta) {
 	if obs.Answers == nil {
 		obs.Answers = map[string]identifierObservedAnswer{}
@@ -1931,12 +1672,6 @@ func r4NativeObserveWindowAnswer(obs *r4Observation, name string, observed ident
 	r4ObserveWindow(obs, "window:"+name, delta)
 }
 
-// r4NativeSetupSend sends req, a step a case takes before what it compares, inside an R4 window of
-// its own on its route in the identifier inventory (r4NativeSendRouted, famReplayPattern), and
-// fails t, naming the step, where the answer's status is not want: the case goes on only from the
-// state it set up. The case compares the answer whole beside its others, its window binds the ids
-// the step drew, and the compatibility list chooses its entries by its request as for the case's
-// own answers.
 func r4NativeSetupSend(t *testing.T, s *identifierRoleStack, name string, want int, req identifierBuiltRequest) (httpAnswer, identifierObservedAnswer) {
 	t.Helper()
 	ans, observed, _ := r4NativeSendRouted(t, s, req, famReplayPattern(req.Method, req.Path, actorRowLoadInventory()))
@@ -1946,8 +1681,6 @@ func r4NativeSetupSend(t *testing.T, s *identifierRoleStack, name string, want i
 	return ans, observed
 }
 
-// r4NativeSetupStatus is the failure of role's setup step name, whose answer's status got is not
-// want, nil where it is.
 func r4NativeSetupStatus(role, name string, got, want int) error {
 	if got != want {
 		return fmt.Errorf("%s setup %s answered status %d, want %d", role, name, got, want)
@@ -1968,13 +1701,6 @@ func TestIdentifierR4NativeSetupOfAnotherStatusFailsByName(t *testing.T) {
 	}
 }
 
-// r4NativeRetryWriteRecipients is the write_recipients value the compatibility list's WB-1 holds
-// B's answer to a fresh Retry (POST /api/v2/messages/{id}/deliveries) of message msgID to role
-// roleName to (identifierWToBFixture.AnswerRecipients), derived from the fixture rather than from
-// B's answer: the fixture gives the issue no route, claimant or follower and subscribes no session
-// to its topic, so the only recipient is the role whose attempts the Retry's message.delivery
-// receipts settled, each read from its row.
-// A role attempt with no session that was not kept leaves the audience unknown, as on B.
 func r4NativeRetryWriteRecipients(t *testing.T, s *identifierRoleStack, msgID, roleName string, eventsAfter int64) expectedWriteRecipients {
 	t.Helper()
 	want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
@@ -2102,35 +1828,12 @@ func init() {
 	})
 }
 
-// r4NativeInterestsHoldBound is how long a case holds a write answer's interests read for the
-// relay's settle (r4NativeHoldMentionAnswer): inside the window Dispatch gives every
-// listener call (envoy.CallWindow, internal/dispatch/envoy/client.go:378 at B d00d0711, :380 at H),
-// past which Dispatch's read ends with ErrCallWindow and the answer goes on to read the attempt
-// row in no fixed order. No identifier stack sets DISPATCH_TEST_ENVOY_CALL_DEADLINE, the only
-// other end of that window (boot_config_testing.go:79).
 const r4NativeInterestsHoldBound = dispatchenvoy.CallWindow - time.Second
 
-// r4NativeMentionReceiptSQL reads whether the comment.delivery receipt of attempt 1 of a mention
-// to $3 on issue $2, past event $1, is stored, and the comment it names.
 const r4NativeMentionReceiptSQL = `SELECT payload->>'comment_id' FROM events
 	WHERE id > $1 AND type = 'comment.delivery' AND issue_key = $2 AND payload->>'target' = $3 AND payload->>'attempt' = '1'
 	ORDER BY id LIMIT 1`
 
-// r4NativeHoldMentionAnswer arms, before a person's comment on issueKey mentioning target, the hold
-// that makes s's answer name the mention's attempt as B's relay settled it, and returns the check to
-// run once the answer named the comment. B and H name a write's recipients from the attempt row as
-// it stands when the answer is written (addRecordedWriteRecipients,
-// internal/dispatch/api/write_recipients.go:313-345 at B d00d0711 and H), and a comment create
-// answers once it commits (api/comment_create.go:849-860), while the relay resolves the mention
-// after the commit and, where the resolution or the send fails with a failure it does not try again
-// (retryableDeliveryFailure, api/envoy_resolve.go:144-156), settles the attempt failed in its first
-// pass under its comment.delivery receipt (commentRelay.prepare, api/relay_comment_intent.go:126-170;
-// sendResolvedDelivery, api/comment_delivery.go:106-130; relayIntent, api/relay_intent.go:91-127).
-// The answer reads the interests of its event's owner subjects, the issue's legacy subject first,
-// before it reads that row (writeRecipients, api/write_recipients.go:244-270). Holding that read
-// until the receipt is stored makes every answer read the settled row. W names no recipients, so
-// nothing is held on it. The check fails the case by name where no interests read came, where its
-// wait ended without the receipt, or where the receipt is another comment's.
 func r4NativeHoldMentionAnswer(t *testing.T, h *identifierRefusalsHarness, s *identifierRoleStack, issueKey, target, tag string) func(commentID string) {
 	t.Helper()
 	if identifierRunsWarning(h) && s.Input.DispatchCommit == h.Inputs.Warning.DispatchCommit {
@@ -2166,9 +1869,6 @@ func r4NativeHoldMentionAnswer(t *testing.T, h *identifierRefusalsHarness, s *id
 	}
 }
 
-// r4NativeRelays reports whether the database at pool has delivery_intents: B's and H's, whose
-// outbox relay sends each delivery after its write commits. W's schema has none: W sends inside
-// the request.
 func r4NativeRelays(t *testing.T, pool r4FactReader) bool {
 	t.Helper()
 	var intents bool
@@ -2178,24 +1878,12 @@ func r4NativeRelays(t *testing.T, pool r4FactReader) bool {
 	return intents
 }
 
-// r4NativeRelayAnswerWait is how long a message create or a Retry on B and H waits for the relay
-// before it answers the attempt as it stands (relayOutcomeBound,
-// internal/dispatch/api/delivery_intent_wait.go:14 at B d00d0711 and H).
 const r4NativeRelayAnswerWait = time.Second
 
-// r4NativeRelayPoll is how often a relay drive reads the intent it waits on.
 const r4NativeRelayPoll = 20 * time.Millisecond
 
-// r4NativeResendTries is the failed tries a drive waits for where the case counts a resend: the
-// relay's first try and the one its back-off dates a second later (retry.Delay(1),
-// internal/dispatch/retry/retry.go:34-36 at B d00d0711 and H).
 const r4NativeResendTries = 2
 
-// r4NativeRelayTriesBound is how long a drive waits for an intent's tries-th failed try: each try
-// after the first waits out the back-off its previous failure dated (recordIntentRetry,
-// internal/dispatch/api/relay_intent.go:420-434 at B d00d0711 and H; for a first attempt whose
-// event is unpublished, its batch's back-off, outbox/publisher.go:925-935), and each makes at most
-// two listener calls, the target's resolution and the send, each inside the listener call window.
 func r4NativeRelayTriesBound(tries int64) time.Duration {
 	bound := time.Duration(tries) * 2 * dispatchenvoy.CallWindow
 	for k := int64(1); k < tries; k++ {
@@ -2204,27 +1892,16 @@ func r4NativeRelayTriesBound(tries int64) time.Duration {
 	return bound
 }
 
-// r4NativeRelaySettleBound is how long a drive waits for the relay's next try of an intent the
-// relay has tried and failed tries times: the back-off of that try, with one more doubling for a
-// try under way as the wait starts, and its two listener calls (r4NativeRelayTriesBound).
 func r4NativeRelaySettleBound(tries int64) time.Duration {
 	return retry.Delay(int(tries)+1) + 2*dispatchenvoy.CallWindow
 }
 
-// r4NativeGiveUp names the delivery intent of a case's own message attempt, attempt of message
-// messageID, and the failed tries of it the case observes before it drives B's relay to give it
-// up: at least minTries, and at most maxTries where that is above 0.
 type r4NativeGiveUp struct {
 	messageID          string
 	attempt            int64
 	minTries, maxTries int64
 }
 
-// r4NativeIntentAgeSQL moves the commit of the pending delivery intent of message $1's attempt $2
-// back by $5 seconds where the relay has recorded at least $3 failed tries of it, at most $4 where
-// $4 is above 0, and dated its next try after now (recordIntentRetry writes attempt_count,
-// last_error and next_attempt_at, internal/dispatch/api/relay_intent.go:420-445 at B d00d0711 and
-// H), and answers how many intents it moved, the moved one's id and its tries.
 const r4NativeIntentAgeSQL = `WITH aged AS (
 	UPDATE delivery_intents SET created_at = created_at - make_interval(secs => $5)
 	WHERE post_kind = 'message' AND post_id = $1 AND attempt = $2 AND state = 'pending'
@@ -2233,30 +1910,14 @@ const r4NativeIntentAgeSQL = `WITH aged AS (
 	RETURNING id::text AS id, attempt_count)
 SELECT count(*), coalesce(max(id), ''), coalesce(max(attempt_count), 0) FROM aged`
 
-// r4NativeIntentRestoreSQL gives the settled intent $1 back the commit time r4NativeIntentAgeSQL
-// moved by $2 seconds.
 const r4NativeIntentRestoreSQL = `UPDATE delivery_intents SET created_at = created_at + make_interval(secs => $2)
 	WHERE id = $1 AND state <> 'pending' RETURNING state`
 
-// r4NativeIntentOfSQL reads the delivery intent of message $1's attempt $2: its id, state and
-// failed tries.
 const r4NativeIntentOfSQL = `SELECT id::text, state, attempt_count FROM delivery_intents
 	WHERE post_kind = 'message' AND post_id = $1 AND attempt = $2`
 
-// r4NativeIntentByIDSQL reads intent $1's state and failed tries.
 const r4NativeIntentByIDSQL = `SELECT state, attempt_count FROM delivery_intents WHERE id = $1`
 
-// drive gives g's intent up through B's relay. The relay tries an outage, an unreachable listener
-// or a store the listener could not confirm again until model.IntentMaxRetryAge after the intent's
-// commit, and only then settles it failed, with its last try's error and its receipt
-// (intentShouldRetry and settlePastBoundIntent, internal/dispatch/api/relay_intent.go:336-355,385-418
-// at B d00d0711 and H). So once the relay has recorded the tries the case observes and dated its
-// next one, drive moves the intent's commit back by that bound (r4NativeIntentAgeSQL), within
-// triesBound; the relay's next read takes the intent as past its bound whatever its back-off
-// (loadEventIntents and loadDuePassIntents, outbox/intents.go:190-211,543-566) and settles it
-// with no send, which drive waits for within r4NativeRelaySettleBound; then it gives the row back
-// the commit time B wrote. It fails naming the intent where the relay settled it first, tried it
-// more than maxTries times, or where the aging moved another intent.
 func (g r4NativeGiveUp) drive(ctx context.Context, db r4FactReader, triesBound time.Duration) error {
 	bound := model.IntentMaxRetryAge.Seconds()
 	var id string
@@ -2310,9 +1971,6 @@ func (g r4NativeGiveUp) drive(ctx context.Context, db r4FactReader, triesBound t
 	}
 }
 
-// awaitFailed waits for B's relay to settle g's intent failed on its own, within its next try's
-// back-off and listener calls from the tries it has failed as the wait starts
-// (r4NativeRelaySettleBound).
 func (g r4NativeGiveUp) awaitFailed(ctx context.Context, db r4FactReader) error {
 	var id, state string
 	var tries int64
@@ -2335,8 +1993,6 @@ func (g r4NativeGiveUp) awaitFailed(ctx context.Context, db r4FactReader) error 
 	return nil
 }
 
-// r4NativeDriveRelayGiveUp drives B's relay to give g's intent up on s (r4NativeGiveUp.drive) where
-// s's database relays (r4NativeRelays), and does nothing on W's.
 func r4NativeDriveRelayGiveUp(t *testing.T, s *identifierRoleStack, label string, g r4NativeGiveUp) {
 	t.Helper()
 	if !r4NativeRelays(t, s.Pool) {
@@ -2347,8 +2003,6 @@ func r4NativeDriveRelayGiveUp(t *testing.T, s *identifierRoleStack, label string
 	}
 }
 
-// r4NativeAwaitRelayFailure waits for B's relay to settle g's intent failed on s
-// (r4NativeGiveUp.awaitFailed) where s's database relays, and does nothing on W's.
 func r4NativeAwaitRelayFailure(t *testing.T, s *identifierRoleStack, label string, g r4NativeGiveUp) {
 	t.Helper()
 	if !r4NativeRelays(t, s.Pool) {
@@ -2473,12 +2127,6 @@ func r4NativePostMentionAndMessage(t *testing.T, h *identifierRefusalsHarness, s
 	return resolveErr, msgErr, receiptErr, readCopyErr, attempts
 }
 
-// r4NativeMentionAndMessagePlans is, by answer, the attempts r4NativePostMentionAndMessage's comment
-// and message, to target in mode delivery, make B record. Every caller gives a target B resolves to
-// no session, which the helper requires of the mention's resolve error and the message's delivery
-// error, so the mention's attempt 1 is settled failed by B's relay before the answer reads
-// it (r4NativeHoldMentionAnswer), the message's attempt 1 fails, and a role target's attempts name
-// no holder.
 func r4NativeMentionAndMessagePlans(target, delivery string) map[string][]identifierWToBPlannedAttempt {
 	return map[string][]identifierWToBPlannedAttempt{
 		"comment": r4NativePlannedFor(target, "", identifierWToBPlannedAttempt{Attempt: 1, Delivery: delivery, State: "failed"}),
@@ -2486,18 +2134,11 @@ func r4NativeMentionAndMessagePlans(target, delivery string) map[string][]identi
 	}
 }
 
-// r4NativeUnrecordedHolderRoutes is, for slot-d/read's comment and message, the role the case
-// claimed for holder, a session no session registration names (wtobRoleHolderUnrecorded).
 func r4NativeUnrecordedHolderRoutes(role, holder string) map[string]identifierWToBRoleRoute {
 	route := identifierWToBRoleRoute{Role: role, Claim: wtobRoleHolderUnrecorded, Holder: holder}
 	return map[string]identifierWToBRoleRoute{"comment": route, "message": route}
 }
 
-// r4NativeMentionAndMessagePredictions is the write_recipients B's answers to
-// r4NativePostMentionAndMessage's comment commentID and message messageID, to target, name for
-// plans (r4NativeMentionAndMessagePlans), on an issue r4NativeCreateIssue made, which has no route
-// and no claim: the person's comment reaches the issue's creator, whom its primary document
-// credits, as a routed session, and no attempt names a session, since B resolved none.
 func r4NativeMentionAndMessagePredictions(commentID, messageID, target string, plans map[string][]identifierWToBPlannedAttempt) map[string]identifierWToBPrediction {
 	return map[string]identifierWToBPrediction{
 		"comment": r4NativeCommentWritePrediction(commentID, []string{idRefSharedAgentSess}, target, "", plans["comment"]...),
@@ -2818,7 +2459,6 @@ func r4NativeCaseDecodedInterest(t *testing.T, h *identifierRefusalsHarness) {
 					r4NativeRequireRawError(t, "H "+tc.name+" native GET /v1/registry error", "D01", bObs.regAns.body, hObs.regAns.body)
 					r4NativeRequireRawError(t, "H "+tc.name+" Dispatch subscriber refusal", "D01", bObs.unsubAns.body, hObs.unsubAns.body)
 				default:
-					// Inspect native responses before Dispatch client fallback so a client fallback cannot hide a missing store.boundInterest fix.
 					if !strings.Contains(hIntErr, r4NativeLoneCRWords) {
 						t.Errorf("H %s: native GET /v1/interests error must replace %s with LoneCRWords", tc.name, tc.slot)
 					}
@@ -3180,8 +2820,6 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 			Credential: credPersonalPerson,
 			UserAgent:  h.nextUserAgent("p02-sha-unsub-" + s.Role + "-" + tc.name),
 		}, "/api/v1/issues/{key}/subscribers/{session_id}")
-		// The count spans the three direct reads alone: the post and message windows that follow
-		// compare their own listener calls (r4NativeCompareAttemptSets).
 		s.Probes.ListenerProxy.mu.Lock()
 		afterCalls := slices.Clone(s.Probes.ListenerProxy.calls[beforeProxyCalls:])
 		s.Probes.ListenerProxy.mu.Unlock()
@@ -3301,7 +2939,6 @@ func r4NativeCaseLayoutChecksum(t *testing.T, h *identifierRefusalsHarness) {
 				r4NativeRequireRawError(t, "H "+tc.name+" native-interests", "D03", bObs.intAns.body, hObs.intAns.body)
 				r4NativeRequireRawError(t, "H "+tc.name+" native-registry", "D03", bObs.regAns.body, hObs.regAns.body)
 				r4NativeRequireRawError(t, "H "+tc.name+" dispatch-unsub", "D03", bObs.unsubAns.body, hObs.unsubAns.body)
-				// The subscriber refusal's lines copy the checksum as B's do, its lone CR kept.
 				checksumCopies := func(lines []string) string {
 					var copies []string
 					for _, line := range lines {
@@ -3517,7 +3154,6 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 		})
 	}
 
-	// Drop steer after preflight registry read so the refusal comes from native deliveryModeVerdictFor rather than Dispatch preflight.
 	t.Run("post-preflight-capability-drop", func(t *testing.T) {
 		const (
 			sid   = "r4-d34-cap-drop"
@@ -3586,14 +3222,11 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 			})
 			attempts = r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
 			attempts.obs.Answers = map[string]identifierObservedAnswer{"message": mObs}
-			// B's preflight resolves the session, which advertises steer, and the listener refuses
-			// the send its re-registration left without steer: attempt 1 fails for that session.
 			attempts.planMessage("message", mOut.ID, "session:"+sid, sid, identifierWToBPlannedAttempt{Attempt: 1, Delivery: "steer", State: "failed"})
 			r4ObserveWindow(&attempts.obs, "message", window.end(t))
 			return *mPtr, *rPtr, attempts, mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", sid))
 		}
 
-		// The head's errors are held to B's, or in production mode, which runs no B, to W's.
 		var wAttempts, bAttempts *r4NativeAttemptSet
 		var wLogs, bLogs *r4NativeLogs
 		var leftRole, leftMsgErr, leftRecErr string
@@ -3632,7 +3265,6 @@ func r4NativeCaseDeliveryModeTitle(t *testing.T, h *identifierRefusalsHarness) {
 }
 
 func r4NativeCaseSlotDRead(t *testing.T, h *identifierRefusalsHarness) {
-	// One issue per stack serves every form: the near-copy gate refuses a second create whose title differs only by the form name (409 POSSIBLE_DUPLICATE).
 	issues := map[string]string{"H": r4NativeCreateIssue(t, h.ensureHeadStack(t), "P03 slot D read")}
 	if identifierRunsBase(h) {
 		issues["B"] = r4NativeCreateIssue(t, h.ensureBaseStack(t), "P03 slot D read")
@@ -3829,8 +3461,6 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 		})
 		start := time.Now().UTC()
 		keepFalse := false
-		// Record the empirical native-capture finding: source:"dispatch" with keep:false
-		// (and no dispatch_post / keep_for) is refused 400 first at cmd/listener/api.go:1032 at B, :1033 at H.
 		var dispObs, envObs identifierObservedAnswer
 		keepFalseDispatch, dispObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/publish"), dispatchBearer, map[string]any{
 			"source":  "dispatch",
@@ -3838,7 +3468,6 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 			"message": "slot D publish keep:false dispatch",
 			"keep":    &keepFalse,
 		})
-		// source:"envoy" with keep:false passes source validation and reaches refuseRoleHolder -> roleHolderRefusal.
 		keepFalseEnvoy, envObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/publish"), idRefListenerAPIToken, map[string]any{
 			"source":  "envoy",
 			"topic":   "notifications.role." + roleName,
@@ -3873,7 +3502,6 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 		}
 		wObs, wLogs = &wo, &wl
 	}
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left := warn
 	if base != nil {
 		var bDisp httpAnswer
@@ -4026,11 +3654,9 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 
 		var wAttempts *r4NativeAttemptSet
 		var wLogs *r4NativeLogs
-		// The head is held to B, or in production mode, which runs no B, to W where W publishes.
 		var leftRole, leftKept, leftMsgErr, leftRecErr string
 		if identifierRunsWarning(h) {
 			wKept, wMsgErr, wRecErr, wPub, wa, wl := driveDispPublish(t, "W", h.Inputs.Warning, wEnvoy.body)
-			// W predates unheldRoleTarget (internal/dispatch/api/envoy_resolve.go at 6cece6d2 has no PublishToRole route), so its answer is recorded as an absence and left out of the comparison.
 			if wPub == 0 {
 				t.Logf("w-absent: r4/native/slot-d/publish/dispatch-unheld-role-publish/%s W made no POST /v1/messages/publish (kept_state=%q refused_error_sha=%s)",
 					form.name, wKept, sha256HexString(wMsgErr)[:12])
@@ -4138,7 +3764,6 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 		}
 		wObs, wLogs = &wo, &wl
 	}
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left := warn
 	var bAns httpAnswer
 	if base != nil {
@@ -4231,7 +3856,6 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			sendsBefore := eph.Stack.Probes.ListenerProxy.sendRequests.Load()
 			var nativeRefusal identifierObservedAnswer
 
-			// An unregistered preflight holder reaches the native role-marked refusal without cache timing.
 			eph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
 				if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"+dispRole) {
 					w.Header().Set("Content-Type", "application/json")
@@ -4249,8 +3873,6 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 						t.Errorf("%s decode role-marked send request: %v", role, err)
 						return false
 					}
-					// Dispatch makes this listener call itself, mid-delivery, on a handler goroutine
-					// that can take no snapshot; the compared request's window is the retry's below.
 					callStart := time.Now().UTC()
 					answer := r4NativeListenerCall(t, eph.Stack.DirectHTTP, r.Method, eph.Stack.Listener.url(r.URL.RequestURI()), dispatchBearer, body)
 					nativeRefusal = r4NativeObservedFromAnswer(r.Method, answer, nil, identifierTimeWindow{Start: callStart, End: time.Now().UTC()}, "")
@@ -4286,8 +3908,6 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 					`SELECT d.state, `+idle+` FROM message_deliveries d WHERE d.message_id = $1 AND d.attempt = 1`, mOut.ID).Scan(&st, &waits) == nil && st == "pending" && waits
 			})
 			createEffects := createWindow.end(t)
-			// The sweep is held off (DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL) because the aging below makes the attempt owed, and a sweep send claiming it first would move the compared Retry onto a second attempt.
-			// Age created_at past roleHolderWait = roleholder.KeptRoleWindow (message_delivery.go:557 at B, :558 at H, by Postgres's clock, no test hook) identically on B and H before the compared retry.
 			var agedCreatedAt time.Time
 			if err := eph.Stack.Pool.QueryRow(context.Background(),
 				`UPDATE message_deliveries SET created_at = now() - interval '2 hours' WHERE message_id = $1 AND attempt = 1 RETURNING created_at`, mOut.ID).Scan(&agedCreatedAt); err != nil {
@@ -4336,9 +3956,6 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			}
 			attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
 			attempts.obs.Answers = map[string]identifierObservedAnswer{"create": mObs, "read": readObs}
-			// The stub names cleanSid the role's live holder, and the listener keeps nothing for the
-			// role-marked send, so attempt 1 waits for a holder, pending for cleanSid, and owes no
-			// receipt until the Retry settles it.
 			attempts.planMessage("create", mOut.ID, "role:"+dispRole, cleanSid, identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending"})
 			r4ObserveWindow(&attempts.obs, "create", createEffects)
 			r4ObserveWindow(&attempts.obs, "read", readEffects)
@@ -4384,9 +4001,6 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			}
 			return binder
 		}
-		// The Retry carries no Idempotency-Key, so the right side (B, or the head in production mode,
-		// which runs no B) executes it afresh and WB-1's appended write_recipients applies, at the
-		// value the fixture determines.
 		wbRetry := func(t *testing.T, w, r dispSendObs) r4ComparisonConfig {
 			t.Helper()
 			cfg := r4ComparisonConfig{
@@ -4433,7 +4047,6 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			}
 		}
 
-		// The head is compared with B, or in production mode, which runs no B, with W.
 		var wDisp, bDisp *dispSendObs
 		var left dispSendObs
 		var leftRole string
@@ -4531,8 +4144,6 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 		})
 		defer eph.stop(t)
 		issueKey := r4NativeCreateIssue(t, eph.Stack, "D05 registry Refresh")
-		// Seed a stored lone-CR claim holder so Dispatch's POST /claim calls GET /v1/registry/<badID>
-		// without tripping request-input lone-CR validation.
 		claimActor, _ := json.Marshal(map[string]string{"kind": "session", "id": badID})
 		if _, err := eph.Stack.Pool.Exec(context.Background(),
 			`UPDATE issues SET claimed_by = $1::jsonb, claimed_at = now() WHERE key = $2`,
@@ -4549,7 +4160,6 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 		client := &http.Client{Timeout: 15 * time.Second}
 		var nativeAns httpAnswer
 		var nativeObs identifierObservedAnswer
-		// A read made while the listener's client still reads as connected answers at once (a 404, or the in-memory refusal of a key the bucket cannot hold) instead of waiting on the reconnect; the listener runs several bus clients, so one disconnect line does not prove the registry's client saw the cut, and such an answer is a lost race to read again.
 		r4NativeWaitUntil(t, 30*time.Second, role+" native registry read on a reconnecting listener", func() bool {
 			nativeAns, nativeObs = r4NativeListenerCallObserved(t, eph.Stack.Pool, client, http.MethodGet, eph.Stack.Listener.url("/v1/registry/"+url.PathEscape(badID)+"?include=unresponsive"), idRefListenerAPIToken, nil)
 			return nativeAns.status == http.StatusServiceUnavailable
@@ -4579,11 +4189,7 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 				Window: identifierTimeWindow{Start: start, End: time.Now().UTC()},
 			},
 			proxyCalls: afterCalls - beforeCalls,
-			// The listener's registry route answers its refusal with no line of its own
-			// (cmd/listener/api.go sessionEntryHandler), so the read's log text is its store's lines
-			// and a send's about the session. The claim's access line carries none of the read's
-			// text, so it is scanned on H and not compared.
-			logs: mark.collect(t, nil, r4NativeLogSessionLines(badID, form.shown())...),
+			logs:       mark.collect(t, nil, r4NativeLogSessionLines(badID, form.shown())...),
 		}
 	}
 
@@ -4665,56 +4271,24 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 	}
 }
 
-// Which answer a moved-role try gets is decided inside the listener, so each moved-role probe takes
-// another try after a miss it names (r4NativeMovedRoleMiss), within these budgets: the native probe
-// on its own stack, the Dispatch drive on a stack of its own for each try. Each budget is the
-// smallest count n for which the worst miss rate measured for its probe over every side and holder
-// form (r4NativeMovedRoleMeasure), to the power n, is below 1e-6, the chance that every try misses
-// (dispatch://LINUX-3242/comment/88980452-b0fc-429c-a603-bef46a173aa5).
 const (
 	r4NativeMovedRoleCutTries      = 59
 	r4NativeMovedRoleDispatchTries = 39
 )
 
-// The miss classes of a moved-role try (r4NativeMovedRoleMiss).
 const (
-	r4NativeMissHolderLapsed   = "holder-lapsed"
-	r4NativeMissClaimReadLost  = "claim-read-lost"
-	r4NativeMissTargetOvertook = "target-read-overtaken"
-	r4NativeMissTargetLost     = "target-read-lost"
-	r4NativeMissTargetRefused  = "target-read-refused"
-	// r4NativeTargetRefusedBadKey names, as no miss, the target-read-refused text on a holder
-	// nats.go's key alphabet refuses, which the read refuses before any request.
+	r4NativeMissHolderLapsed    = "holder-lapsed"
+	r4NativeMissClaimReadLost   = "claim-read-lost"
+	r4NativeMissTargetOvertook  = "target-read-overtaken"
+	r4NativeMissTargetLost      = "target-read-lost"
+	r4NativeMissTargetRefused   = "target-read-refused"
 	r4NativeTargetRefusedBadKey = "target-read-refused-on-a-refused-key"
 )
 
-// r4NativeMovedRoleOffPathReads are the reads a listener makes beside a moved-role send, off the
-// send's path, which a cut may find answered or in flight without moving where it falls. The send's
-// own reads, at W 6cece6d2 and B d00d0711 alike, are the role's claim from the role bucket stream's
-// leader, read by the send route (readRoleClaimHolder: cmd/listener/api.go:1100 and
-// role_keep.go:1503-1506 at W, api.go:660 and role_keep.go:1046-1049 at B), the same claim again by
-// the resolution from the leaders (send_role.go:67 at W and :44 at B, role_holder.go:68 and
-// internal/roles/roles.go:228 at both; leaderRoleClaims, role_keep.go:1524-1525 at W and
-// :1058-1059 at B; internal/store/roles.go:1198-1200 at W and :912-919 at B), and then the
-// holder's session record from the session bucket stream's leader, the target read
-// (internal/roles/roles.go:236 at both; role_holder.go:110-111 and :271-274 at W, :63-64 and
-// :145-148 at B; internal/session/registry.go:1512-1514 at W and :1580-1582 at B). Nothing the
-// route does before the first claim read sends a request: B's size check of a role send sends
-// nothing (bus.Client.TooLargeToStore, internal/bus/payload_size.go:96-103 at B d00d0711, called at
-// cmd/listener/api.go:631 there; it reads only the connection's max payload, payload_size.go:19-28),
-// and the sender limit is the process's own count. Each entry names its bucket's stream and the key
-// it reads, and the worker that reads it.
 var r4NativeMovedRoleOffPathReads = []struct{ subject, lastBySubj string }{
-	// The selection bucket's cutover marker, which the marker gate's reconnect hook reads on each new
-	// connection (internal/bus/marker_gate.go:103-104 and :138 at W, :125-126 and :160 at B; guardFixedNaming installs
-	// the hook on each gated connection, cmd/listener/consumer_naming.go:55 at both) through the
-	// selection store's leader read of its sentinel (consumernames/kv.go:168 and :284 at W, :141 and
-	// :251 at B). A try's cut follows the previous try's, whose reconnect runs that hook.
 	{subject: "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers", lastBySubj: "$KV.envoy_session_consumers.envoy.bucket"},
 }
 
-// r4NativeMovedRoleOffPath reports whether seen is one of r4NativeMovedRoleOffPathReads: its
-// subject, and the key its body asks for.
 func r4NativeMovedRoleOffPath(seen r4NativeNATSSeen) bool {
 	for _, read := range r4NativeMovedRoleOffPathReads {
 		if seen.Subject != read.subject {
@@ -4730,17 +4304,6 @@ func r4NativeMovedRoleOffPath(seen r4NativeNATSSeen) bool {
 	return false
 }
 
-// r4NativeMovedRoleCutMisplaced is why landing, the NATS proxy's record of a moved-role try's cut
-// (r4NativeNATSCutLanding), does not show the cut where the case arms it, and "" where it does: fired
-// just after the proxy relayed the answers to the role's two claim reads (isClaim), with no other
-// claim read answered since the arm, no read answered after the first claim read and none in flight,
-// each judged without the reads off the send's path (r4NativeMovedRoleOffPathReads). A read
-// answered before the first claim read is none of the send's, which reads nothing before it, and
-// neither is a listener timer's read (r4NativeMovedRoleBackgroundRead, durable the retention durable
-// the try's stack holds) answered anywhere: the cut follows the claim reads' answers whatever else
-// the connection carried. The target read starts only once the second answer reaches the listener,
-// so the record is the same whether the try won or missed. The reason names a read by
-// r4NativeNATSSeenLabel, which holds no key.
 func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool, durable string) string {
 	if !landing.Fired {
 		return "the cut did not fire"
@@ -4766,25 +4329,6 @@ func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(
 	return ""
 }
 
-// r4NativeMovedRoleBackgroundStreamInfos are the reads of a stream's state a listener sends on its
-// own timers beside a moved-role send, each by its whole subject, with the worker that sends it at
-// W 6cece6d2 and B d00d0711; none sends a body. Each KV watcher reads its bucket's stream every 2 s
-// (streamProbeInterval, armProbe and probe: internal/kvwatch/stream.go:15, :140-146 and :148-162
-// at B, :18, :202-208 and :217-231 at W; confirmStream, :65-78 at B, :115-128 at W; armed at
-// each watch's install, kvwatch.go:627 at W and :451 at B) through bus.KeyValue.ReadStreamState
-// (internal/bus/kv.go:1246-1247 at W, :1777-1778 at B), whose jetstream Stream sends none
-// (jetstream/jetstream.go:823-827 and jetstream/api.go:127-132 of nats.go@v1.55.0 at W and of
-// nats.go@v1.56.1-0.20261214110948-3817e088bf1f at B). The listener's watchers are the role claims'
-// (internal/store/kv.go:416 at W, :378 at B), the session registry's
-// (internal/session/registry.go:623 at W, :592 at B), the interest registry's (store/kv.go:399
-// at W, :369 at B) and the known session store's (session/known.go:584 at W, :517 at B). The
-// notification stream is read by the stream keeper every 30 s (internal/bus/keeper.go:19, :170 and
-// :254 at W, :17, :116 and :251 at B), which a listener that is no edge runs, since it owns the
-// stream (cmd/listener/edge_nats.go:62 at W, :32 at B), and by the read of its subjects every 60 s
-// (followDeployedSubjects and readDeployedSubjectsAs, internal/bus/nats.go:1377, :1586 and
-// :1518-1522 at W, :1090, :1224 and :1175-1179 at B; readStreamSubjects, stream.go:819-820 at W,
-// :848-849 at B), both through a legacy StreamInfo with no request options, which sends none
-// (jsm.go:987-1006 of W's nats.go, :988-1007 of B's).
 var r4NativeMovedRoleBackgroundStreamInfos = []string{
 	"$JS.API.STREAM.INFO.KV_envoy_roles",
 	"$JS.API.STREAM.INFO.KV_envoy_sessions",
@@ -4793,18 +4337,8 @@ var r4NativeMovedRoleBackgroundStreamInfos = []string{
 	"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
 }
 
-// r4NativeMissBackgroundStreamInfo names a moved-role try whose cut fell just after the role's two
-// claim reads with one of r4NativeMovedRoleBackgroundStreamInfos alone in flight
-// (r4NativeMovedRoleBackgroundStreamInfo). Whether one is in flight at the cut is the timers'
-// chance and no fault of the case, but the cut check cannot place a cut with a request in flight,
-// so the try is a miss whatever the listener answered: no judgment rests on it, and it takes
-// another try within its probe's budget.
 const r4NativeMissBackgroundStreamInfo = "background-stream-info"
 
-// r4NativeMovedRoleBackgroundRead reports whether seen is a read a listener sends on its own timers
-// beside a moved-role send, with no body: one of r4NativeMovedRoleBackgroundStreamInfos, or, where
-// the try's stack holds the notification stream's retention durable (durable, "" where it holds
-// none), that durable's read (r4NativeRetentionDurableRead).
 func r4NativeMovedRoleBackgroundRead(seen r4NativeNATSSeen, durable string) bool {
 	if len(seen.Body) != 0 {
 		return false
@@ -4812,21 +4346,10 @@ func r4NativeMovedRoleBackgroundRead(seen r4NativeNATSSeen, durable string) bool
 	return slices.Contains(r4NativeMovedRoleBackgroundStreamInfos, seen.Subject) || durable != "" && seen.Subject == r4NativeRetentionDurableRead(durable)
 }
 
-// r4NativeRetentionDurableRead is the subject of the read of the notification stream's retention
-// durable that B's and H's listener sends with no body. Its start holds the stream's retention
-// (client.HoldRetention, cmd/listener/main.go:1369-1373 at d00d0711), so each keeper pass every
-// 30 s (internal/bus/keeper.go:109-114) and each start's or reconnect's ensure (:128-134,
-// internal/bus/nats.go:1139-1141) first ensures the durable (createRetentionDurableFirst,
-// internal/bus/retention_durable.go:198-214), which reads it.
 func r4NativeRetentionDurableRead(durable string) string {
 	return "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS." + durable
 }
 
-// r4NativeRetentionDurable is the notification stream's retention durable as s's own NATS holds it,
-// by its name there, and "" where it holds none, as a stack whose listener makes no retention steps
-// does. B's and H's listener names it keep-to-max-age-g and the stream's generation
-// (retentionDurableName, internal/bus/retention_durable.go:18-25 at d00d0711); NATS holding more
-// than one names none the case can give the listener, and fails the case.
 func r4NativeRetentionDurable(t *testing.T, s *identifierRoleStack) string {
 	t.Helper()
 	var names []string
@@ -4844,9 +4367,6 @@ func r4NativeRetentionDurable(t *testing.T, s *identifierRoleStack) string {
 	return names[0]
 }
 
-// r4NativeLogRetentionDurableReads logs, on a line prefixed "retention-durable:", the retention
-// durable role's stack holds (durable, "" for none) and how many of its reads landing records
-// answered and in flight, so a run shows each read the cut judgment set aside.
 func r4NativeLogRetentionDurableReads(t *testing.T, role, durable string, landing r4NativeNATSCutLanding) {
 	t.Helper()
 	count := func(seen []r4NativeNATSSeen) int {
@@ -4861,10 +4381,6 @@ func r4NativeLogRetentionDurableReads(t *testing.T, role, durable string, landin
 	t.Logf("retention-durable: role=%s durable=%q answered=%d in_flight=%d", role, durable, count(landing.Answered), count(landing.InFlight))
 }
 
-// r4NativeMovedRoleBackgroundStreamInfo reports whether landing shows the cut just after the role's
-// two claim reads, its answered reads judged as r4NativeMovedRoleCutMisplaced judges them, with
-// exactly one request in flight: a background read (r4NativeMovedRoleBackgroundRead) of a stack
-// holding durable.
 func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool, durable string) bool {
 	if len(landing.InFlight) != 1 || !r4NativeMovedRoleBackgroundRead(landing.InFlight[0], durable) {
 		return false
@@ -4873,41 +4389,6 @@ func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isCla
 	return r4NativeMovedRoleCutMisplaced(landing, isClaim, durable) == ""
 }
 
-// r4NativeMovedRoleMiss names the miss a moved-role try's answer shows, the listener's answer to
-// the send (its status and its body's error) for role, whose holder holder the listener's build
-// shows as shown: each miss is the text its source writes, the same at W 6cece6d2, B d00d0711 and
-// H, but for the holder's shown form.
-//
-//   - r4NativeMissHolderLapsed, a 404: the target read answered before the listener's client read
-//     its connection as down, and the resolution found no live holder, so the send's refusal of a
-//     role with no live holder (roleHolderRefusal, cmd/listener/role_holder.go:151-162 at W, :90-101 at B,
-//     :91-102 at H) with noSourceSessionSendNotKept (confirmed.go:208-210).
-//   - r4NativeMissClaimReadLost: the listener read the role's claim again after the cut, and the
-//     drop took that read: a claim read's "read role %s's claim: %w" (internal/store/roles.go:1139,
-//     :1161 and :1203 at W, :878, :922, :924 and :947 at B and H) of the lost request, or, on
-//     B's and H's claim read from the stream's leader (roles.go:924, which W lacks), of
-//     kv_leader_read.go:324's "read key %s of KV bucket %s from its stream's leader: %w" of it.
-//   - r4NativeMissTargetOvertook: the cut overtook a target read already started, which BoundedOn
-//     waits for until its context ends (internal/bus/kv.go:675-677 at H): the holder's read
-//     (internal/roles/roles.go:129) of RefreshFromLeader's "read session %s from the bucket: %w"
-//     (internal/session/registry.go:1516 and :1519 at W, :1584 and :1587 at B, :1585 and :1588 at H)
-//     with the context's deadline.
-//   - r4NativeMissTargetLost: the drop took a target read already sent: the same read of the lost
-//     request, as BoundedOn answers it where the connection's loss ended the call it bounds, or of
-//     kv_leader_read.go:324's "read key %s of KV bucket %s from its stream's leader: %w" of it.
-//   - r4NativeMissTargetRefused: the target read started on the reconnecting connection, and the
-//     leader read's JetStream context refused it at once (kv_leader_read.go:324 of bus's
-//     ErrReconnecting, reconnecting.go:26 at W, B and H), so BoundedOn answered and RefreshFromLeader
-//     handed the error on as applyRead returns it, with no "read session" of its own
-//     (registry.go:1521 at W, :1589 at B, :1590 at H). Only a holder nats.go's key alphabet accepts
-//     reaches that read (RefusesRead, r4NativeNATSKeyValid); the same text with any other holder is
-//     r4NativeTargetRefusedBadKey, a path the case does not expect, and names no miss.
-//
-// The last four are 503s of writeBusUnavailable, the bus-unanswered prefix
-// (contracts.BusUnansweredPrefix, generated.go:903 at W, :1028 at B and H) and the error
-// (cmd/listener/api.go:413 at W, :223 at B, :224 at H). The lost request is a JetStream call's
-// (internal/bus/kv.go:759 at W, :948 at B and H) ErrRequestLostWithConnection (request_lost.go:36
-// at W, :67 at B and H). Any other answer names no miss.
 func r4NativeMovedRoleMiss(role, holder, shown string, status int, errText string) (string, bool) {
 	const lost = "bus: a JetStream call: bus: the request was lost with its NATS connection"
 	unanswered := contracts.BusUnansweredPrefix + ": "
@@ -4935,12 +4416,6 @@ func r4NativeMovedRoleMiss(role, holder, shown string, status int, errText strin
 	return "", false
 }
 
-// r4NativeMovedRoleHit reports whether a moved-role try's answer is the target read's reconnect
-// wait, the outcome the case stages: the 503 of RefreshFromLeader's "read session %s from the
-// bucket: %w" (r4NativeMovedRoleMiss's sources) of bus's ErrReconnecting with the context's
-// deadline, exactly, with the holder as the listener's build shows it or as it is. The holder's
-// spelling is judged by the case's leak scans and comparisons, which a hit reaches, never by this
-// match, so a hit whose holder leaked still reaches them.
 func r4NativeMovedRoleHit(holder, shown string, status int, errText string) bool {
 	if status != http.StatusServiceUnavailable {
 		return false
@@ -4954,10 +4429,6 @@ func r4NativeMovedRoleHit(holder, shown string, status int, errText string) bool
 	return false
 }
 
-// r4NativeNATSKeyValid is bus's natsKeyValid (internal/bus/kv.go:926 at W 6cece6d2, :1050 at B
-// d00d0711 and H), nats.go's key alphabet, which RefusesRead runs on a key before any read of it:
-// a key that is not empty, neither starts nor ends in a dot, and holds only "-", "/", "_", "=",
-// ".", letters and digits.
 func r4NativeNATSKeyValid(key string) bool {
 	if key == "" || key[0] == '.' || key[len(key)-1] == '.' {
 		return false
@@ -4973,10 +4444,6 @@ func r4NativeNATSKeyValid(key string) bool {
 	return true
 }
 
-// r4NativeNATSSeenLabel names a request the NATS proxy relayed without its key: a KV read's bucket,
-// its kind (direct or leader) and a digest of the key subject it read, a read of a stream's state
-// (STREAM.INFO) by its first five tokens, the fifth its stream's name, which holds no key, and any
-// other request's subject cut to its first four tokens.
 func r4NativeNATSSeenLabel(seen r4NativeNATSSeen) string {
 	var bucket, kind, key string
 	switch {
@@ -5003,8 +4470,6 @@ func r4NativeNATSSeenLabel(seen r4NativeNATSSeen) string {
 	return bucket + ":" + kind + ":" + sha256HexString(key)[:8]
 }
 
-// r4NativeCutLandingLine is landing (r4NativeNATSCutLanding) as a log line names it, each request
-// by r4NativeNATSSeenLabel.
 func r4NativeCutLandingLine(landing r4NativeNATSCutLanding) string {
 	label := func(seen []r4NativeNATSSeen) string {
 		out := make([]string, 0, len(seen))
@@ -5016,22 +4481,14 @@ func r4NativeCutLandingLine(landing r4NativeNATSCutLanding) string {
 	return fmt.Sprintf("fired=%t answered=%s in_flight=%s", landing.Fired, label(landing.Answered), label(landing.InFlight))
 }
 
-// r4NativeLogCutMiss logs one moved-role try whose cut missed the target read: its side, its
-// probe, the stack it ran on, its try, the miss's class, the digest of the answer's text, which
-// tells which of a class's texts the try met, and the stand-in's record of the cut.
 func r4NativeLogCutMiss(t *testing.T, side, probe string, s *identifierRoleStack, try int, class, errText string, landing r4NativeNATSCutLanding) {
 	t.Helper()
 	t.Logf("r4-cut-miss: case=%s side=%s probe=%s stack=%s database=%s try=%d class=%s error_sha=%s record=%s",
 		t.Name(), side, probe, s.Role, identifierDatabaseKey(s.DatabaseURL), try, class, sha256HexString(errText)[:12], r4NativeCutLandingLine(landing))
 }
 
-// r4NativeMovedRoleHitClass names a moved-role try whose answer is the target read's reconnect wait
-// (r4NativeMovedRoleHit) by the name a capture's read of that wait takes (r4NativeCaptureHit), so
-// the measurements of both cases read alike.
 const r4NativeMovedRoleHitClass = "reconnect-wait"
 
-// r4NativeMovedRoleClasses are the classes of a moved-role try (r4NativeMovedRoleTryClass), in the
-// order a measurement's line counts them.
 var r4NativeMovedRoleClasses = []string{
 	r4NativeMovedRoleHitClass,
 	r4NativeMissHolderLapsed,
@@ -5042,9 +4499,6 @@ var r4NativeMovedRoleClasses = []string{
 	r4NativeMissBackgroundStreamInfo,
 }
 
-// r4NativeMovedRoleTry is one moved-role try as the case judges it: the listener's answer to the
-// send, its status and its body's error, the stand-in's record of the cut, and the try's class
-// (r4NativeMovedRoleTryClass).
 type r4NativeMovedRoleTry struct {
 	status  int
 	errText string
@@ -5052,16 +4506,6 @@ type r4NativeMovedRoleTry struct {
 	class   string
 }
 
-// r4NativeMovedRoleTryClass is the class of a moved-role try of role, whose holder holder the
-// listener's build shows as shown, by landing, the stand-in's record of the try's cut, and the
-// listener's answer to the send, its status and its body's error: r4NativeMovedRoleHitClass where
-// the answer is the target read's reconnect wait (r4NativeMovedRoleHit), and the miss
-// r4NativeMovedRoleMiss names otherwise. The record is judged first, since a cut elsewhere stages no
-// race whatever the answer: r4NativeMissBackgroundStreamInfo where it shows a background read
-// alone in flight just after the claim reads (r4NativeMovedRoleBackgroundStreamInfo, durable the
-// retention durable the try's stack holds), and "" with why the try fails the case where the cut
-// fell elsewhere than just after the role's two claim reads (r4NativeMovedRoleCutMisplaced). It is
-// "" with why too where the answer names neither.
 func r4NativeMovedRoleTryClass(role, holder, shown string, landing r4NativeNATSCutLanding, isClaim func(subject string, payload []byte) bool, durable string, status int, errText string) (string, string) {
 	if r4NativeMovedRoleBackgroundStreamInfo(landing, isClaim, durable) {
 		return r4NativeMissBackgroundStreamInfo, ""
@@ -5082,17 +4526,12 @@ func r4NativeMovedRoleTryClass(role, holder, shown string, landing r4NativeNATSC
 	return "", neither
 }
 
-// r4NativeMovedRoleMeasure is the count of each class among the measuring tries of one moved-role
-// probe, made for idRefCaptureMeasureEnv: the probe ("native" or "dispatch") of side's build for
-// holder form, on stacks named stack. Each side's and form's miss rate is read from its counts.
 type r4NativeMovedRoleMeasure struct {
 	side, form, probe, stack string
 	tries                    int
 	classes                  map[string]int
 }
 
-// add counts try under its class and logs it, with the digest of its answer's text, which tells
-// which of a class's texts the try met, and the stand-in's record of the cut.
 func (m *r4NativeMovedRoleMeasure) add(t *testing.T, try r4NativeMovedRoleTry) {
 	t.Helper()
 	m.tries++
@@ -5101,8 +4540,6 @@ func (m *r4NativeMovedRoleMeasure) add(t *testing.T, try r4NativeMovedRoleTry) {
 		t.Name(), m.side, m.form, m.probe, m.stack, m.tries, try.class, try.status, sha256HexString(try.errText)[:12], r4NativeCutLandingLine(try.landing))
 }
 
-// counts is the tries m made and the count of each class in r4NativeMovedRoleClasses' order, as its
-// line names them.
 func (m *r4NativeMovedRoleMeasure) counts() string {
 	parts := make([]string, 0, 1+len(r4NativeMovedRoleClasses))
 	parts = append(parts, fmt.Sprintf("tries=%d", m.tries))
@@ -5112,14 +4549,11 @@ func (m *r4NativeMovedRoleMeasure) counts() string {
 	return strings.Join(parts, " ")
 }
 
-// log logs m's line: its probe's side, form and stack, and its counts.
 func (m *r4NativeMovedRoleMeasure) log(t *testing.T) {
 	t.Helper()
 	t.Logf("r4-capture-measure: case=%s side=%s form=%s probe=%s stack=%s %s", t.Name(), m.side, m.form, m.probe, m.stack, m.counts())
 }
 
-// r4NativeSendAnswer is the status and error of the listener's answer to the first send proxy
-// forwarded (listenerProxyCall.Answer), and whether it forwarded one.
 func r4NativeSendAnswer(t *testing.T, proxy *r4NativeFaultProxy) (int, string, bool) {
 	t.Helper()
 	for _, call := range proxy.Calls() {
@@ -5476,19 +4910,12 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			return false
 		}
 	}
-	// shownBy is the holder as role's build shows it in a refusal: H shows a lone-CR holder by its
-	// words (lonecr.Diagnostic, cmd/listener/role_holder.go:101 and
-	// internal/session/registry.go:1585 at H), W and B whole (role_holder.go:161, registry.go:1516
-	// at W and :1584 at B), and so does the rehearsal head, which keeps B's raw values.
 	shownBy := func(role string) string {
 		if role == "H" && !raw {
 			return form.shown()
 		}
 		return holderID
 	}
-	// convertedBy reports whether role's answer for roleName, which no class explains with the
-	// holder whole as the rehearsal head shows it, is one the enforcement build's words explain: the
-	// head converted it.
 	convertedBy := func(role, roleName string, landing r4NativeNATSCutLanding, isClaim func(string, []byte) bool, durable string, status int, errText string) bool {
 		if !raw || role != "H" || !r4NativeHoldsLoneCR(holderID) {
 			return false
@@ -5496,8 +4923,6 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 		_, why := r4NativeMovedRoleTryClass(roleName, holderID, form.shown(), landing, isClaim, durable, status, errText)
 		return why == ""
 	}
-	// unnamed is the text of an answer no miss names, with the form's side tokens written as <L> and
-	// <R> and quoted, so the line names the text in full but holds neither token nor a raw CR.
 	unnamed := func(text string) string {
 		return strconv.Quote(strings.NewReplacer(leftTok, "<L>", rightTok, "<R>").Replace(text))
 	}
@@ -5524,8 +4949,6 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 		lst := eph.Stack.Listener
 		client := &http.Client{Timeout: 15 * time.Second}
 
-		// One role and one target on every try, as the Dispatch subcase below keeps them, so the send's
-		// line names the same request whichever try W, B and H win the race on.
 		const roleName = "r4-d06-moved-role"
 		isClaim := makeClaimMatcher(roleName)
 		type nativeTry struct {
@@ -5535,10 +4958,6 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			mark r4NativeLogMark
 		}
 		busMark := eph.Stack.Listener.Output.Len()
-		// sendTry makes one try on the stack, kind and try naming it, its listener's bus first restored
-		// from the previous try's cut (r4NativeRestoreListenerBus), and fails the case at once where
-		// its cut fell elsewhere or its answer names neither the hit nor a miss
-		// (r4NativeMovedRoleTryClass).
 		sendTry := func(kind string, try int) nativeTry {
 			busMark = r4NativeRestoreListenerBus(t, eph.Stack, natsProxy, client, busMark, roleName, unnamed)
 			r4NativeResetRoleFixtures(t, eph.Stack.Probes.NATSJetStream, roleName)
@@ -5549,7 +4968,6 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			})
 
 			mark := r4NativeLogMarkOf(eph.Stack)
-			// Cut after the two role-claim reads complete so RefreshFromLeader starts on a reconnecting connection.
 			natsProxy.ArmCutAfter(isClaim, 2)
 			ans, obs := r4NativeListenerCallObserved(t, eph.Stack.Pool, client, http.MethodPost, lst.url("/v1/messages/send"), dispatchBearer, map[string]any{
 				"source":         "dispatch",
@@ -5653,29 +5071,18 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 	t.Run("dispatch-message-attempt", func(t *testing.T) {
 		const cleanSid = "r4-d06-disp-clean"
 		type d06DispObs struct {
-			msgErr   string
-			attempts r4NativeAttemptSet
-			logs     r4NativeLogs
-			// dispatchLines is every line the side's Dispatch process wrote from the message's
-			// request until its delivery attempt and receipt were stored.
+			msgErr        string
+			attempts      r4NativeAttemptSet
+			logs          r4NativeLogs
 			dispatchLines []string
 		}
 		const roleName = "r4-d06-disp-role"
 		isClaim := makeClaimMatcher(roleName)
-		// d06DispTry is one try of the Dispatch drive, on a stack its caller stops, with observe,
-		// which reads what the case compares of a hit.
 		type d06DispTry struct {
 			r4NativeMovedRoleTry
 			eph     *r4NativeEphemeralStack
 			observe func(t *testing.T) d06DispObs
 		}
-		// dispTry makes one try of role's build, kind and attempt naming it: a message to the role,
-		// with the listener's bus cut just after the role's two claim reads, judged by the listener's
-		// own answer to the send. Each try runs on a stack of its own: a try that misses the target
-		// read leaves its message, its pending attempt and their events behind, and W, B and H can win
-		// the race on different tries, so a try kept on a used stack starts where the other sides' does
-		// not. A cut that fell elsewhere, or an answer that names neither the hit nor a miss
-		// (r4NativeMovedRoleTryClass), fails the case at once.
 		dispTry := func(t *testing.T, role string, input identifierRoleInput, kind string, attempt int) d06DispTry {
 			t.Helper()
 			try := attempt + 1
@@ -5734,15 +5141,12 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			var settledState string
 			var waits bool
 			idle := r4NativeAttemptIdleSQL(t, eph.Stack.Pool)
-			// A cut that misses the target read can leave the listener's role_not_kept answer, which awaitRoleHolder keeps pending with no error for an hour.
 			r4NativeWaitUntil(t, 12*time.Second, role+" D06 message_deliveries outcome", func() bool {
 				return eph.Stack.Pool.QueryRow(context.Background(),
 					`SELECT d.state, d.error, `+idle+` FROM message_deliveries d WHERE d.message_id = $1 ORDER BY d.attempt ASC LIMIT 1`, mOut.ID).Scan(&settledState, &mPtr, &waits) == nil &&
 					((mPtr != nil && *mPtr != "") || (settledState == "pending" && waits && eph.Stack.Probes.ListenerProxy.sendRequests.Load() > sendsBefore))
 			})
 			landing := natsProxy.CutLanding()
-			// Whether the try hit the target read is the listener's own answer to the send:
-			// Dispatch records that answer in its own words, which the case then judges.
 			status, answer, sent := r4NativeSendAnswer(t, eph.ListenerProxy)
 			durable := r4NativeRetentionDurable(t, eph.Stack)
 			r4NativeLogRetentionDurableReads(t, role, durable, landing)
@@ -5756,10 +5160,6 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 					role, kind, try, why, sent, status, sha256HexString(answer)[:12], unnamed(answer), r4NativeCutLandingLine(landing))
 			}
 			if class == r4NativeMovedRoleHitClass && settledState == "pending" {
-				// The hit's 503 is an outage, which B's relay tries again until the intent's bound
-				// (attempts.planMessage below), and a later try resolves the role without the
-				// stub: the case drives the relay to give up the try it observed, whose error the
-				// attempt then stores.
 				r4NativeDriveRelayGiveUp(t, eph.Stack, fmt.Sprintf("D06 dispatch message %s %d", kind, try),
 					r4NativeGiveUp{messageID: mOut.ID, attempt: 1, minTries: 1, maxTries: 1})
 				if err := eph.Stack.Pool.QueryRow(context.Background(),
@@ -5783,12 +5183,6 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 					})
 					attempts := r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore)
 					attempts.obs.Answers = map[string]identifierObservedAnswer{"message": mObs}
-					// The stub names cleanSid the role's live holder, and the try the case observes is the
-					// one the cut hit, whose send the listener answered 503: an outage, which B's relay tries
-					// again until the intent's bound (retryableDeliveryFailure,
-					// internal/dispatch/api/envoy_resolve.go:144-156; intentShouldRetry,
-					// api/relay_intent.go:336-355 at B d00d0711), so the answer names attempt 1 pending for
-					// cleanSid.
 					attempts.planMessage("message", mOut.ID, "role:"+roleName, cleanSid, identifierWToBPlannedAttempt{Attempt: 1, Delivery: "aside", State: "pending"})
 					r4ObserveWindow(&attempts.obs, "message", window.end(t))
 					return d06DispObs{
@@ -5826,7 +5220,6 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 			return d06DispObs{}
 		}
 
-		// The head is held to B, or in production mode, which runs no B, to W.
 		var left d06DispObs
 		var leftRole string
 		var wLogs, bLogs *r4NativeLogs
@@ -5852,8 +5245,6 @@ func r4NativeTargetReadMovedRoleSendForm(t *testing.T, h *identifierRefusalsHarn
 				t.Errorf("H D06 dispatch message_deliveries.error differs from %s with only holder replaced", leftRole)
 			}
 		}
-		// The listener's answer to the send reaches Dispatch as the attempt's error, so H's
-		// Dispatch lines over the drive must hold neither the holder nor an escaped spelling of it.
 		if r4NativeHoldsLoneCR(holderID) {
 			r4NativeAssertShown(t, raw, "r4/target-read/moved-role-send/dispatch-message-attempt/"+form.name, "D06",
 				r4NativeShown{lines: left.dispatchLines}, r4NativeShown{lines: hDisp.dispatchLines},
@@ -5945,9 +5336,6 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 			Answers: answers,
 			Window:  identifierTimeWindow{Start: start, End: time.Now().UTC()},
 		}
-		// The read's log text is the listener's lines about the session. The removals' access lines
-		// carry none of it, and the access log's path field is compared in outputs/accesslog, so
-		// these are scanned on H and not compared.
 		return out, obs, mark.collect(t, nil, r4NativeLogSessionLines(badID, form.shown())...)
 	}
 
@@ -5958,7 +5346,6 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 	var bOut map[string]routeObs
 	var bObs *r4Observation
 	var bLogs *r4NativeLogs
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	var leftOut map[string]routeObs
 	var leftLogs r4NativeLogs
 	if identifierRunsWarning(h) {
@@ -5985,7 +5372,6 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 		if code != "ENVOY_UNAVAILABLE" {
 			t.Errorf("H %s: code=%q, want ENVOY_UNAVAILABLE", name, code)
 		}
-		// Non-leader readInterest formats "read <id>'s interest record:" without "from the stream's leader" (internal/store/interest_reads.go:167 at B, :168 at H).
 		if strings.Contains(hErr, "from the stream's leader") {
 			t.Errorf("H %s: error came from leader read, not non-leader readInterest", name)
 		}
@@ -6065,8 +5451,6 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 	leftTok, rightTok, holderID := form.left, form.right, form.value
 	const roleName = "r4-d09-bucket-open-role"
 	raw := r4ExpectsRaw(h)
-	// headShown is the holder as the head is to show it in its outbox lines: by its words in the
-	// enforcement build, whole in the rehearsal, as B shows it.
 	headShown := form.shown()
 	if raw {
 		headShown = holderID
@@ -6112,7 +5496,6 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 		if routeAns.status != http.StatusOK {
 			t.Fatalf("%s D09 set issue route status=%d", role, routeAns.status)
 		}
-		// Wait for issue.updated to publish while roleName is unclaimed so KV_envoy_sessions has not been opened yet.
 		r4NativeWaitUntil(t, 10*time.Second, role+" D09 issue.updated published before seeding role claim", func() bool {
 			var pub bool
 			return eph.Stack.Pool.QueryRow(context.Background(),
@@ -6124,7 +5507,6 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 			"claimed_at":          time.Now().UnixMilli(),
 			"previous_session_id": "",
 		})
-		// Withhold the session bucket's STREAM.INFO open past Buckets.within's 2-second bound while other publishes still complete.
 		held := dispNATSProxy.Withhold("$JS.API.STREAM.INFO.KV_envoy_sessions", "")
 		defer held.Release()
 		defer r4HoldEffects(eph.Stack.Pool, r4HeldPublication)()
@@ -6181,8 +5563,6 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 		}
 		wantIssueTopic := "notifications.dispatch.issue." + issueKey + ".comment.created"
 		otherSent := slices.Contains(publishedDests, wantIssueTopic)
-		// The outbox logs the event's line before its batch records publish_error, and a read's access
-		// line, which sendBuilt waits for, follows it on the process's one output pipe.
 		if ans, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodGet, Path: "/api/v1/issues/" + issueKey, Credential: credPersonCookie,
 			UserAgent: h.nextUserAgent("d09-log-" + role),
@@ -6197,8 +5577,6 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 		eventKey := strconv.FormatInt(eventID, 10)
 		logs := mark.collect(t, nil, r4NativeDispatchLog(r4NativeLogHolderWait, "event_id", eventKey))
 		logs.events["comment.created"] = eventKey
-		// The event's first try is the one its recorded publish_error is from; the Holder open stays
-		// withheld, so how many tries follow before the read above depends on timing alone.
 		for stream, lines := range logs.streams {
 			logs.streams[stream] = lines[:1]
 		}
@@ -6325,12 +5703,6 @@ func r4NativeTargetReadHolderBucketOpenForm(t *testing.T, h *identifierRefusalsH
 	}
 }
 
-// r4NativeBucketOpenWToB is cfg, holder-bucket-open's W-to-B comparison, with the role route its
-// setup gives issue before the comment, a role whose claim it seeded for holder and whose
-// resolution it withheld (wtobRoleUnresolved), and the comment's write_recipients: its
-// comment.created event, and the role's forward, which B cannot resolve while the case withholds
-// the session bucket's open, so B names the seeded holder in state unknown and the audience
-// unknown.
 func r4NativeBucketOpenWToB(cfg r4ComparisonConfig, issue, role, holder string) r4ComparisonConfig {
 	return r4WithWToB(cfg, func(c *identifierWToBObservationCase) {
 		c.Fixture.RoleRoutes = map[string]identifierWToBRoleRoute{"comment": {Issue: issue, Role: role, Claim: wtobRoleUnresolved, Holder: holder}}

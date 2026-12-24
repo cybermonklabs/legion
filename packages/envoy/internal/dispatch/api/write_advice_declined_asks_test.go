@@ -1,10 +1,3 @@
-// write_advice_declined_asks_test.go proves INFRA-1282's R6: a session that opens a question on
-// an issue holding a declined ask is told so by the write itself - which question a person
-// declined, and what they wrote - so the same question is not put to them again. Only a write
-// that opens a question carries it - the ask route, and an edit that adds an ask block - and it
-// stands apart from the related-item check beside
-// it: no crowding of that check's three places drops it, a check that was not made does not take
-// it away, and its own read failing costs the rest of the advice nothing.
 package api
 
 import (
@@ -266,14 +259,6 @@ func TestTheNextAskOnTheIssueNamesTheDeclinedAsk(t *testing.T) {
 
 const adviceBoundBytes = 64 * 1024
 
-// TestTheDeclinedAskReminderStaysBoundedWhateverThePeopleWrote holds the reminder to a size,
-// against the notes a person may actually write: ten declined asks, each note at the bound the
-// decline route takes (contracts.DispatchEventBodyMax). It guards against the defect measured
-// on 4157f15c, when the read sent every note whole (packages/envoy/internal/dispatch/api/
-// write_advice.go, readDeclinedAsks): the write's answer was 322,039 bytes, 321,506 of them the
-// advice, of which the reader printed 4,446 characters. Every write that opened a question on
-// such an issue paid that, and the cost grew with each decline. The read sends heads now
-// (declinedAskHead), and this test fails if they ever go.
 func TestTheDeclinedAskReminderStaysBoundedWhateverThePeopleWrote(t *testing.T) {
 	t.Parallel()
 	const declines = 10

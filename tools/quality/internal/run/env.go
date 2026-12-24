@@ -13,19 +13,10 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
 )
 
-// DefaultDeadline is the time one tool may take on one side, unless Env.Deadlines names the tool.
 const DefaultDeadline = 6 * time.Minute
 
-// GolangciDeadline is the time golangci-lint may take on one side. The base side runs first on a
-// CI runner: it builds golangci-lint, and analyses every package the change's packages import
-// while golangci-lint's own cache is still empty, which on a change to Envoy's larger packages
-// takes longer than DefaultDeadline: 7m01s at most over three CI runs of a change to six packages
-// of packages/envoy/internal/dispatch, times 1.15, rounded up to the minute.
 const GolangciDeadline = 9 * time.Minute
 
-// DefaultCache is the directory the report installs its tools into: QUALITY_CACHE, else
-// $RUNNER_TEMP/quality-cache on a GitHub runner, else legion-quality in the user's cache
-// directory ($XDG_CACHE_HOME, else $HOME/.cache). It is "" when none of them is set.
 func DefaultCache() string {
 	if dir := os.Getenv("QUALITY_CACHE"); dir != "" {
 		return dir
@@ -40,13 +31,6 @@ func DefaultCache() string {
 	return filepath.Join(dir, "legion-quality")
 }
 
-// NewEnv is the Env of one report over the commits base and head of repo. BaseRoot is "": the
-// caller sets it once it has made the base worktree, and HeadRoot is repo until the caller sets
-// the head's own tree. ConfigSource copies each base configuration file under temp, and the head
-// commit's copy where the base holds none; Classes reads each side's classes from that side's
-// commit (git check-attr --source), each path once, so the checked-out tree decides nothing.
-// The report's ctx bounds later Git reads by Classes and ConfigSource as well as revision lookup,
-// until Narrow gives those reads a narrower context.
 func NewEnv(ctx context.Context, repo, base, head, temp, cache string) (Env, error) {
 	return newEnv(ctx, repo, base, head, temp, cache, census.ClassifyAt)
 }

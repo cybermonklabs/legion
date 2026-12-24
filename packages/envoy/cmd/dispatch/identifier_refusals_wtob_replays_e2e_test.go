@@ -27,36 +27,21 @@ func init() {
 }
 
 const (
-	famWCreatedFamily = "keyed/w-created-replays"
-	// famWCreatedProject holds the fixtures of the 204, array and refusal states. Each issue the
-	// object state writes is the one issue of a project of its own, so its two kept answers differ
-	// only by what each write generated: a second issue of one project has another number and rank.
+	famWCreatedFamily         = "keyed/w-created-replays"
 	famWCreatedProject        = "WCRP"
 	famWCreatedObjectProjectW = "WCRW"
 	famWCreatedObjectProjectB = "WCRB"
 	famWCreatedArchRepo       = "acme/wcr-arch"
-	// famWCreatedBroadTopic matches the subscriber subject of every issue and is no one issue's own,
-	// so W refuses to remove a session that follows it from one issue: 409 NOT_REMOVABLE.
-	famWCreatedBroadTopic = "notifications.dispatch.>"
-	// famWCreatedStoredSource names where a value the two writes of a state stored differently binds
-	// from: each key's own stored answer, which that key's replay answers.
-	famWCreatedStoredSource = "the key's stored answer"
+	famWCreatedBroadTopic     = "notifications.dispatch.>"
+	famWCreatedStoredSource   = "the key's stored answer"
 )
 
-// famWCreatedPreference is how a replay is sent: without the recipients preference, or with it.
 type famWCreatedPreference struct{ name, value string }
 
 var famWCreatedPreferences = []famWCreatedPreference{{"no-prefer", ""}, {"prefer", wbRecipientPreference}}
 
-// famWCreatedKeyTables are the keyed layer's own tables: what a replay does to its key's row is for
-// the comparison to judge by the list, not for the fixture.
 var famWCreatedKeyTables = map[string]bool{"request_keys": true, "request_key_steps": true, "message_send_request_keys": true}
 
-// famWCreatedState is one kept-answer state of a W-created key. W sends its write twice, under the
-// keys <name>-w and <name>-b (key), each copy to the path seed made for it, and must answer status
-// and code with a body that opens with opens, 0 for none. The W phase fills the rest: each key's
-// stored answer, the values the two stored differently (famWCreatedStoredPairs) and W's replay of
-// the -w key by preference name.
 type famWCreatedState struct {
 	name, method, pattern, body string
 	status                      int
@@ -83,7 +68,6 @@ func (s *famWCreatedState) request(side int, prefer string) identifierBuiltReque
 	return req
 }
 
-// answered is nil where ans is the answer W must give the state's write.
 func (s *famWCreatedState) answered(ans httpAnswer) error {
 	if ans.status != s.status || ans.code() != s.code {
 		return fmt.Errorf("answered %d %q, want %d %q", ans.status, ans.code(), s.status, s.code)
@@ -98,15 +82,11 @@ func (s *famWCreatedState) answered(ans httpAnswer) error {
 	return nil
 }
 
-// famWCreatedStates are the four states: a 204 and a bare array, which WB-4d judges, and a kept
-// refusal and a kept object, the two halves of the zero-difference legacy boundary, which no entry
-// lets differ.
 func famWCreatedStates() []*famWCreatedState {
 	sameTwice := func(path string) [2]string { return [2]string{path, path} }
 	return []*famWCreatedState{{
 		name: "legacy-204", method: http.MethodDelete, pattern: "/api/v2/asks/{id}/followers/{session_id}",
 		status: http.StatusNoContent, extraTables: []string{"ask_followers"},
-		// Each key removes a follower of its own, so neither removal finds its follower gone already.
 		seed: func(t *testing.T, w *identifierRoleStack) (paths [2]string) {
 			issue, _ := fieldRowCreateIssue(t, w, famWCreatedProject, "W-created follower owner")
 			ask := fieldRowCreateAsk(t, w, issue, "Which follower stays?")
@@ -119,8 +99,6 @@ func famWCreatedStates() []*famWCreatedState {
 	}, {
 		name: "legacy-array", method: http.MethodPost, pattern: "/api/v1/projects/{key}/architecture-sources/sync",
 		status: http.StatusOK, opens: '[', extraTables: []string{"architecture_sources"},
-		// The stack runs without the GitHub App, so each sync records the one source's failure and
-		// answers its row: the two kept arrays differ by the time each failure was recorded.
 		seed: func(t *testing.T, w *identifierRoleStack) [2]string {
 			recoverySeedArchSource(t, w.Pool, famWCreatedProject, famWCreatedArchRepo)
 			return sameTwice("/api/v1/projects/" + famWCreatedProject + "/architecture-sources/sync")
@@ -128,8 +106,6 @@ func famWCreatedStates() []*famWCreatedState {
 	}, {
 		name: "legacy-refusal-kept", method: http.MethodDelete, pattern: "/api/v2/issues/{key}/subscribers/{session_id}",
 		status: http.StatusConflict, code: "NOT_REMOVABLE", opens: '{',
-		// The interest record is the one a listener keeps for a session following the broad topic,
-		// which W's removal reads; the refusal W keeps names that topic, which holds no lone CR.
 		seed: func(t *testing.T, w *identifierRoleStack) [2]string {
 			issue, _ := fieldRowCreateIssue(t, w, famWCreatedProject, "W-created subscription owner")
 			const session = "wcr-broad-subscriber"
@@ -143,8 +119,6 @@ func famWCreatedStates() []*famWCreatedState {
 			return sameTwice("/api/v2/issues/" + issue + "/subscribers/" + session)
 		},
 	}, {
-		// A bearer caller's issue patch names its session actor; W refuses one that names none
-		// (400 ACTOR_KIND).
 		name: "legacy-object-kept", method: http.MethodPatch, pattern: "/api/v1/issues/{key}",
 		body: `{"actor":{"kind":"session","id":"` + idRefSharedAgentSess + `"},"priority":1}`, status: http.StatusOK, opens: '{',
 		seed: func(t *testing.T, w *identifierRoleStack) (paths [2]string) {
@@ -158,11 +132,6 @@ func famWCreatedStates() []*famWCreatedState {
 	}}
 }
 
-// famWCreatedRun moves one database from W to B with W-created keys on it. W writes each state
-// twice and replays the -w key, once without the preference and once with it, then stops; B
-// migrates the database and replays the -b key the same two ways. Each W replay is compared with
-// B's of the same state and preference as a repeat of a key W created, so each pair is two
-// replays of two copies of one kept answer.
 func famWCreatedRun(t *testing.T, h *identifierRefusalsHarness) {
 	db := storetest.Empty(t)
 	w := startIdentifierRoleStackWith(t, h.Inputs.Warning.Role+"-w-created", h.Inputs.Warning, h.Rig, identifierStackOptions{DatabaseURL: db})
@@ -204,8 +173,6 @@ func famWCreatedRun(t *testing.T, h *identifierRefusalsHarness) {
 	}
 }
 
-// famWCreatedSeed makes s's fixtures on W, writes both copies of s's write and replays the -w key
-// under each preference.
 func famWCreatedSeed(t *testing.T, h *identifierRefusalsHarness, w *identifierRoleStack, s *famWCreatedState) {
 	t.Helper()
 	s.paths = s.seed(t, w)
@@ -224,8 +191,6 @@ func famWCreatedSeed(t *testing.T, h *identifierRefusalsHarness, w *identifierRo
 	s.seeded = true
 }
 
-// famWCreatedWrite sends side's copy of s's write to W, requires W's answer and the row W's keyed
-// layer kept for it, and answers that row's stored response.
 func famWCreatedWrite(t *testing.T, h *identifierRefusalsHarness, w *identifierRoleStack, s *famWCreatedState, side int) []byte {
 	t.Helper()
 	req := s.request(side, "")
@@ -245,10 +210,6 @@ func famWCreatedWrite(t *testing.T, h *identifierRefusalsHarness, w *identifierR
 	return stored
 }
 
-// famWCreatedReplay sends side's key of s again on stack, in a capture window of its own, and
-// answers the observation the comparison takes. Whatever the list permits, a replay carries
-// Idempotency-Replayed and writes no domain row, so a key the replaying build did not find fails
-// here as the fixture's and never as a list result.
 func famWCreatedReplay(t *testing.T, h *identifierRefusalsHarness, stack *identifierRoleStack, s *famWCreatedState, side int, pref famWCreatedPreference) identifierObservedAnswer {
 	t.Helper()
 	req := s.request(side, pref.value)
@@ -272,8 +233,6 @@ func famWCreatedReplay(t *testing.T, h *identifierRefusalsHarness, stack *identi
 	}
 }
 
-// famWCreatedDomainWrites names each row effects changed outside the keyed layer's tables and the
-// tables a request's own credential stamps.
 func famWCreatedDomainWrites(effects *identifierRequestEffectDelta) []string {
 	var wrote []string
 	for _, table := range slices.Sorted(maps.Keys(effects.Tables)) {
@@ -287,10 +246,6 @@ func famWCreatedDomainWrites(effects *identifierRequestEffectDelta) []string {
 	return wrote
 }
 
-// famWCreatedStoredPairs is each value at which the two kept answers w and b of one state differ,
-// by path: an RFC 3339 time under times, any other string under ids. Both are W's answers to one
-// write in one state, so such a value is one the write generated, and each key's replay must
-// answer its own. Any other difference fails as the fixture's.
 func famWCreatedStoredPairs(w, b []byte) (map[string][2]string, map[string][2]time.Time, error) {
 	ids, times := map[string][2]string{}, map[string][2]time.Time{}
 	if len(w) == 0 && len(b) == 0 {
@@ -354,9 +309,6 @@ func famWCreatedStoredPairs(w, b []byte) (map[string][2]string, map[string][2]ti
 	return ids, times, walk("$", l, r)
 }
 
-// famWCreatedBindings is what a W/B pair of s binds by: the two keys, the fixture tokens each stack
-// minted, and each value the two writes of s kept differently, bound only to the value each side's
-// own key kept.
 func famWCreatedBindings(s *famWCreatedState, tokens [2]map[string][]identifierFixtureTokenRow) (*identifierIDBinder, map[string]string, map[string]identifierTimestampBinding, error) {
 	binder := newIdentifierIDBinder()
 	if err := binder.BindPair(s.key(0), s.key(1), "request_keys.idempotency_key"); err != nil {
@@ -378,10 +330,6 @@ func famWCreatedBindings(s *famWCreatedState, tokens [2]map[string][]identifierF
 	return binder, idPaths, times, nil
 }
 
-// famWCreatedTokenRows is each fixture token on the family's one database, W's row of each name
-// apart from B's: each stack's sign-in minted its own on start (signInAndMintTokens), W's first.
-// A name that does not hold exactly those two rows binds nothing, and neither does a read that
-// fails (identifierBindFixtureTokens).
 func famWCreatedTokenRows(t *testing.T, b *identifierRoleStack) [2]map[string][]identifierFixtureTokenRow {
 	t.Helper()
 	out := [2]map[string][]identifierFixtureTokenRow{{}, {}}
@@ -419,9 +367,6 @@ func famWCreatedTokenRows(t *testing.T, b *identifierRoleStack) [2]map[string][]
 	return out
 }
 
-// famWCreatedCompare compares W's replay of s's -w key with bObs, B's replay of its -b key under
-// pref, as a repeat of a key W created, through the registry. The comparison records itself in the
-// difference inventory, and outside a collect run each difference fails the case.
 func famWCreatedCompare(t *testing.T, h *identifierRefusalsHarness, caseID string, s *famWCreatedState, pref famWCreatedPreference, bObs identifierObservedAnswer, tokens [2]map[string][]identifierFixtureTokenRow) {
 	t.Helper()
 	binder, idPaths, times, err := famWCreatedBindings(s, tokens)

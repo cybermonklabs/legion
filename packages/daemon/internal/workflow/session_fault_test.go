@@ -20,17 +20,6 @@ func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 		Tree: key, Project: "LEGION", Title: key, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Testing)
 }
 
-// A forgotten session is posted on the issue and told to its architect, and the controller is told
-// nothing: the worker is running, so nothing is held, and the architect is the one who acts on the
-// report. A copy to the controller would only tell it what the architect already hears (#4065).
-// Its cause decides the words and the notice kind. A session no store holds is told as lost, as it
-// always was. One the pod's launcher could not look up by its id, and Oh My Pi did not resume by
-// that id, is told as forgotten, with that reason, and nothing says it was lost
-// (dispatch://INFRA-4108 R3). One the runtime did not resume because its kept pod cannot show its
-// Oh My Pi takes --resume-in-cwd is told as forgotten too, with that reason and that any task the
-// claim holds goes to the fresh agent, and nothing says it was lost: the store still holds it. The
-// notice's kind is part of what the architect hears, since the outbox publishes each notice as
-// `<kind> on <issue>`.
 func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	t.Parallel()
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd3"
@@ -113,9 +102,6 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	}
 }
 
-// A session store that cannot be asked is posted on the issue and told to the controller, which
-// opens a finding ask for the operator who owns the store, and it holds no phase: the claim keeps
-// its session and the daemon keeps trying.
 func TestASessionStoreFaultIsToldOnTheIssueAndToTheController(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

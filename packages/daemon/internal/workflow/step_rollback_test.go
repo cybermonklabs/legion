@@ -17,15 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A rollback hands the store to an earlier release, which moves the issue and starts and ends its
-// steps without counting a start or marking an end in step_starts, so the roll forward finds each
-// place's row as this release left it. A run the earlier release started is none the row counted:
-// its end after the roll forward is a record of its own, at the next count, with the start its
-// role's entry recorded, whether the run this release counted there had ended before the rollback
-// or was still open at it. The run this release counted keeps its own id, and no write after the
-// roll forward names it. A run still open at the rollback that the earlier release ended gets its
-// end from the roll forward itself, stopped at the moment of the rollback, when Legion stopped
-// recording it, so its record reads ended whether or not its place runs again.
 func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -103,11 +94,6 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 	}
 }
 
-// A member's merge runs on through the linger of its tree and the re-admission of its root, and
-// only the promotion that starts its merger again ends it (admit's startMidPhaseMembers). So an
-// earlier release that re-admits the root after a rollback, and has not promoted the tree by the
-// roll forward, ended no run of the member: the roll forward writes nothing of its merge, and the
-// merge that lands then ends the record this release counted, passed, under its own id.
 func TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -140,12 +126,6 @@ func TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback(t *testing.T) 
 	assertEnd(t, after[0], "merge", 0, 3, "passed", nil)
 }
 
-// A review the review event approves before the reviewer completes ends passed with no report, and
-// the reviewer's completion names its handoff on that ended run's record when it lands
-// (reportEndedStep). A rollback between the two, under which the earlier release signs the issue
-// off into the retro, starts no review: the review's place is none that release may have run
-// again, so the roll forward leaves its counted run ended, and the late completion's report lands
-// on the record this release counted.
 func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T) {
 	t.Parallel()
 	const report = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"

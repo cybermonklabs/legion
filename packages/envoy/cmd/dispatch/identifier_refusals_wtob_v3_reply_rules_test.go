@@ -11,9 +11,6 @@ import (
 	"time"
 )
 
-// The reply-controls values the focused run at 2ab3577f recorded (run
-// 20261221T183400Z-2ab3577f3661-f816, W 6cece6d2, B 58d974a3), which the reply entries' rule tests
-// are built from.
 const (
 	wtobReplyAda      = "ada@example.test"
 	wtobReplyRole     = "legion-ar1rpkeep-ar1rpk-3-planner"
@@ -24,8 +21,6 @@ const (
 	wtobReplyMadeAt   = "2026-12-17T08:00:06.583289+00:00"
 )
 
-// wtobReplyRoleRead is a read of role's holder as the listener stand-in captures it, answered
-// status.
 func wtobReplyRoleRead(role string, status int) map[string]any {
 	path := "/v1/roles/" + url.PathEscape(role)
 	return identifierProbeCall(http.MethodGet, path, status, &identifierCapturedRequest{
@@ -34,13 +29,10 @@ func wtobReplyRoleRead(role string, status int) map[string]any {
 	})
 }
 
-// wtobReplyKept is the fixture of a kept reply step on a comment or message route.
 func wtobReplyKept(step string, comment bool) *identifierWToBKeptReply {
 	return &identifierWToBKeptReply{Role: wtobReplyRole, Replier: wtobReplyReplier, Step: step, Comment: comment, Items: [2]string{wtobReplyItem, wtobReplyItem}}
 }
 
-// wtobReplyStep is a W-to-B case of a reply step under a key of its own: both sides answer status
-// with the same body, each side's window holding its calls, tables and listener_requests count.
 func wtobReplyStep(comment bool, status int, fixture identifierWToBFixture, wCalls, bCalls []map[string]any, wTables, bTables map[string][]r4TableRow) identifierWToBCase {
 	pattern := "/api/v1/messages/{id}/reply"
 	if comment {
@@ -55,17 +47,10 @@ func wtobReplyStep(comment bool, status int, fixture identifierWToBFixture, wCal
 	return wtobTestCase(r, side(0, wCalls, wTables), side(1, bCalls, bTables), fixture)
 }
 
-// wtobReplyReads is n reads of role's holder, each answered 200.
 func wtobReplyReads(n int, role string) []map[string]any {
 	return slices.Repeat([]map[string]any{wtobReplyRoleRead(role, http.StatusOK)}, n)
 }
 
-// wtobV3TestWB51 holds WB-51's four parts to the kept branch of reply-controls as the focused run
-// at 2ab3577f recorded it: W reads the role once and B twice before the first reply pins the
-// attempt, W once and B never on repeat; on first the seed's attempt row W failed and B kept, and
-// on a message route B's session node and two tuples of the replier. Every value is the case's
-// own input; each near miss the entry does not name fails, by the entry's name where it is in the
-// entry's state, and so do the same rules in B-to-H and no rule.
 func wtobV3TestWB51(t *testing.T) {
 	t.Run("part-1-role-reads-before-the-pin", func(t *testing.T) {
 		build := func(step string, wCalls, bCalls []map[string]any) identifierWToBCase {
@@ -135,8 +120,6 @@ func wtobV3TestWB51(t *testing.T) {
 			if comment {
 				wBefore["resolve_error"], wAfter["resolve_error"] = text, text
 			}
-			// build is the first reply's case, each side's row edited by its edit, on a branch whose fixture
-			// is kept.
 			build := func(kept *identifierWToBKeptReply, wEdit, bEdit func(before, after map[string]any)) identifierWToBCase {
 				wb, wa, bb, ba := image(wBefore), image(wAfter), image(bBefore), image(bAfter)
 				if wEdit != nil {
@@ -154,8 +137,6 @@ func wtobV3TestWB51(t *testing.T) {
 			recorded := build(kept, nil, nil)
 			t.Run(table, func(t *testing.T) {
 				if !comment {
-					// A message route's first reply also records the replier's session rows, which
-					// part 4 holds; here they are the session rows the recorded run's B holds.
 					recorded = wtobReplyWithSessionRows(recorded, nil)
 				}
 				wtobFxExpect(t, "the recorded first reply", true, wtobFxAnswers(compareWToB, recorded, wtobWB51Answer))
@@ -194,8 +175,6 @@ func wtobV3TestWB51(t *testing.T) {
 
 	t.Run("part-4-the-replier's-session-rows", func(t *testing.T) {
 		const table, key = "message_deliveries", "message_id=" + wtobReplyItem + ",attempt=1"
-		// build is a message route's first reply whose rows are the recorded ones but for edit, which
-		// changes B's session rows, and with W holding wRows besides its own.
 		build := func(comment bool, edit func(rows map[string][]r4TableRow), wRows map[string][]r4TableRow) identifierWToBCase {
 			wImage := func(state, reply string) map[string]any {
 				return map[string]any{"attempt": json.Number("1"), "message_id": wtobReplyItem, "state": state, "error": nil, "envelope_id": nil, "session_id": "", "reply_id": reply}
@@ -241,7 +220,6 @@ func wtobV3TestWB51(t *testing.T) {
 	})
 }
 
-// wtobReplyNode is the replier's session node B records at the reply's event, with values set.
 func wtobReplyNode(values map[string]any) r4TableRow {
 	after := map[string]any{"kind": "session", "id": wtobReplyReplier, "supertag": "session", "state": "live", "visibility": "project",
 		"project_key": nil, "made_by": map[string]any{"kind": "session", "id": wtobReplyReplier}, "attributes": map[string]any{}, "parties": nil,
@@ -250,7 +228,6 @@ func wtobReplyNode(values map[string]any) r4TableRow {
 	return wtobFxRow("kind=session,id="+wtobReplyReplier, "added", nil, after)
 }
 
-// wtobReplyTuple is a tuple of the replier asserted by it at the reply's event.
 func wtobReplyTuple(seq int64, kind, value string) r4TableRow {
 	return wtobFxRow("seq="+wtobFxText(wtobFxNum(seq)), "added", nil, map[string]any{
 		"seq": wtobFxNum(seq), "from_kind": "session", "from_id": wtobReplyReplier, "kind": kind, "to_kind": "value", "to_id": value,
@@ -259,9 +236,6 @@ func wtobReplyTuple(seq int64, kind, value string) r4TableRow {
 	})
 }
 
-// wtobReplyWithSessionRows is c with the reply's message.answered event in both windows, and in
-// B's the replier's session node and its two tuples as the recorded run's B holds them, edited by
-// edit.
 func wtobReplyWithSessionRows(c identifierWToBCase, edit func(rows map[string][]r4TableRow)) identifierWToBCase {
 	event := wtobFxRow("id=59", "added", nil, map[string]any{"id": json.Number("59"), "type": "message.answered", "created_at": wtobReplyMadeAt, "payload": map[string]any{}})
 	rows := map[string][]r4TableRow{
@@ -280,8 +254,6 @@ func wtobReplyWithSessionRows(c identifierWToBCase, edit func(rows map[string][]
 	return c
 }
 
-// wtobReplyDefinition is a definitions row the window changed, each image holding values beside
-// the row's own columns.
 func wtobReplyDefinition(before, after map[string]any) r4TableRow {
 	image := func(values map[string]any) map[string]any {
 		out := map[string]any{"id": "96dbcafd-df1b-49fa-9db3-052d3cddb6bc", "ask_id": "eb2bb39e-d39d-4285-8cb3-9cd9da15ec4a", "writer": "ar1-rp1-definition-writer",
@@ -292,8 +264,6 @@ func wtobReplyDefinition(before, after map[string]any) r4TableRow {
 	return wtobFxRow("id=96dbcafd-df1b-49fa-9db3-052d3cddb6bc", "changed", image(before), image(after))
 }
 
-// wtobReplyDefineCall is a define call every try of which was refused, with values set; a nil value
-// removes the member.
 func wtobReplyDefineCall(values map[string]any) []any {
 	call := map[string]any{"cache_read_tokens": json.Number("0"), "cache_write_tokens": json.Number("0"), "deployment": "idref-define-model",
 		"fault": "provider_error", "input_tokens": json.Number("0"), "output_tokens": json.Number("0"), "purpose": "define", "served": ""}
@@ -307,8 +277,6 @@ func wtobReplyDefineCall(values map[string]any) []any {
 	return []any{call}
 }
 
-// wtobReplyDefinitionCase is the definition branch's first reply: both sides answer 202, and each
-// side's window changes its definitions row from before to after.
 func wtobReplyDefinitionCase(seed *identifierWToBDefinitionSeed, wRow, bRow r4TableRow) identifierWToBCase {
 	r := wtobTestKeyed(http.MethodPost, "/api/v1/messages/{id}/reply", "/api/v1/messages/96dbcafd-df1b-49fa-9db3-052d3cddb6bc/reply", "ar1-rp-1-first")
 	side := func(i int, row r4TableRow) identifierObservedAnswer {
@@ -319,11 +287,6 @@ func wtobReplyDefinitionCase(seed *identifierWToBDefinitionSeed, wRow, bRow r4Ta
 	return wtobTestCase(r, side(0, wRow), side(1, bRow), identifierWToBFixture{DefinitionSeed: seed})
 }
 
-// wtobV3TestWB52 holds WB-52 to the definition branch of reply-controls/reply-message-v1 as the
-// focused run at 2ab3577f recorded it: B's definitions row holds started_at and finished_at, which
-// W's schema lacks, in order, within the definition seed's POST on B and the same in both images.
-// W's and B's migration sets leave no absence of WB-52's family unexplained; each near miss fails
-// by the entry's name, and the same rules in B-to-H and no rule fail.
 func wtobV3TestWB52(t *testing.T) {
 	sent := wtobTestStart.Add(-time.Minute)
 	seed := &identifierWToBDefinitionSeed{Span: identifierTimeWindow{Start: sent, End: sent.Add(4 * time.Second)}, ModelEndpoint: wtobWB53DeadEndpoint}
@@ -364,8 +327,6 @@ func wtobV3TestWB52(t *testing.T) {
 	wtobFxExpect(t, "a definition no seed of the case created", false, wtobFxAnswers(compareWToB, unseeded, wtobWB52Answer))
 
 	t.Run("own-definition", func(t *testing.T) {
-		// refusal-build's POST of a definition, which both builds answer 201: the row is the
-		// request's own, added in its window on each side, and no seed made it.
 		in := func(d time.Duration) string {
 			return wtobTestWindows[1].Start.Add(d).Format("2006-01-02T15:04:05.999999-07:00")
 		}
@@ -428,12 +389,6 @@ func wtobV3TestWB52(t *testing.T) {
 	}
 }
 
-// wtobV3TestWB52Rewrite holds WB-52's ask_rewrites rule to a rewrite run's row as the case's
-// stand-in scripts it (identifierWToBFixture.RewriteRun): every run ends with its draft null and
-// its heartbeat_at in its span, its started_at where it ended before its first beat; a failed run
-// leaves first_text_at and refined_at null; a rewritten one stamps first_text_at in its span inside
-// the request's window and refined_at no earlier, inside it. Each near miss fails by the entry's
-// name, and the same rules in B-to-H and no rule fail.
 func wtobV3TestWB52Rewrite(t *testing.T) {
 	r := wtobTestUnkeyed(http.MethodPost, "/api/v1/asks/{id}/rewrites", "/api/v1/asks/a-1/rewrites")
 	in := func(d time.Duration) string {
@@ -515,8 +470,6 @@ func wtobV3TestWB52Rewrite(t *testing.T) {
 	extra := stamps(nil, nil)
 	extra["extra_at"] = nil
 	expect("another new column", "extra_at unexpected member on right", build("failed", row("failed", finished, nil), row("failed", finished, extra)))
-	// A second rewrite of one ask changes the row its first run added, so B's before image holds
-	// its columns, as that failed run left them.
 	earlier, rerun := in(-time.Minute), stamps(nil, nil)
 	rerun["run"] = json.Number("2")
 	expect("a B row that existed before the window", "B's ask_rewrites row existed before the window, which no rewrite the case starts adds",
@@ -531,11 +484,6 @@ func wtobV3TestWB52Rewrite(t *testing.T) {
 	wtobFxExpect(t, "a rewrite no case scripts", false, wtobFxAnswers(compareWToB, unscripted, wtobWB52Answer))
 }
 
-// wtobV3TestWB53 holds WB-53 to the definition branch of reply-controls/reply-message-v1 as the
-// focused run at 2ab3577f recorded it: the case's stacks run Define's model group at a refused
-// endpoint, so W tries its define call once and records no attempts, and B tries it three times
-// and records attempts 3, in both images. Each near miss fails by the entry's name, and the same
-// rules in B-to-H and no rule fail; with WB-52 beside it the recorded row passes whole.
 func wtobV3TestWB53(t *testing.T) {
 	seed := &identifierWToBDefinitionSeed{Span: identifierTimeWindow{Start: wtobTestStart.Add(-time.Minute), End: wtobTestStart}, ModelEndpoint: wtobWB53DeadEndpoint}
 	calls := func(values map[string]any) map[string]any {
@@ -574,12 +522,6 @@ func wtobV3TestWB53(t *testing.T) {
 	wtobFxExpect(t, "the recorded row under WB-53 alone", false, wtobFxAnswers(compareWToB, both, wtobWB53Answer))
 }
 
-// wtobV3TestWB5IssueReplyReplay holds WB-5's amendment to the replay of a session's reply in an
-// issue thread as the focused run at 2ab3577f recorded it on reply-controls/reply-comment-v1/owner:
-// B's replay names ada, who posted the root on the issue, beside the first write's event id, and
-// reads the interests of the stored event's two owner subjects. The audience is the fixture's, the
-// first write's prediction, and the subjects come from the issue the case created; each near miss
-// fails, and the same rules in B-to-H and no rule fail.
 func wtobV3TestWB5IssueReplyReplay(t *testing.T) {
 	root := identifierWToBIssueRoot{Author: wtobReplyAda, Issue: "AR1979223C-1", Project: "AR1979223C", Event: "comment.answered"}
 	subjects := []string{"notifications.dispatch.issue.AR1979223C-1.comment.answered", "notifications.dispatch.issue.AR1979223C.AR1979223C-1.comment.answered"}

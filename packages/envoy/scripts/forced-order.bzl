@@ -10,13 +10,14 @@ out=$PWD/$6
 proxy=$PWD/$7
 module=$8
 server=$9
-shift 9
+patch=$(readlink -f "${10}")
+shift 10
 
 work=$(mktemp -d "$PWD/forced-order.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/home" "$work/tmp"
 cp -RL -- "$tree" "$work/src"
-export PATH="${go%/*}:${jq%/*}:$PATH" GOROOT="${go%/bin/go}"
+export PATH="${go%/*}:${jq%/*}:${patch%/*}:$PATH" GOROOT="${go%/bin/go}"
 export HOME="$work/home" TMPDIR="$work/tmp" TEST_TMPDIR="$work"
 export GOMODCACHE="$work/modcache" GOCACHE="$work/cache" GOPATH="$work/path"
 export GOPROXY="file://$proxy" GOSUMDB=off GOENV=off GOTOOLCHAIN=local GOFLAGS=-modcacherw CGO_ENABLED=1
@@ -42,9 +43,10 @@ def _binaries(ctx):
             ctx.file._proxy.path,
             ctx.attr.module,
             ctx.attr.server,
+            ctx.file._patch.path,
         ] + ctx.attr.packages,
         inputs = depset(
-            [sdk.go, sdk.root_file, sdk.package_list, ctx.file.tree, ctx.file._proxy, ctx.file._jq, ctx.file._cc, ctx.file._zig] + ctx.files._zig_lib,
+            [sdk.go, sdk.root_file, sdk.package_list, ctx.file.tree, ctx.file._proxy, ctx.file._jq, ctx.file._cc, ctx.file._zig] + ctx.files._patch_runtime + ctx.files._zig_lib,
             transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
         ),
         outputs = [out],
@@ -65,6 +67,8 @@ forced_order_binaries = rule(
         "server": attr.string(doc = "The nats-server version to hook, in place of the one the module links."),
         "_cc": attr.label(default = "//bazel/tools:zig-cc.sh", allow_single_file = True, cfg = "exec"),
         "_jq": attr.label(default = "//bazel/tools:jq", allow_single_file = True, cfg = "exec"),
+        "_patch": attr.label(default = "@patch//:patch", allow_single_file = True, cfg = "exec"),
+        "_patch_runtime": attr.label(default = "@patch//:files", cfg = "exec"),
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
         "_zig": attr.label(default = "//bazel/tools:zig", allow_single_file = True, cfg = "exec"),
         "_zig_lib": attr.label(default = "//bazel/tools:zig_lib", cfg = "exec"),

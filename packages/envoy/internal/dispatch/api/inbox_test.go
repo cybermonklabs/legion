@@ -187,14 +187,6 @@ func TestInboxCarriesAnchorDocumentForIssueAsk(t *testing.T) {
 	}
 }
 
-// The inbox partitions by the person each question reaches, three steps resolved as the
-// question is read (askedOfPersonExpression): the explicit recipient, its issue's
-// assignee, then its project's default assignee. ?assignee=me is every question that reaches
-// the caller - named questions and those without a recipient on their own issues, on an issue nobody holds or on a
-// project document in a project that defaults to them - and no filter is everything. Every
-// project names a default, so ?assignee=unassigned, the questions nobody waits on, answers
-// nothing. A named person is lowercased before it is checked against the people who have
-// signed in.
 func TestInboxFiltersByAssignee(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -293,10 +285,6 @@ func TestInboxFiltersByAssignee(t *testing.T) {
 	}
 }
 
-// comments.reply_to carries no acyclicity constraint - the outbox keeps a self-referential
-// comment in its own fixtures - and the two reads that walk it down a thread, the ask card's
-// reply chain and the Inbox card's, are both seeded from the ask's own replies. A cycle among
-// those rows has to be a visited row, not a request that never returns.
 func TestAskThreadReadsTerminateOnACyclicReplyChain(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

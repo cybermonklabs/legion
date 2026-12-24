@@ -146,8 +146,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		seeded := func(written time.Time) side {
 			return side{written: written, served: written, writer: identifierTimeWindow{Start: written.Add(-time.Millisecond), End: written.Add(time.Millisecond)}}
 		}
-		// Each control's observations take roles of their own: a role and its window's start key
-		// the sources and the writes remembered for an observation.
 		makeSync := func(t *testing.T, role string, at side, sourced, watched bool) *r4Observation {
 			obs := r4PreparedNewObservation(role)
 			obs.Window = identifierTimeWindow{Start: leftTime.Add(-time.Hour), End: leftTime.Add(time.Minute)}
@@ -202,8 +200,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		}
 	})
 	t.Run("payload-copy-of-a-row-a-later-event-reached", func(t *testing.T) {
-		// The copied row reads unchanged, as a later event whose created_at is not past it leaves
-		// it (events.Broker's greatest), so only its last_seq tells the later write apart.
 		makeCopy := func(t *testing.T, role string, at time.Time, lastSeq json.Number) *r4Observation {
 			obs := r4PreparedNewObservation(role)
 			obs.Window = identifierTimeWindow{Start: leftTime, End: leftTime.Add(time.Minute)}
@@ -228,11 +224,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		}
 	})
 	t.Run("historical-rows-named-by-what-they-are", func(t *testing.T) {
-		// One side's generated values: the comment's document and the block its quote stands in,
-		// another block, the comment and another comment, a direct message, and the receipts of
-		// the comment's one attempt, settled and then resumed, with the other comment's receipt
-		// between them. That receipt commits first on H, so each side's owner seqs name other
-		// receipts.
 		type side struct {
 			artifact, block, otherBlock, comment, other, message string
 			events, seqs                                         [3]json.Number
@@ -320,8 +311,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 			t.Cleanup(func() { r4PreparedSourceFacts.Delete(r4PreparedSourceKey{obs.Role, obs.Window.Start}) })
 			return obs, catalog
 		}
-		// Each side's receipt seq is that side's own stored seq of the event its row names, as the
-		// historical family holds a copied seq (r4PreparedSeqRule).
 		compareSides := func(left, right *r4Observation, leftCatalog, rightCatalog r4PreparedSourceCatalog) identifierComparisonResult {
 			storedSeq := func(obs *r4Observation, catalog r4PreparedSourceCatalog, key string) any {
 				for _, row := range obs.Tables["receipts"] {
@@ -397,9 +386,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		}
 	})
 	t.Run("historical-replay-echoes-the-key-its-side-sent", func(t *testing.T) {
-		// Each side replays its stored broadcast under the key the case sent on that side, and
-		// each answer names that key back (api/request_keys.go:303 at B, :310 at H). The comparison pairs the B
-		// key with the H key and no other value.
 		for _, form := range r4PreparedHistoryIDForms {
 			if r4PreparedHoldsLoneCR(form.id) {
 				continue
@@ -454,8 +440,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 						if r4PreparedEchoedKey(changedAnswer, key("h")) == nil {
 							t.Fatalf("H's replay naming %q read as echoing %q", echoed, key("h"))
 						}
-						// The other side's key compares equal by value alone, which is why each
-						// side is held to the key it sent.
 						if result := compareKeys(left, changed, true); echoed != key("b") && result.Equal {
 							t.Fatalf("H's replay naming %q compared equal to B's", echoed)
 						}
@@ -465,13 +449,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		}
 	})
 	t.Run("historical-comment-list-etag-from-its-own-basis", func(t *testing.T) {
-		// Each side's comment list carries the tag its own build's commentListETag and listETag
-		// derive from that side's own issue, list basis, display parser version and build commit.
-		// B and H write the raise and storage lines at a later parser version than W's (10 at B
-		// ccd91893 and H; this case stands in 9); W writes the older lines at version 8, and the
-		// historical base seed the older lines at version 9
-		// (r4PreparedCommentListDerivationOf). The bodies are equal, so the tags compare by
-		// derivation.
 		raised := r4PreparedCommentListDerivation{parser: 9, raisedBy: true}
 		warning := r4PreparedCommentListDerivation{parser: 8}
 		seed := r4PreparedCommentListDerivation{parser: 9}
@@ -520,8 +497,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 				}
 			})
 		}
-		// An older build's tag is its own derivation's: W's lines at its parser version 8, the
-		// historical base seed's older lines at version 9.
 		for _, older := range []struct {
 			name       string
 			derivation r4PreparedCommentListDerivation
@@ -557,10 +532,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		}
 	})
 	t.Run("historical-owed-seq-follows-its-own-outbox-order", func(t *testing.T) {
-		// Two comments' resumed receipts settle in one order on B and in the other on H, so each
-		// side's seqs, and the owed_seq its outbox recorded as it published them, name the other
-		// receipt. Each side's ids follow its seqs, as one owner's events commit in id order, and
-		// each side published its receipts in the order of their owed_seq.
 		type receipt struct {
 			id        json.Number
 			seq, owed int64
@@ -640,8 +611,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		}
 	})
 	t.Run("producer-log-lines", func(t *testing.T) {
-		// Each side's broadcast delivery line names its own message, which each side's catalog
-		// names by the broadcast's body; every other attribute compares exactly.
 		type side struct{ message, other string }
 		bSide := side{"d1111111-1111-4111-8111-111111111111", "d1111111-1111-4111-8111-11111111111f"}
 		hSide := side{"d2222222-2222-4222-8222-222222222222", "d2222222-2222-4222-8222-22222222222f"}
@@ -690,8 +659,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		}
 	})
 	t.Run("anchor-line-names-a-block-of-its-document", func(t *testing.T) {
-		// The anchor line (api/anchors.go) names a document and one of its blocks; each side's
-		// block is the one of its own document that holds the quoted text.
 		type side struct{ artifact, block, otherBlock string }
 		bSide := side{"a1111111-1111-4111-8111-111111111111", "b1111111-1111-4111-8111-111111111111", "b1111111-1111-4111-8111-11111111111f"}
 		hSide := side{"a2222222-2222-4222-8222-222222222222", "b2222222-2222-4222-8222-222222222222", "b2222222-2222-4222-8222-22222222222f"}
@@ -734,9 +701,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		}
 	})
 	t.Run("act-token-named-by-its-mint", func(t *testing.T) {
-		// Each stack mints a person and a read credential under one owner, and a later stack on
-		// the same database mints another person credential; an answer's act.token_id names the
-		// credential its request was made with.
 		type tokens struct {
 			person, read, later string
 			at                  time.Time
@@ -792,8 +756,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		}
 	})
 	t.Run("boolean-singleton-key", func(t *testing.T) {
-		// route_roster's one row is keyed by the boolean true, which no program generates, so it
-		// compares exactly, and the row's sent_at still binds to its column.
 		const path = "table:first|route_roster[id=true]"
 		observe := func(role string, id any, sent, stored time.Time) *r4Observation {
 			obs := r4PreparedNewObservation(role)
@@ -848,8 +810,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		}
 	})
 	t.Run("rows-keyed-by-a-generated-id", func(t *testing.T) {
-		// A message's attempt row is keyed by the message's id, which each side generates, so the
-		// two sides' rows pair through that id's source.
 		type side struct{ message, other string }
 		bSide := side{"d1111111-1111-4111-8111-111111111111", "d1111111-1111-4111-8111-11111111111f"}
 		hSide := side{"d2222222-2222-4222-8222-222222222222", "d2222222-2222-4222-8222-22222222222f"}
@@ -878,7 +838,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		}
 	})
 	t.Run("run-read-named-by-its-run", func(t *testing.T) {
-		// An answer spells a run read's run_id as text, while its row stores the bigint.
 		observe := func(role string, runID string, served, stored time.Time) *r4Observation {
 			obs := r4PreparedNewObservation(role)
 			obs.Window = identifierTimeWindow{Start: leftTime.Add(-time.Hour), End: leftTime.Add(time.Hour)}
@@ -920,9 +879,6 @@ func TestPreparedBindingsRejectUnverifiedValues(t *testing.T) {
 		}
 	})
 	t.Run("projected-answer-carries-its-writes", func(t *testing.T) {
-		// W answers a bare array where B answers it under value. B's stored created_at in that
-		// member binds through the write B's case watched, and no table of either side is
-		// projected, so a table source of one side alone fails nothing here.
 		const column = "architecture_sources[fixture].created_at"
 		observe := func(t *testing.T, role string, body any, path string, written time.Time, watched bool) *r4Observation {
 			obs := r4PreparedNewObservation(role)
@@ -978,8 +934,6 @@ func TestPreparedSharedClaimBindsOnlyThroughItsPinnedRow(t *testing.T) {
 	body := func(at time.Time) map[string]any {
 		return map[string]any{"claim": map[string]any{"actor": actor, "at": at.Format(time.RFC3339Nano)}, "code": "CLAIM_CONTENDED"}
 	}
-	// observe gives obs an answer holding body's claim and observes it under a catalog that read
-	// the target first or the donor first; pin pins the claim's time to the target row first.
 	observe := func(role string, at time.Time, targetFirst, pin bool) *r4Observation {
 		obs := r4PreparedNewObservation(role)
 		raw, err := json.Marshal(body(at))
@@ -1063,9 +1017,6 @@ func TestPreparedAnchorRefreshWritesBindToTheirOwnSources(t *testing.T) {
 		return []byte(fmt.Sprintf(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"The "},`+
 			`{"type":"text","text":%q,"marks":[%s]},{"type":"text","text":" fox jumps over the lazy cat."}]}]}`, text, strings.Join(held, ",")))
 	}
-	// side is one reader's fixture: its document and the edit's version of it, its comment and
-	// resumed comment with their stored times, the resumed attempt's an hour back, the seqs of
-	// their list marks before the edit, and the edit's window.
 	type side struct {
 		role                                  string
 		artifact, before, edited              string
@@ -1089,10 +1040,6 @@ func TestPreparedAnchorRefreshWritesBindToTheirOwnSources(t *testing.T) {
 		delivered: seeded.Add(95000 * time.Microsecond), owed: seeded.Add(-time.Hour + 152813*time.Microsecond),
 		marks: [2]string{"9", "8"}, window: identifierTimeWindow{Start: start.Add(20 * time.Second), End: start.Add(26 * time.Second)}}
 	h.encoded = encoding("quick red", h.resumed, h.comment)
-	// view is what one side's observation holds that a control changes: by event id, the
-	// comment's and its attempt's created_at in the window's event row (copied) and in its
-	// notification's text (sent), the version row's token and the side's stored tree, the comments
-	// whose anchor rows the edit's window updates, and its observed version rows, by number.
 	type view struct {
 		copied, sent map[string][2]time.Time
 		token        string
@@ -1190,8 +1137,6 @@ func TestPreparedAnchorRefreshWritesBindToTheirOwnSources(t *testing.T) {
 			}
 			return r4TableRow{Key: key, Columns: map[string]any{"operation": "deleted", "before": image}}
 		}
-		// anchored is the edit's own update of each comment's anchor quote (refreshAnchors,
-		// docs/anchor_refresh.go:207-214 at B d00d0711 and H), in the edit's transaction.
 		anchored := func(ids []string) []r4TableRow {
 			rows := make([]r4TableRow, 0, len(ids))
 			for _, id := range ids {
@@ -1242,12 +1187,10 @@ func TestPreparedAnchorRefreshWritesBindToTheirOwnSources(t *testing.T) {
 		v.tree.encoded, v.token = encoded, r4PreparedDocumentToken(encoded)
 	}
 	for _, control := range []struct {
-		name string
-		// both applies change to B's observation too.
+		name   string
 		both   bool
 		change func(*view)
-		// at is a location a difference must name.
-		at string
+		at     string
 	}{
 		{"comment-time-one-second-off-its-source", false, func(v *view) {
 			v.copied["46"] = [2]time.Time{h.commented.Add(time.Second), h.delivered}
@@ -1322,19 +1265,13 @@ func r4PreparedSourceAt(obs *r4Observation, path string) (r4PreparedSource, bool
 	return source.(r4PreparedSource), true
 }
 
-// r4PreparedSharedClaimKey prefixes, in an observation's sources, the path of an object whose
-// claim several issues rows hold (catalog.resource names no row for it); its value names those
-// rows' keys.
 const r4PreparedSharedClaimKey = "shared-claim:"
 
-// r4PreparedSharedClaim is an object of an observation whose claim several issues rows hold:
-// its path, those rows' keys, and whether a source pins its claim time to the row it means.
 type r4PreparedSharedClaim struct {
 	Path, Rows string
 	Pinned     bool
 }
 
-// r4PreparedSharedClaims answers obs's shared claims in path order.
 func r4PreparedSharedClaims(obs *r4Observation) []r4PreparedSharedClaim {
 	var claims []r4PreparedSharedClaim
 	r4PreparedSourcesOf(obs).Range(func(key, value any) bool {
@@ -1397,8 +1334,6 @@ func (catalog r4PreparedSourceCatalog) identity(table string, row map[string]any
 	case "comment_deliveries":
 		return catalog.childIdentity("comments", row["comment_id"], fmt.Sprintf("/target=%v,attempt=%v", row["target"], row["attempt"]))
 	case "document_blocks":
-		// A document's block is named by its document and the text it holds where no other block
-		// of that document holds the same text; its id is minted by the document write that made it.
 		same := 0
 		for _, other := range catalog[table] {
 			if reflect.DeepEqual(other["artifact_id"], row["artifact_id"]) && reflect.DeepEqual(other["text_sha256"], row["text_sha256"]) {
@@ -1452,8 +1387,6 @@ func (catalog r4PreparedSourceCatalog) identity(table string, row map[string]any
 	case "native_sessions":
 		keys = []string{"session_id"}
 	case "agent_tokens":
-		// Each stack mints its own credentials under one owner and name, so a token is named by
-		// how many tokens of its owner and name its database minted before it.
 		minted, err := time.Parse(time.RFC3339Nano, fmt.Sprint(row["created_at"]))
 		if err != nil {
 			return ""
@@ -1489,8 +1422,6 @@ func (catalog r4PreparedSourceCatalog) identity(table string, row map[string]any
 	return table + "[selector-sha256=" + sha256HexString(string(raw)) + "]"
 }
 
-// childIdentity names a row under the row of table whose id is id, or answers "" where that row
-// has no identity of its own.
 func (catalog r4PreparedSourceCatalog) childIdentity(table string, id any, suffix string) string {
 	parent := catalog.identity(table, catalog.find(table, map[string]any{"id": id}))
 	if parent == "" {
@@ -1499,13 +1430,6 @@ func (catalog r4PreparedSourceCatalog) childIdentity(table string, id any, suffi
 	return parent + suffix
 }
 
-// subjectEvent names an event about one comment or message (its payload's comment_id or
-// message_id, or the post its payload is) by its type, that post's identity, the target and
-// attempt its payload names where it names them, and how many events of the same kind about the
-// same post came before it. A delivery receipt's owner sequence, and so its id, is taken in the
-// order concurrent settlements commit, while the post, the attempt and the order of one attempt's
-// own settlements are what the event is. It answers "" for an event about no post the catalog
-// names.
 func (catalog r4PreparedSourceCatalog) subjectEvent(row map[string]any) string {
 	subjectOf := func(event map[string]any) (string, any) {
 		payload, _ := event["payload"].(map[string]any)
@@ -1551,9 +1475,6 @@ type r4PreparedResource struct {
 func (catalog r4PreparedSourceCatalog) resource(object map[string]any, parent r4PreparedResource) r4PreparedResource {
 	table, selectors := "", map[string]any{}
 	if claim, ok := object["claim"].(map[string]any); ok {
-		// The contended route copies a donor's claim into its target, so two rows can hold one
-		// claim. Its value then names neither, and the first row the catalog read would be
-		// whichever row Postgres returned first, so the caller pins the row it means.
 		switch held := catalog.claimHolders(claim); len(held) {
 		case 0:
 		case 1:
@@ -1570,7 +1491,6 @@ func (catalog r4PreparedSourceCatalog) resource(object map[string]any, parent r4
 	case object["session_id"] != nil && object["last_seen"] != nil:
 		table, selectors = "native_sessions", map[string]any{"session_id": object["session_id"]}
 	case object["repository"] != nil && object["run_id"] != nil && object["attempt"] != nil:
-		// An answer spells run_id as the decimal text of the bigint the row stores.
 		table, selectors = "spec_check_run_reads", map[string]any{"repository": object["repository"], "run_id": json.Number(fmt.Sprint(object["run_id"])), "attempt": object["attempt"]}
 	case object["comment_id"] != nil && object["target"] != nil && object["attempt"] != nil:
 		table, selectors = "comment_deliveries", map[string]any{"comment_id": object["comment_id"], "target": object["target"], "attempt": object["attempt"]}
@@ -1589,8 +1509,6 @@ func (catalog r4PreparedSourceCatalog) resource(object map[string]any, parent r4
 	if row := catalog.find(table, selectors); row != nil {
 		return r4PreparedResource{table, row}
 	}
-	// A comment reads as a message does (fieldRowObjectResource), so one whose id no message has
-	// is looked for among the comments.
 	if id := object["id"]; id != nil {
 		if row := catalog.find("comments", map[string]any{"id": id}); row != nil {
 			return r4PreparedResource{"comments", row}
@@ -1599,7 +1517,6 @@ func (catalog r4PreparedSourceCatalog) resource(object map[string]any, parent r4
 	return parent
 }
 
-// claimHolders answers the issues rows that hold claim: its actor, since its time.
 func (catalog r4PreparedSourceCatalog) claimHolders(claim map[string]any) []map[string]any {
 	at, _ := claim["at"].(string)
 	var held []map[string]any
@@ -1645,8 +1562,6 @@ func (catalog r4PreparedSourceCatalog) scalar(key string, value any, resource r4
 	case "mark_id":
 		table, column, row = "comments", "id", catalog.find("comments", map[string]any{"id": value})
 	case "block_id":
-		// An anchor's block is the block of the anchor's document its quote stands in; a block a
-		// log line names beside its document is that document's.
 		var artifact any
 		switch {
 		case table == "comments" && row != nil:
@@ -1685,8 +1600,6 @@ func (catalog r4PreparedSourceCatalog) scalar(key string, value any, resource r4
 	if r4PreparedSameTime(actual, value) {
 		return r4PreparedSource{Value: actual, Source: source + "." + column, Clock: true}, true
 	}
-	// A key that is not text or a number, as route_roster's boolean singleton id, is no generated
-	// value, so it compares exactly.
 	if _, identity := jsonScalarString(value); identity && (column == "id" || key == "block_id" || key == "envelope_id") && reflect.DeepEqual(actual, value) {
 		return r4PreparedSource{Value: actual, Source: source + "." + column}, true
 	}
@@ -1806,9 +1719,6 @@ func r4PreparedObserveSources(t *testing.T, obs *r4Observation, stack *r4Prepare
 	t.Cleanup(func() { r4PreparedSourceFacts.Delete(key) })
 }
 
-// observeTables gives each value of obs's table rows that names a row of catalog that row's source,
-// each observed row read as the catalog row its key's columns pick out of the table its name ends
-// with ("versions|artifact_versions" is artifact_versions).
 func (catalog r4PreparedSourceCatalog) observeTables(obs *r4Observation) {
 	for table, rows := range obs.Tables {
 		actualTable := table[strings.LastIndex(table, "|")+1:]
@@ -1834,15 +1744,8 @@ func (catalog r4PreparedSourceCatalog) observeTables(obs *r4Observation) {
 	}
 }
 
-// r4PreparedLogKeys names the member a log attribute reads as where a producer logs a generated id
-// under a name of its own: the broadcast delivery and delivery sweep lines (api/broadcasts.go,
-// api/delivery_sweep.go) name a message's and a comment's id message and comment, and the anchor
-// line (api/anchors.go) names its document's id artifact and that document's block's id block.
 var r4PreparedLogKeys = map[string]string{"message": "message_id", "comment": "comment_id", "artifact": "artifact_id", "block": "block_id"}
 
-// observeLogs gives each attribute of obs's log lines that names a row of catalog that row's
-// source, as a member of an answer takes it. A line that names a document reads its other
-// attributes as that document's, as a block of it.
 func (catalog r4PreparedSourceCatalog) observeLogs(obs *r4Observation) {
 	for stream, entries := range obs.Logs {
 		for index, entry := range entries {
@@ -1968,8 +1871,6 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 		ids[path] = ls.Source
 		return cfg.IDBinder.BindPair(lid, rid, ls.Source)
 	}
-	// Every path is bound whatever another path's binding found, so which paths bind does not
-	// depend on the order a map is walked in; each failure is reported.
 	var failures []error
 	var walk func(string, string, any, any, map[string]string, map[string]identifierTimestampBinding, time.Time, time.Time, time.Time, time.Time)
 	walk = func(path, rightPath string, lv, rv any, ids map[string]string, times map[string]identifierTimestampBinding, lStart, rStart, lOp, rOp time.Time) {
@@ -2016,7 +1917,6 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 		}
 		ids, times := map[string]string{}, map[string]identifierTimestampBinding{}
 		prefix := "answer:" + name + ":"
-		// A read stores nothing, so a stored timestamp it returns was written before the read began.
 		lStart, rStart := left.Window.Start, right.Window.Start
 		if reads := func(method string) bool { return method == http.MethodGet || method == http.MethodHead }; reads(answer.Method) && reads(other.Method) &&
 			!answer.Window.Start.IsZero() && !other.Window.Start.IsZero() {
@@ -2031,8 +1931,6 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 		}
 		cfg.AnswerConfigs[name] = answerCfg
 	}
-	// keyPairs reports whether candidate is the right side's row of the left row: each column of
-	// the row's key names one source on both sides or holds one value, and one names a source.
 	keyPairs := func(root, candidateRoot string, row, candidate r4TableRow) bool {
 		sourced := false
 		for _, part := range strings.Split(row.Key, ",") {
@@ -2111,7 +2009,6 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 	}
 	for stream, entries := range left.Logs {
 		others := right.Logs[stream]
-		// No stored column holds a log line's time, so it binds to the window the case observed.
 		if _, declared := cfg.LogTimestampAttrs[stream+".time"]; !declared {
 			cfg.LogTimestampAttrs[stream+".time"] = identifierTimestampBinding{}
 		}
@@ -2139,8 +2036,6 @@ func r4PreparedBindSources(cfg *r4ComparisonConfig, left, right *r4Observation) 
 			}
 		}
 	}
-	// A claim several issues rows hold names no row by its value (catalog.resource), so its time
-	// binds only where the caller pinned the row it means.
 	for _, side := range []*r4Observation{left, right} {
 		for _, claim := range r4PreparedSharedClaims(side) {
 			if !claim.Pinned {
@@ -2183,10 +2078,6 @@ func (catalog r4PreparedSourceCatalog) diagnostic(value any, resource r4Prepared
 	return r4PreparedSource{Value: value, Source: "generated-value-binding/" + strings.Join(sources, "+"), Parts: parts}, true
 }
 
-// r4PreparedBindProjectedAnswer binds the generated values of left's answer answerName against
-// value, the member at memberPath of right's answer, under right's sources of that member and
-// right's watched writes. The projections hold that answer alone: the two observations' own
-// comparison binds their tables and log lines.
 func r4PreparedBindProjectedAnswer(cfg *r4ComparisonConfig, left, right *r4Observation, answerName, memberPath string, value any) error {
 	body, err := json.Marshal(value)
 	if err != nil {
@@ -2208,10 +2099,6 @@ func r4PreparedBindProjectedAnswer(cfg *r4ComparisonConfig, left, right *r4Obser
 	return r4PreparedBindSources(cfg, only(left.Role, left.Window, left.Answers[answerName]), projection)
 }
 
-// r4PreparedShareFacts gives to, an observation made from from's bytes under a role or window
-// start of its own, from's watched writes and, at each path of from that mapPath names a path of
-// to for, that path's source; a path mapPath answers false for takes no source in to. It answers
-// the function that forgets what it gave.
 func r4PreparedShareFacts(from, to *r4Observation, mapPath func(string) (string, bool)) func() {
 	r4PreparedSourcesOf(from).Range(func(key, value any) bool {
 		if path, ok := mapPath(key.(string)); ok {
@@ -2235,8 +2122,6 @@ func r4PreparedShareFacts(from, to *r4Observation, mapPath func(string) (string,
 	}
 }
 
-// r4PreparedCopyFacts is r4PreparedShareFacts for an observation a case derives from another and
-// compares: what it gives is forgotten when the test ends.
 func r4PreparedCopyFacts(t *testing.T, from, to *r4Observation, mapPath func(string) (string, bool)) {
 	t.Helper()
 	if (r4PreparedSourceKey{from.Role, from.Window.Start}) == (r4PreparedSourceKey{to.Role, to.Window.Start}) {
@@ -2245,9 +2130,6 @@ func r4PreparedCopyFacts(t *testing.T, from, to *r4Observation, mapPath func(str
 	t.Cleanup(r4PreparedShareFacts(from, to, mapPath))
 }
 
-// r4PreparedWrite is a stored timestamp a case watched one of its own operations write: the
-// operation, the window the case observed it over, and the value its column held once the
-// operation returned.
 type r4PreparedWrite struct {
 	Operation string
 	Window    identifierTimeWindow
@@ -2256,8 +2138,6 @@ type r4PreparedWrite struct {
 
 var r4PreparedWriteFacts sync.Map
 
-// r4PreparedRememberWrite records that write put its value into the stored column source names,
-// as r4PreparedSource.Source names a column.
 func r4PreparedRememberWrite(t *testing.T, obs *r4Observation, source string, write r4PreparedWrite) {
 	key := r4PreparedSourceKey{obs.Role, obs.Window.Start}
 	facts, _ := r4PreparedWriteFacts.LoadOrStore(key, &sync.Map{})
@@ -2267,7 +2147,6 @@ func r4PreparedRememberWrite(t *testing.T, obs *r4Observation, source string, wr
 	t.Cleanup(func() { r4PreparedWriteFacts.Delete(key) })
 }
 
-// r4PreparedWriteOf is the latest watched write that put source's value into its column.
 func r4PreparedWriteOf(obs *r4Observation, source r4PreparedSource) (r4PreparedWrite, bool) {
 	facts, ok := r4PreparedWriteFacts.Load(r4PreparedSourceKey{obs.Role, obs.Window.Start})
 	if !ok {
@@ -2283,9 +2162,6 @@ func r4PreparedWriteOf(obs *r4Observation, source r4PreparedSource) (r4PreparedW
 	return r4PreparedWrite{}, false
 }
 
-// r4PreparedWrittenBefore reports whether the watched write of source's value, at, ended before
-// op, the start of the operation whose bytes hold the value, which then found it stored. A watched
-// write whose window does not hold at did not generate it, and is refused.
 func r4PreparedWrittenBefore(obs *r4Observation, source r4PreparedSource, at, op time.Time) (bool, error) {
 	write, ok := r4PreparedWriteOf(obs, source)
 	if !ok {

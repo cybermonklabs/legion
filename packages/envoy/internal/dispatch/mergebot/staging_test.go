@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -47,18 +48,23 @@ func redStagingJobs() []mergebot.RunJob {
 }
 
 type stagingReads struct {
-	t         *testing.T
-	mu        sync.Mutex
-	builder   *stagingBuilder
-	jobs      map[int64][]mergebot.RunJob
-	failures  map[int64]mergebot.RunFailures
-	runs      []mergebot.StagingRun // a scripted run listing, answered whole instead of the pushes' runs
-	noRuns    bool                  // the run listing shows no run
-	keepHeads bool
-	onJobs    func(int64)
-	pull      map[int]mergebot.PullRequestState
-	pullErr   error
-	pullErrs  map[int]error // a failed read of one pull request, beside pullErr's of every one
+	mu              sync.Mutex
+	builder         *stagingBuilder
+	jobs            map[int64][]mergebot.RunJob
+	failures        map[int64]mergebot.RunFailures
+	runs            []mergebot.StagingRun
+	noRuns          bool
+	keepHeads       bool
+	onJobs          func(int64)
+	pull            map[int]mergebot.PullRequestState
+	pullErr         error
+	pullErrs        map[int]error
+	baseRuns        map[int64]mergebot.GroupRun
+	mainBaseSHA     string
+	mainRuns        []mergebot.StagingRun
+	mainInputs      map[int64]json.RawMessage
+	attemptFailures map[int]map[int64]mergebot.RunFailures
+	t               *testing.T
 }
 
 func (g *stagingReads) RunJobs(_ context.Context, repo string, run int64) (out []mergebot.RunJob, err error) {
@@ -113,6 +119,14 @@ func (g *stagingReads) runState(run int64) (bool, string) {
 // GitHub ends it from its jobs.
 func (g *stagingReads) EventRuns(_ context.Context, repo, sha, event string) (out []mergebot.StagingRun, err error) {
 	defer func() { g.recordCall("EventRuns", []any{repo, sha, event}, out, err) }()
+	if event == "workflow_dispatch" {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if sha != g.mainBaseSHA {
+			return nil, nil
+		}
+		return slices.Clone(g.mainRuns), nil
+	}
 	if event != mergebot.StagingRunEvent {
 		return nil, fmt.Errorf("listed %s runs", event)
 	}
@@ -154,13 +168,49 @@ func (g *stagingReads) EventRuns(_ context.Context, repo, sha, event string) (ou
 }
 func (g *stagingReads) FailedTargets(_ context.Context, repo string, run mergebot.GroupRun) (out mergebot.RunFailures, err error) {
 	defer func() { g.recordCall("FailedTargets", []any{repo, run}, out, err) }()
-	if run.Attempt != 1 {
-		return mergebot.RunFailures{}, errors.New("read another attempt")
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if run.Attempt != 1 {
+		if failures, ok := g.attemptFailures[run.Attempt][run.ID]; ok {
+			return failures, nil
+		}
+		return mergebot.RunFailures{}, errors.New("read another attempt")
+	}
 	return g.failures[run.ID], nil
 }
+func (g *stagingReads) RunState(_ context.Context, _, _ string, run int64) (mergebot.GroupRun, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	state, ok := g.baseRuns[run]
+	if !ok {
+		return mergebot.GroupRun{}, fmt.Errorf("no base run %d", run)
+	}
+	return state, nil
+}
+
+func (g *stagingReads) MainRunsAt(ctx context.Context, repo, sha string) ([]mergebot.GroupRun, error) {
+	runs, err := g.EventRuns(ctx, repo, sha, "workflow_dispatch")
+	if err != nil {
+		return nil, err
+	}
+	var out []mergebot.GroupRun
+	for _, run := range runs {
+		if run.Branch == "main" {
+			out = append(out, run.GroupRun)
+		}
+	}
+	return out, nil
+}
+
+func (g *stagingReads) MainRunInputs(_ context.Context, _, sha string, run int64) (json.RawMessage, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if sha != g.mainBaseSHA {
+		return nil, fmt.Errorf("read event fields at another base %s", sha)
+	}
+	return g.mainInputs[run], nil
+}
+
 func (g *stagingReads) Changes(_ context.Context, repo string, n int, head string) (out mergebot.MemberChange, err error) {
 	defer func() { g.recordCall("Changes", []any{repo, n, head}, out, err) }()
 	p := fmt.Sprintf("other/%d.go", n)
@@ -238,10 +288,14 @@ func (g *stagingBuilder) DeleteStagingRefs(_ context.Context, req conflicts.Dele
 }
 
 type stagingTokens struct {
-	err error
+	onAccess func()
+	err      error
 }
 
 func (g *stagingTokens) StagingAccess(context.Context, string, bool) (mergebot.StagingAccess, error) {
+	if g.onAccess != nil {
+		g.onAccess()
+	}
 	return mergebot.StagingAccess{Token: "test-token"}, g.err
 }
 
@@ -288,7 +342,7 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 	if r.readiness.Evaluation.InputFingerprint == "" {
 		r.readiness.Evaluation.InputFingerprint = "staging-fixture-input"
 	}
-	if _, err := r.p.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2) on conflict(repo) do update set completed=excluded.completed,pending=''`, stagingRepo, r.readiness.Evaluation.InputFingerprint); err != nil {
+	if _, err := r.p.Exec(t.Context(), `insert into merge_window_passes(repo,completed) values($1,$2) on conflict(repo) do update set completed=excluded.completed,pending=''`, r.group.Repo, r.readiness.Evaluation.InputFingerprint); err != nil {
 		t.Fatal(err)
 	}
 	r.readiness.Snapshot.BaseSHA = r.group.BaseSHA
@@ -312,8 +366,18 @@ func (r *stagingRig) recordGroup(t *testing.T) {
 	}
 	r.group.PassAt = now
 	r.group.Judgement = storetest.Judgement(t, r.p, now)
+	r.recordWindowDecision(t, r.group.Repo, r.readiness.Evaluation.InputFingerprint, now, r.group.Judgement)
 	if ok, err := r.s.RecordGroup(t.Context(), r.group); err != nil || !ok {
 		t.Fatalf("record group = %v %v", ok, err)
+	}
+}
+
+func (r *stagingRig) recordWindowDecision(t *testing.T, repo, input string, now time.Time, judgement int64) {
+	t.Helper()
+	if _, err := r.p.Exec(t.Context(), `insert into merge_window_decision_inputs (repo,input,decided_at,judgement) values ($1,$2,$3,$4)
+		on conflict (repo) do update set input=excluded.input, decided_at=excluded.decided_at, judgement=excluded.judgement`,
+		repo, input, now, judgement); err != nil {
+		t.Fatal(err)
 	}
 }
 func (r *stagingRig) step(t *testing.T) {

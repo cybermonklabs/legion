@@ -10,9 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// Ordinary text is searched through search_text: a title, a document, a comment, an ask
-// with its answer and a message are each found by a word they hold. A word joined to others by
-// underscores is still found by itself, and the snippet marks the match.
 func TestSearchFindsOrdinaryAndUnderscoredTextAfterSearchText(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
@@ -55,8 +52,6 @@ func markdownPastElementLimit() string {
 	return strings.Repeat(")_", 2*(pmdoc.MaxDocumentElements/3+2))
 }
 
-// A document whose markdown makes more elements than one write may hold is refused as too large
-// to store on a new document (SeedText) and on a replacement (ReplaceText), never a 500.
 func TestUploadRefusesADocumentTooLargeToStore(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: pastTheRun})
@@ -89,9 +84,6 @@ func TestUploadRefusesADocumentTooLargeToStore(t *testing.T) {
 	})
 }
 
-// Every route that writes a caller's markdown refuses markdown past the element limit as 413
-// CAP_EXCEEDED, and writes nothing: a spec at issue creation, an issue's and a project's document
-// upload as JSON, and an edit's insert and replace.
 func TestEveryMarkdownWriteRefusesMarkdownPastTheElementLimit(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{settle: pastTheRun})

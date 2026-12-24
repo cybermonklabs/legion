@@ -83,8 +83,6 @@ const (
 	r4PreparedCauseCutClean       r4PreparedCauseBodyMode = "cut-clean"
 )
 
-// r4PreparedCauseLogToken is a part of each mode's response body that the loop's log line of the
-// returned error holds as slog's text handler quotes it.
 var r4PreparedCauseLogToken = map[r4PreparedCauseBodyMode]string{
 	r4PreparedCauseShortLoneCR:    "R4P09CAUSEA",
 	r4PreparedCauseShortPlain:     "R4P09PLAINA",
@@ -98,8 +96,6 @@ var r4PreparedCauseLogToken = map[r4PreparedCauseBodyMode]string{
 	r4PreparedCauseCutClean:       "€XY€",
 }
 
-// r4PreparedCauseLogMessage is each loop's own log message for the read it gave up on; a token
-// alone also matches other lines that carry the stand-in's answer, such as the rate reading's.
 var r4PreparedCauseLogMessage = map[githubreads.Read]string{
 	githubreads.WebhookRedelivery:  `msg="webhook redelivery sweep failed"`,
 	githubreads.DeliveryReconcile:  `msg="dispatch delivery: GitHub App permission check"`,
@@ -107,8 +103,6 @@ var r4PreparedCauseLogMessage = map[githubreads.Read]string{
 	githubreads.CIReconcile:        `msg="ci reconcile did not read a head"`,
 }
 
-// r4PreparedProducerLines is every line of output whose level and message keep takes, in the order
-// the process wrote them, each as slog's text or JSON handler wrote it.
 func r4PreparedProducerLines(output string, keep func(level, msg string) bool) []string {
 	var lines []string
 	for line := range strings.Lines(output) {
@@ -128,24 +122,13 @@ func r4PreparedFailureLevel(level string) bool {
 	return level == "WARN" || level == "ERROR"
 }
 
-// r4PreparedGitHubReadLogged reports whether a line is one a read of GitHub writes at a failure
-// whichever loop runs it: the GitHub client's (githubapp's rate limit reads and records) and the
-// record of the read's attempt (githubreads.Finish).
 func r4PreparedGitHubReadLogged(level, msg string) bool {
 	return r4PreparedFailureLevel(level) && (strings.HasPrefix(msg, "dispatch githubapp: ") ||
 		strings.HasPrefix(msg, "dispatch: the newest attempt of a GitHub read was not recorded"))
 }
 
-// r4PreparedCauseRejectedWrite is the line delivery's pass logs where the database refuses its
-// write of last_error (delivery's Reconcile.fail). B's write of a diagnostic holding NUL or invalid
-// UTF-8 is refused, and H's, which H makes storable before it writes it (P10), is stored, so it is
-// a stream of its own.
 const r4PreparedCauseRejectedWrite = "dispatch delivery: record reconcile error"
 
-// r4PreparedCauseLogged is, for each loop, whether a line is one its pass writes: every line of the
-// architecture importer and of the redelivery sweep, the failure lines of the delivery reconcile
-// and of the CI reconcile, and a GitHub read's own failure lines. A pass of a loop logs nothing
-// else that carries what GitHub answered.
 var r4PreparedCauseLogged = map[githubreads.Read]func(level, msg string) bool{
 	githubreads.WebhookRedelivery: func(level, msg string) bool {
 		return strings.HasPrefix(msg, "webhook redelivery ") || r4PreparedGitHubReadLogged(level, msg)
@@ -162,9 +145,6 @@ var r4PreparedCauseLogged = map[githubreads.Read]func(level, msg string) bool{
 	},
 }
 
-// r4PreparedObserveCauseLog adds to obs, under prefix, every line process wrote that family's loop
-// writes, a scheduled architecture pass's own lines in the loop stream's scheduled-pass stream
-// (r4PreparedObserveProcessLog), and every refused write of last_error in a stream of its own.
 func r4PreparedObserveCauseLog(obs *r4Observation, prefix string, process *dispatchProcess, family githubreads.Read) {
 	output := process.Output.String()
 	r4PreparedObserveProcessLog(obs, prefix+"loop-log", output, r4PreparedCauseLogged[family])
@@ -173,8 +153,6 @@ func r4PreparedObserveCauseLog(obs *r4Observation, prefix string, process *dispa
 	}
 }
 
-// r4PreparedCauseLease is the lease each loop's pass runs under (architecture's, delivery's,
-// cireconcile's and redeliver's own constants).
 var r4PreparedCauseLease = map[githubreads.Read]string{
 	githubreads.WebhookRedelivery:  "webhook-redelivery",
 	githubreads.DeliveryReconcile:  r4PreparedDeliveryLease,
@@ -182,22 +160,12 @@ var r4PreparedCauseLease = map[githubreads.Read]string{
 	githubreads.CIReconcile:        "ci-reconcile",
 }
 
-// r4PreparedCauseAtStart is the setting that has a loop run a pass as its process starts; the
-// redelivery sweep runs one at start whatever its settings (redeliver's Sweeper.run).
 var r4PreparedCauseAtStart = map[githubreads.Read]string{
 	githubreads.DeliveryReconcile:  "DISPATCH_TEST_RECONCILE_AT_START",
 	githubreads.ArchitectureImport: "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START",
 	githubreads.CIReconcile:        "DISPATCH_TEST_CI_RECONCILE_AT_START",
 }
 
-// r4PreparedCauseRestart adds to obs, under prefix, the lines family's loop wrote in the stack's
-// process, and starts the process again so the loop runs one pass as it starts. A pass records its
-// lease period served, and a pass at start skips a served period without reading GitHub, so the
-// served period is forgotten first. The stack holds the loop's lease meanwhile (holdIdleDuties), so
-// no tick of the stopped process serves that period again, and gives it to the launched process
-// only once the stopped one has exited (restartForPass). It answers the pass's R4 window, opened
-// once the period is forgotten, for the case to close once the stack holds the lease again
-// (takeLeaseBack).
 func r4PreparedCauseRestart(t *testing.T, obs *r4Observation, prefix string, stack *r4PreparedStack, family githubreads.Read) *identifierR4Window {
 	t.Helper()
 	r4PreparedObserveCauseLog(obs, prefix, stack.Process, family)
@@ -211,9 +179,6 @@ func r4PreparedCauseRestart(t *testing.T, obs *r4Observation, prefix string, sta
 	return window
 }
 
-// r4PreparedAwaitCauseLine waits until the stack's process has written family's line holding
-// mode's token: a pass logs it before it records its attempt, and the line reaches the harness
-// through the process's pipe. The reading names the process and its loop's lease lines.
 func r4PreparedAwaitCauseLine(t *testing.T, stack *r4PreparedStack, family githubreads.Read, mode r4PreparedCauseBodyMode) {
 	t.Helper()
 	r4PreparedPoll(t, fmt.Sprintf("%s %s line of mode %s", stack.Role, family, mode), r4PreparedWait, func() (string, bool) {
@@ -222,10 +187,6 @@ func r4PreparedAwaitCauseLine(t *testing.T, stack *r4PreparedStack, family githu
 	})
 }
 
-// r4PreparedCausePassIn is the evidence that output, the whole log of the process a restart
-// launched for family's pass, is the log of the process launched inside window, the pass's R4
-// window: its registration, and, where token is set, its first line of family's pass holding token
-// both fall in the window. It fails naming what falls outside.
 func r4PreparedCausePassIn(output string, family githubreads.Read, token string, window identifierTimeWindow) (string, error) {
 	start := window.Start.Truncate(time.Millisecond)
 	in := func(at time.Time) bool { return !at.IsZero() && !at.Before(start) && !at.After(window.End) }
@@ -252,8 +213,6 @@ func r4PreparedCausePassIn(output string, family githubreads.Read, token string,
 	return "", fmt.Errorf("the process (instance %s) wrote no %s line holding the pass's token", process.Instance, family)
 }
 
-// r4PreparedLogCausePass logs which process ran family's pass and the window it ran in
-// (r4PreparedCausePassIn), and fails where its log is not that window's.
 func r4PreparedLogCausePass(t *testing.T, s *r4PreparedStack, family githubreads.Read, pass, token string, window identifierTimeWindow) {
 	t.Helper()
 	evidence, err := r4PreparedCausePassIn(s.Process.Output.String(), family, token, window)
@@ -265,12 +224,10 @@ func r4PreparedLogCausePass(t *testing.T, s *r4PreparedStack, family githubreads
 }
 
 type r4PreparedCauseGitHub struct {
-	server *httptest.Server
-	mu     sync.Mutex
-	mode   r4PreparedCauseBodyMode
-	raws   map[string]string
-	// block, when set, holds every request whose path begins with it until its sender gives it
-	// up, and signals blocked, so a case can stop a process while one loop's read is in flight.
+	server   *httptest.Server
+	mu       sync.Mutex
+	mode     r4PreparedCauseBodyMode
+	raws     map[string]string
 	block    string
 	blocked  chan struct{}
 	released chan struct{}
@@ -310,14 +267,10 @@ func r4PreparedNewCauseGitHub(t *testing.T, mode r4PreparedCauseBodyMode) *r4Pre
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, body)
 	}})
-	// A stopped process's connection can outlive it, and the server's close waits for every
-	// handler to return.
 	t.Cleanup(func() { close(g.released) })
 	return g
 }
 
-// setBlock sets the path prefix whose requests are held, "" for none, and forgets an earlier
-// signal.
 func (g *r4PreparedCauseGitHub) setBlock(prefix string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -346,8 +299,6 @@ func (g *r4PreparedCauseGitHub) matchesRawOrPrepared(cause string) (raw string, 
 	return "", false
 }
 
-// r4PreparedLegacyCause reproduces B's pre-enforcement githubreads.Cause so the stand-in can place
-// a CRLF pair across byte 1,024 without depending on H's runtime Cause implementation.
 func r4PreparedLegacyCause(value string) string {
 	value = text.StorableReplacement(value)
 	if len(value) <= githubreads.CauseLimit {
@@ -427,8 +378,6 @@ func r4PreparedSeedCauseFamily(t *testing.T, s *r4PreparedStack, family githubre
 			t.Fatalf("%s seed delivery_settings: %v", s.Role, err)
 		}
 	case githubreads.ArchitectureImport:
-		// The project's project_rank_orders row is the one every release's create inserts
-		// (r4PreparedSeedArchSource).
 		if _, err := s.Pool.Exec(ctx, `
 			insert into projects (key, name, default_assignee) values ('R4ARCH', 'R4ARCH', 'ada@example.test')
 			on conflict (key) do nothing;
@@ -452,12 +401,6 @@ func r4PreparedSeedCauseFamily(t *testing.T, s *r4PreparedStack, family githubre
 	}
 }
 
-// r4PreparedSeedWarningCIHead stores seedCIReconcileHead's head row on W's database as W's own
-// delivery.UpsertPullRequestHead writes a first row (6cece6d2, delivery/pull_request_heads.go
-// upsertHeadQuery), since W's pull_request_heads has no attribution_complete column for the
-// helper's write. With no delivery in its context the write claims no effect, an open head records
-// no attribution event and seeds no branch, and its link-read unpark finds no parked read, so the
-// row is its whole effect; attribution_rule is W's AttributionRuleVersion (delivery/attribution.go).
 func r4PreparedSeedWarningCIHead(t *testing.T, s *r4PreparedStack) {
 	t.Helper()
 	eventAt, read := time.Now().Add(-time.Hour), time.Now()
@@ -470,11 +413,6 @@ func r4PreparedSeedWarningCIHead(t *testing.T, s *r4PreparedStack) {
 	}
 }
 
-// r4PreparedCauseEnv gives family's loop an interval no case outlasts. The architecture importer,
-// whose five minutes no setting changes, and the delivery reconcile still tick first at any moment
-// within one interval of their process's start (duty.RunJittered), so the stack holds the loop's
-// lease in every process (holdIdleDuties) but for the pass a restart runs at start
-// (r4PreparedCauseRestart), which is then the loop's one pass in the case.
 func r4PreparedCauseEnv(t *testing.T, family githubreads.Read) map[string]string {
 	t.Helper()
 	env := map[string]string{"DISPATCH_TEST_HOOKS": "1"}
@@ -490,9 +428,6 @@ func r4PreparedCauseEnv(t *testing.T, family githubreads.Read) map[string]string
 	return env
 }
 
-// r4PreparedAwaitCause waits until family's attempt row, written after after, holds a cause from the
-// current mode and s's GET /healthz names that cause as the read's failure, and answers both, the
-// raw text the cause came from, the attempt's time, and that /healthz answer with when it ended.
 func r4PreparedAwaitCause(t *testing.T, s *r4PreparedStack, gh *r4PreparedCauseGitHub, family githubreads.Read, after time.Time) (dbCause, healthCause, matchedRaw string, recordedAt time.Time, healthz httpAnswer, healthzEnd time.Time) {
 	t.Helper()
 	ctx := context.Background()
@@ -535,7 +470,6 @@ func r4PreparedAwaitCause(t *testing.T, s *r4PreparedStack, gh *r4PreparedCauseG
 	return dbCause, healthCause, matchedRaw, recordedAt, healthz, healthzEnd
 }
 
-// r4PreparedCausePrepared names the modes whose recorded cause carries a lone CR on B.
 func r4PreparedCausePrepared(mode r4PreparedCauseBodyMode) bool {
 	switch mode {
 	case r4PreparedCauseShortLoneCR, r4PreparedCauseShortMixed, r4PreparedCauseShortNULLoneCR, r4PreparedCauseCutCRLF:
@@ -544,13 +478,6 @@ func r4PreparedCausePrepared(mode r4PreparedCauseBodyMode) bool {
 	return false
 }
 
-// r4PreparedCauseCopies is the permissions of each copy, in left's windows, of the cause left
-// stored for one mode, which table observed at key once r4PreparedAwaitCause matched it to the
-// stand-in's prepared body: the failed pass's rows in its own window (the read's attempt, a
-// source's or the delivery settings' last_error, a sync_failed event's error) and their images the
-// next window found before it, with each as the source of its notification's copy
-// (r4AddEffectCopies). At each, B's value must be B's stored cause and H's value H's stored cause,
-// which must be B's with its lone CRs written as LF; any other value fails.
 func r4PreparedCauseCopies(left, right r4Observation, table, key string) ([]r4TablePermission, []r4EffectCopySource) {
 	stored := func(obs r4Observation) string {
 		for _, row := range obs.Tables[table] {
@@ -583,12 +510,6 @@ func r4PreparedCauseCopies(left, right r4Observation, table, key string) ([]r4Ta
 	return permissions, sources
 }
 
-// r4PreparedPassCopies is the permissions of each copy, in left's windows, of the text left stored
-// at column of table's row key, as the case observed it after its pass, which prints that pass's
-// times: rule's lone CRs written as LF. The window's binding of a text that prints its pass's
-// times (identifierFragmentBinding) hands a permission B's copy with each time put for H's; that
-// must be B's stored text with H's times put, H's copy must be H's stored text, and H's text must be
-// B's with its lone CRs written as LF; any other value fails.
 func r4PreparedPassCopies(left, right r4Observation, rule, table, key, column string) []r4TablePermission {
 	stored := func(obs r4Observation) string {
 		for _, row := range obs.Tables[table] {
@@ -646,15 +567,10 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 	cursorAt := time.Now().UTC().Truncate(time.Second).Add(-6 * time.Hour)
 
 	gh := r4PreparedNewCauseGitHub(t, modes[0])
-	// collectRole answers, for the delivery reconcile, the modes whose pass stored its last_error;
-	// for the head it records too each such pass's diagnostic, which the pass's window is held to
-	// where B's database refused the write (r4PreparedNewlyStoredDiagnostic).
 	diagnostics := map[r4PreparedCauseBodyMode]r4PreparedStoredDiagnostic{}
 	var collectRole func(role r4PreparedRole, obs *r4Observation, runModes []r4PreparedCauseBodyMode) map[r4PreparedCauseBodyMode]bool
 	collectRole = func(role r4PreparedRole, obs *r4Observation, runModes []r4PreparedCauseBodyMode) map[r4PreparedCauseBodyMode]bool {
 		if family == githubreads.CIReconcile && len(runModes) > 1 {
-			// A head whose read failed is held back from the next passes, so a later mode on the
-			// same stack is never read; each mode gets a stack of its own.
 			out := map[r4PreparedCauseBodyMode]bool{}
 			for _, mode := range runModes {
 				maps.Copy(out, collectRole(role, obs, []r4PreparedCauseBodyMode{mode}))
@@ -670,15 +586,10 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 		})
 		defer stack.stop(t)
 		r4PreparedSeedCauseFamily(t, stack, family)
-		// Each mode's pass runs in a process of its own, started once the mode is set, and that
-		// process's lines are taken as the next one starts. The process that boots runs no pass:
-		// the stack holds the loop's lease but for the pass each restart gives it to.
 		outgoing := string(runModes[0]) + "|boot|"
 		var observeCursor func(string)
 		var window *identifierR4Window
 		if family == githubreads.WebhookRedelivery {
-			// The cursor's restart, with NATS, is the first mode's process: its sweep runs at
-			// start.
 			r4PreparedObserveCauseLog(obs, outgoing, stack.Process, family)
 			observeCursor, window = r4PreparedSeedRedeliveryCursor(t, obs, stack, cursorAt)
 		}
@@ -703,8 +614,6 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 			if stored != nil && (prior == nil || *stored != *prior) {
 				written[mode] = true
 			}
-			// In the rehearsal a last_error the head stores where B's database refused it is a kept
-			// protection, so no head diagnostic is set aside.
 			if stored != nil && role.Name == roles.Head.Name && !expectsRaw {
 				_, failed := r4PreparedReconcileFailures(t, stack.Process)
 				var previous any
@@ -733,8 +642,6 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 			r4PreparedObserveRow(obs, prefix+"github_read_attempts", key, map[string]any{
 				"at": at.UTC().Format(time.RFC3339Nano), "succeeded": false, "cause": dbCause,
 			})
-			// A later mode's pass rewrites the read's one attempt row before the source catalog is
-			// read, so the stored at is recorded as r4PreparedAwaitCause read it.
 			attempt := map[string]any{"read": string(family), "at": at.UTC().Format(time.RFC3339Nano)}
 			r4PreparedRememberSource(obs, "table:"+prefix+"github_read_attempts["+key+"].at", r4PreparedSource{
 				Value:  attempt["at"],
@@ -771,7 +678,6 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 	hObs := r4PreparedNewObservation(roles.Head.Name)
 	hWritten := collectRole(roles.Head, hObs, modes)
 
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left := bObs
 	if left == nil {
 		left = wObs
@@ -801,8 +707,6 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 	head := r4PreparedWithoutNewlyStoredDiagnostics(t, left, hObs, passes)
 	var wToB r4ComparisonConfig
 	if bObs == nil {
-		// Production mode runs no B: the head is compared with W, as H's contract expects W's
-		// observation.
 		if wObs != nil {
 			wObs = r4PreparedCauseRejectedView(t, wObs, hObs, hWritten, modes)
 		}
@@ -816,11 +720,6 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 	r4PreparedCompareFor(t, h, fmt.Sprintf("cause/%s/%s", family, branch), wObs, bObs, baseline, head, wToB, bToH)
 }
 
-// r4PreparedCauseRejectedView is B's observation as H's contract expects it where the database
-// refused B's write of a mode's last_error and stored H's, made storable before it was written
-// (P10): B's line naming the refused write is left out of that mode's stream, and nothing else
-// changes. Every other mode keeps it, so a refused write H logs too, or one H logs and B does not,
-// still differs.
 func r4PreparedCauseRejectedView(t *testing.T, b, h *r4Observation, hWritten map[r4PreparedCauseBodyMode]bool, modes []r4PreparedCauseBodyMode) *r4Observation {
 	t.Helper()
 	view := *b
@@ -835,10 +734,6 @@ func r4PreparedCauseRejectedView(t *testing.T, b, h *r4Observation, hWritten map
 	return &view
 }
 
-// r4PreparedOtherCausesLineFeeds permits P09 at the cause of each GitHub read other than family
-// that left's /healthz answer name reports holding a lone CR: the stand-in fails every read the
-// stack's start and passes make, not only family's, so another read's stored cause can hold one in
-// the same answer, and H writes it as LF there as in family's.
 func r4PreparedOtherCausesLineFeeds(left r4Observation, answer string, family githubreads.Read) []r4PermittedTransform {
 	body, err := decodeStrictJSON(left.Answers[answer].Body)
 	if err != nil {
@@ -893,8 +788,6 @@ func TestPreparedOtherCausesLineFeedsPermitEachLoneCRCause(t *testing.T) {
 	}
 }
 
-// r4PreparedCauseLastError is the delivery settings' last_error, which the delivery reconcile's
-// failed pass writes, nil for another loop's case or where none is stored.
 func r4PreparedCauseLastError(t *testing.T, s *r4PreparedStack, family githubreads.Read) *string {
 	t.Helper()
 	if family != githubreads.DeliveryReconcile {
@@ -904,14 +797,10 @@ func r4PreparedCauseLastError(t *testing.T, s *r4PreparedStack, family githubrea
 	return lastError
 }
 
-// r4PreparedHeldTryBody is the 502 body the search page's nth try of a pass gets.
 func r4PreparedHeldTryBody(try int) []byte {
 	return []byte(fmt.Sprintf("R4P09HELD%dA\rR4P09HELD%dB", try, try))
 }
 
-// r4PreparedObserveDeliveryPassLog adds to obs, under prefix, the delivery reconcile's lines of the
-// stack's process once its one pass has ended: duty.Exclusive's line for the pass follows every
-// line the pass logs on the process's one output pipe.
 func r4PreparedObserveDeliveryPassLog(t *testing.T, obs *r4Observation, prefix string, s *r4PreparedStack) {
 	t.Helper()
 	r4PreparedPoll(t, s.Role+" the delivery reconcile pass's duty line", r4PreparedWait, func() (string, bool) {
@@ -920,10 +809,6 @@ func r4PreparedObserveDeliveryPassLog(t *testing.T, obs *r4Observation, prefix s
 	r4PreparedObserveCauseLog(obs, prefix, s.Process, githubreads.DeliveryReconcile)
 }
 
-// r4PreparedRunCauseRetry drives the delivery reconcile's merged-pull-request search, whose page
-// read asks again on a 502 within one pass, each try in a held scope of the pass's attempt
-// (delivery/github_pages.go askGitHubPage, githubreads.Hold). The process's interval keeps it to
-// the pass a restart runs at start, so the stand-in's counts are that one pass's reads.
 func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind string) {
 	roles := r4PreparedRolesOf(h)
 	gh := r4PreparedNewReconcileGitHub(t)
@@ -939,10 +824,6 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 		gh.clearOverrides()
 		stack := r4PreparedStartHeldDeliveryStack(t, h, role, gh, "cause-"+kind, "1h")
 		defer stack.stop(t)
-		// The pass the case drives is the third process's, and its lines are the case's: the
-		// first process's pass at start runs only where it takes the reconcile's lease before the
-		// stack does, before r4PreparedStartDeliveryStackDriving stores the settings or after, and
-		// the second's reads from the progress that pass left.
 		clean := r4PreparedRestartReconcile(t, stack, gh)
 		r4PreparedAwaitDeliverySuccess(t, stack, gh)
 		cleanAt, _, _, found := r4PreparedReadDeliveryCause(t, stack)
@@ -1020,8 +901,6 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 	check := func(role string, got outcome, prepare func(string) string) {
 		switch kind {
 		case "held-last-try":
-			// Only the last try's scope is kept, and in it the client's note of the 502 comes
-			// before the step's own wrapping note, so the cause is that note of the third body.
 			want := prepare(r4PreparedLegacyCause("POST " + githubapp.ShownBody(got.target) + ": " + githubapp.StatusText(http.StatusBadGateway, r4PreparedHeldTryBody(3))))
 			if got.cause != want {
 				t.Errorf("%s cause/held-last-try: the cause is not the client's note of the last try (cause %s; want %s)", role, r4PreparedShape(got.cause), r4PreparedShape(want))
@@ -1061,19 +940,12 @@ func r4PreparedRunCauseRetry(t *testing.T, h *identifierRefusalsHarness, kind st
 	r4PreparedCompareWitnessedFor(t, h, "cause/delivery_reconcile/"+kind, wObs, nil, bObs, hObs, wToB, bToH)
 }
 
-// r4PreparedCauseReadPaths is the path of the first GitHub read each loop's pass sends.
 var r4PreparedCauseReadPaths = map[githubreads.Read]string{
 	githubreads.ArchitectureImport: "/repos/acme/r4arch/",
 	githubreads.CIReconcile:        "/repos/" + ciReconcileRepository + "/",
 	githubreads.WebhookRedelivery:  "/app/hook/deliveries",
 }
 
-// r4PreparedRunCauseShutdown stops a process while its loop's pass waits on a GitHub read. Each
-// loop records its attempt on the context the pass was handed, so a pass this process's shutdown
-// cut short records nothing (architecture/ticker.go syncAllLeased, cireconcile/pass.go Pass,
-// redeliver/sweep.go sweepAndReport): the attempt row stays the one an earlier failed pass left,
-// or absent where the cut pass is the first. A ci_reconcile head whose read failed is held back
-// from the next passes, so its cut pass is the first.
 func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, family githubreads.Read) {
 	roles := r4PreparedRolesOf(h)
 	gh := r4PreparedNewCauseGitHub(t, r4PreparedCauseShortLoneCR)
@@ -1089,15 +961,10 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 		})
 		defer stack.stop(t)
 		r4PreparedSeedCauseFamily(t, stack, family)
-		// The process that boots runs no pass: the stack holds the loop's lease but for the pass
-		// each restart gives it to. The failed pass before the cut one, where the case runs one,
-		// and the cut pass each run at the start of a process of their own, and each process's
-		// lines are taken as the next one starts.
 		outgoing := "boot|"
 		var observeCursor func(string)
 		var failedWindow *identifierR4Window
 		if family == githubreads.WebhookRedelivery {
-			// The cursor's restart, with NATS, runs the sweep that fails before the cut one.
 			r4PreparedObserveCauseLog(obs, outgoing, stack.Process, family)
 			observeCursor, failedWindow = r4PreparedSeedRedeliveryCursor(t, obs, stack, cursorAt)
 			outgoing = "failed|"
@@ -1121,9 +988,6 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 		case <-time.After(r4PreparedWait):
 			t.Fatalf("%s cause/%s/shutdown: the pass never sent its read", role.Name, family)
 		}
-		// One loop runs its passes one after another, so with this pass held the row holds what
-		// the passes before it recorded, and the process's lines are all it wrote before the held
-		// read.
 		beforeAt, beforeSucceeded, beforeCause, beforeFound := r4PreparedReadCause(t, stack, string(family))
 		r4PreparedObserveCauseLog(obs, "cut|", stack.Process, family)
 		stack.Process.Terminate(t)
@@ -1160,7 +1024,6 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 		bObs = run(*roles.Base)
 	}
 	hObs := run(roles.Head)
-	// The head is compared with B, or in production mode, which runs no B, with W.
 	left := bObs
 	if left == nil {
 		left = wObs
@@ -1180,10 +1043,6 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 	r4PreparedCompareFor(t, h, "cause/"+string(family)+"/shutdown", wObs, nil, bObs, hObs, wToB, bToH)
 }
 
-// r4PreparedSeedRedeliveryCursor writes the native redelivery cursor and starts the process again
-// with NATS, whose sweep runs at start under the lease the stack gives it (restartForPass). It
-// answers the read of the cursor the case makes after each pass, and the R4 window of that first
-// sweep, opened before the restart.
 func r4PreparedSeedRedeliveryCursor(t *testing.T, obs *r4Observation, stack *r4PreparedStack, at time.Time) (func(string), *identifierR4Window) {
 	t.Helper()
 	if !stack.noNATS {
@@ -1299,7 +1158,6 @@ func TestPreparedFamilyLogsRejectChangedLines(t *testing.T) {
 		return compareR4BToH(*left, *right, cfg)
 	}
 	b := r4PreparedProducerLines(output, r4PreparedArchLogged)
-	// H's lines are B's at other times of the observed window.
 	h := []string{strings.Replace(b[0], stamp(1), stamp(20), 1), strings.Replace(b[1], stamp(13), stamp(21), 1)}
 	if result := compare(observe("B family logs", b), observe("H family logs", h)); !result.Equal {
 		t.Fatalf("the same lines at times inside the observed window did not compare: %v", result.Differences)
@@ -1353,9 +1211,6 @@ func TestPreparedCauseCopiesHoldEachSideToItsStoredCause(t *testing.T) {
 		}
 		return map[string]any{"subject": "notifications.dispatch.project.R4ARCH.architecture.sync_failed", "data": identifierEffectPayload(envelope)}
 	}
-	// observe is one side's observation: the cause it stored, the failed pass's window rows
-	// holding copied and its notification notified, and the next window's image of the source's
-	// row before it, prior. Only a side with notified carries the notification.
 	observe := func(role, stored, copied, prior, notified string) r4Observation {
 		calls := map[string][]map[string]any{}
 		if notified != "" {
@@ -1387,8 +1242,6 @@ func TestPreparedCauseCopiesHoldEachSideToItsStoredCause(t *testing.T) {
 	if result := compare(b, observe("H", hCause, hCause, hCause, "")); !result.Equal {
 		t.Fatalf("each side's copies of its own stored cause did not compare equal: %s", strings.Join(result.Differences, "; "))
 	}
-	// The rehearsal compares under none of the case's permissions: a head holding B's cause
-	// compares, and one holding H's conversion fails as the protection it kept.
 	kept := observe("Rehearsal", bCause, bCause, bCause, "")
 	if result := compareR4Raw(b, kept, config(b, kept)); !result.Equal {
 		t.Errorf("a rehearsal head holding B's cause did not compare raw: %s", strings.Join(result.Differences, "; "))
@@ -1448,8 +1301,6 @@ func TestPreparedPassCopiesHoldEachSideToItsStoredText(t *testing.T) {
 		hCause = target + "R4P09HELD3A\nR4P09HELD3B"
 		other  = target + "R4P09HELD3A R4P09HELD3B"
 	)
-	// observe is one side's observation: the text it stored at table's row key column, and the
-	// window's row of that table holding copied.
 	observe := func(role, table, key, column, stored, copied string) r4Observation {
 		return r4Observation{Role: role, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
 			Tables: map[string][]r4TableRow{table: {{Key: key, Columns: map[string]any{column: stored}}}},
@@ -1484,8 +1335,6 @@ func TestPreparedPassCopiesHoldEachSideToItsStoredText(t *testing.T) {
 		t.Error("B's copy differing from its stored text took the stored text's permission")
 	}
 
-	// A text that prints its pass's times reaches the permission with B's times put for H's by the
-	// window's binding (identifierFragmentBinding).
 	const (
 		bText = "reconcile merged pull requests: search merged PRs for acme/deploy in [2026-12-15T14:07:57Z, 2026-12-15T15:07:59Z]: status 502: A\rB"
 		hText = "reconcile merged pull requests: search merged PRs for acme/deploy in [2026-12-15T14:08:06Z, 2026-12-15T15:08:08Z]: status 502: A\nB"
@@ -1517,7 +1366,6 @@ func TestPreparedPassCopiesHoldEachSideToItsStoredText(t *testing.T) {
 	}
 }
 
-// r4PreparedDiffersAt reports whether result holds a difference at path.
 func r4PreparedDiffersAt(result identifierComparisonResult, path string) bool {
 	for _, difference := range result.Differences {
 		if strings.HasPrefix(difference, path+" ") {
@@ -1546,10 +1394,6 @@ func TestPreparedLastErrorPassCopiesHoldEachWindowCopyToItsSidesStoredText(t *te
 		secondCause     = "answer:window:second: table:github_read_attempts[read=delivery_reconcile].before.cause"
 	)
 	type texts struct{ first, second, firstCause, secondCause string }
-	// observe is one side's observation of a first and a second failed pass, each run in a window of
-	// its own: the texts each stored, the case's rows of them (an attempt row only where attempts is
-	// set), and each window's delivery_settings and attempt rows, override giving the value of the
-	// image named "<answer> <table> <before|after>".
 	observe := func(role string, s texts, attempts bool, override map[string]string) r4Observation {
 		image := func(answer, table, side, value string) string {
 			if v, ok := override[answer+" "+table+" "+side]; ok {
@@ -1585,8 +1429,6 @@ func TestPreparedLastErrorPassCopiesHoldEachWindowCopyToItsSidesStoredText(t *te
 				"window:second": window("window:second", s.first, s.second, s.firstCause, s.secondCause),
 			}}
 	}
-	// compare holds each observed row to the lone-CR rule, as the cases do, and the windows' rows to
-	// copies alone.
 	compare := func(b, h r4Observation, copies []r4TablePermission) identifierComparisonResult {
 		var permitted []r4PermittedTransform
 		for table, rows := range b.Tables {
@@ -1665,8 +1507,6 @@ func TestPreparedSafetyCopiesHoldTheNextWindowsImageToEachSidesReconstruction(t 
 		image       = "answer:" + next + ": table:delivery_settings[singleton=true].before.last_error"
 	)
 	hStored := r4PreparedPreparedLastError(target + "R4P10NUL:A\x00B\rC")
-	// observe is one side's observation: the last_error the sub-case's pass left stored, and the
-	// next window's delivery_settings row, before holding the image it found.
 	observe := func(role, stored, before string) r4Observation {
 		return r4Observation{Role: role, Logs: map[string][]r4LogEntry{}, Probes: map[string]int64{},
 			Tables: map[string][]r4TableRow{prefix + "delivery_settings": {{Key: singleton, Columns: map[string]any{"last_error": stored}}}},

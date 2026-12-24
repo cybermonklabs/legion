@@ -13,12 +13,6 @@ import (
 	"unicode/utf16"
 )
 
-// The entries of the W-to-B list for the settings scope 05bd599272 (#12195) adds at B''' d00d0711:
-// WB-84, WB-87, WB-88, WB-89 and WB-91. Each cite "at B" is a line of d00d0711, each "at W" one of
-// 6cece6d2.
-
-// wtobFxSettingsToken is the personal token the settings writes' rows present, minted with the
-// person scope on W and with person and settings on B (identifierSettingsTokenScopes).
 const wtobFxSettingsToken = "idref-settings"
 
 var (
@@ -26,12 +20,6 @@ var (
 	wtobFxSettingsScopes = []any{"person", "settings"}
 )
 
-// wtobFxCutScopes walks l and r, W's and B's value at one place, in step, and takes scopes out of
-// both copies of each pair of objects pick chooses, once judge holds the pair's scopes to the
-// entry's; an object of one side alone, or a pair pick does not choose, keeps its scopes. JSON held
-// as text, a stored answer's bytes ({raw, json}) or an envelope's payload, is walked as JSON, and
-// where it loses a member both sides' texts are written again from what is left, so the two still
-// compare member for member. It answers both copies and whether it took any.
 func wtobFxCutScopes(l, r any, at string, pick func(l, r map[string]any) bool, judge func(at string, l, r any) error) (any, any, bool, error) {
 	switch rv := r.(type) {
 	case map[string]any:
@@ -133,15 +121,11 @@ func wtobFxCutScopes(l, r any, at string, pick func(l, r map[string]any) bool, j
 	return l, r, false, nil
 }
 
-// wtobFxHoldsScopes reports whether v holds an object pick chooses as both sides' own, walked as
-// wtobFxCutScopes walks it.
 func wtobFxHoldsScopes(v any, pick func(l, r map[string]any) bool) bool {
 	_, _, cut, _ := wtobFxCutScopes(v, v, "$", pick, func(string, any, any) error { return nil })
 	return cut
 }
 
-// wtobFxScopesJudge holds W's scopes at one place to exactly ["person"] and B's to exactly
-// ["person","settings"], naming what at holds for entry.
 func wtobFxScopesJudge(entry, what string) func(at string, l, r any) error {
 	return func(at string, l, r any) error {
 		if wScopes, _ := wtobFxStrings(l); slices.Contains(wScopes, "settings") {
@@ -157,8 +141,6 @@ func wtobFxScopesJudge(entry, what string) func(at string, l, r any) error {
 	}
 }
 
-// wtobFxScopesPath is the path rule that takes the scopes out of each pair pick chooses at its
-// place, held by judge.
 func wtobFxScopesPath(entry, at string, pick func(l, r map[string]any) bool, judge func(at string, l, r any) error) identifierWToBPathRule {
 	return wtobFxPath(entry, at, func(left, right any) (any, any, bool, error) {
 		nl, nr, _, err := wtobFxCutScopes(left, right, at, pick, judge)
@@ -166,13 +148,6 @@ func wtobFxScopesPath(entry, at string, pick func(l, r map[string]any) bool, jud
 	})
 }
 
-// ---- WB-84: B records the settings scope in the act of the settings-route rows' fixture token ----
-
-// wtobWB84Routes are the settings writes B puts behind the settings scope where W puts them behind
-// the person's (api/route_api_v1_projects_{key}_default-assignee+put.go:22,
-// api/route_api_v1_projects_{key}_proven-sessions+delete.go:20,
-// api/route_api_v1_projects_{key}_spec-sources_{owner}_{repo}+delete.go:15 and
-// api/route_api_v2_projects_{key}+patch.go:55,57 at B).
 var wtobWB84Routes = []identifierWToBRouteKey{
 	{Method: http.MethodPut, Pattern: "/api/v1/projects/{key}/default-assignee"},
 	{Method: http.MethodDelete, Pattern: "/api/v1/projects/{key}/proven-sessions"},
@@ -180,8 +155,6 @@ var wtobWB84Routes = []identifierWToBRouteKey{
 	{Method: http.MethodPatch, Pattern: "/api/v2/projects/{key}"},
 }
 
-// wtobWB84Writes reports whether c is one of the settings writes: a PATCH of the project only where
-// its body names default_assignee or sets proven_sessions false (api/v2_projects.go:166-167 at B).
 func wtobWB84Writes(c *identifierWToBCase) bool {
 	if !wtobOnRoutes(c, wtobWB84Routes) {
 		return false
@@ -197,19 +170,12 @@ func wtobWB84Writes(c *identifierWToBCase) bool {
 	return assignee || string(body["proven_sessions"]) == "false"
 }
 
-// wtobWB84Act picks a pair of acts of the fixture token, the act actingPerson records for it with
-// its whole scope set (actingPersonWithCredential, api/server.go:3161-3169 at B, :2405-2413 at W).
 func wtobWB84Act(l, r map[string]any) bool {
 	_, lHas := l["scopes"]
 	_, rHas := r["scopes"]
 	return lHas && rHas && l["token_name"] == wtobFxSettingsToken && r["token_name"] == wtobFxSettingsToken
 }
 
-// wtobWB84Answer takes the scopes out of each act of the fixture token the window records on a
-// settings write, in the answer, a row (an event's actor, a request key's stored answer) or a
-// stream message, once W's are ["person"] and B's ["person","settings"]: B's mint takes the word
-// settings and W's refuses it (tokenWords, api/agent_tokens.go:340 at B, :273 at W). It names each
-// place where B holds such an act.
 func wtobWB84Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !wtobWB84Writes(c) {
 		return nil
@@ -239,25 +205,16 @@ func wtobWB84Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB84Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-91: B lists the settings fixture token with the settings scope ----
-
-// wtobWB91Routes are the token list reads (api/route_api_v1_me_agent-tokens+get.go:11 and
-// api/route_api_v2_me_agent-tokens+get.go:11 at B).
 var wtobWB91Routes = []identifierWToBRouteKey{
 	{Method: http.MethodGet, Pattern: "/api/v1/me/agent-tokens"}, {Method: http.MethodGet, Pattern: "/api/v2/me/agent-tokens"},
 }
 
-// wtobWB91Item picks a pair of token list items of the fixture token (model.AgentToken,
-// model/model.go:476-484 at B): a token carries its prefix.
 func wtobWB91Item(l, r map[string]any) bool {
 	_, lHas := l["scopes"]
 	_, rHas := r["scopes"]
 	return lHas && rHas && l["prefix"] != nil && r["prefix"] != nil && l["name"] == wtobFxSettingsToken && r["name"] == wtobFxSettingsToken
 }
 
-// wtobWB91Answer takes the scopes out of the fixture token's item of a token list read the harness
-// person sent, whose list is the person's own tokens (listAgentTokens, api/agent_tokens.go:86-110 at
-// B), once W's are ["person"] and B's ["person","settings"].
 func wtobWB91Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !wtobOnRoutes(c, wtobWB91Routes) || !slices.Contains([]identifierCredentialKind{credPersonCookie, credPersonalPerson, credPersonalRead, credPersonalSettings}, c.Request.Credential) {
 		return nil
@@ -272,27 +229,14 @@ func wtobWB91Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 
 func wtobWB91Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-87: B takes a settings writer's session from ?session where the credential holds no person scope ----
-
 const (
-	// wtobWB87PersonText is W's refusal of these writes to a credential without the person scope
-	// (refuseMissingScope, api/server.go:1960-1963,1983-2000 at W); a PATCH names its rule in place
-	// of the route (gateV2Authorities, api/authorities_v2.go:127-131 at W).
-	wtobWB87PersonText = "this request's credential does not hold the person scope, which this route requires"
-	// wtobFxActorKindText is bearerSessionActor's refusal of a bearer that names no session
-	// (api/server.go:2556-2558 at B, :1864-1866 at W).
-	wtobFxActorKindText = "bearer callers require actor.kind session"
-	// wtobFxActorMismatchText is bearerSessionActor's refusal of a body actor that names another
-	// writer than the session the credential proved (api/server.go:2511-2554 at B).
+	wtobWB87PersonText      = "this request's credential does not hold the person scope, which this route requires"
+	wtobFxActorKindText     = "bearer callers require actor.kind session"
 	wtobFxActorMismatchText = "this request's credential acts for a session of its own, and its actor names another writer; GET /api/v1/whoami names the credential's session"
 )
 
-// wtobFxPersonChallenge is the challenge a refusal of the person scope carries
-// (insufficientScopeChallenge, api/server.go at W and B).
 var wtobFxPersonChallenge = []string{`Bearer error="insufficient_scope", scope="person"`}
 
-// wtobWB87Refused reports whether W refused c 403 OAUTH_SCOPE_REQUIRED for the person scope: the
-// callers WB-87 names, which hold no person scope.
 func wtobWB87Refused(c *identifierWToBCase) bool {
 	if c.W.Status != http.StatusForbidden || identifierWToBAnswerCode(c.W) != "OAUTH_SCOPE_REQUIRED" {
 		return false
@@ -305,8 +249,6 @@ func wtobWB87Refused(c *identifierWToBCase) bool {
 	return text == wtobWB87PersonText
 }
 
-// wtobWB87BodyActor is the writer a PATCH's body actor names, nil where none: settingsWriter keeps a
-// body actor that names a writer, and only PATCH hands it one (api/server.go:3190-3202 at B).
 func wtobWB87BodyActor(c *identifierWToBCase) map[string]any {
 	if c.Request.Pattern != "/api/v2/projects/{key}" {
 		return nil
@@ -320,13 +262,6 @@ func wtobWB87BodyActor(c *identifierWToBCase) map[string]any {
 	return body.Actor
 }
 
-// wtobWB87Writer is B's writer of a settings write c's credential, holding no person scope, sent,
-// or B's refusal: (a) a credential that proves no session writes as the session the PATCH's body
-// actor names, its id as sent, else as the trimmed ?session, with the token's owner, no act and no
-// Proven mark, and is 400 ACTOR_KIND where neither names one; (b) a credential that proves a session
-// writes as that session where ?session is empty or names it and no body actor names another
-// writer, and is 403 ACTOR_SESSION_MISMATCH otherwise (settingsWriter and bearerSessionActor,
-// api/server.go:2511-2572,3190-3202 at B).
 func wtobWB87Writer(c *identifierWToBCase, b *identifierRequestEffectDelta) (map[string]any, int, func(any) error, error) {
 	named := wtobAbsentSession(c)
 	actor := wtobWB87BodyActor(c)
@@ -366,7 +301,6 @@ func wtobWB87Writer(c *identifierWToBCase, b *identifierRequestEffectDelta) (map
 	return writer, 0, nil, nil
 }
 
-// wtobFxNamedToken is B's window's row of the harness person's personal token name.
 func wtobFxNamedToken(b *identifierRequestEffectDelta, name string) (identifierWindowToken, bool) {
 	i := slices.IndexFunc(b.Tokens, func(t identifierWindowToken) bool { return t.Name == name && t.Owner == wtobFxPersonLogin })
 	if i < 0 {
@@ -375,11 +309,6 @@ func wtobFxNamedToken(b *identifierRequestEffectDelta, name string) (identifierW
 	return b.Tokens[i], true
 }
 
-// wtobWB87Answer holds a settings write W refused 403 for the person scope (wtobWB87Refused) and B
-// answered as its writer rule gives (wtobWB87Writer): W's window changes no row; a refusal of B's
-// changes none either; a B write records the writer at each events row it appends, as its actor and
-// with no act or Proven mark where the credential proves no session. B's rows, calls and request key
-// are then taken out of B's side, and the two answers' bodies and statuses set aside.
 func wtobWB87Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !wtobWB84Writes(c) || !wtobWB87Refused(c) {
 		return nil
@@ -444,15 +373,10 @@ func wtobWB87Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB87Authentication are the rows and calls of the authentication both builds make of a broker
-// token before either answers, its DPoP proof and its introspection, which stay compared side to
-// side.
 var wtobWB87Authentication = map[string]bool{"dpop_proofs": true, "broker-introspection": true}
 
-// wtobFxCallProbes are the counters each call log's calls move (identifierRequestEffectDelta.Probes).
 var wtobFxCallProbes = map[string][]string{"nats": {"nats_stream_head"}, "listener": {"listener_requests"}}
 
-// wtobFxTakeRows takes rows of table, by their keys, out of B's side.
 func wtobFxTakeRows(entry, source, table string, rows []r4TableRow) identifierWToBTakeOut {
 	keys := make([]string, len(rows))
 	for i, row := range rows {
@@ -461,7 +385,6 @@ func wtobFxTakeRows(entry, source, table string, rows []r4TableRow) identifierWT
 	return identifierWToBTakeOut{Entry: entry, Source: source, Side: 1, Table: table, Rows: keys}
 }
 
-// wtobFxIndexes is 0 to n-1.
 func wtobFxIndexes(n int) []int {
 	out := make([]int, n)
 	for i := range out {
@@ -470,8 +393,6 @@ func wtobFxIndexes(n int) []int {
 	return out
 }
 
-// wtobWB87Rule sets W's 403 for the person scope beside B's answer, held by judge: W's body exactly
-// the refusal, with its challenge.
 func wtobWB87Rule(c *identifierWToBCase, judge func(any) error) identifierCompatibilityRule {
 	rule := wtobRule("WB-87")
 	rule.AllowStatusChange = &struct{ LeftStatus, RightStatus int }{LeftStatus: c.W.Status, RightStatus: c.B.Status}
@@ -492,38 +413,23 @@ func wtobWB87Rule(c *identifierWToBCase, judge func(any) error) identifierCompat
 
 func wtobWB87Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-88: the new-issue setting writes W does not mount ----
-
-// wtobWB88Routes are the new-issue setting writes, each one row mounted at both versions
-// (api/route_api_v2_settings_new-issue+put.go:11 and api/route_api_v2_settings_new-issue+delete.go:7
-// at B), which W's router answers 404.
 var wtobWB88Routes = []identifierWToBRouteKey{
 	{Method: http.MethodPut, Pattern: "/api/v1/settings/new-issue"}, {Method: http.MethodPut, Pattern: "/api/v2/settings/new-issue"},
 	{Method: http.MethodDelete, Pattern: "/api/v1/settings/new-issue"}, {Method: http.MethodDelete, Pattern: "/api/v2/settings/new-issue"},
 }
 
 const (
-	// wtobFxSettingsScopeText is B's refusal of a settings write to a credential without the
-	// settings scope (gateRouteScopes, api/server.go:2680-2700 at B).
 	wtobFxSettingsScopeText = "this request's credential does not hold the settings scope, which this route requires"
-	// The PUT's refusals of its body (putNewIssueSettings, api/new_issue_settings.go:131-146 at B).
-	wtobWB88RequiredText = "label and session are required; send an empty string to clear either"
-	wtobWB88LabelText    = "label must be a label an issue may carry, or empty for none"
-	wtobWB88SessionText  = "session must be a session id, or empty for no conversation"
-	// wtobWB88LabelMax is the most UTF-16 units an issue label holds (contracts.IssueLabelMax at B).
-	wtobWB88LabelMax = 40
+	wtobWB88RequiredText    = "label and session are required; send an empty string to clear either"
+	wtobWB88LabelText       = "label must be a label an issue may carry, or empty for none"
+	wtobWB88SessionText     = "session must be a session id, or empty for no conversation"
+	wtobWB88LabelMax        = 40
 )
 
-// wtobWB88Session is a session id as a session route names one (sessionRoutePattern,
-// model/model.go:5302 at B).
 var wtobWB88Session = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
-// wtobFxSettingsChallenge is the challenge B's refusal of the settings scope carries.
 var wtobFxSettingsChallenge = []string{`Bearer error="insufficient_scope", scope="settings"`}
 
-// wtobWB88Put is what B's PUT answers its body: the trimmed label and session it stores, or the
-// refusal's code and text (newIssueSettingsFrom and putNewIssueSettings,
-// api/new_issue_settings.go:23-34,127-172 at B).
 func wtobWB88Put(body []byte) (label, session, code, text string) {
 	var members map[string]json.RawMessage
 	if json.Unmarshal(body, &members) != nil {
@@ -547,13 +453,6 @@ func wtobWB88Put(body []byte) (label, session, code, text string) {
 	return label, session, "", ""
 }
 
-// wtobWB88Answer holds a new-issue setting write to W's router 404 (wtobAbsentW) and B to the answer
-// the entry states for its credential and body: a credential without settings 403
-// OAUTH_SCOPE_REQUIRED; a personal token that names no session actor 400 ACTOR_KIND; a PUT's body
-// refusal 400; any other PUT 200 with the trimmed label and session, stored on the one
-// new_issue_settings row with updated_by the writer (wtobAbsentWriter) and updated_at inside B's
-// window; any other DELETE 204, deleting the row where there was one. A refusal changes no row. The
-// row and B's request key are taken out of B's side.
 func wtobWB88Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !wtobOnRoutes(c, wtobWB88Routes) {
 		return nil
@@ -666,8 +565,6 @@ func wtobWB88Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobFxEmpty204 permits B's empty 204 beside W's JSON answer: no body, so no trailing LF, and no
-// Content-Type.
 func wtobFxEmpty204(entry string, rule *identifierCompatibilityRule) {
 	rule.AllowCanonicalEnvelope = true
 	rule.WireCheck = func(_, right identifierObservedAnswer, _ *identifierComparisonResult) error {
@@ -679,11 +576,6 @@ func wtobFxEmpty204(entry string, rule *identifierCompatibilityRule) {
 	rule.HeaderChecks["Content-Type"] = wtobHeader(entry, "Content-Type", wtobJSONLine, nil)
 }
 
-// wtobFxTakeKeyRow takes out, for entry, the new request_keys row of a keyed write whose stored
-// status and response are B's answer, and permits the answer's echo of the key: the scope gate
-// refuses ahead of the keyed layer, so only an answer of the handler's has a row (gateRouteScopes,
-// api/server.go:2665-2700 at B). The stored headers are not held: a write whose answer no
-// recipients writer frames stores the handler's own.
 func wtobFxTakeKeyRow(entry string, c *identifierWToBCase, b *identifierRequestEffectDelta, out *identifierWToBRules) error {
 	key := c.Request.IdempotencyKey
 	if key == "" {
@@ -715,9 +607,6 @@ func wtobFxTakeKeyRow(entry string, c *identifierWToBCase, b *identifierRequestE
 	return nil
 }
 
-// wtobAbsentWriter is the writer B records for a write a personal token sent, which proves no
-// session: the session the body's actor names, its id as sent, with its origin and the token's
-// owner (bearerSessionActor, api/server.go:2556-2572 at B).
 func wtobAbsentWriter(c *identifierWToBCase, b *identifierRequestEffectDelta) (map[string]any, error) {
 	token, ok := wtobFxNamedToken(b, wtobFxSettingsToken)
 	if !ok {
@@ -736,34 +625,19 @@ func wtobAbsentWriter(c *identifierWToBCase, b *identifierRequestEffectDelta) (m
 
 func wtobWB88Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-89: B takes the session of a bearer's legion-daemon removal from its body ----
-
-// wtobWB89Routes are the daemon setting's removal, one row mounted at both versions
-// (api/route_api_v2_projects_{key}_legion_daemon+delete.go:9,20 at B).
 var wtobWB89Routes = []identifierWToBRouteKey{
 	{Method: http.MethodDelete, Pattern: "/api/v1/projects/{key}/legion/daemon"}, {Method: http.MethodDelete, Pattern: "/api/v2/projects/{key}/legion/daemon"},
 }
 
-// wtobWB89Tables are the tables B's removal writes for its project: the setting's row it deletes,
-// and the cursor settingWritten resets with its parts (legion.DeleteSettings and settingWritten,
-// legion/store.go:241-275 at B; resetCursor, legion/cursor.go:722-733).
 var wtobWB89Tables = []string{"legion_settings", "legion_event_cursors", "legion_event_parts"}
 
-// wtobWB89NoDaemonText is B's 404 for a project that names no daemon (api/settings_legion.go:116-119
-// at B).
 const wtobWB89NoDaemonText = "this project has no Legion daemon configured"
 
-// wtobWB89Applies reports whether c is a removal WB-89 names: the fixture token, which proves no
-// session, with a body whose actor is a session with a non-blank id.
 func wtobWB89Applies(c *identifierWToBCase) bool {
 	return wtobOnRoutes(c, wtobWB89Routes) && c.Request.Credential == credPersonalSettings && identifierWToBBodyActorKind(c.Request.Body) == "session" &&
 		strings.TrimSpace(identifierWToBBodyActorID(c.Request.Body)) != ""
 }
 
-// wtobWB89Answer holds W's removal to its 400 ACTOR_KIND, W reading no body actor
-// (api/settings_legion.go:115 at W), and B's to 204 with B's window deleting the path's project's
-// legion_settings row and writing that project's cursor rows alone, or 404 where the project names
-// no daemon, with no row; B's rows are taken out of B's side.
 func wtobWB89Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if !wtobWB89Applies(c) {
 		return nil
@@ -833,10 +707,6 @@ func wtobWB89Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB89Observation takes status, caller and caller_kind out of both access lines of a removal
-// WB-89 names, once B's names the body's actor.id as its caller with caller_kind session
-// (api/server.go:2556-2560 at B) and W's names no session, since W refuses before
-// bearerSessionActor notes one (api/server.go:1864-1868 at W).
 func wtobWB89Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {
 		name, isAccess := strings.CutPrefix(stream, "access/")

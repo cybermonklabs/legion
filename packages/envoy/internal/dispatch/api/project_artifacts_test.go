@@ -181,8 +181,6 @@ func TestProjectUploadRejectsUnknownProjectAndPrimary(t *testing.T) {
 	}
 }
 
-// The project list omits the primary spec, but its secondary document still names the whole
-// approval request and keeps every version in the v1 response.
 func TestTheProjectArtifactListKeepsASecondaryDocumentsApproval(t *testing.T) {
 	t.Parallel()
 	world, _ := newAsOfThreadWorld(t, "ACME")

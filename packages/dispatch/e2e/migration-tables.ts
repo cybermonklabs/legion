@@ -13,8 +13,6 @@ const dollarTag = new RegExp(`^\\$(?:[${identifierStartChars}][${identifierPartC
 const sqlTokens = new RegExp(`"(?:[^"]|"")*"|[${identifierPartChars}$]+|[^\\s]`, "g");
 const baselineMarker = "-- pgmigrate:baseline";
 
-// isBaseline reads the first line as internal/pgmigrate's IsBaselineText does, without a trailing
-// carriage return.
 function isBaseline(sql: string): boolean {
   const newline = sql.indexOf("\n");
   const firstLine = newline === -1 ? sql : sql.slice(0, newline);
@@ -139,8 +137,6 @@ export function scanMigrationTableCreators(
     if (!entry.isFile() || match === null) continue;
     const version = BigInt(match[1]);
     const sql = readFileSync(join(directory, entry.name), "utf8");
-    // A baseline creates again every table of the files it covers, which stay in the set with their
-    // versions, and runs only on an empty database, which records each of those versions with it.
     if (isBaseline(sql)) continue;
     const tables = createdTablesInSql(sql);
     for (const table of tables) {
@@ -177,8 +173,6 @@ export function recordedMigrationRegclassSql(
   }
   const required = `ARRAY[${alwaysRequired.join(", ")}]::regclass[]`;
   if (byMigration.length === 0) return required;
-  // PostgreSQL may evaluate a regclass cast before a WHERE filter. CASE prevents evaluating it
-  // for an absent, unrecorded table. Removing NULLs keeps <> ALL from hiding uncovered tables.
   return `(${required} || array_remove(ARRAY(
     SELECT CASE
       WHEN to_regclass(entry.table_name) IS NOT NULL

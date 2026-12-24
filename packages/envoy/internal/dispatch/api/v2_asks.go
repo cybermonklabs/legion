@@ -57,6 +57,7 @@ func askOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 var (
 	followerSessionBlankRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionBlank, Code: apicode.FollowerInput}
+	followerSessionTokenRefusal   = apicode.Refusal{Condition: apicode.FollowerSessionNotToken, Code: apicode.FollowerInput}
 	followOfAnotherSessionRefusal = apicode.Refusal{Condition: apicode.FollowOfAnotherSession, Code: apicode.FollowerForbidden}
 )
 
@@ -714,11 +715,6 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 	written.write(w, r, http.StatusOK)
 }
 
-// unchangedAnswerActSession refuses a lone-CR body actor.id on an ask answer or decline that
-// changes nothing, whatever session the credential proved: that path never compared the body's
-// session with the credential's, so it refuses no other session. It goes through
-// actSessionFromBody, with the act's proven session left out, so the body actor's one read stays
-// where every person-scope route reads it. ok is false once it has written the refusal.
 func unchangedAnswerActSession(w http.ResponseWriter, r *http.Request, actor model.Actor, supplied *model.Actor) bool {
 	if actor.Act == nil {
 		return true
@@ -852,7 +848,7 @@ func (s *server) changeAskFollowerV2(
 	if !s.requireAskV2(w, r, askID) {
 		return false
 	}
-	sessionID, ok := followerPathSession(w, r)
+	sessionID, ok := followerPathSession(w, r, follow)
 	if !ok {
 		return false
 	}

@@ -14,15 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// A search hit's snippet keeps the text ts_headline's parser read as a tag, for a document hit as
-// for a comment hit, inside a code span and outside one, with the match still marked. The parser
-// reads `<img src=x>` and `<b>`/`</b>` as tags and everything from `<!--` to `-->` as one comment,
-// the code spans' backticks and the words between them included, and ts_headline writes each tag
-// as one space: for zqspec it answers "zqspec   stays here, with ` ` as code, and ` bold"
-// (measured on PostgreSQL 18.7 with headlineOptions). Read alone, that headline lost every tag;
-// the snippet is cut from the stored text, so it holds each one as the body wrote it, and the
-// snippet tree reads the same text, the ones inside code spans as code. How the tree draws the tag
-// outside code is the display's (an HTML node today), so the reading takes its markup either way.
 func TestSearchSnippetsKeepTagTextInACommentAndADocument(t *testing.T) {
 	t.Parallel()
 	const (
@@ -105,15 +96,6 @@ func readSnippetTree(t *testing.T, tree json.RawMessage) snippetReading {
 	return reading
 }
 
-// Every shape PostgreSQL's default text-search parser reads as a tag is set back into the
-// snippet as its source wrote it, and every shape it reads as no tag is the source's text already.
-// Each row's source is "zqai <shape> kept", whose headline the database cuts exactly as the
-// search does; ts_debug says whether the parser read a tag in that source, and the row holds that
-// premise, so a parser that reads a shape otherwise fails the row by name. A tag row's headline
-// stands nowhere in its source (ts_headline wrote the tag as a space, or dropped it whole where it
-// is too long for the server, pmdoc's headlineTagMaxBytes), and a row that is no tag's stands in it
-// verbatim. The source is under SearchSnippetWords words, so the snippet is the whole source with
-// the match marked.
 func TestSearchSnippetKeepsEveryTagShapeTheParserReads(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -174,13 +156,6 @@ func TestSearchSnippetKeepsEveryTagShapeTheParserReads(t *testing.T) {
 	}
 }
 
-// A match inside a block of HTML is marked in a document hit's snippet tree as in its snippet.
-// For zqai in the <details> body below ts_headline writes each tag as a space, and SearchSnippet
-// sets the tags back, so the snippet is the whole body, which the display read draws as one html
-// node; the tree marks the word only because the highlight walk cuts that node's value around it,
-// the web drawing an html node as its text. The headline is the database's, cut as the search
-// cuts it, and the row is a search row of a document hit (searchRowShape), so the scan reads it
-// as a search answers it.
 func TestSearchScanMarksAMatchInsideABlockOfHTMLTags(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -217,9 +192,6 @@ func TestSearchScanMarksAMatchInsideABlockOfHTMLTags(t *testing.T) {
 	}
 }
 
-// A stored U+E000 or U+E001 inside a hit's window beside a tag is no match sentinel on the search
-// route: the statement picks a free private-use pair for that row, so both snippet and snippet_tree
-// keep the tag as written, keep the stored character intact, and mark only the match.
 func TestSearchSnippetsKeepTagsBesideStoredSentinels(t *testing.T) {
 	t.Parallel()
 	tail := strings.Repeat(" word", 25)
@@ -277,13 +249,6 @@ func TestSearchSnippetsKeepTagsBesideStoredSentinels(t *testing.T) {
 	}
 }
 
-// The search statement picks from eight pairs, U+E000 and U+E001 to U+E00E and U+E00F
-// (searchSentinelLateralSQL). A window that holds a character of the first seven pairs is read
-// with the eighth, so its tag stands as written. A window that holds a character of every pair is
-// cut with the first pair and read alone: its tag is a space, and a stored U+E000 the headline
-// holds reads as a mark. In the last row those characters stand in the window more than 40 words
-// before the match, outside the headline, so only scanSearchRows' empty source reads it alone:
-// set back into a source that holds its sentinels, the cut would keep the tag.
 func TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

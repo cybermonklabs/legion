@@ -8,16 +8,10 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// Record is ctx carrying a copy of the client x/oauth2 and go-oidc send their requests with - the
-// one ctx carries (oauth2.HTTPClient), else http.DefaultClient - wrapped as Client wraps it.
 func Record(ctx context.Context, answered *Recorder) context.Context {
 	return context.WithValue(ctx, oauth2.HTTPClient, Client(oauth2.NewClient(ctx, nil), answered))
 }
 
-// Client is a copy of base (nil is http.DefaultClient), timeout and all, with its transport wrapped
-// so answered records what became of each request it carries, for a library that takes its client
-// as an option rather than from ctx. A reader whose library error drops an answer's status, or
-// quotes its body, reads the answer from answered instead.
 func Client(base *http.Client, answered *Recorder) *http.Client {
 	if base == nil {
 		base = http.DefaultClient
@@ -31,15 +25,6 @@ func Client(base *http.Client, answered *Recorder) *http.Client {
 	return &wrapped
 }
 
-// Recorder is a transport that records what became of the last request it carried: the host it
-// went to (Host); the answer's status, or 0 where the request got no answer (Status), so a
-// redirect whose target fails is not read as the redirect; and the answer's body, which records
-// how a read of it failed (ReadErr), so an answer the client could not read whole is not read as
-// one it read, and keeps what was read of an answer that is no 2xx (Answer). It keeps nothing of a
-// 2xx answer's body, a token answer holding a person's tokens among them, so no copy of a
-// successful answer stays in memory. It records the status of every answer its transport returns,
-// whatever the error beside it. One call at a time uses it: it is built for one call, whose
-// requests and body reads run in the caller's goroutine.
 type Recorder struct {
 	Host   string
 	Status int
@@ -58,8 +43,6 @@ func (r *Recorder) RoundTrip(request *http.Request) (*http.Response, error) {
 	return response, err
 }
 
-// ReadErr is the first error other than io.EOF a read of the last answer's body ended in, and nil
-// where that body read whole, or so far, or there was no answer.
 func (r *Recorder) ReadErr() error {
 	if r.body == nil {
 		return nil
@@ -67,9 +50,6 @@ func (r *Recorder) ReadErr() error {
 	return r.body.err
 }
 
-// Answer is what was read of the last answer's body, at most answerKept bytes, and nil for a 2xx
-// answer, whose body a Recorder does not keep. It is the server's text, for a reader that prints a
-// registered code alone (internal/redact, Answered).
 func (r *Recorder) Answer() []byte {
 	if r.body == nil {
 		return nil

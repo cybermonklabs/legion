@@ -10,10 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// TestTheShortAnswerOfNoAnswerToAnEmptySeedIsAccepted: where the seeding search found nothing,
-// an answer that says Dispatch holds no answer and draws no block is the one answer the card can
-// give, so the run accepts it at once, with one model call, and the reader is shown it whole once
-// its reply ends.
 func TestTheShortAnswerOfNoAnswerToAnEmptySeedIsAccepted(t *testing.T) {
 	const words = "Dispatch holds no answer to that question."
 	model := goingtest.NewModel(t, goingtest.Reply{Final: &goingtest.Final{Answer: words}, Chunk: 5})
@@ -39,11 +35,6 @@ func TestTheShortAnswerOfNoAnswerToAnEmptySeedIsAccepted(t *testing.T) {
 	}
 }
 
-// TestTheShortAnswerOfNoAnswerIsAskedForTheClosestItems: where the seeding search found items, an
-// answer that says Dispatch holds no answer is asked for once more, to link the items that come
-// closest and say in a few words what each holds that bears on the question (noAnswerBesideItems);
-// the reply to that ask stands. An answer that opens with the no-answer words was withheld, so the
-// reader is shown the reply the run accepts alone.
 func TestTheShortAnswerOfNoAnswerIsAskedForTheClosestItems(t *testing.T) {
 	t.Parallel()
 	const closest = "Nothing names the owner, but the auth route's spec says who reviews it."
@@ -85,13 +76,6 @@ func runCheckRow(t *testing.T, row checkRow) {
 	}
 }
 
-// TestTheShortAnswerOfWhatDispatchLacksIsAskedToLeaveItOut: the card's call made its one search
-// and no read, so nothing it found shows that Dispatch lacks something. An answer that says it
-// does - a sentence whose subject is Dispatch and whose verb is a denied hold or have, other than
-// the no-answer words - is asked for once more, to leave that claim out (noneWithoutRead), and
-// the reply to that ask stands. One that says what the blocks between issues decide is asked to
-// say the question needs the full answer instead (noLinkRead). "Dispatch's roster holds no rows"
-// is no such claim, nor is the no-answer sentence.
 func TestTheShortAnswerOfWhatDispatchLacksIsAskedToLeaveItOut(t *testing.T) {
 	t.Parallel()
 	const (
@@ -117,13 +101,6 @@ func TestTheShortAnswerOfWhatDispatchLacksIsAskedToLeaveItOut(t *testing.T) {
 	}
 }
 
-// TestTheShortAnswerToAChartQuestionGivesNoNumberItsWordsDoNot: to words that name a chart, a table
-// or a kind of block that draws counts, every number the card gives is one the words write on
-// their own - a number inside an issue key, a date or a time among them, is none - since nothing
-// the card's run found returned a count, and no block is drawn beside it. A reply that writes
-// another number is asked to leave it out and name no chart (countsWithoutRead); one that names a
-// chart, a graph, a plot or a table is asked to name none (chartWithoutRead). The reply to that ask
-// stands where the rules pass it, and is replaced by the server's own sentence where they do not.
 func TestTheShortAnswerToAChartQuestionGivesNoNumberItsWordsDoNot(t *testing.T) {
 	t.Parallel()
 	const (
@@ -150,10 +127,6 @@ func TestTheShortAnswerToAChartQuestionGivesNoNumberItsWordsDoNot(t *testing.T) 
 	}
 }
 
-// TestACountAHitCarriesStands: a number one of the seed's items carries is backed by that item, as
-// a number the words write is: to words that name a chart, a reply that gives the open-children
-// count an issue hit's fields carry stands at once, and one that gives a count no item carries is
-// still asked to leave it out (countsWithoutRead).
 func TestACountAHitCarriesStands(t *testing.T) {
 	t.Parallel()
 	const words = "Chart how many open children DEMO-40 has."
@@ -194,12 +167,6 @@ func TestACountAHitCarriesStands(t *testing.T) {
 	}
 }
 
-// TestAReferenceIsNoNumberOfTheAnswer: the call names each hit by a reference number, and the check
-// reads each reference in a link's target as its hit, so the number is never one of the answer's
-// own (answerNumbers): to words that ask how many, a reply that links hit 3 by its reference and
-// gives the count hit 3 carries stands with no ask again, and reaches the reader with hit 3 as its
-// item. Read before its references are mapped, the reply would be refused for the 3
-// (countsWithoutRead) (INFRA-1588 plan v43).
 func TestAReferenceIsNoNumberOfTheAnswer(t *testing.T) {
 	t.Parallel()
 	const words = "How many open issues does DEMO-40 have as children?"
@@ -230,11 +197,6 @@ func TestAReferenceIsNoNumberOfTheAnswer(t *testing.T) {
 	}
 }
 
-// TestTheShortAnswerToAQuestionOfLinksIsAskedForTheClosestItems: no item the card's run found holds
-// the blocks and blocked_by links between issues, so an answer to words that ask about them that
-// says what they decide is asked for once more, to link the items that come closest instead
-// (noLinkRead), and one that says Dispatch holds no answer is asked the same way
-// (noAnswerBesideItems); that reply stands. An answer of the closest items passes.
 func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheClosestItems(t *testing.T) {
 	t.Parallel()
 	const (
@@ -255,13 +217,6 @@ func TestTheShortAnswerToAQuestionOfLinksIsAskedForTheClosestItems(t *testing.T)
 	}
 }
 
-// TestTheShortAnswerReplacesAStreamedAnswerTheCheckRefused: a reply is held to every rule whether
-// or not some of its answer has streamed. To words that name a chart, an answer that writes a
-// number no item gave after other words streams, and the run sends one replace frame before the
-// model is asked again; the reader is then shown the answer of the reply the run accepts alone,
-// from its first word, and the end counts its words alone. An answer that opens with the
-// no-answer words is withheld, so the check refuses a reply none of whose words streamed, and no
-// replace frame is sent.
 func TestTheShortAnswerReplacesAStreamedAnswerTheCheckRefused(t *testing.T) {
 	t.Parallel()
 	const (

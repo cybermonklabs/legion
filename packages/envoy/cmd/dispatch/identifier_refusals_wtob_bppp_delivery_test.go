@@ -13,34 +13,17 @@ import (
 	"strings"
 )
 
-// The entries of the W-to-B list for the delivery intents 8c455a1c7d (#10316) adds at B'''
-// d00d0711. Each cite "at B" is a line of d00d0711, each "at W" one of 6cece6d2.
-
-// ---- WB-80: B commits a delivery intent for each delivery attempt ----
-
-// wtobWB80RelayColumns are the delivery_intents columns B's relay writes after the commit: its
-// claim (intentClaimMirrorSQL, api/relay_intent.go:447-463 at B), its retry (recordIntentRetry,
-// :420-445) and its settle (settleIntentSQL, :303-310).
 var wtobWB80RelayColumns = []string{"claimed_at", "first_tried_at", "attempt_count", "last_error", "next_attempt_at", "state", "settled_at", "receipt_event_id"}
 
-// wtobWB80Receipts is, by post kind, the receipt event the relay's settle appends for an attempt
-// (settleRelayIntent, api/relay_intent.go:196-282 at B).
 var wtobWB80Receipts = map[string]string{"comment": "comment.delivery", "message": "message.delivery", "broadcast": "message.delivery"}
 
-// wtobWB80Retries are the Retry routes, whose intent names the post's first event
-// (api/comment_delivery.go:684-694 and loadMessageFirstEvent, api/delivery_intents.go:177-194 at B).
 var wtobWB80Retries = []identifierWToBRouteKey{
 	{http.MethodPost, "/api/v1/comments/{id}/deliveries"}, {http.MethodPost, "/api/v2/comments/{id}/deliveries"},
 	{http.MethodPost, "/api/v1/messages/{id}/deliveries"}, {http.MethodPost, "/api/v2/messages/{id}/deliveries"},
 }
 
-// wtobWB80IntentPrefix begins the outbox destination of a pending attempt-1 intent
-// (intentSubjectPrefix, outbox/intents.go:26-29 at B).
 const wtobWB80IntentPrefix = "intent:"
 
-// wtobWB80Settled is the state the relay settles an intent to from its attempt's state
-// (attemptStateToIntentState and intentStateForOutcome, api/relay_intent.go:312-334 at B): the
-// attempt's own where the relay names it, failed otherwise.
 func wtobWB80Settled(attempt string) string {
 	switch attempt {
 	case "sent", "queued", "kept", "refused":
@@ -49,8 +32,6 @@ func wtobWB80Settled(attempt string) string {
 	return "failed"
 }
 
-// wtobWB80Addressee is a target without its session: or role: prefix (intentAddressee,
-// api/delivery_intents.go:30-35 at B).
 func wtobWB80Addressee(target string) string {
 	if role, ok := strings.CutPrefix(target, "role:"); ok {
 		return role
@@ -58,12 +39,10 @@ func wtobWB80Addressee(target string) string {
 	return strings.TrimPrefix(target, "session:")
 }
 
-// wtobWB80Same reports whether two column values are one value, null apart from every other.
 func wtobWB80Same(a, b any) bool {
 	return (a == nil) == (b == nil) && wtobFxText(a) == wtobFxText(b)
 }
 
-// wtobWB80Holds reports whether image holds each column of match.
 func wtobWB80Holds(image, match map[string]any) bool {
 	for column, value := range match {
 		if !wtobWB80Same(image[column], value) {
@@ -73,8 +52,6 @@ func wtobWB80Holds(image, match map[string]any) bool {
 	return true
 }
 
-// wtobWB80Find is the after image of the first row of table B's window wrote, then of B's after
-// snapshot, that holds match; nil where neither holds one.
 func wtobWB80Find(c *identifierWToBCase, b *identifierRequestEffectDelta, table string, match map[string]any) map[string]any {
 	for _, row := range b.Tables[table] {
 		if image := wtobFxImage(row, "after"); image != nil && wtobWB80Holds(image, match) {
@@ -90,7 +67,6 @@ func wtobWB80Find(c *identifierWToBCase, b *identifierRequestEffectDelta, table 
 	return nil
 }
 
-// wtobWB80Names reports whether v holds the text id anywhere.
 func wtobWB80Names(v any, id string) bool {
 	switch x := v.(type) {
 	case string:
@@ -103,9 +79,6 @@ func wtobWB80Names(v any, id string) bool {
 	return false
 }
 
-// wtobWB80Owner is the event owner key of a post (commentEventOwnerKey and messageEventOwnerKey,
-// api/delivery_intents.go:45-58 at B; Owner.LockKey, store/ownerlock.go:81 at B): its issue, else
-// its document, else, for a message, the addressee's agent and, for a comment, none.
 func wtobWB80Owner(post map[string]any, kind, addressee string) string {
 	switch {
 	case wtobFxText(post["issue_key"]) != "":
@@ -118,11 +91,6 @@ func wtobWB80Owner(post map[string]any, kind, addressee string) string {
 	return "agent:" + addressee
 }
 
-// wtobWB80Predict is what B writes in the columns of an intent row its window added that the relay
-// does not, predicted from its attempt row, its post's row and the window's events, and the
-// attempt row: a comment's mention (queueMentionIntents, api/delivery_intents.go:78-97 at B), a
-// message's or a broadcast copy's send (api/messages.go:487-498, api/broadcasts.go:370-381 at B),
-// or a Retry's (api/comment_delivery.go:684-694, api/message_delivery.go:96-128 at B).
 func wtobWB80Predict(c *identifierWToBCase, b *identifierRequestEffectDelta, intent map[string]any, retry bool) (map[string]any, map[string]any, error) {
 	postID, attempt := wtobFxText(intent["post_id"]), intent["attempt"]
 	var att map[string]any
@@ -196,10 +164,6 @@ func wtobWB80Predict(c *identifierWToBCase, b *identifierRequestEffectDelta, int
 	return want, att, nil
 }
 
-// wtobWB80Added holds an intent row B's window added to the attempt it settles and the window's
-// write: each column predicted, never copied from the row; its claim the attempt's while pending;
-// its settled state the attempt's as the relay maps it; its receipt the window's receipt event of
-// that post.
 func wtobWB80Added(c *identifierWToBCase, b *identifierRequestEffectDelta, row r4TableRow, retry bool) (string, error) {
 	intent := wtobFxImage(row, "after")
 	want, att, err := wtobWB80Predict(c, b, intent, retry)
@@ -253,12 +217,6 @@ func wtobWB80Added(c *identifierWToBCase, b *identifierRequestEffectDelta, row r
 	return wtobFxText(intent["id"]), nil
 }
 
-// wtobWB80Answer permits, where the window writes a delivery, the delivery_intents rows B's window
-// adds, one for each attempt row it adds, and the relay's changes of the case's earlier rows, and
-// takes them out of B's side once held to the window's write; it takes each intent:<id>
-// destination of an event that names a row of that event out of B's events row, before WB-10a's
-// rule reads the member. W has no such table (store/migrations/20261222210717_delivery_intents.up.sql
-// at B).
 func wtobWB80Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
@@ -318,10 +276,6 @@ func wtobWB80Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB80Destinations is the path rule of an events row's image that takes out of B's
-// published_destinations each intent:<id> subject whose row names that event (intents, by row id),
-// as the outbox appends a pending attempt-1 intent its batch reached (outbox/publisher.go:1515-1529,
-// 1146-1151 at B). Any other intent: subject, and one on W, fails.
 func wtobWB80Destinations(intents map[string]string) func(left, right any) (any, any, bool, error) {
 	return func(left, right any) (any, any, bool, error) {
 		l, _ := left.(map[string]any)
@@ -359,7 +313,6 @@ func wtobWB80Destinations(intents map[string]string) func(left, right any) (any,
 	}
 }
 
-// wtobFxAnys is texts as a JSON array value.
 func wtobFxAnys(texts []string) []any {
 	out := make([]any, len(texts))
 	for i, s := range texts {
@@ -370,9 +323,6 @@ func wtobFxAnys(texts []string) []any {
 
 func wtobWB80Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-82: B commits a comment's mentions unresolved, and its relay resolves them after the answer ----
-
-// wtobWB82Path is a member path in a JSON value: member names and array indexes.
 type wtobWB82Path []any
 
 func (p wtobWB82Path) String() string {
@@ -389,7 +339,6 @@ func (p wtobWB82Path) String() string {
 	return b.String()
 }
 
-// at is the value at p in v, and whether v holds one there.
 func (p wtobWB82Path) at(v any) (any, bool) {
 	for _, s := range p {
 		switch x := s.(type) {
@@ -412,7 +361,6 @@ func (p wtobWB82Path) at(v any) (any, bool) {
 	return v, true
 }
 
-// put sets the member at p in v, whose parent v holds, to value, or deletes it.
 func (p wtobWB82Path) put(v, value any, del bool) {
 	parent, _ := p[:len(p)-1].at(v)
 	m, _ := parent.(map[string]any)
@@ -425,7 +373,6 @@ func (p wtobWB82Path) put(v, value any, del bool) {
 	}
 }
 
-// span is where the value at p lies in raw, a JSON text.
 func (p wtobWB82Path) span(raw []byte) (int, int, error) {
 	start, end := identifierJSONSkipSpace(raw, 0), len(bytes.TrimRight(raw, " \t\r\n"))
 	for _, s := range p {
@@ -460,8 +407,6 @@ func (p wtobWB82Path) span(raw []byte) (int, int, error) {
 	return start, end, nil
 }
 
-// wtobWB82Align is l and r, decoded JSON values, with each member of paths B's copy holds set to
-// W's where both hold it, and taken out of the one copy that holds it otherwise.
 func wtobWB82Align(l, r any, paths []wtobWB82Path) (any, any) {
 	lOut, rOut := wtobFxClone(l), wtobFxClone(r)
 	for _, p := range paths {
@@ -479,7 +424,6 @@ func wtobWB82Align(l, r any, paths []wtobWB82Path) (any, any) {
 	return lOut, rOut
 }
 
-// wtobWB82AlignText is wtobWB82Align on two JSON texts, every other byte as it was.
 func wtobWB82AlignText(lRaw, rRaw []byte, paths []wtobWB82Path) ([]byte, []byte, error) {
 	l, lErr := decodeStrictJSON(lRaw)
 	r, rErr := decodeStrictJSON(rRaw)
@@ -511,9 +455,6 @@ func wtobWB82AlignText(lRaw, rRaw []byte, paths []wtobWB82Path) ([]byte, []byte,
 	return lRaw, rRaw, nil
 }
 
-// wtobWB82Session is the session a mention of target carries at B: a session: target's id, none
-// for a role: target (mentionForTarget, api/delivery_intents.go:37-43; model.MentionSession,
-// model/model.go:3923-3931 at B).
 func wtobWB82Session(target string) any {
 	if id, ok := strings.CutPrefix(target, "session:"); ok && id != "" {
 		return id
@@ -521,19 +462,12 @@ func wtobWB82Session(target string) any {
 	return nil
 }
 
-// wtobWB82Comment is what WB-82 reads of a comment write's case: its mention targets, as B's window
-// added their comment_mentions rows, the after image of each attempt B's window holds, by target
-// and attempt, and the sessions the relay may pin: each mention's own session and the holder the
-// case seeded for a role.
 type wtobWB82Comment struct {
 	targets  []string
 	attempts map[string]map[string]any
 	pins     map[string]bool
 }
 
-// wtobWB82Paths are the members WB-82 lets differ in a comment object, an answer or a stored
-// answer: each mention's session and each attempt's state, session and resolve error; or in an
-// event's payload: each mention's session and the route suppression.
 func wtobWB82Paths(v any, prefix wtobWB82Path, payload bool) []wtobWB82Path {
 	var out []wtobWB82Path
 	at := func(rest ...any) wtobWB82Path { return slices.Concat(prefix, wtobWB82Path(rest)) }
@@ -553,12 +487,6 @@ func wtobWB82Paths(v any, prefix wtobWB82Path, payload bool) []wtobWB82Path {
 	return out
 }
 
-// check holds B's comment object, an answer, a stored answer or an event's payload, to what B
-// commits: each mention's session predicted from its target; each answered attempt pending with
-// no session or resolve error, or those the relay pinned, as B's window's after image holds them,
-// a pinned session being the mention's own or the seeded holder; the route suppression only of a
-// mention's target, with that mention's session (routeSuppression, api/comment_create.go:415-426 at
-// B).
 func (cm wtobWB82Comment) check(obj map[string]any, payload bool) error {
 	mentions, _ := obj["mentions"].([]any)
 	sessions := map[string]any{}
@@ -602,8 +530,6 @@ func (cm wtobWB82Comment) check(obj map[string]any, payload bool) error {
 	return nil
 }
 
-// wtobWB82Lookups is each listener lookup of d's window, by the target it reads: GET
-// /v1/roles/<role> and GET /v1/registry/<session> (envoy/client.go:903,1065 at B).
 func wtobWB82Lookups(d *identifierRequestEffectDelta) map[int]string {
 	out := map[int]string{}
 	for i, call := range d.Calls["listener"] {
@@ -620,14 +546,6 @@ func wtobWB82Lookups(d *identifierRequestEffectDelta) map[int]string {
 	return out
 }
 
-// wtobWB82Answer holds a comment create or edit that names a mention to what B commits before its
-// relay resolves the mention (resolveCommentDeliveries and queueMentionAttempt,
-// api/comment_create.go:434-454,779-786 and api/delivery_intents.go:60-76 at B): its answer, its key
-// row's stored answer, its comment.created or comment.edited payload and its comment_mentions rows
-// carry each mention's session as its target names it and each attempt as committed, or as the
-// relay pinned it, and those members are then W's. W's listener lookups of the mention targets and
-// B's relay's pair as one set, and W's lookup of the owner's route, which B does not make, is taken
-// out of W's side.
 func wtobWB82Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	w, b, ok := wtobFxObserved(c)
 	if !ok {
@@ -756,7 +674,6 @@ func wtobWB82Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB82Stored is a stored answer, {raw, json}, holding raw.
 func wtobWB82Stored(stored map[string]any, raw []byte) map[string]any {
 	out := maps.Clone(stored)
 	out["raw"] = identifierRawJSONBytes(raw)
@@ -764,12 +681,6 @@ func wtobWB82Stored(stored map[string]any, raw []byte) map[string]any {
 	return out
 }
 
-// wtobWB82PairLookups pairs W's listener lookups of the mention targets with B's relay's, as one set of
-// the same kinds and targets in any order, since B's relay makes them after the commit, among the
-// answer's interest reads (commentRelay.prepare, api/relay_comment_intent.go:126-138 at B), and sets
-// the paired lookups aside from the log's comparison by place; W's one lookup of another target,
-// the owner's route (api/comment_create.go:736-738 at W), which B makes none of, goes with them.
-// Any other lookup on B is an error.
 func wtobWB82PairLookups(w, b *identifierRequestEffectDelta, targets []string, out *identifierWToBRules) error {
 	wLookups, bLookups := wtobWB82Lookups(w), wtobWB82Lookups(b)
 	var wTargets, bTargets, route []string
@@ -805,27 +716,15 @@ func wtobWB82PairLookups(w, b *identifierRequestEffectDelta, targets []string, o
 
 func wtobWB82Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-83: B relays each delivery from its outbox after the write commits ----
-
-// wtobWB83Answered are the routes whose answer carries the attempt as the relay left it after one
-// second's wait (awaitRelayOutcome, api/delivery_intent_wait.go:14,70-107 at B): a message create
-// (api/messages.go:523-535 at B) and a Retry (api/message_delivery.go:81-88 and
-// api/comment_delivery.go:655-662 at B).
 var wtobWB83Answered = append([]identifierWToBRouteKey{
 	{http.MethodPost, "/api/v1/issues/{key}/messages"}, {http.MethodPost, "/api/v2/issues/{key}/messages"},
 	{http.MethodPost, "/api/v1/agents/{session_id}/messages"}, {http.MethodPost, "/api/v2/agents/{session_id}/messages"},
 }, wtobWB80Retries...)
 
-// wtobWB83SendPaths are the listener routes a delivery is posted to (sendRoute and publishRoute,
-// envoy/client.go:1141-1146 at B).
 var wtobWB83SendPaths = []string{"/v1/messages/send", "/v1/messages/publish"}
 
-// wtobWB83Publish are the events columns the outbox's batch writes as it publishes the event or
-// backs it off (outbox/publisher.go:1146-1169 at B).
 var wtobWB83Publish = []string{"published_at", "publish_error", "attempt_count", "next_attempt_at"}
 
-// wtobWB83Attempt is attempt n of an answer's body, a message's deliveries or a Retry's attempt
-// itself; nil where the body carries none.
 func wtobWB83Attempt(body any, n int64) map[string]any {
 	obj, _ := body.(map[string]any)
 	attempts := []any{obj}
@@ -840,10 +739,6 @@ func wtobWB83Attempt(body any, n int64) map[string]any {
 	return nil
 }
 
-// wtobWB83Sends is the index of each listener send d's window made of post's delivery to addressee
-// under key (the intent's dedupe_id, api/relay_message_intent.go:137 and
-// api/relay_comment_intent.go:167 at B). A send of the post under another key, or under key to
-// another addressee, is an error.
 func wtobWB83Sends(d *identifierRequestEffectDelta, post, key, addressee string) ([]int, error) {
 	var sends []int
 	for i, call := range d.Calls["listener"] {
@@ -870,15 +765,6 @@ func wtobWB83Sends(d *identifierRequestEffectDelta, post, key, addressee string)
 	return sends, nil
 }
 
-// wtobWB83Answer holds a delivery the case's inputs make B retry, or hold past the relay's bound
-// (the planned attempt's state pending, identifierWToBFixture.AttemptPlans), to B's relay: B
-// answers the attempt pending with no error and no receipt among write_recipients.event_ids; after
-// the window the attempt is pending and claimed, its intent's attempt_count is B's sends of it less
-// one with last_error set once it retried, and its event unpublished, with the batch's back-off
-// once it retried. Each of B's sends of it carries the intent's dedupe_id, and the sends one side
-// made beyond the other's are taken out. The answer's state and error, the attempt row's state,
-// claimed_at and error, and the event's publish columns are then W's. A delivery the inputs settle
-// at once must not be pending on B.
 func wtobWB83Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	plan := c.Fixture.AttemptPlans[c.Answer]
 	w, b, ok := wtobFxObserved(c)
@@ -917,8 +803,6 @@ func wtobWB83Answer(c *identifierWToBCase, out *identifierWToBRules) error {
 	return nil
 }
 
-// wtobWB83PendingAnswer holds B's answer to attempt n pending with no error and no receipt event of
-// the window among its write_recipients.event_ids, and gives W's answer B's state and error there.
 func wtobWB83PendingAnswer(c *identifierWToBCase, b *identifierRequestEffectDelta, n int64, attempt map[string]any, out *identifierWToBRules) error {
 	switch {
 	case attempt == nil:
@@ -949,9 +833,6 @@ func wtobWB83PendingAnswer(c *identifierWToBCase, b *identifierRequestEffectDelt
 	return nil
 }
 
-// wtobWB83Relayed holds the pending intent's attempt row, its sends and its event after B's window
-// to the relay's retry (recordIntentRetry, api/relay_intent.go:420-445 at B; the batch's back-off,
-// outbox/intents_relay.go:25-71 and outbox/publisher.go:1146-1169 at B).
 func wtobWB83Relayed(w, b *identifierRequestEffectDelta, intent map[string]any, out *identifierWToBRules) error {
 	post, n := wtobFxText(intent["post_id"]), wtobFxText(intent["attempt"])
 	table, match := "message_deliveries", map[string]any{"message_id": post, "attempt": intent["attempt"]}
@@ -1035,21 +916,12 @@ func wtobWB83Relayed(w, b *identifierRequestEffectDelta, intent map[string]any, 
 
 func wtobWB83Observation(*identifierWToBObservationCase, *identifierWToBRules) error { return nil }
 
-// ---- WB-90: B writes no API held-delivery warning and serves no held-send gauges ----
-
-// wtobWB90HeldWarning is the WARN W's API mention sender logs for a send it holds behind an earlier
-// event of the comment's owner (warnHeld, api/comment_mention_held.go:20-25 at W); B has no site of
-// it.
 const wtobWB90HeldWarning = "dispatch: a comment mention's send waits behind an earlier event of its owner"
 
-// wtobWB90Gauges are W's two gauges of those held sends, each with no label (registerHeldGauges,
-// api/comment_mention_held.go:76-90 at W), which B does not register.
 var wtobWB90Gauges = []string{"envoy_dispatch_mention_sends_held", "envoy_dispatch_mention_send_held_oldest_seconds"}
 
 func wtobWB90Answer(*identifierWToBCase, *identifierWToBRules) error { return nil }
 
-// wtobWB90Comments is the id of each record W's answers of the observation created, the case's own
-// comment among them.
 func wtobWB90Comments(c *identifierWToBObservationCase) map[string]bool {
 	out := map[string]bool{}
 	for _, name := range slices.Sorted(maps.Keys(c.W.Answers)) {
@@ -1062,10 +934,6 @@ func wtobWB90Comments(c *identifierWToBObservationCase) map[string]bool {
 	return out
 }
 
-// wtobWB90Observation takes out of W's copy each line of W's API held-delivery warning, which must
-// name the case's own comment, where B's stream holds none, and W's samples of the two held-send
-// gauges, each once with no label at a whole number of 0 or more, where B's scrape holds neither.
-// The outbox's own line and gauges stay compared.
 func wtobWB90Observation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	comments := wtobWB90Comments(c)
 	for _, stream := range sortedMapKeys(c.W.Logs, c.B.Logs) {

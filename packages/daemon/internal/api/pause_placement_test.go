@@ -85,12 +85,6 @@ func pauseRefusalServed(t *testing.T, recorder *httptest.ResponseRecorder, targe
 	return keysOf(t, encoded)
 }
 
-// A held wake's resume carries `pause`, the key pauseContract added to the release records, which
-// the reader of a plugin below that contract does not name. placedByPod places the records'
-// caller by its pod, so a pod whose plugin is the contract before is served the resume without
-// the key, while a pod at the contract and a caller stating this daemon's contract are served the
-// pause that held the wake. Were placedByPod to answer false for the records, the route would
-// serve every caller that states no contract this daemon's own body, the key with it.
 func TestTheReleaseRecordsPlaceACallerThatStatesNoContractByItsPod(t *testing.T) {
 	t.Parallel()
 	h := newPauseHarness(t, pauseCapable())
@@ -161,13 +155,6 @@ func TestTheReleaseRecordsPlaceACallerThatStatesNoContractByItsPod(t *testing.T)
 	}
 }
 
-// A pause refused for the daemon's configuration (here the idle release turned off, on the
-// kubernetes runtime whose callers are pods) names the setting in `setting`, a key
-// pauseContract added to a refusal. placedByPod places the caller of a PauseFailure by its pod,
-// so the controller's plugin in a pod below that contract is served the plain Failure, its `code`
-// and `error` alone, while a pod at the contract and a caller stating this daemon's contract are
-// served the setting. Were placedByPod to answer false for it, the writer would serve every
-// caller that states no contract the setting.
 func TestAPauseUnavailableRefusalPlacesACallerThatStatesNoContractByItsPod(t *testing.T) {
 	t.Parallel()
 	offIdle := pauseCapable()

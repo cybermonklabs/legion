@@ -23,6 +23,7 @@ import {
 import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { agentMessagesQuery, inboxQuery } from "../../api/queries";
+import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -156,7 +157,9 @@ function refreshAfter(
   const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
   const keys: QueryKey[] = [];
   if (owner.kind === "session") {
-    keys.push(agentMessagesQuery(owner.sessionId).queryKey);
+    const conversation = agentMessagesQuery(owner.sessionId).queryKey;
+    if (!inInbox) return invalidateWaitingForPaused(client, conversation);
+    keys.push(conversation);
   } else {
     const comments = commentListKey(owner);
     if (request.edit === undefined) {
@@ -752,7 +755,7 @@ export class HeldSends {
       .run({
         detail: {
           draft: { ask: request.ask, draft: visibleDraft },
-          focus: inboxThreadSentBy(mutationKey) === undefined ? undefined : focus,
+          focus,
           mutationKey: sendName(mutationKey),
           request,
           restored: retry?.restored,
@@ -764,6 +767,7 @@ export class HeldSends {
         label: SEND_KIND_WORDS[sendKind(request)].label,
         made: SEND_KIND_WORDS[sendKind(request)].made,
         presentation: "composer",
+        press: focus,
         takesPlaceOf,
         target:
           owner.kind === "session" && request.edit === undefined
@@ -936,7 +940,9 @@ export function useHeldSendOutcomes(listener: (outcome: HeldSendOutcome) => void
 
 export function useSessionSendLandings(
   sessionId: string,
-  listener: ((send: HeldSend, answer: MessageWithTrees | null) => void) | undefined
+  listener:
+    | ((send: HeldSend, answer: MessageWithTrees | null, readBack?: Promise<void>) => void)
+    | undefined
 ): void {
   const store = useHeldSends();
   const latest = useRef(listener);
@@ -951,7 +957,11 @@ export function useSessionSendLandings(
           isSessionSend(request) &&
           request.owner.sessionId === sessionId
         ) {
-          latest.current?.(send, (outcome.answer ?? null) as MessageWithTrees | null);
+          latest.current?.(
+            send,
+            (outcome.answer ?? null) as MessageWithTrees | null,
+            outcome.readBack
+          );
         }
       }),
     [sessionId, store]

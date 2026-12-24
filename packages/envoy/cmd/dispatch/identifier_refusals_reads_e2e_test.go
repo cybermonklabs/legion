@@ -82,10 +82,6 @@ var actRowReadMounts = []actRowReadMount{
 	{"/api/v2/settings/credential-broker", nil},
 }
 
-// actRowReadUnnamedAnswers is, by pattern, a read's answer to a token whose ?session names no other
-// session, where that answer is no 200: the members reads answer an administrator's own sign-in
-// alone (requireAdmin, api/members.go:18-33 at d00d0711), and the seeded run proposed no plan
-// (getGoingPlan, api/going_plan_adapter.go:96-108).
 var actRowReadUnnamedAnswers = map[string]struct {
 	status int
 	code   string
@@ -95,9 +91,6 @@ var actRowReadUnnamedAnswers = map[string]struct {
 	"/api/v2/going-runs/{id}/plan": {http.StatusNotFound, "GOING_PLAN_NOT_FOUND"},
 }
 
-// actRowSeedStoppedGoingRun is a run of the person's that is stopped already, so a read of its
-// event stream ends with the run's last frame (streamGoingRunEvents, api/going_run_stream.go:315)
-// rather than at its five-minute idle bound.
 func actRowSeedStoppedGoingRun(t *testing.T, env *identifierCaseEnv) string {
 	t.Helper()
 	id := actRowSeedGoingRun(t, env)
@@ -129,9 +122,6 @@ func init() {
 			}
 		}
 	}
-	// The legacy reader rows, which label-filter and unchanged-readers read on the migrated
-	// database, are seeded on the top-level test by a seeder of their own with the GitHub App: their
-	// delivery settings write checks the deploy repository through it (PUT /api/v1/settings/delivery).
 	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "actRow-legacy-readers", App: true, Seed: actRowSeedLegacyReaders})
 	registerIdentifierFamily(identifierFamilyHook{
 		Name: identifierReadsFamily, Modes: []string{idRefModeComplete, idRefModeProduction}, Implemented: true, NeedsUpgradedDB: true,
@@ -254,17 +244,11 @@ func actRowBuildRead(t *testing.T, env *identifierCaseEnv, entry identifierInven
 	path = actRowAppendQueryParam(path, "session", session)
 	req := identifierBuiltRequest{Method: entry.Method, Path: path, SideTokens: tokens}
 	if entry.Method == http.MethodHead {
-		// A HEAD reads its own as_of and sends none of it: only that value's encoding reaches the
-		// HEAD, through its Content-Length.
 		req.HeadVolatileTimestamps = sortedMapKeys(identifierMappedClockPaths(http.MethodHead, path), nil)
 	}
 	return req
 }
 
-// actRowReadCapture is one stack's clean and CR read of entry's form. requests, sent and effects
-// are, in the order of actRowReadLabels, each read's request as the stack built it, as the stack
-// sent it and the request effects its capture collected, which a comparison of two builds takes
-// beside the answer (compared); the comparison of one stack's clean and CR reads takes none of them.
 type actRowReadCapture struct {
 	entry    identifierInventoryEntry
 	form     string
@@ -275,11 +259,8 @@ type actRowReadCapture struct {
 	effects  [2]*identifierRequestEffectDelta
 }
 
-// actRowReadLabels names a read form's two reads, clean first (actRowReadKey).
 var actRowReadLabels = [2]string{"clean", "cr"}
 
-// compared is read i of c, as actRowReadLabels orders them, as a comparison of two builds takes it:
-// its answer with the request the stack sent and the request effects its capture collected.
 func (c actRowReadCapture) compared(i int) identifierObservedAnswer {
 	obs := c.clean
 	if i == 1 {
@@ -289,9 +270,6 @@ func (c actRowReadCapture) compared(i int) identifierObservedAnswer {
 	return obs
 }
 
-// The only form names no session, so on every route it reaches the token's own-session answer,
-// not the other-session branch. It runs for that branch only where W does not mount the route,
-// since there B's answer to it is the whole baseline H must keep.
 func actRowReadCRForms(entry identifierInventoryEntry) []string {
 	if strings.HasSuffix(entry.Branch, "broker-other-session") && entry.warningBuildMode() != "absent" {
 		return []string{"leading", "interior", "trailing"}
@@ -299,8 +277,6 @@ func actRowReadCRForms(entry identifierInventoryEntry) []string {
 	return []string{"leading", "interior", "trailing", "only"}
 }
 
-// actRowReadKey names one of a read form's two requests, label "clean" or "cr", alike on every
-// build: its User-Agent, and the key its exchange hook keeps the person's pins under.
 func actRowReadKey(label string, entry identifierInventoryEntry, form string) string {
 	return "actrow-read-" + label + "-" + entry.ID + "-" + form
 }
@@ -341,17 +317,11 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 		clean.ExchangeHook = identifierExchangeHook{Key: clean.UserAgent, Read: hook.Read}
 		dirty.ExchangeHook = identifierExchangeHook{Key: dirty.UserAgent, Read: hook.Read}
 	}
-	// Each read takes a request capture of its own inside the window, so its rows, probes and calls
-	// are compared across builds; the window's own snapshots hold the stack's rows unchanged across
-	// both reads.
 	clean.inventoryEffects, dirty.inventoryEffects = &identifierRequestEffectDelta{}, &identifierRequestEffectDelta{}
 	if tables := identifierWToBCaptureTables(entry); len(tables) > 0 {
 		clean.ReadTables, dirty.ReadTables = tables, tables
 	}
 	stack.openWindow(t, stack.Role+" before read "+entry.ID)
-	// A read that lists the caller's tokens answers its own credential's last_used_at, which the read
-	// stamps once a minute has passed since the last stamp; a stamp falling due between the clean and
-	// the CR read, or their paired GETs, would differ between them and from the other stack.
 	famKeyedSettleTokenUse(t, stack.Role+" before read "+entry.ID, stack, famKeyedBuiltAuthorization(stack, clean), []string{"agent_tokens"})
 	before := captureEffectSnapshot(t, context.Background(), stack.Pool, nil, nil)
 	cleanAnswer, _, cleanWindow, _, cleanClocks := stack.sendBuiltWitnessed(t, clean)
@@ -416,17 +386,10 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 	return capture
 }
 
-// actRowReadStacks are the stacks the reads family reads on: W, B in complete mode alone, and the
-// head role.
 type actRowReadStacks struct {
 	warning, base, head *identifierRoleStack
 }
 
-// actRowStartReadStacks starts W, B and head stacks, each on a database of its own, that only the
-// reads family writes to. A read that lists every row its person or the deployment holds (agent
-// tokens, project default assignees) answers whatever each earlier family wrote there, and the
-// families write different rows to the stacks they share; here each side holds only what the reads
-// builders seed, in one order.
 func actRowStartReadStacks(t *testing.T, h *identifierRefusalsHarness) actRowReadStacks {
 	t.Helper()
 	start := func(input identifierRoleInput) *identifierRoleStack {
@@ -442,17 +405,10 @@ func actRowStartReadStacks(t *testing.T, h *identifierRefusalsHarness) actRowRea
 	return stacks
 }
 
-// actRowIsReadEntry reports whether the reads family reads entry on its own stacks, as a read unit
-// of its own (identifierUnitRead). The row-6 label reads run in label-filter, under the family's own
-// unit.
 func actRowIsReadEntry(entry identifierInventoryEntry) bool {
 	return entry.Row == 2 && entry.Class == entryClassReads
 }
 
-// actRowRunReads reads each form of each read entry the run holds on W where W mounts the route,
-// on B in complete mode and on the head role, and compares each of the form's two reads W with B,
-// and B with H; production mode, which runs no B, compares W's with P's (actRowCompareReads). The
-// readers outside those entries run where the run holds the family's own unit.
 func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
 	t.Helper()
 	stacks := actRowStartReadStacks(t, h)
@@ -501,10 +457,6 @@ func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
 	}
 }
 
-// actRowCachedBrokerAnswerControl is the must-fail control of identifierFreshBrokerAnswer on a live
-// stack: two captures present one fresh broker token with no wait between them, as every read
-// would were its token not its own, and the check must pass the first window and name the second,
-// which Dispatch answers from the cache entry the first filled.
 func actRowCachedBrokerAnswerControl(t *testing.T, stack *identifierRoleStack) {
 	t.Helper()
 	token := stack.Rig.freshBrokerPersonToken("cached-answer-control-" + stack.Role)
@@ -554,13 +506,6 @@ func actRowCachedBrokerAnswerControl(t *testing.T, stack *identifierRoleStack) {
 	t.Logf("the check names the second window: %v", err)
 }
 
-// actRowCompareReads compares left's read i of its capture's entry and form (actRowReadLabels) with
-// right's, each with its request effects, in mode: B-to-H under no compatibility rule, and W with B,
-// or W with P in production mode, under the compatibility list's entries for the case
-// (identifierWarningComparison). Its binder binds the read's fixtures, the person's pins and token
-// rows each side's exchange hook read, and the values each answer names to each side's own rows.
-// A difference fails the case; in collect mode a comparison with W is recorded alone
-// (identifierWarningComparisonFailure).
 func actRowCompareReads(t *testing.T, h *identifierRefusalsHarness, mode identifierComparisonMode, i int, left, right *identifierRoleStack, lCap, rCap actRowReadCapture) {
 	t.Helper()
 	entry, form, label := rCap.entry, rCap.form, actRowReadLabels[i]

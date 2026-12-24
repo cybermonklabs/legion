@@ -45,9 +45,6 @@ func agentThread(t *testing.T, handler http.Handler, delivery, body, reply strin
 	return root, decodeBody[model.Message](t, replied)
 }
 
-// A Reply row carries everything the Inbox draws beside the reply itself: the issue's priority,
-// the thread's project, the caller's read mark, how many writes they have not read, the document
-// mark an anchored root carries, and that the row is unread.
 func TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -88,8 +85,6 @@ func TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor(t *testing.T) {
 	}
 }
 
-// A message thread's unread count reaches every reply, however deep: the walk follows in_reply_to
-// down, as the user_threads trigger walks it up.
 func TestInboxRowsCountEveryUnreadMessageInAThread(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -112,7 +107,6 @@ func TestInboxRowsCountEveryUnreadMessageInAThread(t *testing.T) {
 	}
 }
 
-// kind=agent lists answered direct messages regardless of whether the session took them as a turn.
 func TestInboxRowsListDirectAgentThreadsIncludingAcceptedSend(t *testing.T) {
 	t.Parallel()
 	handler, _, accepted, acceptedReply, _ := directConversationFrom(t, "alice")
@@ -173,9 +167,6 @@ func TestInboxRowsListDirectAgentThreadsIncludingAcceptedSend(t *testing.T) {
 	}
 }
 
-// An Agent row's subject and its reply's first line are cut where no reference crosses the cut,
-// as a Reply row's are (refs.FirstLine): a key or an address the 160-rune bound falls inside is
-// left out whole, rather than shown as `CORE-12`, a working link to another issue.
 func TestInboxAgentRowCutsNoReferenceInHalf(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _, _ := directConversationFrom(t, "alice")
@@ -192,7 +183,6 @@ func TestInboxAgentRowCutsNoReferenceInHalf(t *testing.T) {
 	}
 }
 
-// The Agents page and Inbox both count an accepted Send's unread reply.
 func TestAgentStateStillCountsAnAcceptedSendsUnreadReply(t *testing.T) {
 	t.Parallel()
 	handler, _, root, reply, _ := directConversationFrom(t, "alice")
@@ -210,7 +200,6 @@ func TestAgentStateStillCountsAnAcceptedSendsUnreadReply(t *testing.T) {
 	}
 }
 
-// kind=reply,agent is one list in one order, newest reply first, and total counts both kinds.
 func TestInboxRowsMergeReplyAndAgentRowsNewestFirst(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _, _ := directConversationFrom(t, "alice")
@@ -238,8 +227,6 @@ func TestInboxRowsMergeReplyAndAgentRowsNewestFirst(t *testing.T) {
 	}
 }
 
-// state=inbox lists a thread the caller has read, drawn as read, of either kind - a thread stays in
-// the Inbox until it is dismissed - while state=unread lists neither.
 func TestInboxRowsUnderStateInboxListReadThreads(t *testing.T) {
 	t.Parallel()
 	handler, _, _, _, _ := directConversationFrom(t, "alice")
@@ -277,12 +264,6 @@ func TestInboxRowsUnderStateInboxListReadThreads(t *testing.T) {
 	}
 }
 
-// The de-dupe is exactly the row the Inbox already shows in Waiting on you: an open ask that
-// waits on the caller, which is three steps resolved as it is read (askedOfPersonExpression) -
-// the explicit recipient, its issue's assignee, then its project's default assignee. An
-// open ask that waits on somebody else is nobody else's row of the caller's, so it is a Reply
-// row: one on another person's issue, and - since TEST defaults to bob below - one on an issue
-// nobody holds and one on a project document, which has no issue at all.
 func TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -343,8 +324,6 @@ func TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers(t *testing.T) {
 	}
 }
 
-// as_of is the database time of the snapshot the rows were read in, so it is at or after every
-// row's newest reply and no row the answer holds was written after it.
 func TestInboxRowsAnswerWithTheSnapshotsOwnTime(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _, _ := directConversationFrom(t, "alice")
@@ -368,8 +347,6 @@ func TestInboxRowsAnswerWithTheSnapshotsOwnTime(t *testing.T) {
 	}
 }
 
-// An absent limit answers every row, where the page read 50 before, and names that in total; a
-// limit the caller gives still pages.
 func TestInboxRowsWithNoLimitAnswerEveryThread(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -405,7 +382,6 @@ func TestInboxRowsWithNoLimitAnswerEveryThread(t *testing.T) {
 	}
 }
 
-// What the read refuses, each before it opens its transaction.
 func TestInboxRowsRefuseAKindStateOrPageTheyCannotRead(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

@@ -40,12 +40,6 @@ func requireStoredTreeIn(t *testing.T, database *store.Store, mode pmdoc.Display
 	}
 }
 
-// Every non-document write of a stored text stores that text's display tree, through the store the
-// one request that wrote it hands the server's background work (storeTreesDetached): a comment,
-// its edit, a message, an ask with its options, an ask's edit, an answer, a resolution's reason
-// and a review's reason. Each is driven through the routes a client calls, so what the row is
-// compared with is what the write stored. A document version's markdown is stored by its first
-// display read instead (TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead).
 // If this test fails because it is brittle, delete it.
 func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 	t.Parallel()
@@ -166,9 +160,6 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 	})
 }
 
-// A document write stores no display tree: the issue's first spec, a named version written over
-// it and an upload each commit their markdown alone. The first read that asks for display trees
-// answers the tree it builds from that markdown and stores it, so later reads take the stored row.
 func TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -202,8 +193,6 @@ func TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead(t *testing.T) {
 	})
 }
 
-// A broadcast is one text however many recipients it reaches: every copy holds the body the send
-// was made with, and one row holds its tree.
 func TestABroadcastStoresTheOneTreeOfItsBody(t *testing.T) {
 	t.Parallel()
 	const body = "Status, please: the **deploy** is held."
@@ -229,13 +218,6 @@ func TestABroadcastStoresTheOneTreeOfItsBody(t *testing.T) {
 	}
 }
 
-// The publish path stores the tree of every text an event's payload carries, under the keys a
-// reader reads them by (eventDisplayTrees): an edit's previous question and its option labels
-// have no row of their own, and a reader of the ask's history is shown them.
-//
-// It calls the publish path's store rather than a route, because a route's own store writes the
-// same rows: this is the reading of the payload, and the shape it answers for is the shape a read
-// of that event answers.
 // If this test fails because it is brittle, delete it.
 func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 	t.Parallel()
@@ -272,9 +254,6 @@ func TestThePublishPathStoresTheTreesOfAnEventsPayloadTexts(t *testing.T) {
 	}
 }
 
-// A write whose tree cannot be stored still succeeds: the store runs after the commit, and a
-// failure is logged and changes no answer. The table is dropped, which is every failure the store
-// can meet - a refused statement - as a caller sees it.
 func TestAWriteWhoseTreeCannotBeStoredStillSucceeds(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -294,13 +273,6 @@ func TestAWriteWhoseTreeCannotBeStoredStillSucceeds(t *testing.T) {
 	requireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "0.body", "0.body_tree")
 }
 
-// A write hands the store of its display trees to the server's background work and answers
-// without waiting for it (storeTreesDetached), so a read of what it wrote answers the same bytes
-// before the tree is stored as after, and carries the tree the write's own answer carried. Each
-// store is held at its start (beforeTreeStore) while an answer and a comment are written and each
-// is read right after its write: the table holds no tree of the answer's text or of the comment's
-// body then. Once the stores are let go and have run, it holds the tree both answers carried, and
-// the same reads answer the same bytes.
 // If this test fails because it is brittle, delete it.
 func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
 	t.Parallel()
@@ -377,13 +349,6 @@ func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
 	}
 }
 
-// A delete takes a post's text off every read of it, and the text's display tree with it. The
-// stored row of that tree stays, keyed by the text alone (texttrees), as does this process's copy
-// of it (pmdoc's display cache), so each read is made under the header before the delete, which
-// leaves both trees in the table and in the cache and each list's answer kept. After the delete,
-// no read of the comment or of the message - its thread, its issue's list of its kind, and the
-// issue's event log, whose events of the post are read masked (attachPostMarks) - carries a tree
-// of the old text, or any word of it.
 func TestNoReadOfADeletedPostServesTheTreeOfItsOldText(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

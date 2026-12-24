@@ -88,20 +88,6 @@ func askPartIDs(t *testing.T, database *store.Store, askID string) map[string][]
 	return ids
 }
 
-// Each member of the batched reference read that names a post says who made it, on both routes:
-// a comment and a message their author, an ask its asker, a block of a comment or a message its
-// post's author, and a part of an ask the one that made that part, so the asker for the question
-// and an option and the answerer for the answer. The author is the first maker the target's own
-// node carries (GET /api/v1/references?to=), which is the actor a hover card of that node names.
-// A member naming a part of an ask carries the part's type, and a member naming an ask or a
-// comment of a project document, or a block of one, carries that document's name.
-//
-// An issue, a document and a block of a document carry none of the three, a project document
-// and its block included, and neither does a gone member: a block of a deleted comment, and a
-// comment nothing holds. A deleted comment keeps its place, so its member carries its author
-// still. A comment anchored to an issue's own document is an item of the issue, so it carries
-// its author and no document's name. A field a member does not carry is no key of that member
-// at all.
 func TestReferenceTargetsNameTheAuthorThePartAndTheDocumentOfAPost(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -221,12 +207,6 @@ func TestReferenceTargetsNameTheAuthorThePartAndTheDocumentOfAPost(t *testing.T)
 	}
 }
 
-// The ETag of each route of the batched reference read covers a member's author, its part type
-// and its document's name: a holder of the tag is answered 304 while the member stands as it
-// did, and the new answer under a new tag once one of the three differs, never a 304 that hides
-// it. A project document is renamed by its own route. No route moves a post to another author
-// or a part to another type, since a part of another type or another answerer is another part,
-// so those two are written into the rows the read reads them from.
 func TestTheReferenceTargetsETagCoversTheAuthorThePartAndTheDocumentsName(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)
@@ -313,11 +293,6 @@ func TestTheReferenceTargetsETagCoversTheAuthorThePartAndTheDocumentsName(t *tes
 	}
 }
 
-// The author, the part type and the document's name cost the batched reference read no
-// statement: each is read by the statement that reads the member's name, one per kind of node.
-// A set naming a comment of a project document, its first block, an ask of that document and a
-// part of that ask makes as many statements on each route as a set naming two of each, on two
-// documents, and every member of the larger set carries its author and its document's name.
 func TestTheReferenceTargetsReadCostsNoStatementForAnAuthorOrADocumentsName(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

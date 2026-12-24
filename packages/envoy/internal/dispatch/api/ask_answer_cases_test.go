@@ -10,19 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// TestTheRepliesReadShowsTheSharedAnswerCases reads the shared answer cases
-// (packages/envoy/internal/dispatch/model/testdata/cases/ask-answer-lines.json) through
-// GET /api/v1/me/replies: alice asks a question whose options are each row's labels, bob answers
-// it, and alice's row of that ask shows bob's answer, whose first line is the row's line cut as
-// every first line is (refs.FirstLine), so a line of two lines shows its first.
-//
-// Each row is read twice. First as the ask's node holds the answer the answer route wrote with the
-// row's labels and text, for each row but the one that holds neither, which the route refuses
-// (answerTransition). Then as the ask's row alone holds it: the row of an ask whose node the
-// store's bound keeps it from naming, or of one a process of the release before wrote, whose
-// answer every read takes from the row (asks.NodeAnswer.ApplyTo). There the row's answer column
-// holds the row's labels and text as written, so a null selected is read as an answer written
-// before answers stored an empty list holds it.
 func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
 	t.Parallel()
 	cases := answercases.Read(t, "../model/testdata/cases/ask-answer-lines.json")

@@ -1,8 +1,3 @@
-// bounded_reads_test.go holds the request machine's reads of Dispatch under a request's deadline
-// to their reserves: the revoke's (revokeReadReserve), the session rule's (sessionRuleReserve) and
-// the airlock's channel limit (channelReadReserve) each end early enough, while Dispatch takes the
-// broker's calls and answers none, that what the request does after them answers within its
-// deadline.
 package requests
 
 import (

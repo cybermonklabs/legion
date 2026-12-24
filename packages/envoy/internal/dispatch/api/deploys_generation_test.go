@@ -67,9 +67,6 @@ func deployRows(t *testing.T, rig *afterMergeRig) int {
 	return count
 }
 
-// TestAConfigOnlyRollRecordsANewDeployAndOpensANewWindow: a roll of the same commit at a new
-// generation, with a new config fingerprint, records a new deploy, and a live check no longer
-// counts a pass recorded before it.
 func TestAConfigOnlyRollRecordsANewDeployAndOpensANewWindow(t *testing.T) {
 	t.Parallel()
 	for _, version := range deployVersions {
@@ -98,8 +95,6 @@ func TestAConfigOnlyRollRecordsANewDeployAndOpensANewWindow(t *testing.T) {
 	}
 }
 
-// TestTheSameGenerationAgainRecordsNothing: a deploy that names a generation the program holds
-// answers that generation's deploy with 200, whatever commit it names, and records nothing.
 func TestTheSameGenerationAgainRecordsNothing(t *testing.T) {
 	t.Parallel()
 	for _, version := range deployVersions {
@@ -118,8 +113,6 @@ func TestTheSameGenerationAgainRecordsNothing(t *testing.T) {
 	}
 }
 
-// TestARollbackRecordsADistinctDeploy: an older commit at a newer generation is a deploy of its
-// own, the program's current one, and both read routes answer its members.
 func TestARollbackRecordsADistinctDeploy(t *testing.T) {
 	t.Parallel()
 	for _, version := range deployVersions {
@@ -148,8 +141,6 @@ func TestARollbackRecordsADistinctDeploy(t *testing.T) {
 	}
 }
 
-// TestAGenerationBelowTheNewestIsRefused: a generation the program has not recorded, below its
-// newest, is 409 DEPLOY_NOT_NEWEST, and nothing is written.
 func TestAGenerationBelowTheNewestIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, version := range deployVersions {
@@ -168,9 +159,6 @@ func TestAGenerationBelowTheNewestIsRefused(t *testing.T) {
 	}
 }
 
-// TestADeployWithNoGenerationKeepsTodaysRule: a deploy that names no generation is recorded as the
-// senders deployed before generations are: the current commit again is 200 and the same deploy,
-// a deployed_at before the current deploy's is 409, and the deploy answers no generation member.
 func TestADeployWithNoGenerationKeepsTodaysRule(t *testing.T) {
 	t.Parallel()
 	for _, version := range deployVersions {

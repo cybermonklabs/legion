@@ -12,20 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A retro of the ancestor ends a step waiting on its request at once only while the daemon's copy
-// of Dispatch shows the ancestor in retro (endPendingOnLeave). A retro delivered late or replayed,
-// after the copy took a newer reading back in the workflow, ends nothing and leaves the wait to the
-// pending-basis seed, though the daemon's record of the ancestor still holds the retro it took: the
-// record's Dispatch status can be older than the copy's. The seed it queues ends nothing either,
-// since the copy decides the seed's acceptance too (record.SeedAcceptance). A session's retro on
-// the ancestor, which the daemon sets back, ends nothing at once, and the seed takes no status the
-// daemon queued a re-assert over as acceptance (record.ReassertedStatuses); nor does a person's
-// event of the ancestor while that set-back stands, the copy still showing the session's retro.
-// The person's fresh retro, with the copy showing it once the set-back has landed, ends the wait
-// with the act the seed's verdict names. Its facts carry no changed list
-// (intake.DispatchIssue.StatusChanged false), as a listing's do, so they hold the rules for a fact
-// without one; TestAStatusChangeAfterASetBackRetiresItSoAPersonsRetroEndsTheWaitAtItsEvent holds
-// the same order with the changed list a decoded event carries.
 func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -100,12 +86,6 @@ func TestARetroOfTheAncestorEndsAWaitOnlyWhileTheCopyShowsIt(t *testing.T) {
 	}
 }
 
-// A person's edit of the ancestor made while a sign_off's retro stood ahead of its fact ends no
-// wait at once (endPendingOnLeave): the route wrote retro at seq 7, which the copy and the record
-// took, the fact was refused, and the route wrote the old status back and retired its set-back
-// before the edit's event at seq 8 reached the daemon, its copy showing retro. The edit moves no
-// status the record held, so it queues the seed, which reads Dispatch as it stands. The person's
-// move into retro, which does end the wait at once, is the last step of the test above.
 func TestAPersonsEditUnderARetroTheRecordAlreadyHoldsEndsNoWaitAtOnce(t *testing.T) {
 	t.Parallel()
 	pool, engine, _ := registeredPending(t)

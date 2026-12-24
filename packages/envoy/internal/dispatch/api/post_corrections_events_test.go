@@ -48,9 +48,6 @@ func onePayloadOfType(t *testing.T, handler http.Handler, issueKey, eventType st
 	return found[0]
 }
 
-// An edit and a delete of each kind append their own event, in the order they were written. An
-// edit carries the new body; a delete carries no body and the fields the outbox reads to compute
-// its destinations, beside the mark.
 func TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -150,13 +147,6 @@ func storedThreadRootID(t *testing.T, database *store.Store, eventType, id strin
 	return *root, true
 }
 
-// An edit and a delete of a comment are routed as its creation was (commentCorrectionPayload): a
-// reply's comment.edited and comment.deleted carry its reply_to as thread_root_id, as its
-// comment.created did, and the thread_logins on its thread as the correction is written (here the
-// same as its creation's, since nobody joined between), so an Inbox reads its Replies rows again for the
-// logins with a row on the thread and no other. A root comment heads its own thread, so its
-// corrections carry no thread_root_id, and they name the logins with a row on that thread when
-// the correction is written, bob's reply among them: his row draws the root.
 func TestACommentsCorrectionsCarryItsThreadRootAndTheLoginsOnItsThread(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -188,13 +178,6 @@ func TestACommentsCorrectionsCarryItsThreadRootAndTheLoginsOnItsThread(t *testin
 	}
 }
 
-// Every event of a deleted comment reads with the mark and no part of its body, however many
-// events it has. The one copy of the text that stays is the reply's own frozen preview of the
-// block it answers, which is part of the event of the reply and not of the deleted comment.
-//
-// The comment is a suggestion whose body is too long for one event, so while it stands its
-// events carry each thing requireNoBody looks for: a body, the body_truncated a cut body earns,
-// and the suggestion. The test reads that before the delete, so each of those checks can fail.
 // If this test fails because it is brittle, delete it.
 func TestEveryEventOfADeletedCommentGivesNoBodyAndKeepsTheReplysFrozenPreview(t *testing.T) {
 	t.Parallel()
@@ -258,12 +241,6 @@ func TestEveryEventOfADeletedCommentGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 	}
 }
 
-// The message twin: every event of a deleted message reads with the mark and no body, and the
-// reply_body a reply's own event froze stays.
-//
-// The message's body is too long for one event, so while it stands its creation carries a body
-// and body_truncated. A message has no suggestion, so those two are every key of its events that
-// gives the body. The test reads both before the delete, so each check after it can fail.
 func TestEveryEventOfADeletedMessageGivesNoBodyAndKeepsTheReplysFrozenPreview(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -310,14 +287,6 @@ func TestEveryEventOfADeletedMessageGivesNoBodyAndKeepsTheReplysFrozenPreview(t 
 	}
 }
 
-// A delete event carries no body, whoever's body it is (dispatch://INFRA-1523, the architect's
-// ruling of 2026-11-16, and chk-events: "the payload of each delete event carries no body"). A
-// reply's own creation froze a preview of the post it answers, which the event log keeps. Its
-// delete is a new event, written after the fact, so it writes no new copy of that other post's
-// text: comment.deleted and message.deleted of a reply carry no reply_body and no reply_block
-// text, for a plain reply and for one naming a block, with the parent still standing; a block
-// reply's reply_block keeps the fields that name the block and route the event. The control is
-// the reply's creation, which keeps the preview.
 func TestAReplysDeleteEventCarriesNoTextOfThePostItAnswers(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -373,10 +342,6 @@ func TestAReplysDeleteEventCarriesNoTextOfThePostItAnswers(t *testing.T) {
 	}
 }
 
-// Every event of an edited post reads with the time its author last replaced the body, as the
-// post itself does, its own edit events among them: the event of its creation keeps the body as
-// first written, and the mark is what tells a reader of the log that the body was replaced
-// since. An event of a post nobody edited reads with no edit time.
 func TestEveryEventOfAnEditedPostCarriesTheTimeOfItsLastEdit(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

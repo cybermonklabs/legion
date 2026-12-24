@@ -13,14 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// An approval request opens an ask, and meaning search ranks that ask by the windows of its
-// parts. The request writes the parts and leaves their windows to the block-index tick's
-// window arm, as every write of an item's blocks does (refs.queueRecordIndexed, INFRA-988): it
-// answers with the ask listed as owed its windows and no window row to embed, one pass of the
-// reconciliation writes them, stamped with the state the parts are in, and once the embed
-// queue has run each of those windows holds a vector of the text it stands at. Until that
-// pass - up to docs.BlockIndexReconcileInterval (30 s) after the request, and a tick every 2 s
-// while the arm has a full batch - the ask is unreachable by meaning search.
 // If this test fails because it is brittle, delete it.
 func TestAnApprovalRequestLeavesItsAskToTheWindowArm(t *testing.T) {
 	t.Parallel()

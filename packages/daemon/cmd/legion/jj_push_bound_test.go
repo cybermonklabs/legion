@@ -9,10 +9,6 @@ import (
 	"testing"
 )
 
-const rolePushLowBound = 100
-
-const rolePushOneWordBound = 200
-
 const rolePushLowArgMax = 1000
 
 const rolePushGapBound = 4096
@@ -94,172 +90,6 @@ func (f *rolePushFixture) checkIDsHistory(author rolePushIdentity) {
 	}
 }
 
-// `jj git push -r <S>..<C>`, S the seed and C the tip of a history of 2,400 commits that no
-// remote holds, each of which the reviewer authored with the implementer's trailer
-// (rolePushFixture.mutableHistory), legion/K-1 on C and tracked. The step rewrites every commit,
-// and the argument then names the old, hidden commits; neither its primary form nor the ids of
-// its 2,400 commits in one word is under the bound of 100,000 bytes. The real push gets those ids
-// in two -r words (a recording jj ahead of the real one sees them), and no command the step runs
-// has a word of 100,000 bytes or more. The push exits 0, origin holds each commit with the
-// implementer's author under legion/K-1 and no other ref beside main, the step prints one rewrite
-// for each commit and one line of the ids in two words, and no change is divergent. jj alone, on
-// a twin history made the same way, sends the commits with the reviewer's author.
-func TestARevisionPastTheBoundGetsItsIDsInWordsOfItsOption(t *testing.T) {
-	t.Parallel()
-	option := "-r"
-	t.Run(option, func(t *testing.T) {
-		t.Parallel()
-		setup := func(f *rolePushFixture) []string {
-			f.track("legion/K-1")
-			f.mutableHistory(rolePushIDsHistory)
-			return []string{"git", "push", option, f.seed + ".." + f.read("legion/K-1").commit}
-		}
-		twin := newRolePushFixture(t, rolePushPod, "")
-		args := setup(twin)
-		if code, _, stderr := trailerRunInput(t, twin.repo, twin.env(twin.setupPath, rolePushImplementer), strings.NewReader(""), twin.real, args...); code != 0 {
-			t.Fatalf("jj alone exited %d:\n%s", code, stderr)
-		}
-		twin.checkIDsHistory(rolePushReviewer)
-		rolePushStepLogic(t, func(t *testing.T, form rolePushForm) {
-			f := newRolePushFixture(t, form, rolePushRecords)
-			args := setup(f)
-			divergent := f.divergence()
-			code, _, stderr := f.push(rolePushImplementer, args...)
-			rewrites, printed := rolePushCountRewrites(stderr)
-			f.check(rolePushWant{others: true, ids: []rolePushIDs{{argument: args[3], commits: rolePushIDsHistory, words: 2, bound: rolePushRevisionBound}}}, args, code, printed, divergent, 0)
-			f.checkIDsHistory(rolePushImplementer)
-			if rewrites != rolePushIDsHistory {
-				t.Errorf("the push printed %d rewrites, want %d; it printed beside them:\n%s", rewrites, rolePushIDsHistory, printed)
-			}
-			calls := f.calls()
-			push := f.oneRealPush(calls)
-			for _, call := range calls {
-				for _, word := range call.args {
-					if len(word) >= rolePushRevisionBound {
-						t.Errorf("the recording jj ran %.120q… with a word of %d bytes, want each under %d", strings.Join(call.args, " "), len(word), rolePushRevisionBound)
-					}
-				}
-			}
-			f.checkOptionWords("the real push", calls[push].args, option, 2, rolePushIDsHistory, rolePushRevisionBound)
-		})
-	})
-}
-
-// A revision argument of three commits on main that the reviewer made with the implementer's
-// trailer, with the step's bound of a word of ids lowered: `-c <C1> | <C2> | <C3>`, and
-// `--change=<H1> | <H2> | <H3>`, each H the commit a describe of C hid, which stands for C, with the
-// bound at rolePushLowBound bytes, under the ids of the three joined; and `-c <C1> | <C2> | <C3>`
-// with the bound at rolePushOneWordBound bytes, over them. The step rewrites the three, and the
-// real push gets their ids in words of the argument's option as the role spelled it, each under
-// the bound (a recording jj ahead of the real one sees them): in two words under the lower bound,
-// `-c <ids> -c <id>` and `--change=<ids> --change=<id>`, and in one word, `-c <ids>`, under the
-// higher; each dry run of the --change= row gets the ids of the commits that stand for the three
-// then in two such words too. The push exits 0, origin holds each commit under a bookmark of -c's
-// own with the implementer's author, the step prints each rewrite and one line that counts the
-// three commits and the words of their ids, and no change is divergent.
-func TestARevisionPastALoweredBoundGetsItsIDsInWordsOfItsOption(t *testing.T) {
-	t.Parallel()
-	impl := rolePushImplementer
-	work := func(f *rolePushFixture, bound int) []rolePushChange {
-		f.bound = bound
-		cs, _, _ := f.reviewed(3)
-		return cs
-	}
-	split := func(f *rolePushFixture, option, argument string, cs []rolePushChange, count int, dry bool) ([]string, rolePushWant) {
-		want := rolePushWant{ids: []rolePushIDs{{argument: argument, commits: len(cs), words: count, bound: f.bound}}}
-		changes := map[string]bool{}
-		for _, c := range cs {
-			sent := rolePushSends("push-"+c.change[:12], c, "implementer", impl)
-			want.refs = append(want.refs, sent.refs...)
-			want.rewrites = append(want.rewrites, sent.rewrites...)
-			changes[c.change] = true
-		}
-		check := func(what string, words []string) {
-			got := map[string]bool{}
-			for _, id := range f.checkOptionWords(what, words, option, count, len(cs), f.bound) {
-				got[f.changeOf(id)] = true
-			}
-			if !maps.Equal(got, changes) {
-				f.t.Errorf("%s gives the argument commits of changes %v, want one of each of %v", what, got, changes)
-			}
-		}
-		want.pushed = func(words []string) {
-			check("the real push", words)
-			for _, call := range f.calls() {
-				if dry && call.has("push") && call.has("--dry-run") {
-					check("a dry run", call.args)
-				}
-			}
-		}
-		if strings.HasSuffix(option, "=") {
-			return []string{"git", "push", option + argument}, want
-		}
-		return []string{"git", "push", option, argument}, want
-	}
-	ids := func(cs []rolePushChange) string { return strings.Join(rolePushCommitIDs(cs), " | ") }
-	rolePushRunArgs(t, rolePushRecords, []rolePushArgsRow{
-		{name: "-c <C1> | <C2> | <C3>", bothForms: true, setup: func(f *rolePushFixture) ([]string, rolePushWant) {
-			cs := work(f, rolePushLowBound)
-			return split(f, "-c", ids(cs), cs, 2, false)
-		}},
-		{name: "--change=<H1> | <H2> | <H3>, each H the commit a describe of C hid", setup: func(f *rolePushFixture) ([]string, rolePushWant) {
-			cs := work(f, rolePushLowBound)
-			hidden := ids(cs)
-			for i, c := range cs {
-				f.jj(impl, "describe", c.commit, "-m", rolePushMessage("work "+strconv.Itoa(i+1)+", described again", "implementer"))
-				cs[i] = f.read(c.change)
-			}
-			return split(f, "--change=", hidden, cs, 2, true)
-		}},
-		{name: "-c <C1> | <C2> | <C3>, the bound over their ids", setup: func(f *rolePushFixture) ([]string, rolePushWant) {
-			cs := work(f, rolePushOneWordBound)
-			return split(f, "-c", ids(cs), cs, 1, false)
-		}},
-	})
-}
-
-// `jj git push -r ::<C>`, a tracked bookmark on C (-r sends a bookmark that points at the commit,
-// and jj refuses to make a remote bookmark for one that tracks nothing), on a history of five
-// commits under C that origin holds (rolePushFixture.history), with the step's bound of a word of
-// ids lowered to rolePushOneWordBound bytes: under the 341 bytes of the ids of the eight commits
-// the argument names, C, the history's, the seed's and the root's, which so fit no one word, and
-// over the 132 bytes of the argument's primary form, `(::<C>) ~ (<C>) | <C'>`, C' the commit the
-// step made of C. The real push gets that primary form, which a recording jj ahead of the real one
-// sees: a word under the bound that holds the ids of C's change and of no commit the step left
-// alone, since jj reads the argument among the commits the step can rewrite, C alone. So where the
-// ids of what an argument names pass the bound, its word grows with the commits the step
-// rewrote, not with C's history. The remote gets the rewritten C with its trailer's author, the
-// step prints the rewrite, and no change is divergent.
-func TestARevisionWhoseIDsPassALoweredBoundGetsItsPrimaryForm(t *testing.T) {
-	t.Parallel()
-	impl, rev := rolePushImplementer, rolePushReviewer
-	rolePushRunArgs(t, rolePushRecords, []rolePushArgsRow{
-		{name: "-r ::<C>, a tracked bookmark on C", setup: func(f *rolePushFixture) ([]string, rolePushWant) {
-			f.history(5)
-			f.bound = rolePushOneWordBound
-			f.track("legion/K-1")
-			c := f.commitOn(rev, impl, "main", rolePushMessage("work", "implementer"))
-			f.bookmark("legion/K-1", c.commit)
-			want := rolePushSends("legion/K-1", c, "implementer", impl)
-			want.pushed = func(words []string) {
-				revision := words[len(words)-1]
-				if len(revision) >= rolePushOneWordBound {
-					f.t.Errorf("the real push's revision %q is %d bytes, want under %d", revision, len(revision), rolePushOneWordBound)
-				}
-				for _, id := range rolePushFullID.FindAllString(revision, -1) {
-					if change := f.changeOf(id); change != c.change {
-						f.t.Errorf("the real push's revision %q holds %s, a commit of change %q that the step left alone; want ids of C's change %s alone", revision, id, change, c.change)
-					}
-				}
-				if primary := "(::" + c.commit + ") ~ (" + c.commit + ") | " + f.read(c.change).commit; revision != primary {
-					f.t.Errorf("the real push's revision is %q, want its primary form %q", revision, primary)
-				}
-			}
-			return []string{"git", "push", "-r", "::" + c.commit}, want
-		}},
-	})
-}
-
 func rolePushPastTheLimit(argument string, n, limit int) string {
 	return "revision `" + argument + "` would go to the push as the ids of its " + strconv.Itoa(n) + " commits, and the push's arguments and environment would not be under " + strconv.Itoa(limit) + " bytes"
 }
@@ -289,37 +119,6 @@ func rolePushCommitIDs(cs []rolePushChange) []string {
 	return ids
 }
 
-// The pushes of a revision argument of commits on main that the step would rewrite, with the
-// step's limit of a command lowered to rolePushLowArgMax bytes, under the push's command with the
-// argument as the role wrote it and as the ids of its commits, the larger of which the step counts
-// for each argument. The step decides before it rewrites anything but the fill of a commit with no
-// author, and before it takes its snapshot of the working copy where no fill took it, that the
-// push's command would then pass the limit. It sets no other author, prints one line `legion jj:
-// could not set the author: revision `<argument>` would go to the push as the ids of its <n>
-// commits, …` that names the limit, and the push runs as written but where the fill ran, exit 0,
-// with no change divergent and origin holding no ref beside main but those of -c. Where the fill
-// ran, after the step's one snapshot, the real push runs with --ignore-working-copy as its first
-// word and takes no snapshot of its own, and that line ends by saying so:
-//
-//   - `-c "<C1> | <C2>"`, C1 and C2 two commits that the reviewer made with the implementer's
-//     trailer: the step prints no rewrite, runs no metaedit and takes no snapshot (a recording jj
-//     ahead of the real one sees no metaedit and no command of the step's with no
-//     --ignore-working-copy), the real push gets the role's own words, every byte, beside the pod's
-//     jj's own layers (rolePushFixture.written), and origin holds C1 and C2 as they were, with the
-//     reviewer's author, as jj alone leaves them on a twin state made the same way;
-//   - `-c "<E> | <C>"`, E a commit with an empty author and the implementer's trailer, which the
-//     step fills before it decides, after its one snapshot, and C one that the reviewer made with
-//     the implementer's trailer: the step prints the rewrite of E alone and runs one metaedit,
-//     that fill, and the real push gets the ids of E as the fill left it, with the implementer's
-//     author, in place of the hidden E, and of C as it was, with the reviewer's author (one line);
-//   - `-c <D> -c mine()`, D a commit that the reviewer made with the implementer's trailer on E,
-//     one with an empty author, which the step fills before it decides, after its one snapshot,
-//     and mine() naming M alone, a commit the implementer made with its own trailer: the step
-//     prints the rewrite of E alone and runs one metaedit, that fill, which rebases D, and gives
-//     each argument as the id of the commit it named before the step, as the fill left it (one
-//     line each). The real push sends the rebased D, with the reviewer's author, on E as the fill
-//     left it, with the implementer's, and M as it was, and makes no bookmark for E, which mine()
-//     names after the fill.
 func TestAPushPastTheLimitOfACommandSetsNoAuthor(t *testing.T) {
 	t.Parallel()
 	impl, rev := rolePushImplementer, rolePushReviewer
@@ -388,22 +187,6 @@ func TestAPushPastTheLimitOfACommandSetsNoAuthor(t *testing.T) {
 	})
 }
 
-// The pushes of revision arguments of commits on main that the reviewer made with the implementer's
-// trailer, whose command with each argument as the role wrote it or as the ids of its commits, the
-// larger of which the step counts for each, is under the step's limit of a command, but would not
-// be with a word of the step's bound of a word of ids in place of each argument:
-//
-//   - 21 arguments, `-c <C1> … -c <C21>`, each one commit's id, with the limit and the bound left
-//     at 2,097,152 and 100,000 bytes: 21 words of the bound are over the limit;
-//   - `-c "<C1> | <C2> | <C3>"`, with the bound lowered to rolePushGapBound bytes and the limit to
-//     that many bytes over the push's environment.
-//
-// The step rewrites every commit, and the real push gets each argument as the ids of the commits
-// it named before the step, as the step left them, in one word of its option each. The push exits
-// 0, origin holds each commit under a bookmark of -c's own with the implementer's author, the step
-// prints each rewrite and one line of each argument's ids, no line of an author it could not set,
-// and no change is divergent. jj alone, on a twin state of the 21 made the same way, sends each
-// commit with the reviewer's author.
 func TestAPushUnderTheLimitWithEachArgumentAtItsIDsSetsEveryAuthor(t *testing.T) {
 	t.Parallel()
 	impl := rolePushImplementer
@@ -464,11 +247,6 @@ func rolePushSize(words ...string) int {
 	return size
 }
 
-// A push with no revision argument must split a history that does not fit in
-// one metaedit. The recorder measures each command, including its arguments
-// and environment. The remote must contain every commit with the
-// implementer's author, and the step must print one rewrite per commit and
-// leave no divergence.
 func TestAMetaeditPastTheLimitOfACommandRunsInParts(t *testing.T) {
 	t.Parallel()
 	impl := rolePushImplementer

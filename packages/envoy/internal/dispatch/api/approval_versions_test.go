@@ -31,10 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// An approval request remains one conversation across document versions. A version move keeps its
-// ask, carries its existing summary forward, rewords the card to the new version, and pauses it for
-// the requesting agent. Handing the revision back updates the same card and makes the human its
-// next actor again.
 func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -142,11 +138,6 @@ func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
 	}
 }
 
-// A hand-back returns the approval request to the human whatever else it changes: a new version,
-// a new summary, or nothing at all after the thread has moved on. Each records one ask.handed_back,
-// and an ask.edited only when its summary rewords the question; a repeat with nothing newer in the
-// thread records neither, and the next human reply takes the turn back on every read, the Inbox's
-// order and the comment's own event included.
 func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 	t.Parallel()
 	for _, flow := range []struct {
@@ -309,9 +300,6 @@ func TestApprovalHandBackWaitsOnTheHuman(t *testing.T) {
 	}
 }
 
-// A hand-back that rewords nothing changes only whose turn it is. The question's revision stays,
-// so it adds no entry to the card's edit history, and an answer the human started from the card
-// before the hand-back is saved rather than refused ASK_EDITED.
 func TestARewordlessHandBackKeepsTheQuestionsRevision(t *testing.T) {
 	t.Parallel()
 	for _, flow := range []struct {
@@ -402,10 +390,6 @@ func TestARewordlessHandBackKeepsTheQuestionsRevision(t *testing.T) {
 	}
 }
 
-// A reply whose transaction begins while a hand-back holds the owner row waits for that row and
-// commits after the hand-back, so it is the thread's newest reply and its turn decides the request.
-// The test parks the hand-back after it has taken the owner row, with a lock on the ask row that
-// OpenApprovalAsk waits for, then starts the human's comment, which queues on the owner row.
 func TestAReplyQueuedBehindAHandBackTakesTheTurn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -495,9 +479,6 @@ func TestAReplyQueuedBehindAHandBackTakesTheTurn(t *testing.T) {
 	}
 }
 
-// A human can still use the document header while the card has moved to a newer version but has
-// not been handed back. The action answers that same open card and pins its review to the version
-// the human saw, rather than resolving the card and losing its thread.
 func TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack(t *testing.T) {
 	t.Parallel()
 	for _, review := range []struct {
@@ -559,14 +540,6 @@ func TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack(t *testing
 	}
 }
 
-// Every path that writes a document version moves its open approval request to that version
-// without creating or resolving an Inbox row. The moved request waits on its agent, and its
-// ask.edited event reaches followers except the actor who made the version. A write that versions
-// nothing leaves the request at the version the human was already shown.
-//
-// The caller names the actor whose edit moved the request. A route knows its own service write;
-// settlement names the latest known browser editor, or SettlementActor when the browser edit was
-// ambiguous.
 func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 	t.Parallel()
 	asker := model.Actor{Kind: "session", ID: sessionActor()["id"].(string)}

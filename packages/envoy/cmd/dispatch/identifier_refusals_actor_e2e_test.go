@@ -33,8 +33,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Synthetic sessions for row 1 seeds. A seed names actorRowSeedSession so that nothing
-// it writes carries a value the case under test sends.
 const (
 	actorRowSeedSession  = "0195d1a0-3242-7000-8000-00000000a001"
 	actorRowOtherSession = "0195d1a0-3242-7000-8000-00000000a002"
@@ -69,14 +67,10 @@ func (c *actorRowCase) recordSeed(source, value string) {
 	c.seeds = append(c.seeds, actorRowSeed{source: source, value: value})
 }
 
-// recordSeedTime records at, a time a row one of the case's seeds wrote holds, under source in seed
-// order. A copy of it the request sends or stores binds, as preexisting, to the time the other
-// program's seeds recorded at the same place (actorRowBindDifferences).
 func (c *actorRowCase) recordSeedTime(source string, at time.Time) {
 	c.seedTimes = append(c.seedTimes, actorRowSeedTime{source: source, at: at})
 }
 
-// seedRowTime is the time query reads on the case's own stack from a row one of its seeds wrote.
 func (c *actorRowCase) seedRowTime(query string, args ...any) time.Time {
 	c.t.Helper()
 	var at time.Time
@@ -86,8 +80,6 @@ func (c *actorRowCase) seedRowTime(query string, args ...any) time.Time {
 	return at
 }
 
-// seedRowText is the value query reads as text on the case's own stack from a row one of its seeds
-// wrote.
 func (c *actorRowCase) seedRowText(query string, args ...any) string {
 	c.t.Helper()
 	var value string
@@ -103,8 +95,6 @@ var (
 	actorRowSeedSeq atomic.Int64
 )
 
-// actorRowLoadInventory reads the inventory at registration time: each builder registers
-// exactly the forms its entry names, so a form the inventory adds or drops is followed here.
 func actorRowLoadInventory() map[string]identifierInventoryEntry {
 	actorRowInvOnce.Do(func() {
 		path := filepath.Join("..", "..", "internal", "dispatch", "api", "testdata", "identifier-inventory.json")
@@ -129,9 +119,6 @@ func actorRowFormsFor(id string) []string {
 	if !ok {
 		panic("actorRowFormsFor: unknown inventory id " + id)
 	}
-	// Ordinary, LF, CRLF and the already-refused compat forms run before the control forms, so a
-	// lone-CR write H still accepts at the tests-only commit cannot change shared state (the
-	// delivery settings row, a project's settings) before a B-to-H comparison reads it.
 	required := requiredFormsForEntry(entry)
 	var forms []string
 	add := func(f string) {
@@ -183,9 +170,6 @@ func actorRowShortTag(id, form string) string {
 	return strings.ToUpper(hex.EncodeToString(sum[:4]))
 }
 
-// actorRowValueAndTokens is the body actor id a form sends, with distinct side tokens per entry
-// and form around each lone CR. Clean forms carry no side token, so no ordinary write can put a
-// token in a later refusal case's log window.
 func actorRowValueAndTokens(id, field, form string) (string, []identifierSideTokenPair) {
 	tag := actorRowShortTag(id, form)
 	left := "AR1L" + tag
@@ -208,8 +192,6 @@ func actorRowValueAndTokens(id, field, form string) (string, []identifierSideTok
 	}
 }
 
-// actorRowProjectKey gives each case a project of its own, named alike on B and H (both build a
-// case with one Seq), so each case's issue keys and per-project counts start equal on both.
 func actorRowProjectKey(entryID string, seq int64) string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d", entryID, seq)))
 	return "AR" + strings.ToUpper(hex.EncodeToString(sum[:4]))
@@ -240,10 +222,6 @@ func actorRowSession(id string) map[string]string {
 	return map[string]string{"kind": "session", "id": id}
 }
 
-// seedActorID is who a seed writes as when the case's own actor must own the seeded object: the
-// case's actor for a clean form, and the seed session for a lone-CR form, whose ownership the seed
-// then assigns in storage (a legacy row the warning build stored), never through a write path
-// enforcement refuses.
 func (c *actorRowCase) seedActorID() string {
 	if c.isLoneCRForm() {
 		return actorRowSeedSession
@@ -286,28 +264,18 @@ func (c *actorRowCase) expectWarning() (bool, string, string) {
 }
 
 type actorRowReq struct {
-	path    string
-	body    any
-	raw     string
-	headers http.Header
-	cred    identifierCredentialKind
-	sources []actorRowSource
-	stored  func(*testing.T, *identifierRoleStack, httpAnswer)
-	// deriveETag computes each side's ETag from what that side answered, where a route's tag
-	// covers values the comparator binds (identifierBuiltRequest.DeriveETag).
+	path       string
+	body       any
+	raw        string
+	headers    http.Header
+	cred       identifierCredentialKind
+	sources    []actorRowSource
+	stored     func(*testing.T, *identifierRoleStack, httpAnswer)
 	deriveETag func(left, right identifierObservedAnswer) (wantLeft, wantRight, source string)
-	// bearer is a token the request is sent on in place of the harness's credentials.
-	bearer string
-	// seeds is what the case's seeds give B's recipient selection for the request
-	// (identifierBuiltRequest.RecipientSeeds); nil where the builder gives none.
-	seeds *identifierRecipientSeeds
+	bearer     string
+	seeds      *identifierRecipientSeeds
 }
 
-// recipientSeeds is the recipient seeds of a write by the case's actor whose answer names one event
-// of each of kinds, each owned by an issue the case seeded where onIssue, else by a document. The
-// case's actor is a session, and a session's event does not notify (events.Broker.Notify,
-// events/broker.go:661-673 at d00d0711), so selectEventDestinations reads no route, claimant or
-// author for it: the seeds hold what the other rules read, which each builder adds.
 func (c *actorRowCase) recipientSeeds(onIssue bool, kinds ...string) *identifierRecipientSeeds {
 	seeds := &identifierRecipientSeeds{Actor: identifierSelectActor{Kind: "session", ID: c.actorID}}
 	for _, kind := range kinds {
@@ -316,13 +284,6 @@ func (c *actorRowCase) recipientSeeds(onIssue bool, kinds ...string) *identifier
 	return seeds
 }
 
-// askSeeds is the recipient seeds of a write of kind on an ask author opened on an issue the case
-// seeded: the asker follows the ask it opened (asks.PlanFollowNewAsk, asks/followers.go:236 at
-// d00d0711), and where the ask is still open after the write the Inbox lists it, asked of
-// coalesce(asked_of, the issue's assignee, the project's default assignee) (inbox/inboxsql/asks.go:97,
-// :214-230): the case's seeded issue names no assignee and its project's default
-// assignee is idRefPersonEmail (identifierRoleStack.ensureSeedProject), and no seed names an
-// asked_of.
 func (c *actorRowCase) askSeeds(kind, author string, open bool) *identifierRecipientSeeds {
 	seeds := c.recipientSeeds(true, kind)
 	seeds.AskFollowers = []string{author}
@@ -332,13 +293,6 @@ func (c *actorRowCase) askSeeds(kind, author string, open bool) *identifierRecip
 	return seeds
 }
 
-// redeliverySeeds is the recipient seeds of a request that delivers item, a comment or a message,
-// again to target, a session the case registered again (v1) or whose listener it lapsed (v2)
-// (identifierDeliveryTargetStep): the seed's own send made attempt 1, so the request makes attempt
-// 2 in the mode it asks for (steer). Either way no relay subscriber holds the session, so the
-// listener answers its send stopped (envoy.SendStateStopped, envoy/client.go:206-218 at
-// d00d0711), which settles the attempt queued (deliveryOutcome, api/envoy_resolve.go:181-189).
-// Nil where the route does not step its target.
 func (c *actorRowCase) redeliverySeeds(kind, item, target string) *identifierRecipientSeeds {
 	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) == identifierTargetUntouched {
 		return nil
@@ -390,15 +344,6 @@ func TestIdentifierActorRowRedeliverySeedsPredictBsAttempt(t *testing.T) {
 	}
 }
 
-// expectStoredRefusal holds W's and B's answer to a lone-CR form whose control the inventory
-// records as that build's refusal after the key claim, as the qualified delivery-acceptance and
-// reply controls do: the key stores the refusal, status and code, so a repeat replays
-// it and no accepted write stands for the form. On W it is held only for an entry W's build
-// serves (warningBuild reads): a branch W predates is answered there by W's own rules. The row is
-// found by the request's method and decoded path, as the key layer stores them (request_keys.go
-// claimRequestKey inserts r.URL.Path), not by the key the builder chose: a caller may send the
-// request under its own key, as the keyed family's warning seeds do, and the case's own seeds make
-// the path unique to this request.
 func (c *actorRowCase) expectStoredRefusal(method, path string) {
 	t, stack, id, form := c.t, c.stack, c.entry.ID, c.form
 	wantStatus, wantCode := c.entry.Control.WarningStatus, c.entry.Control.WarningCode
@@ -433,20 +378,6 @@ func (c *actorRowCase) expectStoredRefusal(method, path string) {
 	})
 }
 
-// identifierSettingsWrites are the writes B puts behind the settings scope (OAuthScopes:
-// settingsScope at B d00d0711: route_api_v1_projects_{key}_architecture-sources_{owner}_{repo}+delete.go:16
-// and +put.go:18, route_api_v1_projects_{key}_default-assignee+put.go:22,
-// route_api_v1_projects_{key}_default-repository+put.go:24,
-// route_api_v1_projects_{key}_proven-sessions+delete.go:20 and +put.go:38,
-// route_api_v1_projects_{key}_spec-sources_{owner}_{repo}+delete.go:15 and +put.go:17,
-// route_api_v2_projects_{key}_architecture-sources_{owner}_{repo}+delete.go:22 and +put.go:28,
-// route_api_v2_projects_{key}_legion_daemon+delete.go:19 and +put.go:25,
-// route_api_v2_settings_delivery+put.go:18, route_api_v2_settings_new-issue+delete.go:15 and
-// +put.go:19, the last five mounted at both versions). Only the cookie of the harness's other
-// credentials holds that scope on B and H, so a row of these routes presents idref-settings
-// (credPersonalSettings). PATCH /api/v2/projects/{key} asks for it only for default_assignee and
-// proven_sessions (route_api_v2_projects_{key}+patch.go:55,57 at B), which the act family's rows
-// write and the actor row's gated_steps does not.
 var identifierSettingsWrites = map[string]bool{
 	"DELETE /api/v1/projects/{key}/architecture-sources/{owner}/{repo}": true,
 	"DELETE /api/v1/projects/{key}/legion/daemon":                       true,
@@ -551,8 +482,6 @@ func (c *actorRowCase) built(r actorRowReq) identifierBuiltRequest {
 	return req
 }
 
-// storedEventActor proves the warning build stored the exact lone-CR actor.id it accepted: the
-// write's event records the actor as sent.
 func (c *actorRowCase) storedEventActor() func(*testing.T, *identifierRoleStack, httpAnswer) {
 	return c.storedCount(`SELECT count(*) FROM events WHERE actor->>'id' = $1`, c.actorID)
 }
@@ -585,8 +514,6 @@ func (c *actorRowCase) storedAbsent(query string, args ...any) func(*testing.T, 
 	}
 }
 
-// actorRowRecordKey names one build of one case on one stack. W, B and H build a case with one
-// Seq, so each comparison finds both programs' records of the case it compares.
 type actorRowRecordKey struct {
 	stack *identifierRoleStack
 	id    string
@@ -604,10 +531,6 @@ type actorRowSeedTime struct {
 	at     time.Time
 }
 
-// actorRowRecord is what one build of a case wrote before its request: the project and tag every
-// row it owns is found by, each value its seeds created and each time their rows hold, in order,
-// and the database's clock once they had, which divides the times its seeds wrote from the times
-// its request wrote.
 type actorRowRecord struct {
 	project   string
 	tag       string
@@ -618,8 +541,6 @@ type actorRowRecord struct {
 
 var actorRowRecords sync.Map
 
-// actorRowRecordOf is the record one build of a case left on stack. It stays stored: B's record is
-// read by the case's B-to-H comparison and again by its W-to-B comparison.
 func actorRowRecordOf(t testing.TB, stack *identifierRoleStack, id, form string, seq int64) *actorRowRecord {
 	t.Helper()
 	value, ok := actorRowRecords.Load(actorRowRecordKey{stack: stack, id: id, form: form, seq: seq})
@@ -629,15 +550,6 @@ func actorRowRecordOf(t testing.TB, stack *identifierRoleStack, id, form string,
 	return value.(*actorRowRecord)
 }
 
-// actorRowBindDifferences binds each scalar that differs between two programs' answers. A value one
-// of the case's own seeds created binds to its counterpart from the other program's seeds, in seed
-// order, and so does a time one of their rows holds, as preexisting, wherever a request effect
-// holds exactly the two. Any other value binds only where a row this case owns in each program's
-// own database holds it, from the sources the builder declared, or where a row every case of the
-// stack rewrites held it right after that program's own request (actorRowSharedRows): an id as a
-// generated id, a time as written by the request when both sides wrote it after their seeds (the
-// comparator holds it to the operation window) and as preexisting when both sides wrote it before.
-// A value no source holds for this case stays unbound, and the comparator reports it.
 func actorRowBindDifferences(
 	t testing.TB,
 	built *identifierBuiltRequest,
@@ -675,8 +587,6 @@ func actorRowBindDifferences(
 		if l.source != r.source {
 			t.Fatalf("seeded time %d is %s on %s and %s on %s", i, l.source, leftStack.Role, r.source, rightStack.Role)
 		}
-		// The key is no JSON path, so no answer path takes the binding: only a request effect that
-		// holds exactly these two times reaches it (identifierEffectContext.timeBinding).
 		built.TimestampPaths[fmt.Sprintf("seed:%d:%s", i, l.source)] = identifierTimestampBinding{
 			SourceColumn:  l.source,
 			LeftExpected:  l.at,
@@ -692,10 +602,6 @@ func actorRowBindDifferences(
 	if lErr != nil || rErr != nil {
 		return
 	}
-	// bindEmbedded binds a value that differs only in the generated ids it carries, a reference
-	// such as dispatch://KEY/ask/<id>, a finding's address or a summary naming a lens: each id
-	// pair is one the binder already holds, or one a row this case owns carries on each side, and
-	// the value with the left ids put for the right ones is the right value.
 	bindEmbedded := func(path, ls, rs string) {
 		lIDs := actorRowUUIDPattern.FindAllStringIndex(ls, -1)
 		rIDs := actorRowUUIDPattern.FindAllStringIndex(rs, -1)
@@ -830,9 +736,6 @@ func actorRowBindDifferences(
 	walk("$", lVal, rVal)
 }
 
-// actorRowCommentBodyETag derives the strong ETag PUT /api/v2/comments/{id}/body writes
-// (comment_body.go etag): the revision prefix both sides agree on, and the SHA-256 of each side's
-// own answered id, indexed flag, body and block spans.
 func actorRowCommentBodyETag(left, right identifierObservedAnswer) (wantLeft, wantRight, source string) {
 	rev := func(ans identifierObservedAnswer) (string, bool) {
 		raw := strings.Trim(ans.Header.Get("ETag"), `"`)
@@ -880,7 +783,6 @@ func actorRowCommentBodyETag(left, right identifierObservedAnswer) (wantLeft, wa
 	return wl, wr, "comment-body-v2-etag"
 }
 
-// actorRowSource names a column a generated JSON value of an answer comes from.
 type actorRowSource struct {
 	table  string
 	column string
@@ -904,10 +806,6 @@ const (
 	actorRowCaseWorkflow = `(SELECT id FROM workflow_nodes WHERE id LIKE '%' || $2 || '%' OR attributes::text LIKE '%' || $2 || '%')`
 )
 
-// actorRowOwnedBy is, for each table a source reads, the rows that belong to one case: $2 is the
-// case's project key, $3 its tag, which the names and ids of the global rows it writes carry, and
-// $4 the values its seeds created, which name the direct messages it wrote to another session, the
-// replies to them, the definitions it made and the events that name any of them.
 var actorRowOwnedBy = map[string]string{
 	"issues":             `project_key = $2`,
 	"projects":           `key = $2 OR key = 'AP' || substr($2, 3)`,
@@ -928,7 +826,6 @@ var actorRowOwnedBy = map[string]string{
 	"comment_deliveries":         `comment_id IN ` + actorRowCaseComments,
 	"messages":                   `id IN ` + actorRowCaseMessages,
 	"message_deliveries":         `message_id IN ` + actorRowCaseMessages,
-	// A broadcast's intent names its message as its post (api/broadcasts.go:371-372 at d00d0711).
 	"delivery_intents": `(post_kind = 'comment' AND post_id IN ` + actorRowCaseComments + `) OR (post_kind IN ('message', 'broadcast') AND post_id IN ` +
 		actorRowCaseMessages + `)`,
 	"check_results":            `id IN ` + actorRowCaseResults,
@@ -947,20 +844,12 @@ var actorRowOwnedBy = map[string]string{
 	"workflow_tuples":          `from_id IN ` + actorRowCaseWorkflow,
 }
 
-// actorRowSharedRows is, for each table a source reads that holds one row every case of a stack
-// rewrites, the condition that selects that row. No case owns it, so a time of it binds only as the
-// row stood right after each side's own request, which the case's exchange hook reads
-// (actorRowSharedTimesHook), never as a later case of the stack left it.
 var actorRowSharedRows = map[string]string{
 	"delivery_settings": `singleton`,
 }
 
-// actorRowSharedTimes is each time source of a shared row one exchange hook read, by label; a row
-// not yet written holds none.
 type actorRowSharedTimes map[string]time.Time
 
-// actorRowSharedTimesHook is the exchange hook of the case keyed seq: it reads each time source of
-// sources whose row actorRowSharedRows names, and is no hook where sources hold none.
 func actorRowSharedTimesHook(seq int64, sources []actorRowSource) identifierExchangeHook {
 	var shared []actorRowSource
 	for _, src := range sources {
@@ -992,12 +881,6 @@ func actorRowSharedTimesHook(seq int64, sources []actorRowSource) identifierExch
 	}}
 }
 
-// actorRowOwnsValue reports whether a row this case owns holds val in src: the column equal to it,
-// or, where contains is true, the column's text carrying it, as a lens finding's node id carries
-// the lens and the block it names. A time matches within one microsecond: an answer can carry the
-// nanoseconds of the Go value the row was written from, which the database stores truncated, or
-// the text of a JSON member, which a cast rounds. A shared row (actorRowSharedRows) holds val where
-// shared, the times the side's own request left it holding, does.
 func actorRowOwnsValue(t testing.TB, stack *identifierRoleStack, rec *actorRowRecord, shared actorRowSharedTimes, src actorRowSource, val string, contains bool) bool {
 	t.Helper()
 	if _, ok := actorRowSharedRows[src.table]; ok {
@@ -1022,8 +905,6 @@ func actorRowOwnsValue(t testing.TB, stack *identifierRoleStack, rec *actorRowRe
 		cmp = `strpos((` + expr + `)::text, $1::text) > 0`
 	}
 	var found bool
-	// $2-$4 are typed before the rule reads them: a rule that leaves one of them out (the
-	// definitions' names $4 alone) leaves Postgres no other place to infer its type from.
 	query := fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM %s WHERE $2::text IS NOT NULL AND $3::text IS NOT NULL AND $4::text[] IS NOT NULL AND %s AND (%s))`, src.table, cmp, owned)
 	seeded := make([]string, 0, len(rec.seeds))
 	for _, seed := range rec.seeds {
@@ -1093,9 +974,6 @@ var (
 		[]actorRowSource{actorRowID("artifacts", "id")},
 		actorRowTimes("issues", "created_at", "updated_at", "claimed_at"),
 	)
-	// A design gate publish answers the published_at of the publication row it writes, the
-	// clock_timestamp() of that row's insert (writeDesignGates, api/issue_design_gates.go:196-197 at
-	// B d00d0711, :197-198 at H); W writes no such row and answers no such member.
 	actorRowDesignGateSources = actorRowJoin(
 		actorRowIssueSources,
 		actorRowTimes("design_gate_publications", "published_at"),
@@ -1153,9 +1031,6 @@ var (
 	)
 )
 
-// --- Seeds: ordinary API writes; direct SQL only for a precondition no unbound caller can write
-// (a lone-CR owner on a build that stores one, a standing controller, a thread follow). ---
-
 func (c *actorRowCase) seedCall(method, path string, body any, cred identifierCredentialKind, wantStatuses ...int) httpAnswer {
 	c.t.Helper()
 	var raw string
@@ -1191,10 +1066,6 @@ func (c *actorRowCase) seedCallBearer(method, path string, body any, token strin
 	return ans
 }
 
-// mintNoScopeToken mints a personal agent token that holds no scope: a credential that acts for
-// the person and proves no session, yet holds no person scope, as the no-person-credential branch
-// of a node write takes it. A node such a token writes has that person as its author. Its expiry is
-// noted as a fixture token's (noteTokenExpiry), since each answer to a request it carries names it.
 func (c *actorRowCase) mintNoScopeToken() string {
 	c.t.Helper()
 	name := "actor row " + c.tag
@@ -1217,15 +1088,8 @@ type actorRowListenerKey struct {
 	session string
 }
 
-// actorRowListenerSessions holds, by stack and session, the body registerListenerSession registered
-// each case session with, which a renewal of that session posts again unchanged (actorRowRenew).
 var actorRowListenerSessions sync.Map
 
-// registerListenerSession subscribes sessionID on the stack's native listener in the shape the
-// reply-path captures (e7052d0b, capture-reply-paths.go.txt) registered each owner with: the
-// delivery modes it takes and the topics it follows. A send to it is then taken, so its attempt
-// stands sent, and a subscriber removal finds its topic. It is never given a lone-CR id: the
-// listener refuses one, and no case forces an answer that way.
 func (c *actorRowCase) registerListenerSession(sessionID string, topics []string) {
 	c.t.Helper()
 	key := actorRowListenerKey{stack: c.stack, session: sessionID}
@@ -1237,7 +1101,6 @@ func (c *actorRowCase) registerListenerSession(sessionID string, topics []string
 	actorRowListenerSessions.Store(key, body)
 }
 
-// actorRowListenerBody is the registration registerListenerSession posts for sessionID.
 func actorRowListenerBody(t *testing.T, sessionID string, topics []string) string {
 	t.Helper()
 	sum := sha256.Sum256([]byte(sessionID))
@@ -1252,10 +1115,6 @@ func actorRowListenerBody(t *testing.T, sessionID string, topics []string) strin
 	})
 }
 
-// renewListenerSession registers sessionID on the case's stack's listener again, posting exactly
-// the body registerListenerSession registered it with there (actorRowRenew), and waits until the
-// listener lists it live. It fails t for a session the case never registered on that stack, which
-// it does not register.
 func (c *actorRowCase) renewListenerSession(t *testing.T, sessionID string) {
 	t.Helper()
 	if !actorRowRenew(&actorRowListenerSessions, c.stack, sessionID, func(id, body string) { c.postListenerSession(t, id, body, true) }) {
@@ -1263,8 +1122,6 @@ func (c *actorRowCase) renewListenerSession(t *testing.T, sessionID string) {
 	}
 }
 
-// actorRowRenew posts again, through post, the body registered holds for sessionID on stack, and
-// answers whether it held one: a session never registered on stack is posted nothing.
 func actorRowRenew(registered *sync.Map, stack *identifierRoleStack, sessionID string, post func(sessionID, body string)) bool {
 	body, ok := registered.Load(actorRowListenerKey{stack: stack, session: sessionID})
 	if ok {
@@ -1273,8 +1130,6 @@ func actorRowRenew(registered *sync.Map, stack *identifierRoleStack, sessionID s
 	return ok
 }
 
-// postListenerSession posts body to the stack's listener as sessionID's registration and waits until
-// the listener lists the session, and where live is set lists it live.
 func (c *actorRowCase) postListenerSession(t *testing.T, sessionID, body string, live bool) {
 	t.Helper()
 	auth := http.Header{"Authorization": {"Bearer " + idRefListenerAPIToken}}
@@ -1284,8 +1139,6 @@ func (c *actorRowCase) postListenerSession(t *testing.T, sessionID, body string,
 	if ans.status != http.StatusOK {
 		t.Fatalf("%s register listener session for %s/%s: status=%d", c.stack.Role, c.entry.ID, c.form, ans.status)
 	}
-	// The listener lists a session once its registration has landed, which is when a send to it,
-	// or a read of its interest, finds it.
 	testwait.Until(t, fmt.Sprintf("%s listener to list the session of %s/%s (live=%t)", c.stack.Role, c.entry.ID, c.form, live), func() (string, bool) {
 		list := doHTTPRequest(t, c.stack.DirectHTTP, http.MethodGet, c.stack.Listener.url("/v1/sessions"), "", auth, "")
 		if list.status == http.StatusOK {
@@ -1300,8 +1153,6 @@ func (c *actorRowCase) postListenerSession(t *testing.T, sessionID, body string,
 	})
 }
 
-// registryAnswer is the stack's listener's answer to GET /v1/registry/<sessionID>, with include as
-// its include query where it names one: the status, and the state a 200 names.
 func (c *actorRowCase) registryAnswer(t *testing.T, sessionID, include string) (int, string) {
 	t.Helper()
 	path := "/v1/registry/" + url.PathEscape(sessionID)
@@ -1316,15 +1167,6 @@ func (c *actorRowCase) registryAnswer(t *testing.T, sessionID, include string) (
 	return ans.status, entry.State
 }
 
-// lapseDeliveryTarget, for a case whose route lapses its delivery target
-// (identifierDeliveryTargetStep), has the stack's listener reap actorRowOtherSession before the
-// case's seeds, and answers where the seeds' sends begin; any other case it leaves alone. It
-// registers the target first, so it holds a record and a consumer whatever an earlier case left,
-// has the listener reap it (lapseListenerSession) and logs that lapse's waits on one line. It fails
-// the case, naming the stack, where the registry read with include=unresponsive, which reads as the
-// send route does (liveSessionEntry with notGone, cmd/listener/api.go:2318-2324 at W 6cece6d2,
-// :1493-1499 at B d00d0711), still finds the target. It then forgets the registration
-// registerListenerSession remembers, so a later case registers the target again.
 func (c *actorRowCase) lapseDeliveryTarget() identifierWakeMark {
 	c.t.Helper()
 	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) != identifierTargetLapsed {
@@ -1341,9 +1183,6 @@ func (c *actorRowCase) lapseDeliveryTarget() identifierWakeMark {
 	return c.stack.wakeMark()
 }
 
-// awaitSeededWake, for a case whose route lapses its delivery target, waits until the seeds' send
-// to the target since mark has owed its agent wake and the listener's publish of that wake is
-// acknowledged (awaitOwedWakes), so the stream holds the wake before the case's window opens.
 func (c *actorRowCase) awaitSeededWake(mark identifierWakeMark) {
 	c.t.Helper()
 	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) != identifierTargetLapsed {
@@ -1356,11 +1195,6 @@ func (c *actorRowCase) awaitSeededWake(mark identifierWakeMark) {
 	}
 }
 
-// renewDeliveryTarget, for a case whose route registers its delivery target again
-// (identifierDeliveryTargetStep), gives req a Renew that registers actorRowOtherSession through
-// registerListenerSession, the seeds' call, once its remembered registration is forgotten so the
-// call posts again, and fails the case, naming the stack, unless GET /v1/registry/<id> then answers
-// 200 live. Any other case's req it answers unchanged.
 func (c *actorRowCase) renewDeliveryTarget(req identifierBuiltRequest) identifierBuiltRequest {
 	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) != identifierTargetRegistered {
 		return req
@@ -1413,13 +1247,6 @@ func (c *actorRowCase) seedIssue() actorRowIssue {
 	return out
 }
 
-// awaitProjectTermStats waits, failing the case by the project's name once identifierTermStatsBound
-// passes, until the related-terms refresh that the seeded issue's related check started for the
-// case's new project has committed or logged its failure (awaitTermStats). That refresh runs on its
-// own goroutine from the check's pick (ensureSearchTermStats, api/related_terms.go:487 and :299-315
-// at B d00d0711 and H, :727 and :434-450 at W) and drops every search_term_queue row of the project
-// its statement's snapshot sees (searchTermStatsRebuild, :276-279 at W, :169-172 at B and H), so a queue row a
-// later seed writes stands at the request on each build only where that seed follows the commit.
 func (c *actorRowCase) awaitProjectTermStats() {
 	c.t.Helper()
 	if err := c.stack.awaitTermStats(c.t.Name(), c.t.Logf, "seed", c.project, true); err != nil {
@@ -1427,11 +1254,6 @@ func (c *actorRowCase) awaitProjectTermStats() {
 	}
 }
 
-// recordIssueSearchSeeds records the ids the seeded issue's keyword and coverage rows name: its
-// first event, which its keyword version names (search_text_versions.event_id), and its spec's
-// head version, which its coverage inputs name (search_coverage_issues.inputs). A write that
-// rewrites those rows carries the ids in the rows' images: a patch, and an accepted suggestion of
-// the spec, whose version replaces the keyword version and refreshes the coverage row.
 func (c *actorRowCase) recordIssueSearchSeeds(issue actorRowIssue) {
 	c.recordSeed("events.id", c.seedRowText(`SELECT id::text FROM events WHERE issue_key = $1 AND seq = 1`, issue.Key))
 	c.recordSeed("artifact_versions.id", c.seedRowText(
@@ -1482,8 +1304,6 @@ func (c *actorRowCase) seedDoc(ownerPath, name, content string) actorRowArtifact
 		c.t.Fatalf("seeded artifact missing id: %s", string(ans.body))
 	}
 	c.recordSeed("artifacts.id", seeded.ID)
-	// The document's node names this event as the cause of its write, so a request that writes the
-	// node again binds the node's before image through this seed.
 	var eventID string
 	if err := c.stack.Pool.QueryRow(context.Background(),
 		`SELECT id::text FROM events WHERE type = 'artifact.created' AND payload->'artifact'->>'id' = $1`, seeded.ID).Scan(&eventID); err != nil {
@@ -1589,12 +1409,8 @@ func (c *actorRowCase) seedMessage(issueKey string, owned bool) string {
 	return id
 }
 
-// seedMentionedComment writes a comment mentioning actorRowOtherSession, which the stack's
-// listener knows, so attempt 1 is a real delivery that session owns, and records what the write
-// made (recordMention).
 func (c *actorRowCase) seedMentionedComment(issueKey string) (commentID, target string) {
 	c.t.Helper()
-	// A case that lapses its target (lapseDeliveryTarget) sends this seed to the target unregistered.
 	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) != identifierTargetLapsed {
 		c.registerListenerSession(actorRowOtherSession, []string{})
 	}
@@ -1617,14 +1433,11 @@ func (c *actorRowCase) seedMentionedComment(issueKey string) (commentID, target 
 	return m.commentID, target
 }
 
-// actorRowMention is what a seeded mention made: the comment, its comment.created event, which a
-// delivery of the comment sends again, the times of the two, and the envelope attempt 1 went in.
 type actorRowMention struct {
 	commentID, eventID, envelopeID string
 	commentAt, eventAt             time.Time
 }
 
-// recordMention records what a seeded mention made, in one order on every build.
 func (c *actorRowCase) recordMention(m actorRowMention) {
 	c.recordSeed("comments.id", m.commentID)
 	c.recordSeed("events.id", m.eventID)
@@ -1633,18 +1446,12 @@ func (c *actorRowCase) recordMention(m actorRowMention) {
 	c.recordSeed("comment_deliveries.envelope_id", m.envelopeID)
 }
 
-// mentionEnvelope is the envelope attempt 1 of the comment's mention of target was sent in. The
-// comment's answer carries the attempt pending, because W's mention sender and B's and H's relay
-// send it after the commit, so the envelope is read from the attempt's own row once that send has
-// stored it, before the case's request opens its window.
 func (c *actorRowCase) mentionEnvelope(commentID, target string) string {
 	c.t.Helper()
 	return c.attemptEnvelope(fmt.Sprintf("comment_deliveries row (comment_id %s, target %s, attempt 1)", commentID, target),
 		`SELECT envelope_id, state FROM comment_deliveries WHERE comment_id = $1::uuid AND target = $2 AND attempt = 1`, commentID, target)
 }
 
-// attemptEnvelope is the envelope_id of the delivery attempt row query reads, with its state, once
-// the row holds one; row names the row in the failure.
 func (c *actorRowCase) attemptEnvelope(row, query string, args ...any) string {
 	c.t.Helper()
 	return testwait.Until(c.t, fmt.Sprintf("%s %s seeded for %s/%s to hold an envelope_id", c.stack.Role, row, c.entry.ID, c.form), func() (string, bool) {
@@ -1658,12 +1465,8 @@ func (c *actorRowCase) attemptEnvelope(row, query string, args ...any) string {
 	})
 }
 
-// seedTargetedMessage writes an issue message targeting actorRowOtherSession, which the stack's
-// listener knows, so attempt 1 is a real delivery that session owns, and records what the write
-// made (recordTargetedMessage). Attempt 1's envelope is read as mentionEnvelope reads a mention's.
 func (c *actorRowCase) seedTargetedMessage(issueKey string) string {
 	c.t.Helper()
-	// A case that lapses its target (lapseDeliveryTarget) sends this seed to the target unregistered.
 	if identifierDeliveryTargetStep(c.entry.Method, c.entry.Pattern) != identifierTargetLapsed {
 		c.registerListenerSession(actorRowOtherSession, []string{})
 	}
@@ -1681,25 +1484,17 @@ func (c *actorRowCase) seedTargetedMessage(issueKey string) string {
 	return m.messageID
 }
 
-// actorRowTargetedMessage is what a seeded targeted message made: the message; the time it was
-// written, which a delivery of the message sends again; and the envelope attempt 1 went in, which
-// a reply keeps in that attempt's row as it settles it (api's answerMessageDelivery).
 type actorRowTargetedMessage struct {
 	messageID, envelopeID string
 	messageAt             time.Time
 }
 
-// recordTargetedMessage records what a seeded targeted message made, in one order on every build.
 func (c *actorRowCase) recordTargetedMessage(m actorRowTargetedMessage) {
 	c.recordSeed("messages.id", m.messageID)
 	c.recordSeedTime("messages.created_at", m.messageAt)
 	c.recordSeed("message_deliveries.envelope_id", m.envelopeID)
 }
 
-// seedDirectMessage writes a person's aside to actorRowOtherSession, which the stack's listener
-// knows, so the send's own first attempt is a fresh one that session owns, as the reply-path
-// captures sent it. No session id holding a control character can own a delivery
-// (model.ParseRoute), so every form of an accept is sent against this delivery a clean session owns.
 func (c *actorRowCase) seedDirectMessage() string {
 	c.t.Helper()
 	c.registerListenerSession(actorRowOtherSession, []string{})
@@ -1793,7 +1588,6 @@ func (c *actorRowCase) seedLens(issueKey, kind string) actorRowLens {
 	return c.recordLens(ans)
 }
 
-// seedLensAs invokes the lens on a personal token, so the person the token acts for is its author.
 func (c *actorRowCase) seedLensAs(issueKey, kind, token string) actorRowLens {
 	c.t.Helper()
 	ans := c.seedCallBearer(http.MethodPost, "/api/v1/issues/"+issueKey+"/lenses", map[string]any{
@@ -1815,8 +1609,6 @@ func (c *actorRowCase) recordLens(ans httpAnswer) actorRowLens {
 	return out
 }
 
-// multipartUpload is an upload's multipart body: a name, the actor as a form field or in the
-// query (where the v1 reader's r.FormValue takes the query first), and one file part.
 func (c *actorRowCase) multipartUpload(ownerPath, name, fileType, fileContent string, actorInQuery bool) (string, string, http.Header) {
 	c.t.Helper()
 	actorJSON := actorRowMarshal(c.t, c.actorMap())
@@ -1879,10 +1671,6 @@ func actorRowExtractID(t *testing.T, body []byte) string {
 	return ""
 }
 
-// actorRowSeedComparison is the W-to-B comparison of a seeded case's request effects: the case's
-// binder (actorRowBindDifferences) run over the two programs' seed records, with answers that
-// carry no body, as a 204 does, and the comparison of the two effects under what it bound. It
-// answers whether they compared equal and how many of the binder's checks failed.
 func actorRowSeedComparison(t *testing.T, binder *identifierIDBinder, left, right *actorRowRecord, lEffects, rEffects *identifierRequestEffectDelta) (equal bool, failed int) {
 	t.Helper()
 	built := &identifierBuiltRequest{IDPaths: map[string]string{}, TimestampPaths: map[string]identifierTimestampBinding{}}
@@ -1899,7 +1687,6 @@ func actorRowSeedComparison(t *testing.T, binder *identifierIDBinder, left, righ
 	return res.Equal, failed
 }
 
-// actorRowMentionRecord is the seed record of a build whose seeds wrote the mentions ms, in order.
 func actorRowMentionRecord(ms ...actorRowMention) *actorRowRecord {
 	c := &actorRowCase{}
 	for _, m := range ms {
@@ -2090,7 +1877,6 @@ func TestActorRowSeedBindingsRejectOtherRows(t *testing.T) {
 			Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: win,
 		}
 	}
-	// The reply's own id binds through the reply's answer, which these records leave out.
 	binder := func(t *testing.T) *identifierIDBinder {
 		b := newIdentifierIDBinder()
 		if err := b.BindPair(lReply, rReply, "comments.id"); err != nil {
@@ -2171,7 +1957,6 @@ func TestActorRowTargetedMessageSeedBindsItsAttemptsEnvelope(t *testing.T) {
 			Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: win,
 		}
 	}
-	// The reply's own id binds through the reply's answer, which these records leave out.
 	binder := func(t *testing.T) *identifierIDBinder {
 		b := newIdentifierIDBinder()
 		if err := b.BindPair(lReply, rReply, "messages.id"); err != nil {
@@ -2241,8 +2026,6 @@ func TestActorRowPatchedIssueSeedsBindItsSearchRows(t *testing.T) {
 		return &actorRowRecord{seeds: c.seeds}
 	}
 	all := []string{"issues.key", "artifacts.id", "events.id", "artifact_versions.id"}
-	// Both xmin parts of the inputs are written as having no row, so beside each side's own creation
-	// time the inputs differ only by the spec version's id, the one part a binding must explain.
 	patched := func(win identifierTimeWindow, s seeded, event, version string) *identifierRequestEffectDelta {
 		epoch := fmt.Sprintf("%d.%06d", s.created.Unix(), s.created.Nanosecond()/int(time.Microsecond))
 		text := func(search string) map[string]any {
@@ -2311,9 +2094,6 @@ func TestActorRowSingletonTimesBindTheirOwnRequestsRead(t *testing.T) {
 	}
 	failed := own(rAt)
 	failed[0].Err = errors.New("read failed")
-	// compare binds the two answers from the reads each stack holds for the case. Each stack also
-	// holds what a later form left in the row, under that form's own key, which a read when the
-	// comparison runs would find.
 	compare := func(t *testing.T, lReads, rReads []identifierExchangeRead) identifierComparisonResult {
 		t.Helper()
 		lStack, rStack := &identifierRoleStack{Role: "W"}, &identifierRoleStack{Role: "B"}
@@ -2389,8 +2169,6 @@ func TestActorRowDesignGatePublishedAtBindsItsOwnPublication(t *testing.T) {
 	start := time.Date(2026, 12, 19, 23, 23, 0, 0, time.UTC)
 	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
 	rWin := identifierTimeWindow{Start: start.Add(-4 * time.Second), End: start.Add(-2 * time.Second)}
-	// Go writes the left time with five digits of fraction and the right with six, so the two bodies
-	// differ in length by the time's text alone.
 	lAt, rAt := lWin.Start.Add(634570*time.Microsecond), rWin.Start.Add(491547*time.Microsecond)
 	type side struct {
 		stack *identifierRoleStack

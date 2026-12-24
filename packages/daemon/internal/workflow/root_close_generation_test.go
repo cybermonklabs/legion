@@ -17,13 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// A root's close episode is fenced on the root's own generation, which its next change raises,
-// and not on the tree's run, which the change leaves. The root lingers at generation 4 with tree
-// generation 4. Its next change writes it at generation 5 and leaves its tree generation at 4.
-// The expiry of the linger of generation 4, as its timer's fact and as the outbox's run of its
-// LingerClose row, then closes nothing, also after the root lingers again at generation 5. The
-// expiry of the linger of generation 5 closes the tree, so the reads below are seen to read a
-// close.
 func TestARootsCloseIsFencedOnItsOwnGeneration(t *testing.T) {
 	t.Parallel()
 	const root = "ACME-1"

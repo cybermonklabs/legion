@@ -49,7 +49,6 @@ func (a *Admission) logPassMoves(ctx context.Context, moves *passMoves) {
 	})
 }
 
-// PassMovedSlotsLine is the record line of a pass that moved a slot (logPassMoves).
 const PassMovedSlotsLine = "admission: a pass moved slots"
 
 func releaseReason(issue, root record.Issue, running bool) record.SlotTakenReason {

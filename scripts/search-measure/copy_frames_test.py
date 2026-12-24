@@ -40,7 +40,7 @@ RECORDS = [{"kind": "result", "value": n} for n in range(3)]
 
 
 def encode(*records):
-    # Generate frames for the follower's state tests. A separate test reads the captured log.
+
     stream = io.StringIO()
     writer = FrameWriter(stream)
     for record in records:
@@ -207,14 +207,14 @@ class FrameTest(unittest.TestCase):
                 check_log(path)
 
     def test_the_probe_jobs_log_through_the_kubelet_reads_whole(self):
-        # The kubelet log of a probe Job under gVisor contains a record split into chunks.
+
         records = check_log(TESTDATA / "copy_frames_probe.txt")
         self.assertEqual([record["kind"] for record in records], [
             "start", "versions", "resources", "probe_chunk", "resources", "probe_env", "resources",
             "probe_metadata", "resources"])
         chunk = next(record for record in records if record["kind"] == "probe_chunk")
         self.assertEqual(len(base64.b64decode(chunk["data"])), 50_000)
-        # One environment variable of 100,000 characters reached a child whole.
+
         self.assertIn({"kind": "probe_env", "sent_length": 100_000, "read_length": 100_000, "whole": True},
                       records)
 
@@ -236,7 +236,7 @@ def completed(args, payload):
 
 
 def log_entry(index, line):
-    # Use a stand-in entry for the state tests. A separate test reads the captured page.
+
     return {"timestamp": TIMESTAMPS[index], "textPayload": line.removesuffix("\n"),
             "resource": {"type": "k8s_container", "labels": {
                 "namespace_name": "example-ns", "pod_name": POD_NAME, "container_name": CONTAINER,
@@ -341,18 +341,18 @@ class FollowTest(unittest.TestCase):
             self.follow(**options)
         self.assertEqual(self.path.read_text(), self.frames[0])
         self.assertEqual(self.requests, [])
-        # The pod's status outlives the deleted Job beside the raw log, without the pod's spec.
+
         saved = json.loads(Path(f"{self.path}.pod-status.json").read_text(encoding="utf-8"))
         self.assertEqual(saved, {"name": POD_NAME, "status": status})
 
     def test_pod_failed_without_end_names_oomkilled(self):
-        # The captured pod still reports Running after its container was OOMKilled.
+
         status = json.loads((TESTDATA / "pod-oomkilled.json").read_text(encoding="utf-8"))["status"]
         self.assert_failed(status, r"OOMKilled \(exit 128\); the Job: BackoffLimitExceeded",
                            job_failure=lambda: "BackoffLimitExceeded")
 
     def test_pod_failed_without_end_names_deadlineexceeded(self):
-        # Only the Job controller reports DeadlineExceeded. The pod reports Error, exit 143.
+
         status = json.loads((TESTDATA / "pod-deadline.json").read_text(encoding="utf-8"))["status"]
         self.assert_failed(status, r"Error \(exit 143\); the Job: DeadlineExceeded",
                            job_failure=lambda: "DeadlineExceeded")
@@ -374,8 +374,8 @@ class FollowTest(unittest.TestCase):
         self.assertEqual(self.path.read_text(), self.frames[0])
 
     def test_a_pod_deleted_at_the_deadline_names_the_jobs_reason_after_cloud_logging(self):
-        # The deadline probe's second run: the Job controller deleted the pod before a read of
-        # its status, and Cloud Logging held no END.
+
+
         self.states = [None]
         self.streams = [self.live[:1]]
         self.pages = [{"entries": [log_entry(0, self.frames[0])]}]
@@ -384,7 +384,7 @@ class FollowTest(unittest.TestCase):
             self.follow(job_failure=lambda: "DeadlineExceeded")
 
     def test_the_captured_cloud_logging_page_rebuilds_the_probe_run(self):
-        # This sanitized Cloud Logging page contains the log of a probe Job whose pod is gone.
+
         page = json.loads((TESTDATA / "cloud-logging-entries.json").read_text(encoding="utf-8"))
         self.pod_lists = [[]]
         self.pages = [{"entries": page["entries"][-1:]}, page]

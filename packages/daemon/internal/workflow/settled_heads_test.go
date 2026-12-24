@@ -58,11 +58,6 @@ func twoHeadsSettledAndARunOpen(t *testing.T) (*pgxpool.Pool, func(string, intak
 	return pool, apply
 }
 
-// A reopen keeps what the pull request remembers of its settled heads, its own and its open head
-// run's (classify.Reopen; record.PullRequest.SettledHeads, record.HeadRun.Settled): the rows of
-// both kinds the store holds read the same after it. Here head and head-2 settled, the branch moved
-// on to head-3 with its push not known, which opened a head run, and the pull request was closed at
-// head-3 and reopened there.
 func TestAReopenKeepsBothKindsOfStoredFences(t *testing.T) {
 	t.Parallel()
 	pool, apply := twoHeadsSettledAndARunOpen(t)
@@ -77,11 +72,6 @@ func TestAReopenKeepsBothKindsOfStoredFences(t *testing.T) {
 	}
 }
 
-// An opened of another pull request number on the branch is a pull request of its own, which
-// replaces none (dispatch://INFRA-5910 D1): its row remembers no settled head and has no head run,
-// and the earlier pull request's row keeps what it remembers, its settled heads and its open head
-// run, with the store's rows of both kinds as they stood. Under the record keyed by the issue and
-// the branch the opened replaced the earlier row, and the rows it remembered went with it.
 func TestAnOpenedOfAnotherNumberKeepsTheEarlierRowAndItsFences(t *testing.T) {
 	t.Parallel()
 	pool, apply := twoHeadsSettledAndARunOpen(t)

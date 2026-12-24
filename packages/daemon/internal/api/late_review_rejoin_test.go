@@ -11,29 +11,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// A reviewer's late report tells the worker of the input it failed the report the step carried,
-// also where the same step joins the reviewed task again. Task c of LEGION-211 implements nothing,
-// needs a and b, and has joined once (attempt 1, at joined-head); its reviewer took its start. A
-// person requested changes on c's pull request at joined-head before the reviewer reported, which
-// failed a and returned it, so c waits for attestation. The reviewer then reports at joined-head,
-// naming a failed: a late review (the core's lateReviewReport), whose late_review effect carries
-// the reviewer's report to a's implementer.
-//
-// Where a passed again before that report, c's join is ready, so the step's settle joins c again
-// and clears its reviewer's row (rejoinAttester, rejoinedRow) before the runner carries the late
-// review. The completion is taken: the reviewer's row is completed as the rejoin leaves it, c waits
-// for its join at attempt 2, and a's implementer is told the report. The control is the same report
-// before a passed again: c keeps waiting for attestation and its reviewer's row keeps the report.
-// In both, the message carries the test's own data unchanged: the reviewer's whole report body,
-// the review's reason, the summary, the reviewer's session and the head.
-//
-// The faults it catches: a runner that reads the report back from the reviewer's row, which finds
-// the cleared row, fails the apply and answers every retry 500 FACT_APPLY_FAILED; and one that
-// rebuilds the report from the report the step applied, which holds no review decision, so the
-// message loses the review's reason.
 func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-211"
@@ -98,10 +79,6 @@ func TestALateReviewWhoseStepJoinsItsTaskAgainTellsTheReportTheStepCarried(t *te
 	}
 }
 
-// A completion of a step that waits for its gate, with no completion of its run before it, keeps
-// the route's words for a waiting step: nothing was recorded. Task c waits for attestation, and its
-// reviewer reports at a head no request for changes names, so the report is no late review. It is
-// the control of the words a step joined again answers (the test above).
 func TestACompletionOfAStepWaitingForItsGateIsRefusedInTheWaitingWords(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-211"
@@ -115,16 +92,6 @@ func TestACompletionOfAStepWaitingForItsGateIsRefusedInTheWaitingWords(t *testin
 	}
 }
 
-// A run that has sent nothing and whose step was joined again while it worked is not told that a
-// completion of its run stands. Task c joined once (attempt 1) and its tester took its start; then
-// input a passes again at a new head, so the core's settle joins c again while the tester still
-// works (settleAttestations: running, no wait, join not current, so rejoinAttester), and the join
-// carrier writes the join wait at attempt 2 (record.WaitForJoin). The tester's first completion
-// is refused at the join wait with the words for a run that has recorded nothing. It is the
-// control of the join words a late review's retry answers (the first test above).
-//
-// The fault it catches: a fence that picks the join words for every join wait, which tells a
-// worker that never completed that its completion stands.
 func TestAFirstCompletionAfterAMidRunRejoinIsNotToldItStands(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-211"
@@ -132,7 +99,7 @@ func TestAFirstCompletionAfterAMidRunRejoinIsNotToldItStands(t *testing.T) {
 	records := record.NewStore()
 	now := time.Now()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := records.WaitForJoin(ctx, tx, key, 1, "c", now); err != nil {
+		if _, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "c", now); err != nil {
 			return err
 		}
 		if err := records.SetStepWait(ctx, tx, key, 1, "c", record.StepWaitNone, nil); err != nil {
@@ -141,7 +108,7 @@ func TestAFirstCompletionAfterAMidRunRejoinIsNotToldItStands(t *testing.T) {
 		if err := records.SetPassedHead(ctx, tx, key, 1, "a", "source-a2"); err != nil {
 			return err
 		}
-		attempt, err := records.WaitForJoin(ctx, tx, key, 1, "c", now)
+		attempt, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, 1, "c", now)
 		if err == nil && attempt != 2 {
 			t.Fatalf("setup: the rejoin's attempt = %d, want 2", attempt)
 		}
@@ -175,7 +142,7 @@ func lateReviewOfReturnedInput(t *testing.T, h *harness, key string, passedAgain
 			Attempt: 1, SourceHead: "source-a", ReadHead: "joined-head", Verdict: "fail"}); err != nil {
 			return err
 		}
-		if _, err := records.WaitForJoin(ctx, tx, key, 1, "c", now); err != nil {
+		if _, err := records.AdvanceJoinAttempt(ctx, tx, key, 1, "c"); err != nil {
 			return err
 		}
 		if err := records.SetStepWait(ctx, tx, key, 1, "c", record.StepWaitAttestation, &now); err != nil {
