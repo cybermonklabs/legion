@@ -177,8 +177,6 @@ func TestAnEventTheDaemonCannotActOnIsAcknowledgedWithNoTransaction(t *testing.T
 	}
 	mu.Unlock()
 
-	// The stream refuses a second message under an id it holds, whatever its subject, so the
-	// notice stored for this project is the one no other publish here carries the id of.
 	keptName := keptConsumerName(spec.Project)
 	takenBefore, processedBefore, writesBefore := locks.taken.Load(), processedEvents(t, pool), writeCount(t, pool)
 	own := keptNoticeNamed(t, "expired")

@@ -1,8 +1,8 @@
 package intake
 
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices publishes the subjects and bodies internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeCases, os.ReadFile, ../../../contracts/fixtures/role-notices)
-//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant publishes one of those notices (keptNoticeCases)
 //ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheSweepGivesUpAFailingStoredNoticeItsDurableWasMadeAgainPast publishes one of those notices (keptNoticeCases)
+//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant publishes one of those notices (keptNoticeCases)
+//ci:reads packages/contracts/fixtures/role-notices/daemon.json TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices publishes the subjects and bodies internal/bus's TestWriteTheKeptDaemonNoticeFixture writes (keptNoticeCases, os.ReadFile, ../../../contracts/fixtures/role-notices)
 
 import (
 	"context"
@@ -31,14 +31,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// keptNoticeFixture is the producer-written fixture of the notices Envoy stores for a project's
-// daemon, which envoy's internal/bus TestWriteTheKeptDaemonNoticeFixture writes from
-// bus.KeptDaemonSubject and bus.KeptDaemonNotice.
 const keptNoticeFixture = "../../../contracts/fixtures/role-notices/daemon.json"
 
-// keptNoticeCase is one notice of keptNoticeFixture: the subject Envoy stores it on, the complete
-// id its Nats-Msg-Id header carries, and its body as the producer encoded it. Facts names the
-// controlled facts a recovered notice stands for, "" for the others.
 type keptNoticeCase struct {
 	Name      string `json:"name"`
 	Facts     string `json:"facts"`
@@ -47,7 +41,6 @@ type keptNoticeCase struct {
 	Body      string `json:"body"`
 }
 
-// keptNoticeCases is every notice of keptNoticeFixture, in its order.
 func keptNoticeCases(t *testing.T) []keptNoticeCase {
 	t.Helper()
 	raw, err := os.ReadFile(keptNoticeFixture)
@@ -66,7 +59,6 @@ func keptNoticeCases(t *testing.T) []keptNoticeCase {
 	return fixture.Cases
 }
 
-// keptNoticeNamed is the notice of keptNoticeFixture named name.
 func keptNoticeNamed(t *testing.T, name string) keptNoticeCase {
 	t.Helper()
 	for _, c := range keptNoticeCases(t) {
@@ -78,7 +70,6 @@ func keptNoticeNamed(t *testing.T, name string) keptNoticeCase {
 	return keptNoticeCase{}
 }
 
-// keptNoticeProject is the project token c's subject names, the token after keptNoticePrefix.
 func keptNoticeProject(t *testing.T, c keptNoticeCase) string {
 	t.Helper()
 	project, _, ok := strings.Cut(strings.TrimPrefix(c.Subject, keptNoticePrefix), ".")
@@ -88,16 +79,11 @@ func keptNoticeProject(t *testing.T, c keptNoticeCase) string {
 	return project
 }
 
-// keptNoticeOn is c's subject with its project token replaced by project, for a row whose daemon
-// is of another project than the fixture's: the role and the body stay the producer's.
 func keptNoticeOn(t *testing.T, c keptNoticeCase, project string) string {
 	t.Helper()
 	return keptNoticePrefix + project + strings.TrimPrefix(c.Subject, keptNoticePrefix+keptNoticeProject(t, c))
 }
 
-// publishKeptNotice publishes body on subject with id as its Nats-Msg-Id header, as Envoy stores a
-// notice, and returns the stream's acknowledgement. The publish waits as publish's does, until the
-// row's hang guards end (testwait.Remaining).
 func publishKeptNotice(t *testing.T, js jetstream.JetStream, subject, id string, body []byte) *jetstream.PubAck {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
@@ -109,8 +95,6 @@ func publishKeptNotice(t *testing.T, js jetstream.JetStream, subject, id string,
 	return ack
 }
 
-// keptNoticeRecorder is a handler that records each stored notice it is given, and applies every
-// fact.
 type keptNoticeRecorder struct {
 	mu      sync.Mutex
 	notices []KeptNotice
@@ -244,8 +228,6 @@ func TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	notice := keptNoticeNamed(t, "lost-read-state-unknown")
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
-	// Lag's reads are bounded on the spec's clock (consumerLagBound, consumerOldestBound): the test's
-	// clock never moves, so no bound passes, whatever the load beside the test.
 	spec.Clock = clocktest.New(time.Now())
 	spec.Project = keptNoticeProject(t, notice)
 	name := keptConsumerName(spec.Project)

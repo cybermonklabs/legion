@@ -273,11 +273,6 @@ func roleOfProject(role, project string) (string, bool) {
 	return name, (legacy || named == project) && strings.HasPrefix(name, "legion-"+token+"-")
 }
 
-// keptNoticePrefix begins every notice Envoy stores for a project's daemon,
-// notifications.envoy.kept.daemon.<project>.<role> (Envoy's bus.KeptDaemonSubject, which this
-// module cannot import). keptNoticeFilter is one project's part of it, the kept durable's whole
-// filter (OpenConsumers): each daemon hears its own project's notices alone. Its NATS grant would
-// let it read every project's, so the filter is what keeps the projects apart.
 const keptNoticePrefix = "notifications.envoy.kept.daemon."
 
 func keptNoticeFilter(project string) string {
@@ -288,9 +283,6 @@ func keptNoticeFilter(project string) string {
 // event id the notice's complete id.
 const KeptNoticeSource = "envoy-kept-notice"
 
-// decodeDelivery decodes one delivered message by its subject: a stored notice by its subject, its
-// Nats-Msg-Id header and its body (decodeKeptNotice), and every other message by its subject and
-// envelope (decodeMessage), whose headers are not read.
 func decodeDelivery(message jetstream.Msg, project string, repositories []ghrepo.Repository, links *linkIndex, rankWatch func(string, []string) bool) (decodedMessage, error) {
 	subject := message.Subject()
 	if strings.HasPrefix(subject, keptNoticePrefix) {
@@ -299,15 +291,6 @@ func decodeDelivery(message jetstream.Msg, project string, repositories []ghrepo
 	return decodeMessage(subject, project, repositories, links, message.Data(), rankWatch)
 }
 
-// decodeKeptNotice decodes a notice Envoy stored for project's daemon (KeptNotice) from its
-// subject, id, the value of its Nats-Msg-Id header, and its body, which is no Envoy envelope but
-// the listener's report itself (listenerwire.RoleLaneException). A notice to another project's
-// daemon is no fact: the kept durable's filter takes none (keptNoticeFilter), and a daemon acts on
-// no other project's. A notice with no id does not decode, nor does one whose body is no such
-// report: neither can be applied once by its id, and no redelivery makes it readable, so each is
-// given up at its first delivery (consumerRun.undecodable). The body is read whole as the writer
-// wrote it, a field this build does not know included, and no reason is refused here: what a
-// reason means is the daemon's to say.
 func decodeKeptNotice(subject, project, id string, data []byte) (decodedMessage, error) {
 	if !strings.HasPrefix(subject, keptNoticePrefix+project+".") {
 		return decodedMessage{}, nil

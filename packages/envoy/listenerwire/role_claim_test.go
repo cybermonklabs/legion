@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// roleClaimVector is one row of packages/contracts/fixtures/role-claim.json: a body, and the value
-// it decodes to or Refused.
 type roleClaimVector struct {
 	Name    string          `json:"name"`
 	JSON    string          `json:"json"`
@@ -47,7 +45,6 @@ func TestRoleClaimVectorsDecodeAsInTypeScript(t *testing.T) {
 	})
 }
 
-// requireRoleClaimVerdicts fails each vector of kind that decode does not read as the row says.
 func requireRoleClaimVerdicts(t *testing.T, kind string, vectors []roleClaimVector, decode func([]byte) (any, error)) {
 	t.Helper()
 	refused, decoded := 0, 0
@@ -81,7 +78,6 @@ func requireRoleClaimVerdicts(t *testing.T, kind string, vectors []roleClaimVect
 	}
 }
 
-// sameJSON reports whether a and b are one JSON value, numbers compared as written.
 func sameJSON(t *testing.T, a, b []byte) bool {
 	t.Helper()
 	read := func(raw []byte) any {

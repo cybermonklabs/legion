@@ -14,9 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// reportRunner is an outbox of project legion that hears the listener's role-lane exceptions,
-// with the tree of LEGION-1 recorded and its architect live and ready on ses_live, its log JSON
-// into logs.
 func reportRunner(t *testing.T, logs *syncBuffer) *outbox {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
@@ -28,8 +25,6 @@ func reportRunner(t *testing.T, logs *syncBuffer) *outbox {
 		supervisor: sup, project: "legion", now: time.Now}
 }
 
-// withReadState is envelope, a role-lane exception as the listener publishes it, with readState
-// beside the reason in its body: none where readState is nil, and its value whole otherwise.
 func withReadState(t *testing.T, envelope []byte, readState *string) []byte {
 	t.Helper()
 	if readState == nil {

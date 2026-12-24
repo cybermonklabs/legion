@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// roundTrip decodes raw into a T, every field of raw declared on T, and fails unless T encodes
-// back to raw byte for byte: a carrier that drops a field, closes its values or merges a present
-// value into an absent one encodes other bytes.
 func roundTrip[T any](t *testing.T, name, raw string) T {
 	t.Helper()
 	decoder := json.NewDecoder(strings.NewReader(raw))
@@ -33,7 +30,6 @@ func roundTrip[T any](t *testing.T, name, raw string) T {
 	return value
 }
 
-// presence is an optional string as a failure names it: absent, or its value quoted.
 func presence(value *string) string {
 	if value == nil {
 		return "absent"
@@ -182,7 +178,6 @@ func TestEachEpochCarrierKeepsTheHolderGenerationBesideItsEpoch(t *testing.T) {
 	}
 }
 
-// int64Generation is an envelope's holder generation as the listener's answers carry one.
 func int64Generation(generation *int64) *uint64 {
 	if generation == nil {
 		return nil
@@ -190,7 +185,6 @@ func int64Generation(generation *int64) *uint64 {
 	return new(uint64(*generation))
 }
 
-// requireGeneration fails unless got is want: both absent, or both present with one value.
 func requireGeneration(t *testing.T, name string, got, want *uint64) {
 	t.Helper()
 	if (got == nil) != (want == nil) || (got != nil && *got != *want) {
@@ -198,7 +192,6 @@ func requireGeneration(t *testing.T, name string, got, want *uint64) {
 	}
 }
 
-// generationText is a holder generation as a failure names it.
 func generationText(generation *uint64) string {
 	if generation == nil {
 		return "absent"

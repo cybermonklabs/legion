@@ -3,11 +3,6 @@ import type { z } from "zod";
 import vectors from "../fixtures/role-claim.json";
 import { RoleClaimAnswerSchema, RoleClaimRequestSchema } from "./role-claim";
 
-// fixtures/role-claim.json holds bodies of a role claim's request and answer, each with the value
-// it decodes to or `refused: true`. listenerwire's TestRoleClaimVectorsDecodeAsInTypeScript runs
-// the same rows through DecodeRoleClaimRequest and DecodeRoleClaimAnswer, so the two readers of
-// one declaration give each body one verdict.
-
 type Vector = {
   readonly name: string;
   readonly json: string;

@@ -90,7 +90,6 @@ func TestOnlyTheDaemonsDurableTakesTheKeptDaemonLane(t *testing.T) {
 	}
 }
 
-// keptSession is KeptSessionSubject of an id a session can hold, so the builder builds it.
 func keptSession(t testing.TB, project, sid string) string {
 	t.Helper()
 	subject, err := KeptSessionSubject(project, sid)

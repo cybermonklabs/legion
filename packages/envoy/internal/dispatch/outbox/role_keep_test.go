@@ -751,8 +751,6 @@ func TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach(t *testi
 	}
 }
 
-// keptLaneStub is a role's kept lane and its drain cursor as the outbox reads them (KeptLaneReader),
-// with no NATS: copies is each copy on the lane, in stream order.
 type keptLaneStub struct {
 	cursor bus.StoredKeptRoleCursor
 	copies []bus.StoredMessage

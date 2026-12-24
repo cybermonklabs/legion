@@ -118,7 +118,6 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 		{wake, legionWakeSubject, envelopeJSON(t, "envoy-inventory-wake", "envoy", string(wakeReport)), "intake.ListenerWake"},
 		{dispatch, issue + "issue.updated", []byte(`{`), ""},
 	}
-	// A stored notice carries its id in its Nats-Msg-Id header, which a delivery's headers hold.
 	type inventoryRow struct {
 		inventoryEnvelope
 		name    string

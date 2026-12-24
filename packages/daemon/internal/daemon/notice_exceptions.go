@@ -496,11 +496,6 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception listenerwire.Rol
 	return reportedNotice{issue: issue, notice: notice, row: row, createdAt: createdAt, architect: architect, readState: exception.ReadState}, true, nil
 }
 
-// onceCommitted runs fn once the transaction ctx carries commits (pg.OnCommit), and at once on a
-// context no transaction scopes. A stored notice is settled inside its fact transaction
-// (settleStoredNotice), so a line of its outcome is written by the commit that applies it, and once
-// however often a transaction that rolled back is tried again; a report of an earlier listener
-// (rehold) runs in no transaction, so its lines are written as it is read.
 func onceCommitted(ctx context.Context, fn func()) {
 	if pg.CommitScoped(ctx) {
 		pg.OnCommit(ctx, fn)
@@ -509,8 +504,6 @@ func onceCommitted(ctx context.Context, fn func()) {
 	fn()
 }
 
-// readStateLog is r.log naming readState, the read state a report or a stored notice carries, on
-// each line it writes, where the writer gave one, and r.log where it gave none.
 func (r *outbox) readStateLog(readState *string) *slog.Logger {
 	if readState == nil {
 		return r.log
@@ -518,11 +511,6 @@ func (r *outbox) readStateLog(readState *string) *slog.Logger {
 	return r.log.With("read_state", *readState)
 }
 
-// unfamiliarReason logs a report or a stored notice whose reason this daemon does not know, a
-// later writer's, once (onceCommitted): the reason, the original message's dedupe key, the read
-// state where the writer gave one, then idKey and id, which name the report. Nothing else is done
-// with it: no copy is queued and nothing ends, and its caller returns no error, so a stored notice
-// is acknowledged and the next one on the durable proceeds.
 func (r *outbox) unfamiliarReason(ctx context.Context, exception listenerwire.RoleLaneException, idKey, id string) {
 	onceCommitted(ctx, func() {
 		r.readStateLog(exception.ReadState).Warn("outbox notice report of a reason this daemon does not know: nothing is queued again and nothing ends",

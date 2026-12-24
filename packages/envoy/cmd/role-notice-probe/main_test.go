@@ -13,9 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// probeFactsDocument is three cases of one sender: a loss whose read state is unknown, the same
-// complete id again, and an expiry under another nonce of the same publication with the empty
-// read state.
 const probeFactsDocument = `{"cases":[
 {"name":"lost-read-state-unknown","facts":"recovered-unsettled","notice_id":"role-expired:01a26a0e-7c41-7d2f-9b8e-000000005001:1f7c3b9e05d2a864",
  "role":"legion-infra-infra-12-architect","reason":"lost","read_state":"unknown","key":"infra-12-design-approved",
@@ -90,7 +87,6 @@ func TestTheProbeStoresTheBuildersLetterUnderItsCompleteID(t *testing.T) {
 		}
 		built := rolenotice.ServiceDeadLetter(c.notice(), c.NoticeID)
 		if c.Name == "lost-redelivered" {
-			// The stream kept the first case's letter, stored under the same id, with its issue time.
 			built = rolenotice.ServiceDeadLetter(cases[0].notice(), cases[0].NoticeID)
 		}
 		want, err := json.Marshal(built)

@@ -590,7 +590,6 @@ func newUnsentWriteRig(t *testing.T, role string, forward func(*bus.Client, *clo
 	return newUnsentWriteRigKeeping(t, role, item, forward)
 }
 
-// newUnsentWriteRigKeeping is newUnsentWriteRig with item as the copy kept on role's default lane.
 func newUnsentWriteRigKeeping(t *testing.T, role string, item contracts.Envelope, forward func(*bus.Client, *clocktest.Fake) roleForwardStart) *unsentWriteRig {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))

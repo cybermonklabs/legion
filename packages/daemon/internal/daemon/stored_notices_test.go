@@ -36,15 +36,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// storedNoticeFixture is the producer-written fixture of the notices Envoy stores for a project's
-// daemon, which envoy's internal/bus TestWriteTheKeptDaemonNoticeFixture writes from
-// bus.KeptDaemonSubject and bus.KeptDaemonNotice: notices of the INFRA project's outbox rows to the
-// architect of INFRA-12.
 const storedNoticeFixture = "../../../contracts/fixtures/role-notices/daemon.json"
 
-// storedNoticeCase is one notice of storedNoticeFixture: the subject Envoy stores it on, the
-// complete id its Nats-Msg-Id header carries, and its body as the producer encoded it. Facts names
-// the controlled facts a recovered notice stands for, "" for the others.
 type storedNoticeCase struct {
 	Name      string `json:"name"`
 	Facts     string `json:"facts"`
@@ -53,7 +46,6 @@ type storedNoticeCase struct {
 	Body      string `json:"body"`
 }
 
-// storedNoticeNamed is the notice of storedNoticeFixture named name.
 func storedNoticeNamed(t *testing.T, name string) storedNoticeCase {
 	t.Helper()
 	raw, err := os.ReadFile(storedNoticeFixture)
@@ -75,7 +67,6 @@ func storedNoticeNamed(t *testing.T, name string) storedNoticeCase {
 	return storedNoticeCase{}
 }
 
-// body is c's body as the reader decodes it.
 func (c storedNoticeCase) body(t *testing.T) listenerwire.RoleLaneException {
 	t.Helper()
 	var body listenerwire.RoleLaneException
@@ -85,8 +76,6 @@ func (c storedNoticeCase) body(t *testing.T) listenerwire.RoleLaneException {
 	return body
 }
 
-// with is c under the complete id id with its body changed by edit, for a notice the producer's
-// fixture does not hold: the subject and every field edit leaves are the producer's.
 func (c storedNoticeCase) with(t *testing.T, name, id string, edit func(*listenerwire.RoleLaneException)) storedNoticeCase {
 	t.Helper()
 	body := c.body(t)
@@ -99,17 +88,8 @@ func (c storedNoticeCase) with(t *testing.T, name, id string, edit func(*listene
 	return c
 }
 
-// storedNoticeProject is the fixture's project, whose key its subjects name and whose token its
-// roles carry.
 const storedNoticeProject = "INFRA"
 
-// storedNoticeRig is the daemon of storedNoticeProject reading its stored notices: its intake's
-// consumers on a real NATS server's notification stream, applying each fact on the outbox's own
-// Postgres, and the workflow's handler of stored notices (storedNotices) settling each through that
-// outbox, whose clock stands still. The claim supervisor reads a claim it holds no machine of from
-// the store on that same pool, claims, as the daemon's does. The architect of INFRA-12 holds its
-// role, live and ready on its session; the architect of INFRA-13 has no claim. The rig's log, the
-// intake's and the outbox's, is JSON, read back by its fields.
 type storedNoticeRig struct {
 	t      *testing.T
 	pool   *store.Pool
@@ -126,24 +106,9 @@ type storedNoticeRig struct {
 
 func newStoredNoticeRig(t *testing.T) *storedNoticeRig {
 	t.Helper()
-	// The window is a hang guard, not the subject. Rows count the kept durable's deliveries
-	// (Delivered.Consumer) to say a notice was acknowledged at its first delivery, and a delivery
-	// they would count comes either from the nak of a handling that failed, after NakDelay, which
-	// is what they catch, or from the window lapsing before an acknowledgement reaches the server,
-	// which is the broker's. The window is testwait.Remaining (testwait.DefaultSpan unless the
-	// binary's deadline is nearer), so that lapse needs the whole of it to pass first: a handling
-	// of these rows' notices took 214.5 ms at its largest over 144 handlings on a shared runner of
-	// 2 CPUs, and an acknowledgement's measured trip was 516.8 ms at its largest, both far below
-	// it. The progress keeper reports nothing: it ticks at a third of the window (spec.AckWait/3
-	// in consume.go), long after each handling ends.
 	return newStoredNoticeRigWithin(t, testwait.Remaining(t))
 }
 
-// newStoredNoticeRigWithin is newStoredNoticeRig whose consumers' acknowledgement window is
-// ackWait, for a row whose notice comes back to a restarted daemon only once the window of its
-// first delivery lapses. Such a row counts no delivery and no line each delivery writes, such as
-// the line dropping one as already applied: a short window lets the server make a message due
-// again before a slow acknowledgement reaches it.
 func newStoredNoticeRigWithin(t *testing.T, ackWait time.Duration) *storedNoticeRig {
 	t.Helper()
 	url := workflowNATS(t)
@@ -171,8 +136,6 @@ func newStoredNoticeRigWithin(t *testing.T, ackWait time.Duration) *storedNotice
 	r.spec = intake.ConsumerSpec{Project: storedNoticeProject, AckWait: ackWait, NakDelay: 25 * time.Millisecond, Logger: log,
 		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the stored notices' daemon"),
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the stored notices' daemon")}
-	// The daemon's first boot creates its durables, each starting at the next message, before any
-	// notice is stored: a durable created after a notice would never be delivered it.
 	first := r.connect()
 	js, err := jetstream.New(first)
 	if err != nil {
@@ -185,12 +148,10 @@ func newStoredNoticeRigWithin(t *testing.T, ackWait time.Duration) *storedNotice
 	return r
 }
 
-// handler is the workflow's handler of stored notices, with the rig's outbox attached.
 func (r *storedNoticeRig) handler() intake.Handler {
 	return storedNotices{w: &workflowRuntime{outbox: r.runner}}
 }
 
-// storedArchitect is the token of issue's architect in storedNoticeProject.
 func storedArchitect(t *testing.T, issue string) claim.Token {
 	t.Helper()
 	token, err := claim.NewToken("infra", issue, claim.RoleArchitect)
@@ -200,21 +161,16 @@ func storedArchitect(t *testing.T, issue string) claim.Token {
 	return token
 }
 
-// storedArchitectTopic is the role topic of issue's architect, in the form that names
-// storedNoticeProject.
 func storedArchitectTopic(t *testing.T, issue string) string {
 	t.Helper()
 	return notify.RoleTopicPrefix + storedNoticeProject + "." + string(storedArchitect(t, issue))
 }
 
-// connect is a connection of the daemon's own to the rig's server, as a boot opens one.
 func (r *storedNoticeRig) connect() *nats.Conn {
 	r.t.Helper()
 	return testnats.Connect(r.t, r.url)
 }
 
-// run opens the daemon's consumers on conn, as its boot does, and runs them with handlers. done
-// answers Run's end, and stop ends it and waits for that.
 func (r *storedNoticeRig) run(conn *nats.Conn, handlers ...intake.Handler) (done <-chan error, stop func()) {
 	r.t.Helper()
 	js, err := jetstream.New(conn)
@@ -240,8 +196,6 @@ func (r *storedNoticeRig) run(conn *nats.Conn, handlers ...intake.Handler) (done
 	return ended, stop
 }
 
-// publish stores c as Envoy stores a notice, on its subject under its complete id, and answers the
-// stream's sequence of it.
 func (r *storedNoticeRig) publish(c storedNoticeCase) uint64 {
 	r.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(r.t))
@@ -253,12 +207,10 @@ func (r *storedNoticeRig) publish(c storedNoticeCase) uint64 {
 	return ack.Sequence
 }
 
-// keptConsumer is the name of the rig's durable on its stored notices.
 func (r *storedNoticeRig) keptConsumer() string {
 	return "legion-go-" + storedNoticeProject + "-kept"
 }
 
-// keptInfo is the server's reading of the rig's kept durable.
 func (r *storedNoticeRig) keptInfo() *jetstream.ConsumerInfo {
 	r.t.Helper()
 	consumer, err := r.stream.Consumer(r.t.Context(), r.keptConsumer())
@@ -272,8 +224,6 @@ func (r *storedNoticeRig) keptInfo() *jetstream.ConsumerInfo {
 	return info
 }
 
-// acknowledged waits until the kept durable has acknowledged every notice up to stream sequence
-// last, with none left to deliver or to acknowledge.
 func (r *storedNoticeRig) acknowledged(last uint64) {
 	r.t.Helper()
 	testwait.Eventually(r.t, fmt.Sprintf("%s acknowledging every stored notice through stream sequence %d", r.keptConsumer(), last), func() bool {
@@ -282,9 +232,6 @@ func (r *storedNoticeRig) acknowledged(last uint64) {
 	})
 }
 
-// acknowledgedOrDeliveredAgain is acknowledged that also ends once the kept durable delivers a
-// notice again, as it does one whose handling failed, so such a notice fails the test at its
-// redelivery rather than at the test's deadline.
 func (r *storedNoticeRig) acknowledgedOrDeliveredAgain(last uint64) {
 	r.t.Helper()
 	testwait.Eventually(r.t, fmt.Sprintf("%s acknowledging every stored notice through stream sequence %d or delivering one again", r.keptConsumer(), last), func() bool {
@@ -293,13 +240,11 @@ func (r *storedNoticeRig) acknowledgedOrDeliveredAgain(last uint64) {
 	})
 }
 
-// lines is every line of the rig's log, each as its fields.
 func (r *storedNoticeRig) lines() []map[string]any {
 	r.t.Helper()
 	return jsonLogLines(r.t, r.logs.String())
 }
 
-// jsonLogLines is every line of text, a log slog's JSON handler wrote, each as its fields.
 func jsonLogLines(t *testing.T, text string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
@@ -316,14 +261,11 @@ func jsonLogLines(t *testing.T, text string) []map[string]any {
 	return lines
 }
 
-// keyed is the lines at level whose dedupe key is key.
 func (r *storedNoticeRig) keyed(level, key string) []map[string]any {
 	r.t.Helper()
 	return slices.DeleteFunc(r.lines(), func(line map[string]any) bool { return line["level"] != level || line["key"] != key })
 }
 
-// storedCopy is a copy the outbox queued of a notice: its issue, its notice, the row it copies and
-// how long after the rig's clock it is due.
 type storedCopy struct {
 	issue  string
 	notice record.Notice
@@ -331,7 +273,6 @@ type storedCopy struct {
 	due    time.Duration
 }
 
-// copies is every notice row the outbox holds, each read strictly, as the outbox reads its rows.
 func (r *storedNoticeRig) copies() []storedCopy {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.t.Context(), "select issue, payload::text, next_at from outbox where kind = 'notice' order by id")
@@ -360,13 +301,11 @@ func (r *storedNoticeRig) copies() []storedCopy {
 	return copies
 }
 
-// copiesOf is the copies of outbox row row.
 func (r *storedNoticeRig) copiesOf(row int64) []storedCopy {
 	r.t.Helper()
 	return slices.DeleteFunc(r.copies(), func(c storedCopy) bool { return c.of != row })
 }
 
-// processed is the complete ids the store marks processed under the stored notices' source.
 func (r *storedNoticeRig) processed() []string {
 	r.t.Helper()
 	rows, err := r.pool.Query(r.t.Context(), "select event_id from processed_events where source = $1 order by event_id", intake.KeptNoticeSource)
@@ -380,7 +319,6 @@ func (r *storedNoticeRig) processed() []string {
 	return ids
 }
 
-// givenUp is how many records the intake keeps of the kept durable's messages it failed to handle.
 func (r *storedNoticeRig) givenUp() int {
 	r.t.Helper()
 	var n int
@@ -390,14 +328,11 @@ func (r *storedNoticeRig) givenUp() int {
 	return n
 }
 
-// readStateOf is the read state a log line names: its value and true, or false for a line that
-// names none.
 func readStateOf(line map[string]any) (string, bool) {
 	value, ok := line["read_state"].(string)
 	return value, ok
 }
 
-// rowOf is the outbox row c's body names by its dedupe key.
 func rowOf(t *testing.T, c storedNoticeCase) int64 {
 	t.Helper()
 	row, _, ok := record.ParseOutboxKey(c.body(t).DedupeKey)
@@ -514,8 +449,6 @@ func TestTheDaemonLogsAndAcksAnUnknownReasonOnTheStoredSubject(t *testing.T) {
 	}
 }
 
-// storedOutcome is what a stored notice did, read back by its outbox row: its copies, each as its
-// issue, its notice without the row it copies and when it is due, and its warning and info lines.
 type storedOutcome struct {
 	copies   []storedCopy
 	warnings int
@@ -587,9 +520,6 @@ func TestTheDaemonReadStateDoesNotChangeNoticeOutcome(t *testing.T) {
 	}
 }
 
-// loseTheAcknowledgement is a handler that closes conn once a stored notice's fact commits, as a
-// daemon that stops between its commit and its acknowledgement does: the effect is in the store,
-// and the acknowledgement never reaches the server.
 type loseTheAcknowledgement struct{ conn *nats.Conn }
 
 func (h loseTheAcknowledgement) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
@@ -744,8 +674,6 @@ func TestTheDaemonAcknowledgesAStoredControllerNoticeWithNoLine(t *testing.T) {
 	}
 }
 
-// keptBack keeps key as a key the outbox published a notice under (store.KeepPublishedNoticeKey),
-// then moves its keeping back by interval on Postgres's clock, which the key's retention reads.
 func (r *storedNoticeRig) keptBack(key, interval string) {
 	r.t.Helper()
 	if err := store.KeepPublishedNoticeKey(r.t.Context(), r.pool, key); err != nil {
@@ -910,8 +838,6 @@ func TestAStoredNoticeOfTheDaemonsOwnSendThatItDoesNotSettleWarnsOnce(t *testing
 func TestAStoredLostNoticeReadsItsArchitectInsideItsFact(t *testing.T) {
 	t.Parallel()
 	const root, member = "INFRA-15", "INFRA-16"
-	// lingers records root's tree closed and lingering, member still in the workflow under it, and
-	// gives issue's architect a claim the project release stopped, which the supervisor holds.
 	lingers := func(t *testing.T, r *storedNoticeRig, issue string) {
 		t.Helper()
 		until := r.clock.Add(time.Hour)
@@ -925,8 +851,6 @@ func TestAStoredLostNoticeReadsItsArchitectInsideItsFact(t *testing.T) {
 		}
 	}
 	const stopped = "outbox notice not re-held: its architect stopped with its finished tree"
-	// The lingering trees' notices are of no person's decision: a stopped tree's architect has none
-	// to hand the controller (parkDecision), so the notice's line is its only one.
 	for _, row := range []struct {
 		name, id, issue, kind, payload, key string
 		seed                                func(t *testing.T, r *storedNoticeRig)

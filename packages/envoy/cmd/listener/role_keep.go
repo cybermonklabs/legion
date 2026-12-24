@@ -1073,16 +1073,7 @@ const (
 	keptCopyModeClaimed
 	keptCopyExpiryClaimed
 	keptCopyKeyConflictClaimed
-	// keptCopyLostClaimed: the claim's writer found the message lost, gone for good, and claimed
-	// the copy to end it with a dead letter of that loss (rolenotice.Lost), or with an expiry notice
-	// for a copy Dispatch answers for, and no walk confirmed that end. The listener writes no such
-	// claim itself: a walk only takes one over, and ends the copy for the loss its claim names,
-	// whatever the copy's age and whoever holds the role, never as an expired copy.
 	keptCopyLostClaimed
-	// keptCopyRefusedClaimed: the claim's writer saw the session that held the role take the copy
-	// and refuse it, and claimed the copy to end it with a dead letter of that refusal
-	// (rolenotice.RecipientRefused), or with an expiry notice for a copy Dispatch answers for, and no
-	// walk confirmed that end. As with a loss, the listener only takes such a claim over.
 	keptCopyRefusedClaimed
 )
 
@@ -1225,20 +1216,12 @@ func keptDropStep(kind bus.KeptCopyKind) keptCopyStep {
 	}
 }
 
-// keptTerminalUntoldLines is the ERROR line of a copy with no sender session, owed no dead letter
-// and no notice, that a terminal claim ends (keptTerminalVerdict), by the claim's reason.
 var keptTerminalUntoldLines = map[rolenotice.Reason]string{
 	rolenotice.KeyConflict:      "listener dropped a conflicting kept role message with no sender",
 	rolenotice.Lost:             "listener dropped a lost kept role message with no sender",
 	rolenotice.RecipientRefused: "listener dropped a refused kept role message with no sender",
 }
 
-// keptTerminalVerdict is the end of a copy under a terminal claim (keptCopyClaim.terminalReason)
-// for reason, with the claim's unconfirmed-forward qualifier (forwarded): a dead letter of that
-// reason to the copy's sender, or an expiry notice for a copy Dispatch answers for, whose line is
-// the end's one report, and for a copy owed neither an end in one cursor write whose report is an
-// ERROR line (keptTerminalUntoldLines), a failed delivery and a count on
-// envoy_role_kept_expired_unaccounted_total. No such end is counted as an expired copy.
 func keptTerminalVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool, reason rolenotice.Reason) keptCopyVerdict {
 	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	verdict := keptCopyVerdict{

@@ -12,9 +12,6 @@ import { roleMailboxSubject } from "./envoy-native-subjects";
 import { textBytes } from "./envoy-native-text";
 import { type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
-// fixtures/envoy-native/role-lease-read.json, which the Go twin runs too
-// (packages/envoy/listenerwire/native/role_lease_read_vectors_test.go), so the two codecs
-// cannot drift apart.
 const fixtures = path.join(import.meta.dir, "../fixtures/envoy-native");
 
 interface Vector {
@@ -29,7 +26,6 @@ const { requests: readRequests, reads } = JSON.parse(
   readFileSync(path.join(fixtures, "role-lease-read.json"), "utf8")
 ) as { requests: (Vector & { request: string })[]; reads: (Vector & { read: string })[] };
 
-/** `value`'s fields as the vectors write them: each bigint a JSON number. */
 function plain(value: object): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(value).map(([key, field]) => [
@@ -118,8 +114,6 @@ describe("decodeRoleLeaseRead", () => {
     expect(() => encodeRoleLeaseRead({ ...lease, holder_generation: 0n })).toThrow(TypeError);
   });
 
-  // As Go's EncodeRoleLeaseRead refuses them: TypeScript compiles each, and the text would drop
-  // the lease's fields.
   test("the encoder refuses a no_lease read that carries a holder, an epoch pair or a side", () => {
     expect(encodeRoleLeaseRead({ result: "no_lease" })).toBe('{"protocol":1,"result":"no_lease"}');
     const carrying = [

@@ -6,17 +6,6 @@ import {
   RoleClaimRequestSchema,
 } from "../src/role-claim";
 
-// gen-go's role claim outputs: the JSON Schema of a role claim's request and answer, rendered
-// from the zod schemas of src/role-claim.ts, and the Go types listenerwire reads them by, rendered
-// from that JSON Schema. Each object shape is one $defs entry named for its Go type, and a member
-// that holds another shape refers to its entry, so each Go type is written once.
-//
-// The Go side decodes in two steps, as encoding/json leaves two things to its caller: the
-// hand-written listenerwire.DecodeRoleClaimRequest and DecodeRoleClaimAnswer refuse an absent
-// required key, a null and a key the type does not name, reading which keys are required from the
-// generated tags (a tag without omitempty), and then call each type's generated validate, which
-// refuses the values the schema refuses: a constant, an empty string, a bound.
-
 const ROLE_CLAIM_SHAPES = {
   RoleClaimRequest: RoleClaimRequestSchema,
   RoleClaimAnswer: RoleClaimAnswerSchema,
@@ -26,8 +15,6 @@ const ROLE_CLAIM_SHAPES = {
 
 const DEFS = "#/$defs/";
 
-// The slice of JSON Schema z.toJSONSchema writes for the shapes above; a keyword the renderer
-// below does not read throws there rather than generating Go that does not say it.
 type ClaimProp = {
   type?: "object" | "string" | "integer" | "number" | "boolean";
   const?: unknown;
@@ -108,8 +95,6 @@ function refName(ref: string | undefined, where: string) {
 function goType(prop: ClaimProp, optional: boolean, where: string): string {
   requireReadKeywords(prop, where);
   if (optional) {
-    // An optional string is a pointer, so a present value - the empty one included - is kept
-    // apart from an absent key, and validate refuses an empty one the schema refuses.
     if (prop.type !== "string") throw new Error(`${where} is optional and not a string`);
     return "*string";
   }
@@ -124,8 +109,6 @@ function goType(prop: ClaimProp, optional: boolean, where: string): string {
     case "boolean":
       return "bool";
     case "integer":
-      // An unsigned Go integer holds a value the schema bounds below at 0 or above; the schema
-      // bounds every integer of these shapes so.
       if ((prop.minimum ?? -1) < 0 && (prop.exclusiveMinimum ?? -1) < 0) {
         throw new Error(`${where} is an integer with no lower bound of 0`);
       }
@@ -143,8 +126,6 @@ function goType(prop: ClaimProp, optional: boolean, where: string): string {
   }
 }
 
-// The checks validate makes of one value, access, at path, a string or a pointer to one where
-// optional: what the schema refuses that encoding/json decodes.
 function valueChecks(access: string, path: string, prop: ClaimProp, optional: boolean) {
   const fail = (message: string) => `\t\treturn fmt.Errorf(${JSON.stringify(message)})`;
   const checks: string[] = [];

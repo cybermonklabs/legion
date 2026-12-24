@@ -41,8 +41,6 @@ func (s *ignoredContextStep) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Resul
 		s.mu.Unlock()
 		return Result{}, nil
 	}
-	// The log is read before the clock: a delivery the check lets sleep read it before its
-	// deadline, so a line written at that deadline comes after the entry, where the row looks.
 	atEntry := s.logs.String()
 	if hadDeadline && !time.Now().Before(deadline) {
 		s.mu.Unlock()

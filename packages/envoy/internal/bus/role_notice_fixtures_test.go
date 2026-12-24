@@ -18,24 +18,12 @@ import (
 
 var updateRoleNoticeFixtures = flag.Bool("update", false, "rewrite packages/contracts/fixtures/role-notices from the notices TestWriteTheKeptDaemonNoticeFixture and TestWriteTheRoleExpiryNoticeFixtures build")
 
-// roleNoticeFixtureDir holds the producer-written stored role notices, read by relative path as
-// the other shared fixtures of this repository are: daemon.json, the notices to a project's daemon
-// (KeptDaemonNotice on KeptDaemonSubject), and expiry.json, Dispatch's expiry notices
-// (KeptCopyExpiry on KeptExpiredSubject). listenerwire's round trip and the daemon's stored-notice
-// reader read them too. Each file is the encoder's output byte for byte (renderRoleNoticeFixture),
-// so biome.json's formatter excludes the directory.
 const roleNoticeFixtureDir = "../../../contracts/fixtures/role-notices"
 
-// roleNoticeFixture is one fixture file: one case for each stored notice.
 type roleNoticeFixture struct {
 	Cases []roleNoticeCase `json:"cases"`
 }
 
-// roleNoticeCase is one stored notice as its producer writes it: the subject it is stored on, the
-// Nats-Msg-Id it is stored under, which is the notice's complete id and which a reader applies
-// whole, and its body, the encoded bytes as a string. Facts names where an unknown read state
-// came from, for a notice of a recovered message (roleNoticeRecoveredUnsettled,
-// roleNoticeRebuiltOrphan): the wire form is the same as any other notice's.
 type roleNoticeCase struct {
 	Name      string `json:"name"`
 	Facts     string `json:"facts,omitempty"`
@@ -44,28 +32,20 @@ type roleNoticeCase struct {
 	Body      string `json:"body"`
 }
 
-// The controlled facts of a notice whose message recovery carried: an admission no handled
-// receipt settled, copied after acknowledged lease writes may have been lost, and an admission
-// rebuilt from a stored message that no surviving record named. Both carry read state unknown.
 const (
 	roleNoticeRecoveredUnsettled = "recovered-unsettled"
 	roleNoticeRebuiltOrphan      = "rebuilt-orphan"
 )
 
-// roleNoticeUnfamiliarReadState and roleNoticeUnfamiliarFinalReason are values no reader of this
-// build knows, which every reader keeps verbatim.
 const (
 	roleNoticeUnfamiliarReadState   = "some-future-state"
 	roleNoticeUnfamiliarFinalReason = "some-future-reason"
 )
 
-// roleNoticeID is the complete id a stored role notice goes under, role-expired:<publication
-// id>:<nonce>. Only the producer builds it: a reader applies the whole value and never parses it.
 func roleNoticeID(publication, nonce string) string {
 	return "role-expired:" + publication + ":" + nonce
 }
 
-// daemonNoticeCase is one notice TestWriteTheKeptDaemonNoticeFixture writes, before encoding.
 type daemonNoticeCase struct {
 	name, facts        string
 	project, role      string
@@ -73,13 +53,6 @@ type daemonNoticeCase struct {
 	notice             KeptDaemonNotice
 }
 
-// daemonNoticeCases are the notices daemon.json holds: expired and lost with each read-state form
-// (absent, unknown, an unfamiliar value and the empty string), a recipient's refusal, the
-// recovered-unsettled and rebuilt-orphan facts of each final reason, the same complete id stored
-// again, a second complete id under the publication of the first, and notices of a second
-// project, so a reader can match each project's filter against them. Each names an original
-// notice of the daemon's outbox: its payload is that notice's own JSON, and its dedupe key is
-// that notice's outbox key (legion-outbox:<row>), which the notice id never replaces.
 func daemonNoticeCases() []daemonNoticeCase {
 	const infraRole, privRole = "legion-infra-infra-12-architect", "legion-priv-priv-3-architect"
 	original := func(project, role, issue string, row int, reason string, state *string) KeptDaemonNotice {
@@ -114,30 +87,19 @@ func daemonNoticeCases() []daemonNoticeCase {
 		{"lost-recovered-unsettled", roleNoticeRecoveredUnsettled, "INFRA", infraRole, "01a26a0e-7c41-7d2f-9b8e-000000000051", "9a2d4f6e8b0c1357", infra(51, KeptExpiryFinalReasonLost, new(KeptExpiryReadStateUnknown))},
 		{"expired-rebuilt-orphan", roleNoticeRebuiltOrphan, "INFRA", infraRole, "01a26a0e-7c41-7d2f-9b8e-000000000052", "6b8e0d2f4a1c3e59", infra(52, KeptExpiryFinalReasonExpired, new(KeptExpiryReadStateUnknown))},
 		{"lost-rebuilt-orphan", roleNoticeRebuiltOrphan, "INFRA", infraRole, "01a26a0e-7c41-7d2f-9b8e-000000000053", "f2c4e6a8b0d13579", infra(53, KeptExpiryFinalReasonLost, new(KeptExpiryReadStateUnknown))},
-		// The notice of "expired" stored again under its complete id: a redelivery, which a
-		// reader applies once.
 		{"expired-redelivered", "", "INFRA", infraRole, first, "3c9e1f0a7b2d4e86", infra(41, KeptExpiryFinalReasonExpired, nil)},
-		// The publication of "expired" under another nonce: a repair that found neither its
-		// pending slot nor its marker, whose complete id is another notice's.
 		{"expired-another-nonce", "", "INFRA", infraRole, first, "d81a3e5c7f9b0246", infra(41, KeptExpiryFinalReasonExpired, nil)},
 		{"expired-second-project", "", "PRIV", privRole, "01a26a0e-7c41-7d2f-9b8e-000000000007", "2a4c6e8f0b1d3f57", original("PRIV", privRole, "PRIV-3", 7, KeptExpiryFinalReasonExpired, nil)},
 		{"lost-second-project", "", "PRIV", privRole, "01a26a0e-7c41-7d2f-9b8e-000000000008", "70e2c4a6b8d0f193", original("PRIV", privRole, "PRIV-3", 8, KeptExpiryFinalReasonLost, new(KeptExpiryReadStateUnknown))},
 	}
 }
 
-// expiryNoticeCase is one notice TestWriteTheRoleExpiryNoticeFixtures writes, before encoding.
 type expiryNoticeCase struct {
 	name, facts string
 	msgID       string
 	notice      KeptCopyExpiry
 }
 
-// expiryNoticeCases are the notices expiry.json holds, each of an outbox copy of role's kept lane:
-// the listener's notice, which names no final reason or read state and goes under the copy's own
-// message id (KeptExpiryMsgID); expired and lost with each read-state form; a recipient's refusal;
-// a final reason no reader knows; the recovered-unsettled and rebuilt-orphan facts of each final
-// reason; the same complete id stored again; and a second complete id under the publication of
-// the first.
 func expiryNoticeCases() []expiryNoticeCase {
 	const role = "legion-infra-infra-12-architect"
 	const keptAt = int64(1794992400000)
@@ -179,17 +141,11 @@ func expiryNoticeCases() []expiryNoticeCase {
 		{"lost-recovered-unsettled", roleNoticeRecoveredUnsettled, id(23, "f9b1d3f5b7d9f1b3"), service(23, KeptExpiryFinalReasonLost, new(KeptExpiryReadStateUnknown))},
 		{"expired-rebuilt-orphan", roleNoticeRebuiltOrphan, id(24, "2e4a6c8e0a2c4e6a"), service(24, KeptExpiryFinalReasonExpired, new(KeptExpiryReadStateUnknown))},
 		{"lost-rebuilt-orphan", roleNoticeRebuiltOrphan, id(25, "8c0e2a4c6e8a0c2e"), service(25, KeptExpiryFinalReasonLost, new(KeptExpiryReadStateUnknown))},
-		// The notice of "expired" stored again under its complete id: a redelivery, which a
-		// reader applies once.
 		{"expired-redelivered", "", id(12, "5d7f9b1d3f5a7c90"), service(12, KeptExpiryFinalReasonExpired, nil)},
-		// The publication of "expired" under another nonce: a repair that found neither its
-		// pending slot nor its marker, whose complete id is another notice's.
 		{"expired-another-nonce", "", id(12, "73a95c1e7b3d9f05"), service(12, KeptExpiryFinalReasonExpired, nil)},
 	}
 }
 
-// renderRoleNoticeFixture is a fixture file's bytes: Go's encoder indenting by two spaces, with no
-// HTML escaping, so a body reads as its producer encoded it.
 func renderRoleNoticeFixture(t *testing.T, cases []roleNoticeCase) []byte {
 	t.Helper()
 	var written bytes.Buffer
@@ -202,8 +158,6 @@ func renderRoleNoticeFixture(t *testing.T, cases []roleNoticeCase) []byte {
 	return written.Bytes()
 }
 
-// encodeRoleNotice is body as its producer encodes it: encoding/json, as
-// Client.PublishKeptCopyExpiry encodes a notice.
 func encodeRoleNotice(t *testing.T, name string, body any) string {
 	t.Helper()
 	encoded, err := json.Marshal(body)
@@ -213,8 +167,6 @@ func encodeRoleNotice(t *testing.T, name string, body any) string {
 	return string(encoded)
 }
 
-// holdRoleNoticeFixture writes cases into file under -update, and then fails unless the committed
-// file is the bytes renderRoleNoticeFixture writes for them. test names the test that writes it.
 func holdRoleNoticeFixture(t *testing.T, file, test string, cases []roleNoticeCase) {
 	t.Helper()
 	path := filepath.Join(roleNoticeFixtureDir, file)
@@ -236,7 +188,6 @@ func holdRoleNoticeFixture(t *testing.T, file, test string, cases []roleNoticeCa
 	}
 }
 
-// readRoleNoticeFixture is the committed fixture file, whose cases each decode row reads.
 func readRoleNoticeFixture(t *testing.T, file string) []roleNoticeCase {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(roleNoticeFixtureDir, file))
@@ -253,11 +204,6 @@ func readRoleNoticeFixture(t *testing.T, file string) []roleNoticeCase {
 	return fixture.Cases
 }
 
-// requireCompleteNoticeIDs fails unless the ids of cases are each a complete notice id
-// role-expired:<publication id>:<nonce> with both parts present - but the listener's own notice,
-// named in listenerIDs - and unless the redelivered case's id is the first case's and the
-// another-nonce case's is a distinct id under the same publication: the one repeated id, and the
-// one pair of ids sharing a publication, that a reader must tell apart by the whole id.
 func requireCompleteNoticeIDs(t *testing.T, cases []roleNoticeCase, listenerIDs map[string]bool) {
 	t.Helper()
 	ids := map[string]string{}
@@ -491,7 +437,6 @@ func TestRoleExpiryReadStateIsOptionalAndOpen(t *testing.T) {
 	}
 }
 
-// presence is a read state as a failure names it: absent, or its value quoted.
 func presence(state *string) string {
 	if state == nil {
 		return "absent"

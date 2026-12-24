@@ -169,8 +169,6 @@ filegroup(
     srcs = [
         "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
-        # The session notices the real dead-letter builder writes, which
-        # tests/envelope-role-field.test.ts reads.
         "fixtures/role-notices/session.json",
         "fixtures/session-grant.json",
     ],
@@ -222,8 +220,6 @@ filegroup(
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
         "fixtures/relay-too-large-notice.json",
-        # The session notices the real dead-letter builder writes, which
-        # src/__tests__/transport.test.ts reads.
         "fixtures/role-notices/session.json",
         "fixtures/session-grant.json",
     ],
@@ -238,8 +234,6 @@ filegroup(
         "fixtures/daemon-notice/controller-wake.json",
         "fixtures/dispatch-targeted-delivery.json",
         "fixtures/envelope-without-role.json",
-        # The session notices the real dead-letter builder writes, which
-        # extensions/envoy.test.ts reads.
         "fixtures/role-notices/session.json",
         "fixtures/session-grant.json",
     ],

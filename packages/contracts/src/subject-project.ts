@@ -114,11 +114,6 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
         : { project: NO_PROJECT };
     },
   },
-  // The listener's kept role messages and their drain cursors, each a role lane's, and the stored
-  // notices to a project's daemon and to a session, each named under its project as the token
-  // after its kind (`notifications.envoy.kept.daemon.<PROJECT>.<role>`,
-  // `notifications.envoy.kept.session.<PROJECT>.<session>`): the project is that token alone,
-  // never read from the role or the session, and a name without both tokens names none.
   {
     family: "notifications.envoy.kept.>",
     read: (rest) => {

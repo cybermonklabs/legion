@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The bound and the caps the specification sets, written here apart from the package's own, so
-// the tests hold the builder to the specification and not to itself.
 const (
 	bodyBound      = 4096
 	senderBound    = 128
@@ -41,13 +39,10 @@ const (
 var (
 	keptAt    = time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
 	droppedAt = keptAt.Add(time.Hour)
-	// sixes is 1 MiB of characters json.Marshal writes as six bytes each, ones 1 MiB of one that it
-	// writes as one byte.
-	sixes = fill("<&\u2028\u0001", mebibyte)
-	ones  = fill("a", mebibyte)
+	sixes     = fill("<&\u2028\u0001", mebibyte)
+	ones      = fill("a", mebibyte)
 )
 
-// fill is unit repeated to n bytes, cut back to a whole rune.
 func fill(unit string, n int) string {
 	s := strings.Repeat(unit, n/len(unit)+1)
 	for len(s) > n {
@@ -57,7 +52,6 @@ func fill(unit string, n int) string {
 	return s
 }
 
-// escaped is the number of bytes json.Marshal writes for s, less its two quotes.
 func escaped(t testing.TB, s string) int {
 	t.Helper()
 	encoded, err := json.Marshal(s)
@@ -67,8 +61,6 @@ func escaped(t testing.TB, s string) int {
 	return len(encoded) - 2
 }
 
-// cut is v past limit as the specification renders it: its longest rune-whole prefix that leaves
-// room for …~sha256: and the first 32 hex digits of the SHA-256 of the whole of v.
 func cut(t testing.TB, v string, limit int) string {
 	t.Helper()
 	sum := sha256.Sum256([]byte(v))
@@ -85,30 +77,20 @@ func cut(t testing.TB, v string, limit int) string {
 	return prefix + suffix
 }
 
-// keyed is the first 32 hex digits of the SHA-256 of key.
 func keyed(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])[:32]
 }
 
-// inputs are the fields a letter copies, as a test gives them. naming is the form of the line that
-// names the message: its first line (""), a Dispatch post of an issue ("issue"), or a comment on a
-// project document ("document").
 type inputs struct {
 	sender, role, eventID, summary, key, holder, mode, readState, noticeID string
 	naming                                                                 string
 	postID, issueKey, projectKey, slug                                     string
-	// reportTo is the daemon's report subject the letter goes to (Notice.ReportTo), "" for none.
-	reportTo string
+	reportTo                                                               string
 }
 
-// widestReport is a report subject exactly as long as the agent subject of a sender of senderBound
-// bytes, the widest the builder takes for it, so a letter to it carries source_dedupe_key.
 var widestReport = "notifications.legion." + strings.Repeat("p", len("notifications.agent.")+senderBound-len("notifications.legion.")-len(".reports")) + ".reports"
 
-// mebibyteInputs are the 1 MiB row's: every field 1 MiB of characters json.Marshal writes as six
-// bytes, the key among them, which the letter copies twice, and a sender of senderBound bytes of one
-// it writes as one, whose letter goes to the widest report subject the builder takes.
 func mebibyteInputs(naming string) inputs {
 	return inputs{
 		sender: strings.Repeat("s", senderBound), role: sixes, eventID: sixes, summary: sixes, key: sixes,
@@ -117,11 +99,6 @@ func mebibyteInputs(naming string) inputs {
 	}
 }
 
-// largestInputs are the largest-letter row's: a Dispatch line whose copied parts come to exactly
-// 960 escaped bytes and 160 runes with the post id counted at each place, a 32-byte read state, a
-// sender of senderBound bytes, and every other field 1 MiB of a character json.Marshal writes as
-// one byte, so each cut field renders at exactly its cap, source_dedupe_key among them, on the
-// widest report subject the builder takes.
 func largestInputs(naming string) inputs {
 	in := inputs{
 		sender: strings.Repeat("s", senderBound), role: ones, eventID: ones, summary: ones, key: ones,
@@ -136,8 +113,6 @@ func largestInputs(naming string) inputs {
 	return in
 }
 
-// longSenders are the long-sender test's senders: 128, 253 and 1,905 bytes of a character
-// json.Marshal writes as one byte, and 253 bytes of characters it escapes.
 func longSenders() map[string]string {
 	return map[string]string{
 		"128":     strings.Repeat("a", 128),
@@ -158,8 +133,6 @@ func (in inputs) copy() contracts.Envelope {
 	default:
 		return item
 	}
-	// json/v2 writes <, & and U+2028 unescaped, so the payload the builder decodes is less than half
-	// the bytes json.Marshal writes for the same values, which are all the builder reads of it.
 	payload, err := jsonv2.Marshal(event)
 	if err != nil {
 		panic(err)
@@ -172,19 +145,14 @@ func (in inputs) notice(drop rolenotice.Drop) rolenotice.Notice {
 	return rolenotice.Notice{Role: in.role, Copy: in.copy(), Key: in.key, KeptAt: keptAt, DroppedAt: droppedAt, Drop: drop, ReportTo: in.reportTo}
 }
 
-// built is one letter a test built: what it is, the letter and, for the listener's, the message id
-// it goes under.
 type built struct {
 	name   string
 	letter contracts.Envelope
 	msgID  string
 }
 
-// reasons are the reasons this build knows and one it does not.
 var reasons = []rolenotice.Reason{rolenotice.Expired, rolenotice.DeliveryMode, rolenotice.KeyConflict, rolenotice.Lost, rolenotice.RecipientRefused, "retired"}
 
-// letters are the listener's letter and the service's letter of in for every reason and every
-// combination of the forwarded and unreadable flags and of a holder, a mode and a read state.
 func letters(in inputs) []built {
 	var out []built
 	base := in.notice(rolenotice.Drop{})
@@ -208,9 +176,6 @@ func letters(in inputs) []built {
 	return out
 }
 
-// firstBuilds holds each input set's first letters, by the set's name (buildSets): the bound tests
-// read them, and TestTheSameNoticeBuildsTheSameBytes builds each set once more and compares, so no
-// set's 1 MiB inputs are built a third time.
 var firstBuilds sync.Map
 
 func firstBuild(name string, in inputs) []built {
@@ -218,7 +183,6 @@ func firstBuild(name string, in inputs) []built {
 	return build.(func() []built)()
 }
 
-// buildSets are the input sets of the bound tests, by the name each test builds its set under.
 func buildSets() map[string]inputs {
 	sets := map[string]inputs{}
 	for _, naming := range []string{"", "issue", "document"} {
@@ -249,8 +213,6 @@ func TestEveryFieldAtOneMebibyteKeepsTheBodyWithin4096Bytes(t *testing.T) {
 	for _, naming := range []string{"", "issue", "document"} {
 		t.Run("naming "+naming, func(t *testing.T) {
 			t.Parallel()
-			// The key's cut ends in its whole value's SHA-256; cut, which renders the whole expected
-			// value, reads each prefix of its input, and 1 MiB takes it far too long.
 			sum := sha256.Sum256([]byte(sixes))
 			mark := "…~sha256:" + hex.EncodeToString(sum[:])[:32]
 			for _, b := range firstBuild("naming "+naming, mebibyteInputs(naming)) {
@@ -366,10 +328,8 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 	type field struct {
 		name  string
 		limit int
-		// set gives in the value, and drop is the drop that copies it.
-		set  func(in *inputs, v string)
-		drop func(in inputs) rolenotice.Drop
-		// found is where each letter of n must hold the rendered value.
+		set   func(in *inputs, v string)
+		drop  func(in inputs) rolenotice.Drop
 		found func(t *testing.T, n rolenotice.Notice, noticeID, rendered string)
 	}
 	expired := func(inputs) rolenotice.Drop { return rolenotice.Drop{Reason: rolenotice.Expired} }
@@ -448,9 +408,6 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 			})
 		}
 	}
-	// A report subject wider than the sender's agent subject, by a byte or by an escaped character
-	// within the same raw length, is not taken: the letter stays on the agent subject and carries no
-	// key, so MaxBody holds whatever the caller names. Width is measured as json.Marshal writes it.
 	for name, wide := range map[string]struct{ sender, reportTo string }{
 		"one byte wider than the agent subject":                   {plain.sender, "notifications.agent." + plain.sender + "x"},
 		"as long as the agent subject, with an escaped character": {strings.Repeat("s", senderBound), strings.Replace(widestReport, "p", "<", 1)},

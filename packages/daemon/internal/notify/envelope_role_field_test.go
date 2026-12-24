@@ -37,8 +37,6 @@ func TestPublishReadsAnEnvelopeAnswerThatCarriesTheRoleFieldAsWithoutIt(t *testi
 		{"the holder epoch alone", withField(map[string]any{"holder_epoch": int64(1794992400000000)})},
 		{"the holder epoch and generation", withField(map[string]any{"holder_epoch": int64(1794992400000000), "holder_generation": 3})},
 	}
-	// What a publish's answer says: whether it kept the message, the holder a delivered one was
-	// stored for, and the error it read.
 	type result struct {
 		kept   bool
 		holder string

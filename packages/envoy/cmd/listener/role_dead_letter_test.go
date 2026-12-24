@@ -62,8 +62,7 @@ func TestTheListenerReadsLostAndUnknownDeadLetterReasons(t *testing.T) {
 		want       keptCopyClaim
 		reason     rolenotice.Reason
 		forwarded  bool
-		// rewritten is the dead_letter value the claim of the drop carries.
-		rewritten string
+		rewritten  string
 	}{
 		{"a loss", "lost", keptCopyClaim{kind: keptCopyLostClaimed}, rolenotice.Lost, false, "lost"},
 		{"a loss of a copy whose forward was claimed", "lost_unconfirmed", keptCopyClaim{kind: keptCopyLostClaimed, unconfirmed: true}, rolenotice.Lost, true, "lost_unconfirmed"},
@@ -101,8 +100,6 @@ func TestTheListenerReadsLostAndUnknownDeadLetterReasons(t *testing.T) {
 		}
 	}
 
-	// A copy Dispatch answers for - an outbox copy - is owed an expiry notice in place of a dead
-	// letter, and the notice carries the claim's loss or refusal as its final reason.
 	outbox := outboxCopy(role, sender, "an outbox copy whose claim names its end")
 	outboxData, err := json.Marshal(outbox)
 	if err != nil {
@@ -142,8 +139,6 @@ func TestTheListenerReadsLostAndUnknownDeadLetterReasons(t *testing.T) {
 		}
 	}
 
-	// A copy that names no sender session is owed no dead letter: a loss's claim on it ends it in
-	// one cursor write, and its report says so.
 	untold := copied
 	untold.SourceSession = ""
 	untoldData, err := json.Marshal(untold)
@@ -179,8 +174,6 @@ func TestTheListenerReadsLostAndUnknownDeadLetterReasons(t *testing.T) {
 	}
 }
 
-// readStateForms are the four forms a dead letter's read state takes: absent, and present as
-// unknown, as a value no reader of this build knows, and as the empty string.
 var readStateForms = []struct {
 	name  string
 	state *string
@@ -227,8 +220,6 @@ func TestRoleDeadLetterReadStateIsOptionalAndOpen(t *testing.T) {
 			Drop: rolenotice.Drop{Reason: reason, ReadState: state},
 		}
 	}
-	// readStateIn fails t unless encoded, which decodes to the read state decoded, carries state as
-	// it was given: no read_state key for an absent one, and the very string for a present one.
 	readStateIn := func(t *testing.T, name string, encoded []byte, decoded, state *string) {
 		t.Helper()
 		var fields map[string]json.RawMessage
@@ -389,16 +380,8 @@ func TestRoleDeadLetterOfARefusalIsNotTheLetterOfAnExpiry(t *testing.T) {
 	}
 }
 
-// roleDeadLetterFixture is where TestWriteTheRoleDeadLetterFixture writes the dead letters the
-// production builder (internal/rolenotice) makes, beside the other producer-written stored role
-// notices (internal/bus's role_notice_fixtures_test.go), in their shape, for the session readers of
-// other packages to decode.
 const roleDeadLetterFixture = "../../../contracts/fixtures/role-notices/session.json"
 
-// roleDeadLetterCase is one stored dead letter of the fixture as its producer stores it: the
-// subject, the Nats-Msg-Id - the complete notice id of a service's letter, the copy's key of the
-// listener's - and the encoded envelope. Facts names where an unknown read state came from, for the
-// letter of a message recovery carried: the wire form is the same as any other letter's.
 type roleDeadLetterCase struct {
 	Name      string `json:"name"`
 	Facts     string `json:"facts,omitempty"`
@@ -407,16 +390,11 @@ type roleDeadLetterCase struct {
 	Body      string `json:"body"`
 }
 
-// The controlled facts of a letter whose message recovery carried: an admission no handled
-// receipt settled, copied after acknowledged lease writes may have been lost, and an admission
-// rebuilt from a stored message that no surviving record named. Both carry read state unknown.
 const (
 	roleDeadLetterRecoveredUnsettled = "recovered-unsettled"
 	roleDeadLetterRebuiltOrphan      = "rebuilt-orphan"
 )
 
-// roleDeadLetterNoticeID is the complete id a service's notice goes under, role-expired:<publication
-// id>:<nonce>. Only the producer builds it: a reader applies the whole value and never parses it.
 func roleDeadLetterNoticeID(publication, nonce string) string {
 	return "role-expired:" + publication + ":" + nonce
 }
@@ -469,11 +447,7 @@ func TestWriteTheRoleDeadLetterFixture(t *testing.T) {
 		{"lost-recovered-unsettled", roleDeadLetterRecoveredUnsettled, publication(21), "9a2d4f6e8b0c1357", 21, lost(unknown)},
 		{"expired-rebuilt-orphan", roleDeadLetterRebuiltOrphan, publication(22), "6b8e0d2f4a1c3e59", 22, expired(unknown)},
 		{"lost-rebuilt-orphan", roleDeadLetterRebuiltOrphan, publication(23), "f2c4e6a8b0d13579", 23, lost(unknown)},
-		// The letter of "expired" stored again under its complete id: a redelivery, which a reader
-		// applies once.
 		{"expired-redelivered", "", publication(11), "3c9e1f0a7b2d4e86", 11, expired(nil)},
-		// The publication of "expired" under another nonce: a repair that found neither its pending
-		// slot nor its marker, whose complete id is another notice's, and another letter.
 		{"expired-another-nonce", "", publication(11), "d81a3e5c7f9b0246", 11, expired(nil)},
 	}
 

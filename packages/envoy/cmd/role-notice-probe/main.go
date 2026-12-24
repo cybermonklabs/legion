@@ -38,8 +38,6 @@ func main() {
 	os.Exit(probe(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-// probe runs the command with args, reading facts from stdin when -facts is "-", and returns its
-// exit code: 0 once every case is stored and printed, 1 for a run that failed, 2 for a usage error.
 func probe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("role-notice-probe", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -100,19 +98,10 @@ func probe(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// probeFacts is the document the probe reads: the cases it stores, in order.
 type probeFacts struct {
 	Cases []probeCase `json:"cases"`
 }
 
-// probeCase is one case's controlled facts: the message Envoy dropped (Copy, whose source_session
-// names the sender whose agent subject the letter goes to), the role it was published to, the key
-// its sender gave it, when it was kept and dropped, why (reason, with the optional holder, mode,
-// unreadable and forwarded of rolenotice.Drop), what its writer knows of whether a session read it
-// (read_state: absent or null for none, any string, the empty one included, for a present value),
-// and the complete notice id the letter goes under. Facts names where the facts came from, such as
-// recovered-unsettled or rebuilt-orphan for a message recovery carried, and is printed back
-// untouched.
 type probeCase struct {
 	Name       string             `json:"name"`
 	Facts      string             `json:"facts,omitempty"`
@@ -130,7 +119,6 @@ type probeCase struct {
 	Copy       contracts.Envelope `json:"copy"`
 }
 
-// notice is what the production builder takes for c.
 func (c probeCase) notice() rolenotice.Notice {
 	return rolenotice.Notice{
 		Role:      c.Role,
@@ -149,9 +137,6 @@ func (c probeCase) notice() rolenotice.Notice {
 	}
 }
 
-// readFacts is the cases of the document in: one JSON object, with no key the probe does not read,
-// holding at least one case, each named once and holding every fact a letter needs. A document that
-// does not hold all of that is refused whole, so a capture never stores part of its cases.
 func readFacts(in io.Reader) ([]probeCase, error) {
 	decoder := json.NewDecoder(in)
 	decoder.DisallowUnknownFields()
@@ -159,8 +144,6 @@ func readFacts(in io.Reader) ([]probeCase, error) {
 	if err := decoder.Decode(&facts); err != nil {
 		return nil, fmt.Errorf("read the facts: %w", err)
 	}
-	// More is false before a stray ] or }, so only a second read to the input's end refuses
-	// everything after the document.
 	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
 		if err == nil {
 			return nil, errors.New("read the facts: the document holds more than one JSON value")
@@ -189,11 +172,6 @@ func readFacts(in io.Reader) ([]probeCase, error) {
 	return facts.Cases, nil
 }
 
-// probeResult is the line the probe prints for a case it stored: the subject it stored the letter
-// on and the Nats-Msg-Id the stream holds it under, the stream it stored it in and the sequence the
-// publish acknowledged, whether the stream already held a message under that id (a case that
-// repeats an earlier case's complete id), and the envelope's bytes as the stream holds them at
-// that sequence.
 type probeResult struct {
 	Name      string `json:"name"`
 	Facts     string `json:"facts,omitempty"`
@@ -205,11 +183,6 @@ type probeResult struct {
 	Envelope  string `json:"envelope"`
 }
 
-// store stores the dead letter of each of cases in turn and writes its line to out. A letter the
-// builder makes that is no valid envelope, a publish that fails, and a read-back that does not find
-// the acknowledged sequence on the letter's subject under the case's complete id each end the run
-// with their error. The stream is the client's (bus.Stream), the one every stored publish of the
-// bus goes to and every read of a stored message reads.
 func store(ctx context.Context, client *bus.Client, cases []probeCase, out io.Writer) error {
 	encoder := json.NewEncoder(out)
 	encoder.SetEscapeHTML(false)

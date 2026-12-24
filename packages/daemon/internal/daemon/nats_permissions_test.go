@@ -508,8 +508,6 @@ func runDaemonGrantConsumers(t *testing.T, w *workflowRuntime, handlers ...intak
 	}
 }
 
-// failFirstOfEachDaemonGrantHandler fails the first delivery of each fact type it is given, so each
-// durable naks its message and is delivered it again, and applies every later delivery.
 type failFirstOfEachDaemonGrantHandler struct {
 	mu    sync.Mutex
 	calls map[string]int
@@ -528,7 +526,6 @@ func (h *failFirstOfEachDaemonGrantHandler) Apply(_ context.Context, _ pgx.Tx, f
 	return intake.Result{}, nil
 }
 
-// redelivered is how many fact types were delivered again after their first delivery failed.
 func (h *failFirstOfEachDaemonGrantHandler) redelivered() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()

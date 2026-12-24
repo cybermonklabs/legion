@@ -105,8 +105,6 @@ describe("EnvelopeSchema", () => {
     }
   });
 
-  // The epoch is the pair (holder_generation, holder_epoch). A carrier keeps both fields as they
-  // came: the pair, the count alone that a claim before leases carries, and neither.
   describe("holder generation", () => {
     const epoch = 1794992400000000;
     const forms: [string, Record<string, unknown>, Record<string, number>][] = [
@@ -144,8 +142,6 @@ describe("EnvelopeSchema", () => {
     });
   });
 
-  // read_state is an open string: absent is the native path, and every present value, the empty
-  // string and one no reader knows yet included, is kept verbatim apart from absence.
   describe("read_state", () => {
     test("keeps an absent read_state absent", () => {
       const carried = JSON.parse(JSON.stringify(EnvelopeSchema.parse(buildEnvelope({}))));

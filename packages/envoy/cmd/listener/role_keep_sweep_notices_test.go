@@ -41,7 +41,6 @@ func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 	noticeID := func() string {
 		return "role-expired:01a26a0e-7c41-7d2f-9b8e-00000000490" + strconv.Itoa(len(notices)) + ":5be8f2017c9d34a" + strconv.Itoa(len(notices))
 	}
-	// daemonNotice stores a notice to the project's daemon about a message for role.
 	daemonNotice := func() {
 		t.Helper()
 		body, err := json.Marshal(bus.KeptDaemonNotice{
@@ -59,7 +58,6 @@ func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 		}
 		notices = append(notices, stored{subject, ack.Sequence})
 	}
-	// sessionNotice stores a dead letter to the sender as a kept session notice.
 	sessionNotice := func() {
 		t.Helper()
 		id := noticeID()

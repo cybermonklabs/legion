@@ -1,42 +1,8 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order-prepare.sh [-C <module dir>] [-server 2.15.4|2.10.29] -out <directory>
-#
-# Prepares the build forced-order.sh runs its tests in, and nothing else: it copies the
-# nats-server source the build links (the module version that replaces nats-server where the build
-# replaces it, else nats-server at that version) out of the module cache, applies
-# packages/envoy/internal/testnats/testdata/hooked/v<server>/server.patch to the copy, adds the
-# shared testdata/hooked/zz_measure.go and that version's zz_measure_write.go to its server
-# package, and writes a copy of the module's workspace file (go.work), with absolute `use` paths,
-# or, for a module with no workspace, of its go.mod and go.sum, with a replace directive that
-# points nats-server at the hooked copy. Its defaults and refusals are forced-order.sh's, and that
-# script's header says why each is so. It needs go, jq and patch(1).
-#
-#   -C <module dir>  the Go module whose build it prepares, as `go -C` takes it (relative to the
-#                    caller's directory); packages/envoy by default.
-#   -server <v>      the nats-server to hook; by default the one the module's build links. A
-#                    version testdata/hooked has no directory for is refused, and so is an empty
-#                    one, so a step written `-server "$V"` with V unset does not hook the default.
-#   -out <dir>       a new or empty directory, made when it is absent. Everything prepared lives
-#                    under it, and it stays after the script exits.
-#
-# It writes two files in <out>. go.env holds one NAME=value per line: the environment a go command
-# needs to build in the prepared tree. go.flags holds one go flag per line, or none, and never
-# -tags or -race. A go command builds in the tree from the module's directory, with each line of
-# go.env added to its environment and the lines of go.flags before its own flags, such as `go list
-# <go.flags> -tags odatrace`. The script exits 0 once the tree is ready. A refusal prints one line
-# and exits 2; any other non-zero exit is a command of its own that failed.
-# forced-order.sh sources this file and runs its two steps, prepare_resolve and prepare_tree, with
-# its own die, and refuses a -drop between them, so its runs build in the tree this script makes.
 
 hooked="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/internal/testnats/testdata/hooked"
 nats_server='github.com/nats-io/nats-server/v2'
 
-# prepare_resolve <out>: run in module's directory, with server the version asked for, or empty for
-# the one the build links. Copies the workspace file, or go.mod and go.sum, into <out> (a
-# workspace file beside the workspace when forced-order.sh's output is set), and sets server,
-# source_module, patch_dir, build, in_workspace, workfile, go_env and go_flags. None of its
-# refusals needs nats-server's source, so a caller can refuse its own arguments after it, before
-# prepare_tree fetches anything.
 prepare_resolve() {
   local out=$1 workspace workspace_dir use path_replaces listed linked
   local -a uses=()
@@ -62,16 +28,9 @@ prepare_resolve() {
       die "$workspace replaces $path_replaces module(s) with a directory, which the copy of it cannot carry"
   fi
 
-  # The copy every go command of the build reads and may write in place of the repository's own
-  # files: a copy of the workspace file, or of the module's go.mod and go.sum. Even reading the
-  # linked version can record checksums (a go.mod moved to a version whose checksums go.work.sum
-  # lacks), so that read goes to the copy too.
   workfile=""
   if [ -n "$in_workspace" ]; then
     if [ -n "${output:-}" ]; then
-      # A build action (forced-order.sh -compile) owns this source tree. The copy stays beside the
-      # workspace, with its use paths as written, so Go does not rebase them through the build
-      # sandbox's temporary directories; forced-order.sh removes it when it exits.
       workfile="$(mktemp "$workspace_dir/.forced-order.XXXXXX.work")"
       cp "$workspace" "$workfile"
       [ ! -f "$workspace.sum" ] || cp "$workspace.sum" "$workfile.sum"
@@ -106,20 +65,8 @@ prepare_resolve() {
     die "no hooks for nats-server $server: $patch_dir holds no server.patch and zz_measure_write.go"
 }
 
-# prepare_tree <out>: after prepare_resolve, in the same directory. Copies source_module's tree into
-# <out>/nats-server, patches it, points the copied workspace file or go.mod at it, sets copy, and
-# writes <out>/go.env and <out>/go.flags last.
 prepare_tree() {
   local out=$1 source_dir
-  # The source's tree ($source_module: the replacement module, or nats-server at the version),
-  # read where the module cache extracted it: `go list -m -json` names that
-  # directory and fetches nothing. `go mod download` fetches the module's zip whenever the cache
-  # holds none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved
-  # without their zips (.github/ci-notes/ci-caches.md#why-the-fills-delete-the-module-zips), so it
-  # would fetch the zip on every run. It is the fallback, for a version no cache holds (-server
-  # 2.10.29, which no build links). Both run with no workspace in <out>/lookup,
-  # a module of its own that requires nothing: go mod download writes the go.mod of the module it
-  # runs in, so wherever <out> is, no other module's go.mod or go.sum is written.
   mkdir "$out/lookup"
   printf 'module lookup\n' >"$out/lookup/go.mod"
   source_dir="$(cd "$out/lookup" && GOWORK=off go list -m -json "$source_module" 2>/dev/null | jq -r '.Dir // empty')" ||
@@ -137,7 +84,6 @@ prepare_tree() {
     die "$source_dir is not nats-server $server: its server/const.go declares another VERSION"
   patch --batch --forward --fuzz=0 --no-backup-if-mismatch --quiet -p1 -d "$copy" <"$patch_dir/server.patch" ||
     die "$patch_dir/server.patch does not apply to nats-server v$server's own files"
-  # The hooks' declarations, shared by every version, and the version's own state writer.
   cp "$hooked/zz_measure.go" "$copy/server/zz_measure.go"
   cp "$patch_dir/zz_measure_write.go" "$copy/server/zz_measure_write.go"
 
@@ -147,11 +93,9 @@ prepare_tree() {
     go mod edit -replace="$nats_server=$copy" "$out/go.mod"
   fi
   printf '%s\n' "${go_env[@]}" >"$out/go.env"
-  # printf with no argument would still print one empty line, which a reader takes for a flag.
   if [ "${#go_flags[@]}" -gt 0 ]; then printf '%s\n' "${go_flags[@]}"; fi >"$out/go.flags"
 }
 
-# Sourced, this file ends here: it defines the steps above and runs neither.
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 set -euo pipefail
 
@@ -199,8 +143,6 @@ done
 [ -n "$out" ] || usage
 mkdir -p -- "$out" 2>/dev/null || die "-out $out is no directory, and none can be made there"
 out="$(cd "$out" && pwd)"
-# Files of an earlier preparation would mix with this one's: cp -R into an existing nats-server
-# copies the tree into a directory inside it.
 [ -z "$(find "$out" -mindepth 1 -print -quit)" ] || die "-out $out is not empty: give a new or empty directory"
 
 cd "$module" || die "could not enter $module"

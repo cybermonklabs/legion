@@ -1589,8 +1589,6 @@ function envelopeKind(prop: Prop, req: Set<string>, key: string) {
   const goType = prop["x-go-type"];
   if (goType) return goType;
   if (prop["x-empty-is-present"]) {
-    // Only an optional string with no lower bound on its length has an empty value that is
-    // present: a required field is never absent, and a minLength refuses the empty value.
     if (prop.type !== "string" || req.has(key) || (prop.minLength ?? 0) > 0) {
       throw new Error(
         `${key} is x-empty-is-present, which only an optional string with no minLength takes`

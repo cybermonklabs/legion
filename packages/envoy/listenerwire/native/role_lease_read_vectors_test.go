@@ -1,8 +1,5 @@
 //go:build natslive
 
-// The lease read vectors, packages/contracts/fixtures/envoy-native/role-lease-read.json, which
-// src/envoy-native-roles.test.ts runs too.
-
 package native_test
 
 import (

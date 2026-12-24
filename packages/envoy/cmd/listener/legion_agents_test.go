@@ -633,8 +633,6 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		if output := logs.String(); strings.Count(output, "legion agent registry did not move to the new NATS connection") != 1 {
 			t.Fatalf("the log holds %d failed moves, want 1:\n%s", strings.Count(output, "legion agent registry did not move to the new NATS connection"), output)
 		}
-		// Not the store on the replaced connection: the move's own 503, before any later open
-		// stores its failure.
 		body := wantUnavailable(t, registry)
 		if want := "it opened the legion_agents bucket, then could not move it to the new NATS connection: " + natsgo.ErrConnectionClosed.Error(); !strings.Contains(body, want) ||
 			strings.Contains(body, "could not open the") {
@@ -685,8 +683,6 @@ func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {
 	})
 }
 
-// unwantedMove is the store move of a registry whose connection no event replaces: it fails the
-// test if the registry calls it.
 func unwantedMove(t testing.TB) func(*legionagents.Store, context.Context, *natsgo.Conn) error {
 	return func(*legionagents.Store, context.Context, *natsgo.Conn) error {
 		t.Errorf("the registry moved its store with no connection event")

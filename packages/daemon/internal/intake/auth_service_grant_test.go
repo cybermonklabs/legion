@@ -144,9 +144,6 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	file := daemonGrantTokenFile(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
-	// Lag's reads and the position reads are bounded on the spec's clock (consumerLagBound,
-	// consumerOldestBound): the test's clock never moves, so no bound passes, whatever the load
-	// beside the test.
 	spec.Clock = clocktest.New(time.Now())
 	pool := migratedPool(t)
 	refusals := func() string { return daemonGrantRefusals(logs, hub, spec.Project) }
