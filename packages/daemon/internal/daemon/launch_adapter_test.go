@@ -378,28 +378,31 @@ func launchAdapterScriptWord(t *testing.T, script, word string) int {
 }
 
 // The diff the launch adapter writes of a launch holds no credential, whatever the launch's
-// environment and argv carry: a run's own GitHub token, Envoy token, database password and the
-// password of its database's URL, which the launcher hands the role process from its own
-// environment, and a secret and a key on the shim's command line, as a flag's next argument and
-// joined to the flag. The diff still says what the rewrite moved.
+// environment and argv carry: a run's own GitHub token, Envoy token, database password, the
+// password of its database's URL and an OpenTelemetry exporter's bearer header, which the launcher
+// hands the role process from its own environment, and a secret and a key on the shim's command
+// line, as a flag's next argument and joined to the flag. The diff still says what the rewrite
+// moved, of a value it shows and of one it masks, and a masked value the rewrite kept reads the
+// same before and after it.
 func TestTheLaunchAdapterDiffHoldsNoCredential(t *testing.T) {
 	t.Parallel()
 	var (
 		ghToken     = "ghs_" + randomSuffix(t) + randomSuffix(t) + randomSuffix(t)
 		envoyToken  = "evt_" + randomSuffix(t)
 		pgPassword  = randomSuffix(t) + randomSuffix(t)
+		otelBearer  = "otl_" + randomSuffix(t)
 		shimSecret  = "rs_" + randomSuffix(t)
 		shimKey     = "ak_" + randomSuffix(t)
 		databaseURL = (&url.URL{Scheme: "postgres", User: url.UserPassword("legion", pgPassword), Host: "127.0.0.1:5432",
 			Path: "/legion_test", RawQuery: "sslmode=disable"}).String()
 	)
-	const credentials = "GH_TOKEN, ENVOY_TOKEN, PGPASSWORD, LEGION_TEST_PG_DSN's password, --registration-secret's value and --api-key's"
+	const credentials = "GH_TOKEN, ENVOY_TOKEN, PGPASSWORD, LEGION_TEST_PG_DSN's password, OTEL_EXPORTER_OTLP_HEADERS' bearer, --registration-secret's value and --api-key's"
 	frame := launchAdapterFrame(t, "no-plugins")
 	safety := launchAdapterArgAt(t, frame, "--pod-safety")
 	original := testlaunch.Command{
 		Argv: slices.Insert(slices.Clone(frame.Argv), safety+1, "--registration-secret", shimSecret, "--api-key="+shimKey),
 		Env: append(slices.Clone(frame.Env), "GH_TOKEN="+ghToken, "ENVOY_TOKEN="+envoyToken, "PGPASSWORD="+pgPassword,
-			"LEGION_TEST_PG_DSN="+databaseURL),
+			"LEGION_TEST_PG_DSN="+databaseURL, "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer "+otelBearer),
 	}
 	rewritten := testlaunch.Rewrite(original, launchAdapterRoot, launchAdapterLegion)
 	if err := testlaunch.Compare(original, rewritten, launchAdapterRoot, launchAdapterLegion); err != nil {
@@ -414,7 +417,7 @@ func TestTheLaunchAdapterDiffHoldsNoCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, credential := range []string{ghToken, envoyToken, pgPassword, shimSecret, shimKey} {
+	for _, credential := range []string{ghToken, envoyToken, pgPassword, otelBearer, shimSecret, shimKey} {
 		if bytes.Contains(raw, []byte(credential)) {
 			t.Errorf("the diff %s holds the credential %s; want each of %s redacted:\n%s", written, credential, credentials, raw)
 		}
@@ -423,5 +426,19 @@ func TestTheLaunchAdapterDiffHoldsNoCredential(t *testing.T) {
 	want := testlaunch.Change{At: launchAdapterEnvAt(t, original, "LEGION_WORKSPACE"), From: "LEGION_WORKSPACE=" + workspace, To: "LEGION_WORKSPACE=" + launchAdapterRoot + workspace}
 	if !slices.Contains(diff.Changed, want) || diff.Generation != "1" || !strings.HasPrefix(filepath.Base(written), "T0A1B2C3D4-1-implementer-g1-") {
 		t.Errorf("the diff %s names generation %q and the changes %+v, want generation 1 and among them %+v", written, diff.Generation, diff.Changed, want)
+	}
+	var kept testlaunch.Diff
+	if err := json.Unmarshal(raw, &kept); err != nil {
+		t.Fatalf("decode the diff %s: %v", written, err)
+	}
+	for _, row := range []struct {
+		name  string
+		moved bool
+	}{{"LEGION_BOOT_TOKEN_FILE", true}, {"OTEL_EXPORTER_OTLP_HEADERS", false}} {
+		at := slices.IndexFunc(original.Env, func(entry string) bool { return strings.HasPrefix(entry, row.name+"=") })
+		if o, r := kept.Original.Env[at], kept.Rewritten.Env[at]; (o != r) != row.moved {
+			t.Errorf("the diff %s holds %q before the rewrite and %q after it, want the two to differ only where the rewrite moved %s's value (moved: %t)",
+				written, o, r, row.name, row.moved)
+		}
 	}
 }

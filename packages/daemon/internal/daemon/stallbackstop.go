@@ -125,27 +125,6 @@ func (s *supervision) enqueueStallNotice(ctx context.Context, c supervise.Claim,
 
 const stallBackstopNotice = "worker-stalled"
 
-func (s *supervision) promptAnswersReached(c supervise.Claim, reason string) {
-	if c.Issue == "" || s.plan.enqueue == nil {
-		s.log.Warn("supervise: a pending task keeps failing with an answer, and there is no owner to tell",
-			"claim", c.Token, "issue", c.Issue, "reason", reason)
-		return
-	}
-	go func() {
-		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), stallNoticeBudget)
-		defer cancel()
-		written, err := s.enqueueStallNotice(ctx, c, supervise.StallBackstopStop{}, reason)
-		switch {
-		case err != nil:
-			s.log.Error("supervise: tell the owner that a pending task keeps failing with an answer",
-				"claim", c.Token, "issue", c.Issue, "error", err)
-		case !written:
-			s.log.Warn("supervise: a pending task of a claim of another project's issue keeps failing with an answer; no owner is told",
-				"claim", c.Token, "issue", c.Issue, "reason", reason)
-		}
-	}()
-}
-
 func stallBackstopRecord(c supervise.Claim, stop supervise.StallBackstopStop, silent time.Duration) string {
 	words := stallBackstopEnd(stop.End)
 	call := "the daemon saw no call of this turn"

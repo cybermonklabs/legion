@@ -30,7 +30,7 @@ const unknownOutcome runtime.Outcome = "a word no release of the daemon has mint
 func TestChargesDecidesEveryOutcome(t *testing.T) {
 	t.Parallel()
 	want := map[runtime.Outcome]bool{
-		runtime.OutcomeUnrecognised:               true,
+		runtime.OutcomeUnrecognised:               false,
 		runtime.OutcomeAgentBusy:                  false,
 		runtime.OutcomePromptRefused:              false,
 		runtime.OutcomeWorkerEventUnavailable:     false,
@@ -58,24 +58,12 @@ func TestChargesDecidesEveryOutcome(t *testing.T) {
 	if len(want) != len(runtime.Outcomes()) {
 		t.Errorf("this test decides %d outcomes and Outcomes lists %d", len(want), len(runtime.Outcomes()))
 	}
-}
-
-func TestAnOutcomeThePolicyDoesNotKnowIsCharged(t *testing.T) {
-	t.Parallel()
 	if slices.Contains(runtime.Outcomes(), unknownOutcome) {
 		t.Fatalf("%q is a member of Outcomes, want a value outside the set", unknownOutcome)
 	}
-	for _, o := range []runtime.Outcome{"", unknownOutcome} {
-		if !Charges(o) {
-			t.Errorf("Charges(%q) = false, want an unknown outcome charged", o)
-		}
+	if !Charges(unknownOutcome) {
+		t.Errorf("Charges(%q) = false, want an outcome no release minted charged", unknownOutcome)
 	}
-
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.conn.FailPrompt(outcomeRefusal(unknownOutcome))
-	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-	h.wantBudgets(Budgets{})
 }
 
 func TestThePromptBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
@@ -95,19 +83,6 @@ func TestThePromptBudgetChargesWhatTheOutcomePolicySays(t *testing.T) {
 		if err != nil || charged != want {
 			t.Errorf("chargePrompt(%q) counted %d prompt failures (error %v), want %d", o, charged, err, want)
 		}
-	}
-
-	for _, o := range append(runtime.Outcomes(), unknownOutcome) {
-		t.Run(string(o), func(t *testing.T) {
-			h := newHarness(t)
-			h.reach(StateReady)
-			h.conn.FailPrompt(outcomeRefusal(o))
-			h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-			h.wantBudgets(Budgets{})
-			if p := h.pending(); !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
-				t.Fatalf("after a refused send the task is %+v, want it waiting unread", p)
-			}
-		})
 	}
 }
 

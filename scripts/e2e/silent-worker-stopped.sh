@@ -39,6 +39,7 @@ monitor_port=$(awk -F: '/Starting http monitor on/ {print $NF; exit}' "$driver_n
 export LEGION_TEST_NATS_URL="nats://127.0.0.1:$client_port"
 export LEGION_TEST_NATS_MONITOR_URL="http://127.0.0.1:$monitor_port"
 export LEGION_E2E_NATS_BIN=$nats_bin
+clear_driver_env
 note "JetStream on $LEGION_TEST_NATS_URL, monitoring on $LEGION_TEST_NATS_MONITOR_URL, log $driver_nats_log"
 pass
 

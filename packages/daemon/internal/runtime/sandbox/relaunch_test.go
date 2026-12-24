@@ -2341,6 +2341,7 @@ func (*sandboxRelaunchClock) AtKind(supervise.TimerKind, time.Time, func()) supe
 type supervisedSandboxStore struct {
 	claim supervise.Claim
 	supervisetest.Holds
+	supervisetest.AnsweredMarks
 	retirementMark int64
 }
 

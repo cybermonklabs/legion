@@ -62,6 +62,11 @@ func TestATaskHeldForAStalePluginIsLoggedOnce(t *testing.T) {
 	}
 	first := h.pending().ID
 	wantHeld(first)
+	refuseAClaimWrite(t, h)
+	for range 3 {
+		h.observe(runtime.Alive)
+	}
+	wantHeld(first)
 
 	if retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, 7, 3); err != nil || !retired {
 		t.Fatalf("the retirement of the held task = %t, %v; want it retired", retired, err)
@@ -102,6 +107,11 @@ func TestATaskHeldBelowItsPluginFloorForARelaunchIsLoggedOnce(t *testing.T) {
 		h.observe(runtime.Alive)
 	}
 	first := h.pending().ID
+	wantHeld(first)
+	refuseAClaimWrite(t, h)
+	for range 3 {
+		h.observe(runtime.Alive)
+	}
 	wantHeld(first)
 
 	if retired, err := h.m.RetireStoppedTask(h.ctx, phase.Implementing, 7, 3); err != nil || !retired {

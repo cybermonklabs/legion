@@ -4,7 +4,7 @@
 
   a relaunch of a claim registers on this daemon's plugin contract, and a relaunch into a pod whose plugins already speak that contract installs nothing, driven through the daemon package's idle rig with real processes under the real Sandbox runtime:
   eight rows, each on a claim of its own issue, read what the runtime's install decision did by what really ran, the start wrapper, the files bun installed, the plugins Oh My Pi loaded and the contract its pi-legion registered on.
-  Needs an Oh My Pi (`LEGION_OMP_PATH`), `bun` with the checkout's `node_modules`, `node`, `flock` and `jj`; the script starts the NATS server the rig runs on; no Docker, no cluster and no tmux
+  Needs an Oh My Pi (`LEGION_OMP_PATH`), `bun` with the checkout's `node_modules`, `node`, `jq`, `flock` and `jj`; the script starts the NATS server the rig runs on; no Docker, no cluster and no tmux
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp \
@@ -31,7 +31,7 @@ This proof holds both to what each process does.
 The daemon package's idle rig (`internal/daemon/idle_rig_test.go`) runs the real daemon `run` over an isolated PostgreSQL and NATS, and the real Sandbox runtime over the rig's Kubernetes API stand-in (`issueSandboxAPI`).
 The stand-in starts one real single-role `launcher.Run` per role of each pod it reports Ready.
 Each launcher starts the launch adapter (`internal/daemon/testdata/launch-adapter`) as the role's `legion`.
-The adapter puts the pod root of that role, a directory of the run's own, in front of each path of the start command under `/legion/`, `/opt/legion/` or `/var/run/legion/` and in front of `/usr/local/bin/bun`, refuses the launch where the rewritten command differs from the original in any other token (`internal/testlaunch`, `Compare`), writes a diff of the launch with every credential redacted, and execs the real `legion worker-shim` built from this checkout.
+The adapter puts the pod root of that role, a directory of the run's own, in front of each path of the start command under `/legion/`, `/opt/legion/` or `/var/run/legion/` and in front of `/usr/local/bin/bun`, refuses the launch where the rewritten command differs from the original in any other token (`internal/testlaunch`, `Compare`), writes a diff of the launch that masks each environment value but the launch's names and the role's directories, and each argument of a credential's flag, and execs the real `legion worker-shim` built from this checkout.
 That rewrite is the run's one instrumentation, and the adapter computes no contract, reads no package manifest and chooses no extension path.
 So the shim runs the real start wrapper with its install block and plugin check (`internal/runtime/sandbox/plugins.go`: `startScript`, `installBlock`, `pluginCheckScript`), the run's own bun and node, and the real Oh My Pi `LEGION_TEST_OMP` names.
 That Oh My Pi loads the plugins its `--extension` roots name and registers through the daemon's API.
@@ -88,7 +88,7 @@ Before its relaunch, every row but `Spawn` reads back that its claim is register
 
 ## Prerequisites
 
-It runs on a Linux host with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `python3`, `bun` (after `bun install --frozen-lockfile` at the checkout's root), `node` and `/usr/bin/flock`.
+It runs on a Linux host with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `python3`, `jq`, `bun` (after `bun install --frozen-lockfile` at the checkout's root), `node` and `/usr/bin/flock`.
 A role's `PATH` is the one its pod is told, the launcher's directory and then the image's, so where `node` or `jj` is in none of the image's directories, `/opt/legion/bin`, `/opt/omp/bin`, `/opt/codegraph/bin`, `/usr/local/bin`, `/usr/bin` and `/bin`, the driver links the run's own into the adapter's own directory, which leads that `PATH`; the start wrapper names `flock` by its path.
 `LEGION_OMP_PATH` is required and names the Oh My Pi every role runs, an absolute executable; the script exports it as `LEGION_TEST_OMP`, the name the driver reads, since the daemon package's `TestMain` keeps no other `LEGION_*` variable (`internal/fixtureenv`).
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on, on a loopback host.
@@ -106,7 +106,7 @@ A GitHub-hosted runner and a `builds` Job run it.
 
 - `daemon.log`, the daemon's own log;
 
-- `launch-adapter/`, the adapter's redacted diff of every launch, one file per issue, role and generation;
+- `launch-adapter/`, the adapter's masked diff of every launch, one file per issue, role and generation;
 
 - `registrations.json`, every registration with its boot token and its secret redacted;
 

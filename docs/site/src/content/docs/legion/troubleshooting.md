@@ -1878,9 +1878,12 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   answer reset the count of silent prompt failures; the retirements stay counted until a turn
   starts. **`supervise: the far side keeps answering the pending task's sends with a failure; the
   issue's architect is told`** (WARN) means `prompt_failure_limit` sends of one task failed with an
-  answer since it was queued or a turn last took it: the issue's architect gets a `worker-stalled`
-  notice once, the worker is kept, and the task is sent again at each sweep. Read the notice's last
-  answer for the cause.
+  answer other than a busy answer since it was queued, and the notice's row is written: the issue's
+  architect gets a `worker-stalled` notice once for the task, the worker is kept, and the task is
+  sent again at each sweep. Read the notice's last failed send's error for the cause. **`supervise:
+  the notice that the far side keeps answering the pending task's sends with a failure was not
+  written; it is told at the next sweep`** (WARN) means that row's write failed; the next sweep
+  tells it.
 - **`supervise: the process speaks another plugin contract, so this daemon refuses its every legion
   call; the task waits for the process the refresh lane's relaunch starts`** (INFO) names, once per
   held task, a delivery the stale-plugin gate holds until the refresh lane relaunches the process

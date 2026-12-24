@@ -234,6 +234,7 @@ type memStore struct {
 	retirementMark int64
 	holds          map[Hold]claim.Token
 	stopIn         string
+	loseTold       bool
 	stop           func()
 	stamped        []claim.Token
 }
@@ -518,12 +519,39 @@ func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery)
 	if _, ok := s.claims[token]; !ok {
 		return fmt.Errorf("put delivery %s: no claim %s", d.ID, token)
 	}
+	if held, ok := s.deliveries[token]; ok && held.ID == d.ID && held.AnsweredTold {
+		d.AnsweredTold = true
+	}
 	s.deliveries[token] = d
 	if !d.ConfirmedAt.IsZero() {
 		s.confirmed[token] = d
 	}
 	s.writes = append(s.writes, "put "+d.ID)
 	return nil
+}
+
+func (s *memStore) TellAnsweredFailures(ctx context.Context, token claim.Token, d Delivery, tell func(context.Context) error) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held, ok := s.deliveries[token]
+	switch {
+	case !ok:
+		return false, fmt.Errorf("mark delivery %s told on %s: %w", d.ID, token, ErrNoSuchDelivery)
+	case held.ID != d.ID:
+		return false, fmt.Errorf("mark delivery %s told on %s: the row holds delivery %s: %w", d.ID, token, held.ID, ErrOtherDelivery)
+	case held.AnsweredTold:
+		return false, nil
+	}
+	if err := tell(ctx); err != nil {
+		return false, err
+	}
+	held.AnsweredFailures, held.AnsweredTold = d.AnsweredFailures, true
+	s.deliveries[token] = held
+	if s.loseTold {
+		s.loseTold = false
+		return false, errAnswerLost
+	}
+	return true, nil
 }
 
 func (s *memStore) PutClaimAndDelivery(ctx context.Context, c Claim, d Delivery) error {

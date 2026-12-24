@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -397,37 +399,154 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	return m.launch(ctx, noEnd)
 }
 
-func (m *Machine) answeredLive(ctx context.Context) error {
+func (m *Machine) answeredLive(ctx context.Context, counted bool) error {
 	b := &m.claim.Budgets
 	if b.PromptFailures == 0 {
+		if counted {
+			return m.putPending(ctx)
+		}
 		return nil
 	}
 	m.log.Info("supervise: the agent answered, so its run of silent prompt failures ends",
 		"promptFailures", b.PromptFailures, "promptRetires", b.PromptRetires)
 	b.PromptFailures = 0
+	if counted {
+		return m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
+	}
 	return m.persist(ctx)
 }
 
-func (m *Machine) answeredFailure(ctx context.Context, why string) error {
-	if p := m.claim.Pending; p != nil {
-		if !p.QueuedAt.Equal(m.answeredTask) {
-			m.answeredTask, m.answeredFailures = p.QueuedAt, 0
-		}
-		m.answeredFailures++
-		if m.answeredFailures == m.deps.Limits.PromptFailures {
-			m.tellPromptAnswers(*p, why)
-		}
-	}
-	return m.answeredLive(ctx)
+type taskAnswer struct {
+	delivery string
+	request  string
+	issued   bool
+	failed   bool
+	why      string
 }
 
-func (m *Machine) tellPromptAnswers(p Delivery, why string) {
-	reason := fmt.Sprintf("The %s claim %s did not get its task %s: %d sends of this task have failed with an answer since it was queued or a turn last took it. "+
-		"A worker that answers is not stopped, so the daemon keeps the worker and sends the task again at each sweep. "+
-		"The last answer was: %s", m.claim.Role, m.claim.Token, p.ID, m.answeredFailures, why)
-	m.log.Warn("supervise: the far side keeps answering the pending task's sends with a failure; the issue's architect is told",
-		"delivery", p.ID, "answeredFailures", m.answeredFailures, "why", why)
-	if m.deps.PromptAnswersReached != nil {
-		m.deps.PromptAnswersReached(m.current(), reason)
+func (m *Machine) settleAnswer(ctx context.Context, a taskAnswer) error {
+	if a.failed && m.answersOutstanding(a) {
+		m.disarm(TimerTurn)
+	}
+	counted := a.failed && m.countAnswer(a)
+	err := m.answeredLive(ctx, counted)
+	if counted {
+		m.tellAnsweredFailures(ctx)
+	}
+	return err
+}
+
+func (m *Machine) answersOutstanding(a taskAnswer) bool {
+	armed, ok := m.timers[TimerTurn]
+	return ok && armed.deliveryID == a.delivery && a.request != "" &&
+		m.prompts.delivery == a.delivery && m.prompts.acked == a.request
+}
+
+func (m *Machine) countAnswer(a taskAnswer) bool {
+	p := m.claim.Pending
+	if !a.issued || p == nil || p.ID != a.delivery {
+		return false
+	}
+	if a.why != "" {
+		p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(a.why))
+	}
+	p.AnsweredFailures++
+	return true
+}
+
+const maxIssuedSends = 32
+
+type issuedSend struct {
+	delivery   string
+	request    string
+	generation uint64
+	answered   bool
+}
+
+func (m *Machine) issueSend(delivery, request string, generation uint64) {
+	if len(m.issued) == maxIssuedSends {
+		m.issued = slices.Delete(m.issued, 0, 1)
+	}
+	m.issued = append(m.issued, issuedSend{delivery: delivery, request: request, generation: generation})
+}
+
+func (m *Machine) issuedAt(delivery, request string) int {
+	if request == "" {
+		return -1
+	}
+	return slices.IndexFunc(m.issued, func(s issuedSend) bool {
+		return s.delivery == delivery && s.request == request && s.generation == m.claim.Generation
+	})
+}
+
+func (m *Machine) issuedUnanswered(delivery, request string) bool {
+	i := m.issuedAt(delivery, request)
+	return i >= 0 && !m.issued[i].answered
+}
+
+func (m *Machine) answerOf(delivery, request string) (a taskAnswer, repeat bool) {
+	a = taskAnswer{delivery: delivery, request: request}
+	i := m.issuedAt(delivery, request)
+	switch {
+	case i < 0:
+		return a, false
+	case m.issued[i].answered:
+		m.log.Info("supervise: the answer repeats one this daemon read already for the same send; it changes nothing",
+			"delivery", delivery, "send", request)
+		return a, true
+	}
+	m.issued[i].answered = true
+	a.issued = true
+	return a, false
+}
+
+func (m *Machine) noteSendAnswered(a taskAnswer, earlier bool) {
+	if s := m.send; s != nil && s.id == a.delivery {
+		if !earlier {
+			s.resulted = true
+		}
+		if a.failed && a.request != "" && s.request == a.request && s.generation == m.claim.Generation {
+			s.failed = true
+		}
+		return
+	}
+	if s := m.lastSend; s != nil && a.request != "" && s.id == a.delivery && s.request == a.request && s.generation == m.claim.Generation {
+		s.resulted = true
+	}
+}
+
+var answeredNoticeUnwritten = storeFailureLines{
+	failed:  "supervise: the notice that the far side keeps answering the pending task's sends with a failure was not written; it is told at the next sweep",
+	stopped: "supervise: the daemon's stop cut short the notice that the far side keeps answering the pending task's sends with a failure; it is told at the next sweep after the start",
+}
+
+func (m *Machine) tellAnsweredFailures(ctx context.Context) {
+	p := m.claim.Pending
+	if p == nil || p.AnsweredTold || p.AnsweredFailures < m.deps.Limits.PromptFailures || m.deps.PromptAnswersReached == nil || m.refusal != nil {
+		return
+	}
+	reason := fmt.Sprintf("The %s claim %s did not get its task %s: %d sends of this task have failed with an answer since it was queued. "+
+		"A worker that answers is not stopped, so the daemon keeps the worker and sends the task again at each sweep.",
+		m.claim.Role, m.claim.Token, p.ID, p.AnsweredFailures)
+	if p.LastSendError != "" {
+		reason += " The last failed send's error was: " + p.LastSendError
+	}
+	told := false
+	err := m.writeClaim(ctx, func(ctx context.Context) error {
+		_, err := m.deps.Store.TellAnsweredFailures(ctx, m.claim.Token, *p, func(ctx context.Context) error {
+			var err error
+			told, err = m.deps.PromptAnswersReached(ctx, m.current(), reason)
+			return err
+		})
+		return err
+	})
+	if err != nil {
+		m.logStoreFailure(ctx, err, slog.LevelWarn, answeredNoticeUnwritten, "delivery", p.ID, "answeredFailures", p.AnsweredFailures)
+		return
+	}
+	p.AnsweredTold = true
+	if told {
+		m.log.Warn("supervise: the far side keeps answering the pending task's sends with a failure; the issue's architect is told",
+			"delivery", p.ID, "answeredFailures", p.AnsweredFailures)
 	}
 }

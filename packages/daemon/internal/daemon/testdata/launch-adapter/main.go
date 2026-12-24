@@ -22,8 +22,10 @@
 //  5. compares the rewritten command with the original token by token, and refuses the launch,
 //     exit 1, naming the place and the kind of the first token that is anything but that rule
 //     applied (internal/testlaunch's Compare), and naming no value;
-//  6. writes the original and the rewritten command, with every credential redacted, and each token
-//     the rewrite changed, into the directory the mapping names as diffs (testlaunch.WriteDiff);
+//  6. writes the original and the rewritten command, with each credential of the argv redacted and
+//     each environment value masked but those of the launch's names and the role's directories
+//     (testlaunch.Diff), and each token the rewrite changed, into the directory the mapping names
+//     as diffs (testlaunch.WriteDiff); the comparison of step 5 reads the whole command, unmasked;
 //  7. execs the rewritten command (syscall.Exec), so the launcher's child is the real `legion
 //     worker-shim`.
 //

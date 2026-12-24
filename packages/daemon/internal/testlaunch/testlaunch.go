@@ -9,10 +9,12 @@
 // /var/run/legion, and /usr/local/bin/bun in the start script that installs a plugin pair. A driver
 // makes, for each role of each pod, a directory of the host that holds those paths, the pod root,
 // and writes where it is in the mapping file (Mapping). The adapter puts that root in front of each
-// pod path of the command (Rewrite), holds the rewritten command to that one change (Compare),
-// writes the original and the rewritten command with every credential redacted (NewDiff, WriteDiff),
-// and execs the rewritten command. The URLs, the credentials, the flags and every other value stay
-// as they were. It computes no contract, reads no package manifest and chooses no extension path.
+// pod path of the command (Rewrite), holds the whole rewritten command to that one change
+// (Compare), writes the original and the rewritten command with each environment value but the
+// launch's names and the role's directories, and each argument of a credential's flag, masked
+// (NewDiff, WriteDiff, Diff), and execs the rewritten command. The URLs, the credentials, the
+// flags and every other value stay as they were. It computes no contract, reads no package
+// manifest and chooses no extension path.
 package testlaunch
 
 import (
@@ -243,7 +245,7 @@ func cmpKind(original, rewritten int) string {
 	return Added
 }
 
-// Redacted is what a diff holds in place of each credential.
+// Redacted is what a diff holds in place of each value it does not show (Diff).
 const Redacted = "<redacted>"
 
 var credentialName = regexp.MustCompile(`(?i)TOKEN|SECRET|PASSWORD|CREDENTIAL|KEY`)
@@ -256,25 +258,33 @@ func credentialFlag(word string) bool {
 	return strings.HasPrefix(word, "-") && !strings.Contains(word, "=") && CredentialName(word)
 }
 
-func redactCommand(command Command) Command {
+var shownVariables = []string{"LEGION_ISSUE", "LEGION_ROLE", "LEGION_GENERATION", "LEGION_WORKSPACE", "PATH", "TMPDIR",
+	"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "GOCACHE", "GOMODCACHE", "BUN_INSTALL_CACHE_DIR"}
+
+func masked(value, root string) string {
+	if path, moved := strings.CutPrefix(value, root); moved && PodPath(path) {
+		return root + Redacted
+	}
+	return Redacted
+}
+
+func redactCommand(command Command, root string) Command {
 	argv := slices.Clone(command.Argv)
 	for i, word := range argv {
-		flag, _, joined := strings.Cut(word, "=")
+		flag, value, joined := strings.Cut(word, "=")
 		switch {
 		case i > 0 && credentialFlag(command.Argv[i-1]):
-			argv[i] = Redacted
+			argv[i] = masked(word, root)
 		case joined && strings.HasPrefix(flag, "-") && CredentialName(flag):
-			argv[i] = flag + "=" + Redacted
+			argv[i] = flag + "=" + masked(value, root)
 		default:
 			argv[i] = redact.URLCredentials(word)
 		}
 	}
 	env := slices.Clone(command.Env)
 	for i, entry := range env {
-		if name, _, ok := strings.Cut(entry, "="); ok && CredentialName(name) {
-			env[i] = name + "=" + Redacted
-		} else {
-			env[i] = redact.URLCredentials(entry)
+		if name, value, _ := strings.Cut(entry, "="); !slices.Contains(shownVariables, name) {
+			env[i] = name + "=" + masked(value, root)
 		}
 	}
 	return Command{Argv: argv, Env: env}
@@ -282,7 +292,16 @@ func redactCommand(command Command) Command {
 
 // Diff is what the adapter writes of one launch: the issue and role, the generation the launch
 // starts (LEGION_GENERATION), the pod root, the original and the rewritten command, and each token
-// the rewrite changed, all redacted (redactCommand).
+// the rewrite changed. Of the environment it shows the value only of the variables that name the
+// launch (LEGION_ISSUE, LEGION_ROLE and LEGION_GENERATION) and of the directories the Sandbox
+// runtime names for every role (LEGION_WORKSPACE, PATH, TMPDIR, the four XDG homes, GOCACHE,
+// GOMODCACHE and BUN_INSTALL_CACHE_DIR): the runtime sets each of them in every launch, over the
+// launcher's own environment, and none holds a credential. Each other value of the environment,
+// which can be one the launcher handed on from the shell that started the run, is Redacted, and so
+// is each argument of a flag whose name is a credential's (CredentialName); every other argument is
+// shown with a URL's credentials redacted. A value written as Redacted that the rewrite moved is
+// written as the pod root in front of Redacted, so the diff still shows each token the rewrite
+// changed.
 type Diff struct {
 	Issue      string   `json:"issue"`
 	Role       string   `json:"role"`
@@ -303,7 +322,7 @@ type Change struct {
 // NewDiff is the diff of the launch of pod that original started and the adapter rewrote, a pair
 // Compare holds.
 func NewDiff(pod Pod, original, rewritten Command) Diff {
-	shownOriginal, shownRewritten := redactCommand(original), redactCommand(rewritten)
+	shownOriginal, shownRewritten := redactCommand(original, pod.Root), redactCommand(rewritten, pod.Root)
 	diff := Diff{Issue: pod.Issue, Role: pod.Role, Root: pod.Root, Original: shownOriginal, Rewritten: shownRewritten, Changed: []Change{}}
 	for _, entry := range original.Env {
 		if name, value, _ := strings.Cut(entry, "="); name == "LEGION_GENERATION" {

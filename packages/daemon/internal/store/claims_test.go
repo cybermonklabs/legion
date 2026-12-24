@@ -303,6 +303,78 @@ func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testi
 	}
 }
 
+func TestADeliverysAnsweredFailuresRoundTripAndItsNoticeIsMarkedOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-209-implementer")
+	if err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	answered := func() (int, bool) {
+		t.Helper()
+		got := onlyClaim(t, store).Pending
+		if got == nil {
+			t.Fatal("the claim holds no pending delivery")
+		}
+		return got.AnsweredFailures, got.AnsweredTold
+	}
+	told := 0
+	tell := func(context.Context) error { told++; return nil }
+	d := supervise.Delivery{ID: "delivery-1", Task: "implement the plan", Phase: phase.Implementing, Generation: 4, QueuedAt: at(1),
+		AnsweredFailures: 2}
+	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+		t.Fatalf("put the delivery: %v", err)
+	}
+	if failures, marked := answered(); failures != 2 || marked {
+		t.Fatalf("the delivery reads %d answered failures, told %t; want 2, not told", failures, marked)
+	}
+
+	d.AnsweredFailures = 3
+	refused := errors.New("the notice's row was refused")
+	if marked, err := store.TellAnsweredFailures(ctx, c.Token, d, func(context.Context) error { return refused }); !errors.Is(err, refused) || marked {
+		t.Fatalf("a tell whose row was refused = %t, %v; want the refusal and no mark", marked, err)
+	}
+	if failures, marked := answered(); failures != 2 || marked {
+		t.Fatalf("after the refused tell the delivery reads %d answered failures, told %t; want the row as it stood", failures, marked)
+	}
+	if marked, err := store.TellAnsweredFailures(ctx, c.Token, d, tell); err != nil || !marked || told != 1 {
+		t.Fatalf("the tell = %t, %v with %d notices told; want the mark set and one notice", marked, err, told)
+	}
+	if marked, err := store.TellAnsweredFailures(ctx, c.Token, d, tell); err != nil || marked || told != 1 {
+		t.Fatalf("a second tell of the delivery = %t, %v with %d notices told; want no mark and no second notice", marked, err, told)
+	}
+	if failures, marked := answered(); failures != 3 || !marked {
+		t.Fatalf("after the tell the delivery reads %d answered failures, told %t; want 3, told", failures, marked)
+	}
+
+	d.AnsweredFailures = 4
+	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+		t.Fatalf("put the delivery over its mark: %v", err)
+	}
+	if failures, marked := answered(); failures != 4 || !marked {
+		t.Fatalf("a write of the delivery that does not know of its mark reads %d answered failures, told %t; want 4, still told", failures, marked)
+	}
+
+	if _, err := store.Pool().Exec(ctx, `update pending_task_deliveries set delivery_id = 'delivery-2' where claim_token = $1`, string(c.Token)); err != nil {
+		t.Fatal(err)
+	}
+	if failures, marked := answered(); failures != 0 || marked {
+		t.Fatalf("a delivery an older daemon put in the row reads %d answered failures, told %t, of another delivery; want none", failures, marked)
+	}
+	if _, err := store.TellAnsweredFailures(ctx, c.Token, d, tell); !errors.Is(err, supervise.ErrOtherDelivery) || told != 1 {
+		t.Fatalf("a tell of a delivery the row no longer holds = %v with %d notices told, want ErrOtherDelivery and none", err, told)
+	}
+
+	next := supervise.Delivery{ID: "delivery-3", Task: "the next task", Phase: phase.Implementing, Generation: 5, QueuedAt: at(2)}
+	if err := store.PutDelivery(ctx, c.Token, next); err != nil {
+		t.Fatalf("put the next delivery: %v", err)
+	}
+	if failures, marked := answered(); failures != 0 || marked {
+		t.Fatalf("the delivery that replaces the task reads %d answered failures, told %t; want it to start at none", failures, marked)
+	}
+}
+
 func TestARePutDeliveryCarriesItsInterruption(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

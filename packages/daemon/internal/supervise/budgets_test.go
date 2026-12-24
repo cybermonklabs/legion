@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -800,6 +801,29 @@ func TestEveryAnswerEndsTheRunOfSilentPromptFailures(t *testing.T) {
 			h.wantBudgets(Budgets{})
 			if stored := h.store.load(testToken).Budgets; stored != (Budgets{}) {
 				t.Errorf("stored budgets %+v, want the end of the run persisted", stored)
+			}
+			h.wantCalls("Suspend", 0)
+		})
+	}
+	for _, o := range append(runtime.Outcomes(), unknownOutcome) {
+		name, want := fmt.Sprintf("a send refused as %q, which is no answer, leaves the run as it stood and charges nothing", o), Budgets{PromptFailures: 2}
+		if agentAnswered(o) {
+			name, want = fmt.Sprintf("a send refused as %q is an answer: it ends the run and charges nothing", o), Budgets{}
+		}
+		t.Run(name, func(t *testing.T) {
+			h := readyHarness(t)
+			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing})
+			h.advance(testRPC)
+			h.observe(runtime.Alive)
+			h.advance(testRPC)
+			h.wantBudgets(Budgets{PromptFailures: 2})
+
+			h.conn.FailPrompt(outcomeRefusal(o))
+			h.observe(runtime.Alive)
+
+			h.wantBudgets(want)
+			if p := h.pending(); !p.ConfirmedAt.IsZero() {
+				t.Fatalf("after the refused send the task is %+v, want it still owed", p)
 			}
 			h.wantCalls("Suspend", 0)
 		})

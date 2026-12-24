@@ -110,6 +110,8 @@ type Delivery struct {
 	SendFailures            int
 	LastSendFailureAt       time.Time
 	LastSendError           string
+	AnsweredFailures        int
+	AnsweredTold            bool
 	Kept                    []byte
 	Resume                  []byte
 	News                    []byte
@@ -1131,6 +1133,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	}
 	send := &sending{id: d.ID, request: prompted.ID, generation: generation}
 	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.replaced, m.refusedEarly = send, send, false, "", "", nil
+	m.issueSend(d.ID, prompted.ID, generation)
 	m.shimCopy.wrote(d.ID, generation, d.News)
 	if seq := conn.Sequence(); seq > m.sentThrough {
 		m.sentThrough = seq
@@ -1266,7 +1269,6 @@ func (m *Machine) confirmCarrying(ctx context.Context, news []byte) error {
 	m.askFirst = false
 	m.clearRestoredDoubt()
 	m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
-	m.answeredFailures = 0
 	p.SendFailures, p.LastSendFailureAt, p.LastSendError = 0, time.Time{}, ""
 	if a := &m.claim.Abandoned; m.carried.abandoned && a.Tells() {
 		a.Told, a.ToldBy = true, p.ID
@@ -1393,18 +1395,18 @@ func (m *Machine) promptFailed(ctx context.Context, o runtime.Outcome, read bool
 	return m.chargePrompt(ctx, o)
 }
 
-func (m *Machine) promptAnswered(ctx context.Context, read bool, why string) error {
+func (m *Machine) promptAnswered(ctx context.Context, read bool, why string, a taskAnswer) error {
 	p := m.claim.Pending
 	p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(why))
 	err := m.takeBackPending(ctx, read)
 	m.disownTurn()
-	return errors.Join(err, m.answeredFailure(ctx, p.LastSendError))
+	return errors.Join(err, m.settleAnswer(ctx, a))
 }
 
-func (m *Machine) promptAnsweredBusy(ctx context.Context) error {
+func (m *Machine) promptAnsweredBusy(ctx context.Context, a taskAnswer) error {
 	err := m.takeBackPending(ctx, taskUnread)
 	m.disownTurn()
-	return errors.Join(err, m.recordBusyTurn(ctx), m.answeredLive(ctx))
+	return errors.Join(err, m.recordBusyTurn(ctx), m.settleAnswer(ctx, a))
 }
 
 func (d *Delivery) failedSend(at time.Time, kept string) {
