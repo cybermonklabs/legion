@@ -483,15 +483,14 @@ func newBlockerCutoverLive(t *testing.T, active bool) *blockerCutoverLive {
 	}
 	scratchProject(t, base, cfg.Project, "acme/widgets")
 	notices := newNoticeListener()
+	registry := &registryListener{}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodPost && req.URL.Path == "/v1/messages/publish" ||
 			req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/v1/roles/") {
 			notices.ServeHTTP(w, req)
 			return
 		}
-		if req.Method == http.MethodPut && (req.URL.Path == "/v1/legion/agents" ||
-			strings.HasPrefix(req.URL.Path, "/v1/legion/agents/sessions/") || strings.HasPrefix(req.URL.Path, "/v1/legion/projects/")) {
-			w.WriteHeader(http.StatusNoContent)
+		if registry.serveRegistryWrite(w, req) {
 			return
 		}
 		t.Errorf("unexpected listener request %s %s", req.Method, req.URL.Path)
