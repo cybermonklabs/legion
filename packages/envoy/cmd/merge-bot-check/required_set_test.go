@@ -375,6 +375,72 @@ jobs:
 	}
 }
 
+// The repository's own ci.yaml, so a change to its ci job that this check refuses fails here, in the
+// pull request that makes it, and not later in an operator's reading of main.
+func TestRequiredSetAcceptsTheRepositorysCIWorkflow(t *testing.T) {
+	t.Parallel()
+	text, err := os.ReadFile(filepath.Join("..", "..", "..", "..", ".github", "workflows", "ci.yaml"))
+	if err != nil {
+		t.Fatalf("read the repository's ci.yaml (the test's data names //:.github/workflows/ci.yaml): %v", err)
+	}
+	r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+	withCI(string(text))(&r)
+	code, out := runRequiredSet(t, r, nil)
+	checkResult(t, fixtureCase{"the repository's ci.yaml", 0, ""}, code, out)
+}
+
+func TestRequiredSetSkipsDraftsOnlyUnderTheDraftName(t *testing.T) {
+	t.Parallel()
+	const (
+		draftName      = `${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && 'ci' || 'ci (not run)' }}`
+		draftCondition = "github.event_name == 'pull_request' && !github.event.pull_request.draft"
+		needsCondition = `must run with if: github.event_name == 'pull_request' && !github.event.pull_request.draft`
+		skippedDraft   = `job "ci" skips a draft under the check name "ci", which GitHub reports as a passing check`
+	)
+	const workflow = `
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+jobs:
+  ci:
+    name: ` + draftName + `
+    if: ` + draftCondition + `
+    runs-on: ubuntu-24.04
+  main-cache:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+`
+	const pullRequestOnly = "on: pull_request\njobs:\n  ci:\n    name: " + draftName + "\n    if: " + draftCondition + "\n    runs-on: ubuntu-24.04\n"
+	for _, tc := range []struct {
+		name, text string
+		code       int
+		fault      string
+	}{
+		{"main's job skips drafts under the draft name", workflow, 0, ""},
+		{"the same job without a push trigger", pullRequestOnly, 0, ""},
+		{"a condition that also skips a ready pull request", strings.Replace(workflow, draftCondition+"\n", draftCondition+" && github.actor != 'dependabot[bot]'\n", 1), 1, needsCondition},
+		{"a condition that skips every pull request", strings.Replace(workflow, "    if: "+draftCondition, "    if: github.event_name == 'pull_request' && false", 1), 1, needsCondition},
+		{"no condition", strings.Replace(workflow, "    if: "+draftCondition+"\n", "", 1), 1, needsCondition},
+		{"no condition without a push trigger", strings.Replace(pullRequestOnly, "    if: "+draftCondition+"\n", "", 1), 1, needsCondition},
+		{"the draft name on every pull request", strings.Replace(workflow, "    if: "+draftCondition, "    if: github.event_name == 'pull_request'", 1), 1, needsCondition},
+		{"the check name ci on a job that skips drafts", strings.Replace(workflow, "    name: "+draftName, "    name: ci", 1), 1, skippedDraft},
+		{"no name on a job that skips drafts", strings.Replace(workflow, "    name: "+draftName+"\n", "", 1), 1, skippedDraft},
+		{"no name on a job that skips drafts without a push trigger", strings.Replace(pullRequestOnly, "    name: "+draftName+"\n", "", 1), 1, skippedDraft},
+		{"a name that gives a ready pull request another check", strings.Replace(workflow, "&& 'ci' ||", "&& 'ci-renamed' ||", 1), 1, `job "ci" must keep the check name "ci"`},
+		{"a name that does not test for a draft", strings.Replace(workflow, "!github.event.pull_request.draft && 'ci'", "'ci'", 1), 1, `job "ci" must keep the check name "ci"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
+			withCI(tc.text)(&r)
+			code, text := runRequiredSet(t, r, nil)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, text)
+		})
+	}
+}
+
 func TestRequiredSetReplaysSplitWorkflow(t *testing.T) {
 	r := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
 	withoutCheck("ci")(&r)

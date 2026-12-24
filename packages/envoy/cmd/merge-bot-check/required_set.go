@@ -380,12 +380,7 @@ func checkPullRequestWorkflow(out *result, jobs mapping, triggers []string, push
 		}
 		switch job {
 		case mergebot.CICheck:
-			if name := fields.values["name"]; name != nil && !yamlStringIs(name, mergebot.CICheck) {
-				out.fail("%s job %q must keep the check name %q", ciWorkflowPath, job, mergebot.CICheck)
-			}
-			if hasPush && !yamlStringIs(fields.values["if"], "github.event_name == 'pull_request'") {
-				out.fail("%s job %q must run only on pull_request", ciWorkflowPath, job)
-			}
+			checkCIJob(out, job, fields, hasPush)
 		case mainCache:
 			const condition = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 			if !hasPush || !yamlStringIs(fields.values["if"], condition) {
@@ -397,6 +392,32 @@ func checkPullRequestWorkflow(out *result, jobs mapping, triggers []string, push
 		default:
 			out.fail("%s has unexpected job %q; only ci may run on pull_request", ciWorkflowPath, job)
 		}
+	}
+}
+
+const (
+	ciPullRequestCondition = "github.event_name == 'pull_request'"
+	ciReadyCondition       = ciPullRequestCondition + " && !github.event.pull_request.draft"
+	ciReadyName            = "${{ " + ciReadyCondition + " && 'ci' || 'ci (not run)' }}"
+)
+
+func checkCIJob(out *result, job string, fields mapping, hasPush bool) {
+	name, condition := fields.values["name"], fields.values["if"]
+	skipsDrafts := yamlStringIs(condition, ciReadyCondition)
+	switch {
+	case yamlStringIs(name, ciReadyName):
+		if !skipsDrafts {
+			out.fail("%s job %q is named %s only for a pull request that is not a draft, so it must run with if: %s", ciWorkflowPath, job, mergebot.CICheck, ciReadyCondition)
+		}
+		return
+	case name != nil && !yamlStringIs(name, mergebot.CICheck):
+		out.fail("%s job %q must keep the check name %q", ciWorkflowPath, job, mergebot.CICheck)
+	case skipsDrafts:
+		out.fail("%s job %q skips a draft under the check name %q, which GitHub reports as a passing check; name it %s", ciWorkflowPath, job, mergebot.CICheck, ciReadyName)
+		return
+	}
+	if hasPush && !yamlStringIs(condition, ciPullRequestCondition) {
+		out.fail("%s job %q must run only on pull_request", ciWorkflowPath, job)
 	}
 }
 

@@ -1,0 +1,5 @@
+kind: Fixed
+body: The `merge-bot-check required-set` command accepts `main`'s `ci` job, which skips a draft pull request under a name GitHub evaluates only when the job runs. Before, it failed `main`'s `ci.yaml` because the job's `name` is an expression and its `if` excludes drafts. A job that skips drafts under the name `ci`, which GitHub reports as a passing check, fails, and so does that name expression with any other `if`.
+time: 2026-12-24T22:16:56Z
+custom:
+    Issue: INFRA-7964

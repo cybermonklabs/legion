@@ -79,6 +79,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   token. The pull-request workflow must trigger on `pull_request` and may also trigger on
   pushes to `main`. With a push trigger, `ci` runs only on pull requests and `main-cache`
   runs only on pushes to `main`. Neither job may wait for the other or change its check name.
+  `ci` may skip a draft only as `main`'s does, with
+  `if: github.event_name == 'pull_request' && !github.event.pull_request.draft` and the name
+  `${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && 'ci' || 'ci (not run)' }}`,
+  which GitHub evaluates only when the job runs. GitHub reports a skipped job as a passing
+  check, so that `if` under the name `ci` fails, and so does that name with any other `if`.
   A recorded split workflow must have a `merge_group` trigger. The check resolves YAML aliases
   and verifies that the recorded file is `ci.yaml` at `main` and its text matches its Git blob
   hash. A live hash mismatch or YAML the check cannot read gives UNKNOWN.
