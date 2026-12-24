@@ -306,7 +306,20 @@ async function drawsEveryCardInBounds(
     await expect(
       page.getByRole("list", { name: "Conversation turns" }).locator(":scope > li").first()
     ).toBeVisible({ timeout: DRAW_BOUND_MS });
-    await loadAllOlder(page, Math.ceil(seed.roots.length / 25) + Math.ceil(seed.asks.length / 25));
+    try {
+      await loadAllOlder(
+        page,
+        Math.ceil(seed.roots.length / 25) + Math.ceil(seed.asks.length / 25)
+      );
+    } catch (error) {
+      const drawn = await drawnTurns(page);
+      const tasks = await longTasksFrom(page, pressedAt);
+      console.log(
+        `LARGE paging stopped at ${drawn.ids.length}/${expected.size} turns; ` +
+          `longest task was ${Math.max(0, ...tasks.map(({ duration }) => duration))} ms`
+      );
+      throw error;
+    }
     const drawn = await drawnInPage(page);
     const tasks = await longTasksFrom(page, pressedAt);
     const pages = await watch.pages();

@@ -562,7 +562,7 @@ export const ConversationTab = memo(function ConversationTab({
         issueKey,
         item,
         pendingAction: rootId !== undefined && pendingActionIds.has(rootId),
-        pinned: dismissed !== undefined && isPinnedConversation(dismissed, item.id),
+        pinned: dismissed != null && isPinnedConversation(dismissed, item.id),
         register: item.id === newestId && !phoneOpen ? registerNewest : undefined,
         sendKey,
         shared,
@@ -669,7 +669,7 @@ export const ConversationTab = memo(function ConversationTab({
             ref={setTurnList}
             aria-hidden={phoneThread === undefined ? undefined : true}
             aria-label="Conversation turns"
-            className="flex flex-col gap-1 [&>*]:shrink-0"
+            className="flex flex-col gap-1 [&>li]:shrink-0 [&>li]:[content-visibility:auto] [&>li]:[contain-intrinsic-block-size:auto_6rem]"
             inert={phoneThread === undefined ? undefined : true}
           >
             <DrawnTurns
