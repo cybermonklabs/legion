@@ -806,7 +806,10 @@ private theorem bootBoundary (n : Nat) (bound : n < 8) : PrefixBoundary n := by
   have reply : prefixEvent 3 = .fleet (.base (.admission (.reply 3))) := rfl
   change BoundaryFacts n (prefixOwner n) (prefixEvent n) (prefixSenderEvent n)
   rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
-  all_goals first | omega | (try rw [reserve]; try rw [reply]; constructor)
+  all_goals try omega
+  all_goals try rw [reserve]
+  all_goals try rw [reply]
+  all_goals constructor
   all_goals simp [prefixOwner, prefixEvent, prefixSenderEvent, lateReverseTapeOwner, lateReverseTapeEvent,
     R9.dutyDepartureEvent, R9.dutyDepartureOwner, RuleRunner.grantLaunchEvent, RuleRunner.grantLaunchOwner,
     entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet,
