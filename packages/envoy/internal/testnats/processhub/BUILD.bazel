@@ -16,11 +16,15 @@ go_library(
 
 go_test(
     name = "processhub_test",
-    srcs = ["processhub_test.go"],
+    srcs = [
+        "processhub_test.go",
+        "settle_internal_test.go",
+    ],
     data = [
         "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
+    embed = [":processhub"],
     # Its test starts the nats-server and calloutd Bazel built (cmdtest's ENVOY_TEST_BINARIES), not
     # host go builds.
     env = {"ENVOY_TEST_BINARIES": json.encode([
@@ -42,9 +46,9 @@ go_test(
     # The test starts Linux processes of nats-server on loopback, so Bazel skips it on any other host.
     target_compatible_with = ["@platforms//os:linux"],  # keep
     deps = [
-        ":processhub",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_stretchr_testify//require",
     ],
 )
