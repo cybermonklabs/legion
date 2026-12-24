@@ -116,7 +116,6 @@ DAEMON_PROOFS = {
     "held-merge-close.sh": "medium",
     "left-issue-reads.sh": "large",
     "merge-wait-readable.sh": "medium",
-    "parent-waits.sh": "large",
     "phase-entry-converge.sh": "medium",
     "production-check-look-id.sh": "large",
     "retro-after-close.sh": "large",
@@ -155,6 +154,14 @@ def live_proofs():
             envoy = _DAEMON_PROOF_ENVOY.get(script, []),
             tools = ["gh", "git", "tmux"],
         )
+    daemon_proof_test(
+        script = "parent-waits.sh",
+        size = "small",
+        deadline = 60,
+        parts = "--list-parts",
+        shard_count = 8,
+        tools = ["gh", "git", "tmux"],
+    )
     composed_readers()
     daemon_proof_test(
         script = "composed-workflows.sh",

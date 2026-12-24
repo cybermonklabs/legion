@@ -1246,7 +1246,6 @@
 //scripts:merge_wait_readable_test	medium	moderate	280
 //scripts:nats_callout_sessions_test	medium	moderate	120
 //scripts:owner_steps_client_test	medium	moderate	280
-//scripts:parent_waits_test	large	long	840
 //scripts:phase_entry_converge_test	medium	moderate	280
 //scripts:production_check_look_id_test	large	long	840
 //scripts:retro_after_close_test	large	long	840
