@@ -3849,7 +3849,9 @@ func TestTheNotesSurviveASoftCompaction(t *testing.T) {
 		t.Fatalf("the revision is %+v by %s at epoch %d, want the notes by the driver at %d", b, doc.Author, doc.Epoch, ended.Epoch)
 	}
 	cp := decode[event.Checkpoint](t, cpEvent)
-	read := r.await(sid, "the notes call's result", kind(event.KindToolResult))
+	read := r.await(sid, "the notes call's result", func(ev event.Event) bool {
+		return ev.Kind == event.KindToolResult && decode[event.ToolResult](t, ev).CallID == "n1"
+	})
 	var opening strings.Builder
 	for _, item := range cp.WindowItems {
 		for _, p := range item.Content {
