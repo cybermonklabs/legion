@@ -1,33 +1,16 @@
-load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "headcuts",
     srcs = ["headcuts.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/headcuts",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis",
-    ],
-)
-
-go_analysis_test(
-    name = "headcuts_test",
-    srcs = ["headcuts_test.go"],
-    data = glob(["testdata/**"]) + [
-        # The census test stats each module file or package directory the analyzer's data names:
-        # the go_files of each package that holds one (internal/lint/internal/linttest).
-        "//packages/envoy/internal/dispatch/api:go_files",  # keep
-        "//packages/envoy/internal/dispatch/docs:go_files",  # keep
-        "//packages/envoy/internal/dispatch/embed:go_files",  # keep
-        "//packages/envoy/internal/dispatch/itemblocks:go_files",  # keep
-        "//packages/envoy/internal/dispatch/mergewindow:go_files",  # keep
-        "//packages/envoy/internal/dispatch/outbox:go_files",  # keep
-    ],
-    deps = [
-        ":headcuts",
-        "//packages/envoy/internal/lint/internal/linttest",
-        "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

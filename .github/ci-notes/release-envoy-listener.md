@@ -314,6 +314,7 @@ Each needs its image's push job, so it runs on main alone, once both legs are in
 The index jobs hold `packages: write` and run no dependency code, but their inputs come from jobs that ran dependency code.
 Each index job checks that the two build digests are SHA-256 digests with 64 lowercase hexadecimal digits before passing them to a command.
 It checks the index digest the same way before passing it to the attestation job.
+It then reads the index back by that digest, as a registry can answer `not found` for a manifest it has just written: up to six reads, after waits of 1, 2, 4, 8 and 16 seconds, and the job fails only when none of them finds it.
 The jobs use the runner's `docker buildx imagetools`, so they do not check out the repository or set up a builder, and they restore no cache (`cache-mode: none`), as every job that holds a credential.
 
 ## What the image attestation proves, and why attest stays in this file
@@ -638,15 +639,19 @@ So once the GitHub release of `legion-envoy-vX.Y.Z` exists, Tag the Envoy image 
 version tags `envoy:X.Y.Z` on this run's attested index, as release.yaml's worker_image_release tags
 the worker image: it verifies the index's attestation, makes the tag with `--prefer-index=false`,
 which with one source writes a copy of the source's manifest rather than a new index, and fails
-unless the tag names that same digest. It tags only the index this run built and attested, never a
+unless the tag names that same digest. A registry can answer `not found`, or the digest a tag named
+before, for a moment after it writes the tag, so the step reads the tag up to six times, after waits
+of 1, 2, 4, 8 and 16 seconds, and fails unless one of those reads names the digest; it writes the
+tag once. It tags only the index this run built and attested, never a
 newer one that Determine latest picked, so `envoy:X.Y.Z` is the build of the commit
 `legion-envoy-vX.Y.Z` names. The merge-window image gets no version tag: its pin follows the commit
 of the Dispatch release it is paired with, not a release order of its own. `latest` and its
 annotation stay as they are for their readers. A failure of this step leaves the release whole. A
 failed attestation check comes before any registry write, so this attempt writes no version tag,
 though one that an earlier attempt of the same release wrote stays. From `imagetools create` on, a
-failure can leave the tag written: a client error after the registry accepted the write, a failed
-read-back, or a digest mismatch, which leaves the tag naming another digest.
+failure can leave the tag written: a client error after the registry accepted the write, a
+read-back that found no tag in all six reads, or a digest mismatch, which leaves the tag naming
+another digest.
 
 ## Why release_publish dispatches the Dispatch builds of ci-caches.yaml
 
@@ -699,10 +704,8 @@ head and leave the pull request alone.
 The pin push shares the one step that holds the deploy key, so it adds no step with a credential.
 check-release-credentials.sh rule 1 names it beside push-tag as a push that step may make, and
 refuses any other command there but release-push.sh tag and an echo of a ::warning:: line. Its
-merge reruns the tests that read the pin once; the merge group keeps no guard that refuses a stale
-pin. Until it merges, the scheduled run's
-dispatch_twobuild_newest_release_test still compares main with the newest release in its history,
-uncached, and the release dispatch below compares the release with the one before it. A refused
+merge reruns the tests that read the pin once; the merge group does not refuse a stale pin.
+Until it merges, the release dispatch below still compares the release with the one before it by passing that earlier commit. A refused
 pin push warns and leaves the release whole: the step goes on past push-pin's ::error::, so the
 cache fill, the attestation and the GitHub release still run, and a re-run of the job writes the
 same commit and pushes it again.

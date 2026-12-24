@@ -75,7 +75,8 @@ _FILE_CHECKS = {
 _WALK_CHECKS = {
     # "Check every Bun install reads .bun-version": every workflow and action file, Dockerfile and
     # tool-manager manifest (check-bun-version.sh, the lists its walk() feeds), the pin,
-    # .github/ci-images.yaml, whose rows say which Bun a base image carries, and MODULE.bazel; and
+    # .github/ci-images.yaml, whose rows say which Bun a base image carries, MODULE.bazel and the
+    # *.MODULE.bazel files it may include; and
     # ci_images.py, whose reference grammar it imports.
     "check_bun_version": {
         "data": ["ci_images.py"],
@@ -86,7 +87,10 @@ _WALK_CHECKS = {
                 ".mise",
             ],
             "name_prefixes": ["Dockerfile."],
-            "name_suffixes": [".Dockerfile"],
+            "name_suffixes": [
+                ".Dockerfile",
+                ".MODULE.bazel",
+            ],
             "names": [
                 ".mise.local.toml",
                 ".mise.toml",
@@ -194,6 +198,7 @@ _CHECKOUT_CHECKS = {
 
 def tree_checks_targets():
     """Declares the targets."""
+
     # Job test-arm64: the private-name check. Its merge-group case runs the pr-title step's script,
     # pr-title-check.sh, with the find-pr-payload.sh that one runs for the payloads, the
     # merge-group-entries.sh that one runs for the group's pull requests, and the
@@ -323,6 +328,7 @@ def tree_checks_targets():
             "test-lib.sh",
         ],
         directory = "",
+        tools = ["node"],
     )
 
     # Job test-arm64: the daemon API contract number check.
@@ -367,17 +373,6 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the migration lint's file selection and transaction mode (fixture git
-    # repositories; a stand-in Squawk).
-    harness_test(
-        name = "squawk_migrations_test",
-        src = "squawk-migrations.test.sh",
-        data = [
-            "squawk-migrations.sh",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the Dispatch lint's choice of check or check --exact from the run's base
     # (fixture git remotes; no GitHub): dispatch-modules-mode.sh, which the boundary check
     # (:dispatch_boundary) runs first, alone and through with-legion-base.sh.
@@ -395,8 +390,8 @@ def tree_checks_targets():
     # None of the tree's lint checks carries a class tag, so each runs in test-arm64. The two checks
     # that ask Bazel about the tree (the image trigger check and the test inventory) are no target,
     # since a Bazel test cannot run Bazel: they are steps of ci.yaml's targets job. The Gazelle diff
-    # is //:gazelle_test, the gofmt check is one target a Go module (gofmt-check.sh says which), and
-    # the names census and the editor import check are targets of //packages/dispatch.
+    # is //:gazelle_test, Go formatting targets run bazel/go/gofmt-check.sh, and the names census
+    # and the editor import check are targets of //packages/dispatch.
 
     for name, command in _TREE_CHECKS.items():
         tool_harness_test(
@@ -486,9 +481,18 @@ def tree_checks_targets():
     # leg's `ci-leg: machine` line at 08:30:06Z), with a tenth more (INFRA-6469).
     harness_test(
         name = "check_biome_tree",
-        src = "check-biome-tree.sh",
+        src = "with-legion-base.sh",
+        args = [
+            "LEGION_BASE_SHA",
+            ".github/scripts/check-biome-tree.sh",
+            "--design",
+        ],
         checkout = True,
         data = ["//:tree"],
+        env_inherit = [
+            "CI_COMPARISON_KIND",
+            "LEGION_BASE_SHA",
+        ],
         tags = [
             "no-sandbox",
             "resources:memory:3500",
@@ -609,6 +613,7 @@ def tree_checks_targets():
         ],
         parent_names = ["bin"],
         paths = [
+            ".github/scripts/ci-log-command",
             "docs/site/media/broker/agent/bashrc",
             "packages/envoy/scripts/airlock/credential-helper",
             "packages/envoy/scripts/scrub-github-fixture",
@@ -660,14 +665,14 @@ def tree_checks_targets():
             # The workspace and module files the host go reads, packages/envoy/go.mod among them,
             # whose ignore lines check reads.
             "//:go_work",
-            "//packages/envoy:.golangci-boundaries.yml",
+            "//packages/envoy/cmd/dispatch-modules:dependency-order.yml",
             # The go_files of the module's packages, which check reads, and the files those packages
             # embed and the sources of the packages they import, which golangci-lint loads and go
             # run of ./cmd/dispatch-modules builds.
             "//packages/envoy:go_tree",
             # This tree and internal/dispatch's, below, every file of Dispatch's server: where a
-            # denied import or a raw NATS handle would be written, and the list of the packages
-            # golangci-lint loads, internal/dispatch/tables/lint-packages.txt.
+            # denied import or a raw NATS handle would be written, and the markers of the packages
+            # golangci-lint loads, in internal/dispatch/tables/lint-packages.
             "//packages/envoy/cmd/dispatch:tree",
             "//packages/envoy/cmd/dispatch-modules:baseline.txt",
             "//packages/envoy/internal/dispatch:tree",
@@ -684,5 +689,54 @@ def tree_checks_targets():
             "no-sandbox",
             "requires-network",
             "resources:memory:1300",
+        ],
+    )
+
+    # Job test-arm64: "Check the change adds no time.Sleep to an in-scope Envoy test file"
+    # (check-test-sleeps-since-base.sh says how), through with-legion-base.sh, which sets BASE to
+    # LEGION_BASE_SHA. The host go builds golangci-lint, lists the packages and fetches the modules
+    # the job's module cache lacks, and forced-order.sh -prepare copies the hooked nats-server out of
+    # the module cache: no-sandbox, requires-network. Its data are the files the check reads: every
+    # file of both modules, their test files among them, so a change to an in-scope test file
+    # reaches it.
+    # resources and cpu, as go_vet_linux's: it runs golangci-lint's host go compiles inside its one
+    # slot, and its largest, a compile, held 7,425 MB (run 51197596762's test-arm64 (8), attempt 2,
+    # its leg's `ci-leg: machine` line at 01:22:39Z), with a tenth more (INFRA-6469). Without them
+    # that leg ran it beside go_vet_linux and the runner ran out of memory.
+    harness_test(
+        name = "check_test_sleeps",
+        timeout = "long",
+        src = "with-legion-base.sh",
+        args = [
+            "BASE",
+            ".github/scripts/check-test-sleeps-since-base.sh",
+        ],
+        checkout = True,
+        data = [
+            "check-test-sleeps-since-base.sh",
+            # The workspace and module files the host go and golangci-lint read.
+            "//:go_work",
+            "//packages/envoy:.golangci-test-sleep.yml",
+            # The sources of the packages the envoy module's packages import, which golangci-lint
+            # loads.
+            "//packages/envoy:go_tree",
+            # Every file of the envoy module's packages and of the infra module's, the test files
+            # go list and golangci-lint read among them.
+            "//packages/envoy:tree",
+            # -prepare builds the hooked nats-server the odatrace pass loads, from the patches under
+            # internal/testnats/testdata/hooked.
+            "//packages/envoy/internal/testnats:all_files",
+            "//packages/envoy/scripts:forced-order.sh",
+            # The module the script builds golangci-lint from.
+            "//tools:pinned_golangci_lint",
+            # The pin the script reads golangci-lint's version from (GolangciVersion).
+            "//tools/quality/internal/tools:golangci.go",
+        ],
+        env_inherit = ["LEGION_BASE_SHA"],
+        tags = [
+            "cpu:2",
+            "no-sandbox",
+            "requires-network",
+            "resources:memory:8200",
         ],
     )

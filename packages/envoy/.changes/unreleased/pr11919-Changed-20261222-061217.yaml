@@ -1,0 +1,25 @@
+kind: Changed
+body: |-
+  Every write of a Dispatch setting needs the new `settings` scope, in `/api/v1` and `/api/v2`:
+  a credential without it is refused `403 OAUTH_SCOPE_REQUIRED`. It replaces the `person` scope
+  the default assignee, turning proven sessions off and removing a spec source needed, and a spec
+  source's branch move no longer needs `person`. A personal token holds `settings` only where its
+  maker ticks it, a read-only token never does, and a browser sign-in holds it. Token verifiers
+  read `settings` on a Dispatch sign-in's token, but no sign-in grants it in this release: the
+  grant comes in a later release, once every verifier reads it. Where the project's daemon runs
+  under `dispatch_token_broker` with `controller_p0` on, which publishes the controller's P0
+  binding to Dispatch, the project's registered Legion controller writes its own project's four
+  project settings (`default-assignee`, `proven-sessions`, and its architecture and spec sources)
+  without the scope, on a broker credential that proves its session; a controller with
+  `controller_p0` off keeps its status authority and writes no setting without the scope, and a
+  controller replaced before the write
+  commits is refused. Deployment-wide settings stay refused to a credential named for one project,
+  the controller's included. A broker token that acts for its person cannot hold `settings` in
+  this release and loses every settings write it made before, those that needed only `person`
+  among them: its person writes settings from a browser or with a personal token that has
+  `settings` ticked, and a project's own registered controller writes its four project settings
+  under the controller rule. The shared `dispatch_token_file` token holds no scope, so a
+  controller or worker on it writes no setting.
+time: 2026-12-22T06:12:17Z
+custom:
+  Issue: pr11919

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -22,10 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The answering listener owns the binding. The deleting listener's sweep finds an old consumer
-// whose entry has left; a registration on the answering listener then races the sweep's delete.
-// Holding the answering relay only after that registration avoids having an entry deletion cancel
-// the held relay and start a replacement whose first pull could hear the consumer delete.
 func TestAConsumerAnotherListenerDeletesAndCreatesAgainSendsTheNextHeartbeatToTheFullPath(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -55,8 +52,6 @@ func TestAConsumerAnotherListenerDeletesAndCreatesAgainSendsTheNextHeartbeatToTh
 	}
 }
 
-// repairSweepSessions changes only the sweep's cached judgement of one session. The delete still
-// confirms absence through the real session registry's leader read under the session lock.
 type repairSweepSessions struct {
 	sweptSessions
 	sessionID string
@@ -82,10 +77,36 @@ type repairRewriteRow struct {
 	releasePull func()
 }
 
-func newRepairRewriteRow(t *testing.T, proxied bool) *repairRewriteRow {
+type repairRewriteSetup uint8
+
+const (
+	shortRepairPulls repairRewriteSetup = iota
+	shortRepairPullsWithDeleteProxy
+	waitingRepairPull
+)
+
+func shortenRepairPull(payload []byte) ([]byte, error) {
+	var request map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &request); err != nil {
+		return nil, err
+	}
+	if string(request["expires"]) != "30000000000" || string(request["idle_heartbeat"]) != "15000000000" {
+		return nil, fmt.Errorf("production pull expiry and heartbeat = %s and %s, want 30 s and 15 s", request["expires"], request["idle_heartbeat"])
+	}
+	request["expires"] = json.RawMessage("2000000000")
+	request["idle_heartbeat"] = json.RawMessage("500000000")
+	return json.Marshal(request)
+}
+
+func newRepairRewriteRow(t *testing.T, setup repairRewriteSetup) *repairRewriteRow {
 	t.Helper()
 	s := newCauseSession(t, "repair-rewrite", "notifications.team.repair-rewrite")
-	c := newCauseCaseOn(t, testnats.URL(t), causeRigConfig{}, causeInfoSubject(s.consumer))
+	url := testnats.URL(t)
+	var config causeRigConfig
+	if setup != waitingRepairPull {
+		config.deliveryURL = testnats.StartPublishRewriteRelayOn(t, url, causePullSubject(s.consumer), shortenRepairPull).URL()
+	}
+	c := newCauseCaseOn(t, url, config, causeInfoSubject(s.consumer))
 	c.keep(t, s)
 	stand := startSessionStandIn(t, c.url, s.id, answerDone)
 	old := c.a.startSeq(t, s.id)
@@ -95,16 +116,12 @@ func newRepairRewriteRow(t *testing.T, proxied bool) *repairRewriteRow {
 		info, err := c.a.consumers.Info(testwait.Context(t), s.id)
 		return err == nil && info.AckFloor.Stream >= acked
 	})
-	b := newRewriteRig(t, c.url, false, proxied)
+	b := newRewriteRig(t, c.url, false, setup == shortRepairPullsWithDeleteProxy)
 	fake := clocktest.New(time.Now())
 	b.deps.consumers.clock = fake
 	return &repairRewriteRow{causeCase: c, deleter: b, s: s, store: openSessionStore(t, c.url), clock: fake, oldStart: old}
 }
 
-// race begins one delete caller, pauses it after its real leader read found the entry gone, and
-// makes A's full registration and next heartbeat before releasing the delete. In the between-pulls
-// rows the hook on A is installed after its new relay is running and after the entry deletion was
-// observed, so neither a cancelled old run nor its replacement can mask B's rewrite.
 func (r *repairRewriteRow) race(t *testing.T, ctx context.Context, caller string, between bool, afterRegistration func()) <-chan struct{} {
 	t.Helper()
 	b, m := r.deleter, r.deleter.deps.consumers
@@ -181,9 +198,6 @@ func (r *repairRewriteRow) requireRewrite(t *testing.T, what string, least int) 
 	r.window.requireCounted(t, what, least)
 }
 
-// next requires the repaired consumer's actual start in both the next answer and its entry, then
-// an unchanged heartbeat. The caller may have failed before recreating the consumer; that next
-// full registration must create it in that case.
 func (r *repairRewriteRow) next(t *testing.T, what string, pullsHeld bool) {
 	t.Helper()
 	answer := r.register(t, r.s, "A's heartbeat after "+what, wantFullPath)
@@ -212,7 +226,7 @@ func (r *repairRewriteRow) next(t *testing.T, what string, pullsHeld bool) {
 const repairPullEnded = "session relay pull ended; restarting at the ack floor"
 
 func repairRewritePullWaiting(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, waitingRepairPull)
 	between := newCausePause(t, r.s.id)
 	r.deleter.hooks.beforeDeleteRepair.set(between.hold)
 	before := r.a.logCount(repairPullEnded, r.s.id)
@@ -227,8 +241,6 @@ func repairRewritePullWaiting(t *testing.T) {
 	}
 	between.release()
 	r.await(t, done)
-	// Wait until A has finished its reaction: its replacement pull, or a restart that found the
-	// consumer missing and paused. Both precede the next heartbeat being measured.
 	testwait.Eventually(t, "A's relay to finish reacting to the consumer delete", func() bool {
 		info, err := r.a.consumers.Info(testwait.Context(t), r.s.id)
 		return err == nil && info.NumWaiting > 0 || r.a.logCount(causeRelayPausedNoConsumer, r.s.id) > 0
@@ -238,7 +250,7 @@ func repairRewritePullWaiting(t *testing.T) {
 }
 
 func repairRewritePullAfterDelete(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	between := newCausePause(t, r.s.id)
 	r.deleter.hooks.beforeDeleteRepair.set(between.hold)
 	before := r.a.logCount(repairPullEnded, r.s.id)
@@ -252,8 +264,6 @@ func repairRewritePullAfterDelete(t *testing.T) {
 	if got, _ := lines[len(lines)-1]["error"].(string); !strings.Contains(got, bus.ErrSessionConsumerNotFound.Error()) {
 		t.Errorf("the pull sent after the delete ended with %q, want the missing-consumer error produced by a 503", got)
 	}
-	// Keep the consumer absent until the relay's retry has found it gone, rather than racing
-	// that retry against B's repair.
 	awaitCauseLog(t, r.a, r.s, causeRelayPausedNoConsumer, 0)
 	between.release()
 	r.await(t, done)
@@ -262,7 +272,7 @@ func repairRewritePullAfterDelete(t *testing.T) {
 }
 
 func repairRewriteBetweenPulls(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	done := r.race(t, testwait.Context(t), "sweep", true, nil)
 	r.await(t, done)
 	r.requireRewrite(t, "B's fault-free repair between A's pulls", 1)
@@ -279,7 +289,7 @@ func repairRewriteBetweenPulls(t *testing.T) {
 }
 
 func repairRewriteTargetRead(t *testing.T, fault error) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	var armed, taken atomic.Bool
 	r.deleter.sends.read = func(key string) error {
 		if key == r.s.id && armed.CompareAndSwap(true, false) {
@@ -304,10 +314,8 @@ func repairRewriteTargetRead(t *testing.T, fault error) {
 	r.next(t, "a repair that built no target", true)
 }
 
-// The freeze is after a settled repair's fence, not in the fence: only the delete's own first
-// rewrite can be handed over here, so an unconfirmed fence cannot hide a broken handoff.
 func repairRewriteStop(t *testing.T) {
-	r := newRepairRewriteRow(t, true)
+	r := newRepairRewriteRow(t, shortRepairPullsWithDeleteProxy)
 	fence := newCausePause(t, r.s.id)
 	r.deleter.hooks.afterDeleteRepairFence.set(fence.hold)
 	passCtx, cancelPass := context.WithCancel(context.Background())
@@ -322,7 +330,6 @@ func repairRewriteStop(t *testing.T) {
 	if r.deleter.logCount(causeFilterUnjudged, r.s.id) != 0 || r.deleter.logCount(fenceExhaustionLine, r.s.id) != 0 {
 		t.Fatal("the repair fence was not settled before the freeze")
 	}
-	// The repair has made its last consumer call. Fence it before the ordered stop drains B.
 	r.wire.syncConsumer(t, r.deleter.deps.consumers.consumers)
 	sentBefore := r.deleter.harness.client.Conn.Stats().OutMsgs
 	r.deleter.client.Freeze()
@@ -339,7 +346,6 @@ func repairRewriteStop(t *testing.T) {
 	}()
 	testwait.Receive(t, "the ordered stop to cancel the key-value pass", cancelled)
 	testwait.Receive(t, "the cancelled delete attempt to return and hand over its rewrite", done)
-	// The delivery clock has not moved: its own five-second deadline did not end the attempt.
 	r.deleter.client.Restore()
 	testwait.Receive(t, "B's ordered stop to finish after the handed-over rewrite", stopped)
 	r.requireRewrite(t, "the rewrite handed over on the key-value pass's cancel", 1)
@@ -350,7 +356,7 @@ func repairRewriteStop(t *testing.T) {
 }
 
 func repairRewriteDeadline(t *testing.T) {
-	r := newRepairRewriteRow(t, true)
+	r := newRepairRewriteRow(t, shortRepairPullsWithDeleteProxy)
 	fence := newCausePause(t, r.s.id)
 	r.deleter.hooks.afterDeleteRepairFence.set(fence.hold)
 	done := r.race(t, testwait.Context(t), "sweep", true, nil)
@@ -368,7 +374,6 @@ func repairRewriteDeadline(t *testing.T) {
 	deadline := r.clock.Now().Add(sessionConsumerCallTimeout)
 	fence.release()
 	r.awaitFirstRead(t, done, sentBefore)
-	// No stop is called: only the delete's own fake five-second budget ends this attempt.
 	r.clock.Set(deadline.Add(time.Millisecond))
 	testwait.Receive(t, "the delete's deadline to end its attempt and hand over the rewrite", done)
 	r.deleter.client.Restore()
@@ -378,27 +383,8 @@ func repairRewriteDeadline(t *testing.T) {
 	r.next(t, "B's delete-deadline handoff", true)
 }
 
-// A delete whose rewrite fails because the connection is closed hands the rewrite to the pending
-// rewrites after that one attempt (rewriteAfterDelete), where trying again at once would spin until
-// the delete's budget ended, writing a line for each attempt. The close comes after a settled
-// repair's fence, as the deadline row's freeze does, so the delete's own first rewrite is the first
-// call made on the closed connection; it is a close and not a freeze, since a closed connection
-// fails each call at once with nats.ErrConnectionClosed, the error the rule reads. The delete runs
-// on a context of the row's own and the delivery's clock does not move, so neither the delete's
-// budget nor the test's bound ends its loop. The wait ends at the delete's return, or at a third
-// failed attempt's line, which only a delete that tries the closed connection again can write: a
-// build without the rule fails there by name, and the deferred cancel of the row's context ends its
-// loop, where the loop would otherwise spin until the test binary's deadline and could exhaust the
-// runner's memory before failing. The rig's rewrites wait on the real clock (wireSessionRewrites),
-// and the row moves them onto its fake, which it never moves, so the pending rewrite's own first
-// attempt, which fails on the same connection, parks in its backoff: the session then has two
-// failed attempts' lines, the delete's one and the pending rewrite's first, and a reading taken
-// while that backoff is still armed cannot race a third. The row ends that rewrite itself with an
-// await whose context has already ended, since the cleanup's stopping would end the backoff and try
-// it again with no wait until its context ended, and it calls nothing else that needs the closed
-// connection.
 func repairRewriteClosed(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	rewrites := r.deleter.rewrites
 	rewrites.clock = r.clock
 	fence := newCausePause(t, r.s.id)
@@ -454,9 +440,6 @@ func repairRewriteClosed(t *testing.T) {
 	}
 }
 
-// The frozen client still counts messages nats.go publishes into its socket. The read request
-// must be in flight before the row ends the delete's context; done also ends the wait at a build
-// that makes no rewrite, so that build fails this assertion rather than hanging in fixture setup.
 func (r *repairRewriteRow) awaitFirstRead(t *testing.T, done <-chan struct{}, before uint64) {
 	t.Helper()
 	sent := false
@@ -479,7 +462,7 @@ func (r *repairRewriteRow) awaitFirstRead(t *testing.T, done <-chan struct{}, be
 }
 
 func repairRewriteRefused(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	cas := newCausePause(t, r.s.id)
 	var first atomic.Bool
 	r.deleter.sends.beforeUpdate = func(key string) {
@@ -506,7 +489,7 @@ func repairRewriteRefused(t *testing.T) {
 }
 
 func repairRewriteLostAnswer(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	var lost atomic.Bool
 	r.deleter.sends.answer = func(write observedBucketWrite) error {
 		if write.kind == "Update" && write.key == r.s.id && lost.CompareAndSwap(false, true) {
@@ -526,7 +509,7 @@ func repairRewriteLostAnswer(t *testing.T) {
 }
 
 func repairRewriteEntryGone(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	fence := newCausePause(t, r.s.id)
 	r.deleter.hooks.afterDeleteRepairFence.set(fence.hold)
 	done := r.race(t, testwait.Context(t), "sweep", true, nil)
@@ -548,7 +531,7 @@ func repairRewriteEntryGone(t *testing.T) {
 }
 
 func repairRewriteRefusals(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	var refuse atomic.Bool
 	refuse.Store(true)
 	var attempts atomic.Int32
@@ -593,7 +576,7 @@ func repairRewriteRefusals(t *testing.T) {
 }
 
 func repairRewriteCaller(t *testing.T, caller string) {
-	r := newRepairRewriteRow(t, false)
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	done := r.race(t, testwait.Context(t), caller, true, nil)
 	r.await(t, done)
 	r.requireRewrite(t, "the repair through the "+caller, 1)
@@ -601,9 +584,7 @@ func repairRewriteCaller(t *testing.T, caller string) {
 }
 
 func repairRewriteRegistration(t *testing.T) {
-	r := newRepairRewriteRow(t, false)
-	// Keep A between pulls without an entry deletion: B's registration itself moves the entry
-	// revision, so its repair has no cause to ask for an unchanged rewrite.
+	r := newRepairRewriteRow(t, shortRepairPulls)
 	r.releasePull = r.holdBetweenPulls(t, r.s)
 	var once sync.Once
 	var w *rewriteWindow
@@ -620,7 +601,6 @@ func repairRewriteRegistration(t *testing.T) {
 			w = r.deleter.window(t, r.s.id)
 		})
 	})
-	// Served on the test goroutine, including the repair hook.
 	r.deleter.postOK(t, "/v1/interests/subscribe", r.s.encoded(t, r.s.body))
 	r.deleter.hooks.afterRepairPlan.set(nil)
 	if w == nil {

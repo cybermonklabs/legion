@@ -25,16 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// replay-fetch reads one project's issues, event logs, artifact listings and document texts from
-// a Dispatch read-only and writes a replay bundle (replay_bundle.go). Every response it needs is
-// cached under <out>/raw/, so a rerun fetches only what is missing and rebuilds the bundle from the
-// cache. It reaches events through each issue's log, so an event with no issue key is not in the
-// window; the replay accepts that.
-
 const (
 	replayPageLimit = 200
-	// replayPageSlack: an issue's log stops paging once a page ends this far past -until, so a
-	// cached log does not grow with the writes made since.
 	replayPageSlack = 10 * time.Minute
 	replayMaxConc   = 4
 )
@@ -99,7 +91,6 @@ func runReplayFetch(args []string) error {
 	return nil
 }
 
-// replayFetcher is replay-fetch's read-only client and response cache.
 type replayFetcher struct {
 	api  *api
 	raw  string
@@ -108,7 +99,6 @@ type replayFetcher struct {
 	gets atomic.Int64
 }
 
-// httpStatusError is a non-2xx answer: it names the route template, never the URL or the body.
 type httpStatusError struct {
 	route  string
 	status int
@@ -116,12 +106,8 @@ type httpStatusError struct {
 
 func (e *httpStatusError) Error() string { return fmt.Sprintf("GET %s: status %d", e.route, e.status) }
 
-// errStoredFile is get's error for a 2xx attachment (isAttachment), which replay-fetch never
-// decodes. It is Dispatch's own answer for that path, so get never asks for it again.
 var errStoredFile = errors.New("a stored file's bytes (Content-Disposition: attachment)")
 
-// get sends one GET, retrying a transport error, 429 or 5xx with exponential backoff up to
-// attempts tries. A transport error is reported by its type only, since its text names the host.
 func (f *replayFetcher) get(ctx context.Context, route, path string, attempts int) ([]byte, error) {
 	for attempt := 1; ; attempt++ {
 		f.gets.Add(1)
@@ -150,7 +136,6 @@ func (f *replayFetcher) get(ctx context.Context, route, path string, attempts in
 	}
 }
 
-// cached returns the cached response at rel under raw/, fetching and caching it when absent.
 func (f *replayFetcher) cached(ctx context.Context, rel, route, path string) ([]byte, error) {
 	p := filepath.Join(f.raw, rel)
 	if b, err := os.ReadFile(p); err == nil {
@@ -165,15 +150,12 @@ func (f *replayFetcher) cached(ctx context.Context, rel, route, path string) ([]
 	return b, writeFileAtomic(p, b)
 }
 
-// issueLog is one issue's event log, ascending by seq, as far as replay-fetch pages it.
 type issueLog struct {
 	Key    string
 	Number int
 	Events []replayEvent
 }
 
-// fetchLog pages an issue's events from the cache or Dispatch, stopping at a short page or at a
-// page ending more than replayPageSlack past until.
 func (f *replayFetcher) fetchLog(ctx context.Context, key string, number int, until time.Time) (issueLog, error) {
 	lg := issueLog{Key: key, Number: number}
 	after := 0
@@ -206,7 +188,6 @@ func (f *replayFetcher) fetchLog(ctx context.Context, key string, number int, un
 	}
 }
 
-// listedArtifact is one entry of GET /api/v1/issues/{key}/artifacts.
 type listedArtifact struct {
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
@@ -224,7 +205,6 @@ type listedVersion struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// versionAt is the listed version current at at: the largest number created before it.
 func versionAt(versions []listedVersion, at time.Time) (listedVersion, bool) {
 	var best listedVersion
 	found := false
@@ -236,10 +216,6 @@ func versionAt(versions []listedVersion, at time.Time) (listedVersion, bool) {
 	return best, found
 }
 
-// docText reads a document version's markdown. ok is false when Dispatch will not serve it as a
-// document version, which is cached as <n>.unreadable: any non-2xx but 401 and 403 once retries
-// are spent, or a 2xx attachment (errStoredFile). A version served as JSON is cached as
-// <n>.document.json; a <n>.json beside it is never read, as its body may be a stored file's bytes.
 func (f *replayFetcher) docText(ctx context.Context, id string, n int) ([]byte, bool, error) {
 	dir := filepath.Join(f.raw, "versions", id)
 	okPath := filepath.Join(dir, strconv.Itoa(n)+".document.json")
@@ -279,7 +255,6 @@ func (f *replayFetcher) docText(ctx context.Context, id string, n int) ([]byte, 
 	return []byte(*v.Markdown), true, nil
 }
 
-// run fetches, reconstructs and writes the bundle, returning its counts.
 func (f *replayFetcher) run(ctx context.Context, project string, at, until time.Time, out string, subset []string) (replayCounts, error) {
 	var counts replayCounts
 	if err := os.MkdirAll(f.raw, 0o755); err != nil {
@@ -538,8 +513,6 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 	return counts, writeFileAtomic(filepath.Join(out, bundleMetaFile), append(metaJSON, '\n'))
 }
 
-// issueNumber is the integer after the dash of a project's issue key, and an error where key is
-// no issue key of project (text.IsIssueKey): INFRA-007, infra-1 and legion/INFRA-1 among them.
 func issueNumber(project, key string) (int, error) {
 	n, err := strconv.Atoi(strings.TrimPrefix(key, project+"-"))
 	if err != nil || !strings.HasPrefix(key, project+"-") || !text.IsIssueKey(key) {
@@ -548,8 +521,6 @@ func issueNumber(project, key string) (int, error) {
 	return n, nil
 }
 
-// hashBundleFiles is the sha256 of every regular file under dir but raw/ and bundle.meta.json,
-// by slash path.
 func hashBundleFiles(dir string) (map[string]string, error) {
 	files := map[string]string{}
 	err := walkBundle(dir, func(rel, abs string) error {
@@ -566,8 +537,6 @@ func hashBundleFiles(dir string) (map[string]string, error) {
 	return files, err
 }
 
-// walkBundle calls fn for every regular file of the bundle under dir, raw/ excluded, in sorted
-// slash-path order.
 func walkBundle(dir string, fn func(rel, abs string) error) error {
 	var rels []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -602,7 +571,6 @@ func walkBundle(dir string, fn func(rel, abs string) error) error {
 	return nil
 }
 
-// writeFileAtomic writes data to path through a temporary file and a rename, creating parents.
 func writeFileAtomic(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err

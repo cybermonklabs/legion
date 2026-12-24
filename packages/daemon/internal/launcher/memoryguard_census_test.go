@@ -12,24 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stillClock is a census's clock that reads at and never fires a wait, so a census on it takes its
-// first census alone and then waits for its context's end.
 type stillClock struct{ at time.Time }
 
 func (c stillClock) Now() time.Time                     { return c.at }
 func (stillClock) After(time.Duration) <-chan time.Time { return nil }
 
-// An issue pod's launcher runs the process census beside its guard (dispatch://INFRA-9324), with
-// the pod's own classifier and the launcher's own lines. Over a role whose gopls runs under Oh My
-// Pi's LSP multiplexer, a helper the classifier protects, the census's first census writes the
-// role's line with every process of the role counted, the protected role-init, shim, agent and
-// helpers among them, and the role's largest command tree rooted at gopls, the process under the
-// protected helper; the launcher's own process, protected and of no role, has a line of no role
-// with no tree. The guard runs as before and ends nothing, and serveMemoryGuard returns once the
-// census has. The controller pod's launcher builds no census.
+//nolint:paralleltest // it writes the package variables containerInit (useContainerInit), newMemoryGuard (useGuardPod) and newCensus, which every launcher reads.
 func TestAnIssuePodsLauncherRunsTheProcessCensusBesideItsGuard(t *testing.T) {
-	// Not parallel: it writes the package variables containerInit (useContainerInit),
-	// newMemoryGuard (useGuardPod) and newCensus, which every launcher reads.
 	t.Run("an issue pod", func(t *testing.T) {
 		exe := launcherExe(t)
 		launcher := os.Getpid()
@@ -77,7 +66,7 @@ func TestAnIssuePodsLauncherRunsTheProcessCensusBesideItsGuard(t *testing.T) {
 			`launcher: memory guard: census window=2026-12-19T23:00:00Z at=2026-12-19T23:13:00Z role=- no_role=yes count=1 largest_tree=0 previous_count=- previous_largest_tree=- elapsed=0s hour_max_elapsed=0s dropped=0 root_pid=0 root=""`,
 			fmt.Sprintf(`launcher: memory guard: census window=2026-12-19T23:00:00Z at=2026-12-19T23:13:00Z role=tester no_role=no count=10 largest_tree=3 previous_count=- previous_largest_tree=- elapsed=0s hour_max_elapsed=0s dropped=0 root_pid=%d root="gopls"`, gopls),
 		}
-		if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool { return len(guardLines(stderr, "census ")) >= len(want) }) {
+		if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return len(guardLines(stderr, "census ")) >= len(want) }) {
 			t.Fatalf("the census wrote the lines %q, want %q; the launcher's log:\n%s", guardLines(stderr, "census "), want, stderr.String())
 		}
 		if got := guardLines(stderr, "census "); !slices.Equal(got, want) {

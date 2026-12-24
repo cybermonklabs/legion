@@ -20,16 +20,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// An interest record this build cannot decode (store.ErrMalformedInterest) is answered as what it
-// is. The two single-session routes, which read the record itself, answer a 500 with no
-// Retry-After whose body names the session and that its interest record is unreadable, as an
-// unreadable role claim is answered, and the registry logs the decode failure at WARN once per
-// read, naming the session. GET /v1/sessions does not refuse the listing for it: it lists that
-// session with no topics and roles beside the readable one with its topics, and logs nothing,
-// because it joins the interest copy (store.Registry.Cached) and reads no key of the bucket. The
-// copy never holds a record it could not decode (interestCache.Apply evicts it), so the row the
-// listing builds from the copy is the same row the read-through routes report: the session, with
-// no topics.
 func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 	t.Parallel()
 	const (
@@ -58,14 +48,12 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 			t.Fatalf("register %s: %v", id, err)
 		}
 	}
-	// The listing answers the refilling 503 until the session copy has completed a read of its
-	// bucket, which says nothing about the record this test writes.
 	waitForSessions(t, sessions)
 	if _, err := registry.Upsert(store.Interest{SessionID: readable, MachineID: "test-machine", Dir: "/test/" + readable},
 		[]string{contracts.LegacyAgentSubject(readable), topic}); err != nil {
 		t.Fatalf("write %s's interest record: %v", readable, err)
 	}
-	if _, err := registry.SetRole(readable, "test-machine", "reviewer", false); err != nil {
+	if _, _, err := registry.SetRole(readable, "test-machine", "reviewer", false); err != nil {
 		t.Fatalf("claim reviewer for %s: %v", readable, err)
 	}
 	waitForRegistry(t, registry)
@@ -89,7 +77,7 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 		handler http.HandlerFunc
 	}{
 		{"/v1/registry/" + unreadable, sessionEntryHandler(state)},
-		{"/v1/interests/" + unreadable, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{})},
+		{"/v1/interests/" + unreadable, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil)},
 	} {
 		t.Run(route.path, func(t *testing.T) {
 			before := len(logs.String())
@@ -119,7 +107,7 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 	}
 
 	before := len(logs.String())
-	recorder := get(sessionsHandler(registry, sessions, nil), "/v1/sessions")
+	recorder := get(sessionsHandler(registry, sessions, nil, nil), "/v1/sessions")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("GET /v1/sessions: status %d, body %s; want 200", recorder.Code, recorder.Body.String())
 	}
@@ -143,7 +131,6 @@ func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 	}
 }
 
-// warnLinesNaming is every WARN record in logs whose session_id is sessionID.
 func warnLinesNaming(logs string, sessionID string) []map[string]any {
 	var found []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(logs), "\n") {

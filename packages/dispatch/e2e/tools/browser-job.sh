@@ -1,67 +1,14 @@
 #!/usr/bin/env bash
-# browser-job.sh --commit <sha> --targets <labels> [--patch <file>] [--no-cache] --out <dir>
-#                [--select] [--cache <name>] [--cache-read-only] [--lane full|pull-request]
-#                [--build <labels>] [--via job|local] [--dry-run]
-#
-# Runs `bazel test --config=ci <labels>` of cybermonklabs/legion at <sha> in one build Job, in the
-# image that .github/workflows/ci.yaml's &browser-image anchor names at that commit (with the patch
-# applied, where it changes ci.yaml), and copies each target's records back to <dir>. Push the
-# commit first: the pod fetches it from GitHub. job/pod.sh says what the pod does.
-#   --commit <sha>       the 40-hex commit to test
-#   --targets <labels>   Bazel labels or patterns, separated by commas or spaces
-#   --patch <file>       a diff applied with `git apply --3way` and committed before the run
-#   --no-cache           a fresh output base, no disk cache and no remote cache
-#   --cache <name>       the disk cache the run reads and adds to (default browser-job), kept in
-#                        the build bucket between Jobs, or in BROWSER_JOB_LOCAL_CACHE for --via
-#                        local; a name that does not exist yet starts empty
-#   --cache-read-only    read the cache, add nothing to it, and refuse a cache that does not exist
-#   --select             run CI's own pull_request selection between <sha> and the patched tree
-#                        and test only the selected test-browser targets among tests(<labels>)
-#   --lane <lane>        the lane `runtime-inputs browser` keys the targets under (default full,
-#                        as on every route but pull_request)
-#   --build <labels>     also build these labels and copy their outputs to <dir>/build/
-#   --via local          run the same pod script in a local container of the image, for a
-#                        single spec target; the default, job, is a build Job
-#   --dry-run            print the Job's manifest and stop before the bucket or the cluster
-# <dir> receives testlogs/packages/dispatch/<name>/{test.outputs/,test.xml,test.log} for each
-# target that ran, bep.json, bazel-exit, report.json (the merged Playwright JSON report, absent
-# where no blob report was written), reports/<name>.json (each target's own), job.log (the
-# pod's log), and for --select selection/, universe-base.txt, universe.txt, select-exit,
-# select-cause (where the selection failed) and selected.txt (job/pod.sh says what each holds).
-# Exit 0 when the Job ran and the outputs came back, whatever Bazel's exit code (read bazel-exit,
-# bep.json and test.xml); 2 on a bad command line, or when the Job, its setup or the copy back
-# failed, with the cause on stderr.
-#
-# The catalog (job/catalog.sh, which needs AGENT_INFRA_CATALOG_REPO) gives the build namespace of
-# BROWSER_JOB_PROJECT (default INFRA), the label domain, the compute classes and the bucket;
-# BROWSER_JOB_CATALOG_VALUES may name a file of the same `key=value` lines instead. Also read:
-# BROWSER_JOB_DEADLINE (seconds, default 14400; past 14400 the Job takes the on-demand class, as
-# the classes' use rules say for a pod that cannot resume), BROWSER_JOB_CPU (default 16: at 8, in
-# gVisor, e2e_full_shard_20 ran past Bazel's 900 s twice; at 16 its Job took 1,245 s in gVisor and
-# 905 s with no sandbox), BROWSER_JOB_MEM (default 64Gi), BROWSER_JOB_DISK (default 200Gi),
-# BROWSER_JOB_OWNER (default the user), BROWSER_JOB_QUEUE_SECONDS (how long to wait for admission,
-# default 3600),
-# BROWSER_JOB_POLL_SECONDS (how often to read the Job, default 10 while it waits for admission and
-# 15 after), BROWSER_JOB_STATE_TRIES (how many failed reads of the Job's state in a row stop the
-# run, default 20), and BROWSER_JOB_SANDBOX (gvisor, the default, or none: no runtime class, which
-# the pool's classes admit; a CI runner runs the targets with no such sandbox, and under it they
-# run slower).
-#
-# Only the manager's NotFound ends the follow of a Job without its Complete or Failed: any other
-# failed read is read again, and a Job whose state cannot be read stops the run UNKNOWN and is
-# left to its deadline rather than deleted while its pod may run. A SIGINT or SIGTERM, at any
-# point, ends the run and deletes its Job, found by the run's label so a Job whose creation the
-# signal met is deleted too.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-usage="usage: browser-job.sh --commit <sha> --targets <labels> [--patch <file>] [--no-cache] --out <dir> [--select] [--cache <name>] [--cache-read-only] [--lane full|pull-request] [--build <labels>] [--via job|local] [--dry-run]"
+usage="usage: browser-job.sh --commit <sha> --targets <labels> [--patch <file>] [--no-cache] --out <dir> [--select] [--cache <name>] [--cache-read-only] [--build <labels>] [--via job|local] [--dry-run]"
 refuse() { echo "browser-job.sh: $*" >&2; exit 2; }
 
-commit='' targets='' patch='' out='' no_cache=0 cache='' read_only=0 selecting=0 lane=full build='' via=job dry_run=0
+commit='' targets='' patch='' out='' no_cache=0 cache='' read_only=0 selecting=0 build='' via=job dry_run=0
 [ "$#" -gt 0 ] || { echo "$usage" >&2; exit 2; }
 while [ "$#" -gt 0 ]; do
   case $1 in
-    --commit | --targets | --patch | --out | --cache | --lane | --build | --via)
+    --commit | --targets | --patch | --out | --cache | --build | --via)
       [ "$#" -ge 2 ] || refuse "$1 takes a value"
       case $1 in
         --commit) commit=$2 ;;
@@ -69,7 +16,6 @@ while [ "$#" -gt 0 ]; do
         --patch) patch=$2 ;;
         --out) out=$2 ;;
         --cache) cache=$2 ;;
-        --lane) lane=$2 ;;
         --build) build=$2 ;;
         --via) via=$2 ;;
       esac
@@ -94,7 +40,6 @@ read -ra build_list <<< "${build//,/ }"
 for target in "${build_list[@]}"; do [[ $target =~ $label ]] || refuse "--build '$build' is not a Bazel label"; done
 if [ -n "$patch" ] && { [ ! -f "$patch" ] || [ ! -r "$patch" ]; }; then refuse "--patch $patch is no readable file"; fi
 case $via in job | local) ;; *) refuse "--via is job or local, not $via" ;; esac
-case $lane in full | pull-request) ;; *) refuse "--lane is full or pull-request, not $lane" ;; esac
 if [ "$no_cache" = 1 ]; then
   [ -z "$cache" ] && [ "$read_only" = 0 ] || refuse "--no-cache reads no cache, so it takes no --cache or --cache-read-only"
 else
@@ -113,13 +58,16 @@ tries=${BROWSER_JOB_STATE_TRIES:-20}
 root=$(git -C "$here" rev-parse --show-toplevel) || refuse "$here is in no git checkout"
 git -C "$root" cat-file -e "$commit^{commit}" 2> /dev/null \
   || refuse "$commit is not a commit of this clone ($root): fetch it, and push it, since the pod fetches it from GitHub"
+runtime_inputs_path=.github/scripts/dispatch-browser-runtime-inputs.sh
+if ! git -C "$root" cat-file -e "$commit:$runtime_inputs_path" 2>/dev/null &&
+   [[ $(git -C "$root" show "$commit:tools/bazelci/cmd/runtime-inputs/main.go" 2>/dev/null) != *'func browser()'* ]]; then
+  refuse "$commit does not support runtime-inputs browser without a lane. Choose 688f1614 or a later main commit."
+fi
+runtime_inputs_script=$root/$runtime_inputs_path
+[ -r "$runtime_inputs_script" ] || refuse "cannot read $runtime_inputs_script"
 work=$(mktemp -d "${TMPDIR:-/tmp}/browser-job.XXXXXX")
 exec 3>&2
 note() { printf 'browser-job.sh %s: %s\n' "$(date -u +%H:%M:%SZ)" "$*" >&3; }
-# On every exit: end the pod's log follower, and delete the Job once one may exist, by the run's
-# label (a signal during `kubectl create` leaves a Job whose name the run never read), unless its
-# state could not be read; keep the run's directory (its manifest and the pod's log) only where a
-# run did not succeed, and never the cluster credentials in it.
 succeeded=0 job='' kc='' creating=0 keep_job=0 follower=''
 on_exit() {
   [ -z "$follower" ] || kill "$follower" 2> /dev/null || true
@@ -143,8 +91,6 @@ on_exit() {
 trap on_exit EXIT
 trap 'exit 2' INT TERM
 
-# ci.yaml as CI runs it for this tree: the commit's, with the patch's change to it where it has one,
-# applied in an index of the run's own so no checkout changes.
 ci=$work/ci.yaml
 if [ -n "$patch" ]; then
   GIT_INDEX_FILE=$work/index git -C "$root" read-tree "$commit" \
@@ -157,7 +103,6 @@ fi
 image=$(bash "$here/job/ci-anchor.sh" "$ci" browser-image 2>&1) || refuse "${image//$ci/$commit:.github/workflows/ci.yaml}"
 options=$(bash "$here/job/ci-anchor.sh" "$ci" browser-options 2>&1) || refuse "${options//$ci/$commit:.github/workflows/ci.yaml}"
 
-# The catalog's values, as `key=value` lines.
 catalog_values() {
   if [ -n "${BROWSER_JOB_CATALOG_VALUES:-}" ]; then
     cat "$BROWSER_JOB_CATALOG_VALUES"
@@ -184,8 +129,6 @@ run=bj-$(date -u +%Y%m%dt%H%M%S)-${commit:0:8}-$(od -An -N2 -tx2 /dev/urandom | 
 cache_save=0
 if [ -n "$cache" ] && [ "$read_only" = 0 ]; then cache_save=1; fi
 
-# The Job's manifest, from the catalog's values. A local run reaches no cluster and no bucket, so
-# it reads no catalog.
 if [ "$via" = job ] || [ "$dry_run" = 1 ]; then
   values=$(catalog_values) || refuse "cannot read the catalog (job/catalog.sh, which needs AGENT_INFRA_CATALOG_REPO), or set BROWSER_JOB_CATALOG_VALUES"
   value() { sed -n "s/^$1=//p" <<< "$values" | head -n 1; }
@@ -218,9 +161,10 @@ if [ "$via" = job ] || [ "$dry_run" = 1 ]; then
   BJ_IMAGE=$image BJ_OPTIONS=$options BJ_NAMESPACE=$namespace BJ_LABEL_DOMAIN=$label_domain BJ_CLASS=$class \
   BJ_RUNTIME_CLASS=$runtime_class BJ_BUCKET=$bucket BJ_OWNER=$owner BJ_PROJECT=$project BJ_SESSION=$session \
   BJ_TITLE=$title BJ_DEADLINE=$deadline BJ_CPU=$cpu BJ_MEM=$mem BJ_DISK=$disk BJ_COMMIT=$commit \
-  BJ_TARGETS="${target_list[*]}" BJ_BUILD="${build_list[*]}" BJ_LANE=$lane BJ_PATCH=$([ -n "$patch" ] && echo 1 || echo 0) \
+  BJ_TARGETS="${target_list[*]}" BJ_BUILD="${build_list[*]}" BJ_PATCH=$([ -n "$patch" ] && echo 1 || echo 0) \
   BJ_SELECT=$selecting BJ_CACHE_SAVE=$cache_save BJ_CACHE=$cache BJ_CACHE_OBJECT=$cache_object \
   BJ_PATCH_OBJECT=$patch_object BJ_OUT_OBJECT=$out_object BJ_RUN=$run \
+  BJ_RUNTIME_INPUTS_SCRIPT=$runtime_inputs_script \
     bash "$here/job/render.sh" > "$work/job.yaml" 2> "$work/render.err" || refuse "$(cat "$work/render.err")"
   if [ "$dry_run" = 1 ]; then
     cat "$work/job.yaml"
@@ -232,12 +176,8 @@ note "run $run via $via: $commit${patch:+ with $patch}, targets ${target_list[*]
 mkdir -p "$out"
 log=$work/pod.log
 
-# A pod's outputs, from the Job's archive or the local run's directory, into --out; then the
-# verdict on what came back.
 finish() {
   cp "$log" "$out/job.log" 2> /dev/null || true
-  # Bazel leaves a target's outputs read-only and the copies keep that mode; a caller that removes
-  # <out> would delete the writable files and then fail on the rest.
   chmod -R u+w "$out" 2> /dev/null || true
   grep -q '^BJ-SETUP-FAILED' "$log" 2> /dev/null && { note "setup failed in the pod: $(grep -m1 '^BJ-SETUP-FAILED' "$log" | cut -c 17-)"; exit 2; }
   grep -q '^BJ-DONE' "$log" 2> /dev/null || { note "the pod's log holds no BJ-DONE: the run's outputs are unknown (log $log)"; exit 2; }
@@ -257,14 +197,13 @@ finish() {
 pod_env=(
   "HOME=/work/home" "TMPDIR=/work/tmp" "PATH=/work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/18/bin"
   "BJ_COMMIT=$commit" "BJ_TARGETS=${target_list[*]}" "BJ_BUILD=${build_list[*]}" "BJ_PATCH=$([ -n "$patch" ] && echo 1 || echo 0)"
-  "BJ_SELECT=$selecting" "BJ_LANE=$lane" "BJ_CACHE=$cache" "BJ_CACHE_SAVE=$cache_save" "BJ_BUCKET="
+  "BJ_SELECT=$selecting" "BJ_CACHE=$cache" "BJ_CACHE_SAVE=$cache_save" "BJ_BUCKET="
   "BJ_CACHE_OBJECT=" "BJ_PATCH_OBJECT=" "BJ_OUT_OBJECT=" "BROWSER_IMAGE=$image" "BROWSER_CONTAINER_OPTIONS=$options"
 )
 if [ "$via" = local ]; then
   store=${BROWSER_JOB_LOCAL_CACHE:-$HOME/.cache/legion-browser-job}
   w=$work/w
   mkdir -p "$w/in" "$store"
-  # The container runs as the image's uid 1001, as CI's does; it owns what it writes here.
   chmod 0777 "$w" "$w/in" "$store"
   [ -z "$patch" ] || { cp "$patch" "$w/in/patch.diff" && chmod 0644 "$w/in/patch.diff"; }
   env_args=()
@@ -272,9 +211,9 @@ if [ "$via" = local ]; then
   set +e
   docker run --rm --name "legion-$run" --user 1001 --init --shm-size=4g --security-opt seccomp=unconfined \
     --cpus "$cpu" --memory "${mem%i}" -v "$w:/work" -v "$store:/store" "${env_args[@]}" "$image" \
-    bash -c "$(cat "$here/job/pod.sh")" browser-job https://github.com/cybermonklabs/legion 2>&1 | tee "$log" >&3
+    bash -c "$(cat "$here/job/pod.sh")" browser-job https://github.com/cybermonklabs/legion \
+    "$(cat "$runtime_inputs_script")" 2>&1 | tee "$log" >&3
   set -e
-  # Hand what the container wrote back to this user, then remove the run's directory.
   docker run --rm --user 0 -v "$w:/work" "$image" chown -R "$(id -u):$(id -g)" /work > /dev/null 2>&1 || note "could not take back $w"
   [ ! -d "$w/out" ] || cp -r "$w/out/." "$out/"
   rm -rf "$w"
@@ -312,11 +251,7 @@ job=$(m create -f "$work/job.yaml" -o jsonpath='{.metadata.name}')
 created=$(date +%s)
 note "created Job $job in $namespace on $manager"
 
-# A wait the traps can end at once: bash runs a trap only when its foreground command ends.
 pause() { sleep "$1" & wait $!; }
-# The Job's conditions as " <type>=<status>" words, or " NotFound" where the manager answers that
-# it holds no such Job. Any other failed read prints nothing and fails: the Job's state is then
-# unknown, and a caller that read it as an end would delete a Job whose pod may still run.
 job_state() {
   local said
   if said=$(m get job "$job" -o jsonpath='{range .status.conditions[*]} {.type}={.status}{end}' 2> "$work/job-state.err"); then
@@ -327,8 +262,6 @@ job_state() {
     return 1
   fi
 }
-# The Job's state into $state, read again after a failed read; $tries failed reads in a row stop
-# the run UNKNOWN, and the Job is left to its deadline.
 read_state() {
   local failed=0
   until state=$(job_state); do
