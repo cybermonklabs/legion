@@ -76,6 +76,9 @@ func declareCapabilityJudge(route string, judge any) {}
 func init() {
 	declareCapabilityJudge("POST /api/v2/inert/forms", (*server).judgeInertForms)
 	declareCapabilityJudge("POST /api/v2/inert/late", (*server).judgeInertLate)
+	declareCapabilityJudge("POST /api/v2/inert/installs", (*server).judgeInertInstalls)
+	declareCapabilityJudge("POST /api/v2/inert/plain", (*server).judgeInertPlain)
+	declareCapabilityJudge("POST /api/v2/inert/audited", (*server).judgeInertAudited)
 }
 
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {

@@ -45,6 +45,7 @@ var mainHashes = map[string]string{
 }
 
 var implementers = map[string][]string{
+	"api.ServiceTokenVerifier":        {"oidc.VerifierSet"},
 	"events.ownerClosedAtPayload":     nil,
 	"events.ownerLastSeqPayload":      nil,
 	"events.ownerRankRevisionPayload": nil,
@@ -117,6 +118,7 @@ var testSeams = map[string]string{
 	"docs.Service.afterCaptureAuthorsTake":         "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterCaptureFork":                "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterCreditUpdate":               "only test files of internal/dispatch/docs set it",
+	"docs.Service.afterForkAuthorsTake":            "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterForkRead":                   "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterGuardedRefusal":             "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterLiveCommit":                 "only test files of internal/dispatch/docs set it",
@@ -142,9 +144,11 @@ var testSeams = map[string]string{
 	"docs.Service.afterSocketIssueRead":            "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterSocketPreload":              "only test files of internal/dispatch/docs set it",
 	"docs.Service.afterStateLookup":                "only test files of internal/dispatch/docs set it",
+	"docs.Service.awaitingCloseFrames":             "only test files of internal/dispatch/docs set it",
 	"docs.Service.awaitingRetirement":              "only test files of internal/dispatch/docs set it",
 	"docs.Service.beforeAwarenessAnswerRecord":     "only test files of internal/dispatch/docs set it",
 	"docs.Service.beforeAwarenessResolve":          "only test files of internal/dispatch/docs set it",
+	"docs.Service.beforeCaptureMeasure":            "only test files of internal/dispatch/docs set it",
 	"docs.Service.beforeCloseBehindHeadLock":       "only test files of internal/dispatch/docs set it",
 	"docs.Service.beforeFailedEviction":            "only test files of internal/dispatch/docs set it",
 	"docs.Service.beforeFlushMeasure":              "only test files of internal/dispatch/docs set it",
@@ -198,6 +202,11 @@ var requestScoped = map[string]string{
 		"blockWriteReads, are request-scoped too",
 	"docs.settlement":      "Service.settleRoomWithin makes one for each settlement it runs (settlement.go) and drops it when that settlement ends",
 	"docs.blockWriteReads": "readAheadOfBlockWrite makes one for the block write it reads ahead of (ask_roll_window.go), whose caller drops it with that write",
+	"store.beforeRequestWriteCommitKey": "WithBeforeRequestWriteCommit chains its step onto the request's context under it (pool.go), and the census " +
+		"holds each call of it to a route's request path and the context it answers to its run (scopedSetterFaults): withControllerAdmission " +
+		"returns it as r.WithContext (controller_rule.go). What the census does not prove: a context.WithoutCancel copy keeps the step for a " +
+		"side effect the request starts, which WithoutRequestWriteCommit takes off (pool.go), and request-local holders such as store.cutRow.ctx " +
+		"and cutBatchResults.ctx keep the context only for the read they serve (pool_cut.go)",
 }
 
 var undeletedTables = map[string][]string{
@@ -322,10 +331,11 @@ var builtReads = map[SiteKey]BuiltRead{
 			"openApprovalAsksStatement holds (reviews.go), or inboxsql.GateOpenAsks, that select after GateArtifactsTerms (gates.go). " +
 			"inboxsql.DocumentRolePredicate adds a dot to its alias, a constant each caller hands it, so the text is a select whatever that leaf holds",
 		Leaves: []string{documentRoleAliasLeaf}},
-	{Function: "api.queryAskReads", Form: "Query", Ordinal: 1}: {Code: "da1a7a127d7e846e",
+	{Function: "api.queryAskReads", Form: "Query", Ordinal: 1}: {Code: "f8272f79fc13eef5",
 		Reason: "it reads the asks of an issue, a document or a thread page: the select of inboxsql.AskReadColumns from inboxsql.AskReadFrom " +
 			"(inbox/inboxsql/asks.go) each listIssueAsksQuery and listArtifactAsksQuery variable (asks.go), the open and answered ones with " +
-			"asks.NodeStateOf's state, and askThreadRowsQuery (thread_pages.go) hold. asks.answerKindsList quotes each answer kind AnswerKinds " +
+			"asks.NodeStateOf's state, queryDocumentIssueAsks's select of the issue's asks of one document, filtered by asks.NodeStateOf's state " +
+			"(asks.go), and askThreadRowsQuery (thread_pages.go) hold. asks.answerKindsList quotes each answer kind AnswerKinds " +
 			"names, a list of constants, so the text is a select whatever that leaf holds",
 		Leaves: []string{"strings.Join of a slice that is no literal in " + dispatchPath + "/asks.answerKindsList"}},
 	{Function: "refs.QueueAskBacklinkCounts", Form: "Queue", Ordinal: 1}: {Code: "668943d8fced171b",
@@ -353,6 +363,20 @@ var builtReads = map[SiteKey]BuiltRead{
 			"as many int parameters as the mark counts, each NULL, from constants and strconv.Itoa of each parameter's number (large_arguments.go), " +
 			"so the text is a select whatever the count",
 		Leaves: []string{"the call sql.String in " + dispatchPath + "/store.overwriteArguments"}},
+}
+
+var paramSent = map[string]ParamSent{
+	"store.QueueStatementTimeout": {Code: "8e04cc11e8d8619e",
+		Reason: "it queues on its batch, through the literal it hands queueAround (statement_timeout.go), three statements: " +
+			"SaveStatementTimeout, select set_config('dispatch.statement_timeout_before', current_setting('statement_timeout'), true); " +
+			"StatementTimeoutConfig's select set_config('statement_timeout', '<ms>', true), the milliseconds a number strconv.FormatInt writes " +
+			"of StatementTimeout(d); and, where the caller calls the restore queueAround answers, RestoreStatementTimeout, select " +
+			"set_config('statement_timeout', current_setting('dispatch.statement_timeout_before'), true). Each is a transaction-local set_config " +
+			"(is_local true) of statement_timeout or of the dispatch.* placeholder on the batch's own transaction, the check's where the capability " +
+			"route queues it (refs.QueueAskBacklinkCounts): the setting ends with that transaction, so it changes nothing another transaction reads, " +
+			"and none writes a row",
+		Functions: []string{dispatchPath + "/store.queueAround", dispatchPath + "/store.StatementTimeoutConfig", dispatchPath + "/store.StatementTimeout",
+			dispatchPath + "/store.SaveStatementTimeout", dispatchPath + "/store.RestoreStatementTimeout", dispatchPath + "/store.statementTimeoutBefore"}},
 }
 
 const (
@@ -388,18 +412,17 @@ var depsCalls = map[SiteKey]Call{
 	{Function: "api.server.lookUpPersonalToken", Form: "KeepToken", Ordinal: 1}: {
 		Followed: []string{"identity.Cache.KeepToken"}, Reason: identityCacheMethod,
 	},
-	{Function: "api.server.brokerTokenActor", Form: "Verify", Ordinal: 1}: {
-		Followed: []string{"ciphertoken.Verifier.Verify"},
-		Reason:   "BrokerTokens is a *ciphertoken.Verifier, a struct, which main wires in (cmd/dispatch/startup_services.go), so the call runs its Verify",
+	{Function: "api.server.brokerTokenActor", Form: "VerifyHeld", Ordinal: 1}: {
+		Followed: []string{"ciphertoken.Verifier.VerifyHeld"},
+		Reason:   "BrokerTokens is a *ciphertoken.Verifier, a struct, which main wires in (cmd/dispatch/startup_services.go), so the call runs its VerifyHeld",
 	},
-	{Function: "api.server.brokerTokenActor", Form: "RetryAfter", Ordinal: 1}: {
+	{Function: "api.server.brokerTokenActor", Form: "Recheck", Ordinal: 1}: {
+		Followed: []string{"ciphertoken.Verifier.Recheck"},
+		Reason:   "BrokerTokens is a *ciphertoken.Verifier, a struct, which main wires in (cmd/dispatch/startup_services.go), so the call runs its Recheck",
+	},
+	{Function: "api.server.brokerTokenRefusal", Form: "RetryAfter", Ordinal: 1}: {
 		Read:   true,
 		Reason: "ciphertoken.Verifier.RetryAfter answers the interval of its address limit (ratelimit.Keyed.Every), read under an in-process lock",
-	},
-	{Function: "api.server.serviceTokenActor", Form: "Verify", Ordinal: 1}: {
-		Followed: []string{"oidc.VerifierSet.Verify"},
-		Reason: "main wires the *oidc.VerifierSet serviceTokenVerifier builds (cmd/dispatch/startup_auth.go), or none, so the call runs " +
-			"oidc.VerifierSet.Verify",
 	},
 	{Function: "api.server.judgeApprovalRequest", Form: "refuseSpecForm", Ordinal: 1}: {
 		Followed: []string{"api.SpecForm.refuseSpecForm"},

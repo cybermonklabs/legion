@@ -503,14 +503,14 @@ func TestAnInterfaceTheTableNamesRunsTheTypesItLists(t *testing.T) {
 	plant := "internal/dispatch/plantinert/inert.go"
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "inert"), newAnalyzer(census), linttest.Unmatched, apiTree),
 		inertReports[0], inertReports[1], inertReports[2], inertReports[3], inertReports[4], inertReports[5],
-		inertReports[6], inertReports[7],
+		inertReports[6], inertReports[7], inertReports[8], inertReports[9], inertReports[10], inertReports[11], inertReports[12],
 		reported(plant, 330, checkUnread, "plantinert.Pinged", "it calls plantinert.Pinger.Ping, whose implementers in Census.Implementers include "+
 			"plantinert.ghost, which package api's program does not hold"),
-		inertReports[8], inertReports[9],
+		inertReports[13], inertReports[14],
 		reported(plant, 3, checkUnread, "plantinert.Unmet", "Census.Implementers names it, and no call a walk enters runs a method of it"),
-		inertReports[10], inertReports[11], inertReports[12], inertReports[13], inertReports[14], inertReports[15],
-		inertReports[16], inertReports[17], inertReports[18], inertReports[19], inertReports[20], inertReports[21],
-		inertReports[22], inertReports[23], inertReports[24], inertReports[25],
+		inertReports[15], inertReports[16], inertReports[17], inertReports[18], inertReports[19], inertReports[20],
+		inertReports[21], inertReports[22], inertReports[23], inertReports[24], inertReports[25], inertReports[26],
+		inertReports[27], inertReports[28], inertReports[29], inertReports[30],
 	)
 }
 
@@ -534,14 +534,24 @@ func inertCensus(t *testing.T) Census {
 	}
 	census := frame.census(held(t, Census{}, "inert").Held)
 	census.RequestScoped = map[string]string{
-		"plantinert.Queue": "each route's handler declares its own Queue and runs it before it answers",
-		"api.Gone":         "it names no type, which the census reports",
+		"plantinert.Queue":     "each route's handler declares its own Queue and runs it before it answers",
+		"plantcommit.stepKey":  "each route's handler stores its own steps on its request's context and commits under it before it answers",
+		"plantcommit.auditKey": "each route's handler stores its own audit on its request's context and commits under it before it answers",
+		"api.Gone":             "it names no type, which the census reports",
 	}
 	return census
 }
 
 var inertReports = []string{
 	reported("internal/dispatch/api/census.go", 4, checkStop, "api.Gone", "Census.RequestScoped names it, and package api declares no type of that name"),
+	reported("internal/dispatch/api/commits.go", 36, checkRule, "api.server.handleInertAudited", "POST /api/v2/inert/audited: "+
+		"api.server.handleInertAudited (internal/dispatch/api/commits.go:36) a code it cannot read, from its handler, is not reached from its judge"),
+	reported("internal/dispatch/api/commits.go", 45, checkRule, "api.refuseInstalledStep", "POST /api/v2/inert/installs: api.refuseInstalledStep "+
+		"(internal/dispatch/api/commits.go:45) 409 ISSUE_CLOSED, from its handler, is not reached from its judge"),
+	reported("internal/dispatch/api/commits.go", 61, checkStop, "plantcommit.stepKey", "a context plantcommit.WithStep stores a value under it on "+
+		"can outlive the run that makes it here, assigned to parked.ctx"),
+	reported("internal/dispatch/api/commits.go", 66, checkStop, "plantcommit.stepKey", "it stores a value under it in api.server.startCommits, "+
+		"which no route's handler or route layer reaches on its request path"),
 	reported("internal/dispatch/api/inert.go", 189, checkUnread, "api.checkInertForms", "it calls tieredChecks[0][\"closed\"], a func value that is "+
 		"no function literal, which a judge's walk and a stop's pin walk follow only where they can name the literal it runs"),
 	reported("internal/dispatch/api/inert.go", 294, checkStop, "plantinert.Queue", "a value of it can outlive the run that makes it here, in the "+
@@ -550,6 +560,8 @@ var inertReports = []string{
 		"in a capabilityMatrixStates literal"),
 	reported("internal/dispatch/api/inert.go", 71, checkRule, "api.lateStates.States", "POST /api/v2/inert/late: api.lateStates.States "+
 		"(internal/dispatch/api/inert.go:71) 409 ISSUE_CLOSED, from its handler, is not reached from its judge"),
+	reported("internal/dispatch/plantcommit/commit.go", 29, checkUnread, "plantcommit.Audit", "it calls audit, which plantcommit.WithAudit stores "+
+		"from its parameter 1, and a call of plantcommit.WithAudit passes there a value the census cannot follow"),
 	reported("internal/dispatch/plantinert/inert.go", 218, checkCarry, "plantinert.NewHook", "its parameter 0, which the judge passes a function, is stored, "+
 		"returned or captured, so the census cannot tell that the judge carries what that function answers: call the parameter, or hand it on, and nothing else"),
 	reported("internal/dispatch/plantinert/inert.go", 230, checkUnread, "plantinert.Probe.Run", "it calls p.check, which plantinert.NewProbe stores from its "+

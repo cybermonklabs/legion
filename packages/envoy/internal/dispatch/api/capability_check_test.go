@@ -278,7 +278,7 @@ func TestAnIdempotencyKeyOnACapabilityCheckStoresNothing(t *testing.T) {
 		verdicts = append(verdicts, oneStep(t, "a keyed check", answered.answer).Verdict)
 		answer.Scope = model.ScopePerson + " " + model.ScopeP0
 		rig.check.broker.Says("keyed", answer)
-		cacheClock.Set(cacheClock.Now().Add(ciphertoken.AffirmativeCacheTTL))
+		cacheClock.Set(cacheClock.Now().Add(time.Duration(*answer.ValidFor) * time.Second))
 	}
 	if !slices.Equal(verdicts, []string{"denied", "allowed"}) {
 		t.Errorf("the two keyed checks answered %v, want denied then allowed once the token holds p0", verdicts)

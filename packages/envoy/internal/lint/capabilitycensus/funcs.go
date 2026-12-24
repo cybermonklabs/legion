@@ -510,16 +510,9 @@ func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 	for _, copied := range r.prog.StoredCopies(key) {
 		all.add(r.storedFuncs(copied, hold, seen))
 	}
+	scoped := hold && r.scopedContextKey(key)
 	for _, each := range r.prog.StoredResults(key) {
-		holder := r.nodes[each.Func]
-		var held *call
-		if holder != nil {
-			for _, c := range holder.calls {
-				if c.site == each.Func.Calls[each.Call] {
-					held = c
-				}
-			}
-		}
+		holder, held := r.storedResultCall(each)
 		if held == nil {
 			all.unread = true
 			continue
@@ -528,7 +521,14 @@ func (r *reader) storedFuncs(key string, hold bool, seen map[any]bool) funcs {
 			all.add(r.funcCallFuncs(holder, value{kind: program.ReadFuncCall, call: held, result: each.Result, of: through.of}, true, hold, seen))
 			continue
 		}
-		all.add(r.resultFuncs(holder, value{kind: program.ReadResult, call: held, number: each.Result}, true, hold, seen))
+		got := r.resultFuncs(holder, value{kind: program.ReadResult, call: held, number: each.Result}, !scoped, hold, seen)
+		if scoped {
+			for _, param := range got.params {
+				got.held = append(got.held, paramKey{holder, param})
+			}
+			got.params = nil
+		}
+		all.add(got)
 	}
 	for _, each := range r.prog.StoredPassed(key) {
 		methods, why := r.passedRead(each.Package, each.Read)

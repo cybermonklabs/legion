@@ -13,11 +13,11 @@ var callbacks = map[string]Callback{
 			"docs.servicePersistenceAdapter.StoreUpdate",
 		},
 		Code: map[string]string{
-			"the function literal #5 in docs.Service.onLoadDocument": "6d229accb2b28f4a",
+			"the function literal #5 in docs.Service.onLoadDocument": "c51729b2286ed7ed",
 			"the function literal #6 in docs.Service.onLoadDocument": "9e70e2c6d7476861",
 		},
 		Reason: "Apply hands its callback transact, which runs the function it is handed inside the room's Doc.Transact (ygo " +
-			"provider/websocket inject.go:361), whose commit fires the observers registered on the room's live document: the two " +
+			"provider/websocket inject.go:362), whose commit fires the observers registered on the room's live document: the two " +
 			"onLoadDocument registers as the room loads; those VerifyMark, applyCaptured and applyRemoteBatch hold while they run, which a " +
 			"concurrent Apply's transaction meets since Apply holds no room lock across its callback, only signal a channel or copy the " +
 			"update, so no summary keeps them and the walk has nothing of theirs to run; and ygo's own, of which only the " +
@@ -207,6 +207,7 @@ var resultOnly = map[string]string{
 	"api.compressingWriter.ReadFrom io.Copy":                "it copies the body it is handed into the answer it compresses, the route's own response",
 	"api.compressingWriter.ReadFrom io.ReaderFrom.ReadFrom": "it hands the body to the ReadFrom of the answer it wraps, the route's own response",
 	"api.drainedBody.Read io.Reader.Read":                   "it reads the request's own body it wraps, counting what was read (body_drain.go)",
+	"api.countedBody.Read io.Reader.Read":                   "it reads the request's own body it wraps, counting what was read for the request's Idempotency-Key (request_key_received.go)",
 	"api.pastAnswer.ReadFrom io.Copy":                       "it copies the body it is handed into the answer it wraps, or into io.Discard once refused (as_of_answer.go)",
 	"api.pastAnswer.ReadFrom io.ReaderFrom.ReadFrom":        "it hands the body to the ReadFrom of the answer it wraps or holds, the route's own response",
 	"api.successorWriter.ReadFrom io.Copy":                  "it copies the body it is handed into the answer it wraps, the route's own response",
@@ -360,7 +361,7 @@ const (
 	syncModule      = "golang.org/x/sync"
 	syncVersion     = "v0.25.0"
 	ygoModule       = "github.com/reearth/ygo"
-	ygoVersion      = "v1.55.1-legion.26"
+	ygoVersion      = "v1.55.1-legion.28"
 	joseModule      = "github.com/go-jose/go-jose/v4"
 	joseVersion     = "v4.1.6"
 	pgxModule       = "github.com/jackc/pgx/v5"

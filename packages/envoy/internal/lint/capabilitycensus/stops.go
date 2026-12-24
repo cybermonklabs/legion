@@ -282,6 +282,12 @@ type Census struct {
 	// statements of that name), each with the hash of the code that builds its text, as a
 	// built-statement stop pins it, and why every text it builds only reads.
 	BuiltReads map[SiteKey]BuiltRead
+	// ParamSent are the functions the walk of the capability route's writes meets that send, through
+	// a func value they hand another function of the module, a statement whose SQL the program
+	// summary keeps no text of (OutsideCall.Via), by the census's name for the sending function,
+	// each with the hash of the code that builds and sends those statements and why each one
+	// writes nothing another transaction reads.
+	ParamSent map[string]ParamSent
 	// Views are the views the migrations create, each with each call of its query, and of each
 	// view it reads, that provenCall cannot prove: a statement that names one runs those calls,
 	// which its text does not show (writesWalk.throughViews).
@@ -349,11 +355,6 @@ type Census struct {
 	// one, and its ordinal among the function's defer statements of that form), each with why,
 	// and the code it pins (CarryEntry).
 	Rewrites map[SiteKey]CarryEntry
-	// ControllerBinding is what the site stop of recheckAdmittedController's OAUTH_SCOPE_REQUIRED
-	// leans on: the functions that may write project_controllers, the tables and functions of the
-	// migrations through which a statement can write it, and the statements the census cannot read
-	// that cannot write it, each with why (controller_binding.go).
-	ControllerBinding ControllerBinding
 }
 
 // Translation is an entry of Census.Translations. Reason says why the judge carries the site's
@@ -424,6 +425,17 @@ type BuiltRead struct {
 	Functions    []string
 	Leaves       []string
 	Uncalled     []string
+}
+
+// ParamSent is how the walk of the capability route's writes passes the statements a function
+// sends through a func value it hands on, which no summary keeps a text of (Census.ParamSent):
+// Code, the hash of the code of the sending function and of each function and declaration of
+// Functions, named as program.TextName does, which build or send those statements; and the
+// reason, read from that code. It holds only while that code still hashes to Code, and only for
+// the sending function's own such statements.
+type ParamSent struct {
+	Code, Reason string
+	Functions    []string
 }
 
 // ThirdPartyRead is a function or a method of another module that computes only its result
@@ -625,6 +637,7 @@ var Stops = Census{
 	ValueMethods:    valueMethods,
 	ResolutionCalls: resolutionCalls,
 	BuiltReads:      builtReads,
+	ParamSent:       paramSent,
 	Views:           viewCalls,
 	ReadFunctions:   readOnlyFunctions,
 	CheckLayers: []string{
@@ -649,8 +662,6 @@ var Stops = Census{
 	DepsFields:     depsFields,
 	MainHashes:     mainHashes,
 	Implementers:   implementers,
-
-	ControllerBinding: controllerBinding,
 }
 
 //go:embed stops_held.txt

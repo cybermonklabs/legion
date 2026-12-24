@@ -42,3 +42,15 @@ var _ = declareRow(func(s *server) routeRow {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/inert/late", Handler: s.handleInertLate, Versions: onlyV2}
 })
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/inert/installs", Handler: s.handleInertInstalls, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/inert/plain", Handler: s.handleInertPlain, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/inert/audited", Handler: s.handleInertAudited, Versions: onlyV2}
+})

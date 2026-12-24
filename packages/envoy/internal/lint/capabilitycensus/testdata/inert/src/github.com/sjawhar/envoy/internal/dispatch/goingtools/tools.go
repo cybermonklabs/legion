@@ -7,8 +7,11 @@ type Route struct {
 }
 
 var writeRoutesV2 = map[string][]Route{
-	"dispatch_inert_forms": {{Method: http.MethodPost, Pattern: "/api/v2/inert/forms"}},
-	"dispatch_inert_late":  {{Method: http.MethodPost, Pattern: "/api/v2/inert/late"}},
+	"dispatch_inert_forms":    {{Method: http.MethodPost, Pattern: "/api/v2/inert/forms"}},
+	"dispatch_inert_late":     {{Method: http.MethodPost, Pattern: "/api/v2/inert/late"}},
+	"dispatch_inert_installs": {{Method: http.MethodPost, Pattern: "/api/v2/inert/installs"}},
+	"dispatch_inert_plain":    {{Method: http.MethodPost, Pattern: "/api/v2/inert/plain"}},
+	"dispatch_inert_audited":  {{Method: http.MethodPost, Pattern: "/api/v2/inert/audited"}},
 }
 
 func WritesV2() map[string][]Route { return writeRoutesV2 }

@@ -35,9 +35,13 @@ type corpusTable struct {
 	atCalls         map[corpusSite][]string
 	resolution      []corpusWrite
 	builtReads      map[corpusSite]BuiltRead
+	paramSent       map[string]ParamSent
 	callbacks       map[string]corpusCallback
 	views           map[string][]string
 }
+
+const paramSentReason = "the corpus's timeouts.queueAround hands its func value three transaction-local set_config calls (is_local true) of " +
+	"statement_timeout and of the placeholder dispatch.statement_timeout_before, which change nothing another transaction reads and write no row"
 
 var (
 	frameResultOnlyFuncs = map[string]string{
@@ -518,15 +522,15 @@ var corpusTables = map[string]corpusTable{
 				Reason: "guardedStepsStatement reads the keys of the table its caller names, a constant, and seeds nothing where its caller passes false"},
 			{"api.readStepsGuardedSeeded", "Exec", 1}: {Code: "50a042866eda7427",
 				Reason: "guardedStepsStatement reads the keys of the table its caller names, a constant"},
-			{"api.readStepsDigested", "Exec", 1}: {Code: "7f8a595ff96c1f88",
+			{"api.readStepsDigested", "Exec", 1}: {Code: "d473a504fac3681e",
 				Reason: "digestedStepsStatement reads a digest of each key of the table its caller names, a constant"},
-			{"api.readStepsDigestedLocked", "Exec", 1}: {Code: "fcecb6b217439042",
+			{"api.readStepsDigestedLocked", "Exec", 1}: {Code: "36fd406743a2debe",
 				Reason: "lockedDigestStatement reads a digest of each key of the table its caller names, a constant"},
-			{"api.readStepsSprawled", "Exec", 1}: {Code: "f3b6e2e44477b855",
+			{"api.readStepsSprawled", "Exec", 1}: {Code: "cad6ba60e8ed7547",
 				Reason: "sprawledStepsStatement reads digests and columns of each key of the table its caller names, a constant"},
 			{"api.readStepsSprawledSeeded", "Exec", 1}: {Code: "2854694f14958e9a",
 				Reason: "sprawledSeededStatement reads the keys of the table its caller names, a constant, and columns of it"},
-			{"api.readStepsSprawledDigested", "Exec", 1}: {Code: "ab5375b8c6cbea96",
+			{"api.readStepsSprawledDigested", "Exec", 1}: {Code: "7e32fd352acd9aef",
 				Reason: "sprawledDigestStatement reads a digest of each key of the table its caller names, a constant, and columns of it"},
 			{"api.readStepsSprawledQualified", "Exec", 1}: {Code: "0e3624a7a1917a3a",
 				Reason: "sprawledQualifiedStatement reads a timestamp and keys and columns of the table its caller names, a constant"},
@@ -589,6 +593,30 @@ var corpusTables = map[string]corpusTable{
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      writesFuncResultOnly,
 		mappings:        []corpusMapping{frameNoRows},
+	},
+	"writesparam": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      writesFuncResultOnly,
+		mappings:        []corpusMapping{frameNoRows},
+		paramSent: map[string]ParamSent{
+			"timeouts.QueueBound": {Code: "39e7a9a94aa8c6ed", Reason: paramSentReason,
+				Functions: []string{dispatchPath + "/timeouts.queueAround", dispatchPath + "/timeouts.Config", dispatchPath + "/timeouts.Save",
+					dispatchPath + "/timeouts.Restore", dispatchPath + "/timeouts.before"}},
+			"timeouts.QueueSessionBound": {Code: "8d9d05e5b4312bd2", Reason: paramSentReason,
+				Functions: []string{dispatchPath + "/timeouts.queueAround", dispatchPath + "/timeouts.SessionConfig", dispatchPath + "/timeouts.Save",
+					dispatchPath + "/timeouts.Restore", dispatchPath + "/timeouts.before"}},
+			"timeouts.QueueRepinned": {Code: "0123456789abcdef", Reason: paramSentReason,
+				Functions: []string{dispatchPath + "/timeouts.queueAround", dispatchPath + "/timeouts.Config", dispatchPath + "/timeouts.Save",
+					dispatchPath + "/timeouts.Restore", dispatchPath + "/timeouts.before"}},
+		},
+		builtReads: map[corpusSite]BuiltRead{
+			{"api.readCaseKeys", "Exec", 1}: {Code: "fcc4bb431884aa77",
+				Reason: "caseKeysStatement reads the keys of the table its caller names, a constant, each through a case expression where named"},
+			{"api.readLeafCaseKeys", "Exec", 1}: {Code: "0000000000000000",
+				Reason: "leafCaseKeysStatement reads the keys of the table its caller names, a constant, each through a case expression where named",
+				Leaves: []string{"the call strings.ToUpper in " + dispatchPath + "/api.leafCaseKeysStatement"}},
+		},
 	},
 	"writesmethodexpr": {
 		statusAnswerers: frameStatusAnswerers,

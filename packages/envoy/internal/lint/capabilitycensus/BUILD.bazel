@@ -2,10 +2,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_analysis_test", "go_library", "go_te
 
 _HEAVY = [
     "TestALiteralIsNamedByItsPlaceInItsFunction",
-    "TestAMigrationThatWritesTheBindingFailsTheBinding",
-    "TestControllerAdmittedRoutesCannotRewriteTheirBinding",
     "TestDecoderStateDoesNotReadButDecoderReadsRunTheModuleReader",
-    "TestTheControllerBindingIsTheMigrations",
     "TestViewCallsAreTheMigrations",
 ]
 
@@ -19,7 +16,6 @@ go_library(
         "carry_entries.go",
         "carry_holds.go",
         "carry_tables.go",
-        "controller_binding.go",
         "drops.go",
         "facts.go",
         "fields.go",
@@ -94,7 +90,6 @@ go_analysis_test(
         "capabilitycensus_corpus_test.go",
         "capabilitycensus_forwards_test.go",
         "capabilitycensus_test.go",
-        "controller_binding_test.go",
         "layers_test.go",
         "mapping_reader_test.go",
         "mappings_test.go",

@@ -1,7 +1,6 @@
 package capabilitycensus
 
 import (
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,11 +18,6 @@ import (
 const builtPart = " $0 "
 
 const maxBuiltTexts = 1024
-
-const (
-	builtNumber = "6021023"
-	builtName   = "census_run_time_name"
-)
 
 func (w *writesWalk) unread(statement writeStatement, at reading) {
 	const unread = "it sends a statement whose SQL the census cannot read, so it cannot tell it from a write"
@@ -166,11 +160,19 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 			kind, rest, _ := strings.Cut(line, " ")
 			name, _, _ := strings.Cut(rest, " ")
 			var pieces []string
+			var placed map[string]bool
 			switch {
 			case kind == "func" && code.funcs[name] != nil:
-				pieces = code.funcs[name].Pieces
+				held := code.funcs[name]
+				pieces = held.Pieces
+				elsewhere := slices.Concat(held.Calls, held.Built)
+				for _, sent := range held.Sent {
+					elsewhere = append(elsewhere, sent.Text)
+				}
+				placed = placedPieces(held.Returns, elsewhere)
 			case kind == "decl" && code.decls[name] != nil:
 				pieces = code.decls[name].Pieces
+				placed = placedPieces([]program.Text{code.decls[name].Value}, nil)
 			case kind == "map" && code.maps[name] != nil:
 				pieces = code.maps[name].Pieces
 			case kind == "field":
@@ -185,7 +187,7 @@ func (w *writesWalk) build(code *builtCode, statement writeStatement, functions 
 					takes = keyedwrite.Writes(piece) || pieceTakes(piece)
 					code.takes[piece] = takes
 				}
-				if takes {
+				if takes && (keyedwrite.Writes(piece) || !placed[piece]) {
 					built.writes = append(built.writes, strconv.Quote(piece))
 				}
 			}
@@ -212,6 +214,86 @@ func pieceTakes(piece string) bool {
 		scanned = true
 	}
 	return !scanned
+}
+
+func placedPieces(texts, elsewhere []program.Text) map[string]bool {
+	var shallow []string
+	deep := map[string]bool{}
+	readable := true
+	var visit func(text program.Text, top bool)
+	visit = func(text program.Text, top bool) {
+		switch text.Kind {
+		case program.TextOther, program.TextCycle:
+			readable = false
+		case program.TextConst:
+			if top {
+				shallow = append(shallow, sqltext.Collapse(text.Name))
+			} else {
+				deep[sqltext.Collapse(text.Name)] = true
+			}
+		}
+		for _, each := range text.Of {
+			visit(each, top && (text.Kind == program.TextJoin || text.Kind == program.TextAll))
+		}
+	}
+	var rendered []string
+	for _, text := range texts {
+		visit(text, true)
+		each, ok := shallowTexts(text)
+		if !ok {
+			return nil
+		}
+		rendered = append(rendered, each...)
+	}
+	for _, text := range elsewhere {
+		visit(text, false)
+	}
+	if !readable {
+		return nil
+	}
+	for _, each := range rendered {
+		read := scanSQL(uncommented(sqltext.Collapse(lineCommentsCut(each))), nil)
+		if read.unread != "" || read.takes() {
+			return nil
+		}
+	}
+	placed := map[string]bool{}
+	for _, piece := range shallow {
+		if !deep[piece] {
+			placed[piece] = true
+		}
+	}
+	return placed
+}
+
+func shallowTexts(text program.Text) ([]string, bool) {
+	switch text.Kind {
+	case program.TextConst:
+		return []string{text.Name}, true
+	case program.TextJoin:
+		segments := make([][]string, 0, len(text.Of))
+		for _, each := range text.Of {
+			segment, ok := shallowTexts(each)
+			if !ok {
+				return nil, false
+			}
+			segments = append(segments, segment)
+		}
+		return productOf(segments, func(text, each string) string { return text + each })
+	case program.TextAll:
+		var texts []string
+		for _, each := range text.Of {
+			alternatives, ok := shallowTexts(each)
+			if !ok {
+				return nil, false
+			}
+			texts = append(texts, alternatives...)
+		}
+		slices.Sort(texts)
+		texts = slices.Compact(texts)
+		return texts, len(texts) <= maxBuiltTexts
+	}
+	return []string{builtPart}, true
 }
 
 func pieceReadings(piece string) []string {
@@ -269,26 +351,6 @@ func (code *builtCode) builtJoins(in *program.TextFunc, text *program.Text) []st
 	return joins
 }
 
-type boundRendering struct {
-	texts, data []string
-	more        bool
-}
-
-func (code *builtCode) boundTexts(in *program.TextFunc, text *program.Text) boundRendering {
-	r := newRenderer[[]string](code, boundTexts{})
-	r.exact, r.data = newTextRenderer(code), map[string]bool{}
-	rendered := r.render(&renderFrame{fn: in}, *text)
-	held := boundRendering{more: r.more, data: slices.Sorted(maps.Keys(r.data))}
-	if !r.more {
-		for _, each := range rendered {
-			held.texts = append(held.texts, uncommented(sqltext.Collapse(lineCommentsCut(each))))
-		}
-		slices.Sort(held.texts)
-		held.texts = slices.Compact(held.texts)
-	}
-	return held
-}
-
 type rendering struct {
 	texts []string
 	more  bool
@@ -325,7 +387,6 @@ type renderer[T any] struct {
 	exact         *renderer[[]string]
 	decls, params map[string]T
 	active        map[string]bool
-	data          map[string]bool
 	more          bool
 }
 
@@ -346,8 +407,6 @@ type textReading[T any] interface {
 	product(segments []T) (T, bool)
 	repeat(t T, times []int) T
 	quote(t T) T
-	number(t T, base int) T
-	ident(names []T) (T, bool)
 }
 
 type wholeTexts struct{}
@@ -387,69 +446,6 @@ func (wholeTexts) quote(texts []string) []string {
 		quoted = append(quoted, strconv.Quote(each))
 	}
 	return quoted
-}
-
-func (wholeTexts) number(texts []string, base int) []string {
-	numbers := make([]string, 0, len(texts))
-	for _, each := range texts {
-		if value, err := strconv.ParseInt(each, 10, 64); err == nil {
-			each = strconv.FormatInt(value, base)
-		}
-		numbers = append(numbers, each)
-	}
-	slices.Sort(numbers)
-	return slices.Compact(numbers)
-}
-
-func (wholeTexts) ident(names [][]string) ([]string, bool) {
-	return identifiers(names, func(name string) (string, bool) { return sanitized(name), !strings.Contains(name, builtPart) })
-}
-
-func identifiers(names [][]string, quote func(name string) (string, bool)) ([]string, bool) {
-	segments := make([][]string, 0, 2*len(names))
-	for index, name := range names {
-		if index > 0 {
-			segments = append(segments, []string{"."})
-		}
-		quoted := make([]string, 0, len(name))
-		for _, each := range name {
-			text, ok := quote(each)
-			if !ok {
-				return []string{builtPart}, true
-			}
-			quoted = append(quoted, text)
-		}
-		segments = append(segments, quoted)
-	}
-	return productOf(segments, func(text, each string) string { return text + each })
-}
-
-func sanitized(name string) string {
-	return `"` + strings.ReplaceAll(strings.ReplaceAll(name, "\x00", ""), `"`, `""`) + `"`
-}
-
-type boundTexts struct {
-	wholeTexts
-}
-
-func (boundTexts) number(texts []string, base int) []string {
-	numbers := wholeTexts{}.number(texts, base)
-	for index, each := range numbers {
-		if strings.Contains(each, strings.TrimSpace(builtPart)) {
-			numbers[index] = builtNumber
-		}
-	}
-	slices.Sort(numbers)
-	return slices.Compact(numbers)
-}
-
-func (boundTexts) ident(names [][]string) ([]string, bool) {
-	return identifiers(names, func(name string) (string, bool) {
-		if strings.Contains(name, strings.TrimSpace(builtPart)) {
-			return `"` + builtName + `"`, true
-		}
-		return sanitized(name), true
-	})
 }
 
 func productOf(segments [][]string, join func(text, each string) string) ([]string, bool) {
@@ -571,11 +567,8 @@ func (r *renderer[T]) render(at *renderFrame, text program.Text) T {
 		return r.decl(text.Name)
 	case program.TextCall:
 		callee := r.code.funcs[text.Name]
-		switch {
-		case callee == nil:
-			return r.unknown("a call of " + text.Name + ", whose result the census holds no text of")
-		case at.depth > 32:
-			return r.unknown("a call of " + callee.Name + " nested deeper than the census follows")
+		if callee == nil || at.depth > 32 {
+			return r.read.part()
 		}
 		entered := &renderFrame{fn: callee, args: text.Of, caller: at, depth: at.depth + 1}
 		var texts T
@@ -603,38 +596,6 @@ func (r *renderer[T]) render(at *renderFrame, text program.Text) T {
 		return r.field(text.Name)
 	case program.TextElem:
 		return r.element(text.Name)
-	case program.TextNumber:
-		if len(text.Of) != 1 {
-			return r.unknown("a number of no one value in " + at.fn.Name)
-		}
-		data := r.data
-		r.data = nil
-		number := r.render(at, text.Of[0])
-		r.data = data
-		return r.read.number(number, text.Value)
-	case program.TextIdent:
-		data := r.data
-		r.data = nil
-		names := make([]T, 0, len(text.Of))
-		for _, each := range text.Of {
-			names = append(names, r.render(at, each))
-		}
-		r.data = data
-		identifier, ok := r.read.ident(names)
-		if !ok {
-			r.more = true
-			return r.read.part()
-		}
-		return identifier
-	case program.TextCycle:
-		return r.unknown("the local " + text.Name + ", which its own value reads, in " + at.fn.Name)
-	}
-	return r.unknown(text.Name + " in " + at.fn.Name)
-}
-
-func (r *renderer[T]) unknown(reason string) T {
-	if r.data != nil {
-		r.data[reason] = true
 	}
 	return r.read.part()
 }
@@ -664,12 +625,7 @@ func (r *renderer[T]) decl(name string) T {
 	}
 	declared := r.code.decls[name]
 	key := "decl " + name
-	switch {
-	case declared == nil:
-		return r.unknown("the declaration " + name + ", which the census holds no summary of")
-	case declared.Var && r.code.assigned[name]:
-		return r.unknown("the package-level variable " + name + ", which a function of the module assigns")
-	case r.active[key]:
+	if declared == nil || declared.Var && r.code.assigned[name] || r.active[key] {
 		return r.read.part()
 	}
 	r.active[key] = true
@@ -682,7 +638,7 @@ func (r *renderer[T]) decl(name string) T {
 func (r *renderer[T]) param(at *renderFrame, index int) T {
 	if at.caller != nil {
 		if index >= len(at.args) {
-			return r.unknown("parameter " + strconv.Itoa(index) + " of " + at.fn.Name + ", which a call spreads")
+			return r.read.part()
 		}
 		return r.render(at.caller, at.args[index])
 	}
@@ -696,11 +652,11 @@ func (r *renderer[T]) param(at *renderFrame, index int) T {
 	r.active[key] = true
 	var texts T
 	if r.code.taken[at.fn.Name] {
-		texts = r.unknown("parameter " + strconv.Itoa(index) + " of " + at.fn.Name + ", a function the module takes as a value, whose calls no hash holds")
+		texts = r.read.part()
 	}
 	for _, each := range r.code.callers[at.fn.Name] {
 		if index >= len(each.call.Of) {
-			texts = r.union(texts, r.unknown("parameter "+strconv.Itoa(index)+" of "+at.fn.Name+", which a call of "+each.caller.Name+" spreads"))
+			texts = r.union(texts, r.read.part())
 			continue
 		}
 		texts = r.union(texts, r.render(&renderFrame{fn: each.caller}, each.call.Of[index]))
@@ -739,13 +695,9 @@ func (r *renderer[T]) pure(at *renderFrame, text program.Text) T {
 		}
 		return texts
 	case text.Name == "strconv.Itoa" && len(text.Of) == 1:
-		data := r.data
-		r.data = nil
-		number := r.render(at, text.Of[0])
-		r.data = data
-		return r.read.number(number, 10)
+		return r.render(at, text.Of[0])
 	}
-	return r.unknown("the call " + text.Name + " in " + at.fn.Name)
+	return r.read.part()
 }
 
 func (r *renderer[T]) sprintf(at *renderFrame, format string, arguments []program.Text) T {
@@ -761,13 +713,13 @@ func (r *renderer[T]) sprintf(at *renderFrame, format string, arguments []progra
 		case verb == '%' && argument < 0:
 			segments = append(segments, r.read.of("%"))
 		case argument < 0 || argument >= len(arguments):
-			segments = append(segments, r.unknown("a verb of fmt.Sprintf with no argument in "+at.fn.Name))
+			segments = append(segments, r.read.part())
 		case verb == 's' || verb == 'v' || verb == 'd':
 			segments = append(segments, r.render(at, arguments[argument]))
-		case verb == 'q' && arguments[argument].Kind != program.TextNumber:
+		case verb == 'q':
 			segments = append(segments, r.read.quote(r.render(at, arguments[argument])))
 		default:
-			segments = append(segments, r.unknown("a verb of fmt.Sprintf the census does not write in "+at.fn.Name))
+			segments = append(segments, r.read.part())
 		}
 	}
 	segments = append(segments, r.read.of(format[start:]))
@@ -778,14 +730,14 @@ func (r *renderer[T]) field(name string) T {
 	literals := r.code.fields[name]
 	switch {
 	case r.code.stored[name]:
-		return r.unknown("the field " + name + ", which a function of the module stores into")
+		return r.read.part()
 	case len(literals) == 0:
 		return r.read.of("")
 	}
 	var texts T
 	for _, literal := range literals {
 		if !literal.Constant {
-			return r.unknown("the field " + name + ", which a composite literal of the module sets to a value built at run time")
+			return r.read.part()
 		}
 		texts = r.union(texts, r.read.of(literal.Text))
 	}
@@ -795,7 +747,7 @@ func (r *renderer[T]) field(name string) T {
 func (r *renderer[T]) element(name string) T {
 	declared := r.code.maps[name]
 	if declared == nil || !declared.Constant || r.code.mapWrites[name] {
-		return r.unknown("an element of the map " + name + ", which the census cannot hold to constants")
+		return r.read.part()
 	}
 	return r.union(r.read.of(""), r.read.of(declared.Values...))
 }

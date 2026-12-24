@@ -35,7 +35,14 @@ func TestTheMigrationsPutTogetherTheirDynamicSQLAndReportWhatTheyCannot(t *testi
 		{"an execute of a format whose %s takes a variable of another type", `do $$ declare h text; begin execute format('select %s', h); end $$;`, cannot},
 		{"an execute of a format whose integer variable a nested block declares again",
 			`do $$ declare h integer; begin declare h text; begin execute format('select %s', h); end; end $$;`, cannot},
-		{"an execute of a format of %I", `do $$ begin execute format('alter table %I add column c int', 't'); end $$;`, cannot},
+		{"an execute of a format whose %I takes a literal", `do $$ begin execute format('alter table %I add column c int', 't'); end $$;`, ""},
+		{"an execute of a format whose %I and %L take calls and keywords",
+			"do $$\nbegin\n\texecute format('alter role %I in database %I set statement_timeout = %L', current_user, current_database(), '30s');\nend\n$$;", ""},
+		{"an execute of a format whose %I takes a call where the census reads the object", `do $$ begin execute format('alter table %I add column c int', current_user); end $$;`,
+			cannot},
+		{"an execute of a format whose %I takes a call for the table a statement writes", `do $$ begin execute format('delete from %I', current_user); end $$;`,
+			cannot},
+		{"an execute of a format whose %s takes a call", `do $$ begin execute format('select %s', now()); end $$;`, cannot},
 		{"a function's execute of its parameter", `create function run(q text) returns void language plpgsql as $$ begin execute q; end $$;`, cannot},
 		{"an execute whose SQL the scanner does not read", `do $$ begin execute 'select ''x'; end $$;`, "holds an execute whose SQL Postgres's scanner does not read"},
 		{"a do block in another language", `do language plpython3u $$ plpy.execute('select 1') $$;`, "holds a do block in the language plpython3u"},
@@ -290,7 +297,8 @@ func dynamicFault(text string, tokens []*pg_query.ScanToken, depth int) string {
 			sql, why := executeText(text, tokens, index+1, integerVariables(text, tokens))
 			if why != "" {
 				return "holds an execute whose SQL the census cannot put together, since " + why + ": join it with || from string literals and calls of format " +
-					"whose text is a literal and whose every %s takes a literal or an integer variable the body declares once, or run it as a statement of its own"
+					"whose text is a literal, whose every %s takes a literal or an integer variable the body declares once, and whose %I and %L take a value " +
+					"read at run time only in a statement whose objects the census does not read by their names, or run it as a statement of its own"
 			}
 			scanned, err := pgquery.Scan(sql)
 			if err != nil {
@@ -698,16 +706,17 @@ func executeText(text string, tokens []*pg_query.ScanToken, from int, integers m
 		return strconv.Quote(text[tokens[at].GetStart():tokens[at].GetEnd()])
 	}
 	var parts []string
+	runtime := false
 	for at := from; ; at++ {
 		switch {
 		case at < len(tokens) && tokens[at].GetToken() == pg_query.Token_SCONST:
 			parts = append(parts, literalText(text[tokens[at].GetStart():tokens[at].GetEnd()]))
 		case at+1 < len(tokens) && tokens[at].GetToken() == pg_query.Token_FORMAT && tokens[at+1].GetToken() == pg_query.Token_ASCII_40:
-			formatted, closing, why := formatText(text, tokens, at+1, integers)
+			formatted, closing, read, why := formatText(text, tokens, at+1, integers)
 			if why != "" {
 				return "", why
 			}
-			parts, at = append(parts, formatted), closing
+			parts, at, runtime = append(parts, formatted), closing, runtime || read
 		default:
 			return "", "its argument holds " + word(at) + ", which is neither a string literal nor a call of format"
 		}
@@ -717,30 +726,69 @@ func executeText(text string, tokens []*pg_query.ScanToken, from int, integers m
 			at = next
 		case next >= len(tokens) || slices.Contains([]pg_query.Token{pg_query.Token_ASCII_59, pg_query.Token_INTO, pg_query.Token_USING}, tokens[next].GetToken()) ||
 			foldedName(text, tokens[next]) == "loop":
-			return strings.Join(parts, ""), ""
+			sql = strings.Join(parts, "")
+			if runtime && namesWhatTheCensusReads(sql) {
+				return "", "a call of format in it puts a value it reads at run time into a %I or a %L of a statement whose objects the census reads by their names"
+			}
+			return sql, ""
 		default:
 			return "", "its argument holds " + word(next) + " after a string literal or a call of format, which only || joins"
 		}
 	}
 }
 
-func formatText(text string, tokens []*pg_query.ScanToken, open int, integers map[string]bool) (formatted string, closing int, why string) {
+const (
+	runtimeLiteral = "'census_run_time_value'"
+	runtimeName    = "census_run_time_name"
+)
+
+func namesWhatTheCensusReads(sql string) bool {
+	relations := relationsOf(sql)
+	if !relations.parsed || slices.Contains(relations.writes, runtimeName) || slices.Contains(relations.reads, runtimeName) {
+		return true
+	}
+	tree, err := pgquery.Parse(sql)
+	if err != nil {
+		return true
+	}
+	return slices.ContainsFunc(tree.GetStmts(), func(raw *pg_query.RawStmt) bool {
+		switch raw.GetStmt().GetNode().(type) {
+		case *pg_query.Node_CreateTrigStmt, *pg_query.Node_RuleStmt, *pg_query.Node_CreateStmt, *pg_query.Node_CreateForeignTableStmt,
+			*pg_query.Node_AlterTableStmt, *pg_query.Node_DropStmt, *pg_query.Node_RenameStmt, *pg_query.Node_DoStmt, *pg_query.Node_CreateFunctionStmt,
+			*pg_query.Node_AlterObjectSchemaStmt, *pg_query.Node_ViewStmt:
+			return true
+		}
+		return false
+	})
+}
+
+func formatText(text string, tokens []*pg_query.ScanToken, open int, integers map[string]bool) (formatted string, closing int, runtime bool, why string) {
 	closing = matchingParenthesis(tokens, open)
 	if closing >= len(tokens) {
-		return "", closing, "a call of format in it has no closing parenthesis"
+		return "", closing, false, "a call of format in it has no closing parenthesis"
 	}
-	var arguments []*pg_query.ScanToken
+	var arguments [][]*pg_query.ScanToken
+	start, depth := open+1, 0
 	for at := open + 1; at < closing; at++ {
-		if (at-open)%2 == 1 {
-			arguments = append(arguments, tokens[at])
-		} else if tokens[at].GetToken() != pg_query.Token_ASCII_44 {
-			return "", closing, "a call of format in it takes an argument of more than one token"
+		switch tokens[at].GetToken() {
+		case pg_query.Token_ASCII_40, pg_query.Token_ASCII_91:
+			depth++
+		case pg_query.Token_ASCII_41, pg_query.Token_ASCII_93:
+			depth--
+		case pg_query.Token_ASCII_44:
+			if depth == 0 {
+				arguments, start = append(arguments, tokens[start:at]), at+1
+			}
 		}
 	}
-	if len(arguments) == 0 || arguments[0].GetToken() != pg_query.Token_SCONST {
-		return "", closing, "a call of format in it has no string literal for its text"
+	arguments = append(arguments, tokens[start:closing])
+	if slices.ContainsFunc(arguments, func(argument []*pg_query.ScanToken) bool { return len(argument) == 0 }) {
+		return "", closing, false, "a call of format in it has an argument with no token"
 	}
-	format := literalText(text[arguments[0].GetStart():arguments[0].GetEnd()])
+	if len(arguments[0]) != 1 || arguments[0][0].GetToken() != pg_query.Token_SCONST {
+		return "", closing, false, "a call of format in it has no string literal for its text"
+	}
+	format := literalText(text[arguments[0][0].GetStart():arguments[0][0].GetEnd()])
 	var out strings.Builder
 	next := 1
 	for at := 0; at < len(format); at++ {
@@ -750,25 +798,48 @@ func formatText(text string, tokens []*pg_query.ScanToken, open int, integers ma
 		}
 		directive := format[at:min(at+2, len(format))]
 		at++
-		switch {
-		case directive == "%%":
+		if directive == "%%" {
 			out.WriteByte('%')
-		case directive != "%s":
-			return "", closing, "a call of format in it has the directive " + strconv.Quote(directive) + ", of which the census reads %% and %s alone"
-		case next >= len(arguments):
-			return "", closing, "a call of format in it has more directives than arguments"
-		case arguments[next].GetToken() == pg_query.Token_SCONST:
-			out.WriteString(literalText(text[arguments[next].GetStart():arguments[next].GetEnd()]))
-			next++
-		case integers[foldedName(text, arguments[next])]:
+			continue
+		}
+		if directive != "%s" && directive != "%I" && directive != "%L" {
+			return "", closing, false, "a call of format in it has the directive " + strconv.Quote(directive) + ", of which the census reads %%, %s, %I and %L alone"
+		}
+		if next >= len(arguments) {
+			return "", closing, false, "a call of format in it has more directives than arguments"
+		}
+		argument := arguments[next]
+		next++
+		literal := len(argument) == 1 && argument[0].GetToken() == pg_query.Token_SCONST
+		value := ""
+		if literal {
+			value = literalText(text[argument[0].GetStart():argument[0].GetEnd()])
+		}
+		switch {
+		case directive == "%s" && literal:
+			out.WriteString(value)
+		case directive == "%s" && len(argument) == 1 && integers[foldedName(text, argument[0])]:
 			out.WriteString(builtPart)
-			next++
-		default:
-			return "", closing, "a call of format in it gives a %s " + strconv.Quote(text[arguments[next].GetStart():arguments[next].GetEnd()]) +
+		case directive == "%s":
+			return "", closing, false, "a call of format in it gives a %s " + strconv.Quote(text[argument[0].GetStart():argument[len(argument)-1].GetEnd()]) +
 				", which is neither a string literal nor an integer variable the body declares once"
+		case directive == "%I" && literal:
+			out.WriteString(quotedIdentifier(value))
+		case directive == "%I":
+			out.WriteString(quotedIdentifier(runtimeName))
+			runtime = true
+		case literal:
+			out.WriteString("'" + strings.ReplaceAll(value, "'", "''") + "'")
+		default:
+			out.WriteString(runtimeLiteral)
+			runtime = true
 		}
 	}
-	return out.String(), closing, ""
+	return out.String(), closing, runtime, ""
+}
+
+func quotedIdentifier(name string) string {
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 }
 
 func integerVariables(text string, tokens []*pg_query.ScanToken) map[string]bool {

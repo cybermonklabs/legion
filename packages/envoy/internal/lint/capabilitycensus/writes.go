@@ -171,6 +171,7 @@ type writesWalk struct {
 	resolved            map[int]bool
 	called              map[SiteKey]bool
 	builtMet            map[SiteKey]bool
+	paramMet            map[string]bool
 	unkept              map[program.Ref][]outsideCall
 	idle                map[program.Ref]bool
 	assignedVars        map[string]bool
@@ -244,6 +245,12 @@ func (c *checker) writes(r *run, table Census, judges map[string]judge) []findin
 		if !w.builtMet[key] {
 			findings = append(findings, c.staleAt(key.Function, checkWrites, "Census.BuiltReads names its statement "+key.Form+" "+strconv.Itoa(key.Ordinal)+
 				", which the walk of the capability route's writes does not meet as a statement whose SQL it cannot read: take the entry off, or point it at the statement it names"))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(table.ParamSent)) {
+		if !w.paramMet[name] {
+			findings = append(findings, c.staleAt(name, checkWrites, "Census.ParamSent names it, and the walk of the capability route's writes does not meet it "+
+				"sending, through a func value it hands on, a statement whose SQL the program summary keeps no text of: take the entry off"))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(table.DocsReads)) {
@@ -323,7 +330,7 @@ func (c *checker) newWritesWalk(r *run, table Census, mode walkMode) *writesWalk
 		reached: map[*node]bool{}, judged: map[*node]bool{}, sites: map[*node][]writeSite{},
 		items: map[string]int{}, resolved: map[int]bool{}, called: map[SiteKey]bool{}, builtMet: map[SiteKey]bool{},
 		gate: newTypeGate[heldCall](r), reach: r.walkFrom(""), uses: map[*node][]writeUse{}, ran: map[string]bool{}, scanned: map[string]sqlRead{},
-		valueMet: map[string]bool{}, handed: map[string]bool{}, forwards: map[*node][]forwardUse{},
+		valueMet: map[string]bool{}, handed: map[string]bool{}, forwards: map[*node][]forwardUse{}, paramMet: map[string]bool{},
 	}
 	if mode != routeWalk && r.layers != nil {
 		maps.Copy(w.gate.converted, r.layers.converted)
