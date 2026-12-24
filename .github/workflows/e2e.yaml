@@ -123,28 +123,14 @@ jobs:
   head-worker-image:
     needs: select
     if: needs.select.outputs.head_worker_image == 'true'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 45 # the build step's 42 and the checkout's 3
-    env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    uses: ./.github/workflows/worker-image.yaml
     permissions:
       contents: read
-      actions: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 3
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-
-      - name: Build this head's worker image
-        timeout-minutes: 42 # the build job of the run it waits on, reused or dispatched: worker-image.yaml's build job allows 30; 12 more for runners
-        env:
-          STEP_TIMEOUT_MINUTES: 42 # this step's timeout-minutes, for gh-read.sh's wait
-          GH_TOKEN: ${{ github.token }}
-          REF: ${{ github.ref_name }}
-          SHA: ${{ github.sha }}
-        run: .github/scripts/dispatch-worker-image.sh
+      packages: write
+      attestations: write
+      id-token: write
+    with:
+      skip_attest: true
 
   # One job per proof. Its limit is the script's own row, measured from that script's header with
   # headroom: child-adoption drives eleven steps of a whole booted daemon through its envelopes

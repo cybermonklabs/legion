@@ -113,7 +113,6 @@
       "!packages/envoy/scripts/fixtures/slack/event_callback.json",
       "!packages/envoy/internal/intake/receiver/testdata/slack/url_verification.json",
       "!packages/envoy-client/test/kind-at-cut/captured/**",
-      "!.github/scripts/testdata/dispatch-worker-image/**",
       "!packages/contracts/fixtures/capability-redaction-plugin-report.json",
       "!packages/daemon/internal/runtime/tmux/testdata/golden/launch-baseline-no-experiment.json",
       "!packages/envoy/going/testdata/filtered-answers.json",

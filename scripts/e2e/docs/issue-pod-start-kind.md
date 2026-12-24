@@ -9,7 +9,7 @@
 bash scripts/e2e/issue-pod-start-kind.sh     # → "issue pod start kind e2e: PASS in <n>s", exit 0
 bash scripts/e2e/issue-pod-start-small-kind.sh     # → "issue pod start small kind e2e: PASS in <n>s", exit 0
 gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-kind     # the first, on a GitHub-hosted runner, at the branch's head
-gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-small-kind     # the second, the same way, only once the first e2e run's head-worker-image job has printed its build run, which this run then finds and waits on
+gh workflow run e2e.yaml --repo cybermonklabs/legion --ref <branch> -f script=issue-pod-start-small-kind
 ```
 
 Where an issue pod of a large repository spends its start, and whether the head is no slower than the base.
@@ -22,7 +22,7 @@ The run has two arms, `base` and then `head`, on the one host, so the ratio comp
 Each arm is a cluster of [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s of its own, `legion-issue-pod-start-<pid>-<arm>`, made and deleted in turn, and deleted on any exit.
 `head` is the checkout's commit, and `base` its merge base with `main`, as git reads it from `main`'s history and the head's, fetched without trees from `origin` ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)).
 Each arm's pods run `ghcr.io/cybermonklabs/legion-worker:sha-<the first 12 hex of its commit>` by digest, and the run fails naming the tag when the registry has none:
-Before the proof starts, `e2e.yaml`'s `head-worker-image` job waits for a `worker-image.yaml` dispatch to publish the head's image.
+Before the proof starts, `e2e.yaml`'s `head-worker-image` job publishes or keeps the image of that run's commit.
 Production builds and pushes a `sha-` tag only for a verified main source.
 If the base has no image, run `gh workflow run worker-image.yaml --repo cybermonklabs/legion --ref <a branch at the base>`.
 Both arms run this checkout's script and driver, which build the same pod for both images, since the pod template, the init container's flags and its environment are the same at both commits.

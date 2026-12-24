@@ -348,10 +348,6 @@
       "uncached_seconds": 4.9,
       "uncached_runs": ["50592398535"]
     },
-    "//.github/scripts:dispatch_worker_image_test": {
-      "uncached_seconds": 74.4,
-      "uncached_runs": ["50592398535", "50601219288"]
-    },
     "//.github/scripts:edited_migrations_base_test": {
       "uncached_seconds": 14.7,
       "uncached_runs": ["50592398535"]

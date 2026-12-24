@@ -1,8 +1,6 @@
 name: Worker Image
 # A dispatch's request_id, which `legion gh` sends and finds this run by after a lost answer
-# (docs/deployment.md); a run of any other start keeps GitHub's own title. A dispatch with
-# `publish: false` is titled `Worker Image probe`, which dispatch-worker-image.sh reads to leave it
-# out.
+# (docs/deployment.md); a run of any other start keeps GitHub's own title.
 run-name: ${{ inputs.publish == false && format('{0} probe{1}', github.workflow, inputs.request_id && format(' · {0}', inputs.request_id) || '') || (inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '') }}
 
 on:
@@ -33,7 +31,7 @@ on:
         required: false
         default: ""
       skip_attest:
-        description: Attest nothing in this call (release.yaml's build-only call, and its attest-only call when the plugin pair did not publish or the build call kept an image)
+        description: Attest nothing in this call (an E2E image build, a release build-only call, or a release attest-only call when the plugin pair did not publish or the build call kept an image)
         type: boolean
         required: false
         default: false
@@ -97,6 +95,7 @@ jobs:
     concurrency:
       group: ${{ inputs.publish && format('worker-image-{0}', inputs.release_sha || github.sha) || format('worker-image-probe-{0}', github.run_id) }}
       cancel-in-progress: false
+      queue: max
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BUILT_SHA: ${{ inputs.release_sha || github.sha }}
@@ -113,6 +112,14 @@ jobs:
           ref: ${{ env.BUILT_SHA }}
           # This job never pushes with git.
           persist-credentials: false
+
+      - name: Verify worker image checkout
+        run: |
+          actual=$(git rev-parse HEAD)
+          if [ "$actual" != "$BUILT_SHA" ]; then
+            echo "::error::Worker image checkout is $actual, expected $BUILT_SHA."
+            exit 1
+          fi
 
       - name: Derive the image repository
         # The id is BUILD_PLUMBING_STEPS's key in

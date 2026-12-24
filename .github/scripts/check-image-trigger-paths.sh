@@ -1148,6 +1148,8 @@ def triggers_for(workflow: Path, selected_call=None) -> list[tuple[str, str, lis
             (f"{caller} {label}", event, [caller_filter], caller)
             for event, label, caller_filter in event_filters(caller, caller_document)
         ]
+        if not base:
+            continue
         found += [
             (f"{label} (jobs.{job_name})", *rest)
             for label, *rest in apply_gates(base, inherited_gates(caller, job_name))

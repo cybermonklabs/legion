@@ -16,7 +16,7 @@ The full proof also needs `docker`, `kubectl`, `zstd`, `sha512sum` and a tar tha
 The checkout's `HEAD` must be on `cybermonklabs/legion`.
 The script installs kind and uses the pinned node image as `shared-clone-kind.sh` does.
 All live arms use the same checkout driver, configuration, two-pod inputs, and head worker image by digest, unless `LEGION_E2E_IMAGE` names another image by digest.
-The hosted proof is `dispatch_only` because the image is built for the branch's head: before the proof starts, e2e.yaml's `head-worker-image` job waits on a `worker-image.yaml` run dispatched on the branch at that head (dispatching one when none is queued, running or succeeded), which publishes the head's image.
+The hosted proof runs only on dispatch, after `e2e.yaml`'s `head-worker-image` job publishes or keeps the image of that run's commit.
 
 ## Sources and arm expectations
 

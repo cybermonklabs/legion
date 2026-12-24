@@ -5,7 +5,7 @@ Its layer cache is the GitHub Actions cache under the image's own scope (`cache-
 Only a build on `main` writes it, only the final image's layers (`cache-to: type=gha,mode=min,scope=worker-image,ignore-error=true`);
 a merge group's or a branch's build reads what main wrote and writes none, and GitHub never lets a `main` run restore a branch's entries, so no build off `main` can put a layer into the attested release build (`.github/workflows/worker-image.yaml`, step "Build and push").
 The image is pushed with the workflow's own `GITHUB_TOKEN`: no third-party builder, no project variable, no extra credential.
-It runs in two ways:
+It runs in three ways:
 
 1. `release.yaml` builds the worker image only after verifying its main source, linking the plugin pair `legion_build` decides.
    When the build returns a digest, `release.yaml` calls the workflow again after `publish` to attest without building.
@@ -13,9 +13,11 @@ It runs in two ways:
 2. `gh workflow run worker-image.yaml --ref <ref>` builds that ref's head, pushes its `sha-` tag
    and attests it when no tag exists, or keeps the image an existing tag names and attests nothing, including on `main`.
 
-`e2e.yaml`'s `head-worker-image` job makes that dispatch on the e2e run's branch before each kind proof that reads its own head's image.
-Builds of one commit share one concurrency group, and no run cancels a build that has started.
-The [worker image's build group](../../.github/workflows/worker-image.yaml) keeps pending builds of one commit separate from the production release queue.
+3. `e2e.yaml` calls the workflow before a proof that needs a worker image from the proof run's commit, even if the dispatch branch has since moved.
+   The call publishes or keeps the commit's `sha-` tag without attesting it.
+
+Publishing builds of one commit run one at a time without replacing earlier queued builds, up to [GitHub's limit of 100 waiting builds](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency#example-queueing-multiple-pending-runs).
+This queue is separate from the production release queue.
 `ci.yaml` does not build the worker image.
 The `Worker Image` workflow runs the Dockerfile's probes.
 To check a branch without publishing an image, run `gh workflow run worker-image.yaml --ref <branch> -f publish=false`.

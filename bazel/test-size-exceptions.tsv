@@ -91,7 +91,6 @@
 //.github/scripts:dispatch_browser_samples_test	medium	moderate	-
 //.github/scripts:dispatch_e2e_prepare_test	medium	moderate	-
 //.github/scripts:dispatch_modules_mode_test	medium	moderate	-
-//.github/scripts:dispatch_worker_image_test	medium	moderate	-
 //.github/scripts:edited_migrations_base_test	medium	moderate	-
 //.github/scripts:fetch_ci_tool_test	medium	moderate	-
 //.github/scripts:fetch_main_history_test	medium	moderate	-
