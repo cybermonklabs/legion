@@ -7,7 +7,7 @@ import type { NativeConfigLayer, NativeHook } from "./codex-cli"
 import { messageIdsOf } from "./codex-message-id"
 import { processStarted } from "./codex-process-reads"
 import {
-  codexArguments,
+  codexCommandWord,
   codexExecutable,
   codexHome,
   codexProcessId,
@@ -52,7 +52,7 @@ export function claimantAlive(claim: NativeClaimant): boolean {
 }
 
 function nativeHost(pid: number): NativeClaimant | undefined {
-  const executable = codexExecutable(pid) ?? codexArguments(pid)?.[0]
+  const executable = codexExecutable(pid) ?? codexCommandWord(pid)
   const started = processStarted(pid)
   if (executable === undefined || basename(executable) !== "codex" || started === undefined)
     return undefined
