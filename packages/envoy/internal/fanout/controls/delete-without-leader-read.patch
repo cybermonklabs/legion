@@ -6,16 +6,16 @@ It must fail TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects, a fence-ve
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -575,6 +575,12 @@ func (o *Owner) refreshStores(ctx context.Context) error {
+@@ -601,6 +601,12 @@ func (o *Owner) refreshStores(ctx context.Context) error {
  		if fence.f.Subject == "" {
  			continue
  		}
 +		// Control delete-without-leader-read: the refresh deletes the mailbox-fence version at the
 +		// sequence the owner recorded, by that sequence alone, with no read at the stream's leader
 +		// first.
-+		if fence.seq == &record.MailboxFenceSeq {
-+			_ = deleteBySequence(ctx, o.h.js, fence.f.Stream, *fence.seq)
++		if fence.f.Subject == mailboxFenceOf(o.cfg.Partition).Subject {
++			_ = deleteBySequence(ctx, o.h.js, fence.f.Stream, o.record.MailboxFenceSeq)
 +		}
- 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: record.Phase}
+ 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: o.record.Phase}
  		seq, replaced, err := o.installLocked(ctx, fence.f, version, &deletes)
  		switch {
