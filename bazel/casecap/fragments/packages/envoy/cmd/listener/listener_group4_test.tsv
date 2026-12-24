@@ -9,7 +9,6 @@
 ["TestAFirstExpiredSweepCopiesTheLastForwardWithoutReadingPastIt"]	270
 ["TestAFixedModeReconnectCreatesNoDurableUntilItReadsTheMarker"]	270
 ["TestAFreshSessionKeyHoldingAStreamInfoAnswerIsRefusedForThatSessionAlone"]	270
-["TestAFullCILaneDropsItsOldestMessageAndKeepsOneCopyOfADelivery"]	270
 ["TestAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate"]	270
 ["TestAHandoverEndsAtAWalkTheGrantRefusesWhileItsHolderReadFailed"]	270
 ["TestAHandoverOfAClaimedRoleRetriesAHolderResolutionThatFailed"]	270
