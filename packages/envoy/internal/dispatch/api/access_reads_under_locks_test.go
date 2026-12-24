@@ -484,6 +484,43 @@ func TestARebuildIsRefusedWhenItsDocumentIsDeletedBetweenItsTwoReads(t *testing.
 	}
 }
 
+// A parent approval: the child's parent is read in the approval's transaction before any lock
+// (lockParentApprover), and again under both issues' owner locks (store.LockOwnersAndRead), which
+// a PATCH of the child's parent takes too (writeIssue), so a child moved under another issue while
+// the approval waited refuses its former parent's architect.
+func TestAParentApprovalIsRefusedWhenItsChildIsReparentedBetweenItsTwoReads(t *testing.T) {
+	t.Parallel()
+	f := newParentApprovalFixture(t)
+	child := f.child(t, f.parentRequirementRef())
+	verification := f.verification(t, child.Key, f.check("new-check", parentApprovalReadCheck))
+	newParent := asOfIssue(t, f.rig.handler, map[string]any{"project": brokerTestProject, "title": "Report the archive location"})
+	before := len(issueEvents(t, f.rig.handler, child.Key))
+
+	hold := lockstep.HoldOwner(t, f.rig.database, &lockstep.Hold{Name: child.Key + "'s owner lock"}, store.IssueOwner(child.Key))
+	answered, backend := sendAlone(t, f.rig.deps, f.caller.presenting(t, http.MethodPost, "/api/v2/issues/"+child.Key+"/parent-approvals",
+		parentApprovalOwnerToken, map[string]any{
+			"spec_version": 1, "verification_version": 1,
+			"divides": map[string]string{"read-title": f.parentRequirementRef()},
+		}))
+	requireQueuedBehind(t, hold, backend, answered, "the parent approval of "+child.Key)
+	if _, err := hold.Tx.Exec(context.Background(), `update issues set parent_key = $2 where key = $1`, child.Key, newParent.Key); err != nil {
+		t.Fatalf("move %s under %s: %v", child.Key, newParent.Key, err)
+	}
+	if err := hold.Tx.Commit(context.Background()); err != nil {
+		t.Fatalf("commit %s's new parent: %v", child.Key, err)
+	}
+	requireRefusedAs(t, "a parent approval whose child moved under another issue under its owner lock",
+		awaitAnswer(t, answered, "the parent approval of "+child.Key), http.StatusForbidden, "PARENT_APPROVER_REQUIRED")
+	for _, artifactID := range []string{child.PrimaryArtifactID, verification.Artifact.ID} {
+		if reviews := listReviews(t, f.rig.handler, artifactID); len(reviews) != 0 {
+			t.Errorf("the refused approval left reviews of %s: %+v", artifactID, reviews)
+		}
+	}
+	if after := len(issueEvents(t, f.rig.handler, child.Key)); after != before {
+		t.Errorf("the refused approval changed %s's event count from %d to %d", child.Key, before, after)
+	}
+}
+
 // A write of a project's access, PUT /api/v2/projects/{key}/access or the PUT or DELETE of a person
 // on its list: whether its caller may make it is decided on the project's owner as read on the
 // pool (projectAccessWriter), and again on the owner read under the project's owner lock

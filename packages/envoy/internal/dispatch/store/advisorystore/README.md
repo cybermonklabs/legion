@@ -172,6 +172,9 @@ The test changes the fact while the write waits for its lock, and sees the write
 - A status change reads the project of the issue that its address names at admission (`withinProjectScope`).
   It reads that project again under the issue's owner lock (`issueProject` in `planStatusChangeUnderLocks`).
 
+- A parent approval, `POST /api/v2/issues/{key}/parent-approvals`, reads the child's parent in its transaction before any lock (`lockParentApprover` in `recordParentApproval`).
+  Under both issues' owner locks it reads again whether the child still has that parent, the parent architect's claim and the credential's coverage of the parent's project, and decides on that second read (`store.LockOwnersAndRead`).
+
 - A write of a project's access, `PUT /api/v2/projects/{key}/access` and the `PUT` and `DELETE` of `/api/v2/projects/{key}/access/persons/{email}`, reads the project's owner on the pool and decides on it whether the caller may change the project's access (`access.ReadOwner` in `projectAccessWriter`, `mayChangeAccess`).
   It reads the owner again in its transaction once it holds the project's owner lock (`access.LockForAccessWrite` in `writeProjectAccess`), and decides again on that read; a change of owner takes the same lock (`access.SetOwner`).
   Both decisions read the caller's member kind once, at admission (`callerViewer`, the request's viewer).
@@ -200,6 +203,9 @@ These writes read an access fact before their locks and stand on that read, each
   Neither right depends on the project's visibility, so no change of it between the admission and the project's owner lock changes the answer.
 
 - The agent-token mint and its PATCH (`createAgentToken`, `updateAgentTokenScopes`) read the caller token's scopes at authentication, which is the request's admission.
+
+- A push subscription, `POST /api/v2/me/push-subscriptions`, reads the caller's session generation on the pool and checks that the cookie's session is current (`CurrentSessionGeneration`), which is the cookie's authentication, before `pushstore.Put` stores the subscription with that generation and reads nothing again.
+  Each send reads the recipient's generation again, `for share`, and deletes a subscription whose stored generation is lower (`sendOne` in `push/deliveries.go`), so a subscription stored for a session that ended while the write waited never gets a send.
 
 - A change of a member's kind, `PUT /api/v2/members/{email}` (`putMember`), reads on the pool whether its caller is an administrator who is a full member (`requireAdmin`), before `access.SetMemberKind` takes its locks, and never reads it again.
   The route refuses the kind restricted (409 `RESTRICTED_MEMBER_UNAVAILABLE`), and it is the one server write of a member's kind, so no write makes the caller restricted while the change waits: the fact can only widen.
