@@ -112,8 +112,12 @@ func (w *actWorld) head() rolelease.HeadRead {
 	return rolelease.HeadRead{Head: head, Revision: entry.Revision, Found: true}
 }
 
+func (w *actWorld) read(d actDecisions) (rolelease.RoleRecord, error) {
+	return d.read(context.Background(), w.b, w.gen, w.role)
+}
+
 func (w *actWorld) record(d actDecisions) rolelease.RoleRecord {
-	record, err := d.read(context.Background(), w.b, w.gen, w.role)
+	record, err := w.read(d)
 	if err != nil {
 		w.t.Fatalf("read %s: %v", w.leaseKey(), err)
 	}
@@ -128,15 +132,15 @@ func (w *actWorld) apply(batch *rolelease.Batch) error {
 	return err
 }
 
-func (w *actWorld) prepareRequest(d actDecisions, id string, mover rolelease.Mover) rolelease.PrepareRequest {
-	return rolelease.PrepareRequest{
-		Generation: w.gen, RecoveryID: rolelease.BootstrapRecoveryID, Role: w.role, ActivationID: id, Mover: mover, At: time.Now(),
-		AccountsMoved: movedRead(w.t), Lease: w.record(d), Head: w.head(),
-	}
-}
-
 func (w *actWorld) prepare(d actDecisions, id string, mover rolelease.Mover) error {
-	decided, err := d.prepare(w.b, w.prepareRequest(d, id, mover))
+	lease, err := w.read(d)
+	if err != nil {
+		return err
+	}
+	decided, err := d.prepare(w.b, rolelease.PrepareRequest{
+		Generation: w.gen, RecoveryID: rolelease.BootstrapRecoveryID, Role: w.role, ActivationID: id, Mover: mover, At: time.Now(),
+		AccountsMoved: movedRead(w.t), Lease: lease, Head: w.head(),
+	})
 	if err != nil {
 		return err
 	}
@@ -491,9 +495,52 @@ func TestActivationCommitAndAbortHaveOneWinner(t *testing.T) {
 			}
 			return nil
 		}},
+		{"crash-after-each-write", func(d actDecisions) error {
+			var errs []error
+			w := newActWorld(t, nil, recRole)
+			if err := w.prepare(d, recActivation, rolelease.MoverOperator); err != nil {
+				return err
+			}
+			w.b.LoseNextAnswer()
+			if err := w.quiesce(d, recActivation, drainEvidence()); !errors.Is(err, rolelease.ErrAnswerLost) {
+				return fmt.Errorf("the quiesce whose answer was lost answers %v", err)
+			}
+			quiesced := w.record(d)
+			retry, err := d.quiesce(rolelease.QuiesceRequest{Lease: quiesced, ActivationID: recActivation, At: time.Now(), Evidence: drainEvidence()})
+			errs = append(errs, s3Expect(quiesced.State == rolelease.RecordQuiesced && err == nil && retry == nil,
+				"after the quiesce's lost answer the role reads %s and the restarted quiesce decides %v, %v; want quiesced and no write", quiesced.State, retry, err))
+			w.b.LoseNextAnswer()
+			if err := w.commit(d, recActivation, rolelease.MoverOperator); !errors.Is(err, rolelease.ErrAnswerLost) {
+				return fmt.Errorf("the commit whose answer was lost answers %v", err)
+			}
+			committed := w.record(d)
+			_, recommit := d.commit(w.b, w.commitRequest(d, recActivation, rolelease.MoverOperator))
+			aborted := w.abort(d, recActivation)
+			after := w.record(d)
+			errs = append(errs, s3Expect(committed.State == rolelease.RecordActive && recommit != nil && aborted != nil && after.State == rolelease.RecordActive && after.Lease.Active.Pair == committed.Lease.Active.Pair,
+				"after the commit's lost answer the role reads %s; the restarted commit answers %v, the abort %v, and the role then reads %s; want Active kept, no second commit and no abort", committed.State, recommit, aborted, after.State))
+			v := newActWorld(t, nil, recRole)
+			if err := v.move(d, recActivation, rolelease.MoverOperator, drainEvidence()); err != nil {
+				return err
+			}
+			v.b.LoseNextAnswer()
+			if err := v.abort(d, recActivation); !errors.Is(err, rolelease.ErrAnswerLost) {
+				return fmt.Errorf("the abort whose answer was lost answers %v", err)
+			}
+			gone, head := v.record(d), v.head()
+			last := v.b.LastSequence()
+			again := v.abort(d, recActivation)
+			errs = append(errs,
+				s3Expect(gone.State == rolelease.RecordAbsent && head.Found && head.Head.Closed == "" && again == nil && v.b.LastSequence() == last,
+					"after the abort's lost answer the role reads %s with head %+v, and the restarted abort answers %v; want no lease, an open head and no write", gone.State, head.Head, again),
+				v.prepare(d, actID(7), rolelease.MoverFirstUse),
+			)
+			return errors.Join(errs...)
+		}},
 	}
 	faults := []recFault[actDecisions]{
 		{"commit-and-abort-both-win", "one-winner", bothWin},
+		{"abort-a-commit-whose-answer-was-lost", "crash-after-each-write", bothWin},
 	}
 	recRunRows(t, realActivation, rows, faults)
 }
@@ -698,7 +745,7 @@ func TestFirstUseActivationUsesTheOperatorsConditions(t *testing.T) {
 			for i, a := range attempts {
 				wg.Go(func() {
 					err := w.prepare(d, a.id, a.mover)
-					if errors.Is(err, rolelease.ErrConditionFailed) {
+					if errors.Is(err, rolelease.ErrConditionFailed) || errors.Is(err, rolelease.ErrAbsenceUnconfirmed) {
 						sequence := w.b.LastSequence()
 						err = w.prepare(d, a.id, a.mover)
 						if w.b.LastSequence() != sequence {

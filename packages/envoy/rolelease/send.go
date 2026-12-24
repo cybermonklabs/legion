@@ -392,6 +392,72 @@ func EndRecord(key string, read Entry, now time.Time) (SendRecord, Batch, error)
 	return record, batch, err
 }
 
+// AnswerWindow is how long a SEND admission record keeps its first answer for a same-id retry, from
+// its creation time. No purge removes a record before it ends.
+const AnswerWindow = 72 * time.Hour
+
+// PurgeSendRecord is the purge of a SEND admission record at key, read at read: the delete of the
+// record at its revision with the delete of its index key as index reads it (nil where the key
+// holds no value), in one atomic batch. It purges only a settled, refused or ended record at or past
+// AnswerWindow of its creation time, with no wake pending and no pending decision of its project in
+// lease, the leader read of the record's role's lease in the record's generation, naming its
+// publication. A CONTROL record, an open, stored or uncertain record and an index key that names
+// another record refuse, so the purge removes no CONTROL barrier, no CONTROL replay state and no
+// recipient evidence.
+func PurgeSendRecord(key string, read Entry, index *Entry, lease LeaseRead, now time.Time) (Batch, error) {
+	record, err := readAdmission(key, read)
+	if err != nil {
+		return Batch{}, err
+	}
+	if record.Control != nil {
+		return Batch{}, fmt.Errorf("%w: a CONTROL record is never purged", ErrRecordState)
+	}
+	send := record.Send
+	switch {
+	case send.State != SendSettled && send.State != SendRefused && send.State != SendEnded:
+		return Batch{}, fmt.Errorf("%w: the record is %s, not settled, refused or ended", ErrRecordState, send.State)
+	case send.WakePending:
+		return Batch{}, fmt.Errorf("%w: the record's wake is pending", ErrRecordState)
+	case now.Before(send.CreatedAt.Add(AnswerWindow)):
+		return Batch{}, fmt.Errorf("%w: the record keeps its first answer until %s", ErrRecordState, send.CreatedAt.Add(AnswerWindow))
+	}
+	info, err := keyOf(KindAdmission, key)
+	if err != nil {
+		return Batch{}, err
+	}
+	leaseKey, err := LeaseKey(info.Generation, send.Role)
+	if err != nil {
+		return Batch{}, err
+	}
+	if lease.Key != leaseKey {
+		return Batch{}, fmt.Errorf("%w: the lease read is of %s, not %s", ErrInvalidRequest, lease.Key, leaseKey)
+	}
+	held, err := lease.Record()
+	if err != nil {
+		return Batch{}, err
+	}
+	if active := held.Authority(); active != nil {
+		if p := active.Projects[send.Project].Pending; p != nil && (p.Notice != nil && p.Notice.PublicationID == send.PublicationID || p.Refusal != nil && p.Refusal.PublicationID == send.PublicationID) {
+			return Batch{}, fmt.Errorf("%w: project %s's pending decision names %s", ErrRecordState, send.Project, send.PublicationID)
+		}
+	}
+	ops := []KeyOp{DeleteOp(key, read.Revision)}
+	if index != nil && !index.Deleted {
+		if send.Copy == nil {
+			return Batch{}, fmt.Errorf("%w: a record with no copy has no index key %s", ErrInvalidRequest, index.Key)
+		}
+		want, err := IndexWrite(key, *send, *send.Copy)
+		if err != nil {
+			return Batch{}, err
+		}
+		if entry, err := DecodeIndexEntry(index.Key, index.Value); err != nil || index.Key != want.Ops[0].Key || entry.Admission != key {
+			return Batch{}, fmt.Errorf("%w: %s is not the index key of %s", ErrInvalidRequest, index.Key, key)
+		}
+		ops = append(ops, DeleteOp(index.Key, index.Revision))
+	}
+	return NewBatch(LeaseBucket, []WriteKind{WriteAdmissionPurge}, ops...), nil
+}
+
 func copyMessage(record SendRecord) ([]byte, error) {
 	switch {
 	case record.State != SendAccepting:

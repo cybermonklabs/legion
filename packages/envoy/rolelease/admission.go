@@ -67,6 +67,16 @@ type SendingCaller struct {
 	Session  string
 }
 
+// ExecutorIdentity is the identity of the executor that won a CONTROL record's executor-start
+// claim: its verified kind and identity, its session, which a session executor names and a listener
+// leaves empty, and as Process the executor instance id that it states in its start request.
+type ExecutorIdentity struct {
+	Kind     CallerKind
+	Identity string
+	Session  string
+	Process  string
+}
+
 // Outcome is the outcome of a role send's answer. A record holds delivered, stored or refused;
 // unavailable is never recorded.
 type Outcome string
@@ -252,7 +262,10 @@ const (
 
 // ControlRecord is the CONTROL arm of an admission record: the canonical command, its digest, the
 // verified owner and scope, the original attempt id, the dispatch claim, the executor-start claim
-// with its executor connection, the known real result, and the activation id of a move's close.
+// with the verified identity of the executor that won it, the known real result, and the
+// activation id of a move's close. Only a won start claim names an executor. A done record can
+// hold a move's effect-unknown close, since the original executor's late real result still lands
+// over the frozen uncertain state.
 type ControlRecord struct {
 	State        ControlState
 	Command      string
@@ -262,7 +275,7 @@ type ControlRecord struct {
 	Role         string
 	AttemptID    string
 	DispatchedAt time.Time
-	Executor     string
+	StartedBy    *ExecutorIdentity
 	StartedAt    time.Time
 	Result       string
 	ClosedBy     string
@@ -313,6 +326,13 @@ type callerWire struct {
 	Session  *string `json:"session,omitzero"`
 }
 
+type executorWire struct {
+	Kind     *string `json:"kind,omitzero"`
+	Identity *string `json:"identity,omitzero"`
+	Session  *string `json:"session,omitzero"`
+	Process  *string `json:"process,omitzero"`
+}
+
 type holderWire struct {
 	Session *string `json:"session,omitzero"`
 	Process *string `json:"process,omitzero"`
@@ -359,18 +379,18 @@ type actionWire struct {
 }
 
 type controlWire struct {
-	State        *string     `json:"state,omitzero"`
-	Command      *string     `json:"command,omitzero"`
-	Digest       *string     `json:"command_digest,omitzero"`
-	Owner        *callerWire `json:"owner,omitzero"`
-	Scope        *[]string   `json:"scope,omitzero"`
-	Role         *string     `json:"role,omitzero"`
-	AttemptID    *string     `json:"attempt_id,omitzero"`
-	DispatchedAt *string     `json:"dispatched_at,omitzero"`
-	Executor     *string     `json:"executor,omitzero"`
-	StartedAt    *string     `json:"started_at,omitzero"`
-	Result       *string     `json:"result,omitzero"`
-	ClosedBy     *string     `json:"closed_by,omitzero"`
+	State        *string       `json:"state,omitzero"`
+	Command      *string       `json:"command,omitzero"`
+	Digest       *string       `json:"command_digest,omitzero"`
+	Owner        *callerWire   `json:"owner,omitzero"`
+	Scope        *[]string     `json:"scope,omitzero"`
+	Role         *string       `json:"role,omitzero"`
+	AttemptID    *string       `json:"attempt_id,omitzero"`
+	DispatchedAt *string       `json:"dispatched_at,omitzero"`
+	StartedBy    *executorWire `json:"started_by,omitzero"`
+	StartedAt    *string       `json:"started_at,omitzero"`
+	Result       *string       `json:"result,omitzero"`
+	ClosedBy     *string       `json:"closed_by,omitzero"`
 }
 
 // EncodeAdmissionRecord encodes the admission record stored at key. It refuses a record that its
@@ -643,12 +663,10 @@ func controlToWire(r ControlRecord) *controlWire {
 		Scope:     &scope,
 		Role:      new(r.Role),
 		AttemptID: new(r.AttemptID),
+		StartedBy: executorToWire(r.StartedBy),
 	}
 	if !r.DispatchedAt.IsZero() {
 		wire.DispatchedAt = new(formatFixedTime(r.DispatchedAt))
-	}
-	if r.Executor != "" {
-		wire.Executor = new(r.Executor)
 	}
 	if !r.StartedAt.IsZero() {
 		wire.StartedAt = new(formatFixedTime(r.StartedAt))
@@ -679,9 +697,7 @@ func controlFromWire(c *recordCheck, w controlWire) ControlRecord {
 	if w.DispatchedAt != nil {
 		r.DispatchedAt = c.time("dispatched_at", w.DispatchedAt)
 	}
-	if w.Executor != nil {
-		r.Executor = c.text("executor", w.Executor)
-	}
+	r.StartedBy = executorFromWire(c, "started_by", w.StartedBy)
 	if w.StartedAt != nil {
 		r.StartedAt = c.time("started_at", w.StartedAt)
 	}
@@ -708,8 +724,8 @@ func checkControl(c *recordCheck, r ControlRecord) {
 		}
 	}
 	dispatched, started := !r.DispatchedAt.IsZero(), !r.StartedAt.IsZero()
-	if started != (r.Executor != "") {
-		c.fail("the executor-start claim names its executor connection and its time together")
+	if started != (r.StartedBy != nil) {
+		c.fail("the executor-start claim names the executor that won it and its time together, and a record with no won start claim names no executor")
 	}
 	if started && !dispatched {
 		c.fail("an executor-start claim follows the dispatch claim")
@@ -724,7 +740,7 @@ func checkControl(c *recordCheck, r ControlRecord) {
 	case ControlStarted:
 		fits = started && !result && !closed
 	case ControlDone:
-		fits = started && result && !closed
+		fits = started && result
 	case ControlEffectUnknown:
 		fits = started && !result
 	case ControlNeverExecuted:
@@ -770,6 +786,47 @@ func callerFromWire(c *recordCheck, member string, w *callerWire) *SendingCaller
 		c.fail("member %q is missing from a session caller", member+".session")
 	}
 	return caller
+}
+
+func executorToWire(executor *ExecutorIdentity) *executorWire {
+	if executor == nil {
+		return nil
+	}
+	wire := &executorWire{Kind: new(string(executor.Kind)), Identity: new(executor.Identity), Process: new(executor.Process)}
+	if executor.Session != "" {
+		wire.Session = new(executor.Session)
+	}
+	return wire
+}
+
+func executorFromWire(c *recordCheck, member string, w *executorWire) *ExecutorIdentity {
+	if w == nil {
+		return nil
+	}
+	executor := &ExecutorIdentity{
+		Kind:     CallerKind(c.text(member+".kind", w.Kind)),
+		Identity: c.text(member+".identity", w.Identity),
+	}
+	if c.present(member+".process", w.Process != nil) {
+		executor.Process = *w.Process
+	}
+	if w.Session != nil {
+		executor.Session = *w.Session
+		if !native.ValidNativeSessionID(executor.Session) {
+			c.fail("member %q is no session id", member+".session")
+		}
+	}
+	switch {
+	case !slices.Contains([]CallerKind{CallerSession, CallerDispatch, CallerDaemon, CallerOperator, CallerListener}, executor.Kind):
+		c.fail("member %q is %q, no caller kind", member+".kind", executor.Kind)
+	case executor.Kind == CallerSession && executor.Session == "":
+		c.fail("member %q is missing from a session executor", member+".session")
+	case executor.Kind == CallerListener && w.Session != nil:
+		c.fail("member %q is present on a listener executor", member+".session")
+	case executor.Process == "" || !isClientInstanceID(executor.Process):
+		c.fail("member %q is no executor instance id", member+".process")
+	}
+	return executor
 }
 
 func holderToWire(holder *HolderSnapshot) *holderWire {

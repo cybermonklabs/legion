@@ -461,7 +461,7 @@ func s2InputDispositions(impl s2Impl) error {
 			a.Projects[recProject] = state
 			b := a.Projects[s2Bravo]
 			b.Pending = &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: bravo.pub, Sequence: bravo.seq, Reason: s2RefusalKind, Nonce: leaseNonce, Holder: a.Holder.Session, Pair: a.Pair,
+				PublicationID: bravo.pub, StreamID: b.StreamID, Sequence: bravo.seq, Reason: s2RefusalKind, Nonce: leaseNonce, Holder: a.Holder.Session, Pair: a.Pair,
 			}}
 			a.Projects[s2Bravo] = b
 		})

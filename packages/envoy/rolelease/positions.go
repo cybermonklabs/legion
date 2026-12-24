@@ -36,7 +36,7 @@ func (p *PendingSlot) names(seq uint64) bool {
 	case p.Notice != nil:
 		return p.Notice.Sequence == seq
 	case p.Refusal != nil:
-		return p.Refusal.Sequence == seq
+		return p.Refusal.movesTo() == seq
 	}
 	return false
 }

@@ -131,10 +131,11 @@ const (
 	SideRoleService Side = "role_service"
 )
 
-// Active is the lease state that grants holder authority. A vacant lease has no Holder and keeps
-// the count that its release set. SideSeq counts adapter cuts, and AdapterCut is the typed
-// canonical-mailbox barrier of the latest one: present exactly when SideSeq is above 0. The
-// barrier supplies no receipt and no read floor.
+// Active is the lease state that grants holder authority. Its pair's generation is the key's
+// generation: an activation, a claim and a generation copy each write it so. A vacant lease has no
+// Holder and keeps the count that its release set. SideSeq counts adapter cuts, and AdapterCut is
+// the typed canonical-mailbox barrier of the latest one: present exactly when SideSeq is above 0.
+// The barrier supplies no receipt and no read floor.
 type Active struct {
 	Holder             *Holder                 `json:"holder,omitzero"`
 	Pair               Pair                    `json:",embed"`
@@ -269,15 +270,21 @@ type PendingNotice struct {
 }
 
 // PendingRefusal is a recipient refusal installed as the project's pending decision: the refused
-// copy, the recipient's reason, the 128-bit nonce, and the holder session and pair that refused
-// it, which its dead-letter record names after any later holder change or release.
+// copy's publication id, stream identity and sequence, the recipient's reason, the 128-bit nonce,
+// and the holder session and pair that refused it, which its dead-letter record names after any
+// later holder change or release. Evidence, zero when absent, is the current-history lost marker
+// that a recovery stored for a refused copy that vanished beyond the recovered tail; where it is
+// set, the refusal's position move passes the marker's sequence, and the dead-letter record still
+// names the refused copy's stream identity and sequence.
 type PendingRefusal struct {
-	PublicationID string `json:"publication_id"`
-	Sequence      uint64 `json:"sequence"`
-	Reason        string `json:"reason"`
-	Nonce         string `json:"nonce"`
-	Holder        string `json:"holder"`
-	Pair          Pair   `json:",embed"`
+	PublicationID string         `json:"publication_id"`
+	StreamID      string         `json:"stream_id"`
+	Sequence      uint64         `json:"sequence"`
+	Reason        string         `json:"reason"`
+	Nonce         string         `json:"nonce"`
+	Holder        string         `json:"holder"`
+	Pair          Pair           `json:",embed"`
+	Evidence      StreamPosition `json:"evidence,omitzero"`
 }
 
 // RetentionDescriptor covers the exact interval (From, Through] of one stream identity, named by
@@ -440,8 +447,8 @@ func (c leaseCheck) quiesced(q *Quiesced) error {
 }
 
 func (c leaseCheck) active(a *Active) error {
-	if a.Pair.Generation == 0 || a.Pair.Generation > c.lease.Generation {
-		return c.refuse("the holder generation %d is not from 1 to the key's generation %d", a.Pair.Generation, c.lease.Generation)
+	if a.Pair.Generation != c.lease.Generation {
+		return c.refuse("the holder generation %d is not the key's generation %d", a.Pair.Generation, c.lease.Generation)
 	}
 	if err := c.counter("active/holder_epoch", a.Pair.Count); err != nil {
 		return err
@@ -645,6 +652,9 @@ func (c leaseCheck) pending(a *Active, project string, p *PendingSlot) error {
 		if !isRecordText(r.PublicationID) {
 			return c.refuse("project %s's pending refusal has publication id %q", project, r.PublicationID)
 		}
+		if !isStreamID(r.StreamID) {
+			return c.refuse("project %s's pending refusal names stream identity %q, not 32 lowercase hex characters", project, r.StreamID)
+		}
 		if r.Sequence == 0 {
 			return c.refuse("project %s's pending refusal names sequence 0", project)
 		}
@@ -668,6 +678,12 @@ func (c leaseCheck) pending(a *Active, project string, p *PendingSlot) error {
 		}
 		if a.Pair.Less(r.Pair) {
 			return c.refuse("project %s's pending refusal names pair %+v above the lease's pair %+v", project, r.Pair, a.Pair)
+		}
+		if e := r.Evidence; e != (StreamPosition{}) {
+			if e.Sequence == 0 {
+				return c.refuse("project %s's pending refusal names evidence at sequence 0", project)
+			}
+			return c.position("active/projects/"+project+"/pending/refusal/evidence", e)
 		}
 		return nil
 	default:

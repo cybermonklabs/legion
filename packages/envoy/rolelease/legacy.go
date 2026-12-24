@@ -98,8 +98,9 @@ type ExecutionContext struct {
 }
 
 // DecideExecution is the execution request of an open legacy action, or nil for none: it carries the
-// recorded target, envelope, message id (suffixed by a recorded nonce) and holder facts, and the
-// action's deadline. It sends none at or after the deadline, none while legacyRoleRoute is false,
+// recorded target, envelope, message id (suffixed by a recorded nonce), holder facts and delivery
+// mode, and the action's deadline, on the first request and on each re-execution alike. It takes
+// no mode of its own. It sends none at or after the deadline, none while legacyRoleRoute is false,
 // none for a same-id retry, and from the minute pass none before the store's timeout has passed
 // since the action's creation; it counts no executions.
 func DecideExecution(record SendRecord, c ExecutionContext) (*ExecutorAction, error) {
@@ -116,7 +117,7 @@ func DecideExecution(record SendRecord, c ExecutionContext) (*ExecutorAction, er
 		return nil, nil
 	}
 	a := record.Action
-	return &ExecutorAction{Target: a.Target, Envelope: []byte(a.Envelope), MsgID: actionMsgID(*a), Holder: a.Holder, Deadline: deadline}, nil
+	return &ExecutorAction{Target: a.Target, Envelope: []byte(a.Envelope), MsgID: actionMsgID(*a), Holder: a.Holder, Mode: a.Mode, Deadline: deadline}, nil
 }
 
 func actionMsgID(a LegacyAction) string {

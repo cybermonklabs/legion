@@ -126,7 +126,7 @@ func dropLeaseMember(t testing.TB, value []byte, pointer string) []byte {
 }
 
 func everyMemberLease() rolelease.Lease {
-	pair := rolelease.Pair{Generation: 6, Count: 41}
+	pair := rolelease.Pair{Generation: 7, Count: 41}
 	return rolelease.Lease{Generation: 7, Role: "PROJ.reviewer", Active: &rolelease.Active{
 		Holder: &rolelease.Holder{
 			Session: "ses-holder", ClientInstanceID: "proc-1", LivePushContext: keyHash64,
@@ -159,8 +159,8 @@ func everyMemberLease() rolelease.Lease {
 			"OTHER": {
 				Handled: 3, StreamID: leaseStream,
 				Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-					PublicationID: "pub-9", Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce,
-					Holder: "ses-earlier", Pair: rolelease.Pair{Generation: 6, Count: 40},
+					PublicationID: "pub-9", StreamID: leaseStream, Sequence: 4, Reason: "not for this holder", Nonce: leaseNonce,
+					Holder: "ses-earlier", Pair: rolelease.Pair{Generation: 7, Count: 40},
 				}},
 			},
 			"_": {StreamID: leaseStream},
@@ -218,7 +218,8 @@ func largestLease(projects int) rolelease.Lease {
 				Role: role, Project: project, StreamID: leaseStream, Sequence: rolelease.MaxCounter,
 			},
 			Pending: &rolelease.PendingSlot{Refusal: &rolelease.PendingRefusal{
-				PublicationID: escaped, Sequence: rolelease.MaxCounter, Reason: escaped, Nonce: leaseNonce, Holder: session, Pair: pair,
+				PublicationID: escaped, StreamID: leaseStream, Sequence: rolelease.MaxCounter, Reason: escaped, Nonce: leaseNonce, Holder: session, Pair: pair,
+				Evidence: maxPos,
 			}},
 			Retention: &rolelease.RetentionDescriptor{From: rolelease.MaxCounter - 1, Through: rolelease.MaxCounter, StreamID: leaseStream, RangeID: keyHash64},
 		}
@@ -370,6 +371,7 @@ func leaseMalformations() []leaseMalformation {
 		{"a value naming another generation than its key", everyMember, set("/generation", 8)},
 		{"a value naming another role than its key", everyMember, set("/role", "PROJ.other")},
 		{"a holder generation above the key's generation", everyMember, set("/active/holder_generation", 8)},
+		{"a holder generation below the key's generation", everyMember, set("/active/holder_generation", 6)},
 		{"a holder generation of 0", everyMember, set("/active/holder_generation", 0)},
 		{"a side of no adapter", everyMember, set("/active/side", "both")},
 		{"a side sequence with no adapter cut", everyMember, drop("/active/adapter_cut")},
@@ -391,7 +393,7 @@ func leaseMalformations() []leaseMalformation {
 		{"an owner with an empty publication id", everyMember, set(owner+"/publication_id", "")},
 		{"an owner on a vacant lease", everyMember, drop("/active/holder")},
 		{"a pending slot with both a notice and a refusal", everyMember, set(project+"/pending/refusal", map[string]any{
-			"publication_id": "pub-9", "sequence": 4, "reason": "no", "nonce": leaseNonce, "holder": "ses-holder", "holder_generation": 6, "holder_epoch": 41,
+			"publication_id": "pub-9", "sequence": 4, "reason": "no", "nonce": leaseNonce, "holder": "ses-holder", "holder_generation": 7, "holder_epoch": 41,
 		})},
 		{"an empty pending slot", everyMember, set(project+"/pending", map[string]any{})},
 		{"a pending notice of an unknown reason", everyMember, set(notice+"/reason", "late")},
@@ -410,6 +412,10 @@ func leaseMalformations() []leaseMalformation {
 		{"a pending refusal at holder generation 0", everyMember, set("/active/projects/OTHER/pending/refusal/holder_generation", 0)},
 		{"a pending refusal above the key's generation", everyMember, set("/active/projects/OTHER/pending/refusal/holder_generation", 8)},
 		{"a pending refusal above the lease's pair", everyMember, set("/active/projects/OTHER/pending/refusal/holder_epoch", 42)},
+		{"a pending refusal with no stream identity", everyMember, drop("/active/projects/OTHER/pending/refusal/stream_id")},
+		{"a pending refusal whose stream identity is uppercase", everyMember, set("/active/projects/OTHER/pending/refusal/stream_id", strings.ToUpper(leaseStream))},
+		{"a pending refusal with evidence at sequence 0", everyMember, set("/active/projects/OTHER/pending/refusal/evidence", map[string]any{"stream_id": leaseStream, "sequence": 0})},
+		{"a pending refusal with evidence of no stream identity", everyMember, set("/active/projects/OTHER/pending/refusal/evidence", map[string]any{"stream_id": "", "sequence": 5})},
 		{"a time that is not UTC", everyMember, set("/active/holder/claimed_at", "2026-12-24T10:00:01.123456789+01:00")},
 		{"a time with six fraction digits", everyMember, set("/active/holder/claimed_at", "2026-12-24T09:00:01.123456Z")},
 		{"a live-push context that is not a context id", everyMember, set("/active/holder/live_push_context", "ctx")},
@@ -504,6 +510,9 @@ func leaseEvidenceSizes(t testing.TB) []leaseSize {
 	state.ExposedThrough, state.UncertainThrough = rolelease.MaxCounter-1, rolelease.MaxCounter-1
 	state.Owner.Sequence = rolelease.MaxCounter - 1
 	state.Pending.Refusal.Sequence = rolelease.MaxCounter - 2
+	if state.Pending.Refusal.Evidence.Sequence > 0 {
+		state.Pending.Refusal.Evidence.Sequence = rolelease.MaxCounter - 2
+	}
 	state.Retention.From, state.Retention.Through = rolelease.MaxCounter-5, rolelease.MaxCounter-4
 	claimable.Active.Projects[project] = state
 	key, err := claimable.Key()

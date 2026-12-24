@@ -87,7 +87,8 @@ type InputClaimDecision struct {
 // the authority: the caller is the holder at the lease's pair, the binding names the lease's
 // role, and the current token sees the binding's project; a claim that fails one writes nothing
 // and leaves E, K and O as they were. It then classifies the sequence in order: handled, expired,
-// refused. Otherwise it resolves the binding against the exact stored copy; a binding whose
+// refused, the sequence that a pending refusal names, its evidence marker's where a recovery
+// recorded one. Otherwise it resolves the binding against the exact stored copy; a binding whose
 // attempt id the current owner holds reuses that authorization when it is the complete current
 // binding and is refused otherwise. A new claim commits one compare-and-set that first keeps K at
 // least E when it replaces another owner, then raises E to the sequence and records the binding
@@ -124,7 +125,7 @@ func DecideInputClaim(read LeaseRead, req InputClaimRequest, stored *MailboxCopy
 		return end(InputHandled)
 	case s <= state.Floor || state.Retention.Covers(s) || state.Pending != nil && state.Pending.Notice != nil && s <= state.Pending.Notice.Sequence:
 		return end(InputExpired)
-	case state.Pending != nil && state.Pending.Refusal != nil && state.Pending.Refusal.Sequence == s:
+	case state.Pending != nil && state.Pending.Refusal != nil && state.Pending.Refusal.movesTo() == s:
 		return end(InputRefused)
 	}
 	if stored == nil || stored.Sequence != s || stored.StreamID != b.StreamID || stored.PublicationID != b.PublicationID || held && state.StreamID != b.StreamID {
@@ -162,7 +163,7 @@ func DecideInputClaim(read LeaseRead, req InputClaimRequest, stored *MailboxCopy
 }
 
 // AttemptEvidence is what the host knows of the native attempts under one input binding, as the
-// fakes and INFRA-8609's host give it. Only Joined and CannotCommit are positive proof that no
+// fakes and the native host give it. Only Joined and CannotCommit are positive proof that no
 // attempt under the binding can still admit the input; Admitted means one did.
 type AttemptEvidence string
 

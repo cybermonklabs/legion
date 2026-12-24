@@ -216,6 +216,7 @@ const (
 	WriteSuccessionDelete     WriteKind = "succession_link_delete"
 	WriteSuccessionCheckpoint WriteKind = "succession_checkpoint"
 	WriteLegacyBoundary       WriteKind = "legacy_boundary"
+	WriteAdmissionPurge       WriteKind = "admission_purge"
 	// A full store refuses the move's quiesce, stamp, copy and complete writes, and the move
 	// retries as a new attempt.
 	WriteMoveQuiesce        WriteKind = "move_quiesce"
@@ -268,6 +269,7 @@ var writeClasses = [...]struct {
 	{WriteSuccessionDelete, Settling},
 	{WriteSuccessionCheckpoint, Settling},
 	{WriteLegacyBoundary, Ordinary},
+	{WriteAdmissionPurge, Settling},
 	{WriteMoveQuiesce, Ordinary},
 	{WriteGenerationStamp, Ordinary},
 	{WriteGenerationCopy, Ordinary},
@@ -405,13 +407,14 @@ func (p Publish) Describe() (Class, []WriteKind) { return p.Class, []WriteKind{p
 
 // ExecutorAction is the description of one listener action on the no-lease path, which the role
 // service's executor runs: the action's exact recorded target, the canonical envelope, the message
-// id, the holder facts that the action recorded before execution (nil where it recorded none) and
-// the deadline at and after which it sends no request.
+// id, the holder facts that the action recorded before execution (nil where it recorded none), the
+// delivery mode that the action recorded, and the deadline at and after which it sends no request.
 type ExecutorAction struct {
 	Target   string
 	Envelope []byte
 	MsgID    string
 	Holder   *HolderSnapshot
+	Mode     SendMode
 	Deadline time.Time
 }
 

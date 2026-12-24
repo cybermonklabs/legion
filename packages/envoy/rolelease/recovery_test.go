@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -29,6 +30,7 @@ type rcImpl struct {
 	capture   func(generation uint64, info rolelease.MailboxInfo, lossy bool, start time.Time) (rolelease.RecoveryBasis, error)
 	reconcile func(plan rolelease.CopyPlan, basis rolelease.RecoveryBasis, copies []rolelease.MailboxCopy) (rolelease.CopyPlan, error)
 	decide    func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error)
+	notices   func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error)
 	compare   func(record rolelease.SendRecord, caller rolelease.SendingCaller) rolelease.CallerMatch
 	fresh     func(w *rcWorld, ctx context.Context, pub string, caller rolelease.VerifiedCaller) (rolelease.RoleSendAnswer, error)
 }
@@ -36,7 +38,7 @@ type rcImpl struct {
 func rcReal() rcImpl {
 	return rcImpl{
 		s2: s2Real(), capture: rolelease.CaptureRecovery, reconcile: rolelease.ReconcileCopy, decide: rolelease.DecideRecovery,
-		compare: rcCompare, fresh: rcFresh,
+		notices: rolelease.DecideRecoveryNotices, compare: rcCompare, fresh: rcFresh,
 	}
 }
 
@@ -74,6 +76,7 @@ type rcWorld struct {
 	ledger  map[string]rolelease.RoleSendAnswer
 	steps   []rolelease.RecoveryStep
 	atReady []rolelease.MailboxCopy
+	onReady func() error
 	crash   func(step rolelease.RecoveryStep) bool
 }
 
@@ -156,14 +159,6 @@ func (w *rcWorld) postImported(ctx context.Context, project string) (s2Msg, role
 	return m, anchor, err
 }
 
-func (w *rcWorld) receive(ctx context.Context, m s2Msg) error {
-	d, err := w.receipt(ctx, w.req(m), true)
-	if err == nil && d.Outcome != rolelease.ReceiptCommitted {
-		err = fmt.Errorf("the receipt of %s answers %q", m.pub, d.Outcome)
-	}
-	return err
-}
-
 func (w *rcWorld) roleCopies() []rolelease.MailboxCopy {
 	var copies []rolelease.MailboxCopy
 	for _, c := range w.mailbox.Stored() {
@@ -225,8 +220,14 @@ func (w *rcWorld) recover(ctx context.Context, lossy bool) error {
 		}
 	}
 	w.switchTo(read.Body.Generation)
-	if err := w.reconcileAll(ctx); err != nil {
+	if err := w.drive(ctx, w.rc.decide, rolelease.RecoverReady); err != nil {
 		return err
+	}
+	w.atReady = w.mailbox.Stored()
+	if w.onReady != nil {
+		if err := w.onReady(); err != nil {
+			return err
+		}
 	}
 	if err := h.complete(ctx); err != nil {
 		return err
@@ -235,7 +236,10 @@ func (w *rcWorld) recover(ctx context.Context, lossy bool) error {
 	if err != nil {
 		return err
 	}
-	return h.serve(ctx, stamp)
+	if err := h.serve(ctx, stamp); err != nil {
+		return err
+	}
+	return w.drive(ctx, w.rc.notices, rolelease.RecoverDone)
 }
 
 func (w *rcWorld) input(ctx context.Context) (rolelease.RecoveryInput, error) {
@@ -247,13 +251,13 @@ func (w *rcWorld) input(ctx context.Context) (rolelease.RecoveryInput, error) {
 	}, err
 }
 
-func (w *rcWorld) reconcileAll(ctx context.Context) error {
+func (w *rcWorld) drive(ctx context.Context, decide func(rolelease.RecoveryInput) (rolelease.RecoveryStep, error), last rolelease.RecoveryAction) error {
 	for range 400 {
 		in, err := w.input(ctx)
 		if err != nil {
 			return err
 		}
-		step, err := w.rc.decide(in)
+		step, err := decide(in)
 		if err != nil {
 			return err
 		}
@@ -263,8 +267,7 @@ func (w *rcWorld) reconcileAll(ctx context.Context) error {
 			return errS3Crash
 		}
 		switch {
-		case step.Action == rolelease.RecoverReady:
-			w.atReady = w.mailbox.Stored()
+		case step.Action == last:
 			return nil
 		case step.Write != nil:
 			if err := w.apply(ctx, step.Write); err != nil && !errors.Is(err, rolelease.ErrConditionFailed) {
@@ -282,10 +285,6 @@ func (w *rcWorld) reconcileAll(ctx context.Context) error {
 			if _, err := w.notes.Publish(ctx, p); err != nil && !errors.Is(err, rolelease.ErrAnswerLost) {
 				return err
 			}
-		case step.Action == rolelease.RecoverWake:
-			if err := w.wake(ctx, step.Key); err != nil {
-				return err
-			}
 		case step.Action == rolelease.RecoverDrain:
 			progressed, err := w.drain(ctx, step.Project)
 			if err != nil {
@@ -295,10 +294,10 @@ func (w *rcWorld) reconcileAll(ctx context.Context) error {
 				return fmt.Errorf("the drain of %s made no progress", step.Project)
 			}
 		default:
-			return fmt.Errorf("the recovery step %+v names nothing to do", step)
+			return fmt.Errorf("the recovery step %+v names nothing to do before %s", step, last)
 		}
 	}
-	return errors.New("the recovery reached no readiness in 400 steps")
+	return fmt.Errorf("the recovery reached no %s in 400 steps", last)
 }
 
 func (w *rcWorld) retry(ctx context.Context, pub string, caller rolelease.VerifiedCaller) (rolelease.RoleSendAnswer, error) {
@@ -562,6 +561,13 @@ func rcG1(impl rcImpl) error {
 			return err
 		}
 		w.mailbox.Restore(cut, s3MailboxStream)
+		var atReady rolelease.RoleSendAnswer
+		var readyNotices int
+		w.onReady = func() (err error) {
+			readyNotices = w.noticeCount(m.pub)
+			atReady, err = rcNoWrite(w, "the retry before serving", func() (rolelease.RoleSendAnswer, error) { return w.retry(ctx, m.pub, rcSender()) })
+			return err
+		}
 		if err := w.recover(ctx, true); err != nil {
 			return err
 		}
@@ -576,11 +582,113 @@ func rcG1(impl rcImpl) error {
 		answer, err := rcNoWrite(w, "the retry after the lost notice", func() (rolelease.RoleSendAnswer, error) { return w.retry(ctx, m.pub, rcSender()) })
 		return errors.Join(err,
 			s2Expect(len(losses) == 1 && losses[0].Lost != nil && losses[0].Lost.Sequence == m.seq, "the recovery decided %d losses %+v, want one for %s at %d", len(losses), losses, m.pub, m.seq),
-			s2Expect(pending, "after recovery the slot holds %+v, want the lost notice of %s with no sequence and unknown read state", state.Pending, m.pub),
+			s3Answer(atReady, s3Lost()),
+			s2Expect(readyNotices == 0, "readiness waited for %d notices of %s", readyNotices, m.pub),
+			s2Expect(pending, "after serving the slot holds %+v, want the lost notice of %s with no sequence and unknown read state", state.Pending, m.pub),
 			rcLossGap(w, m, marker),
 			s2Notice(w.s2World, m, rolelease.ReadUnknown),
 			s3Answer(answer, s3Lost()),
 			s2Expect(rcDataCopies(w, m.pub) == 0, "the retry stored a copy of %s", m.pub),
+		)
+	})
+}
+
+func rcEndedLost(ctx context.Context, w *rcWorld, crashAt rolelease.RecoveryAction) (m s2Msg, withoutMarker leasetest.MailboxCut, err error) {
+	first, err := w.post(ctx, recProject)
+	if err != nil {
+		return m, withoutMarker, err
+	}
+	if err := w.receive(ctx, first); err != nil {
+		return m, withoutMarker, err
+	}
+	cut := w.mailbox.Cut()
+	if m, err = w.post(ctx, recProject); err != nil {
+		return m, withoutMarker, err
+	}
+	w.mailbox.Restore(cut, s3MailboxStream)
+	withoutMarker = w.mailbox.Cut()
+	w.crash = func(step rolelease.RecoveryStep) bool { return step.Action == crashAt }
+	if err := w.recover(ctx, true); !errors.Is(err, errS3Crash) {
+		return m, withoutMarker, fmt.Errorf("the first recovery before its crash at %s answers %v", crashAt, err)
+	}
+	ended, err := w.recordAt(m.pub)
+	switch {
+	case err != nil:
+		return m, withoutMarker, err
+	case ended.State != rolelease.SendEnded || rcLostMarker(w.mailbox.Stored(), m) == nil:
+		return m, withoutMarker, fmt.Errorf("the first recovery left %s %s with its lost marker stored %t", m.pub, ended.State, rcLostMarker(w.mailbox.Stored(), m) != nil)
+	}
+	return m, withoutMarker, nil
+}
+
+func rcDroppedLossMarker(impl rcImpl) error {
+	var errs []error
+	for _, run := range []struct {
+		name    string
+		crashAt rolelease.RecoveryAction
+		moves   uint64
+	}{
+		{"before-serving", rolelease.RecoverReady, 0},
+		{"after-a-move", rolelease.RecoverLossNotice, 1},
+	} {
+		errs = append(errs, rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+			m, withoutMarker, err := rcEndedLost(ctx, w, run.crashAt)
+			if err != nil {
+				return err
+			}
+			ended := w.gen
+			w.mailbox.Restore(withoutMarker, s3MailboxStream)
+			earlier := len(w.steps)
+			if err := w.recover(ctx, true); err != nil {
+				return err
+			}
+			var restored int
+			for _, s := range w.steps[earlier:] {
+				if s.Action == rolelease.RecoverLossMarker && s.Publish != nil && s.Publish.MsgID == rolelease.MarkerMsgID(m.copy.Digest, rolelease.NoticeLost) {
+					restored++
+				}
+			}
+			marker := rcLostMarker(w.atReady, m)
+			if _, err := w.drain(ctx, recProject); err != nil {
+				return err
+			}
+			answer, err := rcNoWrite(w, "the retry after the lost notice", func() (rolelease.RoleSendAnswer, error) { return w.retry(ctx, m.pub, rcSender()) })
+			return errors.Join(err,
+				s2Expect(w.gen == ended+run.moves, "run %s: the later recovery serves generation %d, and the record ended in %d", run.name, w.gen, ended),
+				s2Expect(restored == 1, "run %s: the later recovery stored %d lost markers of the ended %s, want one under its stable id", run.name, restored, m.pub),
+				rcLossGap(w, m, marker),
+				s2Expect(w.noticeCount(m.pub) == 1, "run %s: %d lost notices of %s are stored, want one", run.name, w.noticeCount(m.pub), m.pub),
+				s2Notice(w.s2World, m, rolelease.ReadUnknown),
+				s3Answer(answer, s3Lost()),
+			)
+		}))
+	}
+	return errors.Join(errs...)
+}
+
+func rcMoveBeforeLossNotice(impl rcImpl) error {
+	return rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+		m, _, err := rcEndedLost(ctx, w, rolelease.RecoverLossNotice)
+		if err != nil {
+			return err
+		}
+		ended := w.gen
+		if err := w.recover(ctx, false); err != nil {
+			return err
+		}
+		if _, err := w.drain(ctx, recProject); err != nil {
+			return err
+		}
+		answer, err := rcNoWrite(w, "the retry after the lost notice", func() (rolelease.RoleSendAnswer, error) { return w.retry(ctx, m.pub, rcSender()) })
+		markers := rcCount(w.mailbox.Stored(), func(c rolelease.MailboxCopy) bool {
+			return c.MsgID == rolelease.MarkerMsgID(m.copy.Digest, rolelease.NoticeLost)
+		})
+		return errors.Join(err,
+			s2Expect(w.gen == ended+1, "the move serves generation %d, and the record ended in %d", w.gen, ended),
+			s2Expect(markers == 1, "%d lost markers of %s are stored, want one", markers, m.pub),
+			s2Expect(w.noticeCount(m.pub) == 1, "%d lost notices of %s are stored, want one", w.noticeCount(m.pub), m.pub),
+			s2Notice(w.s2World, m, rolelease.ReadUnknown),
+			s3Answer(answer, s3Lost()),
 		)
 	})
 }
@@ -865,7 +973,28 @@ func rcG6(impl rcImpl) error {
 			return err
 		}
 		w.mailbox.Restore(cut, s3MailboxStream)
+		var readySlot *rolelease.PendingSlot
+		var readyFloor uint64
+		var readyNotices int
+		w.onReady = func() error {
+			readySlot, readyFloor, readyNotices = w.state(recProject).Pending, w.state(recProject).Floor, w.noticeCount(m.pub)
+			return nil
+		}
 		if err := w.recover(ctx, true); err != nil {
+			return err
+		}
+		var lost []rolelease.MailboxCopy
+		for _, c := range w.atReady {
+			if c.Subject == s2Subject(recProject) && s2Header(c, native.HeaderGapKind) == native.GapKindLost && c.Sequence > w.basis.Tail {
+				lost = append(lost, c)
+			}
+		}
+		if len(lost) != 1 {
+			return fmt.Errorf("before serving the current history holds %d lost markers, want one for %s", len(lost), m.pub)
+		}
+		evidence := readySlot != nil && readySlot.Notice != nil && readySlot.Notice.Sequence == lost[0].Sequence && readySlot.Notice.Nonce == committed.Nonce &&
+			readySlot.Notice.Reason == rolelease.NoticeExpired && readySlot.Notice.ReadState == committed.ReadState && readyFloor == lost[0].Sequence
+		if _, err := w.drain(ctx, recProject); err != nil {
 			return err
 		}
 		record, err := w.recordAt(m.pub)
@@ -873,16 +1002,15 @@ func rcG6(impl rcImpl) error {
 			return err
 		}
 		c, body, ok := w.noticeOf(m.pub)
-		lost := rcCount(w.atReady, func(c rolelease.MailboxCopy) bool {
-			return c.Subject == s2Subject(recProject) && s2Header(c, native.HeaderGapKind) == native.GapKindLost && c.Sequence > w.basis.Tail
-		})
 		expired := rcCount(w.mailbox.Stored(), func(c rolelease.MailboxCopy) bool { return s2Header(c, native.HeaderGapKind) == native.GapKindExpired })
 		answer, aerr := rcNoWrite(w, "the retry", func() (rolelease.RoleSendAnswer, error) { return w.retry(ctx, m.pub, rcSender()) })
 		return errors.Join(aerr,
+			s2Expect(evidence, "before serving the slot holds %+v at floor %d, want the committed expiry recording the marker at %d", readySlot, readyFloor, lost[0].Sequence),
+			s2Expect(readyNotices == 0, "readiness waited for %d notices of %s", readyNotices, m.pub),
 			s2Expect(ok && w.noticeCount(m.pub) == 1 && c.MsgID == rolelease.NoticeMsgID(m.pub, committed.Nonce) && body["read_state"] == string(committed.ReadState),
 				"the notices of %s are %d, the first %s with read_state %q; want one under %s with the frozen %q", m.pub, w.noticeCount(m.pub), c.MsgID, body["read_state"], rolelease.NoticeMsgID(m.pub, committed.Nonce), committed.ReadState),
-			s2Expect(lost == 1 && expired == 0 && rcLostMarker(w.atReady, m) != nil, "before serving the current history holds %d lost markers and %d expiry markers, want one lost marker of %s", lost, expired, m.pub),
-			s2Expect(w.state(recProject).Pending == nil && record.State == rolelease.SendSettled, "after recovery the slot holds %+v and the record is %s", w.state(recProject).Pending, record.State),
+			s2Expect(expired == 0 && w.markerCount(recProject) == 1, "the ordinary pass stored %d expiry markers and %d markers in all, want only the one lost marker", expired, w.markerCount(recProject)),
+			s2Expect(w.state(recProject).Pending == nil && record.State == rolelease.SendSettled, "after the ordinary pass the slot holds %+v and the record is %s", w.state(recProject).Pending, record.State),
 			s2Expect(len(w.actions(rolelease.RecoverLoss)) == 0, "the recovery decided a loss over the pending expiry"),
 			s3Answer(answer, s3StoredAnswer()),
 		)
@@ -1182,6 +1310,238 @@ func rcG15(impl rcImpl) error {
 	})
 }
 
+func rcRefusalAboveTail(impl rcImpl) error {
+	return rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+		first, err := w.post(ctx, recProject)
+		if err != nil {
+			return err
+		}
+		if err := w.receive(ctx, first); err != nil {
+			return err
+		}
+		cut := w.mailbox.Cut()
+		read, err := w.post(ctx, recProject)
+		if err != nil {
+			return err
+		}
+		if err := w.receive(ctx, read); err != nil {
+			return err
+		}
+		m, err := w.post(ctx, recProject)
+		if err != nil {
+			return err
+		}
+		if _, err := w.refuse(ctx, w.req(m), false); err != nil {
+			return err
+		}
+		slot := w.state(recProject).Pending
+		if slot == nil || slot.Refusal == nil {
+			return fmt.Errorf("the refusal of %s installed no pending refusal: %+v", m.pub, slot)
+		}
+		committed := *slot.Refusal
+		in := w.deadLetterInput(recProject, committed)
+		p, err := rolelease.RefusalDeadLetter(in, w.lastOn(ctx, w.notes, s2DeadLetterSubject(recProject)))
+		if err != nil {
+			return err
+		}
+		stored, err := w.notes.Publish(ctx, p)
+		if err != nil {
+			return err
+		}
+		w.mailbox.Restore(cut, rcNewStream)
+		var ready *rolelease.PendingRefusal
+		var readyHandled uint64
+		var readyNotices int
+		w.onReady = func() error {
+			if s := w.state(recProject).Pending; s != nil {
+				ready = s.Refusal
+			}
+			readyHandled, readyNotices = w.state(recProject).Handled, w.noticeCount(m.pub)
+			return nil
+		}
+		if err := w.recover(ctx, true); err != nil {
+			return err
+		}
+		if _, err := w.drain(ctx, recProject); err != nil {
+			return err
+		}
+		marker := rcLostMarker(w.atReady, m)
+		if marker == nil {
+			return fmt.Errorf("before serving no lost marker of the refused %s is stored", m.pub)
+		}
+		want := committed
+		want.Evidence = rolelease.StreamPosition{StreamID: rcNewStream, Sequence: marker.Sequence}
+		dead := w.deadLetters(ctx, recProject)
+		found, err := rolelease.FindDeadLetter(w.deadLetterInput(recProject, want), dead)
+		if err != nil {
+			return err
+		}
+		record, err := w.recordAt(m.pub)
+		if err != nil {
+			return err
+		}
+		state := w.state(recProject)
+		var lostRefused []rolelease.RecoveryStep
+		for _, s := range w.steps {
+			if s.Lost != nil && s.Lost.Sequence == m.seq {
+				lostRefused = append(lostRefused, s)
+			}
+		}
+		return errors.Join(
+			rcLossGap(w, m, marker),
+			s2Expect(marker.Sequence != m.seq, "the evidence marker took the refused copy's old sequence %d", m.seq),
+			s2Expect(ready != nil && *ready == want, "before serving the slot holds %+v, want the committed refusal %+v with the evidence marker at %d", ready, want, marker.Sequence),
+			s2Expect(readyHandled <= w.basis.Tail && readyNotices == 0, "readiness waited for the refusal's pass: handled %d, %d notices", readyHandled, readyNotices),
+			s2Expect(state.Pending == nil && state.Handled == marker.Sequence, "after the pass the slot holds %+v and handled is %d, want it cleared at the marker %d, not the old coordinate %d", state.Pending, state.Handled, marker.Sequence, m.seq),
+			s2Expect(len(dead) == 1 && found != nil && found.Sequence == stored.Sequence, "the dead-letter subject holds %d records, want only the committed one naming %s at %d", len(dead), committed.StreamID, m.seq),
+			s2Notice(w.s2World, m, ""),
+			s2Expect(rcNoticeWith(w, m.pub, committed.Nonce), "the refusal's notice is not stored under its committed nonce"),
+			s2Expect(len(lostRefused) == 0, "the recovery decided the refused copy lost again: %+v", lostRefused),
+			s2Expect(record.State == rolelease.SendSettled, "the refused record is %s, want settled", record.State),
+		)
+	})
+}
+
+func rcRefusalBeforeLaterLoss(impl rcImpl) error {
+	return rcRun(impl, s2Lease(true), func(ctx context.Context, w *rcWorld) error {
+		first, err := w.post(ctx, recProject)
+		if err != nil {
+			return err
+		}
+		if err := w.receive(ctx, first); err != nil {
+			return err
+		}
+		cut := w.mailbox.Cut()
+		read, err := rcPosts(ctx, w, recProject, 3)
+		if err != nil {
+			return err
+		}
+		for _, m := range read {
+			if err := w.receive(ctx, m); err != nil {
+				return err
+			}
+		}
+		m, err := w.post(ctx, recProject)
+		if err != nil {
+			return err
+		}
+		if _, err := w.refuse(ctx, w.req(m), false); err != nil {
+			return err
+		}
+		later, err := w.post(ctx, recProject)
+		if err != nil {
+			return err
+		}
+		w.mailbox.Restore(cut, rcNewStream)
+		w.crash = func(step rolelease.RecoveryStep) bool { return step.Action == rolelease.RecoverDrain }
+		if err := w.recover(ctx, true); !errors.Is(err, errS3Crash) {
+			return fmt.Errorf("the recovery answers %v, want it to wait on the drain of the refusal's slot", err)
+		}
+		evidence, lost := rcLostMarker(w.atReady, m), rcLostMarker(w.atReady, later)
+		if evidence == nil || lost == nil {
+			return fmt.Errorf("before serving the refusal's evidence marker is %v and the later copy's lost marker is %v", evidence, lost)
+		}
+		below, err := w.post(ctx, recProject)
+		if err != nil {
+			return err
+		}
+		reused, err := w.post(ctx, recProject)
+		if err != nil {
+			return err
+		}
+		if below.seq >= m.seq || reused.seq != m.seq {
+			return fmt.Errorf("the new copies landed at %d and %d, want one below and one at the refused copy's old sequence %d", below.seq, reused.seq, m.seq)
+		}
+		handled := w.state(recProject).Handled
+		receipt, err := w.receipt(ctx, w.req(below), false)
+		if err != nil {
+			return err
+		}
+		waited := w.state(recProject).Handled == handled
+		claimReq := w.inputReq(reused, "attempt-reused")
+		claimReq.Binding.StreamID = rcNewStream
+		claim, claimErr := w.claimInput(ctx, claimReq)
+		delivery, deliverErr := w.impl.deliver(w.lease(), reused.copy)
+		if _, err := w.drain(ctx, recProject); err != nil {
+			return err
+		}
+		passed := w.state(recProject).Handled
+		if err := w.drive(ctx, w.rc.notices, rolelease.RecoverDone); err != nil {
+			return err
+		}
+		if _, err := w.drain(ctx, recProject); err != nil {
+			return err
+		}
+		return errors.Join(deliverErr,
+			s2Expect(evidence.Sequence < lost.Sequence, "the refusal's evidence marker is at %d after the later copy's lost marker at %d", evidence.Sequence, lost.Sequence),
+			s2Expect(passed == evidence.Sequence && passed < lost.Sequence, "the refusal's pass moved handled to %d, want the evidence marker %d below the later copy's lost marker %d", passed, evidence.Sequence, lost.Sequence),
+			s2Expect(receipt.Outcome == rolelease.ReceiptRetry && waited, "a receipt of the copy at %d below the refused copy's old sequence answers %q and moved handled: %t, want it to wait on the refusal at the marker %d", below.seq, receipt.Outcome, !waited, evidence.Sequence),
+			s2Input("the input claim of the copy at the refused copy's old sequence", claim, claimErr, rolelease.InputAuthorized),
+			s2Expect(delivery.Data, "the copy at the refused copy's old sequence %d is not delivered as data", reused.seq),
+			s2Expect(w.noticeCount(later.pub) == 1, "%d lost notices of the later copy are stored, want one", w.noticeCount(later.pub)),
+		)
+	})
+}
+
+func rcOldCoordinate(read rolelease.LeaseRead) rolelease.LeaseRead {
+	lease, err := rolelease.DecodeLease(read.Key, read.Entry.Value)
+	if err != nil || lease.Active == nil {
+		return read
+	}
+	rcClearEvidence(&lease)
+	if value, err := rolelease.EncodeLease(lease); err == nil {
+		read.Entry.Value = value
+	}
+	return read
+}
+
+func rcClearEvidence(lease *rolelease.Lease) {
+	projects := maps.Clone(lease.Active.Projects)
+	for project, state := range projects {
+		if state.Pending != nil && state.Pending.Refusal != nil {
+			refusal := *state.Pending.Refusal
+			refusal.Evidence = rolelease.StreamPosition{}
+			state.Pending = &rolelease.PendingSlot{Refusal: &refusal}
+			projects[project] = state
+		}
+	}
+	active := *lease.Active
+	active.Projects = projects
+	lease.Active = &active
+}
+
+func rcWithoutRefusal(in rolelease.RecoveryInput, project string) (rolelease.RecoveryInput, string, error) {
+	lease, err := rcInputLease(in)
+	if err != nil {
+		return in, "", err
+	}
+	state := lease.Active.Projects[project]
+	if state.Pending == nil || state.Pending.Refusal == nil {
+		return in, "", nil
+	}
+	pub := state.Pending.Refusal.PublicationID
+	projects := maps.Clone(lease.Active.Projects)
+	state.Pending = nil
+	projects[project] = state
+	active := *lease.Active
+	active.Projects = projects
+	lease.Active = &active
+	value, err := rolelease.EncodeLease(lease)
+	if err != nil {
+		return in, "", err
+	}
+	in.Lease.Entry.Value = value
+	var entries []rolelease.Entry
+	for _, e := range in.Keys.Entries {
+		if r, err := rolelease.DecodeAdmissionRecord(e.Key, e.Value); err == nil && r.Send != nil && r.Send.PublicationID == pub {
+			continue
+		}
+		entries = append(entries, e)
+	}
+	in.Keys.Entries = entries
+	return in, pub, nil
+}
+
 func rcICV8(impl rcImpl) error {
 	snapshot := rcRun(impl, s2Lease(false), func(ctx context.Context, w *rcWorld) error {
 		old, err := w.post(ctx, recProject)
@@ -1471,23 +1831,20 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 		{"G15", rcG15},
 		{"ICV8", rcICV8},
 		{"moved-bucket", rcMovedBucket},
+		{"refusal-above-tail", rcRefusalAboveTail},
+		{"refusal-evidence-before-later-loss", rcRefusalBeforeLaterLoss},
+		{"dropped-loss-marker", rcDroppedLossMarker},
+		{"move-before-the-loss-notice", rcMoveBeforeLossNotice},
 	}
 	omitRecordCheck := rcStepWith(func(_ rolelease.RecoveryInput, step rolelease.RecoveryStep) (rolelease.RecoveryStep, error) {
-		if step.Action == rolelease.RecoverLoss {
+		if step.Lost != nil {
 			return rcReady(), nil
 		}
 		return step, nil
 	})
 	answerOldOutcome := rcStepWith(func(_ rolelease.RecoveryInput, step rolelease.RecoveryStep) (rolelease.RecoveryStep, error) {
 		if step.Action == rolelease.RecoverLoss {
-			var ops []rolelease.KeyOp
-			for _, op := range step.Write.Ops {
-				if strings.HasPrefix(op.Key, "lease.") {
-					ops = append(ops, op)
-				}
-			}
-			batch := rolelease.NewBatch(step.Write.Bucket, []rolelease.WriteKind{rolelease.WritePendingSlot}, ops...)
-			step.Write = &batch
+			return rcReady(), nil
 		}
 		return step, nil
 	})
@@ -1544,21 +1901,23 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 		return rolelease.RecoveryStep{Action: rolelease.RecoverLoss, Project: step.Project, Write: &batch}, err
 	})
 	trustSettled := rcStepWith(func(_ rolelease.RecoveryInput, step rolelease.RecoveryStep) (rolelease.RecoveryStep, error) {
-		if step.Action == rolelease.RecoverRepairMarker || step.Action == rolelease.RecoverRepairNotice {
+		if step.Action == rolelease.RecoverRepairMarker {
 			return rcReady(), nil
 		}
 		return step, nil
+	}).with(func(i *rcImpl) {
+		i.notices = func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error) {
+			step, err := rolelease.DecideRecoveryNotices(in)
+			if step.Action == rolelease.RecoverRepairNotice {
+				step = rolelease.RecoveryStep{Action: rolelease.RecoverDone}
+			}
+			return step, err
+		}
 	})
 	knownUnread := rcStepWith(func(_ rolelease.RecoveryInput, step rolelease.RecoveryStep) (rolelease.RecoveryStep, error) {
 		var err error
-		switch step.Action {
-		case rolelease.RecoverRebuild:
+		if step.Action == rolelease.RecoverRebuild {
 			step.Write, err = rcRewriteSend(step.Write, func(r *rolelease.SendRecord) { r.ReadUnknown = false })
-		case rolelease.RecoverLoss:
-			step.Write, err = rcRewriteLease(step.Write, func(l *rolelease.Lease) {
-				n := l.Active.Projects[step.Project].Pending.Notice
-				n.Sequence, n.ReadState = step.Lost.Sequence, rolelease.ReadUnread
-			})
 		}
 		return step, err
 	}).with(func(i *rcImpl) {
@@ -1576,6 +1935,24 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 			}
 			return plan, err
 		}
+		i.notices = func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error) {
+			step, err := rolelease.DecideRecoveryNotices(in)
+			if err != nil || step.Action != rolelease.RecoverLossNotice {
+				return step, err
+			}
+			step.Write, err = rcRewriteLease(step.Write, func(l *rolelease.Lease) {
+				n := l.Active.Projects[step.Project].Pending.Notice
+				for _, c := range in.Copies {
+					var body struct {
+						Nonce string `json:"nonce"`
+					}
+					if s2Header(c, native.HeaderGapKind) == native.GapKindLost && json.Unmarshal(c.Body, &body) == nil && body.Nonce == n.Nonce {
+						n.Sequence, n.ReadState = c.Sequence, rolelease.ReadUnread
+					}
+				}
+			})
+			return step, err
+		}
 	})
 	skipMalformed := rcReal().with(func(i *rcImpl) {
 		i.decide = func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error) {
@@ -1587,22 +1964,17 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 		}
 	})
 	oldCoordinates := rcStepWith(func(in rolelease.RecoveryInput, step rolelease.RecoveryStep) (rolelease.RecoveryStep, error) {
-		var err error
-		switch step.Action {
-		case rolelease.RecoverLoss:
+		if step.Action != rolelease.RecoverRebase {
+			return step, nil
+		}
+		lease, err := rcInputLease(in)
+		if err != nil {
+			return step, err
+		}
+		if old := lease.Active.Projects[step.Project].Retention; old != nil && old.Through > in.Basis.Tail {
 			step.Write, err = rcRewriteLease(step.Write, func(l *rolelease.Lease) {
-				l.Active.Projects[step.Project].Pending.Notice.Sequence = step.Lost.Sequence
+				l.Active.Projects[step.Project].Retention.Through = old.Through
 			})
-		case rolelease.RecoverRebase:
-			lease, lerr := rcInputLease(in)
-			if lerr != nil {
-				return step, lerr
-			}
-			if old := lease.Active.Projects[step.Project].Retention; old != nil && old.Through > in.Basis.Tail {
-				step.Write, err = rcRewriteLease(step.Write, func(l *rolelease.Lease) {
-					l.Active.Projects[step.Project].Retention.Through = old.Through
-				})
-			}
 		}
 		return step, err
 	}).with(func(i *rcImpl) {
@@ -1611,10 +1983,53 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 		}
 	})
 	serveBeforeMarker := rcStepWith(func(_ rolelease.RecoveryInput, step rolelease.RecoveryStep) (rolelease.RecoveryStep, error) {
-		if step.Action == rolelease.RecoverLossMarker || step.Action == rolelease.RecoverRange {
+		if step.Action == rolelease.RecoverLossMarker || step.Action == rolelease.RecoverRange || step.Action == rolelease.RecoverEvidence {
 			return rcReady(), nil
 		}
 		return step, nil
+	})
+	onlyRecoveryGeneration := rcReal().with(func(i *rcImpl) {
+		hide := func(in rolelease.RecoveryInput) rolelease.RecoveryInput {
+			in.Keys.Entries = slices.DeleteFunc(slices.Clone(in.Keys.Entries), func(e rolelease.Entry) bool {
+				info, err := rolelease.ParseKey(e.Key)
+				return err == nil && info.Kind == rolelease.KindAdmission && info.Generation < in.Basis.Generation
+			})
+			return in
+		}
+		i.decide = func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error) {
+			return rolelease.DecideRecovery(hide(in))
+		}
+		i.notices = func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error) {
+			return rolelease.DecideRecoveryNotices(hide(in))
+		}
+	})
+	skipMissingMarker := rcStepWith(func(in rolelease.RecoveryInput, step rolelease.RecoveryStep) (rolelease.RecoveryStep, error) {
+		if step.Action != rolelease.RecoverLossMarker || step.Lost != nil {
+			return step, nil
+		}
+		lease, err := rcInputLease(in)
+		if err != nil {
+			return step, err
+		}
+		if p := lease.Active.Projects[step.Project].Pending; p == nil || p.Notice == nil {
+			return rcReady(), nil
+		}
+		return step, nil
+	})
+	oldRefusalPosition := rcReal().with(func(i *rcImpl) {
+		i.s2 = i.s2.with(func(s *s2Impl) {
+			s.move = func(read rolelease.LeaseRead, project string, r rolelease.PendingRefusal, dl *rolelease.MailboxCopy) (*rolelease.Batch, error) {
+				batch, err := rolelease.MoveRefusedPosition(read, project, r, dl)
+				if err != nil || batch == nil {
+					return batch, err
+				}
+				return rcRewriteLease(batch, func(l *rolelease.Lease) {
+					state := l.Active.Projects[project]
+					state.Handled = r.Sequence
+					l.Active.Projects[project] = state
+				})
+			}
+		})
 	})
 	replayLost := rcReal().with(func(i *rcImpl) {
 		i.fresh = func(w *rcWorld, ctx context.Context, pub string, caller rolelease.VerifiedCaller) (rolelease.RoleSendAnswer, error) {
@@ -1622,6 +2037,42 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 				return answer, nil
 			}
 			return rcFresh(w, ctx, pub, caller)
+		}
+	})
+	laterLossFirst := rcReal().with(func(i *rcImpl) {
+		i.decide = func(in rolelease.RecoveryInput) (rolelease.RecoveryStep, error) {
+			step, err := rolelease.DecideRecovery(in)
+			if err != nil || step.Action != rolelease.RecoverEvidence {
+				return step, err
+			}
+			hidden, pub, err := rcWithoutRefusal(in, step.Project)
+			if err != nil || pub == "" {
+				return step, err
+			}
+			loss, err := rolelease.DecideRecovery(hidden)
+			if err == nil && loss.Project == step.Project && (loss.Action == rolelease.RecoverLossMarker || loss.Action == rolelease.RecoverLoss) {
+				return loss, nil
+			}
+			return step, nil
+		}
+	})
+	oldCoordinate := func(change func(s *s2Impl)) rcImpl {
+		return rcReal().with(func(i *rcImpl) { i.s2 = i.s2.with(change) })
+	}
+	receiptAtOldCoordinate := oldCoordinate(func(s *s2Impl) {
+		s.receipt = func(_ *s2World, read rolelease.LeaseRead, req rolelease.ReceiptRequest, e rolelease.CopyEvidence, scan rolelease.PrefixScan) (rolelease.ReceiptDecision, error) {
+			return rolelease.DecideReceipt(rcOldCoordinate(read), req, e, scan)
+		}
+	})
+	inputClaimAtOldCoordinate := oldCoordinate(func(s *s2Impl) {
+		s.inputClaim = func(read rolelease.LeaseRead, req rolelease.InputClaimRequest, stored *rolelease.MailboxCopy) (rolelease.InputClaimDecision, error) {
+			return rolelease.DecideInputClaim(rcOldCoordinate(read), req, stored)
+		}
+	})
+	namesAtOldCoordinate := oldCoordinate(func(s *s2Impl) {
+		s.deliver = func(lease rolelease.Lease, c rolelease.MailboxCopy) (rolelease.CopyDelivery, error) {
+			rcClearEvidence(&lease)
+			return rolelease.DeliverCopy(lease, c)
 		}
 	})
 	faults := []recFault[rcImpl]{
@@ -1642,6 +2093,15 @@ func TestRoleRecoveryReconcilesRecordsAndCopies(t *testing.T) {
 		{"serve-before-actual-marker-storage", "G1", serveBeforeMarker},
 		{"serve-before-actual-marker-storage", "G12", serveBeforeMarker},
 		{"replay-the-lost-answer-from-the-stale-epoch", "G15", replayLost},
+		{"move-the-position-to-the-old-coordinate", "refusal-above-tail", oldRefusalPosition},
+		{"serve-before-actual-marker-storage", "refusal-above-tail", serveBeforeMarker},
+		{"store-a-later-copys-lost-marker-before-the-refusals-evidence-marker", "refusal-evidence-before-later-loss", laterLossFirst},
+		{"key-the-receipt-wait-on-the-refused-copys-old-sequence", "refusal-evidence-before-later-loss", receiptAtOldCoordinate},
+		{"key-the-input-claim-on-the-refused-copys-old-sequence", "refusal-evidence-before-later-loss", inputClaimAtOldCoordinate},
+		{"key-the-slots-names-on-the-refused-copys-old-sequence", "refusal-evidence-before-later-loss", namesAtOldCoordinate},
+		{"skip-the-missing-marker", "dropped-loss-marker", skipMissingMarker},
+		{"take-only-the-recovery-generations-records", "dropped-loss-marker", onlyRecoveryGeneration},
+		{"take-only-the-recovery-generations-records", "move-before-the-loss-notice", onlyRecoveryGeneration},
 	}
 	recRunRows(t, real, rows, faults)
 }

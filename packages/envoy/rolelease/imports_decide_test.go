@@ -117,6 +117,40 @@ func TestImportedDeadlineUsesOriginalStoredTime(t *testing.T) {
 			}
 			return nil
 		}},
+		{"crash-after-the-import", func(decide importDecide) error {
+			t0 := storedNow()
+			key := rolelease.AdmissionKey(3, recIDHash)
+			batchOf := func() (rolelease.Batch, error) {
+				d, err := decide(3, importEvidence(t0), importTarget(t0))
+				if err != nil {
+					return rolelease.Batch{}, err
+				}
+				return d.Batch(key, importBase())
+			}
+			first, err := batchOf()
+			if err != nil {
+				return err
+			}
+			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+			ctx := context.Background()
+			b.LoseNextAnswer()
+			if _, err := b.Apply(ctx, first); !errors.Is(err, rolelease.ErrAnswerLost) {
+				return fmt.Errorf("the import whose answer was lost answers %v", err)
+			}
+			landed := b.LastSequence()
+			again, err := batchOf()
+			if err != nil {
+				return err
+			}
+			_, repeated := b.Apply(ctx, again)
+			stored, _ := b.Peek(key)
+			record, err := rolelease.DecodeAdmissionRecord(key, stored.Value)
+			return errors.Join(err,
+				s2Expect(reflect.DeepEqual(again, first), "the restarted import decides another batch"),
+				s2Expect(errors.Is(repeated, rolelease.ErrConditionFailed) && b.LastSequence() == landed, "the restarted import answers %v and the bucket moved from %d to %d; want a failed create and no write", repeated, landed, b.LastSequence()),
+				s2Expect(record.Send != nil && record.Send.ReadUnknown && record.Send.State == rolelease.SendStored, "after the restart the target's record reads %+v", record.Send),
+			)
+		}},
 		{"refuses-unusable-evidence", func(decide importDecide) error {
 			for _, c := range []struct {
 				name   string
@@ -139,6 +173,49 @@ func TestImportedDeadlineUsesOriginalStoredTime(t *testing.T) {
 				if d, err := decide(3, evidence, importTarget(time.Now())); !errors.Is(err, c.want) {
 					return fmt.Errorf("%s: the import answers %+v, %v; want %v", c.name, d.Group, err, c.want)
 				}
+			}
+			return nil
+		}},
+		{"import-batch", func(decide importDecide) error {
+			t0 := storedNow()
+			d, err := decide(3, importEvidence(t0), importTarget(t0))
+			if err != nil {
+				return err
+			}
+			key := rolelease.AdmissionKey(3, recIDHash)
+			batch, err := d.Batch(key, importBase())
+			if err != nil {
+				return err
+			}
+			b := leasetest.NewBucket(rolelease.LeaseBucket, nil)
+			ctx := context.Background()
+			if _, err := b.Apply(ctx, batch); err != nil {
+				return err
+			}
+			group, ok := b.Peek(d.GroupKey)
+			if !ok {
+				return fmt.Errorf("the import stored no group at %s", d.GroupKey)
+			}
+			if got, err := rolelease.DecodeImportGroup(d.GroupKey, group.Value); err != nil || !reflect.DeepEqual(got, d.Group) {
+				return fmt.Errorf("the stored group reads %+v, %v; want %+v", got, err, d.Group)
+			}
+			stored, ok := b.Peek(key)
+			if !ok {
+				return fmt.Errorf("the import stored no record at %s", key)
+			}
+			record, err := rolelease.DecodeAdmissionRecord(key, stored.Value)
+			if err != nil || record.Send == nil || !reflect.DeepEqual(*record.Send, d.ImportedRecord(importBase())) {
+				return fmt.Errorf("the stored record reads %+v, %v; want the imported target's record", record.Send, err)
+			}
+			index, ok := b.Peek(rolelease.IndexKey(3, recRole, recProject, importTarget(t0).Sequence))
+			if !ok {
+				return fmt.Errorf("the import stored no index key for the target at %d", importTarget(t0).Sequence)
+			}
+			if entry, err := rolelease.DecodeIndexEntry(index.Key, index.Value); err != nil || entry.Admission != key {
+				return fmt.Errorf("the index key names %+v, %v; want %s", entry, err, key)
+			}
+			if _, err := b.Apply(ctx, batch); !errors.Is(err, rolelease.ErrConditionFailed) {
+				return fmt.Errorf("a repeated import answers %v, want a failed create condition", err)
 			}
 			return nil
 		}},
@@ -362,6 +439,63 @@ type unreadDecisions struct {
 	decide importDecide
 	record func(d rolelease.ImportDecision, base rolelease.SendRecord) rolelease.SendRecord
 	retire retireDecide
+	expire func(read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error)
+}
+
+func (u unreadDecisions) world() *s2World {
+	w := newS2World(s2Real().with(func(s *s2Impl) {
+		s.expire = func(_ *s2World, read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+			return u.expire(read, c, record, now)
+		}
+	}))
+	w.put(s2Lease(true))
+	return w
+}
+
+func (u unreadDecisions) importTarget(ctx context.Context, w *s2World, t0 time.Time) (s2Msg, error) {
+	base := importBase()
+	copied, err := rolelease.SendCopy(base, s3Origin, s3MailboxStream, w.lastOn(ctx, w.mailbox, s2Subject(base.Project)))
+	if err != nil {
+		return s2Msg{}, err
+	}
+	published, err := w.mailbox.Publish(ctx, copied)
+	if err != nil {
+		return s2Msg{}, err
+	}
+	stored, err := w.mailbox.Get(ctx, published.Sequence)
+	if err != nil {
+		return s2Msg{}, err
+	}
+	target, err := rolelease.VerifyRoleCopy(base, s3Origin, published, stored)
+	if err != nil {
+		return s2Msg{}, err
+	}
+	d, err := u.decide(s3Gen, importEvidence(t0), target)
+	if err != nil {
+		return s2Msg{}, err
+	}
+	key := s3Key(1)
+	batch, err := d.Batch(key, base)
+	if err != nil {
+		return s2Msg{}, err
+	}
+	if err := w.apply(ctx, &batch); err != nil {
+		return s2Msg{}, err
+	}
+	w.byPub[base.PublicationID] = key
+	return s2Msg{key: key, pub: base.PublicationID, project: base.Project, seq: target.Sequence, copy: stored}, nil
+}
+
+func unreadNotice(what string, d rolelease.ExpiryDecision, err error, reason rolelease.NoticeReason) error {
+	switch {
+	case err != nil:
+		return fmt.Errorf("%s: %w", what, err)
+	case d.Notice == nil:
+		return fmt.Errorf("%s decides %q with no notice", what, d.Outcome)
+	case d.Notice.ReadState != rolelease.ReadUnknown || d.Notice.Reason != reason:
+		return fmt.Errorf("%s freezes read state %q with reason %q, want read state %q kept apart from the reason %q", what, d.Notice.ReadState, d.Notice.Reason, rolelease.ReadUnknown, reason)
+	}
+	return nil
 }
 
 func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
@@ -371,6 +505,7 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 		retire: func(_ *leasetest.Bucket, r rolelease.RetirementRequest) (*rolelease.Batch, error) {
 			return rolelease.DecideRetirement(r)
 		},
+		expire: rolelease.DecideExpiry,
 	}
 	markedRead := real
 	markedRead.record = func(d rolelease.ImportDecision, base rolelease.SendRecord) rolelease.SendRecord {
@@ -380,6 +515,24 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 	}
 	settled := real
 	settled.retire = settlesTarget
+	dropped := real
+	dropped.expire = func(read rolelease.LeaseRead, c rolelease.MailboxCopy, record *rolelease.SendRecord, now time.Time) (rolelease.ExpiryDecision, error) {
+		d, err := rolelease.DecideExpiry(read, c, record, now)
+		if err != nil || d.Notice == nil {
+			return d, err
+		}
+		notice := *d.Notice
+		notice.ReadState = rolelease.ReadUnread
+		d.Notice = &notice
+		d.Write, err = rcRewriteLease(d.Write, func(l *rolelease.Lease) {
+			state := l.Active.Projects[recProject]
+			if state.Pending != nil && state.Pending.Notice != nil {
+				state.Pending = &rolelease.PendingSlot{Notice: &notice}
+				l.Active.Projects[recProject] = state
+			}
+		})
+		return d, err
+	}
 
 	rows := []recRow[unreadDecisions]{
 		{"imported-target-starts-unread", func(u unreadDecisions) error {
@@ -446,10 +599,93 @@ func TestReadUnknownStartsUnreadAndPreservesIdentity(t *testing.T) {
 			}
 			return nil
 		}},
+		{"receipt-at-hour-71", func(u unreadDecisions) error {
+			ctx := context.Background()
+			w := u.world()
+			m, err := u.importTarget(ctx, w, storedNow())
+			if err != nil {
+				return err
+			}
+			time.Sleep(71 * time.Hour)
+			d, err := w.receipt(ctx, w.req(m), true)
+			if err != nil || d.Outcome != rolelease.ReceiptCommitted {
+				return fmt.Errorf("the receipt of the imported target at hour 71 answers %q, %v", d.Outcome, err)
+			}
+			time.Sleep(2 * time.Hour)
+			if _, err := w.expire(ctx, recProject); err != nil {
+				return err
+			}
+			return s2Expect(w.state(recProject).Pending == nil && w.noticeCount(m.pub) == 0, "after a receipt at hour 71 the target holds pending %+v and %d notices", w.state(recProject).Pending, w.noticeCount(m.pub))
+		}},
+		{"expired-and-lost-keep-unknown-read-state", func(u unreadDecisions) error {
+			ctx := context.Background()
+			w := u.world()
+			m, err := u.importTarget(ctx, w, storedNow())
+			if err != nil {
+				return err
+			}
+			time.Sleep(72 * time.Hour)
+			expired, err := w.expire(ctx, recProject)
+			lost := rcRun(rcReal(), s2Lease(true), func(ctx context.Context, rw *rcWorld) error {
+				cut := rw.mailbox.Cut()
+				target, err := u.importTarget(ctx, rw.s2World, storedNow())
+				if err != nil {
+					return err
+				}
+				rw.ids[target.pub] = s3ID(1)
+				rw.mailbox.Restore(cut, rcNewStream)
+				if err := rw.recover(ctx, true); err != nil {
+					return err
+				}
+				slot := rw.state(recProject).Pending
+				if slot == nil || slot.Notice == nil {
+					return fmt.Errorf("the recovery of the imported target %s installs %+v, want its lost notice", target.pub, slot)
+				}
+				return unreadNotice("the loss of the imported target "+target.pub, rolelease.ExpiryDecision{Notice: slot.Notice}, nil, rolelease.NoticeLost)
+			})
+			return errors.Join(unreadNotice("the expiry of the imported target "+m.pub, expired, err, rolelease.NoticeExpired), lost)
+		}},
+		{"read-state-values", func(u unreadDecisions) error {
+			t0 := storedNow()
+			d, err := u.decide(3, importEvidence(t0), importTarget(t0))
+			if err != nil {
+				return err
+			}
+			x := u.record(d, importBase())
+			key := rolelease.AdmissionKey(3, keyHash64)
+			value, err := rolelease.EncodeAdmissionRecord(key, rolelease.AdmissionRecord{Send: &x})
+			if err != nil {
+				return err
+			}
+			var errs []error
+			for _, c := range []struct {
+				name    string
+				value   []byte
+				unknown bool
+				refused bool
+			}{
+				{"present unknown", value, true, false},
+				{"absent", recSet(t, value, "send.read_state", recDelete), false, false},
+				{"present empty", recSet(t, value, "send.read_state", ""), false, true},
+				{"a future value", recSet(t, value, "send.read_state", "unread"), false, true},
+			} {
+				got, err := rolelease.DecodeAdmissionRecord(key, c.value)
+				switch {
+				case c.refused:
+					errs = append(errs, s2Expect(recDecodeError(err, rolelease.KindAdmission) == nil, "a %s read_state decodes as %+v, %v; want a refusal", c.name, got.Send, err))
+				case err != nil:
+					errs = append(errs, fmt.Errorf("a %s read_state: %w", c.name, err))
+				default:
+					errs = append(errs, s2Expect(got.Send.ReadUnknown == c.unknown, "a %s read_state decodes with unknown %t, want %t", c.name, got.Send.ReadUnknown, c.unknown))
+				}
+			}
+			return errors.Join(errs...)
+		}},
 	}
 	faults := []recFault[unreadDecisions]{
 		{"mark-imported-uncertainty-read", "imported-target-starts-unread", markedRead},
 		{"settle-from-retirement", "retirement-keeps-target-unread", settled},
+		{"drop-present-uncertainty-or-fold-it-into-the-reason", "expired-and-lost-keep-unknown-read-state", dropped},
 	}
 	recRunRows(t, real, rows, faults)
 }
