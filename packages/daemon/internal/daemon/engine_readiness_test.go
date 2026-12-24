@@ -160,16 +160,23 @@ func TestEngineFeedRetriesBootWithoutUsingStaleA2(t *testing.T) {
 	w.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
 	firstLive := []byte(`{"event_id":"dispatch-11","event_seq":11,"type":"issue.eligibility_changed","issue_key":"TEST-215","project":"TEST","revision":12,"run_epoch":3,"mode":"a2","mode_epoch":1,"committed_at":"2026-01-01T00:00:00Z","payload":{"eligible":true,"eligibility_revision":5}}`)
 	w.engineEvents = &engineTestJournal{firstLive}
+	w.engineStartChanged = make(chan struct{}, 1)
 	running, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	done := make(chan struct{})
+	startsDone := make(chan struct{})
 	var feedErr error
 	go func() {
 		defer close(done)
 		feedErr = w.runEngineFeed(pg.Worker(running, pg.ClassFacts))
 	}()
+	go func() {
+		defer close(startsDone)
+		w.runEngineRequestedStarts(pg.Worker(running, pg.ClassSupervise))
+	}()
 	defer func() {
 		cancel()
 		<-done
+		<-startsDone
 	}()
 	stale := supervise.Claim{Issue: fact.IssueKey, Role: claim.RoleArchitect, Token: "legion-test-test-215-architect"}
 	legacy := supervise.Claim{Issue: "TEST-216", Role: claim.RoleArchitect, Token: "legion-test-test-216-architect"}
@@ -224,6 +231,9 @@ func TestEngineFeedRetriesBootWithoutUsingStaleA2(t *testing.T) {
 		}
 		return found && row.RunEpoch == 3 && row.AppliedEventSeq == 11 && row.Eligible
 	})
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the launch worker starting the recovered attempt", func() bool {
+		return len(rt.CallsOf("Spawn")) > 0
+	})
 	select {
 	case <-unexpectedRead:
 		t.Fatal("the live feed polled Dispatch without a gap")
@@ -233,6 +243,7 @@ func TestEngineFeedRetriesBootWithoutUsingStaleA2(t *testing.T) {
 	}
 	cancel()
 	<-done
+	<-startsDone
 	if feedErr != nil || reads.Load() != 4 || counted.calls.Load() != 1 || len(rt.CallsOf("Spawn")) != 1 {
 		t.Fatalf("engine feed = %v, snapshots %d, subscriptions %d, spawns %d; want nil, 4, 1, 1",
 			feedErr, reads.Load(), counted.calls.Load(), len(rt.CallsOf("Spawn")))

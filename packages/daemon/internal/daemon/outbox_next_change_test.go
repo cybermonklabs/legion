@@ -106,7 +106,8 @@ func TestA1DoneRetainsOnlyThePostCloseWorkOfItsOwnMarkedWrite(t *testing.T) {
 			case "close-on-checks", "close-on-checks after gap":
 				payload := record.CloseStatusWrite("done", "testing", "", 1)
 				row := mustOutboxRow(t, issue, payload, now)
-				if err := json.Unmarshal([]byte(`{"closedOnChecks":true}`), &payload); err != nil {
+				row.Payload = []byte(`{"kind":"close","status":"done","observedStatus":"testing","closeGeneration":1,"closedOnChecks":true}`)
+				if err := json.Unmarshal(row.Payload, &payload); err != nil {
 					t.Fatal(err)
 				}
 				row = leasedOutboxRow(t, pool, records, row)
