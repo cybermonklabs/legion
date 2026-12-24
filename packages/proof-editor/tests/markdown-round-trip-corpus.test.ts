@@ -255,8 +255,13 @@ test("the live editor and the headless engine read the corpus into one schema", 
           : {
               attrs: Object.fromEntries(
                 Object.entries(node.attrs)
-                  .filter(([key]) => key !== "blockId" && !(node.type === "heading" && key === "id"))
-                  .map(([key, value]) => [key, key === "alignment" && value === null ? "none" : value])
+                  .filter(
+                    ([key]) => key !== "blockId" && !(node.type === "heading" && key === "id")
+                  )
+                  .map(([key, value]) => [
+                    key,
+                    key === "alignment" && value === null ? "none" : value,
+                  ])
               ),
             }),
         ...(node.content === undefined ? {} : { content: node.content.map(normalized) }),
