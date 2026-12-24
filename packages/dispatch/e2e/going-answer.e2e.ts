@@ -20,23 +20,37 @@ test.beforeEach(async () => {
   await createProject({ key: "CORE", name: "Core" });
 });
 
-test("a pause asks once and the stop button cancels the real server request", async ({ browser }) => {
+test("a pause asks once and the stop button cancels the real server request", async ({
+  browser,
+}) => {
   test.skip(process.env.DISPATCH_E2E_MODELS !== "fake", "requires the stand-in answer model");
   await createIssue({ project: "CORE", title: "Quasar sightings log" });
-  await setModelRules([{ model: "stand-in-command-bar", reply: {
-    held: true,
-    text: JSON.stringify({ answer: "The log has the sightings.", block: { kind: "none" } }),
-  } }]);
+  await setModelRules([
+    {
+      model: "stand-in-command-bar",
+      reply: {
+        held: true,
+        text: JSON.stringify({ answer: "The log has the sightings.", block: { kind: "none" } }),
+      },
+    },
+  ]);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     const bar = await openBar(page);
     await bar.getByRole("combobox", { name: "Search" }).fill(question);
-    await expect.poll(async () => (await modelRequests()).filter((request) =>
-      request.model === "stand-in-command-bar").length).toBe(1);
+    await expect
+      .poll(
+        async () =>
+          (await modelRequests()).filter((request) => request.model === "stand-in-command-bar")
+            .length
+      )
+      .toBe(1);
     const card = bar.getByTestId("going-answer");
-    const stopped = page.waitForResponse((response) =>
-      response.url().endsWith("/cancellation") && response.request().method() === "PUT");
+    const stopped = page.waitForResponse(
+      (response) =>
+        response.url().endsWith("/cancellation") && response.request().method() === "PUT"
+    );
     await card.getByRole("button", { name: "Stop" }).click();
     // Removing the stop request leaves the held model call running and fails this assertion.
     expect((await stopped).status()).toBe(200);
@@ -48,7 +62,9 @@ test("a pause asks once and the stop button cancels the real server request", as
   }
 });
 
-test("without an answer model the bar explains why and keeps matching search hits", async ({ browser }) => {
+test("without an answer model the bar explains why and keeps matching search hits", async ({
+  browser,
+}) => {
   test.skip(Boolean(process.env.DISPATCH_E2E_MODELS), "requires an unconfigured answer model");
   const issue = await createIssue({ project: "CORE", title: "Quasar sightings log" });
   const context = await asUser(browser, "alice");

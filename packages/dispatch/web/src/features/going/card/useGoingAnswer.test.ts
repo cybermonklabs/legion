@@ -94,11 +94,7 @@ test("the short stream ignores a block frame and still delivers subsequent text 
   );
   const frames: GoingEvent[] = [];
   try {
-    await streamGoingAnswer(
-      "run-1",
-      (frame) => frames.push(frame),
-      new AbortController().signal
-    );
+    await streamGoingAnswer("run-1", (frame) => frames.push(frame), new AbortController().signal);
     expect(frames).toEqual([
       { data: { text: "Forty two." }, event: GOING_EVENT_TEXT },
       { data: { items: 1, words: 1 }, event: GOING_EVENT_END },

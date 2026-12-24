@@ -56,7 +56,10 @@ function draw(
   return screen.getByTestId("going-answer");
 }
 
-const text = (words: string): ShortGoingEvent => ({ data: { text: words }, event: GOING_EVENT_TEXT });
+const text = (words: string): ShortGoingEvent => ({
+  data: { text: words },
+  event: GOING_EVENT_TEXT,
+});
 const plan: ShortGoingEvent = {
   data: { href: "/DEMO/artifact/plan-md", id: "plan-md", kind: "document", title: "Plan" },
   event: GOING_EVENT_ITEM,

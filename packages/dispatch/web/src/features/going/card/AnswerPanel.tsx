@@ -137,7 +137,9 @@ export function AnswerPanel({
       presentation={{
         stale,
         errorStep:
-          offered && answer.error !== GOING_ERROR_SERVER_BUSY && answer.error !== GOING_ERROR_SERVER_RESTARTED
+          offered &&
+          answer.error !== GOING_ERROR_SERVER_BUSY &&
+          answer.error !== GOING_ERROR_SERVER_RESTARTED
             ? " Ask for the full answer."
             : undefined,
         intro: (

@@ -3,7 +3,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createIssue, createProject } from "./api";
 import { setModelRules } from "./fake-model-helpers";
 import { modKey } from "./keyboard-palette";
-import { armPress, figuresOf, type Press, pressEnded, reportFigures } from "./model-aid-latency-lib";
+import {
+  armPress,
+  figuresOf,
+  type Press,
+  pressEnded,
+  reportFigures,
+} from "./model-aid-latency-lib";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -44,11 +50,24 @@ test.beforeEach(async () => {
   });
 });
 
-test("delaying the card stream by six seconds breaks the first-word assertion", async ({ browser }, info) => {
-  test.skip(process.env.DISPATCH_E2E_MODELS !== "fake", "control holds delivery from the stand-in stack");
-  await setModelRules([{ model: "stand-in-command-bar", reply: {
-    text: JSON.stringify({ answer: "The log records the observations.", block: { kind: "none" } }),
-  } }]);
+test("delaying the card stream by six seconds breaks the first-word assertion", async ({
+  browser,
+}, info) => {
+  test.skip(
+    process.env.DISPATCH_E2E_MODELS !== "fake",
+    "control holds delivery from the stand-in stack"
+  );
+  await setModelRules([
+    {
+      model: "stand-in-command-bar",
+      reply: {
+        text: JSON.stringify({
+          answer: "The log records the observations.",
+          block: { kind: "none" },
+        }),
+      },
+    },
+  ]);
   const session = await asUser(browser, "alice");
   try {
     const page = await session.newPage();
@@ -137,15 +156,21 @@ test("a key press with the bar open, twenty presses", async ({ browser }) => {
     for (let i = 0; i < 20; i++) {
       const expected = "q".repeat(i + 1);
       await box.evaluate((input, value) => {
-        if (!(input instanceof HTMLInputElement)) throw new Error("The command bar is not an input.");
+        if (!(input instanceof HTMLInputElement))
+          throw new Error("The command bar is not an input.");
         delete input.dataset.keyPaintMs;
-        input.addEventListener("keydown", (event) => {
-          const frame = () => {
-            if (input.value === value) input.dataset.keyPaintMs = String(performance.now() - event.timeStamp);
-            else requestAnimationFrame(frame);
-          };
-          requestAnimationFrame(frame);
-        }, { once: true });
+        input.addEventListener(
+          "keydown",
+          (event) => {
+            const frame = () => {
+              if (input.value === value)
+                input.dataset.keyPaintMs = String(performance.now() - event.timeStamp);
+              else requestAnimationFrame(frame);
+            };
+            requestAnimationFrame(frame);
+          },
+          { once: true }
+        );
       }, expected);
       await box.press("q");
       await expect(box).toHaveValue(expected);
@@ -162,7 +187,9 @@ test("a key press with the bar open, twenty presses", async ({ browser }) => {
 test("a burst of three questions in ten seconds, four times", async ({ browser }, info) => {
   test.skip(process.env.DISPATCH_E2E_MODELS !== "real", "uses the real command bar model");
   test.setTimeout(480_000);
-  const sessions = await Promise.all(["alice", "bob", "carol"].map((login) => asUser(browser, login)));
+  const sessions = await Promise.all(
+    ["alice", "bob", "carol"].map((login) => asUser(browser, login))
+  );
   try {
     const pages = await Promise.all(sessions.map((session) => session.newPage()));
     const questions = [
@@ -182,7 +209,9 @@ test("a burst of three questions in ten seconds, four times", async ({ browser }
         `burst ${burst} (${replaced.filter(Boolean).length} replaced)`,
         figuresOf(presses.filter((_, index) => !replaced[index]))
       );
-      const submitted = presses.flatMap((press) => press.outcome === "shown" ? [press.pressedAt] : []);
+      const submitted = presses.flatMap((press) =>
+        press.outcome === "shown" ? [press.pressedAt] : []
+      );
       expect(submitted).toHaveLength(3);
       expect(Math.max(...submitted) - Math.min(...submitted)).toBeLessThanOrEqual(10_000);
     }
