@@ -85,6 +85,7 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			w := startWorld(t, 1, fanouttest.Options{StoreRoom: fanouttest.ReplicaLossStoreRoom})
+			fanouttest.RequireStoresInMemory(t, w.rig)
 			sid := w.sessionIn(t, "ses_loss", 0)
 			registration := w.register(t, sid, ctxN(1), alpha)
 			initial := &fanouttest.SocketTrace{}
@@ -222,6 +223,7 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 func testFourPartitionsResumeTogether(t *testing.T) {
 	const partitions = 4
 	w := startWorld(t, partitions, fanouttest.Options{StoreRoom: fanouttest.ReplicaLossStoreRoom})
+	fanouttest.RequireStoresInMemory(t, w.rig)
 	var sessions [partitions]string
 	var registrations [partitions]uint64
 	for p := range uint32(partitions) {
@@ -331,6 +333,7 @@ func TestEveryPartitionResumesWithin120SecondsOfLosingAFenceStreamsLeader(t *tes
 	// test reads through, and replica A connect through member 0, and replica B through member 1.
 	const lost = 2
 	w := startWorld(t, 1, fanouttest.Options{StoreRoom: fanouttest.ReplicaLossStoreRoom})
+	fanouttest.RequireStoresInMemory(t, w.rig)
 	w.rig.MoveLeader(t, w.ops.JetStream(native.MailboxStream), native.MailboxStream, lost)
 	sid := w.sessionIn(t, "ses_lost_leader", 0)
 	w.register(t, sid, ctxN(1), alpha)

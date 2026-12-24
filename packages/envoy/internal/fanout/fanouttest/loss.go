@@ -73,6 +73,19 @@ const TakeoverRoundTrip = 45 * time.Millisecond
 // 120-second row, run together, hold under 2 MiB there; 8 MiB is each cluster's room with margin.
 const ReplicaLossStoreRoom = 8 << 20
 
+// RequireStoresInMemory fails t unless every member of rig keeps its store under /dev/shm on a
+// memory filesystem (testnats.StoreInMemory). A row bounded by ReplicaLossBound or RetryBound
+// calls it once its rig has started, so a world built without ReplicaLossStoreRoom, or a rig that
+// ignores it, fails at once rather than timing a disk.
+func RequireStoresInMemory(t testing.TB, rig *Rig) {
+	t.Helper()
+	for i, server := range rig.Cluster.Servers {
+		if err := testnats.StoreInMemory(server.StoreDir()); err != nil {
+			t.Fatalf("member %s keeps its store outside memory: %v", rig.Cluster.Name(i), err)
+		}
+	}
+}
+
 // AwaitRenewal waits, reading as the operator of the liveness bucket's account, for partition's
 // owner to renew its liveness key next, and answers the time the bucket stored the renewal.
 func AwaitRenewal(t testing.TB, ops Operators, partition uint32) time.Time {

@@ -4,6 +4,8 @@ package testnats
 
 import (
 	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -68,6 +70,20 @@ func (l FileStoreLimit) StartClusterWithCalloutOnMemoryFilesystem(t testing.TB, 
 	l.require(t)
 	requireMemoryFilesystem(t, memoryRoot)
 	return l.startClusterWithCallout(t, memoryRoot, n, keys, static...)
+}
+
+// StoreInMemory answers nil when dir, a member's store directory (Server.StoreDir), is under
+// /dev/shm on a memory filesystem, tmpfs or ramfs (memoryFilesystem), as each store of a
+// cluster StartClusterConfigOnMemoryFilesystem started is, and otherwise where dir is.
+func StoreInMemory(dir string) error {
+	rel, err := filepath.Rel(memoryRoot, filepath.Clean(dir))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+		return fmt.Errorf("%s is not under %s", dir, memoryRoot)
+	}
+	if err := memoryFilesystem(dir); err != nil {
+		return fmt.Errorf("%s %v", dir, err)
+	}
+	return nil
 }
 
 // requireMemoryFilesystem fails t, naming path and what it found there, unless path is on a
