@@ -28,7 +28,10 @@ go_library(
 go_test(
     name = "toolwrap_test",
     size = "small",
-    srcs = ["mask_test.go"],
+    srcs = [
+        "directory_linux_test.go",
+        "mask_test.go",
+    ],
     embed = [":toolwrap"],
 )
 
