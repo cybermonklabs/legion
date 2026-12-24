@@ -293,9 +293,7 @@ func TestApplyReportsAnUpdateTheHubHasNoRoomForAndGoesOn(t *testing.T) {
 // with the hold and without it, sends the update that sets the stamps and keeps only the byte
 // limit at the hub's value, refusing it as a lowering. The break it catches is an apply that sends
 // no update where any field is refused, which would leave the stamps unset.
-func TestApplyStampsACopiedBucketAnOlderCreateMadeAndKeepsOnlyItsRefusedLimit(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
+func applyStampsACopiedBucketAnOlderCreateMadeAndKeepsOnlyItsRefusedLimit(t *testing.T, h *hub) {
 	row := rowNamed(t, "KV_"+topology.InterestBucket)
 	for _, hold := range []bool{false, true} {
 		older, _ := bus.CopiedBucketConfig(topology.InterestBucket, topology.Replicas)

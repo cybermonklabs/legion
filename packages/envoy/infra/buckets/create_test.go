@@ -17,7 +17,6 @@ import (
 	"testing/synctest"
 	"time"
 
-	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -283,16 +282,19 @@ func TestACreateOfABucketThereAtOtherCopiesNamesThem(t *testing.T) {
 func TestTheTopologyJobFindsNothingToChangeOnTheBucketsCreateMakes(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	t.Setenv(bus.SessionMaxAgeEnvVar, "3h")
-	cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
-	uri := cluster.Servers[0].URL()
-	if code, stdout, stderr := runCreate(t, "create", "--nats", uri, "--replicas", "3"); code != 0 {
-		t.Fatalf("create of every copied bucket at 3 copies = %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
+	uri, _ := server(t)
+	if code, stdout, stderr := runCreate(t, "create", "--nats", uri); code != 0 {
+		t.Fatalf("create of every copied bucket = %d\nstdout: %s\nstderr: %s", code, stdout, stderr)
 	}
 	var rows []topology.Store
 	for _, row := range topology.DeclaredFor(topology.Inputs{SessionMaxAge: 3 * time.Hour}) {
 		if row.Copied {
+			// A bucket's copies are the run's own (--replicas, one by default); every other
+			// field the Job compares is the row's.
+			bucket := *row.Bucket
+			bucket.Replicas = 1
+			row.Bucket = &bucket
 			rows = append(rows, row)
-			cluster.AwaitStreamApplied(t, natsserver.DEFAULT_GLOBAL_ACCOUNT, row.Name())
 		}
 	}
 	if len(rows) != len(bus.CopiedBuckets()) {

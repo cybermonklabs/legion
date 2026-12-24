@@ -484,17 +484,19 @@ func (w *writeWatch) requireNone(t *testing.T, call string) {
 // every declared zero and the server's default for it compare equal.
 func TestASecondApplySendsNoRequest(t *testing.T) {
 	t.Parallel()
-	h := startHub(t)
-	h.applied(t, topology.Declared())
-	watch := h.watchWrites(t)
-	changes, err := h.apply(t, topology.Declared())
-	if err != nil {
-		t.Fatalf("the second apply: %v", err)
-	}
-	watch.requireNone(t, "the second apply")
-	if len(changes) > 0 {
-		t.Fatalf("the second apply returned %v, want no change", changes)
-	}
+	onDeclaredHubs(t, 1, []declaredRow{
+		{name: "a second apply sends no request", run: func(t *testing.T, h *hub, stores []topology.Store) {
+			watch := h.watchWrites(t)
+			changes, err := h.apply(t, stores)
+			if err != nil {
+				t.Fatalf("the second apply: %v", err)
+			}
+			watch.requireNone(t, "the second apply")
+			if len(changes) > 0 {
+				t.Fatalf("the second apply returned %v, want no change", changes)
+			}
+		}},
+	})
 }
 
 func TestEveryConfigKeyHasARule(t *testing.T) {
@@ -520,27 +522,29 @@ func TestEveryConfigKeyHasARule(t *testing.T) {
 		}
 	}
 
-	h := startHub(t)
-	h.applied(t, topology.Declared())
-	for _, row := range topology.Declared() {
-		store := atFixtureMsgSize(row)
-		if store.Unresolved() {
-			continue
-		}
-		declared := streamAsCreated(store.CreateConfig().StreamConfig)
-		held := h.rawConfig(t, "$JS.API.STREAM.INFO."+store.Name())
-		rules := streamRules
-		if store.AllowAtomic {
-			rules = maps.Clone(streamRules)
-			rules["allow_atomic"] = reconcile.Rule{Kind: reconcile.RuleServerDefault, Default: json.RawMessage(`true`)}
-		}
-		requireRules[nats.StreamConfig](t, describe(store.Name(), ""), held, rules, declared, declared.Metadata)
-		for _, consumer := range store.Consumers {
-			config := consumerAsCreated(consumer.Config)
-			held := h.rawConfig(t, "$JS.API.CONSUMER.INFO."+store.Name()+"."+config.Durable)
-			requireRules[nats.ConsumerConfig](t, describe(store.Name(), config.Durable), held, consumerRules, config, config.Metadata)
-		}
-	}
+	onDeclaredHubs(t, 1, []declaredRow{
+		{name: "each key the hub holds is as its rule says", run: func(t *testing.T, h *hub, stores []topology.Store) {
+			for _, row := range stores {
+				store := atFixtureMsgSize(row)
+				if store.Unresolved() {
+					continue
+				}
+				declared := streamAsCreated(store.CreateConfig().StreamConfig)
+				held := h.rawConfig(t, "$JS.API.STREAM.INFO."+store.Name())
+				rules := streamRules
+				if store.AllowAtomic {
+					rules = maps.Clone(streamRules)
+					rules["allow_atomic"] = reconcile.Rule{Kind: reconcile.RuleServerDefault, Default: json.RawMessage(`true`)}
+				}
+				requireRules[nats.StreamConfig](t, describe(store.Name(), ""), held, rules, declared, declared.Metadata)
+				for _, consumer := range store.Consumers {
+					config := consumerAsCreated(consumer.Config)
+					held := h.rawConfig(t, "$JS.API.CONSUMER.INFO."+store.Name()+"."+config.Durable)
+					requireRules[nats.ConsumerConfig](t, describe(store.Name(), config.Durable), held, consumerRules, config, config.Metadata)
+				}
+			}
+		}},
+	})
 }
 
 func configJSONKeys(t *testing.T, typ reflect.Type) []string {
@@ -964,10 +968,12 @@ func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 		})},
 	} {
 		cases = append(cases, hubRow{row.name, func(t *testing.T, h *hub) {
-			h.applied(t, topology.Declared())
+			// KV_legion_tasks is the planted source's origin.
+			stores := []topology.Store{rowNamed(t, measure), rowNamed(t, "KV_legion_tasks")}
+			h.applied(t, stores)
 			row.plant(t, h)
 			watch := h.watchWrites(t)
-			differences := h.check(t, topology.Declared())
+			differences := h.check(t, stores)
 			watch.requireNone(t, "Check")
 			if !slices.ContainsFunc(differences, func(d reconcile.Difference) bool {
 				return d.Stream == measure && d.Consumer == "" && d.Field == row.field

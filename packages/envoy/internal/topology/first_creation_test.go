@@ -66,9 +66,7 @@ func owings(changes []reconcile.Change) map[changeKey]reconcile.Owing {
 // ENVOY_NOTIFICATIONS' row takes a fixture max_msg_size in place of the one production's
 // measurement owes. The breaks it catches are a first creation that skips Admit, a create short of
 // its row and a declared consumer left unmade.
-func TestApplyMakesAReservedRowsAbsentStreamOnceAdmitted(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
+func applyMakesAReservedRowsAbsentStreamOnceAdmitted(t *testing.T, h *hub) {
 	stores := []topology.Store{atFixtureMsgSize(rowNamed(t, topology.Stream))}
 	var asked admissions
 	changes, err := reconcile.Apply(testwait.Context(t), h.api, stores, reconcile.Options{Hold: true, BeforeCut: true, Admit: asked.admit})
@@ -127,9 +125,7 @@ func TestApplyMakesAReservedRowsAbsentStreamOnceAdmitted(t *testing.T) {
 // whose byte limit and max_msg_size wait for those inputs, is never made and never asked about:
 // Apply owes it as unresolved. The breaks it catches are a first creation that skips Admit, a
 // republish Check cannot match, and an unresolved reserved row made.
-func TestApplyMakesTheMailboxStreamOnceAdmittedAtAFixtureCapacity(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
+func applyMakesTheMailboxStreamOnceAdmittedAtAFixtureCapacity(t *testing.T, h *hub) {
 	row := rowNamed(t, topology.MailboxStream)
 	var asked admissions
 	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true, Admit: asked.admit})
@@ -324,9 +320,7 @@ func TestApplyNeverUpdatesAReservedStreamItsFirstCreationFindsMade(t *testing.T)
 // owed fields: the row carries every subject a listener build carries and the settings its ensure
 // sets, so the ensure changes nothing Check compares. The break it catches is a row a listener's
 // start would change, such as one without a subject the listener carries.
-func TestTheListenersEnsureLeavesTheFirstCreatedNotificationStreamAsItsRow(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
+func theListenersEnsureLeavesTheFirstCreatedNotificationStreamAsItsRow(t *testing.T, h *hub) {
 	row := atFixtureMsgSize(rowNamed(t, topology.Stream))
 	if _, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true}); err != nil {
 		t.Fatalf("apply: %v", err)

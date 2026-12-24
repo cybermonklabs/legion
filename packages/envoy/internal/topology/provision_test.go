@@ -41,9 +41,25 @@ func (h *hub) streamInfo(t *testing.T, stream string) *nats.StreamInfo {
 	return info
 }
 
-func TestApplyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders(t *testing.T) {
+func TestApplyProvisionsEachStoreOnAHubOfThree(t *testing.T) {
 	t.Parallel()
-	h := startHub(t)
+	onHubs(t, 2, []hubRow{
+		{"a presence bucket that holds no stream id is adopted, then its readers are made", applyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders},
+		{"each identified store is made with a fresh stream id", applyMakesEachIdentifiedStoreWithAFreshStreamID},
+		{"the stream id, the recovery records and the generation are kept and other metadata removed", applyKeepsTheStreamIDTheRecoveryRecordsAndTheGenerationAndRemovesOtherMetadata},
+		{"an unresolved store is left unmade, then made at a fixture capacity", applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity},
+		{"an owed max_msg_size is left as the hub holds it", applyLeavesAnOwedMaxMsgSizeAsTheHubHoldsIt},
+		{"ClickHouse's notifications durable is made with every filter", applyMakesClickHouseNotificationsWithEveryFilter},
+		{"the keyed lanes and fast batches are left to the held update and a missing owner capture refused", applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdateAndRefusesAMissingOwnerCapture},
+		{"a consumer is made only once its stream's replicas are assigned and current", applyMakesAConsumerOnlyOnceItsStreamsReplicasAreAssignedAndCurrent},
+		{"a copied bucket an older create made is stamped, its refused limit kept", applyStampsACopiedBucketAnOlderCreateMadeAndKeepsOnlyItsRefusedLimit},
+		{"a reserved row's absent stream is made once admitted", applyMakesAReservedRowsAbsentStreamOnceAdmitted},
+		{"ENVOY_MAILBOXES is made once admitted at a fixture capacity", applyMakesTheMailboxStreamOnceAdmittedAtAFixtureCapacity},
+		{"the listener's ensure leaves the first-created notification stream as its row", theListenersEnsureLeavesTheFirstCreatedNotificationStreamAsItsRow},
+	})
+}
+
+func applyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders(t *testing.T, h *hub) {
 	row := fanoutBucketRow(topology.PresenceBucket, 0, 2)
 	made := row.Config()
 	made.Metadata = nil
@@ -101,9 +117,7 @@ func TestApplyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders(t *
 	}
 }
 
-func TestApplyMakesEachIdentifiedStoreWithAFreshStreamID(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
+func applyMakesEachIdentifiedStoreWithAFreshStreamID(t *testing.T, h *hub) {
 	presence := fanoutBucketRow(topology.PresenceBucket, 0, 1)
 	positions := fanoutBucketRow(topology.PositionsBucket, 72*time.Hour, 1)
 	measure := rowNamed(t, topology.MeasureStream)
@@ -126,9 +140,7 @@ func TestApplyMakesEachIdentifiedStoreWithAFreshStreamID(t *testing.T) {
 	}
 }
 
-func TestApplyKeepsTheStreamIDTheRecoveryRecordsAndTheGenerationAndRemovesOtherMetadata(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
+func applyKeepsTheStreamIDTheRecoveryRecordsAndTheGenerationAndRemovesOtherMetadata(t *testing.T, h *hub) {
 	row := rowNamed(t, topology.MeasureStream)
 	h.applied(t, []topology.Store{row})
 	kept := map[string]string{
@@ -172,9 +184,7 @@ func TestApplyKeepsTheStreamIDTheRecoveryRecordsAndTheGenerationAndRemovesOtherM
 	}
 }
 
-func TestApplyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
+func applyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *testing.T, h *hub) {
 	row := rowNamed(t, topology.ControlStream)
 	if !row.Unresolved() {
 		t.Fatalf("%s's row states a byte limit, want it unresolved", row.Name())
@@ -224,9 +234,7 @@ func TestApplyLeavesAnUnresolvedStoreUnmadeAndMakesItWithAFixtureCapacity(t *tes
 // as unresolved, and Apply, held or not, sends nothing, keeps the hub's max_msg_size and returns it
 // owed as unresolved. The breaks it catches are a stream made, or a max_msg_size written or
 // reported as a plain difference, while its max_msg_size is owed.
-func TestApplyLeavesAnOwedMaxMsgSizeAsTheHubHoldsIt(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
+func applyLeavesAnOwedMaxMsgSizeAsTheHubHoldsIt(t *testing.T, h *hub) {
 	row := rowNamed(t, topology.Stream)
 	var asked admissions
 	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true, Admit: asked.admit})
@@ -267,9 +275,7 @@ func TestApplyLeavesAnOwedMaxMsgSizeAsTheHubHoldsIt(t *testing.T) {
 	}
 }
 
-func TestApplyMakesClickHouseNotificationsWithEveryFilter(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
+func applyMakesClickHouseNotificationsWithEveryFilter(t *testing.T, h *hub) {
 	row := rowNamed(t, topology.Stream)
 	h.applied(t, []topology.Store{row})
 	held := h.consumer(t, row.Name(), topology.ClickHouseNotificationsDurable)
@@ -288,9 +294,7 @@ func TestApplyMakesClickHouseNotificationsWithEveryFilter(t *testing.T) {
 // as owed. Once the held update adds all of them, Apply and Check find nothing. The break it catches
 // is an owner capture left out of the create or owed rather than refused, and a keyed lane made or
 // refused.
-func TestApplyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdateAndRefusesAMissingOwnerCapture(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
+func applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdateAndRefusesAMissingOwnerCapture(t *testing.T, h *hub) {
 	row := atFixtureMsgSize(rowNamed(t, topology.Stream))
 	h.applied(t, []topology.Store{row})
 	modern, err := h.modernAdmin(t).Stream(testwait.Context(t), row.Name())
@@ -406,9 +410,7 @@ func (a *assignmentHub) RequestWithContext(ctx context.Context, subject string, 
 	return &nats.Msg{Subject: msg.Subject, Data: data}, nil
 }
 
-func TestApplyMakesAConsumerOnlyOnceItsStreamsReplicasAreAssignedAndCurrent(t *testing.T) {
-	t.Parallel()
-	h := startHub(t)
+func applyMakesAConsumerOnlyOnceItsStreamsReplicasAreAssignedAndCurrent(t *testing.T, h *hub) {
 	row := topology.Store{
 		Stream: &nats.StreamConfig{
 			Name: "ASSIGNED", Subjects: []string{"assigned.>"}, Retention: nats.LimitsPolicy, Storage: nats.FileStorage,
