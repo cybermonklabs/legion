@@ -1104,11 +1104,8 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 		sent := attempt
 		sent.State, sent.Error, sent.ReplyID = model.DeliveryStateSent, nil, &reply.ID
-		requester := comment.Author
-		if requestedBy != nil {
-			requester = *requestedBy
-		}
-		if err := s.deps.Events.QueueAppend(b, commentDeliveryReceipt(comment, requester, sent), func(receipt model.Event) {
+		receipt := commentDeliveryReceipt(comment, replyReceiptActor(requestedBy, comment.Author), sent)
+		if err := s.deps.Events.QueueAppend(b, receipt, func(receipt model.Event) {
 			published = append(published, receipt)
 		}); err != nil {
 			return err
@@ -1126,6 +1123,19 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	s.publish(r.Context(), published...)
 	s.storeBodyDisplayTrees(r.Context(), reply.ID, reply.Body)
 	WriteJSON(w, http.StatusCreated, commentWriteResponse{shapedComment: newShapedComment(reply, wantsDisplayTrees(r)), AskWaitingOn: waitingOn})
+}
+
+func replyReceiptActor(requestedBy *model.Actor, author model.Actor) model.Actor {
+	actor := author
+	if requestedBy != nil {
+		actor = *requestedBy
+	}
+	if actor.Origin != nil && actor.Origin.SessionTitle != "" {
+		origin := *actor.Origin
+		origin.SessionTitle = ""
+		actor.Origin = &origin
+	}
+	return actor
 }
 
 type answeredDelivery struct {
