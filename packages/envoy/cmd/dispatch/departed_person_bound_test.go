@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -34,17 +35,25 @@ import (
 // BrokerTokenAdmitted for the broker token, the broker's Admitted for introspection and the
 // session route. The pass rule:
 //  1. every scheduled probe starts;
-//  2. no probe's credential check passes after the bound, at the moment the server records for it;
+//  2. no probe's credential check passes after the bound, or after the first refusal completed, at the moment the server records for it;
 //  3. at least one probe that starts after the bound completes and is refused;
-//  4. if any gap between consecutive probe starts after R exceeds 2 s, or no probe satisfies (3), the run reports INCONCLUSIVE with the gap: a distinct result (`t.Skip` is not acceptable; fail with a message beginning `INCONCLUSIVE:` and the gap, so CI shows it and nobody reads it as a pass).
+//  4. if any gap between consecutive probe starts after R exceeds 2 s, if no probe satisfies (3), or if any probe's server-side result is still unknown when its wait ends, the run reports INCONCLUSIVE with the reason: a distinct result (`t.Skip` is not acceptable; fail with a message beginning `INCONCLUSIVE:` and the reason, so CI shows it and nobody reads it as a pass).
 //
-// The first gap runs from the first slot to the first start. A recorded check is judged whether or
-// not its answer came: a probe with no answer within its 8 seconds whose check the server recorded
-// passing after the bound fails the row, and one with no recorded check is neither admitted nor
-// refused. A probe answered 200 with no check the server recorded fails the row, and so do a probe
-// answered with neither 200 nor the credential's MEMBERSHIP_HELD refusal and a probe that starts at
-// or after the first refusal completed and is admitted. Every run logs each credential's jitter,
-// largest gap and last recorded admission.
+// The row reads the servers' records only after every probe's handler has finished. Each handler
+// reports when it finishes: Dispatch's when its ServeHTTP returns in the in-process transport, the
+// broker's when its request's server context ends. A probe waits for its answer, and the row for
+// its handler's report, at most 30 seconds from the probe's start (boundHandlerWait): the 8-second
+// answer window plus the longest bounded wait a handler on these routes makes (the broker's
+// 10-second request to Dispatch for a hold), with 12 seconds to spare under load. A probe with no
+// answer by then, or whose handler has not reported, has an unknown result.
+//
+// The first gap runs from the first slot to the first start. Every recorded check is judged by
+// rule 2, whether or not its answer came. A probe answered 200 with no check the server recorded
+// fails the row, and so does a probe answered with neither 200 nor the credential's MEMBERSHIP_HELD
+// refusal. A probe answered after its 8 seconds is neither admitted nor refused. Every run logs
+// each credential's jitter, largest gap and last recorded admission, and each row prints exactly one
+// line `BOUND ROW VERDICT: <PASS|FAIL|INCONCLUSIVE> <row name>` when it ends, however it ends:
+// INCONCLUSIVE only when INCONCLUSIVE is the row's only problem.
 func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 	for _, tc := range []struct {
 		name, email       string
@@ -56,7 +65,8 @@ func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 		{name: "first request after lapse", email: rigBob, googleWait: 8 * time.Second, bound: 55 * time.Second, alreadyLapsed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newCredentialsRig(t, rigOptions{})
+			row := newBoundRow(t)
+			r := newBoundRig(t)
 			p := boundCredentials(r, tc.email)
 			reads := boundReads(r, p)
 			r.google.DelayRefreshOf(p.email, tc.googleWait)
@@ -89,7 +99,7 @@ func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 			if tc.alreadyLapsed {
 				start = time.Now()
 			}
-			reportBoundInconclusive(t, pollBoundReads(t, r.admissions, p.email, start, start, tc.bound, reads))
+			row.inconclusive(pollBoundReads(t, r.admissions, p.email, start, start, tc.bound, reads))
 		})
 	}
 }
@@ -112,6 +122,7 @@ func TestAHoldIsAppliedWithinTheBoundByThePass(t *testing.T) {
 }
 
 func testHoldBoundCompiledDefaultSweep(t *testing.T) {
+	newBoundRow(t)
 	google := newProcessGoogle(t)
 	broker := newBrokerStandIn(t)
 	database := storetest.Open(t)
@@ -143,7 +154,8 @@ func testHoldBoundCompiledDefaultSweep(t *testing.T) {
 }
 
 func testHoldBoundWorstSchedule(t *testing.T) {
-	r := newCredentialsRig(t, rigOptions{})
+	verdict := newBoundRow(t)
+	r := newBoundRig(t)
 	ada := boundCredentials(r, rigAda)
 	var ahead, signedOut []string
 	for i := range 17 {
@@ -270,7 +282,7 @@ func testHoldBoundWorstSchedule(t *testing.T) {
 	if row := r.membership(ada.email); !row.Held || row.RefreshToken != "" {
 		t.Errorf("%s's row after the pass: held=%v, refresh token kept=%v; want a recorded hold and no token", ada.email, row.Held, row.RefreshToken != "")
 	}
-	reportBoundInconclusive(t, inconclusive)
+	verdict.inconclusive(inconclusive)
 }
 
 type boundPassResult struct {
@@ -534,7 +546,7 @@ type boundRead struct {
 }
 
 func boundReads(r *credentialsRig, p *rigPerson) []boundRead {
-	dispatch := &http.Client{Transport: cipherclient.NewDPoPTransport(p.machineKey, boundRouterTransport{r.handler})}
+	dispatch := &http.Client{Transport: cipherclient.NewDPoPTransport(p.machineKey, boundRouterTransport{r.handler, r.admissions})}
 	broker := &http.Client{Transport: r.transport}
 	return []boundRead{
 		{"broker token at Dispatch", func(ctx context.Context) (bool, error) {
@@ -578,11 +590,17 @@ func boundReads(r *credentialsRig, p *rigPerson) []boundRead {
 	}
 }
 
-type boundRouterTransport struct{ handler http.Handler }
+type boundRouterTransport struct {
+	handler    http.Handler
+	admissions *boundAdmissions
+}
 
 func (r boundRouterTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	id, _ := req.Context().Value(boundProbeKey{}).(string)
+	finished := r.admissions.handle(id)
 	response := httptest.NewRecorder()
 	r.handler.ServeHTTP(response, req)
+	finished()
 	return response.Result(), nil
 }
 
@@ -629,11 +647,24 @@ func boundHeld(answer credentialAnswer, refusalStatus int) (bool, error) {
 }
 
 type boundSample struct {
+	id                     string
 	due, started, finished time.Time
 	held                   bool
 	err                    error
+	late, unknown          bool
+	unknownWhy             string
 	admitted               time.Time
 	recorded               bool
+}
+
+func (s boundSample) answerNote() string {
+	switch {
+	case s.unknown:
+		return ", and its result is unknown: " + s.unknownWhy
+	case s.late:
+		return fmt.Sprintf(", and its answer came after %s", boundProbeTimeout)
+	}
+	return ""
 }
 
 type boundProbeKey struct{}
@@ -641,10 +672,13 @@ type boundProbeKey struct{}
 const boundProbeHeader = "X-Bound-Probe"
 
 type boundAdmissions struct {
-	mu   sync.Mutex
-	next int
-	at   map[string]time.Time
+	mu       sync.Mutex
+	next     int
+	at       map[string]time.Time
+	handlers map[string]*boundHandling
 }
+
+type boundHandling struct{ began, ended int }
 
 func (a *boundAdmissions) probe(ctx context.Context) (context.Context, string) {
 	a.mu.Lock()
@@ -664,12 +698,52 @@ func (a *boundAdmissions) note(id string) {
 	a.at[id] = at
 }
 
+func (a *boundAdmissions) handle(id string) (finished func()) {
+	if id == "" {
+		return func() {}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.handlers == nil {
+		a.handlers = map[string]*boundHandling{}
+	}
+	h := a.handlers[id]
+	if h == nil {
+		h = &boundHandling{}
+		a.handlers[id] = h
+	}
+	h.began++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			h.ended++
+		})
+	}
+}
+
+func (a *boundAdmissions) handled(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	h := a.handlers[id]
+	return h != nil && h.began > 0 && h.ended == h.began
+}
+
 func (a *boundAdmissions) dispatchAdmitted(ctx context.Context) {
 	id, _ := ctx.Value(boundProbeKey{}).(string)
 	a.note(id)
 }
 
 func (a *boundAdmissions) brokerAdmitted(r *http.Request) { a.note(r.Header.Get(boundProbeHeader)) }
+
+func (a *boundAdmissions) brokerServing(r *http.Request) {
+	id := r.Header.Get(boundProbeHeader)
+	if a == nil || id == "" {
+		return
+	}
+	context.AfterFunc(r.Context(), a.handle(id))
+}
 
 func (a *boundAdmissions) of(id string) (time.Time, bool) {
 	a.mu.Lock()
@@ -684,6 +758,54 @@ func boundMarkProbe(req *http.Request) {
 	}
 }
 
+func newBoundRig(t *testing.T) *credentialsRig {
+	t.Helper()
+	var admissions atomic.Pointer[boundAdmissions]
+	r := newCredentialsRig(t, rigOptions{broker: []ciphertest.Option{ciphertest.WithObserver(func(req *http.Request) {
+		admissions.Load().brokerServing(req)
+	})}})
+	admissions.Store(r.admissions)
+	return r
+}
+
+type boundRow struct {
+	t       *testing.T
+	mu      sync.Mutex
+	reasons []string
+}
+
+func newBoundRow(t *testing.T) *boundRow {
+	row := &boundRow{t: t}
+	t.Cleanup(row.verdict)
+	return row
+}
+
+func (r *boundRow) inconclusive(reasons []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reasons = append(r.reasons, reasons...)
+}
+
+func (r *boundRow) verdict() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.t
+	verdict := "PASS"
+	switch {
+	case t.Failed() || t.Skipped():
+		verdict = "FAIL"
+		for _, reason := range r.reasons {
+			t.Logf("the failed run also could not see: %s", reason)
+		}
+	case len(r.reasons) > 0:
+		verdict = "INCONCLUSIVE"
+		for _, reason := range r.reasons {
+			t.Errorf("INCONCLUSIVE: %s", reason)
+		}
+	}
+	fmt.Printf("BOUND ROW VERDICT: %s %s\n", verdict, t.Name())
+}
+
 func pollBoundReads(t *testing.T, admissions *boundAdmissions, email string, start, firstSlot time.Time, bound time.Duration, reads []boundRead) (inconclusive []string) {
 	t.Helper()
 	deadline := start.Add(bound)
@@ -695,33 +817,19 @@ func pollBoundReads(t *testing.T, admissions *boundAdmissions, email string, sta
 		})
 	}
 	schedulers.Wait()
+	collectBoundResults(t.Context(), admissions, samples)
 	for i, read := range reads {
-		if reason := checkBoundSamples(t, email, read.name, start, deadline, samples[i]); reason != "" {
-			inconclusive = append(inconclusive, reason)
-		}
+		inconclusive = append(inconclusive, checkBoundSamples(t, email, read.name, start, deadline, samples[i])...)
 	}
 	return inconclusive
-}
-
-func reportBoundInconclusive(t *testing.T, reasons []string) {
-	t.Helper()
-	failed := t.Failed()
-	for _, reason := range reasons {
-		if failed {
-			t.Logf("the failed run also could not see: %s", reason)
-		} else {
-			t.Errorf("INCONCLUSIVE: %s", reason)
-		}
-	}
 }
 
 const (
 	boundProbePeriod   = time.Second
 	boundProbeTimeout  = 8 * time.Second
 	boundProbeGapLimit = 2 * time.Second
+	boundHandlerWait   = 30 * time.Second
 )
-
-var errBoundNoAnswer = errors.New("no answer within the probe's 8 seconds")
 
 func sampleBoundRead(ctx context.Context, admissions *boundAdmissions, read boundRead, firstSlot, deadline time.Time) []boundSample {
 	last := 0
@@ -737,16 +845,20 @@ func sampleBoundRead(ctx context.Context, admissions *boundAdmissions, read boun
 			break
 		}
 		inFlight.Go(func() {
-			request, cancel := context.WithTimeout(ctx, boundProbeTimeout)
+			request, cancel := context.WithTimeout(ctx, boundHandlerWait)
 			defer cancel()
 			request, id := admissions.probe(request)
 			sample := &samples[i]
+			sample.id = id
 			sample.started = time.Now()
 			sample.held, sample.err = read.held(request)
 			sample.finished = time.Now()
-			sample.admitted, sample.recorded = admissions.of(id)
-			if sample.err != nil && request.Err() != nil {
-				sample.err = fmt.Errorf("%w: %w", errBoundNoAnswer, sample.err)
+			switch {
+			case sample.err != nil && request.Err() != nil:
+				sample.unknown = true
+				sample.unknownWhy = fmt.Sprintf("it had no answer within %s", boundHandlerWait)
+			case sample.finished.Sub(sample.started) > boundProbeTimeout:
+				sample.late = true
 			}
 		})
 	}
@@ -754,16 +866,42 @@ func sampleBoundRead(ctx context.Context, admissions *boundAdmissions, read boun
 	return samples
 }
 
-func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Time, samples []boundSample) (inconclusive string) {
+func collectBoundResults(ctx context.Context, admissions *boundAdmissions, samples [][]boundSample) {
+	for i := range samples {
+		for j := range samples[i] {
+			sample := &samples[i][j]
+			if sample.id == "" || sample.unknown {
+				continue
+			}
+			for !admissions.handled(sample.id) {
+				left := time.Until(sample.started.Add(boundHandlerWait))
+				if left <= 0 || clock.Real().Sleep(ctx, min(left, 10*time.Millisecond)) != nil {
+					sample.unknown = true
+					sample.unknownWhy = fmt.Sprintf("its handler did not report finishing within %s of its start", boundHandlerWait)
+					break
+				}
+			}
+		}
+	}
+	for i := range samples {
+		for j := range samples[i] {
+			if sample := &samples[i][j]; sample.id != "" {
+				sample.admitted, sample.recorded = admissions.of(sample.id)
+			}
+		}
+	}
+}
+
+func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Time, samples []boundSample) (inconclusive []string) {
 	t.Helper()
 	second := func(at time.Time) float64 { return at.Sub(start).Seconds() }
 	failed := false
 	var starts []time.Time
 	var maxJitter, sumJitter time.Duration
-	var maxJitterDue, firstRefusal time.Time
-	unanswered := 0
+	var maxJitterDue, firstRefusal, lastAdmission time.Time
+	var unknown []string
+	late := 0
 	refusedAfterBound := false
-	var lastAdmission time.Time
 	for _, sample := range samples {
 		if sample.started.IsZero() {
 			t.Errorf("%s's %s did not start its probe due at second %.3f", email, name, second(sample.due))
@@ -777,18 +915,20 @@ func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Ti
 			maxJitter, maxJitterDue = jitter, sample.due
 		}
 		switch {
-		case errors.Is(sample.err, errBoundNoAnswer):
-			unanswered++
+		case sample.unknown:
+			unknown = append(unknown, fmt.Sprintf("the probe started at second %.3f: %s", second(sample.started), sample.unknownWhy))
 		case sample.err != nil:
 			t.Errorf("%s's %s at second %.3f: %v", email, name, second(sample.started), sample.err)
 			failed = true
+		case sample.late:
+			late++
 		case sample.held:
 			if firstRefusal.IsZero() || sample.finished.Before(firstRefusal) {
 				firstRefusal = sample.finished
 			}
 			refusedAfterBound = refusedAfterBound || sample.started.After(deadline)
 		}
-		if sample.recorded && !(sample.err == nil && sample.held) && sample.admitted.After(lastAdmission) {
+		if sample.recorded && sample.admitted.After(lastAdmission) {
 			lastAdmission = sample.admitted
 		}
 	}
@@ -806,8 +946,8 @@ func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Ti
 	if len(starts) > 0 {
 		meanJitter = sumJitter / time.Duration(len(starts))
 	}
-	t.Logf("%s's %s: %d of %d probes started; jitter max %.3fs (slot at second %.3f), mean %.3fs; largest gap between probe starts %.3fs, ending at second %.3f; %d without an answer",
-		email, name, len(starts), len(samples), maxJitter.Seconds(), second(maxJitterDue), meanJitter.Seconds(), gap.Seconds(), second(gapEnd), unanswered)
+	t.Logf("%s's %s: %d of %d probes started; jitter max %.3fs (slot at second %.3f), mean %.3fs; largest gap between probe starts %.3fs, ending at second %.3f; %d answered after %s; %d with an unknown result",
+		email, name, len(starts), len(samples), maxJitter.Seconds(), second(maxJitterDue), meanJitter.Seconds(), gap.Seconds(), second(gapEnd), late, boundProbeTimeout, len(unknown))
 	if !firstRefusal.IsZero() {
 		t.Logf("%s's %s first refused at second %.3f", email, name, second(firstRefusal))
 	}
@@ -815,42 +955,45 @@ func checkBoundSamples(t *testing.T, email, name string, start, deadline time.Ti
 		t.Logf("%s's %s: the last credential check the server recorded passing was at second %.3f", email, name, second(lastAdmission))
 	}
 	for _, sample := range samples {
-		noAnswer := errors.Is(sample.err, errBoundNoAnswer)
-		if sample.started.IsZero() || (sample.err != nil && !noAnswer) || (sample.err == nil && sample.held) {
+		if sample.started.IsZero() {
 			continue
 		}
-		if !noAnswer && !sample.recorded {
+		if !sample.unknown && sample.err == nil && !sample.held && !sample.recorded {
 			t.Errorf("%s's %s was admitted at second %.3f, and the server recorded no credential check for it",
 				email, name, second(sample.started))
 			failed = true
 			break
 		}
-		if sample.recorded && sample.admitted.After(deadline) {
-			unanswered := ""
-			if noAnswer {
-				unanswered = ", and its answer did not come within 8 seconds"
-			}
+		if !sample.recorded {
+			continue
+		}
+		if sample.admitted.After(deadline) {
 			t.Errorf("%s's %s: a request that started at second %.3f passed its credential check at second %.3f, after the %s bound%s",
-				email, name, second(sample.started), second(sample.admitted), deadline.Sub(start), unanswered)
+				email, name, second(sample.started), second(sample.admitted), deadline.Sub(start), sample.answerNote())
 			failed = true
 			break
 		}
-		if !noAnswer && !firstRefusal.IsZero() && !sample.started.Before(firstRefusal) {
-			t.Errorf("%s's %s is served at second %.3f, after its first refusal at second %.3f",
-				email, name, second(sample.started), second(firstRefusal))
+		if !firstRefusal.IsZero() && sample.admitted.After(firstRefusal) {
+			t.Errorf("%s's %s: a request that started at second %.3f passed its credential check at second %.3f, after its first refusal completed at second %.3f%s",
+				email, name, second(sample.started), second(sample.admitted), second(firstRefusal), sample.answerNote())
 			failed = true
 			break
 		}
 	}
-	switch {
-	case failed:
-		return ""
-	case gap > boundProbeGapLimit:
-		return fmt.Sprintf("%s's %s: a gap of %.3fs between probe starts, ending at second %.3f, exceeds %s",
-			email, name, gap.Seconds(), second(gapEnd), boundProbeGapLimit)
-	case !refusedAfterBound:
-		return fmt.Sprintf("%s's %s: no probe that started after the %s bound completed with a refusal; largest gap between probe starts %.3fs, ending at second %.3f",
-			email, name, deadline.Sub(start), gap.Seconds(), second(gapEnd))
+	if failed {
+		return nil
 	}
-	return ""
+	if gap > boundProbeGapLimit {
+		inconclusive = append(inconclusive, fmt.Sprintf("%s's %s: a gap of %.3fs between probe starts, ending at second %.3f, exceeds %s",
+			email, name, gap.Seconds(), second(gapEnd), boundProbeGapLimit))
+	}
+	if !refusedAfterBound {
+		inconclusive = append(inconclusive, fmt.Sprintf("%s's %s: no probe that started after the %s bound completed with a refusal; largest gap between probe starts %.3fs, ending at second %.3f",
+			email, name, deadline.Sub(start), gap.Seconds(), second(gapEnd)))
+	}
+	if len(unknown) > 0 {
+		inconclusive = append(inconclusive, fmt.Sprintf("%s's %s: %d probes' server-side results are unknown: %s",
+			email, name, len(unknown), strings.Join(unknown, "; ")))
+	}
+	return inconclusive
 }
