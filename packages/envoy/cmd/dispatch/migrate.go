@@ -70,6 +70,7 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		return fmt.Errorf("migrate database: %w", explainMigrateError(err))
 	}
 	ensureMovedCommentVectorPartitions(ctx, database)
+	drainCopiedBlockTexts(ctx, database)
 	// A text_trees a rollback left plain under recorded partitioning migrations fails the step, so
 	// the rollout stops before any pod of this build starts; the error names the recovery.
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
@@ -152,6 +153,25 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 		return fmt.Errorf("write the release completion message: %w", err)
 	}
 	return nil
+}
+
+// copiedBlockTextsBudget bounds the drain to a share of the migrate Job's deadline (infra's
+// migrateDeadlineSeconds), which also covers the migrations and the release passes while this
+// build's pods wait for the Job. The drain only shortens how long a base process reads a copied
+// post's blocks with no text, and release 1's texts arm records whatever it leaves.
+const copiedBlockTextsBudget = 5 * time.Minute
+
+// drainCopiedBlockTexts records the block texts of the revisions the copy queued
+// (docs.DrainCopiedBlockTexts) for copiedBlockTextsBudget at most, before any process of this
+// build serves. A failure or a budget run out is logged and the step goes on: release 1's texts
+// arm, in the block-index pass, records the revisions left.
+func drainCopiedBlockTexts(ctx context.Context, database *store.Store) {
+	drain, cancel := context.WithTimeout(ctx, copiedBlockTextsBudget)
+	defer cancel()
+	if drained, err := docs.DrainCopiedBlockTexts(drain, database.Pool); err != nil {
+		slog.Error("dispatch: record the block texts the copy queued; the block-index pass records the ones left",
+			"drained", drained, "error", err)
+	}
 }
 
 func migrateWait(ctx context.Context, env settingValues, timeout time.Duration, stderr io.Writer) int {

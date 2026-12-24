@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -284,4 +285,115 @@ func TestTheTextsArmTakesADroppedQueueAsEmpty(t *testing.T) {
 	if len(naming) != 1 || !strings.Contains(naming[0], "to_regclass") {
 		t.Errorf("the tick over a dropped queue sent %q naming the queue, want only the catalog's read", naming)
 	}
+}
+
+// secondSectionText is the text comment_block_texts records of the block at position 3 of moved
+// post post, the second section's paragraph of the bodies these tests write, at revision, and nil
+// where it records none.
+func secondSectionText(t *testing.T, q store.Queryer, post string, revision int) *string {
+	t.Helper()
+	var text *string
+	switch err := q.QueryRow(context.Background(), `
+		select t.text from comment_blocks b
+		join comment_block_texts t on t.comment_id = b.comment_id and t.block_id = b.block_id
+		where b.comment_id = $1 and b.position = 3 and t.revision = $2`, post, revision).Scan(&text); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil
+	case err != nil:
+		t.Fatalf("read the recorded text of the second section of %s at revision %d: %v", post, revision, err)
+	}
+	return text
+}
+
+// liveBlocks is how many blocks moved post post holds.
+func liveBlocks(t *testing.T, q store.Queryer, post string) int {
+	t.Helper()
+	var live int
+	if err := q.QueryRow(context.Background(), `
+		select count(*) from comment_blocks where comment_id = $1 and removed_at is null`, post).Scan(&live); err != nil {
+		t.Fatalf("count the blocks of %s: %v", post, err)
+	}
+	return live
+}
+
+// TestTheMigrateStepsDrainRecordsTheCopiedRevisionAlone migrates, over moved posts the base
+// indexed, the copy that queues revision 1 of each with no text recorded, and runs the migrate
+// step's drain (DrainCopiedBlockTexts). Drained: with a base edit of one post after the copy,
+// which queues its revision 2, the drain records each block's text at revision 1 of both posts,
+// the edited one's from the body its edit kept, and leaves the edit's revision 2 queued with no
+// text, which the texts arm's next tick records. Its context ended: the drain answers the
+// context's error, records no text and leaves revision 1 queued, which the arm's next tick records.
+//
+// Production change that fails it: no drain (no text at revision 1), or a drain of every queued
+// revision of a post, as the arm drains (the edit's revision 2 is drained by the migrate step).
+func TestTheMigrateStepsDrainRecordsTheCopiedRevisionAlone(t *testing.T) {
+	t.Parallel()
+	const body = "# First\n\nThe body at the migration.\n\n# Second\n\nThe second section."
+	t.Run("drained", func(t *testing.T) {
+		t.Parallel()
+		database := openMovedPostsBase(t)
+		kept, edited := movedID(71), movedID(72)
+		for _, id := range []string{kept, edited} {
+			writeIndexedBaseMessage(t, database, id, body)
+		}
+		migrateMovedPosts(t, database)
+		for _, id := range []string{kept, edited} {
+			if queued, recorded := queuedRevisions(t, database.Pool, id), recordedTexts(t, database.Pool, id, 1); !slices.Equal(queued, []int{1}) || recorded != 0 {
+				t.Fatalf("after the copy %s queues the revisions %v and records %d texts at revision 1, want revision 1 queued and no text", id, queued, recorded)
+			}
+		}
+		const edit = "The second section, edited by the base."
+		editBaseMessage(t, database, edited, strings.Replace(body, "The second section.", edit, 1))
+		if queued := queuedRevisions(t, database.Pool, edited); !slices.Equal(queued, []int{1, 2}) {
+			t.Fatalf("the base edit after the copy left the revisions %v of its post queued, want 1 and 2", queued)
+		}
+
+		drained, err := DrainCopiedBlockTexts(context.Background(), database.Pool)
+		if err != nil || drained != 2 {
+			t.Errorf("the drain answered %d revisions (%v), want the two posts' revision 1", drained, err)
+		}
+		for _, id := range []string{kept, edited} {
+			if recorded, live := recordedTexts(t, database.Pool, id, 1), liveBlocks(t, database.Pool, id); recorded != live {
+				t.Errorf("the drain recorded %d texts of %s at revision 1, want one for each of its %d blocks", recorded, id, live)
+			}
+			if got := secondSectionText(t, database.Pool, id, 1); got == nil || *got != "The second section." {
+				t.Errorf("the second section of %s reads %v at revision 1, want the copied body's text", id, got)
+			}
+		}
+		if queued := queuedRevisions(t, database.Pool, kept); len(queued) != 0 {
+			t.Errorf("after the drain the revisions %v of the unedited post stay queued, want none", queued)
+		}
+		if queued, recorded := queuedRevisions(t, database.Pool, edited), recordedTexts(t, database.Pool, edited, 2); !slices.Equal(queued, []int{2}) || recorded != 0 {
+			t.Errorf("after the drain the edited post queues the revisions %v and records %d texts at revision 2, want revision 2 left for the arm with no text", queued, recorded)
+		}
+
+		service, _ := recordedProcess(t, database)
+		reconcileBlockIndex(t, service, "")
+		if got := secondSectionText(t, database.Pool, edited, 2); got == nil || *got != edit {
+			t.Errorf("after the arm's tick the second section of the edited post reads %v at revision 2, want the edit's text", got)
+		}
+	})
+	t.Run("its context ended", func(t *testing.T) {
+		t.Parallel()
+		database := openMovedPostsBase(t)
+		post := movedID(73)
+		writeIndexedBaseMessage(t, database, post, body)
+		migrateMovedPosts(t, database)
+
+		ended, cancel := context.WithDeadline(context.Background(), time.Now())
+		defer cancel()
+		drained, err := DrainCopiedBlockTexts(ended, database.Pool)
+		if !errors.Is(err, context.DeadlineExceeded) || drained != 0 {
+			t.Fatalf("the drain under an ended context answered %d revisions (%v), want none and the context's error", drained, err)
+		}
+		if queued, recorded := queuedRevisions(t, database.Pool, post), recordedTexts(t, database.Pool, post, 1); !slices.Equal(queued, []int{1}) || recorded != 0 {
+			t.Fatalf("after the drain under an ended context the post queues the revisions %v and records %d texts, want revision 1 left with no text", queued, recorded)
+		}
+
+		service, _ := recordedProcess(t, database)
+		reconcileBlockIndex(t, service, "")
+		if got := secondSectionText(t, database.Pool, post, 1); got == nil || *got != "The second section." {
+			t.Errorf("after the arm's tick the second section reads %v at revision 1, want the copied body's text", got)
+		}
+	})
 }

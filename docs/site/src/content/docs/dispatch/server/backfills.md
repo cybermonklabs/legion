@@ -172,6 +172,10 @@ A batch only tries each post's owner lock and its `meaning_vectors_sync` keys, a
 Once the pass has passed the last row, it records `embeddings_copy.ended`, and `store.SettleMovedEmbeddingsCopy` sets `embeddings_copy.done`; from then on each tick reads that row alone.
 The second records the block texts of each revision the copy and the mirror queue in `comment_block_texts_owed` (`drainMovedBlockTexts`), splitting that revision's body as the comment's own index does, at most 200 posts and for at most 2 s a tick, and reads a queue that is gone as empty.
 A tick that leaves rows of either is full, so the next tick comes 2 s later.
+Before any process of release 1 serves, `envoy-dispatch migrate` records, right after the migrations, the texts of the revisions the copy queued, revision 1 of each indexed moved post (`docs.DrainCopiedBlockTexts`), for at most 5 minutes (`copiedBlockTextsBudget` in `cmd/dispatch/migrate.go`).
+It takes up to 200 posts at a time, in one transaction under the owner locks of all of them: one query reads their bodies, each body is split as the arm splits it, one insert writes every text and one delete removes their rows.
+A later revision of a post, which an edit on the release before queues, stays for the arm.
+Where the drain fails or runs out of time, the step logs `dispatch: record the block texts the copy queued; the block-index pass records the ones left` and goes on, and the arm records what it left.
 Neither the tick's drains nor its window arm list a `message` row: the comment twin owes what the message owes, and the mirror carries each settle to the message side.
 The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
 

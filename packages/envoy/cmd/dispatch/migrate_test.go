@@ -2,7 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/url"
 	"os"
@@ -12,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
@@ -19,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -432,6 +438,170 @@ func TestMigrateGivesEachProjectItsMovedCommentVectorPartition(t *testing.T) {
 			}
 		})
 	}
+}
+
+// copiedPostsBase is a database as the base release this one stands on leaves it, migrated through
+// its newest migration (storetest.MovedPostsBaseMigration), holding project REL and its issue
+// REL-1 (migrateProject).
+func copiedPostsBase(t *testing.T) *store.Store {
+	t.Helper()
+	base := storetest.MovedPostsBaseMigration
+	db := storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (copiedPostsBase)", base), func(databaseURL string) error {
+		ctx := context.Background()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("open the database: %w", err)
+		}
+		defer database.Pool.Close()
+		return database.MigrateThrough(ctx, base)
+	})
+	migrateSQL(t, db, migrateProject)
+	return db
+}
+
+// indexBasePost indexes the blocks of message id from the body its row holds, in a transaction of
+// its own, as the base's message route does (storetest.IndexBaseMessage).
+func indexBasePost(t *testing.T, db *store.Store, id string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the base's index of message %s: %v", id, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := storetest.IndexBaseMessage(ctx, tx, id, time.Now(), text.Origins{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the base's index of message %s: %v", id, err)
+	}
+}
+
+// copiedQueue is the revisions comment_block_texts_owed holds of post, in order.
+func copiedQueue(t *testing.T, db *store.Store, post string) []int32 {
+	t.Helper()
+	return migrateRead[[]int32](t, db, `
+		select coalesce(array_agg(revision order by revision), '{}') from comment_block_texts_owed where comment_id = $1`, post)
+}
+
+// copiedTexts is how many block texts comment_block_texts records of post at revision.
+func copiedTexts(t *testing.T, db *store.Store, post string, revision int) int {
+	t.Helper()
+	return migrateRead[int](t, db, `
+		select count(*) from comment_block_texts where comment_id = $1 and revision = $2`, post, revision)
+}
+
+// copiedSecondSection is the text comment_block_texts records of the block at position 3 of post,
+// the second section's paragraph, at revision, and nil where it records none.
+func copiedSecondSection(t *testing.T, db *store.Store, post string, revision int) *string {
+	t.Helper()
+	return migrateRead[*string](t, db, `
+		select (select t.text from comment_blocks b
+		        join comment_block_texts t on t.comment_id = b.comment_id and t.block_id = b.block_id
+		        where b.comment_id = $1 and b.position = 3 and t.revision = $2)`, post, revision)
+}
+
+// copiedTextsDrainFailed is the start of the line the migrate step logs where its drain of the
+// copied block texts fails or runs out of its budget (drainCopiedBlockTexts).
+const copiedTextsDrainFailed = "dispatch: record the block texts the copy queued"
+
+// TestTheMigrateStepDrainsTheCopiedBlockTexts applies this release's migrations over a base
+// database holding two moved posts the base indexed, whose copy queues revision 1 of each with no
+// text recorded. Drained: with a base edit of one post after the copy, which queues its revision
+// 2, envoy-dispatch migrate exits 0 and logs no failure of the drain, each post's revision 1 holds
+// a text for each of its blocks, the edited one's from the body its edit kept, and the edit's
+// revision 2 stays queued with no text, for release 1's texts arm. The drain's context ended: the
+// step's drain (drainCopiedBlockTexts) logs the context's error and returns, with no text recorded
+// and revision 1 left queued for the arm.
+//
+// Production change that fails it: no drain in the step (no text at revision 1), or a drain of
+// every queued revision of a post, as the arm drains (the edit's revision 2 is drained).
+//
+//nolint:paralleltest // its second row replaces the process's default logger (logtest.SetDefault).
+func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
+	const body = "# First\n\nThe body at the migration.\n\n# Second\n\nThe second section."
+	const kept, edited = "00000000-0000-4000-8000-000000000081", "00000000-0000-4000-8000-000000000082"
+	copied := func(t *testing.T, posts ...string) *store.Store {
+		t.Helper()
+		db := copiedPostsBase(t)
+		for _, id := range posts {
+			migrateSQL(t, db, `
+				insert into messages (id, issue_key, author, body) values ($1, 'REL-1', '{"kind":"user","id":"alice"}', $2)`, id, body)
+			indexBasePost(t, db, id)
+		}
+		if err := db.Migrate(testwait.Context(t)); err != nil {
+			t.Fatalf("apply this release's migrations over the base's posts: %v", err)
+		}
+		for _, id := range posts {
+			if queued, recorded := copiedQueue(t, db, id), copiedTexts(t, db, id, 1); !slices.Equal(queued, []int32{1}) || recorded != 0 {
+				t.Fatalf("after the copy %s queues the revisions %v and records %d texts at revision 1, want revision 1 queued and no text", id, queued, recorded)
+			}
+		}
+		return db
+	}
+	t.Run("drained", func(t *testing.T) {
+		db := copied(t, kept, edited)
+		const edit = "The second section, edited by the base."
+		migrateSQL(t, db, `
+			with history as (
+				insert into post_body_history (message_id, body, edited_by)
+				select id, body, '{"kind":"user","id":"alice"}' from messages where id = $1
+			)
+			update messages set body = $2, edited_at = now() where id = $1`, edited, strings.Replace(body, "The second section.", edit, 1))
+		indexBasePost(t, db, edited)
+		if queued := copiedQueue(t, db, edited); !slices.Equal(queued, []int32{1, 2}) {
+			t.Fatalf("the base edit after the copy left the revisions %v of its post queued, want 1 and 2", queued)
+		}
+
+		output := releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 0, "migrate: completed release build", "migrate")
+		if strings.Contains(output, copiedTextsDrainFailed) {
+			t.Errorf("migrate logged a failure of the copied texts' drain:\n%s", output)
+		}
+		for _, id := range []string{kept, edited} {
+			live := migrateRead[int](t, db, `select count(*) from comment_blocks where comment_id = $1 and removed_at is null`, id)
+			if recorded := copiedTexts(t, db, id, 1); recorded != live {
+				t.Errorf("migrate recorded %d texts of %s at revision 1, want one for each of its %d blocks", recorded, id, live)
+			}
+			if got := copiedSecondSection(t, db, id, 1); got == nil || *got != "The second section." {
+				t.Errorf("the second section of %s reads %v at revision 1, want the copied body's text", id, got)
+			}
+		}
+		if queued := copiedQueue(t, db, kept); len(queued) != 0 {
+			t.Errorf("after migrate the revisions %v of the unedited post stay queued, want none", queued)
+		}
+		if queued, recorded := copiedQueue(t, db, edited), copiedTexts(t, db, edited, 2); !slices.Equal(queued, []int32{2}) || recorded != 0 {
+			t.Errorf("after migrate the edited post queues the revisions %v and records %d texts at revision 2, want revision 2 left for the arm with no text", queued, recorded)
+		}
+	})
+	t.Run("the drain's context ended", func(t *testing.T) {
+		db := copied(t, kept)
+		logs := &logtest.Recorder{}
+		logtest.SetDefault(t, logs)
+		ended, cancel := context.WithDeadline(context.Background(), time.Now())
+		defer cancel()
+		drainCopiedBlockTexts(ended, db)
+		var failed []slog.Record
+		for _, record := range logs.Records() {
+			if record.Level == slog.LevelError && strings.HasPrefix(record.Message, copiedTextsDrainFailed) {
+				failed = append(failed, record)
+			}
+		}
+		var cause error
+		if len(failed) == 1 {
+			failed[0].Attrs(func(attribute slog.Attr) bool {
+				if attribute.Key == "error" {
+					cause, _ = attribute.Value.Any().(error)
+				}
+				return cause == nil
+			})
+		}
+		if !errors.Is(cause, context.DeadlineExceeded) {
+			t.Errorf("the drain under an ended context logged %d failure lines with the error %v, want one with the context's error", len(failed), cause)
+		}
+		if queued, recorded := copiedQueue(t, db, kept), copiedTexts(t, db, kept, 1); !slices.Equal(queued, []int32{1}) || recorded != 0 {
+			t.Errorf("after the drain under an ended context the post queues the revisions %v and records %d texts, want revision 1 left with no text", queued, recorded)
+		}
+	})
 }
 
 func startReleaseCommand(t *testing.T, env map[string]string, args ...string) *cmdtest.Process {
