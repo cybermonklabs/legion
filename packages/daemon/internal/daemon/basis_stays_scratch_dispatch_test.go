@@ -984,7 +984,7 @@ func testPendingBasisWaitResolution(t *testing.T) {
 	for _, root := range []string{approved.root.Key, approved.sibling.root.Key} {
 		r.toldResting(root, approved.parent.Key, "opened")
 	}
-	t.Logf("the person's approval of version %d of %s opened %s and %s; the message on %s:\n%s", approved.basisVersion, approved.parent.Key,
+	t.Logf("the person's approval of version %d of %s opened %s and %s; the comment on %s:\n%s", approved.basisVersion, approved.parent.Key,
 		approved.root.Key, approved.sibling.root.Key, approved.root.Key, message)
 }
 

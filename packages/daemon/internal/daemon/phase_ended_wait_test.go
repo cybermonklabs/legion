@@ -92,7 +92,7 @@ func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 		t.Fatalf("the row's end lines are %q, want one naming the hour", ended)
 	}
 	if held := heldMessages(t, pool); len(held) != 0 {
-		t.Fatalf("messages on the issue = %+v, want none for a phase-ended message", held)
+		t.Fatalf("comments on the issue = %+v, want none for a phase-ended message", held)
 	}
 }
 
@@ -112,13 +112,13 @@ var keptReleasedRows = []struct {
 		ended: func(t *testing.T, pool *store.Pool, _ *syncBuffer) {
 			held := heldMessages(t, pool)
 			if len(held) != 1 {
-				t.Fatalf("messages on the issue = %+v, want one naming the prompt", held)
+				t.Fatalf("comments on the issue = %+v, want one naming the prompt", held)
 			}
 			requireSays(t, held[0].body, "the hour after the hook fired passed and no session of the implementer took it", firedHook.Prompt)
 		},
 		waiting: func(t *testing.T, pool *store.Pool, _ *syncBuffer) {
 			if held := heldMessages(t, pool); len(held) != 0 {
-				t.Fatalf("messages on the issue = %+v, want none while the role's wake is under way", held)
+				t.Fatalf("comments on the issue = %+v, want none while the role's wake is under way", held)
 			}
 		},
 	},

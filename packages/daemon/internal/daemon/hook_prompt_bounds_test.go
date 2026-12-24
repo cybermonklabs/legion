@@ -47,12 +47,12 @@ func TestAHookPromptPastItsHourOrToARoleNotComingIsNeverPublished(t *testing.T) 
 			held := heldMessages(t, pool)
 			if tc.says == "" {
 				if len(held) != 0 {
-					t.Fatalf("messages on the issue = %+v, want none for a delivered prompt", held)
+					t.Fatalf("comments on the issue = %+v, want none for a delivered prompt", held)
 				}
 				return
 			}
 			if len(held) != 1 {
-				t.Fatalf("messages on the issue = %+v, want one", held)
+				t.Fatalf("comments on the issue = %+v, want one", held)
 			}
 			requireSays(t, held[0].body, tc.says, firedHook.Prompt)
 		})

@@ -7,4 +7,4 @@ body: |-
     as a message.
 time: 2026-12-20T19:45:00Z
 custom:
-    Issue: INFRA-9374
+    Issue: pr11295

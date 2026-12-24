@@ -32,4 +32,4 @@ body: |-
     one.
 time: 2026-12-20T19:15:00Z
 custom:
-    Issue: INFRA-9374
+    Issue: pr11295
