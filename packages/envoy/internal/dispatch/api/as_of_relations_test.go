@@ -376,8 +376,9 @@ func reportFailures(t *testing.T, failures map[string][]string) {
 // bound_shadows route="<METHOD> <pattern>" tables=<table>,<table>,... The route is the method and
 // the pattern, as the request line names them. A statement that a read of the row sent on a
 // context of its own is the row's. The planted read is in no line.
+//
+//nolint:paralleltest // it runs alone: its time is its seeding, settling and plans, which every other test of the package running beside it stretched past the 60 s case cap.
 func TestAPastTimeStatementReadsNoShadowedTableDirectly(t *testing.T) {
-	t.Parallel()
 	database := storetest.Open(t)
 	createAsOfProbe(t, database)
 	probe := newRelationProbe()
