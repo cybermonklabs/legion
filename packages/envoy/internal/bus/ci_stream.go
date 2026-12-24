@@ -39,10 +39,35 @@ type NotificationStreamState struct {
 // boundary_epoch, a replay's id), never as a time.
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
 
+func (c *Client) NotificationStreamProgress(ctx context.Context) (id string, lastSeq uint64, maxAge time.Duration, err error) {
+	info, err := c.JS().StreamInfo(Stream, nats.Context(ctx))
+	if err != nil {
+		return "", 0, 0, err
+	}
+	return info.Config.Metadata[StreamIDMetadataKey], info.State.LastSeq, info.Config.MaxAge, nil
+}
+
+func (c *Client) DeliveryDurableProgress(ctx context.Context) (bound bool, floor uint64, pending, ackPending int, err error) {
+	info, err := c.JS().ConsumerInfo(Stream, DispatchDeliveryDurable, nats.Context(ctx))
+	if err != nil {
+		return false, 0, 0, 0, err
+	}
+	floor = AckFloor(ConsumerPosition{
+		AckFloorStream: info.AckFloor.Stream, AckFloorConsumer: info.AckFloor.Consumer,
+		OptStartSeq: info.Config.OptStartSeq, DeliveredStream: info.Delivered.Stream,
+		NumAckPending: info.NumAckPending,
+	})
+	return info.PushBound, floor, int(info.NumPending), info.NumAckPending, nil
+}
+
 // NotificationStreamInfo reads the notification stream's state with one STREAM.INFO, within ctx's
 // bound, on a subject Dispatch's grant holds ($JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS).
 func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStreamState, error) {
-	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
+	return c.CIStreamInfo(ctx, Stream)
+}
+
+func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationStreamState, error) {
+	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+stream, nil)
 	if err != nil {
 		return NotificationStreamState{}, err
 	}
@@ -61,10 +86,10 @@ func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStream
 		Error *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, err)
+		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, err)
 	}
 	if response.Error != nil {
-		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, response.Error)
+		return NotificationStreamState{}, fmt.Errorf("bus: read the info of %s: %w", stream, response.Error)
 	}
 	return NotificationStreamState{
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,

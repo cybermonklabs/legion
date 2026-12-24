@@ -122,7 +122,7 @@ web_test_shard(
     srcs = [":web_unit_closure_srcs"],
     bun_args = [
         "--timeout",
-        "410000",
+        "60000",
     ],
     files = [_SIGN_OUT_TEST],
 )

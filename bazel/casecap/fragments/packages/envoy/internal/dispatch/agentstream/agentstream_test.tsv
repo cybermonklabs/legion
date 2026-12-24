@@ -1,0 +1,5 @@
+["TestANATSSourceSignalsEachLossOfItsConnection"]	300
+["TestAReplayDistinguishesNoResponderTimeoutAndEmptyReply"]	300
+["TestAReplayIsAnsweredUnderTheSessionsOwnGrant"]	300
+["TestAnInterruptNobodyAnswersIsNoResponderOrNoAnswer"]	300
+["TestTheStopShapesAreTheContractsFixtures"]	300
