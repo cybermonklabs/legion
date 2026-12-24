@@ -1496,8 +1496,11 @@ func eventDestinations(ctx context.Context, deps Deps, item *batchEvent, look lo
 func selectEventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
 	d := &destinations{seen: map[string]struct{}{}, delivered: item.delivered}
+	_, collecting := look.(*wanted)
 	if event.EngineIssueKey != nil {
-		d.add(item.item.Topic, "publish engine fact", item.item.Topic)
+		if !collecting {
+			ownerSubjects(&event, item.item.Topic, d.addDestination)
+		}
 		return d, nil
 	}
 	var err error
@@ -1523,10 +1526,8 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 		}
 	}
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
-	if _, collecting := look.(*wanted); !collecting {
-		for _, subject := range ownerSubjects(event, item.item) {
-			d.add(subject, "publish owner topic", subject)
-		}
+	if !collecting {
+		ownerSubjects(&event, item.item.Topic, d.addDestination)
 	}
 	routing := item.routing
 	// Add one destination per pending attempt-1 delivery intent of this event that is not
@@ -2146,26 +2147,76 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 	if err != nil {
 		return contracts.Envelope{}, nil, err
 	}
-	return item, ownerSubjects(event, item), nil
+	var subjects []string
+	ownerSubjects(&event, item.Topic, func(dest destination) {
+		if dest.engine {
+			if dest.subject != item.Topic {
+				return
+			}
+			if err = dest.routeEnvelope(&item, &event); err != nil {
+				return
+			}
+		}
+		subjects = append(subjects, dest.subject)
+	})
+	if err != nil {
+		return contracts.Envelope{}, nil, err
+	}
+	return item, subjects, nil
 }
 
 // ownerSubjects is each subject the outbox publishes event's envelope item on for whoever follows
 // its owner, whatever its recipients: the envelope's own topic, and for an issue's event that
 // names its project, the project's form of the issue's subject too. A row without a stored
 // project still reaches its legacy issue topic.
-func ownerSubjects(event model.Event, item contracts.Envelope) []string {
-	subjects := []string{item.Topic}
-	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
-		subjects = append(subjects, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type))
-	}
-	if event.Engine != nil && event.EngineProject != "" {
-		if event.IssueKey == nil {
-			subjects = append(subjects, contracts.DispatchEngineProjectSubject(event.EngineProject, event.Type))
-		} else {
-			subjects = append(subjects, contracts.DispatchEngineSubject(event.EngineProject, *event.IssueKey, event.Type))
+func ownerSubjects(event *model.Event, topic string, add func(destination)) {
+	if event.EngineIssueKey == nil {
+		add(destination{subject: topic, label: "publish owner topic", id: topic})
+		if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
+			subject := contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)
+			add(destination{subject: subject, label: "publish owner topic", id: subject})
 		}
+		topic = engineSubject(event)
 	}
-	return subjects
+	if topic != "" {
+		add(destination{subject: topic, label: "publish engine fact", id: topic, engine: true})
+	}
+}
+
+func engineSubject(event *model.Event) string {
+	if event.EngineIssueKey != nil {
+		return contracts.DispatchEngineSubject(event.EngineProject, *event.EngineIssueKey, event.Type)
+	}
+	if event.Engine == nil || event.EngineProject == "" {
+		return ""
+	}
+	if event.IssueKey == nil {
+		return contracts.DispatchEngineProjectSubject(event.EngineProject, event.Type)
+	}
+	return contracts.DispatchEngineSubject(event.EngineProject, *event.IssueKey, event.Type)
+}
+
+var errMissingEngineProjection = fmt.Errorf("%w: engine projection is missing", bus.ErrRefused)
+
+func (dest *destination) routeEnvelope(item *contracts.Envelope, event *model.Event) error {
+	if dest.engine {
+		payload, ok := event.Engine.(json.RawMessage)
+		if !ok || len(payload) == 0 {
+			return errMissingEngineProjection
+		}
+		item.Payload = string(payload)
+		item.PayloadSummary = ""
+		item.SourceSession = ""
+	}
+	item.Topic = dest.subject
+	if dest.dedupeKey != "" {
+		item.DedupeKey = dest.dedupeKey
+	}
+	return nil
+}
+
+func (dest *destination) allowsStandIn() bool {
+	return !dest.engine
 }
 
 // envelope builds the bus envelope of one event. Its payload is the event with one field the
@@ -2188,16 +2239,20 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 	if record != nil {
 		carried.IssueKey, carried.Project = &record.key, record.project
 	}
-	payload, err := json.Marshal(struct {
-		model.Event
-		Quiet bool `json:"quiet"`
-	}{Event: carried, Quiet: events.Quiet(event)})
-	if err != nil {
-		return contracts.Envelope{}, fmt.Errorf("encode event: %w", err)
+	var payload []byte
+	if event.EngineIssueKey == nil {
+		var err error
+		payload, err = json.Marshal(struct {
+			model.Event
+			Quiet bool `json:"quiet"`
+		}{Event: carried, Quiet: events.Quiet(event)})
+		if err != nil {
+			return contracts.Envelope{}, fmt.Errorf("encode event: %w", err)
+		}
 	}
 	var topic string
 	if event.EngineIssueKey != nil {
-		topic = contracts.DispatchEngineSubject(event.EngineProject, *event.EngineIssueKey, event.Type)
+		topic = engineSubject(&event)
 	} else if record != nil {
 		if !slices.Contains(model.RecordEventTypes, event.Type) {
 			return contracts.Envelope{}, fmt.Errorf("a record row of type %s, which is no record type", event.Type)

@@ -102,6 +102,7 @@ go_test(
         "delivery_intents_side_by_side_test.go",
         "delivery_intents_unpublished_order_test.go",
         "delivery_point_facts_test.go",
+        "engine_routing_test.go",
         "event_share_nats_test.go",
         "expects_reply_never_false_test.go",
         "fallback_delete_test.go",

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"reflect"
 	"strings"
@@ -70,6 +69,7 @@ type destination struct {
 	id            string
 	role          string
 	dedupeKey     string
+	engine        bool
 	mentionKeys   map[string]string
 	settledKeys   map[string]string
 	mentionStates mentionHolds
@@ -672,20 +672,11 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		routed := send.event.item
 		if send.standIn != nil {
 			routed = *send.standIn
-		} else if contracts.IsDispatchEngineTopic(send.dest.subject) {
-			payload, ok := send.event.event.Engine.(json.RawMessage)
-			if !ok || len(payload) == 0 {
-				send.answer = failedAnswer(fmt.Errorf("%w: engine projection is missing", bus.ErrRefused))
-				inflight = append(inflight, c)
-				return
-			}
-			routed.Payload = string(payload)
-			routed.PayloadSummary = ""
-			routed.SourceSession = ""
 		}
-		routed.Topic = send.dest.subject
-		if send.dest.dedupeKey != "" {
-			routed.DedupeKey = send.dest.dedupeKey
+		if err := send.dest.routeEnvelope(&routed, &send.event.event); err != nil {
+			send.answer = failedAnswer(err)
+			inflight = append(inflight, c)
+			return
 		}
 		// D4: for a copy of an event whose comment has delivery intents, evaluate the comment's
 		// mention attempts right now, after any mention intent ahead of it on this chain settled.
@@ -791,7 +782,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			}
 			deps.countPublishFailure("refused")
 			slog.Error("dispatch outbox: destination refused", "event_id", send.event.event.ID, "topic", send.dest.subject, "error", err)
-			if contracts.IsDispatchEngineTopic(send.dest.subject) {
+			if !send.dest.allowsStandIn() {
 				send.state = refused
 				break
 			}
