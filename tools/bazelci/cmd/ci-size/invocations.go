@@ -14,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/ciruns"
 )
 
-// --invocations: each test-runner invocation that a step of a pull-request or merge-group workflow
-// makes, and each that a test rule of ci-graph.sh's graph makes where it reaches
-// //packages/dispatch:e2e_data, each read through the scripts it runs in their run order.
-
-// listInvocations prints the invocations; it gives exit status 1 for a partial graph alone.
 func listInvocations(g *ciruns.Graph, t tree, graphFile string, out *printer) (int, error) {
 	if _, ok := t.(*gitTree); !ok {
 		return 0, refuse("--invocations reads the tree of a git work tree, and this directory is none")
@@ -37,9 +32,6 @@ func listInvocations(g *ciruns.Graph, t tree, graphFile string, out *printer) (i
 
 var actionFile = regexp.MustCompile(`/action\.ya?ml$`)
 
-// stepInvocations walks the steps of the workflows that run on pull requests and merge groups and
-// of the workflows and actions they run, then each shell file under .github/ that a step names and
-// their text did not run.
 func stepInvocations(g *ciruns.Graph) []ciruns.Invocation {
 	code, runs := map[string]bool{}, map[string]string{}
 	for _, wf := range g.Workflows {
@@ -82,8 +74,6 @@ func printInvocations(out *printer, invs []ciruns.Invocation) {
 			args = append(args, ciruns.Quote(a))
 		}
 		key := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s", inv.Runner, inv.Where, inv.Cwd, strings.Join(env, " "), strings.Join(args, " "), inv.Files)
-		// The same run, met both as a wrapper's command and through the wrapper's own text, is one
-		// invocation; the first reason found stands.
 		if !seen[key] {
 			seen[key] = true
 			tag := "invocation"
@@ -98,10 +88,6 @@ func printInvocations(out *printer, invs []ciruns.Invocation) {
 	}
 }
 
-// targetInvocations follows the command of each test rule of the dump that reaches
-// //packages/dispatch:e2e_data through its data, deps and filegroups' srcs. Each target has a walk of
-// its own: the walk reads one script a bounded number of times, and every target runs the same
-// wrapper scripts.
 func (rg *ruleGraph) targetInvocations(g *ciruns.Graph) []ciruns.Invocation {
 	if rg == nil {
 		return nil
@@ -136,10 +122,6 @@ func (rg *ruleGraph) targetInvocations(g *ciruns.Graph) []ciruns.Invocation {
 	return out
 }
 
-// testCommand is the command a test rule runs and its working directory: its first srcs file with
-// its args, split into words and expanded as Bazel does; with-tools.sh's LEGION_WRAPPED_TEST and
-// deadline.sh's program in their place; and checkout.sh's command run from its --in directory,
-// since checkout.sh names the program from the runfiles' root, which the walk cannot read.
 func (rg *ruleGraph) testCommand(r *rule) ([]string, string) {
 	pkg := pkgOf(r.name)
 	srcs := r.list("srcs")
@@ -159,6 +141,21 @@ func (rg *ruleGraph) testCommand(r *rule) ([]string, string) {
 	if program == "bazel/sh/deadline.sh" && len(args) >= 2 {
 		program, args = args[1], args[2:]
 	}
+	if program == "bazel/bun/runner.sh" {
+		if len(args) < 3 {
+			return nil, ""
+		}
+		dir := path.Clean(args[2])
+		if dir == "." {
+			dir = ""
+		}
+		for i, a := range args[3:] {
+			if a == "--" {
+				return args[3+i+1:], dir
+			}
+		}
+		return nil, ""
+	}
 	if program != "bazel/sh/checkout.sh" {
 		return append([]string{program}, args...), ""
 	}
@@ -177,8 +174,6 @@ func (rg *ruleGraph) testCommand(r *rule) ([]string, string) {
 
 var makeVariable = regexp.MustCompile(`\$\$|\$\((rootpath|rlocationpath|location|execpath) ([^)]+)\)`)
 
-// expand reads an attribute value as Bazel expands it: $$ is $, and a location form is its label's
-// file, kept as written for a label of another repository.
 func (rg *ruleGraph) expand(pkg, v string) string {
 	return makeVariable.ReplaceAllStringFunc(v, func(m string) string {
 		if m == "$$" {
@@ -191,8 +186,6 @@ func (rg *ruleGraph) expand(pkg, v string) string {
 	})
 }
 
-// runfile is the file of the main repository that a label names as a runfile: an sh_binary's or
-// sh_test's executable is its first srcs file. "" for a label of another repository.
 func (rg *ruleGraph) runfile(pkg, l string) string {
 	l = relLabel(pkg, strings.TrimSpace(l))
 	if r := rg.rules[l]; r != nil && (r.class == "sh_binary" || r.class == "sh_test") {
@@ -203,9 +196,6 @@ func (rg *ruleGraph) runfile(pkg, l string) string {
 	return fileOf(l)
 }
 
-// shellWords splits a value into words as Bazel splits args (ShellUtils.tokenize): blanks separate
-// words, quotes join them, a single quote keeps its text as written, and a backslash escapes the
-// next character, inside double quotes only a " or a \.
 func shellWords(s string) []string {
 	var words []string
 	var b strings.Builder
@@ -249,8 +239,6 @@ func shellWords(s string) []string {
 
 var placeholder = regexp.MustCompile("\x00[0-9]+\x00")
 
-// argWords splits one args value into words as Bazel does, each location form whole and as
-// written, so that a reader of the words can still take its label.
 func argWords(v string) []string {
 	var forms []string
 	v = makeVariable.ReplaceAllStringFunc(v, func(m string) string {
@@ -270,7 +258,6 @@ func argWords(v string) []string {
 	return words
 }
 
-// ruleGraph is ci-graph.sh's graph file: the tree record and the RULE lines of the shared query.
 type ruleGraph struct {
 	pattern    string
 	rules      map[string]*rule
@@ -316,8 +303,6 @@ func (r *rule) dict(name string) map[string]string {
 	return out
 }
 
-// chooseGraph reads --graph, else $CI_SIZE_GRAPH in a tree that holds MODULE.bazel; nil where the
-// tree has no MODULE.bazel and no --graph.
 func chooseGraph(g *ciruns.Graph, given string) (*ruleGraph, error) {
 	if given == "" && g.Tracked["MODULE.bazel"] {
 		given = os.Getenv("CI_SIZE_GRAPH")
@@ -407,8 +392,6 @@ func loadGraph(file string) (*ruleGraph, error) {
 	return rg, nil
 }
 
-// label writes a label in the dump's form: the main repository's @@ prefix stripped and //pkg as
-// //pkg:<last component>.
 func label(l string) string {
 	l = strings.TrimPrefix(l, "@@//")
 	if strings.HasPrefix(l, "@//") {
@@ -423,7 +406,6 @@ func label(l string) string {
 	return l
 }
 
-// fileOf is the repository path of a source label of the main repository, "" for any other.
 func fileOf(l string) string {
 	if !strings.HasPrefix(l, "//") {
 		return ""
@@ -440,7 +422,6 @@ func pkgOf(l string) string {
 	return pkg
 }
 
-// relLabel reads a label as its rule's package names it: ":x" and "x" are of that package.
 func relLabel(pkg, l string) string {
 	switch {
 	case strings.HasPrefix(l, ":"):

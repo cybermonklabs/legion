@@ -1,10 +1,5 @@
 //go:build e2e
 
-// These proofs land an implementer's outstanding forward merge after the reviewer's approval,
-// in accepting and in retro. They drive the whole daemon through its HTTP routes, worker stream
-// and GitHub envelopes, using conflictLive's PostgreSQL, broker and external-service stand-ins.
-// Restoring a review request in mergeForwardLanded fails both proofs. No workflow transition is
-// called directly.
 package daemon
 
 import (
@@ -28,13 +23,13 @@ const (
 	afterMergeHead  = "2222222222222222222222222222222222222222"
 )
 
+//nolint:paralleltest // this proof shares the NATS stream and daemon log named by the live test environment.
 func TestAForwardMergeInAcceptingAsksNoReviewLive(t *testing.T) {
-	// Not parallel: this proof shares the NATS stream and daemon log named by the live test environment.
 	forwardMergeAfterReviewLive(t, phase.Accepting)
 }
 
+//nolint:paralleltest // this proof shares the NATS stream and daemon log named by the live test environment.
 func TestAForwardMergeInRetroAsksNoReviewLive(t *testing.T) {
-	// Not parallel: this proof shares the NATS stream and daemon log named by the live test environment.
 	forwardMergeAfterReviewLive(t, phase.Retro)
 }
 

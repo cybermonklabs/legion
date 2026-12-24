@@ -43,9 +43,12 @@
 # A consumer pins a digest of the package. The gate refuses a consumer that names another
 # registry or no digest, and a FROM whose digest no row holds, because rule 7 of
 # check-ci-images.sh and .github/scripts/check-bun-version.sh read a base image's Go or Bun
-# release from its row. Any other consumer may pin a digest no current row holds: a row's
-# digest moves when its image moves, and the package keeps the digest it left under the tag it
-# had, so a branch pinned on that digest still pulls it. The gate's package mode,
+# release from its row. It refuses a CI job's `services:` image whose digest no current row
+# holds too: a service names a row's digest, so the server a job's tests run against is the
+# image that row names and moves with it (rule 6 of check-ci-images.sh). Any other consumer may
+# still pin a digest the package keeps and no current row holds: a row's digest moves when its
+# image moves, and the package keeps the digest it left under the tag it had, so a branch pinned
+# on that digest still pulls it. The gate's package mode,
 # //.github/scripts:check_ci_images_package, reads that the package holds every digest a
 # consumer pins, in the change's own run.
 #
@@ -60,7 +63,8 @@
 # pgvector-textsearch rows and at main for the tar-build row, and only then moves the row's
 # `digest:` and `tag:` and every tracked file that pins the old ones, leaving testdata
 # snapshots and history as they were. A pin that names neither, such as one written as another
-# digest, moves by hand in that push or stays where it is. A browser or pgvector-textsearch pin's
+# digest, moves by hand in that push or stays where it is, unless it is a CI `services:` image on
+# a digest no current row holds, which the gate refuses. A browser or pgvector-textsearch pin's
 # provenance names the ref and commit that built it, which need not be on main. The tar-build row
 # is built on main alone, so a change to its recipe keeps the row's digest, which rule 10 admits
 # at the digest the change base pins; after that change merges, a change of its own runs pin-built
@@ -220,12 +224,21 @@ images:
     digest: sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb
 
   # The base of the tar-build image (.github/tar-build/tar-build.Dockerfile), in which the worker
-  # image's tar stage builds static GNU tar on musl. Rule 7 of check-ci-images.sh ties the golang
-  # row to ARG GO_VERSION, so sharing it would move tar's toolchain and change the binary's bytes
-  # with every Go bump. This row pins the multi-platform index digest. The build uses linux/amd64.
+  # image's tar stage builds static GNU tar on musl, and of the front-door Tailscale image's build
+  # stage (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile). Rule 7 of
+  # check-ci-images.sh ties the golang row to ARG GO_VERSION, so sharing it would move tar's
+  # toolchain and change the binary's bytes, and push a new front-door image, with every Go bump.
+  # This row pins the multi-platform index digest. The builds use linux/amd64.
   - upstream: docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     tag: alpine-3.24.4-f59abe65
     digest: sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+
+  # The base of the front-door Tailscale image
+  # (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile), which replaces only
+  # its tailscaled. The version is the one that Dockerfile patches, and the two move together.
+  - upstream: docker.io/tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
+    tag: tailscale-v1.104.7-72c1e19e
+    digest: sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4
 
   # The Envoy listener image's runtime stage and the worker image's tools stage.
   - upstream: docker.io/library/debian:bookworm-slim
@@ -330,5 +343,10 @@ images:
   # Nothing copies it. scripts/e2e/tar-pin.sh compiles packages/daemon/docker/tar/openat2-enosys.c
   # in it, as the tar stage does.
   - built: .github/tar-build/tar-build.Dockerfile
-    tag: tar-build-47667228
-    digest: sha256:4766722817b3ff0481853feed2bfd20d4275cfd114313013105d6e54b26d7700
+    tag: tar-build-50cf277a
+    digest: sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5
+
+  # The Linux Bazel runner for amd64 and arm64. No CI job uses it yet.
+  - built: .github/runner-image/runner.Dockerfile
+    tag: runner-ebb7d26f
+    digest: sha256:ebb7d26f403cdba022146dd2e24711cc5d0996518be80a261299a3b99b230d98

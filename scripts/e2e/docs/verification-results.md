@@ -149,8 +149,7 @@ Each item below names a case and how it is driven, then what must hold for it to
   the before-merge check naming the head of every pull request of the issue, open and merged, each with its number and the time Dispatch learned it.
   Each result stands at its own pull request's head, which is this case's control:
   a read that named one head alone would leave the result at A2 at another commit and fail here.
-  The after-merge check names `release/old` and `main`, and its result stands at `main`, the branch that carries it, named;
-  the default-branch check names `main` alone.
+  Both branch checks name only `main` at the pull request that landed `release/old`; the after-merge result stands there.
   With a commit named, to the command or to the API, every check of the issue compares with that commit and nothing else, the result at A2 reads at another commit, and a named commit no result is at leaves every result there.
   After the event the basis names A3 at the event's own update time, as the pull request's update time and not as a read.
   The unreadable repository is reported as that, with no pass standing, and never as nothing to compare with
@@ -241,7 +240,7 @@ Built from the pull request's base commit, `cd99d1b266d7`, which serves no `POST
 ```sh
 mkdir -p "$TMPDIR/base-src"
 git --git-dir=<the checkout's git directory> archive <base commit> packages/envoy | tar -x -C "$TMPDIR/base-src"
-go -C "$TMPDIR/base-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
+go -C "$TMPDIR/base-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-base" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-base" bash scripts/e2e/verification-results.sh
 # → FAIL the-results-route-is-served: the record route answers 404 NOT_FOUND, no other case run,
 #   exit 1
@@ -285,7 +284,7 @@ For `live-subject`, the input is a binary built from `2326c5d65772`, which reads
 ```sh
 mkdir -p "$TMPDIR/schema6-src"
 git --git-dir=<the checkout's git directory> archive 2326c5d65772 packages/envoy | tar -x -C "$TMPDIR/schema6-src"
-go -C "$TMPDIR/schema6-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-schema6" ./cmd/dispatch
+go -C "$TMPDIR/schema6-src/packages/envoy" build -tags testhooks -o "$TMPDIR/envoy-dispatch-schema6" ./cmd/dispatch
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-schema6" VERIFICATION_RESULTS_E2E_CASES=live-subject \
   bash scripts/e2e/verification-results.sh
 # → FAIL live-subject: step 2: dispatch artifact … exited 1, want 0: the check's
@@ -399,7 +398,7 @@ Read-only results use `ReadCommitPulls` or `ReadPullRequestHead` and request-loc
 
 ### Delivery-row paths that copy the head row's issue emit no attribution event
 
-`deliveryProof` enables delivery through `PUT /api/v2/settings/delivery`, using the separate sweep repository as `deploy_repo`, readable fake installation permissions and `octocat` as both envelope author and fetched `user.login`.
+`deliveryProof` enables delivery through `PUT /api/v2/settings/delivery`, written as the signed-in person because the route needs the `settings` scope and the shared agent token cannot hold it, using the separate sweep repository as `deploy_repo`, readable fake installation permissions and `octocat` as both envelope author and fetched `user.login`.
 It seeds merged time, merge SHA, labels and first-commit authored time.
 Each explicit/quoted shape exercises:
 
@@ -423,7 +422,7 @@ Build each server from a separate isolated source copy off-pod; do not mutate th
 For example, after preparing each source copy under `TMPDIR`, build its binary with:
 
 ```sh
-go -C "$TMPDIR/<control-source>/packages/envoy" build \
+go -C "$TMPDIR/<control-source>/packages/envoy" build -tags testhooks \
   -o "$TMPDIR/<control-name>" ./cmd/dispatch
 ```
 

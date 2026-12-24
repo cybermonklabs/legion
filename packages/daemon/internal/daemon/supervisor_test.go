@@ -27,9 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// fixedClaimStore answers every boot token hash with the one claim it is given, or as unknown
-// when found is false: a fake for tests that control exactly what ClaimByBootTokenHash, the
-// durable Postgres fact helloResolver checks before ever waiting on restoration, returns.
 type fixedClaimStore struct {
 	claim supervise.Claim
 	found bool
@@ -39,11 +36,6 @@ func (s fixedClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervis
 	return s.claim, s.found, nil
 }
 
-// An unknown boot token — no claim this daemon's store holds minted it — is rejected at once,
-// bounded by its own resolve timeout, never held waiting for restoration: the worker-stream port
-// is plaintext and reachable from any pod, so holding an unresolved connection with no deadline
-// would let a garbage token pin a goroutine and a file descriptor for the whole boot wait, with no
-// cap on how many a client could open.
 func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T) {
 	t.Parallel()
 	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
@@ -58,18 +50,11 @@ func TestHelloResolverRejectsAnUnknownTokenAtOnceDuringTheBootWait(t *testing.T)
 
 	select {
 	case <-done:
-		// Rejected without ever waiting on restoration, which never closes in this test.
 	case <-time.After(time.Second):
 		t.Fatal("an unknown token was held rather than rejected at once: a garbage token must not pin a goroutine and a file descriptor for the whole boot wait")
 	}
 }
 
-// A boot token a real claim minted — ClaimByBootTokenHash finds it — is held until restoration,
-// not rejected: a live pane reconnecting while the boot's readiness gate still waits out an
-// unreachable NATS or Dispatch (daemon.go's run, LEGION-580) waits on s.restored alone, with no
-// deadline of its own, and is judged only once restoration closes it (supervision.start, once every
-// stored claim has its machine, the boot orphan reconciliation has run and the terminal replay has
-// applied what no daemon applied).
 func TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterTheTimeout(t *testing.T) {
 	t.Parallel()
 	sup := newSupervisor(context.Background(), nil, "PROJECT", "PROJECT", "", quietLogger())
@@ -87,8 +72,6 @@ func TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterThe
 	case <-done:
 		t.Fatal("the resolver returned before restoration; a known token must be held, not rejected on the resolve timeout")
 	case <-time.After(10 * resolveTimeout):
-		// Comfortably longer than the resolve timeout: still blocked proves the wait is on
-		// restoration, not that bound.
 	}
 
 	close(sup.restored)
@@ -99,10 +82,6 @@ func TestHelloResolverHoldsAKnownTokenUntilRestoredRatherThanRejectingItAfterThe
 	}
 }
 
-// A hold on a known token is released, not left dangling, when the boot gives up rather than
-// becoming ready: supervision.stop cancels s.ctx before the worker stream closes
-// (daemon.go's run), so every held hello returns rather than leaking the goroutine and the
-// connection it would otherwise pin forever.
 func TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingReady(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -121,8 +100,6 @@ func TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingRea
 	case <-done:
 		t.Fatal("the resolver returned before the boot gave up; a known token must be held until then")
 	case <-time.After(10 * resolveTimeout):
-		// Comfortably longer than the resolve timeout: still blocked proves the wait is on s.ctx,
-		// not that bound.
 	}
 
 	cancel()
@@ -133,7 +110,6 @@ func TestHelloResolverReleasesAKnownTokenWhenTheBootGivesUpRatherThanBecomingRea
 	}
 }
 
-// flakyClaimStore fails its first read and answers every later read with its claim.
 type flakyClaimStore struct {
 	mu    sync.Mutex
 	reads int
@@ -150,10 +126,6 @@ func (s *flakyClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervi
 	return s.claim, true, nil
 }
 
-// A store that fails to read a hello's claim says nothing about the boot token, so the hello is not
-// refused as an unknown one: the daemon closes the connection unacked and logs the failed read,
-// and the shim's redial, which follows any hello it gets no ack for, is accepted once the store
-// answers. The listener and the resolver are the daemon's own; the two dials are the shim's.
 func TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal(t *testing.T) {
 	t.Parallel()
 	const token = claim.Token("legion-test-legion-1-implementer")
@@ -202,16 +174,12 @@ func TestAHelloWhoseClaimReadFailsOnceIsAcceptedOnTheRedialWithNoRefusal(t *test
 	}
 }
 
-// relaunchingStore is a supervise.Store/api.BootTokenStore fake whose current row remembers only
-// its latest PutClaim, exactly as a real claim row does: ClaimByBootTokenHash finds the hash of
-// whichever generation was written last, never an earlier one.
 type relaunchingStore struct {
 	mu          sync.Mutex
 	currentHash []byte
 	current     supervise.Claim
-	// Holds holds each session name for the first claim that records it, as the store's
-	// claim_sessions table does (supervise.Store.HoldSessions).
 	supervisetest.Holds
+	retirementMark int64
 }
 
 func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) (supervise.Claim, bool, error) {
@@ -221,6 +189,11 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 		return s.current, true, nil
 	}
 	return supervise.Claim{}, false, nil
+}
+
+// StampStop is the store's mark of a retired claim's stop, which no case here reads.
+func (s *relaunchingStore) StampStop(context.Context, claim.Token, int64) (bool, error) {
+	return false, nil
 }
 
 func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) error {
@@ -245,6 +218,13 @@ func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 }
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
+
+func (s *relaunchingStore) NextRetirementMark(context.Context) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.retirementMark++
+	return s.retirementMark, nil
+}
 
 func (s *relaunchingStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
 	s.mu.Lock()
@@ -280,11 +260,8 @@ func (s *relaunchingStore) RetireDelivery(ctx context.Context, c supervise.Claim
 	return s.PutClaim(ctx, c)
 }
 
-// MarkDeliveryRan marks nothing: this fake keeps no delivery.
 func (s *relaunchingStore) MarkDeliveryRan(context.Context, claim.Token, string) error { return nil }
 
-// PutClaimStep records the step columns on the current row, as the store's own narrow write
-// does; this fake's tests read none of them.
 func (s *relaunchingStore) PutClaimStep(_ context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -295,7 +272,6 @@ func (s *relaunchingStore) PutClaimStep(_ context.Context, token claim.Token, st
 	return true, nil
 }
 
-// ReadClaim is the current row, as the store's own read answers it; this fake keeps no delivery.
 func (s *relaunchingStore) ReadClaim(_ context.Context, token claim.Token) (supervise.Claim, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -305,19 +281,6 @@ func (s *relaunchingStore) ReadClaim(_ context.Context, token claim.Token) (supe
 	return s.current, true, nil
 }
 
-// A claim stored mid-launch across a restart (generation 1, no locator) is written at generation 2
-// while a shim's hello for generation 1's own token is already held in helloResolver, resolved once
-// before the hold started. Judging that hold by the first resolve alone would accept the old
-// generation after its claim has already moved on, taking the stream slot the real generation-2
-// shim's own hello then finds "already bound to a live stream". The fix resolves the token again
-// once restoration ends and judges generation 1's hello by that second resolve. This process
-// writes generation 1's claim before generation 2's however the claim reaches the restart:
-// supervisor.restore rewrites one stored launching, or queued after a release, to
-// StateLaunchUncertain, and one already stored StateLaunchUncertain is written by its release
-// (supervise's ReleaseUncertainLaunch), before the launch writes generation 2. Every write goes
-// through the Recording-wrapped store, which records generation 1's hash in this process's own
-// BootTokens though it never minted it, so the second resolve comes back Stale, refused as "stale
-// worker generation", and generation 2's own, freshly minted hello is accepted.
 func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNotMissed(t *testing.T) {
 	t.Parallel()
 	type result struct {
@@ -337,9 +300,7 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 	for _, tc := range []struct {
 		name   string
 		seeded supervise.ClaimState
-		// first is this process's first write of generation 1's claim, through the Recording store,
-		// before generation 2's.
-		first func(ctx context.Context, recording supervise.Store, c supervise.Claim) error
+		first  func(ctx context.Context, recording supervise.Store, c supervise.Claim) error
 	}{
 		{name: "generation 1 stored launching: restore's rewrite records it", seeded: supervise.StateLaunching, first: rewrite},
 		{name: "generation 1 stored queued after a release: restore's rewrite records it", seeded: supervise.StateQueued, first: rewrite},
@@ -352,9 +313,6 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 
 			const boot1, boot2 = "generation-1-token", "generation-2-token"
 			ctx := context.Background()
-			// A previous daemon's own row: this process has done no write for it yet, so its
-			// BootTokens has recorded nothing. Seeded through the bare store, bypassing Recording,
-			// so the write below is the only one that can record the hash.
 			generation1 := supervise.Claim{
 				Token: claim.Token("a-claim"), Generation: 1, BootTokenHash: supervise.HashBootToken(boot1),
 				State: tc.seeded,
@@ -380,9 +338,6 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 			case <-time.After(10 * resolveTimeout):
 			}
 
-			// This process's first write of generation 1's claim runs through the Recording-wrapped
-			// store with generation 1's hash unchanged; then the relaunch writes generation 2's own
-			// fresh token, before the held hello is ever judged.
 			if err := tc.first(ctx, recording, generation1); err != nil {
 				t.Fatalf("write generation 1's claim: %v", err)
 			}
@@ -403,8 +358,6 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 				t.Fatal("the resolver never returned after restoration closed")
 			}
 
-			// Generation 2's own, freshly minted hello is accepted once restoration has already
-			// closed.
 			launched, generation, stale, known, err := resolve(boot2)
 			if err != nil || !known || stale || generation != 2 || launched != claim.Token("a-claim") {
 				t.Fatalf("resolve(%q) = (%q, %d, stale=%t, known=%t, %v), want (a-claim, 2, false, true, nil)", boot2, launched, generation, stale, known, err)
@@ -413,9 +366,6 @@ func TestHelloResolverResolvesAgainAfterRestorationSoARelaunchDuringTheHoldIsNot
 	}
 }
 
-// paneUserHellos is a runtime whose agents run as a pane user, holding the hello of each claim in
-// held (runtime.PaneUserHelloChecker); the rest of runtime.Runtime is a fake the resolver never
-// calls.
 type paneUserHellos struct {
 	runtime.Runtime
 	mu   sync.Mutex
@@ -433,19 +383,12 @@ func (h *paneUserHellos) CheckPaneUserHello(token claim.Token) error {
 	return nil
 }
 
-// confirm lets token's hello through from now on.
 func (h *paneUserHellos) confirm(token claim.Token) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	delete(h.held, token)
 }
 
-// Under a pane user, the hello of a shim whose pane the runtime has not confirmed runs as that
-// user — a pane an earlier daemon left, read to run as the daemon's own user and waiting for its
-// replacement, or one a failed reconciliation never read — is answered with the runtime's reason,
-// which the worker stream answers by closing the connection unacked, so the shim redials and no
-// such agent is accepted once restoration releases the held hellos. The same token's hello is
-// accepted once the runtime confirms the claim's process.
 func TestHelloResolverHoldsAShimThePaneUserRuntimeHasNotConfirmed(t *testing.T) {
 	t.Parallel()
 	store := fixedClaimStore{found: true, claim: supervise.Claim{Token: claim.Token("a-claim"), Generation: 1}}
@@ -465,13 +408,6 @@ func TestHelloResolverHoldsAShimThePaneUserRuntimeHasNotConfirmed(t *testing.T) 
 	}
 }
 
-// A registration in flight when the daemon's stop cuts its launch short — the process the launch
-// started registered while the launch still waited on the runtime — is refused, and the claim is
-// stored as the launch left it: launching at that generation with no process, no session and no
-// capability. The next boot's restore finds it an unfinished launch, puts it back to
-// launch_uncertain and relaunches it once its orphan reconciliation has run. A registration recorded
-// instead would store the claim registered with no process, which restore keeps as it is, arming
-// a registration deadline that has no process to probe or retire.
 func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinishedLaunch(t *testing.T) {
 	t.Parallel()
 	project, _ := claim.ProjectToken("legion")
@@ -516,11 +452,11 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 		})
 	}()
 	stop()
-	if err := <-launched; !errors.Is(err, context.Canceled) {
+	if err := testwait.Receive(t, "the cut-short launch", launched); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the cut-short launch returned %v, want its context's cancellation", err)
 	}
 	var refused *supervise.RefusedError
-	if err := <-registered; !errors.As(err, &refused) {
+	if err := testwait.Receive(t, "the registration in flight", registered); !errors.As(err, &refused) {
 		t.Fatalf("the registration in flight = %v, want it refused", err)
 	}
 
@@ -545,12 +481,6 @@ func TestARegistrationInFlightWhenTheStopCutsItsLaunchShortIsRestoredAsAnUnfinis
 	}
 }
 
-// A claim a daemon stored live past launching with no process recorded — registered, say, by a
-// daemon whose fence let a registration through at a launch that recorded none — is an unfinished
-// launch too: no process is known for it, so nothing could probe, retire or relaunch it. The boot's
-// restore puts it back to launch_uncertain, in the store and in the claims the boot's later passes
-// read, logs it with the state it was stored in, and the boot relaunches its session once its
-// orphan reconciliation has run.
 func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunched(t *testing.T) {
 	t.Parallel()
 	project, _ := claim.ProjectToken("legion")
@@ -624,8 +554,6 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 	}
 }
 
-// recordingEnroller makes restore prove that it revokes an enrollment belonging to a process it
-// can no longer record before it makes that claim launch_uncertain.
 type recordingEnroller struct {
 	mu      sync.Mutex
 	revoked []string
@@ -652,10 +580,6 @@ func (e *recordingEnroller) revocations() []string {
 	return slices.Clone(e.revoked)
 }
 
-// issueRig is a supervisor holding the claims of one issue, with the daemon's own answer to which
-// of them is in a turn (claimInTurn) and its one adoption at a time per issue (takeAdoption,
-// releaseAdoption) wired in, and an App identity per role: what a phase task's adoption of the
-// working copy those roles share needs.
 type issueRig struct {
 	t       *testing.T
 	ctx     context.Context
@@ -679,25 +603,16 @@ func newIssueRig(t *testing.T) *issueRig {
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: api.DaemonAPIVersion(),
-		Identity: func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
-			return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
-		},
-		IssueInTurn: sup.claimInTurn, TakeAdoption: sup.takeAdoption, ReleaseAdoption: sup.releaseAdoption,
-		AdoptionCopyKnown: sup.wakeIssue,
 	}
 	t.Cleanup(sup.stop)
 	return &issueRig{t: t, ctx: ctx, sup: sup, rt: rt, conns: conns, project: project}
 }
 
-// ready creates role's claim on the rig's one issue, puts conn in the directory for it, and walks
-// it to ready, which is where a task is sent from.
 func (r *issueRig) ready(role claim.Role, conn runtime.Conn) (claim.Token, *supervise.Machine) {
 	r.t.Helper()
 	return r.readyOn("LEGION-209", role, conn)
 }
 
-// readyOn is ready for a claim of issue, under the same tree: a second issue's claims share the
-// rig's supervisor with the first's.
 func (r *issueRig) readyOn(issue string, role claim.Role, conn runtime.Conn) (claim.Token, *supervise.Machine) {
 	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, role)
@@ -717,11 +632,20 @@ func (r *issueRig) readyOn(issue string, role claim.Role, conn runtime.Conn) (cl
 	return token, machine
 }
 
-// adoptions is how many working copies the runtime has been asked to adopt so far.
-func (r *issueRig) adoptions() int { return len(r.rt.CallsOf("AdoptWorkingCopy")) }
+func (r *issueRig) sayReady(token claim.Token, m *supervise.Machine) {
+	r.t.Helper()
+	c := m.Claim()
+	for _, ev := range []supervise.Event{
+		supervise.RequestRegister{Claim: token, Generation: c.Generation, Session: "ses-" + string(c.Role),
+			SessionFile: "/sessions/" + string(c.Role) + ".jsonl", PluginContract: api.DaemonAPIVersion()},
+		supervise.RequestReady{Claim: token, Generation: c.Generation, Session: "ses-" + string(c.Role)},
+	} {
+		if err := m.Handle(r.ctx, ev); err != nil {
+			r.t.Fatalf("handle %T for %s at launch %d: %v", ev, token, c.Generation, err)
+		}
+	}
+}
 
-// gatedPrompt holds every prompt at the door until the test lets it through, so a test can ask
-// what the issue's other claims read while a send is in flight and no turn has started.
 type gatedPrompt struct {
 	*fake.Conn
 	entered chan string
@@ -732,256 +656,151 @@ func newGatedPrompt() *gatedPrompt {
 	return &gatedPrompt{Conn: fake.NewConn(), entered: make(chan string, 4), release: make(chan struct{})}
 }
 
-func (g *gatedPrompt) Prompt(ctx context.Context, deliveryID, message string) (string, error) {
-	g.entered <- deliveryID
+func (g *gatedPrompt) Prompt(ctx context.Context, send runtime.Send, message string) error {
+	g.entered <- send.Delivery
 	select {
 	case <-g.release:
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return ctx.Err()
 	}
-	return g.Conn.Prompt(ctx, deliveryID, message)
+	return g.Conn.Prompt(ctx, send, message)
 }
 
-// The daemon answers supervise's Deps.IssueInTurn from the claims its machines
-// publish (claimInTurn), and the tester's task waits while the implementer is in a turn. The end
-// of that turn is posted to the issue's other claims once the implementer's own machine has
-// recorded it (wakeIssue), and the waiting task is adopted and sent then.
-func TestAPhaseTaskWaitsForTheTurnOfAnotherClaimOfItsIssue(t *testing.T) {
-	t.Parallel()
-	rig := newIssueRig(t)
-	implementer, writing := rig.ready(claim.RoleImplementer, fake.NewConn())
-	testerConn := fake.NewConn()
-	tester, waiting := rig.ready(claim.RoleTester, testerConn)
-
-	// The implementer is in the turn of its own phase task, as it is while it writes the work it
-	// has just reported complete.
-	for _, ev := range []supervise.Event{
-		supervise.RequestDeliver{Claim: implementer, Task: "implement the plan", ID: "outbox:1", Phase: phase.Implementing, Generation: 1},
-		supervise.StreamTurnStart{Claim: implementer},
-	} {
-		if err := writing.Handle(rig.ctx, ev); err != nil {
-			t.Fatalf("handle %T for the implementer: %v", ev, err)
-		}
-	}
-	// Its own task's send runs on a goroutine of its own, so the adoption it makes is counted
-	// only once that send is over.
-	writing.Wait()
-	adoptions := rig.adoptions()
-
-	if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
-		Phase: phase.Testing, Generation: 1}); err != nil {
-		t.Fatalf("deliver the tester's task: %v", err)
-	}
-	waiting.Wait()
-
-	if prompts := testerConn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the tester was prompted %+v while the implementer's turn was open; want its task held", prompts)
-	}
-	if got := rig.adoptions(); got != adoptions {
-		t.Fatalf("adoptions = %d while the implementer's turn was open, want the %d made before it", got, adoptions)
-	}
-
-	// The turn ends through the inbox, as the worker stream's event reaches a machine, so the wake
-	// the pump posts to the issue's other claims is the one under test.
-	rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
-
-	testwait.Eventually(t, "the tester's task to be sent once the implementer's turn ended", func() bool {
-		return len(testerConn.Prompts()) == 1
-	})
-	sent := testerConn.Prompts()[0]
-	if sent.Message != "test the branch" {
-		t.Fatalf("the tester was sent %+v, want its own task", sent)
-	}
-	made := rig.rt.CallsOf("AdoptWorkingCopy")
-	if len(made) != adoptions+1 || made[adoptions].Identity.Name != "legion-tester[bot]" {
-		t.Fatalf("adoptions = %+v, want one more, for the tester's App", made)
+func (r *issueRig) requireNoRuntimeCall(before []string, send string) {
+	r.t.Helper()
+	if after := r.rt.Methods(); !slices.Equal(after, before) {
+		r.t.Fatalf("the runtime's calls went from %v to %v with %s, want none added: a send changes no working copy", before, after, send)
 	}
 }
 
-// While a turn starts before the prompt answer, the daemon does not yet know which copy the
-// agent works in. The answer narrows the hold to the copy named by the phase task. The other
-// copy can be adopted without waiting for that turn to end; the same copy still cannot.
-func TestAPhaseTaskInAnotherCopyGoesWhenTheTurnCopyBecomesKnown(t *testing.T) {
+var copiesOfIssue209 = []struct {
+	name   string
+	branch string
+}{
+	{name: "the copy the implementer works"},
+	{name: "another task's copy", branch: "legion/LEGION-209.b"},
+}
+
+func TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueIsInATurn(t *testing.T) {
 	t.Parallel()
-	const writingCopy = "legion/LEGION-209.b"
-	for _, tc := range []struct {
-		name, branch string
-		wantPrompts  int
-	}{
-		{name: "different copy", branch: "legion/LEGION-209.c", wantPrompts: 1},
-		{name: "same copy", branch: writingCopy},
-	} {
+	for _, tc := range copiesOfIssue209 {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			rig := newIssueRig(t)
-			gated := newGatedPrompt()
-			implementer, writing := rig.ready(claim.RoleImplementer, gated)
+			implementer, writing := rig.ready(claim.RoleImplementer, fake.NewConn())
 			testerConn := fake.NewConn()
 			tester, waiting := rig.ready(claim.RoleTester, testerConn)
 
-			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "work task b", ID: "outbox:1",
-				Phase: phase.Implementing, Generation: 1, Branch: writingCopy}); err != nil {
-				t.Fatal(err)
+			for _, ev := range []supervise.Event{
+				supervise.RequestDeliver{Claim: implementer, Task: "implement the plan", ID: "outbox:1", Phase: phase.Implementing, Generation: 1},
+				supervise.StreamTurnStart{Claim: implementer},
+			} {
+				if err := writing.Handle(rig.ctx, ev); err != nil {
+					t.Fatalf("handle %T for the implementer: %v", ev, err)
+				}
 			}
-			delivery := testwait.Receive(t, "task b's send to reach its prompt", gated.entered)
-			if err := writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: implementer, DeliveryID: delivery}); err != nil {
-				t.Fatal(err)
+			testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
+			if view := writing.View(); view.State != supervise.StateWorking {
+				t.Fatalf("the implementer is %s once its turn started, want working", view.State)
 			}
-			if view := writing.View(); view.State != supervise.StateWorking || !view.SendInFlight || view.AgentCopy != "" {
-				t.Fatalf("task b before the answer: state %s, sending %t, copy %q; want working, sending, unknown copy",
-					view.State, view.SendInFlight, view.AgentCopy)
-			}
+			before := rig.rt.Methods()
+
 			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
 				Phase: phase.Testing, Generation: 1, Branch: tc.branch}); err != nil {
-				t.Fatal(err)
+				t.Fatalf("deliver the tester's task: %v", err)
 			}
-			waiting.Wait()
-			if got := len(testerConn.Prompts()); got != 0 || rig.adoptions() != 1 {
-				t.Fatalf("before task b's answer, got %d tester prompts and %d adoptions; want 0 and 1", got, rig.adoptions())
-			}
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
 
-			close(gated.release)
-			writing.Wait()
-			if view := writing.View(); view.State != supervise.StateWorking || view.SendInFlight || view.AgentCopy != writingCopy {
-				t.Fatalf("task b after the answer: state %s, sending %t, copy %q; want working in %q with no send in flight",
-					view.State, view.SendInFlight, view.AgentCopy, writingCopy)
+			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the branch" {
+				t.Fatalf("the tester was prompted %+v while the implementer's turn was open, want its own task at once, once", prompts)
 			}
-			decided := make(chan struct{})
-			rig.sup.drained(tester, decided)
-			testwait.Receive(t, "the tester to handle any wake from task b's answer", decided)
-			waiting.Wait()
-			if got := len(testerConn.Prompts()); got != tc.wantPrompts || rig.adoptions() != 1+tc.wantPrompts {
-				t.Fatalf("after task b's answer and before its turn ends, got %d tester prompts and %d adoptions; want %d and %d",
-					got, rig.adoptions(), tc.wantPrompts, 1+tc.wantPrompts)
+			rig.requireNoRuntimeCall(before, "the tester's send")
+
+			rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
+			testwait.Eventually(t, "the implementer's turn to end", func() bool {
+				return writing.View().State != supervise.StateWorking
+			})
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
+			if prompts := testerConn.Prompts(); len(prompts) != 1 {
+				t.Fatalf("the tester was prompted %+v once the implementer's turn ended, want its one task alone", prompts)
 			}
 		})
 	}
 }
 
-// A claim whose prompt is in flight counts as being in a turn for the same working copy: its
-// adoption of the shared workspace has already run, and the turn that prompt asks for has not
-// started only because the agent has not answered yet. Counting StateWorking alone read such a
-// claim as idle for the whole length of its send — an adoption and a prompt round trip — so two
-// phase tasks to two roles of one issue could each read the other as idle and adopt the working
-// copy they share at the same time (dispatch://INFRA-314). The held task goes at the end of the
-// turn that send started, as it does for a turn already running.
-func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
+func TestAPhaseTaskGoesAtOnceWhileAnotherClaimOfItsIssueSends(t *testing.T) {
 	t.Parallel()
-	rig := newIssueRig(t)
-	gated := newGatedPrompt()
-	implementer, writing := rig.ready(claim.RoleImplementer, gated)
-	testerConn := fake.NewConn()
-	tester, waiting := rig.ready(claim.RoleTester, testerConn)
-
-	if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement the plan", ID: "outbox:1",
-		Phase: phase.Implementing, Generation: 1}); err != nil {
-		t.Fatalf("deliver the implementer's task: %v", err)
-	}
-	testwait.Receive(t, "the implementer's send to reach its prompt", gated.entered)
-	adoptions := rig.adoptions()
-	if view := writing.View(); view.State != supervise.StateReady || !view.SendInFlight {
-		t.Fatalf("the implementer is %s with its send in flight = %v, want it ready with a send in flight", view.State, view.SendInFlight)
-	}
-
-	if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
-		Phase: phase.Testing, Generation: 1}); err != nil {
-		t.Fatalf("deliver the tester's task: %v", err)
-	}
-	waiting.Wait()
-
-	if prompts := testerConn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the tester was prompted %+v while the implementer's send was in flight; want its task held", prompts)
-	}
-	if got := rig.adoptions(); got != adoptions {
-		t.Fatalf("adoptions = %d while the implementer's send was in flight, want the %d made before it", got, adoptions)
-	}
-
-	// The implementer's agent takes the prompt and the turn it asked for starts: the tester's task
-	// is still held, now by the turn itself.
-	close(gated.release)
-	writing.Wait()
-	if err := writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: implementer}); err != nil {
-		t.Fatalf("the implementer's turn start: %v", err)
-	}
-	if prompts := testerConn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the tester was prompted %+v while the implementer's turn was open; want its task still held", prompts)
-	}
-
-	rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
-
-	testwait.Eventually(t, "the tester's task to be sent once the implementer's turn ended", func() bool {
-		return len(testerConn.Prompts()) == 1
-	})
-	if sent := testerConn.Prompts()[0]; sent.Message != "test the branch" {
-		t.Fatalf("the tester was sent %+v, want its own task", sent)
-	}
-	made := rig.rt.CallsOf("AdoptWorkingCopy")
-	if len(made) != adoptions+1 || made[adoptions].Identity.Name != "legion-tester[bot]" {
-		t.Fatalf("adoptions = %+v, want one more, for the tester's App", made)
-	}
-}
-
-// The tasks of a plan of several each work a working copy of their own and run at one time, so the
-// daemon's answer to which claim of an issue is in a turn (claimInTurn) names only a claim whose turn
-// or send may be in the working copy a phase task adopts (supervise.ClaimView.TurnIn). The tester's
-// task of task b adopts task b's copy and goes while the implementer works task a in the issue's own
-// copy, in a turn or with that task's prompt on its way.
-func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		branch  string
-		sending bool
-	}{
-		{name: "task b's copy, beside task a's turn", branch: "legion/LEGION-209.b"},
-		{name: "task b's copy, beside task a's send", branch: "legion/LEGION-209.b", sending: true},
-	} {
+	for _, tc := range copiesOfIssue209 {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newIssueRig(t)
+			rig.sup.deps.Timeouts.RPC = time.Minute
 			gated := newGatedPrompt()
 			implementer, writing := rig.ready(claim.RoleImplementer, gated)
 			testerConn := fake.NewConn()
 			tester, waiting := rig.ready(claim.RoleTester, testerConn)
 
-			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement task a", ID: "outbox:1",
+			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement the plan", ID: "outbox:1",
 				Phase: phase.Implementing, Generation: 1}); err != nil {
 				t.Fatalf("deliver the implementer's task: %v", err)
 			}
 			testwait.Receive(t, "the implementer's send to reach its prompt", gated.entered)
-			startTurn := func() {
-				t.Helper()
-				close(gated.release)
-				writing.Wait()
-				if err := writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: implementer}); err != nil {
-					t.Fatalf("the implementer's turn start: %v", err)
-				}
-			}
-			if !tc.sending {
-				startTurn()
-			}
-			adoptions := rig.adoptions()
+			before := rig.rt.Methods()
 
-			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the task", ID: "outbox:2",
+			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
 				Phase: phase.Testing, Generation: 1, Branch: tc.branch}); err != nil {
 				t.Fatalf("deliver the tester's task: %v", err)
 			}
-			waiting.Wait()
+			testwait.Returns(t, "the tester's machine's decisions in flight to end", waiting.Wait)
 
-			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the task" {
-				t.Fatalf("the tester was prompted %+v while task a worked another working copy, want its task", prompts)
+			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the branch" {
+				t.Fatalf("the tester was prompted %+v while the implementer's send was in flight, want its own task at once, once", prompts)
 			}
-			made := rig.rt.CallsOf("AdoptWorkingCopy")
-			if len(made) != adoptions+1 || made[adoptions].Branch != tc.branch || made[adoptions].Identity.Name != "legion-tester[bot]" {
-				t.Fatalf("adoptions = %+v, want one more, of %s for the tester's App", made, tc.branch)
-			}
-			if tc.sending {
-				startTurn()
+			rig.requireNoRuntimeCall(before, "the tester's send")
+
+			close(gated.release)
+			testwait.Returns(t, "the implementer's machine's decisions in flight to end", writing.Wait)
+			if prompts := gated.Prompts(); len(prompts) != 1 || prompts[0].Message != "implement the plan" {
+				t.Fatalf("the implementer was prompted %+v, want its own task once", prompts)
 			}
 		})
 	}
 }
 
-func TestAPlannerPhaseTaskAdoptsWhileTheArchitectIsInATurn(t *testing.T) {
+func TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectSends(t *testing.T) {
+	t.Parallel()
+	rig := newIssueRig(t)
+	rig.sup.deps.Timeouts.RPC = time.Minute
+	gated := newGatedPrompt()
+	architect, overseeing := rig.ready(claim.RoleArchitect, gated)
+	plannerConn := fake.NewConn()
+	planner, planning := rig.ready(claim.RolePlanner, plannerConn)
+
+	if err := overseeing.Handle(rig.ctx, supervise.RequestDeliver{Claim: architect, Task: "check on the issue", ID: "outbox:1"}); err != nil {
+		t.Fatalf("deliver the architect's task: %v", err)
+	}
+	testwait.Receive(t, "the architect's send to reach its prompt", gated.entered)
+	before := rig.rt.Methods()
+
+	if err := planning.Handle(rig.ctx, supervise.RequestDeliver{Claim: planner, Task: "write the plan", ID: "outbox:2",
+		Phase: phase.Planning, Generation: 1}); err != nil {
+		t.Fatalf("deliver the planner's task: %v", err)
+	}
+	testwait.Returns(t, "the planner's machine's decisions in flight to end", planning.Wait)
+
+	if prompts := plannerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "write the plan" {
+		t.Fatalf("the planner was prompted %+v while the architect's send was in flight, want its own task at once, once", prompts)
+	}
+	rig.requireNoRuntimeCall(before, "the planner's send")
+
+	close(gated.release)
+	testwait.Returns(t, "the architect's machine's decisions in flight to end", overseeing.Wait)
+	if prompts := gated.Prompts(); len(prompts) != 1 || prompts[0].Message != "check on the issue" {
+		t.Fatalf("the architect was prompted %+v, want its own task once", prompts)
+	}
+}
+
+func TestAPlannerPhaseTaskGoesAtOnceWhileTheArchitectIsInATurn(t *testing.T) {
 	t.Parallel()
 	rig := newIssueRig(t)
 	architect, overseeing := rig.ready(claim.RoleArchitect, fake.NewConn())
@@ -996,97 +815,27 @@ func TestAPlannerPhaseTaskAdoptsWhileTheArchitectIsInATurn(t *testing.T) {
 			t.Fatalf("handle %T for the architect: %v", ev, err)
 		}
 	}
-	overseeing.Wait()
-	if view := overseeing.View(); view.State != supervise.StateWorking || view.SendInFlight {
-		t.Fatalf("the architect is %s with send in flight = %v, want it working with no send in flight", view.State, view.SendInFlight)
+	testwait.Returns(t, "the architect's machine's decisions in flight to end", overseeing.Wait)
+	if view := overseeing.View(); view.State != supervise.StateWorking {
+		t.Fatalf("the architect is %s once its turn started, want working", view.State)
 	}
-	adoptions := rig.adoptions()
+	before := rig.rt.Methods()
 
 	if err := planning.Handle(rig.ctx, supervise.RequestDeliver{Claim: planner, Task: "write the plan", ID: "outbox:2",
 		Phase: phase.Planning, Generation: 1}); err != nil {
 		t.Fatalf("deliver the planner's task: %v", err)
 	}
-	planning.Wait()
+	testwait.Returns(t, "the planner's machine's decisions in flight to end", planning.Wait)
 
 	if prompts := plannerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "write the plan" {
-		t.Fatalf("the planner was prompted %+v while the architect's turn was open, want its task once", prompts)
+		t.Fatalf("the planner was prompted %+v while the architect's turn was open, want its own task at once, once", prompts)
 	}
-	made := rig.rt.CallsOf("AdoptWorkingCopy")
-	if len(made) != adoptions+1 || made[adoptions].Identity.Name != "legion-planner[bot]" {
-		t.Fatalf("adoptions = %+v, want one more, for the planner's App", made)
-	}
+	rig.requireNoRuntimeCall(before, "the planner's send")
 	if view := overseeing.View(); view.State != supervise.StateWorking {
-		t.Fatalf("the architect is %s after the planner adopted, want its turn still open", view.State)
+		t.Fatalf("the architect is %s after the planner's send, want its turn still open", view.State)
 	}
 }
 
-func TestAPlannerPhaseTaskWaitsForAnArchitectsSendInFlight(t *testing.T) {
-	t.Parallel()
-	rig := newIssueRig(t)
-	gated := newGatedPrompt()
-	architect, overseeing := rig.ready(claim.RoleArchitect, gated)
-	plannerConn := fake.NewConn()
-	planner, planning := rig.ready(claim.RolePlanner, plannerConn)
-
-	if err := overseeing.Handle(rig.ctx, supervise.RequestDeliver{Claim: architect, Task: "check on the issue", ID: "outbox:1"}); err != nil {
-		t.Fatalf("deliver the architect's task: %v", err)
-	}
-	testwait.Receive(t, "the architect's send to reach its prompt", gated.entered)
-	adoptions := rig.adoptions()
-	if view := overseeing.View(); view.State != supervise.StateReady || !view.SendInFlight {
-		t.Fatalf("the architect is %s with its send in flight = %v, want it ready with a send in flight", view.State, view.SendInFlight)
-	}
-
-	if err := planning.Handle(rig.ctx, supervise.RequestDeliver{Claim: planner, Task: "write the plan", ID: "outbox:2",
-		Phase: phase.Planning, Generation: 1}); err != nil {
-		t.Fatalf("deliver the planner's task: %v", err)
-	}
-	planning.Wait()
-
-	if prompts := plannerConn.Prompts(); len(prompts) != 0 {
-		t.Fatalf("the planner was prompted %+v while the architect's send was in flight; want its task held", prompts)
-	}
-	if got := rig.adoptions(); got != adoptions {
-		t.Fatalf("adoptions = %d while the architect's send was in flight, want the %d made before it", got, adoptions)
-	}
-
-	close(gated.release)
-	overseeing.Wait()
-	if err := overseeing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: architect}); err != nil {
-		t.Fatalf("the architect's turn start: %v", err)
-	}
-	if view := overseeing.View(); view.State != supervise.StateWorking || view.SendInFlight {
-		t.Fatalf("the architect is %s with its send in flight = %v, want it working with no send in flight", view.State, view.SendInFlight)
-	}
-
-	loc := planning.Claim().Locator
-	if loc == nil {
-		t.Fatal("the planner records no process locator")
-	}
-	if err := planning.Handle(rig.ctx, supervise.RuntimeObservation{
-		Observation: runtime.Observation{Locator: *loc, Kind: runtime.Alive, At: stillClock{}.Now()},
-	}); err != nil {
-		t.Fatalf("observe the planner once the architect's send ended: %v", err)
-	}
-	planning.Wait()
-
-	if prompts := plannerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "write the plan" {
-		t.Fatalf("the planner was prompted %+v once the architect's send ended, want its own task once", prompts)
-	}
-	made := rig.rt.CallsOf("AdoptWorkingCopy")
-	if len(made) != adoptions+1 || made[adoptions].Identity.Name != "legion-planner[bot]" {
-		t.Fatalf("adoptions = %+v, want one more, for the planner's App", made)
-	}
-	if view := overseeing.View(); view.State != supervise.StateWorking {
-		t.Fatalf("the architect is %s after the planner adopted, want its turn still open", view.State)
-	}
-}
-
-// supervisedMachine finds a claim's machine by its token without the supervisor's lock, from the
-// map add stores each new machine in. After each Create, every claim created so far, the ones
-// before it and the one it added, is found as the machine its Create returned, and a claim the
-// daemon does not supervise is found nowhere. An add that lost an earlier machine, or did not
-// store the new one, fails here.
 func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -1116,14 +865,6 @@ func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) 
 	}
 }
 
-// Readers of supervised range over the machines and append to what they got while Creates add
-// machines: add appends to the list's spare capacity under mu, and supervised hands each reader
-// its list clipped to its length, so neither a read nor a reader's append touches the slot add
-// writes. Each reader sees every machine of its list set; the race detector, which the daemon's
-// race legs run this package under, holds that the readers race with no add. The last step holds
-// the clip on every run, with no timing: once add's next append fits in the list's spare capacity,
-// a reader takes its list, the next Create adds a machine into that capacity, and the reader
-// appends to its list. The machine stays at its place, since the reader's append went to a copy.
 func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())

@@ -1,9 +1,12 @@
 package leakguard
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,23 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// heldReadBound limits ls-remote because the hook's context has no deadline. Seven reads of
-// cybermonklabs/legion's 5,749 branches and tags from an issue pod took 0.58–0.67 s (median 0.63 s).
-// It also bounds each network read of a fork's parent (the lookup, the parent's ls-remote and
-// the fetch), so a push's held reads can take at most 8 min. The parent's ls-remote took
-// 0.33–0.42 s for can1357/oh-my-pi and BerriAI/litellm. With no haves, fetching the history of
-// can1357/oh-my-pi up to eb5f79eb9c11 took 4 s (45,122 objects, 19.48 MiB), and fetching every tip
-// of BerriAI/litellm took 6.39 s.
 var heldReadBound = 2 * time.Minute
 
 func init() {
 	programbound.Register(&heldReadBound)
 }
 
-// ownBound is a guard's bound for one read: own where a test of this package set one for its
-// guard (Guard.heldReadBound, Guard.ghReadBound, Guard.lsRemoteBound), else the package's
-// registered bound through programbound, the registered variable itself, so that cmd/legion's
-// tests can still give it their deadline.
 func ownBound(own time.Duration, registered *time.Duration) time.Duration {
 	if own != 0 {
 		return own
@@ -41,51 +33,48 @@ func ownBound(own time.Duration, registered *time.Duration) time.Duration {
 	return programbound.Of(registered)
 }
 
-// fetchesNothing makes object checks report a missing object rather than fetch it from a promisor.
 var fetchesNothing = []string{"GIT_NO_LAZY_FETCH=1"}
 
-// readsNoConfigFile disables the system and user config files, including the XDG config file.
 var readsNoConfigFile = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"}
 
-// advertised returns the destination's advertised branch and tag tips (tips), those the clone has
-// as rev-list exclusions, including the commit an annotated tag peels to (not), and objects, the
-// destination's tag objects, blobs and trees the clone has, which the push need not read again
-// (Guard.pushRecords).
-func (g *Guard) advertised(ctx context.Context, dir, url string) (tips []string, not string, objects []string, err error) {
-	tips, err = g.destinationTips(ctx, dir, url)
+func (g *Guard) advertised(ctx context.Context, req PushRequest) (tips []string, fetchable map[string]bool, err error) {
+	out, err := g.destinationGit(ctx, req.URL, nil, "ls-remote",
+		"ls-remote", "--symref", "--", againstDir(req.Dir, req.URL), "HEAD", "refs/heads/*", "refs/tags/*")
 	if err != nil {
-		return nil, "", nil, err
+		return nil, nil, err
 	}
-	not, objects, _, err = g.commitTips(ctx, dir, tips, fetchesNothing)
-	return tips, not, objects, err
+	tips, _ = advertisedIDs(out)
+	selected := make(map[string]bool, len(req.Updates)+1)
+	for _, update := range req.Updates {
+		if !update.deletion() {
+			selected[update.RemoteRef] = true
+		}
+	}
+	for line := range strings.Lines(out) {
+		first, ref, _ := strings.Cut(strings.TrimRight(line, "\r\n"), "\t")
+		if branch, ok := strings.CutPrefix(first, "ref: refs/heads/"); ok && ref == "HEAD" {
+			selected["refs/heads/"+branch] = true
+			break
+		}
+	}
+	fetchable = make(map[string]bool, len(selected))
+	for line := range strings.Lines(out) {
+		id, ref, _ := strings.Cut(strings.TrimRight(line, "\r\n"), "\t")
+		if selected[ref] && strings.HasPrefix(ref, "refs/heads/") && commitid.Valid(id) {
+			fetchable[id] = true
+		}
+	}
+	return tips, fetchable, nil
 }
 
-// destinationTips reads url with `git ls-remote --heads --tags`, run in / with no git
-// configuration but its own command line (heldReadInherits, readsNoConfigFile, heldReadCredential).
-// Git hands the hook a URL the clone's configuration has rewritten once, and a read under that
-// configuration can rewrite it again to another repository. A relative local path is read
-// against dir (againstDir), as git read it for the push. An empty url names no destination.
-// A read that cannot run, fails or outlasts heldReadBound is an error naming url without its
-// credential, never a destination read as holding nothing.
-//
-// Where the guard's environment names the deployment's git origin with a CA bundle
-// (workspace.GitOriginFrom over workspace.GitBaseURLVariable and workspace.GitOriginCAFileVariable,
-// which every launch of a daemon with `git_base_url` is told), the command line carries one more
-// pair, http.<base>/.sslCAInfo=<bundle> (workspace.GitOrigin.CAPair): git applies it to URLs under
-// that base alone, so a read of any other host keeps the system's trust, and nothing of it is read
-// from a configuration file or an inherited GIT_CONFIG entry. An origin those variables name
-// malformed, or a bundle with no base, is an error, so the push is refused rather than read under
-// a trust nobody configured. A role sets the environment of the git that runs this hook, so this
-// is the deployment's defence and no boundary against the role (workspace.GitOrigin). With neither
-// variable the command line is the one it was before the setting existed.
-func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string, error) {
+func (g *Guard) destinationGit(ctx context.Context, url string, stdin io.Reader, operation string, command ...string) (string, error) {
 	if url == "" {
-		return nil, errors.New("the hook was handed no URL, so there is no destination to read")
+		return "", errors.New("the hook was handed no URL, so there is no destination to read")
 	}
 	base := g.base()
 	origin, err := workspace.GitOriginFrom(func(name string) (string, bool) { return lookup(base, name) })
 	if err != nil {
-		return nil, fmt.Errorf("the git origin the destination is read under: %w", err)
+		return "", fmt.Errorf("the git origin the destination is read under: %w", err)
 	}
 	args := heldReadCredential
 	if pair, ok := origin.CAPair(); ok {
@@ -95,25 +84,52 @@ func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string,
 	defer cancel()
 	var stderr strings.Builder
 	status, out, err := g.run(bounded, child{
-		argv:    gitArgv(slices.Concat(args, []string{"ls-remote", "--heads", "--tags", "--", againstDir(dir, url)})...),
+		argv:    gitArgv(slices.Concat(args, command)...),
 		dir:     "/",
 		inherit: heldReadInherits,
 		env:     readsNoConfigFile,
 		stderr:  &stderr,
+		stdin:   stdin,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("git ls-remote %s: %w", redact.URLCredentials(url), procgroup.Said(err, gitSaid(stderr.String())))
+		return "", fmt.Errorf("git %s %s: %w", operation, redact.URLCredentials(url), procgroup.Said(err, gitSaid(stderr.String())))
 	}
 	if status != 0 {
-		return nil, fmt.Errorf("git ls-remote %s exited %d: %s", redact.URLCredentials(url), status, gitSaid(stderr.String()))
+		return "", fmt.Errorf("git %s %s exited %d: %s", operation, redact.URLCredentials(url), status, gitSaid(stderr.String()))
 	}
-	ids, _ := advertisedIDs(out)
-	return ids, nil
+	return out, nil
 }
 
-// advertisedIDs takes distinct full object ids from ls-remote, in the order Git printed them.
-// A line whose first field is no whole object id (commitid.Valid) holds nothing. byBranch marks
-// whether at least one branch (a ref under refs/heads/) names each id, even if a tag also names it.
+// Fetch the advertised object IDs, not the current values of the ref names. The
+// destination may have moved those refs since it advertised them. A clone's own
+// remote-tracking refs cannot prove that any commit has been published there.
+func (g *Guard) fetchDestinationHistory(ctx context.Context, req PushRequest, scratch string, ids []string) error {
+	url := againstDir(req.Dir, req.URL)
+	_, err := g.destinationGit(ctx, req.URL, strings.NewReader(strings.Join(ids, "\n")+"\n"), "fetch",
+		"--git-dir="+scratch, "-c", "remote.held.url="+url, "-c", "remote.held.promisor=true",
+		"fetch", "--stdin", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", "--filter=tree:0", "--quiet", "held")
+	return err
+}
+
+func (g *Guard) missingDestinationHistory(ctx context.Context, req PushRequest, missing []string) (scratch, not string, err error) {
+	format, err := g.git(ctx, req.Dir, "rev-parse", "--show-object-format")
+	if err != nil {
+		return "", "", err
+	}
+	scratch, err = g.historyScratch(ctx, strings.TrimSpace(format), "legion-leak-destination-")
+	if err != nil {
+		return scratch, "", err
+	}
+	if err = g.fetchDestinationHistory(ctx, req, scratch, missing); err != nil {
+		return scratch, "", err
+	}
+	not, _, absent, err := g.commitTips(ctx, req.Dir, missing, g.historyObjects(scratch))
+	if err == nil && len(absent) != 0 {
+		err = fmt.Errorf("fetched history is still missing %d advertised branch tips", len(absent))
+	}
+	return scratch, not, err
+}
+
 func advertisedIDs(out string) (ids []string, byBranch map[string]bool) {
 	byBranch = map[string]bool{}
 	for line := range strings.Lines(out) {
@@ -132,31 +148,161 @@ func advertisedIDs(out string) (ids []string, byBranch map[string]bool) {
 	return ids, byBranch
 }
 
-// commitTips runs one cat-file --batch-check in dir with env, which fetches nothing. It hands
-// git each id as "<sha> <sha>". Git prints the object it resolves to, then the asked sha; a sha
-// holds only where git resolved it to itself as a commit. A sha git resolves to itself as a tag, a
-// blob or a tree is returned in objects: an annotated tag's own line names a tag object, and a
-// peeled ^{} line, which names what a tag peels to, can name a blob or a tree. A sha dir lacks
-// prints "<sha> missing" and is returned as missing. A full-length id of the other hash can
-// resolve to another id: git reads 64 digits in a SHA-1 repository as a ref name, and 40 digits in
-// a SHA-256 repository as a ref name or an abbreviated id. Neither holds.
+// Missing object lookups re-scan the pack directory. In a many-pack clone,
+// inventorying objects up front avoids paying that cost for every absent tip.
+const inventoryPackThreshold = 8192
+
+// A small relist is cheaper than a second inventory even in a many-pack clone.
+const inventoryRelistThreshold = 128
+
+// Direct verification of all advertised IDs took at most 9.1s in the measured
+// loose-heavy store, where an inventory took 41–45s even at 8,192 packs.
+const directTipsBeforeInventory = 12 * time.Second
+
+type tipVerification struct {
+	not     string
+	objects []string
+	missing []string
+	err     error
+}
+
+// Give exact direct lookups a short head start in many-pack clones. If the
+// attempt expires, discard its results and inventory both sets together.
+func (g *Guard) readLocalTips(ctx context.Context, dir string, tips, fork []string, inventory bool) (destination, parent tipVerification, err error) {
+	read := func(ctx context.Context, unseen map[string]struct{}) {
+		destination = g.verifyLocalTips(ctx, dir, tips, unseen)
+		if destination.err == nil {
+			parent = g.verifyLocalTips(ctx, dir, fork, unseen)
+		}
+	}
+	if !inventory {
+		read(ctx, nil)
+		return destination, parent, nil
+	}
+	bound := g.directTipReadBound
+	if bound == 0 {
+		bound = directTipsBeforeInventory
+	}
+	attempt, cancel := context.WithTimeout(ctx, bound)
+	read(attempt, nil)
+	expired := attempt.Err() == context.DeadlineExceeded
+	cancel()
+	if !expired || ctx.Err() != nil || (destination.err == nil && parent.err == nil) {
+		return destination, parent, nil
+	}
+	unseen, err := g.missingFromInventory(ctx, dir, tips, fork)
+	if err != nil {
+		return tipVerification{}, tipVerification{}, err
+	}
+	parent = tipVerification{}
+	read(ctx, unseen)
+	return destination, parent, nil
+}
+
+func (g *Guard) preferTipInventory(ctx context.Context, dir string) (bool, error) {
+	out, err := g.gitFed(ctx, child{dir: dir, env: fetchesNothing}, nil,
+		"rev-parse", "--path-format=absolute", "--git-path", "objects")
+	if ctx.Err() != nil {
+		if err != nil {
+			return false, err
+		}
+		return false, ctx.Err()
+	}
+	path := strings.TrimSuffix(out, "\n")
+	if err != nil || !filepath.IsAbs(path) {
+		return false, nil
+	}
+	// count-objects -v also probes every loose object against the packs.
+	// Read only the pack directory, and stop once the threshold is met.
+	root, err := os.OpenRoot(filepath.Join(path, "pack"))
+	if err != nil {
+		return false, nil
+	}
+	defer root.Close()
+	packs, err := root.Open(".")
+	if err != nil {
+		return false, nil
+	}
+	defer packs.Close()
+	limit := g.tipInventoryPacks
+	if limit == 0 {
+		limit = inventoryPackThreshold
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		entries, err := packs.ReadDir(256)
+		for _, entry := range entries {
+			if !entry.IsDir() && strings.HasPrefix(entry.Name(), "pack-") && strings.HasSuffix(entry.Name(), ".idx") {
+				limit--
+				if limit == 0 {
+					return true, nil
+				}
+			}
+		}
+		if err != nil {
+			return false, nil
+		}
+	}
+}
+
+func (g *Guard) missingFromInventory(ctx context.Context, dir string, groups ...[]string) (map[string]struct{}, error) {
+	size := 0
+	for _, ids := range groups {
+		size += len(ids)
+	}
+	if size == 0 {
+		return nil, nil
+	}
+	unseen := make(map[string]struct{}, size)
+	for _, ids := range groups {
+		for _, id := range ids {
+			unseen[id] = struct{}{}
+		}
+	}
+	_, err := g.gitFed(ctx, child{dir: dir, env: fetchesNothing}, func(out io.Reader) error {
+		lines := bufio.NewScanner(out)
+		for lines.Scan() {
+			delete(unseen, lines.Text())
+		}
+		return lines.Err()
+	}, "cat-file", "--batch-all-objects", "--unordered", "--batch-check=%(objectname)")
+	return unseen, err
+}
+
+// The inventory can rule out a candidate but cannot establish an exclusion:
+// commitTips still verifies each candidate's actual type.
+func (g *Guard) verifyLocalTips(ctx context.Context, dir string, ids []string, unseen map[string]struct{}) tipVerification {
+	if len(unseen) == 0 {
+		not, objects, missing, err := g.commitTips(ctx, dir, ids, fetchesNothing)
+		return tipVerification{not, objects, missing, err}
+	}
+	var present, absent []string
+	for _, id := range ids {
+		if _, ok := unseen[id]; ok {
+			absent = append(absent, id)
+		} else {
+			present = append(present, id)
+		}
+	}
+	not, objects, missing, err := g.commitTips(ctx, dir, present, fetchesNothing)
+	return tipVerification{not, objects, append(absent, missing...), err}
+}
+
 func (g *Guard) commitTips(ctx context.Context, dir string, ids, env []string) (not string, objects, missing []string, err error) {
 	if len(ids) == 0 {
 		return "", nil, nil, nil
 	}
-	var shas strings.Builder
-	for _, sha := range ids {
-		shas.WriteString(sha)
-		shas.WriteByte(' ')
-		shas.WriteString(sha)
-		shas.WriteByte('\n')
+	shas := make([]string, len(ids))
+	for i, sha := range ids {
+		shas[i] = sha + " " + sha
 	}
-	types, err := g.gitFed(ctx, child{dir: dir, env: env, stdin: strings.NewReader(shas.String())}, nil, "cat-file", "--batch-check=%(objectname) %(objecttype) %(rest)")
+	types, err := g.batchCheck(ctx, dir, env, "%(objectname) %(objecttype) %(rest)", shas)
 	if err != nil {
 		return "", nil, nil, err
 	}
 	var exclusions strings.Builder
-	// Git prints "<objectname> <objecttype> <rest>", or "<sha> missing".
 	for line := range strings.Lines(types) {
 		sha, rest, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
 		switch kind, asked, _ := strings.Cut(rest, " "); {
@@ -173,10 +319,6 @@ func (g *Guard) commitTips(ctx context.Context, dir string, ids, env []string) (
 	return exclusions.String(), objects, missing, nil
 }
 
-// heldReadInherits filters transport for heldReadCredential's directory helper, even under caller
-// GH_TOKEN or GITHUB_TOKEN variables. It applies TokenChildKeeps with DirectoryToken and an empty
-// token without reading the directory token. See TokenChildKeeps for the transport policy.
-// It excludes GIT_DIR and every GIT_CONFIG* name. All other variables are unchanged.
 func heldReadInherits(base []string) func(name, value string) bool {
 	transport := TokenChildKeeps(base, DirectoryToken, "")
 	return func(name, val string) bool {
@@ -184,6 +326,10 @@ func heldReadInherits(base []string) func(name, value string) bool {
 			return false
 		}
 		switch name {
+		case "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+			"GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY", "GIT_SHALLOW_FILE", "GIT_WORK_TREE",
+			"GIT_QUARANTINE_PATH":
+			return false
 		case "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy",
 			"ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
 			"SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE",
@@ -194,7 +340,6 @@ func heldReadInherits(base []string) func(name, value string) bool {
 	}
 }
 
-// heldReadCredential passes the pod's GitHub settings on the command line, in sandbox order.
 var heldReadCredential = func() []string {
 	pairs := workspace.GitHubCredentialPairs()
 	args := make([]string, 0, 2*len(pairs))
@@ -204,9 +349,6 @@ var heldReadCredential = func() []string {
 	return args
 }()
 
-// againstDir resolves a relative local path from dir; advertised refuses an empty URL before it
-// gets here. Git treats a colon before any slash as scp syntax. Joining without cleaning preserves
-// how Git resolves .. after a symbolic link.
 func againstDir(dir, url string) string {
 	if strings.Contains(url, "://") || filepath.IsAbs(url) {
 		return url

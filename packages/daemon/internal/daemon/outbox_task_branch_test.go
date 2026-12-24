@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -30,33 +29,23 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// taskBranchIssue is the issue whose plan each test of a task's branch stores.
 var taskBranchIssue = record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 	Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A"}
 
-// taskBranchRig is the executor of task_branch rows against a fake GitHub whose refs and commits are
-// a real repository's, with the plan of taskBranchIssue stored.
 type taskBranchRig struct {
 	pool    *store.Pool
 	records *record.Postgres
 	github  *githubtest.GitRepo
 	runner  *outbox
-	// nextRow numbers the rows rowOf makes, so the facts two rows apply carry two ids.
 	nextRow int64
 }
 
-// plannedTask is a task of the stored plan: its id and the ids it needs. Each has one implementer
-// step.
 type plannedTask struct {
 	id       string
 	needs    []string
 	stepType stepplan.Type
 }
 
-// plannedRows is the rows of version of the plan of taskBranchIssue that gives tasks, each waiting
-// at no act with one implementer step. Where more than one of tasks is needed by no other, the plan
-// ends with z, waiting, which needs each of those: its one task that no task needs, as intake
-// requires (record.HoldPlanSinks). The rig starts only tasks, never z.
 func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.PlanStep) {
 	issue := taskBranchIssue
 	var rows []record.PlanTask
@@ -82,13 +71,6 @@ func plannedRows(version int, tasks []plannedTask) ([]record.PlanTask, []record.
 	return rows, steps
 }
 
-// newTaskBranchRig stores taskBranchIssue and its plan of tasks, starts each task in the order of
-// their ids as the start of tasks does (its branch given, record.Store.AssignTaskBranch, then the
-// task moved to running at its first step, whose step waits for its join, record.Store.WaitForJoin,
-// attempt 1), and stands up the executor, which applies the end of each join through the real
-// workflow engine, and the fake GitHub. Any request the fake does not serve fails the test. Each
-// rig is the store as the start of tasks leaves it with a plan of several tasks that register_plan
-// took. Every step gets its own agent through record.NameAgents, so none waits for a shared agent.
 func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	t.Helper()
 	ctx := context.Background()
@@ -127,7 +109,6 @@ func newTaskBranchRig(t *testing.T, tasks ...plannedTask) *taskBranchRig {
 	return rig
 }
 
-// taskAt is task id of the plan at generation, as its row holds it.
 func (rig *taskBranchRig) taskAt(t *testing.T, generation uint64, id string) record.PlanTask {
 	t.Helper()
 	var stored *record.StoredPlan
@@ -145,21 +126,16 @@ func (rig *taskBranchRig) taskAt(t *testing.T, generation uint64, id string) rec
 	return task
 }
 
-// task is the stored row of task id, at the issue's first generation.
 func (rig *taskBranchRig) task(t *testing.T, id string) record.PlanTask {
 	t.Helper()
 	return rig.taskAt(t, taskBranchIssue.Generation, id)
 }
 
-// branch is the branch of task id, as its row holds it.
 func (rig *taskBranchRig) branch(t *testing.T, id string) string {
 	t.Helper()
 	return rig.task(t, id).BranchOf(taskBranchIssue.Key)
 }
 
-// run executes a new task_branch row of task id at the issue's first generation once, as a lane
-// does, as a later start of the task queues one, and fails the test where the executor answers an
-// error. The row it finishes is gone, so the next run is a row of its own.
 func (rig *taskBranchRig) run(t *testing.T, id string) {
 	t.Helper()
 	if err := rig.attempt(id); err != nil {
@@ -167,9 +143,6 @@ func (rig *taskBranchRig) run(t *testing.T, id string) {
 	}
 }
 
-// attempt queues a new task_branch row of task id at the issue's first generation, for the join
-// the task's step waits for now, executes it once as a lane does, and answers what the executor
-// answered.
 func (rig *taskBranchRig) attempt(id string) error {
 	row, err := rig.queue(id)
 	if err != nil {
@@ -178,13 +151,10 @@ func (rig *taskBranchRig) attempt(id string) error {
 	return rig.execute(row)
 }
 
-// queue writes a task_branch row of task id at the issue's first generation into the outbox, as
-// the workflow queues one, and answers its id.
 func (rig *taskBranchRig) queue(id string) (int64, error) {
 	return rig.queueAt(taskBranchIssue.Generation, id)
 }
 
-// queueAt is queue at generation.
 func (rig *taskBranchRig) queueAt(generation uint64, id string) (int64, error) {
 	row, err := rig.rowOf(generation, id)
 	if err != nil {
@@ -198,18 +168,12 @@ func (rig *taskBranchRig) queueAt(generation uint64, id string) (int64, error) {
 	return rowID, err
 }
 
-// rowLease is the lease each claim the rig makes takes on its row.
 const rowLease = time.Minute
 
-// execute claims outbox row id now, as a lane does, executes it once and settles it as a lane
-// does: a row the executor finished is removed, and any other gives its lease back, due again at
-// once, keeping what it wrote on itself. It answers what the executor answered.
 func (rig *taskBranchRig) execute(id int64) error {
 	return rig.executeAt(id, time.Now())
 }
 
-// executeAt is execute by a lane whose clock reads now: a now past the lease of a run that never
-// settled claims the row again.
 func (rig *taskBranchRig) executeAt(id int64, now time.Time) error {
 	row, ran, err := rig.runUnsettled(id, now)
 	if err != nil {
@@ -226,10 +190,6 @@ func (rig *taskBranchRig) executeAt(id int64, now time.Time) error {
 	return ran
 }
 
-// runUnsettled claims outbox row id at now, as a lane does, and executes it once, settling
-// nothing: the row keeps the claim's lease (rowLease), as a lane whose settle never committed
-// leaves it, so only a claim once that lease lapsed runs it again. It answers the row as claimed
-// and what the executor answered; err is a claim that failed.
 func (rig *taskBranchRig) runUnsettled(id int64, now time.Time) (row record.OutboxRow, ran, err error) {
 	ctx := context.Background()
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -245,9 +205,6 @@ func (rig *taskBranchRig) runUnsettled(id int64, now time.Time) (row record.Outb
 	return row, rig.runner.execute(ctx, row), nil
 }
 
-// serve points the executor at a fake GitHub that hands each request to intercept first: intercept
-// answers it and says so, or leaves it to the fake's repository. intercept runs on the fake's
-// goroutine, outside every transaction of the executor, so a failure there is reported, not fatal.
 func (rig *taskBranchRig) serve(t *testing.T, intercept func(w http.ResponseWriter, r *http.Request) bool) {
 	t.Helper()
 	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -260,8 +217,6 @@ func (rig *taskBranchRig) serve(t *testing.T, intercept func(w http.ResponseWrit
 	}})
 }
 
-// requestFields is the string fields of r's JSON body, read and left for the handler that answers
-// r. It runs on the fake's goroutine, so a failure is reported, not fatal.
 func requestFields(t *testing.T, r *http.Request) map[string]string {
 	t.Helper()
 	body, err := io.ReadAll(r.Body)
@@ -276,9 +231,6 @@ func requestFields(t *testing.T, r *http.Request) map[string]string {
 	return fields
 }
 
-// rowOf is the task_branch row that the start of task id at generation queued, for the attempt
-// the task's row holds now (record.PlanTask.JoinAttempt), as the executor reads it without the
-// outbox: a row that joins a need reads its head and keeps it on the outbox's row (queue).
 func (rig *taskBranchRig) rowOf(generation uint64, id string) (record.OutboxRow, error) {
 	var attempt int
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -301,8 +253,6 @@ func (rig *taskBranchRig) rowOf(generation uint64, id string) (record.OutboxRow,
 	return row, err
 }
 
-// joinsAgain is a start again of task id at the issue's first generation: its step waits for a join
-// of its own, one attempt after the last.
 func (rig *taskBranchRig) joinsAgain(t *testing.T, id string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -313,21 +263,17 @@ func (rig *taskBranchRig) joinsAgain(t *testing.T, id string) {
 	}
 }
 
-// parents is the parents of commit in the fake's repository, in order.
 func (rig *taskBranchRig) parents(t *testing.T, commit string) []string {
 	t.Helper()
 	line := fixturegit.Isolated(t, t.TempDir()).Run(rig.github.Dir(), "git", "rev-list", "--parents", "-n", "1", commit)
 	return strings.Fields(line)[1:]
 }
 
-// refs is every ref of the fake's repository and the commit it names, one line each.
 func (rig *taskBranchRig) refs(t *testing.T) string {
 	t.Helper()
 	return fixturegit.Isolated(t, t.TempDir()).Run(rig.github.Dir(), "git", "for-each-ref", "--format=%(refname) %(objectname)")
 }
 
-// A task that needs no task starts at the issue's default branch, whether it holds the issue's own
-// branch or one of its own, and joins nothing.
 func TestATaskWithNoNeedsStartsAtTheDefaultBranch(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
@@ -347,15 +293,6 @@ func TestATaskWithNoNeedsStartsAtTheDefaultBranch(t *testing.T) {
 	}
 }
 
-// A next change starts its tasks on the work its issue's earlier generation merged, so a task of
-// the change starts at its base's head now. Generation 1 gave task b a branch, which
-// GitHub keeps at b's head of then, and main moved on with the merge. At generation 2, the issue's
-// next change, b's start gives it a branch GitHub does not have, and its branch row makes that
-// branch at main's head, leaving generation 1's branch of b where it stood.
-//
-// The fault it catches is the next change's b handed generation 1's branch again, which its row finds
-// on GitHub and leaves at generation 1's head (its control: TestATaskWithNoNeedsStartsAtTheDefaultBranch,
-// where a generation that gave the name no task before makes the branch at main's head).
 func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
@@ -409,7 +346,6 @@ func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
 	}
 }
 
-// A task that needs one task starts at the head of that task's branch.
 func TestATaskWithOneNeedStartsAtItsHead(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "d", needs: []string{"a"}})
@@ -422,12 +358,8 @@ func TestATaskWithOneNeedStartsAtItsHead(t *testing.T) {
 	}
 }
 
-// twoNeeds is a plan whose task d needs tasks a and c, in that order.
 var twoNeeds = []plannedTask{{id: "a"}, {id: "c"}, {id: "d", needs: []string{"a", "c"}}}
 
-// A task that needs two tasks starts from their join: its branch starts at the first need's head,
-// in the order of its needs, and the second need is merged into it, so the branch's head is a merge
-// commit whose parents are the two needs' heads, in that order.
 func TestATaskWithTwoNeedsStartsAtTheirMerge(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -445,8 +377,6 @@ func TestATaskWithTwoNeedsStartsAtTheirMerge(t *testing.T) {
 	}
 }
 
-// A need whose changes conflict with the needs joined before it is no refusal: GitHub's 409 is
-// recorded as a join conflict of that need, and the branch stands on the needs that joined.
 func TestAJoinThatConflictsIsRecordedAndTheBranchStandsOnTheFirstNeed(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -463,11 +393,6 @@ func TestAJoinThatConflictsIsRecordedAndTheBranchStandsOnTheFirstNeed(t *testing
 	}
 }
 
-// The end of a join is a fact: once its merges end, the row applies intake.TaskJoined through the
-// runner's handlers, naming the task, the branch and the needs it joined, each need GitHub refused
-// as a conflict and whether the join branch merged into the task's branch, under an id of the
-// issue, the generation, the task and the row, so a row that runs again applies one fact. The
-// handler's failure is the row's, which retries.
 func TestTheEndOfAJoinIsAppliedAsAFact(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -512,10 +437,6 @@ func TestTheEndOfAJoinIsAppliedAsAFact(t *testing.T) {
 	}
 }
 
-// A row that runs again, as an outbox row does when a lane's settle of a run that succeeded never
-// commits, joins the heads its first run kept and finds each need joined already: GitHub answers
-// each merge with 204, and no ref of the repository moves. The handler here leaves the task's wait
-// standing, as a fact that failed does, so the row acts again.
 func TestARowThatRunsAgainMovesNoRef(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -540,25 +461,13 @@ func TestARowThatRunsAgainMovesNoRef(t *testing.T) {
 	}
 }
 
-// GitHub's REST API takes no idempotency key, so a retry of a row whose first attempt ended at a
-// write must not join work pushed to a need since: the retry joins the heads the row kept. The
-// first attempt ends at one of two writes, and a commit is pushed to a need there. GitHub merges
-// task c's head into d's join branch and the answer is lost, then c moves; or the create of the
-// join branch fails before GitHub makes it, then a moves. The same row runs again, and d's branch
-// stands at the join of a's and c's first heads: no pushed commit, and the join branch made at
-// a's first head. The control: a new row, as a later start of the task queues, joins the moved
-// need as it stands then.
 func TestARetryJoinsTheHeadsItsRowKept(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// fails says whether a POST, with the string fields of its body, is the write the first
-		// attempt ends at: d's join branch join, and task c's branch c and its first head cHead.
+		name  string
 		fails func(r *http.Request, fields map[string]string, join, c, cHead string) bool
-		// need is the task whose branch a commit is pushed to as the first attempt ends.
-		need string
-		// made says whether GitHub makes that write before its answer is lost.
-		made bool
+		need  string
+		made  bool
 	}{
 		{
 			name: "the merge of c is made and its answer lost, then c moves",
@@ -592,19 +501,16 @@ func TestARetryJoinsTheHeadsItsRowKept(t *testing.T) {
 					return false
 				}
 				if tc.made {
-					made := httptest.NewRecorder()
-					rig.github.Handler(made, r)
-					if made.Code != http.StatusCreated {
-						t.Errorf("GitHub's write before the lost answer = %d %s, want 201", made.Code, made.Body.String())
+					if made := githubtest.TookThenLost(w, r, rig.github.Handler); made != http.StatusCreated {
+						t.Errorf("GitHub's write before the lost answer = %d, want 201", made)
 					}
+				} else {
+					w.WriteHeader(http.StatusBadGateway)
 				}
 				var err error
 				if pushed, err = rig.github.TryCommit(needBranch, map[string]string{tc.need + "2.txt": tc.need + "2\n"}, tc.need+"2"); err != nil {
 					t.Errorf("push to %s as the first attempt ends: %v", tc.need, err)
-					w.WriteHeader(http.StatusInternalServerError)
-					return true
 				}
-				w.WriteHeader(http.StatusBadGateway)
 				return true
 			})
 			row, err := rig.queue("d")
@@ -644,18 +550,10 @@ func TestARetryJoinsTheHeadsItsRowKept(t *testing.T) {
 	}
 }
 
-// A row that did not finish and runs again after a newer row of its task ran joins the needs as
-// they stand, never at the heads it kept before the newer row was queued, so it writes over the
-// newer row's conflicts only what a join of the needs as they stand finds. Task d needs a and c.
-// Row R1 reads a's and c's heads and fails at its first merge. A commit that conflicts with a's
-// work is pushed to c. R2, which a later start of d queues, records c's conflict. Then R1 runs
-// again, and d still records it. R2 is queued once R1 kept its heads, or between R1's read of the
-// heads and its keeping of them.
 func TestAnOlderRowRunAfterANewerRowJoinsTheNeedsAsTheyStand(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// inRead queues R2 while GitHub answers R1's read of c's head, before R1 keeps the heads.
+		name   string
 		inRead bool
 	}{
 		{name: "R2 queued after R1 kept its heads"},
@@ -722,11 +620,6 @@ func TestAnOlderRowRunAfterANewerRowJoinsTheNeedsAsTheyStand(t *testing.T) {
 	}
 }
 
-// A head GitHub answers for a need's branch that is no full commit id fails the run before the row
-// keeps it and before any write to GitHub. The outbox decodes a row's payload strictly, and refuses
-// a kept head that is no full commit id, so a row that kept one could never run again, and no run
-// could clear it. The fake answers c's head once in upper case; the row's next run, which reads it
-// as GitHub writes it, joins the needs.
 func TestAHeadThatIsNoCommitIDIsNeitherKeptNorSent(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -786,9 +679,6 @@ func TestAHeadThatIsNoCommitIDIsNeitherKeptNorSent(t *testing.T) {
 	}
 }
 
-// A row of a task whose branch GitHub has, where an earlier start left it before a later version
-// gave the task another need, joins both needs on the separate join branch, then merges that
-// branch into the task's branch, keeping the task's earlier head as the first parent.
 func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
@@ -798,7 +688,6 @@ func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 
 	rig.run(t, "d")
 
-	// A multi-need join now puts the needs' heads on .join, not directly on d.
 	join := rig.github.Head(t, rig.branch(t, "d")+".join")
 	if join == "" {
 		t.Fatal("GitHub has no join branch for task d")
@@ -815,11 +704,6 @@ func TestAStartAgainJoinsANeedItLacks(t *testing.T) {
 	}
 }
 
-// A row of a task the plan no longer holds, of an issue of a tree that lingers, or of a generation
-// the issue has left finishes without acting: it makes no branch and moves no ref. Each case has
-// its own rig, and every real task's row names its current join attempt, so neither another case's
-// lingering root nor an obsolete attempt can mask the fence under test. The unfenced control
-// creates b's branch at main with that same current-attempt row.
 func TestATaskBranchRowThatServesNoStartingTaskFinishesWithoutActing(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"removed task", "lingering tree", "stale generation", "current unfenced row"} {

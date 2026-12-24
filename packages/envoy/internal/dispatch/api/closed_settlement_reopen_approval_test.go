@@ -16,16 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// A close withdraws the spec's approval request and a reopen restores it with the turn it had, so
-// a person who was asked to approve the spec is asked again after the reopen, as before the close
-// (prepareRestoration, recordRestoredAsksTx, queueRestoredAskEvents). The settlements the closed period and the reopen
-// leave owed each write one version, whose only change is the server-owned attributes of the
-// withdrawn and restored asks' blocks (R3): neither is a change the request's agent made to the
-// text it handed the person, so R5's turn rule keeps the request with the person across both
-// (docs.MoveApprovalAsk). So after both have run, the request still waits on the person, the spec
-// still reads awaiting approval from the person, and the request is still in the person's Inbox.
-// The browser suite drives the same path (e2e/close-withdraws-asks.e2e.ts, whose "Waiting on you
-// (3)" counts this request).
 func TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSettle(t *testing.T) {
 	t.Parallel()
 	f := newCloseAsksFixtureSettlingAfter(t, pastTheRun)
@@ -40,8 +30,6 @@ func TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSett
 	}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	// The settlement the close's write leaves owed, on the closed issue, as the resumption, the
-	// room's next load or its timer runs it.
 	if err := f.documents.SettleIssueDocuments(ctx, f.issue); err != nil {
 		t.Fatalf("settle the closed issue's documents: %v", err)
 	}
@@ -53,7 +41,6 @@ func TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSett
 	}, "alice"); reopened.Code != http.StatusOK {
 		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
 	}
-	// The settlement the reopen's write leaves owed.
 	if err := f.documents.SettleIssueDocuments(ctx, f.issue); err != nil {
 		t.Fatalf("settle the reopened issue's documents: %v", err)
 	}
@@ -71,23 +58,15 @@ func TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSett
 	}
 }
 
-// closedEditFixture is an issue whose spec holds the one paragraph "Context", with alice's
-// browser connected to the spec before the issue closes.
 type closedEditFixture struct {
 	handler   http.Handler
 	database  *store.Store
 	documents *docs.Service
 	spec      string
 	peer      *syncedPeer
-	// clocks holds the fake clock the document service's timers run on (newClosedSettlementHandler's),
-	// which settleClosedEdit and reopenAndSettle move through each settlement they wait for; it is
-	// empty for a service on the real clock, whose settle delay runs the settlement by itself
-	// (spec_form_reopen_test.go's).
-	clocks []*clocktest.Fake
+	clocks    []*clocktest.Fake
 }
 
-// replaceFirstParagraph is a browser edit that replaces the text of the document's first
-// paragraph, which must be the one text run from, with to.
 func replaceFirstParagraph(from, to string) func(*pmdoc.Node) error {
 	return func(tree *pmdoc.Node) error {
 		if len(tree.Children) == 0 || len(tree.Children[0].Children) != 1 || tree.Children[0].Children[0].Text != from {
@@ -98,10 +77,6 @@ func replaceFirstParagraph(from, to string) func(*pmdoc.Node) error {
 	}
 }
 
-// settleClosedEdit has alice's browser make edit in the spec of a closed issue, waits until the
-// store holds it, which leaves the spec owed, and runs the resumption, which arms the spec's
-// settlement on the closed issue. It waits until the spec owes nothing, moving f's clocks through
-// that settlement (awaitOwingNothingOn), and answers the spec's latest version then.
 func settleClosedEdit(t *testing.T, f closedEditFixture, edit func(*pmdoc.Node) error) int {
 	t.Helper()
 	stored := storedUpdateCount(t, f.database, f.spec)
@@ -115,10 +90,6 @@ func settleClosedEdit(t *testing.T, f closedEditFixture, edit func(*pmdoc.Node) 
 	return readApproval(t, f.handler, f.spec).Approval.LatestVersion
 }
 
-// reopenAndSettle reopens issue through PATCH /api/v1/issues/{key} as alice and runs the
-// resumption, which arms the settlement of whatever the reopen left owed, as the room's next load
-// or its timer would, and waits until the spec owes nothing, moving f's clocks through that
-// settlement (awaitOwingNothingOn).
 func reopenAndSettle(t *testing.T, f closedEditFixture, issue string) {
 	t.Helper()
 	if reopened := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
@@ -130,7 +101,6 @@ func reopenAndSettle(t *testing.T, f closedEditFixture, issue string) {
 	awaitOwingNothingOn(t, f.database, f.spec, f.clocks...)
 }
 
-// describeApproval is a document's approval as approvalRead holds it, for a failure message.
 func describeApproval(read approvalRead) string {
 	approval := read.Approval
 	if approval == nil {
@@ -155,18 +125,6 @@ func describeApproval(read approvalRead) string {
 	return described
 }
 
-// A settlement of a closed issue's document moves no approval request (versionWrite.closedIssue),
-// so the reopen moves each request it restores to the version such a settlement wrote, as that
-// version's own write moves it on an open issue (docs.Service.FollowClosedIssueVersions). The
-// spec's approval request waits on alice at version 1. The issue closes, and a browser edit the
-// store admits inside the close margin is settled while the issue is closed, into version 2. The
-// reopen through PATCH leaves the restored request naming version 2, and waiting on its agent
-// since version 2 is not the text alice was asked about, as a settlement of the same edit on an
-// open issue leaves it. The reopen moves it with one ask.edited in the name of alice, the editor
-// the closed issue's settlement of her edit credited (doc_closed_edit_sources), which is not quiet
-// and so wakes the request's agent (events.Broker.Notify), as that settlement's version on an open
-// issue would have moved it. alice's approval from the request then reviews the latest version,
-// and the spec reads approved. Version 2 itself names alice on its artifact.version event.
 func TestAReopenedApprovalRequestNamesTheVersionAClosedSettlementWrote(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)
@@ -221,15 +179,6 @@ func TestAReopenedApprovalRequestNamesTheVersionAClosedSettlementWrote(t *testin
 	}
 }
 
-// A settlement of a closed issue's document carries no approval (versionWrite.closedIssue), so the
-// reopen carries the approval to a version such a settlement wrote that holds the approved text
-// again, as that version's own write carries it on an open issue (docs.Service.
-// FollowClosedIssueVersions, docs.carryApproval's restore). alice approves the spec at version N,
-// and her browser's edit on the open issue makes version N+1, which her approval does not cover.
-// The issue closes, her browser's edit inside the close margin writes back version N's text, and
-// the settlement on the closed issue writes version N+2 with that text and carries nothing. After
-// the reopen through PATCH the spec reads approved at version N+2, carried from her approval of
-// version N.
 func TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)
@@ -272,10 +221,6 @@ func TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack(t *
 	}
 }
 
-// loggedEvent is one event of an issue as the event log stores it: its type, its actor, whether
-// it notifies, the id its payload names (an ask event's ask), whether its payload marks it quiet
-// (model.AskEditEventPayload.Quiet), and the editor an ask.edited payload names
-// (model.AskEditEventPayload.EditedBy), zero for any other event.
 type loggedEvent struct {
 	kind     string
 	actor    model.Actor
@@ -285,8 +230,6 @@ type loggedEvent struct {
 	editedBy model.Actor
 }
 
-// issueEventsAfter is every event of issue whose sequence is above seq (latestIssueSeq), oldest
-// first.
 func issueEventsAfter(t *testing.T, database *store.Store, issue string, seq int) []loggedEvent {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -320,7 +263,6 @@ func issueEventsAfter(t *testing.T, database *store.Store, issue string, seq int
 	return logged
 }
 
-// eventKinds is the type of each of logged, in order.
 func eventKinds(logged []loggedEvent) []string {
 	kinds := make([]string, len(logged))
 	for index, event := range logged {
@@ -329,16 +271,6 @@ func eventKinds(logged []loggedEvent) []string {
 	return kinds
 }
 
-// A reopen that moves a restored request to a version a settlement wrote while the issue was
-// closed keeps the request with the person when that version stores byte for byte the text the
-// person was asked about (docs.MoveApprovalAsk), and the move is quiet, as a version of that text
-// written on an open issue keeps it. The spec's request waits on alice at version N. While the
-// issue is closed her browser edits the spec and then undoes the edit, each settled on the closed
-// issue: version N+1 holds the edit, and version N+2 holds version N's text again. After the
-// reopen through PATCH the request names version N+2 and still waits on alice, and the reopen
-// moved it with one quiet ask.edited, which notifies nobody, in the name of alice, the editor the
-// closed issue's settlement of her undo credited (doc_closed_edit_sources), as that settlement's
-// version on an open issue would have moved it.
 func TestAReopenKeepsTheRequestWithThePersonWhenAClosedSettlementWroteBackItsText(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)
@@ -384,14 +316,6 @@ func TestAReopenKeepsTheRequestWithThePersonWhenAClosedSettlementWroteBackItsTex
 	}
 }
 
-// A reopen keeps a restored request with the person when the version its settlement writes differs
-// from the version the request names in the server-owned attributes of its ask blocks alone, each
-// block agreeing with its node (R5's turn rule, docs.MoveApprovalAsk): the request names a version
-// written while the release before served, whose open ask's block holds `state="open"`; on a fleet
-// of one build the close withdraws the request and its settlement writes the ask resolved, and the
-// reopen restores both, so the reopen's settlement writes the open ask's block with no state, the
-// form a version keeps of an open ask (docs.keptAskState). The request then names that version,
-// still waits on the person, requested at it, and its move is quiet and notifies nobody.
 func TestAReopenKeepsTheRequestWithThePersonWhenItsVersionDiffersOnlyInTheAskAttributes(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService := settlingCarryDocuments(t, pastTheRun)
@@ -445,30 +369,13 @@ func TestAReopenKeepsTheRequestWithThePersonWhenItsVersionDiffersOnlyInTheAskAtt
 	}
 }
 
-// Only a settlement's version keeps an approval request waiting on the person when it stores byte
-// for byte the text the request names (docs.MoveApprovalAsk's bySettlement). A version a route
-// writes moves the request to its agent whatever text it stores, as every move did before the
-// rule, since the Legion daemon answers the agent's gate wait with that version's
-// artifact.version as the request handed back: a person's named version of the spec with no
-// edit, and the agent's upload of the spec's unchanged text, each leave the request waiting on its
-// agent at the new version, requested at the named one, with a move that is not quiet. A
-// settlement's version of the named text keeps the request with the person: the spec holds a
-// decision the close withdraws and writes resolved, the settlement on the closed issue saves that,
-// the reopen restores the decision and writes it open, and the settlement it leaves owed writes the
-// named version's text again, which leaves the request waiting on the person, now naming and
-// requesting that version. The close and the reopen write a block's state only while another
-// build serves (docs.WriteIssueAskStates), so that case registers a process of each of two builds.
-// The settle delay is past the run (pastTheRun), so the test runs each settlement itself. Each
-// case builds its own server and database, so the cases run in parallel.
 func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name string
-		spec string
-		// write writes the case's version of the text the request names.
+		name      string
+		spec      string
 		write     func(t *testing.T, c reopenCarryCase)
 		keepsTurn bool
-		// twoBuilds registers a process of each of two builds before the spec is written.
 		twoBuilds bool
 	}{
 		{
@@ -488,8 +395,6 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 				if text == "" {
 					t.Fatal("the spec's latest version reads no text to upload again")
 				}
-				// The upload replaces the spec the issue already holds, so it names the token of the
-				// version it replaces, as every replacement of this server must.
 				if uploaded := sessionRequest(t, c.handler, http.MethodPost, "/api/v1/issues/"+c.issue+"/artifacts", map[string]any{
 					"actor": sessionActor(), "name": "spec.md", "content": text,
 					"precondition": uploadBase(t, c.handler, c.spec),
@@ -561,13 +466,6 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 	}
 }
 
-// A reopen after which every document's latest version is one written while the issue was open
-// moves no request and carries no approval: each such version's own write already moved the
-// request (docs.Service.FollowClosedIssueVersions). The spec's request waits on alice at version
-// N, and her browser's edit on the open issue makes version N+1, which moves the request onto its
-// agent's turn. The issue closes, with nothing for a settlement to save, and reopens through
-// PATCH: the reopen appends the restored request's ask.opened and its own issue.updated and
-// nothing else, and the request names version N+1, requested at N, as before the close.
 func TestAReopenWithNoClosedVersionMovesAndCarriesNothing(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)
@@ -607,13 +505,6 @@ func TestAReopenWithNoClosedVersionMovesAndCarriesNothing(t *testing.T) {
 	}
 }
 
-// An approval a version's own write already carried to the latest version is carried again by no
-// reopen: the reopen runs the carry only while the newest review approves a version before the
-// latest one (docs.Service.FollowClosedIssueVersions). alice approves the spec at version N, her
-// browser's edit on the open issue makes version N+1, and her undo makes version N+2 with
-// version N's text, whose own write carries her approval to it. The issue closes and reopens
-// through PATCH: the spec still reads approved at version N+2 with the reviews it had, and the
-// reopen appends no artifact.approved, only its own issue.updated.
 func TestAReopenWritesNoSecondReviewForAnApprovalAlreadyCarriedToTheLatestVersion(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService, settles := newClosedSettlementHandler(t)
@@ -657,7 +548,6 @@ func TestAReopenWritesNoSecondReviewForAnApprovalAlreadyCarriedToTheLatestVersio
 	}
 }
 
-// artifactReviewCount is how many reviews of document artifact_reviews holds.
 func artifactReviewCount(t *testing.T, database *store.Store, document string) int {
 	t.Helper()
 	var count int
@@ -667,27 +557,9 @@ func artifactReviewCount(t *testing.T, database *store.Store, document string) i
 	return count
 }
 
-// reopenDecisionSpec is the spec of
-// TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved: a decision the close withdraws
-// and the reopen restores.
 const reopenDecisionSpec = "Context\n\n" +
 	":::ask{#reopen-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-// A person's approval of a document given after its issue reopens, before the settlement the
-// reopen leaves owed has run, still stands once that settlement has run. The spec holds a
-// decision; the close withdraws it and the reopen restores it, on the ask's node and its row, and
-// on a fleet of one build each also writes the block's state, which a version keeps for the
-// release before's readers (R3, R5's stored-ask-state): the settlement on the closed issue
-// writes one version showing the decision resolved. The reopen through PATCH writes it open
-// again and leaves the spec owed the settlement that versions that write
-// (docs.MarkReopenOwedAskDocuments), and alice approves the spec from its header before that
-// settlement runs: there is no approval request, and her review pins the closed issue's version,
-// still the latest. That settlement writes one version, whose only change is the block's state,
-// and R5's case carries her approval to it, so the spec reads approved by alice at it. While two
-// builds serve the same holds with the roll window's attributes
-// (TestWhileTwoBuildsServeAReopenThatRestoresAnAskKeepsTheApprovalCurrent). The settle delay is
-// past the run (pastTheRun), so the test runs each settlement itself (SettleIssueDocuments), and
-// nothing settles between the reopen and alice's review.
 func TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService := settlingCarryDocuments(t, pastTheRun)
@@ -732,22 +604,10 @@ func TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved(t *testing
 	requireCarriedTo(t, handler, spec, closed, reopened, "after the reopen's settlement")
 }
 
-// closeReopenSpec is the spec of TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries:
-// a decision a person answers before the close, and one the close withdraws and the reopen
-// restores.
 const closeReopenSpec = "Context\n\n" +
 	":::ask{#answered-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n\n" +
 	":::ask{#withdrawn-decision urgency=\"med\" multiple=\"false\"}\nShip the rest?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-// On a fleet of one build an issue's close and its reopen each write one version (R3): each
-// writes the state it gives its asks into their blocks, as the asks' nodes hold it once it
-// commits (docs.WriteIssueAskStates), and the settlement it leaves owed versions that, whose
-// openers then hold what a version keeps of the node's state - the answered decision answered, by
-// its answerer at its time, and the withdrawn one resolved after the close and, open again after
-// the reopen, no state at all - and no answer's words. alice approves the spec with the answered
-// decision in it. The close's version comes from a settlement on the closed issue, which carries
-// no approval (versionWrite.closedIssue), so her approval reads stale at it. The reopen's version
-// holds her approved text again, and its settlement carries her approval to it.
 func TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService := settlingCarryDocuments(t, pastTheRun)
@@ -767,8 +627,6 @@ func TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries(t
 	answerDecisionBlock(t, handler, requireBlockAsk(t, handler, issue.Key, spec, "answered-decision"), "alice", []string{"Yes"}, "Now it is.", nil)
 	settle("the answered spec")
 	const answeredOpener = `#answered-decision urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="`
-	// withdrawn is the withdrawn decision's opener in a version while its ask is in state: an open
-	// ask's opener holds no state (docs.keptAskState).
 	withdrawn := func(state string) string {
 		if state == "open" {
 			return `#withdrawn-decision urgency="med" multiple="false"}`
@@ -814,8 +672,6 @@ func TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries(t
 	}
 }
 
-// reopenCarryCase is one issue of TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson,
-// served with a settle delay past the run (pastTheRun), so the test runs each settlement itself.
 type reopenCarryCase struct {
 	handler   http.Handler
 	database  *store.Store
@@ -824,8 +680,6 @@ type reopenCarryCase struct {
 	spec      string
 }
 
-// settle runs the settlement each document of the case's issue owes (SettleIssueDocuments), what
-// naming it, and waits until the spec owes none.
 func (c reopenCarryCase) settle(t *testing.T, what string) {
 	t.Helper()
 	if err := c.documents.SettleIssueDocuments(context.Background(), c.issue); err != nil {
@@ -834,22 +688,9 @@ func (c reopenCarryCase) settle(t *testing.T, what string) {
 	awaitSettled(t, c.database, c.spec)
 }
 
-// respellDecisionSpec is reopenDecisionSpec with a loose list after its paragraph, which
-// respellVersion stores in a spelling of the same tree that no renderer version writes, stamped
-// as another renderer version stored it.
 const respellDecisionSpec = "Context\n\n- first\n\n- second\n\n- third\n\n" +
 	":::ask{#reopen-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
 
-// A reopen carries an approval of a closed issue's version that another renderer version stored:
-// R5's case compares the version the settlement after the reopen writes with that stored text
-// as this build reads it, once the server-owned attributes of their ask blocks are taken off both
-// (docs.carryVerdictOver, carryInput.approvedOtherRenderer). As in
-// TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved, the close withdraws the spec's
-// decision and the settlement on the closed issue writes version L showing it resolved, here
-// stored as another renderer version stored it, in another spelling of its loose list
-// (respellVersion). alice approves L between the reopen and its settlement, and the settlement's
-// version L+1, which shows the decision open in this build's spelling, reads approved by her,
-// carried from her approval of L by R5's case.
 func TestAReopenCarriesAnApprovalOfAClosedVersionAnotherRendererVersionStored(t *testing.T) {
 	t.Parallel()
 	handler, database, documents := settlingCarryDocuments(t, pastTheRun)
@@ -890,16 +731,6 @@ func TestAReopenCarriesAnApprovalOfAClosedVersionAnotherRendererVersionStored(t 
 	}
 }
 
-// A reopen keeps the approval request with the person over a settlement's version of the text
-// the request names when another renderer version stored that text: the move compares it as the
-// restore does, as this build renders it (docs.MoveApprovalAsk, docs.restoresApprovedText), and
-// R5's turn rule reads it so too (docs.changesAskAttributesAlone). As in the settlement case of
-// TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson, the spec's request waits on
-// alice at version N, here stored as another renderer version stored it, in another spelling of
-// its loose list (respellVersion). The close and the settlement on the closed issue write the
-// withdrawn decision resolved, the reopen writes it open, and the settlement it leaves owed writes
-// N's tree again in this build's spelling: the request still waits on alice, names and requests
-// that version, and its last move is quiet.
 func TestAReopenKeepsTheRequestWithThePersonOverATextAnotherRendererVersionStored(t *testing.T) {
 	t.Parallel()
 	handler, database, documents := settlingCarryDocuments(t, pastTheRun)
