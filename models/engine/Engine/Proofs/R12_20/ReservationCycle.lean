@@ -1,4 +1,6 @@
 import Engine.Proofs.R12_20.ReservationPrefix
+import Engine.ParentRearmPrefix
+import Engine.Proofs.R9ADelivery.ParentReservationControl
 
 namespace Engine.V7.Proofs.R12_20.ReservationReopening
 
@@ -64,7 +66,7 @@ private theorem reserve (m : OpaqueMerge.State) :
       · have publish := h.1.2.2
         change put (put (fun _ => none) 0 (some _) ) 1 (some _) i = some _ at publish
         simp [put, exactChild, root] at publish
-  refine liftAdmission (s := s) (.reserve _ 1 4 childRow .needsGrant eligible (by decide) rfl rank)
+  refine liftAdmission (s := s) (.reserve _ 1 4 childRow .needsGrant eligible (by change 1 < 2; decide) rfl rank)
     trivial ⟨0, rfl⟩ trivial trivial rfl rfl ⟨trivial, trivial⟩ ?_
   refine ⟨fun _ x stored => ⟨x, stored, rfl, rfl⟩, ?_, ?_⟩
   · rintro i ⟨kind, id⟩ effect queued
@@ -116,17 +118,15 @@ private def blocked (m : OpaqueMerge.State) :=
   let s := cancelled m
   let next := adm s (.eligibility 1) { (fleet s).admission with
     eligibility := put (fleet s).eligibility 1 (some blockChild.eligibility) }
-  { next with gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 },
+  { next with
+    gap := s.gap.map fun cursor => { cursor with published := cursor.published + 1 }
     native := { next.native with
       blockers := fun i => if i = 1 then [0] else s.native.blockers i
       lastVerdict := put s.native.lastVerdict 1 (some 2) } }
 
-private theorem block (m : OpaqueMerge.State) :
-    RuleRunner.Step Original (cancelled m) .dispatch (.eligibility blockChild) (blocked m) := by
-  let s := cancelled m
-  have authorized : blockChild.authorized s := by
-    refine ⟨rfl, ?_, childRow, rfl, rfl, (by decide : 1 ≠ 0), (by intro h; cases h), (by intro h; cases h)⟩
-    constructor
+private theorem blockAuthorized (m : OpaqueMerge.State) : blockChild.authorized (cancelled m) := by
+  refine ⟨rfl, ?_, childRow, rfl, rfl, (by decide : 1 ≠ 0), (by intro h; cases h), (by intro h; cases h)⟩
+  · constructor
     · intro h; cases h
     · intro allResolved
       obtain ⟨row, present, terminal | ⟨pr, _, delivery, _⟩⟩ := allResolved 0 (List.mem_cons_self ..)
@@ -136,6 +136,11 @@ private theorem block (m : OpaqueMerge.State) :
         subst row
       · cases terminal
       · cases delivery
+
+private theorem block (m : OpaqueMerge.State) :
+    RuleRunner.Step Original (cancelled m) .dispatch (.eligibility blockChild) (blocked m) := by
+  let s := cancelled m
+  have authorized := blockAuthorized m
   refine .eligibility s blockChild authorized
     (.native (.base _ _ _ _ (.admission _ _ _ _ (.eligibility _ 1 childRow false rfl) trivial trivial) trivial trivial))
     rfl (Or.inl ⟨(by intro h; cases h), rfl⟩) (by intro i h; cases h) ?_
@@ -146,7 +151,8 @@ private theorem block (m : OpaqueMerge.State) :
 private def refused (m : OpaqueMerge.State) :=
   let s := blocked m
   let a := (fleet s).admission
-  adm s (.reply 4) { a with world := (a.answer childSlot).2,
+  adm s (.reply 4) { a with
+    world := (a.answer childSlot).2
     replies := put a.replies 4 (some (a.answer childSlot).1) }
 
 private theorem refuse (m : OpaqueMerge.State) :
@@ -190,10 +196,20 @@ theorem provisionalCancellationReturnsSameDecision (m : OpaqueMerge.State) :
     ¬ ParentCancellation.childAdmitted.matches duty (world (released m)) := by
   refine ⟨.next (.next (.next (.next (.next .initial (reserve m)) (cancel m)) (block m)) (refuse m))
     (release m), rfl, rfl, rfl, rfl, rfl, ?_, ?_⟩
-  · exact ⟨rfl, parentRow, childRow, rfl, rfl, rfl, rfl, Or.inl rfl, (fun _ => by decide), rfl⟩
+  · exact ⟨rfl, parentRow, childRow, rfl, rfl, rfl, rfl, Or.inl rfl,
+      (fun _ => by change 1 ∉ ([0] : List Nat); decide), rfl⟩
   · intro rejected
     have held : 1 ∈ ([0] : List Nat) := rejected.2
-    contradiction
+    exact (by decide : 1 ∉ ([0] : List Nat)) held
+
+theorem releasedCannotRechoose (m : OpaqueMerge.State) (next : V7.State) :
+    ¬ V7.Step (fleet (released m)).engine .agent (.decide duty) next := by
+  intro edge
+  cases edge
+  have absent : (fleet (released m)).engine.parentChoices duty = none := by assumption
+  cases absent
+
+#print axioms releasedCannotRechoose
 
 abbrev refusedRequest : RuleRunner.RequestRef := .grant 4
 abbrev refusedReply : RuleRunner.ReplyPayload := .grant (.refused .noCurrentEligibility)
@@ -236,8 +252,9 @@ def reservationSegment (m : OpaqueMerge.State) : Prefix Original 10 where
     | _ => none
   valid n before := by
     have ⟨choose, commit⟩ := chooseInTwoSlots m
-    obtain ⟨offer, arrive, receive⟩ := CloseMail.exchange (rules := Original) (s := released m) (reply := refusedReply)
-      (fun _ h => by cases h) (by intro h; cases h) rfl (by exact ⟨rfl, rfl, rfl⟩) rfl
+    obtain ⟨offer, arrive, receive⟩ := CloseMail.exchange (rules := Original) (s := released m)
+      (before := parentTailMail false) (req := refusedRequest) (reply := refusedReply)
+      (fun _ h => by cases h) (by intro h; cases h) rfl ⟨rfl, rfl, rfl⟩ rfl
     rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | later
     · exact choose
     · exact commit
