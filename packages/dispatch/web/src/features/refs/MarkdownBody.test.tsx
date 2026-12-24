@@ -1188,7 +1188,7 @@ test("a block reference to a deleted post keeps the words its author wrote, and 
   try {
     await waitFor(() => expect(link("b1")).toBe("CORE-1 · block of a comment by alice · edited"));
     await waitFor(() => expect(getComment).toHaveBeenCalledWith(comment));
-    expect(getReferences).toHaveBeenCalledWith(block("b2"));
+    expect(getReferences).toHaveBeenCalledWith(block("b2"), { view: "node" });
     expect(link("b2")).toBe(block("b2"));
     expect(link("b3")).toBe(block("b3"));
   } finally {

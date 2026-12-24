@@ -8,6 +8,8 @@ paths:
   - packages/envoy/internal/dispatch/goingrun
   - packages/envoy/internal/dispatch/goingtools
   - packages/envoy/internal/dispatch/toolspec
+  - packages/envoy/internal/dispatch/api/apicode/going_codes.go
+  - packages/envoy/internal/dispatch/api/apicode/going_conditions.go
   - packages/envoy/dispatchwire/going
   - packages/envoy/dispatchwire/events/going.go
 ---

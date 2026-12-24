@@ -52,7 +52,7 @@ const STAND_IN_GAP_MS = 1_000;
 const PIECE_MS = 150;
 
 const BARS: Record<"define" | "rewrite", Bars> = {
-  define: { firstWordMs: 20_000, wholeMs: 20_000 },
+  define: { firstWordMs: 5_000, wholeMs: 20_000 },
   rewrite: { firstWordMs: 5_000, wholeMs: 20_000 },
 };
 
@@ -73,7 +73,7 @@ const REWRITE_WATCH: AnswerWatch = {
 const DEFINE_WATCH: AnswerWatch = {
   failed: { selector: "[data-define-popover]", text: "could not define" },
   whole: '[data-define-popover]:not(:has([role="status"][aria-label^="Defining"]))',
-  words: "[data-define-popover] > p:first-child",
+  words: "[data-define-popover] [data-definition-meaning]",
 };
 
 function note(index: number): string {
@@ -251,7 +251,9 @@ test("Define shows its meaning at the model's speed", async ({ page }, testInfo)
     const seeded = await seedRecord();
     if (!OWN_MODEL) {
       const rule = defineRule(WORDS, MEANING, [(await definingBlockLink(seeded)).link]);
-      await setModelRules([{ ...rule, reply: { ...rule.reply, delayMs: STAND_IN_DELAY_MS } }]);
+      await setModelRules([
+        { ...rule, reply: { ...rule.reply, chunkMs: PIECE_MS, delayMs: STAND_IN_DELAY_MS } },
+      ]);
       await forgetModelRequests();
     }
     const hand = await openSurface(page, "reading pane", seeded);
@@ -260,6 +262,11 @@ test("Define shows its meaning at the model's speed", async ({ page }, testInfo)
     await armPress(page, undefined, DEFINE_WATCH);
     await page.keyboard.press("d");
     const press = await pressEnded(page, PRESS_LIMIT_MS);
+    if (!OWN_MODEL && press.outcome === "shown") {
+      expect(press.firstWordMs, "the meaning appears before the completed reply").toBeLessThan(
+        press.wholeMs
+      );
+    }
     await page.keyboard.press("Escape");
     return { press, standIn: OWN_MODEL ? undefined : await standInGaps(press, DEFINE_PROMPT) };
   });

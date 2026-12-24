@@ -130,6 +130,26 @@ func (s *Store) PutClaimActivity(ctx context.Context, token claim.Token, generat
 	return known, nil
 }
 
+// StampStop marks the stop of a claim that is already retired, where no stop marked it: a
+// retirement that was no stop wrote retired_at_write_mark 0 (upsertClaim), so this write takes the
+// number a stop's retirement takes, and a start its issue owes from before it is one the stop
+// outlived (admit's stopOutlivedStart). A retired claim already marked keeps its mark, and a claim
+// that is not retired is left alone. It answers whether it stamped.
+func (s *Store) StampStop(ctx context.Context, token claim.Token, mark int64) (bool, error) {
+	var stamped bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update claims set retired_at_write_mark = coalesce(nullif($2::bigint, 0), nextval('outbox_write_mark_seq')),
+			updated_at = now()
+			where token = $1 and state = 'retired' and retired_at_write_mark = 0`, string(token), mark)
+		stamped = tag.RowsAffected() == 1
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("stamp the stop of claim %s: %w", token, err)
+	}
+	return stamped, nil
+}
+
 func (s *Store) PutClaimStep(ctx context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {
 	var known bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -434,7 +454,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($91::text, ''), $26,
 		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53, $54,
 		$55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75, $76::jsonb, $77, $78, $79,
-		case when $11 = 'retired' then coalesce(nullif($97::bigint, 0), nextval('outbox_write_mark_seq')) else 0 end,
+		case when $11 = 'retired' and not $98::boolean then coalesce(nullif($97::bigint, 0), nextval('outbox_write_mark_seq')) else 0 end,
 		case when $11 in ('suspended', 'retired') then now() end,
 		case when $11 = any($80::text[]) then now() end,
 		$81, $82, $83, $84, $85, $86, $87, $88, $92::jsonb, $93::jsonb, $94::jsonb, $95, $96)
@@ -613,7 +633,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 		instant(c.ProcessEnded.At), int64(c.ProcessEnded.Generation), instant(c.ProcessEnded.TurnStart),
 		instant(c.ProcessEnded.TurnClosedAt), instant(c.ProcessEnded.TurnEndBefore), instant(c.StartOwedSince),
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, wakePlace,
-		answeredModel, startObligation, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration), c.RetirementMark,
+		answeredModel, startObligation, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration), c.RetirementMark, c.RetireNoStop,
 	)
 	if err != nil {
 		return fmt.Errorf("put claim %s: %w", c.Token, err)

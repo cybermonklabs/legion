@@ -1071,7 +1071,7 @@ PR_TEXT_LIST_ONLY=maybe run_pr_text
 check "PR_TEXT_LIST_ONLY other than yes or no: exits 2, and reads nothing" \
   "$(is "$status:$(wc -l < "$work/calls")" 2:0)"
 
-echo "case: private-names.yaml's text step is list-only only where the base is main, the head keeps the check's four files and GitHub runs its pull_request workflows"
+echo "case: private-names.yaml's text step is list-only only on title edits with main's check files and a companion run"
 # private-names-text-rules.sh, which private-names.yaml runs from main's checkout, decides it. The
 # pull request's history is a bare repository served as GITHUB_SERVER_URL, holding main and each
 # case's head as refs/pull/7/head; the head is checked out at depth 1, as actions/checkout leaves
@@ -1130,7 +1130,7 @@ rules_case() {
   rules_git -C "$rules_src" push -q --force "$rules_remote" main HEAD:refs/pull/7/head
   rules_git -C "$rules_src" merge-base main HEAD > "$rules_dir/merge-base"
   jq -n --arg head "$rules_head" \
-    '{pull_request: {number: 7, head: {sha: $head}, base: {ref: "main"}}, repository: {default_branch: "main"}}' \
+    '{action: "edited", changes: {title: {from: "fix: the old title"}}, pull_request: {number: 7, head: {sha: $head}, base: {ref: "main"}}, repository: {default_branch: "main"}}' \
     > "$rules_dir/event.json"
   rm -rf "$rules_dir/head"
   rules_git init -q "$rules_dir/head"
@@ -1158,6 +1158,21 @@ check "reads GitHub's compare of main's commit with the event's head" \
   "$(contains "$(< "$rules_dir/calls")" "^api repos/example/repo/compare/$(rules_git -C "$rules_src" rev-parse main)\.\.\.$rules_head")"
 check "reads #7's mergeable state" "$(contains "$(< "$rules_dir/calls")" '^api graphql .*number=7')"
 check "says the text step applies the list alone" "$(contains "$out" 'the text step applies the list alone$')"
+jq '.changes = {body: {from: "Previous description"}}' "$rules_dir/event.json" > "$rules_dir/event-body.json"
+mv "$rules_dir/event-body.json" "$rules_dir/event.json"
+run_text_rules
+check "a body-only edit: every rule, with no API reads" \
+  "$(is "$status:$decision:$(< "$rules_dir/calls")" "0:no:")"
+write_pr_text "fix: keep the order" "$list_only_body" "fix: keep the order"
+GITHUB_EVENT_NAME=pull_request_target PR_TEXT_LIST_ONLY="$decision" run_pr_text
+check "a body-only edit applies the public rule that refuses this body" \
+  "$(is "$status:$(contains "$out" 'body:1: names the')" 1:true)"
+check "the body-only edit's receipt reports every rule" \
+  "$(receipt_is "$out" with-list '["title","1","2","3","4"]' 2026-12-18T09:30:00Z)"
+jq '.changes.title = {from: "fix: the old title"}' "$rules_dir/event.json" > "$rules_dir/event-title-and-body.json"
+mv "$rules_dir/event-title-and-body.json" "$rules_dir/event.json"
+run_text_rules
+check "an edit of both the title and body: list-only" "$(is "$status:$decision" 0:yes)"
 # A stacked pull request retargeted to main and retitled in one edit.
 jq '.changes = {base: {ref: {from: "feature"}}, title: {from: "fix: the old title"}}' "$rules_dir/event.json" \
   > "$rules_dir/event-base.json"

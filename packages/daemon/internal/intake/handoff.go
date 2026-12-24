@@ -145,7 +145,7 @@ func OpenHandoffs(ctx context.Context, js jetstream.JetStream, pool store.TxPool
 		FilterSubject: listenerwire.LegionHandoffSubject(token, ">"),
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		AckWait:       spec.AckWait,
-	})
+	}, false)
 	if err != nil {
 		names.close()
 		return nil, fmt.Errorf("open the hand-off durable consumer: %w", err)

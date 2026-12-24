@@ -86,6 +86,7 @@ type bootConfig struct {
 	DeliveryStandbyReports     bool
 	RedeliveryInterval         time.Duration
 	DeliveryReconcileInterval  time.Duration
+	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery time.Duration
 	MaintenanceSweepInterval   time.Duration
 	HNSWFreezeThreshold        int64
@@ -106,6 +107,7 @@ type bootConfig struct {
 	ShutdownProbe              time.Duration
 	SearchFillReleaseTimeout   time.Duration
 	RateReadingBeforeReset     time.Duration
+	GitHubRatePublishPeriod    time.Duration
 	OIDCDiscoveryRetry         time.Duration
 	ListenerRosterUncached     bool
 	EmbedderOff                bool

@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
@@ -35,10 +36,14 @@ var tradeKinds = map[string][]string{
 	oauthwire.SubjectTokenTypeGoogle:      {"google-identity-no-person", "google-identity-with-a-person"},
 	oauthwire.SubjectTokenTypePerson:      {"person-sign-in"},
 	oauthwire.SubjectTokenTypeAccessToken: {"machine-login"},
+	oauthwire.SubjectTokenTypePaneSession: {"pane-session"},
 }
 
 type narrowingRow struct {
 	trade func(t *testing.T, f *signInFixture) narrowingTrade
+	// answer is the key of the golden answer the row's read token is held to, where it is not the
+	// kind's own: a kind whose narrowed token reads exactly as another kind's shares that answer.
+	answer string
 }
 
 type narrowingTrade struct {
@@ -63,6 +68,7 @@ const (
 	narrowedPinnedSession = "pinned-narrowed"
 	narrowedBoxSession    = "ada-box-narrowed"
 	narrowedDevBoxSession = "ada-devbox-narrowed"
+	narrowedPaneSession   = "pane-narrowed"
 	narrowedGoldenCut     = "2026-11-18T09:30:00.123456Z"
 	narrowedGoldenCutKey  = "machine-login-with-a-cut"
 )
@@ -112,11 +118,23 @@ var narrowingRows = map[string]narrowingRow{
 		return narrowingTrade{form: exchangeForm(f.devBoxToken(t, machine, person), oauthwire.SubjectTokenTypeAccessToken, narrowedDevBoxSession),
 			key: machine, holder: newKey(t), session: narrowedDevBoxSession}
 	}},
+	"pane-session": {answer: "pod-entry", trade: func(t *testing.T, f *signInFixture) narrowingTrade {
+		pane, machine := newKey(t), kubernetes.Principal(daemonAccount)
+		if _, err := f.provider.RegisterPaneSession(context.Background(), machine, narrowedPaneSession, thumbprint(t, pane), 1); err != nil {
+			t.Fatalf("register the pane's session %s: %v", narrowedPaneSession, err)
+		}
+		return narrowingTrade{form: exchangeForm(machine, oauthwire.SubjectTokenTypePaneSession, narrowedPaneSession), key: pane, session: narrowedPaneSession}
+	}},
 }
 
+// and pinnedMachine's fleet, whose entry names person and project. BROKER_PANE_REGISTRARS lists
+// daemonAccount, so its panes register and trade. adjust is applied to the configuration last.
 func newNarrowingFixture(t *testing.T, adjust func(*oauth.Config)) *signInFixture {
 	t.Helper()
-	return newSignInFixtureWith(t, adjust, listingWithReads(
+	return newSignInFixtureWith(t, func(c *oauth.Config) {
+		c.Exchange.PaneRegistrars = []identity.Account{{Kind: c.Exchange.Registry.Pods().Kind(), Address: daemonAccount}}
+		adjust(c)
+	}, listingWithReads(
 		[]kubernetes.AccountEntry{
 			{Account: account, Project: project, Person: person},
 			{Account: daemonAccount, Project: project, Person: person, Session: daemonSession},
@@ -304,14 +322,18 @@ func TestEveryTradeKindNarrowsOnRequest(t *testing.T) {
 func TestATradeThatAsksForReadKeepsItsIdentityAndHoldsRead(t *testing.T) {
 	t.Parallel()
 	f := newNarrowingFixture(t, func(*oauth.Config) {})
-	type kindCase struct{ answer, kind, cut string }
+	type kindCase struct{ name, answer, kind, cut string }
 	var cases []kindCase
 	for _, kind := range slices.Sorted(maps.Keys(narrowingRows)) {
-		cases = append(cases, kindCase{answer: kind, kind: kind})
+		answer := kind
+		if shared := narrowingRows[kind].answer; shared != "" {
+			answer = shared
+		}
+		cases = append(cases, kindCase{name: kind, answer: answer, kind: kind})
 	}
-	cases = append(cases, kindCase{answer: narrowedGoldenCutKey, kind: "machine-login", cut: narrowedGoldenCut})
+	cases = append(cases, kindCase{name: narrowedGoldenCutKey, answer: narrowedGoldenCutKey, kind: "machine-login", cut: narrowedGoldenCut})
 	for _, c := range cases {
-		t.Run(c.answer, func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			row := narrowingRows[c.kind]
 			plainStatus, plainBody := f.send(t, row.trade(t, f), "", "")
 			plain := f.introspected(t, accessTokenOf(t, plainStatus, plainBody))
