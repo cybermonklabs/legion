@@ -490,7 +490,6 @@ func TestARefreshOvertakenByAWatchAnswersTheBucketsEntry(t *testing.T) {
 func TestARefreshTheFenceDropsAnswersTheBucketsEntry(t *testing.T) {
 	t.Parallel()
 	client := givenUpClient(t)
-	agelessSessionBucket(t, client)
 	clock := &heldClock{now: time.Now()}
 	r := givenUpRegistry(t, client, WithSessionTTL(time.Minute), WithSessionClock(clock.Now))
 	waitFollowing(t, r)
