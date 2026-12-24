@@ -125,15 +125,18 @@ type searchItemSource struct {
 
 // newSearchItemSources are the five kinds over a database of form, in the order the fill walks
 // them. Each one's from and where are its arm's (api's test oracle searchColumnKeywordLegs,
-// searchColumnDocumentKeywordLeg), each text the functions that make the kind's search column
-// today, and each vector the vector today's arm of the kind matches, copied as it stands: an
-// issue's, a comment's, an ask's and a message's is the item's own search column, and a
-// document's is its document_search vector, the whole vector of its latest version's text
-// (Form.TextOf). A document's name and slug are in its text and its name, and not in its vector,
-// as they are not in the vector today's arm matches: a vector of the two beside the markdown would
-// pass Postgres's 1 MB limit where the markdown's alone does not, and search_vector would then
-// keep only the markdown's first half. A strict function is never handed a null: a null spec is
-// the empty spec, a null markdown the empty markdown, and a null vector the empty vector.
+// searchColumnDocumentKeywordLeg), and each text and each vector are made of the item's own
+// columns by the functions its kind's search trigger uses, so a row holds the vector today's arm of
+// the kind matches and none reads a vector a trigger keeps: the triggers that keep the per-table
+// search columns are no input of the table. An issue's vector is issue_search_vector of its key,
+// its title and the newest version of its primary document, a document's is search_vector of the
+// text of the version its document_search row names (Form.TextOf), as artifact_versions_search
+// makes it, and a comment's, an ask's and a message's is search_vector of its text. A document's
+// name and slug are in its text and its name, and not in its vector, as they are not in the vector
+// today's arm matches: a vector of the two beside the markdown would pass Postgres's 1 MB limit
+// where the markdown's alone does not, and search_vector would then keep only the markdown's first
+// half. A strict function is never handed a null: a null spec is the empty spec, and a null
+// markdown the empty markdown.
 func newSearchItemSources(form versions.Form) []searchItemSource {
 	return withSearchItemStatements([]searchItemSource{
 		{
@@ -142,7 +145,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		       i.key, i.title,
 		       search_text(i.key) || ' ' || search_text(i.title) || E'\n' ||
 		         search_document_text(coalesce(issue_embedding_spec(i.key), '')),
-		       coalesce(i.search, ''::tsvector)::text`,
+		       issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))::text`,
 			from: `issues i`,
 			versions: `i.xmin::text || ' ' || coalesce((
 		         select v.artifact_id::text || ':' || v.number || ':' || v.xmin::text
@@ -158,7 +161,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 			columns: `a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
 		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(` + form.TextOf("v") + `, '')),
-		       coalesce(d.search, ''::tsvector)::text`,
+		       search_vector('', search_document_text(coalesce(` + form.TextOf("v") + `, '')))::text`,
 			from: `artifacts a
 		  join projects p on p.key = a.project_key
 		  join document_search d on d.artifact_id = a.id
@@ -174,7 +177,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		       coalesce(c.edited_at, c.created_at), 'comment', c.id::text,
 		       '', '',
 		       search_text(c.body),
-		       coalesce(c.search, ''::tsvector)::text`,
+		       search_vector('', search_text(c.body))::text`,
 			from: `comments c
 		  left join issues i on i.key = c.issue_key
 		  left join artifacts a on a.id = c.artifact_id`,
@@ -187,7 +190,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		       coalesce(k.edited_at, k.created_at), 'ask', k.id::text,
 		       '', '',
 		       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
-		       coalesce(k.search, ''::tsvector)::text`,
+		       search_vector('', search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)))::text`,
 			from: `asks k
 		  left join issues i on i.key = k.issue_key
 		  left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)`,
@@ -200,7 +203,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 		       coalesce(m.edited_at, m.created_at), 'message', m.id::text,
 		       '', '',
 		       search_text(m.body),
-		       coalesce(m.search, ''::tsvector)::text`,
+		       search_vector('', search_text(m.body))::text`,
 			from: `messages m
 		  join issues i on i.key = m.issue_key`,
 			versions: `m.xmin::text`,

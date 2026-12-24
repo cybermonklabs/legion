@@ -819,6 +819,161 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	}
 }
 
+// searchColumnTriggers are the triggers that keep issues.search, comments.search, asks.search and
+// messages.search. artifact_versions_search and artifact_versions_document_search are not among
+// them: search at a past time reads what they keep, and with the first off document_search's
+// not-null vector refuses every version.
+var searchColumnTriggers = []struct{ table, name string }{
+	{"issues", "issues_search"},
+	{"artifact_versions", "artifact_versions_issues_search"},
+	{"comments", "comments_search"},
+	{"asks", "asks_search"},
+	{"messages", "messages_search"},
+}
+
+func searchVectorsOf(t *testing.T, store *Store, query string) map[searchItemKey]string {
+	t.Helper()
+	rows, err := store.Pool.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("read the vectors: %v", err)
+	}
+	defer rows.Close()
+	vectors := map[searchItemKey]string{}
+	for rows.Next() {
+		var key searchItemKey
+		var vector string
+		if err := rows.Scan(&key.kind, &key.id, &vector); err != nil {
+			t.Fatalf("read a vector: %v", err)
+		}
+		vectors[key] = vector
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the vectors: %v", err)
+	}
+	return vectors
+}
+
+// With searchColumnTriggers off, each batch of the worker writes the vectors that it writes where
+// they keep their columns, after each write of each kind, as the worker makes each vector from its
+// item's text and a new version of an issue's primary document queues the issue. That database
+// also has its document_search vectors emptied, so a document's vector read from them would differ.
+func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) {
+	t.Parallel()
+	kept := openMigratedTestStore(t, latestVersion)
+	off := openMigratedTestStore(t, latestVersion)
+	for _, trigger := range searchColumnTriggers {
+		seedSearchItemsExec(t, off, "turn "+trigger.name+" off", `alter table `+trigger.table+` disable trigger `+trigger.name)
+	}
+	spec, document := uuid.NewString(), uuid.NewString()
+	issueComment, documentComment, longComment := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	issueAsk, blockAsk, message := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	steps := []struct {
+		name    string
+		offOnly bool
+		write   func(t *testing.T, store *Store)
+	}{
+		{name: "the issue", write: func(t *testing.T, store *Store) {
+			seedSearchItemsProject(t, store)
+			seedSearchItemsIssue(t, store, 1, "Search table")
+		}},
+		{name: "the issue's spec", write: func(t *testing.T, store *Store) {
+			seedSearchItemsExec(t, store, "the spec", `
+				insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+				values ($1, 'SRCH-1', 'SRCH', 'spec', 'spec.md', 'doc', true, $2)`, spec, searchItemsAlice)
+			seedSearchItemsVersion(t, store, spec, 1, searchItemsMarkdown)
+		}},
+		{name: "a new version of the spec", write: func(t *testing.T, store *Store) {
+			seedSearchItemsVersion(t, store, spec, 2, "The spec now names the narwhal.\n\n"+searchItemsMarkdown)
+		}},
+		{name: "a document, comments, asks and a message", write: func(t *testing.T, store *Store) {
+			seedSearchItemsExec(t, store, "the project document", `
+				insert into artifacts (id, project_key, slug, name, kind, created_by)
+				values ($1, 'SRCH', 'infra-controller-md', 'infra-controller.md', 'doc', $2)`, document, searchItemsBob)
+			seedSearchItemsVersion(t, store, document, 1, "The first version, which search no longer reads.")
+			seedSearchItemsVersion(t, store, document, 2, searchItemsMarkdown)
+			seedSearchItemsExec(t, store, "the issue's comment", `
+				insert into comments (id, issue_key, author, body) values ($1, 'SRCH-1', $2, 'A comment on the issue.')`,
+				issueComment, searchItemsBob)
+			seedSearchItemsExec(t, store, "the document's comment", `
+				insert into comments (id, artifact_id, author, body) values ($1, $2, $3, 'A comment on the project document.')`,
+				documentComment, document, searchItemsAlice)
+			seedSearchItemsExec(t, store, "a comment past the vector limit", `
+				insert into comments (id, issue_key, author, body) values ($1, 'SRCH-1', $2, $3)`,
+				longComment, searchItemsAlice, searchtest.DistinctWords(120_000, "\n"))
+			seedSearchItemsExec(t, store, "the issue's ask", `
+				insert into asks (id, issue_key, author, question, options, state, answer)
+				values ($1, 'SRCH-1', $2, 'Which index first?',
+				        '[{"label":"bm25","description":"one index for every kind"},{"label":"gin"}]',
+				        'answered', '{"user":"alice","selected":["bm25"],"text":"bm25 it is","at":"2026-12-01T00:00:00Z"}')`,
+				issueAsk, searchItemsSession)
+			seedSearchItemsExec(t, store, "the document's block ask", `
+				insert into asks (id, artifact_id, block_artifact_id, block_id, author, question)
+				values ($1, $2, $2, 'b-decide', $3, 'Ship the table before its indexes?')`, blockAsk, document, searchItemsBob)
+			seedSearchItemsExec(t, store, "the issue's message", `
+				insert into messages (id, issue_key, author, body) values ($1, 'SRCH-1', $2, 'A message on the issue.')`,
+				message, searchItemsSession)
+		}},
+		{name: "an edit of each", write: func(t *testing.T, store *Store) {
+			seedSearchItemsExec(t, store, "the issue's new title", `update issues set title = 'Search table of every kind' where key = 'SRCH-1'`)
+			seedSearchItemsVersion(t, store, document, 3, "The third version names the axolotl.")
+			seedSearchItemsExec(t, store, "the comment's edit",
+				`update comments set body = 'A comment on the issue, edited.', edited_at = now() where id = $1`, issueComment)
+			seedSearchItemsExec(t, store, "the block ask's answer", `
+				update asks set state = 'answered',
+				       answer = '{"user":"bob","selected":[],"text":"ship the table first","at":"2026-12-02T00:00:00Z"}'
+				 where id = $1`, blockAsk)
+			seedSearchItemsExec(t, store, "the message's edit",
+				`update messages set body = 'A message on the issue, edited.', edited_at = now() where id = $1`, message)
+		}},
+		{name: "document_search's vectors emptied", offOnly: true, write: func(t *testing.T, store *Store) {
+			seedSearchItemsExec(t, store, "the empty vectors", `update document_search set search = ''::tsvector`)
+		}},
+	}
+	const stored = `select kind, id, search::text from search_items`
+	const columns = `
+		select 'issue', key, coalesce(search, ''::tsvector)::text from issues
+		union all select 'document', artifact_id::text, search::text from document_search
+		union all select 'comment', id::text, coalesce(search, ''::tsvector)::text from comments
+		union all select 'ask', id::text, coalesce(search, ''::tsvector)::text from asks
+		union all select 'message', id::text, coalesce(search, ''::tsvector)::text from messages`
+	var want map[searchItemKey]string
+	for _, step := range steps {
+		if !step.offOnly {
+			step.write(t, kept)
+			drainSearchItems(t, kept)
+		}
+		step.write(t, off)
+		drainSearchItems(t, off)
+		want = searchVectorsOf(t, kept, stored)
+		triggerKept := searchVectorsOf(t, kept, columns)
+		got := searchVectorsOf(t, off, stored)
+		for key, vector := range want {
+			if triggerKept[key] != vector {
+				t.Errorf("after %s, with the triggers on: %s %s's vector is %.200q, and its trigger-kept vector %.200q",
+					step.name, key.kind, key.id, vector, triggerKept[key])
+			}
+			if got[key] != vector {
+				t.Errorf("after %s, with the triggers off: %s %s's vector is %.200q, want %.200q", step.name, key.kind, key.id, got[key], vector)
+			}
+		}
+		for key := range got {
+			if _, held := want[key]; !held {
+				t.Errorf("after %s, with the triggers off: %s %s has a row, and none with them on", step.name, key.kind, key.id)
+			}
+		}
+		if t.Failed() {
+			t.FailNow()
+		}
+	}
+	kinds := map[string]int{}
+	for key := range want {
+		kinds[key.kind]++
+	}
+	if fmt.Sprint(kinds) != fmt.Sprint(map[string]int{"issue": 1, "document": 2, "comment": 3, "ask": 2, "message": 1}) {
+		t.Errorf("search_items holds the kinds %v, want the steps' one issue, two documents, three comments, two asks and one message", kinds)
+	}
+}
+
 func TestSearchTableNormalizesNames(t *testing.T) {
 	t.Parallel()
 	for text, want := range map[string]string{
