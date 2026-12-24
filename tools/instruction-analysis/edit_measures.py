@@ -153,12 +153,27 @@ def touched(turn, patterns):
 
 
 _READ_VERBS = re.compile(
-    r'^\s*(?:[A-Z_]+=\S*\s+)*(?:cd\b|cat|grep|rg|ls|head|tail|wc|find|stat|file|less|echo|printf|jq|date|'
-    r'sed\s+-n|awk|diff|sort|uniq|cut|tr|readlink|realpath|test|\[|true|'
+    r'^\s*(?:[A-Z_]+=\S*\s+)*(?:cd\b|cat|grep|rg|ls|head|tail|wc|find|stat|file|less|echo|printf|jq|date|seq|sleep|'
+    r'sed\s+-n|awk|diff|sort|uniq|cut|tr|readlink|realpath|test|\[|true|false|'
     r'git\s+(?:-C\s+\S+\s+)?(?:log|show|diff|status|grep|blame|rev-parse|ls-files|ls-remote|merge-base|fetch)|'
-    r'jj\s+(?:log|status|show|diff|st)|gh\s+(?:pr|run|api|issue)\s+(?:view|list|checks|diff|status)|'
-    r'dispatch\s+(?:read|search|doc-read))\b')
+    r'jj\s+(?:log|status|show|diff|st)|gh\s+(?:pr|run|issue)\s+(?:view|list|checks|diff|status)|'
+    r'gh\s+api\b(?!.*(?:\s-X\s*(?!GET\b)\w|--method[= ]+(?!GET\b)\w|\s-[fF]\s|--(?:raw-)?field|--input))|'
+    r'dispatch\s+(?:read|search|doc-read|issues|whoami|answers))\b')
+# Shell syntax around a command: loop and branch keywords, a lowercase variable assignment, `$(`.
+_SHELL_LEAD = re.compile(r'^\s*(?:(?:do|then|else|elif|if|while|until|!|\{|\()\s+|\w+=\$?\(?|\$\()+')
+_SHELL_ONLY = re.compile(r'^\s*(?:for\s+\w+\s+in\b.*|done|fi|esac|\}|\)+|:)?\s*$')
 _DELEGATE_PATH = re.compile(r'^(?:agent://|xd://(?:envoy_send|envoy_publish|slack_post))')
+
+
+def _reads_only(command):
+    """Whether every command in a shell line is a pure read, with loop and branch syntax set aside."""
+    for segment in re.split(r'&&|\|\||;|\||\n', command):
+        segment = _SHELL_LEAD.sub('', segment)
+        if _SHELL_ONLY.match(segment):
+            continue
+        if not _READ_VERBS.match(segment):
+            return False
+    return True
 
 
 def _changes_state(call):
@@ -168,8 +183,7 @@ def _changes_state(call):
         return True
     if name == 'bash':
         command = _QUOTED.sub("''", _command(call))
-        segments = [s for s in re.split(r'&&|\|\||;|\|', command) if s.strip()]
-        return _shell_writes(command) or any(not _READ_VERBS.match(s) for s in segments)
+        return _shell_writes(command) or not _reads_only(command)
     return False
 
 

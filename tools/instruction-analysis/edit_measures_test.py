@@ -94,6 +94,17 @@ class TouchTest(unittest.TestCase):
     def test_missing_patterns_are_unmeasured(self):
         self.assertIsNone(m.touched([call('write', path='a', content='')], []))
 
+    def test_loops_of_reads_are_reads(self):
+        patterns = [r'collector|layout']
+        for command in ("for r in a/collector b/x; do echo \"$r: $(gh api repos/$r --jq '.visibility')\"; done",
+                        "for q in 'layout shift' 'reply moves'; do dispatch search --query \"$q\" | head -3; done",
+                        's=$(gh pr view 12 --json state); echo collector $s',
+                        'if gh api repos/x/collector >/dev/null; then echo ok; fi'):
+            self.assertFalse(m.acts_on([call('bash', command=command)], patterns), command)
+        for command in ('gh api -X POST repos/x/collector/issues -f title=t', 'gh api --method PATCH repos/x/collector',
+                        'for r in collector; do gh pr merge $r; done'):
+            self.assertTrue(m.acts_on([call('bash', command=command)], patterns), command)
+
     def test_acts_on_counts_writes_and_hand_offs_not_reads(self):
         patterns = [r'collector']
         self.assertTrue(m.acts_on([call('edit', input='[images/collector/Dockerfile#AB12]\nPUT 1.=1:\n+x')], patterns))
