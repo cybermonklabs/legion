@@ -242,6 +242,7 @@ func TestAStartThatRaisesNothingWaitsForNothing(t *testing.T) {
 func TestARaisedBucketServesItsKeysAtOnce(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
+	testnats.HoldExit(t, cluster.Servers, testwait.CleanupShare()+1500*time.Millisecond)
 	conn, js := memberJetStream(t, cluster, 0)
 	startJS := deadlineHandles(t, conn, js)
 	created, err := EnsureKeyValue(t.Context(), conn, startJS, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1})
