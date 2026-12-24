@@ -44,8 +44,11 @@ const (
 // 7.6 s in both modes on a CI node (12a7), against 0.3-0.5 s for the other two.
 // The three turns are one measured span. Each turn's idle reading waits for the
 // harness's own idle report, which came 10 s apart in a run on the dev pod, so the turns get most
-// of the rig's time and the fixtures are stored with COPY (--copy, as in the
-// deep test; historyfixture/sink_test.go holds them to the log's own rows).
+// of the rig's time and the fixtures are written as in the deep test: random
+// bytes only after the newest checkpoint (--compressible-prefix), stored with
+// COPY (--copy; historyfixture/sink_test.go holds them to the log's own rows).
+// With random bytes throughout, COPY of the 200 MiB history took over 30 s on
+// the dev pod, slower than the log's own writes (21.7 s).
 func TestDriverMemoryA10(t *testing.T) {
 	sizes := []int{20, 50, 200}
 	fixtureShare := map[int]float64{20: 0.02, 50: 0.03, 200: 0.1}
@@ -54,7 +57,7 @@ func TestDriverMemoryA10(t *testing.T) {
 		sids := map[int]uuid.UUID{}
 		history := map[int]int64{}
 		for _, size := range sizes {
-			sids[size], history[size] = r.fixture(size, fixtureShare[size], "--copy")
+			sids[size], history[size] = r.fixture(size, fixtureShare[size], "--compressible-prefix", "--copy")
 		}
 		r.startAll()
 		driver := r.proc(r.driverRole())
