@@ -228,8 +228,12 @@ for transport in "${transports[@]}"; do
               broker-admission) printf 'Publisher startup: broker admission failed\n' >&2 ;;
             esac
           fi
+          if [ -s "$row/publisher-request-status" ]; then
+            grep -E '^fixture publisher admission: (started|HTTP credential read failed|NATS credential read failed|request constructed|DNS (failed|succeeded)|connect (failed|succeeded)|TLS (started|failed|succeeded)|write (failed|succeeded)|request returned no response|HTTP response [1-5][0-9]{2})$' \
+              "$row/publisher-request-status" >&2 || true
+          fi
           if [ -s "$row/publisher-proxy-status" ]; then
-            grep -E '^fixture admission (open: http=(present|missing) nats=(present|missing)|response: [1-5][0-9]{2} (accepted|DELIVERY_PUBLISHER_REFUSED|PUBLISHER_POD_UNAVAILABLE|DATABASE_UNAVAILABLE|DELIVERY_ADMISSION_CLOSED|INVALID_REQUEST|INVALID_TOKEN|UNAUTHORIZED|FORBIDDEN|IDENTITY_UNAVAILABLE|UNAUTHENTICATED|AUTH_REQUIRED|upstream-transport|other))$' \
+            grep -E '^fixture (proxy connection: (accept started|TLS failed|TLS accepted)|admission (open: http=(present|missing) nats=(present|missing)|response: [1-5][0-9]{2} (accepted|DELIVERY_PUBLISHER_REFUSED|PUBLISHER_POD_UNAVAILABLE|DATABASE_UNAVAILABLE|DELIVERY_ADMISSION_CLOSED|INVALID_REQUEST|INVALID_TOKEN|UNAUTHORIZED|FORBIDDEN|IDENTITY_UNAVAILABLE|UNAUTHENTICATED|AUTH_REQUIRED|upstream-transport|other)))$' \
               "$row/publisher-proxy-status" >&2 || true
           fi
           if [ -s "$row/backend-status.tsv" ]; then

@@ -100,11 +100,13 @@ for role in target survivor; do
       elif grep -Fq 'the broker did not admit this listener' "$row/publisher-startup.log"; then
         printf '%s\n' 'broker-admission' >"$row/publisher-startup-reason"
       fi
+      grep -Eo 'fixture publisher admission: (started|HTTP credential read failed|NATS credential read failed|request constructed|DNS (failed|succeeded)|connect (failed|succeeded)|TLS (started|failed|succeeded)|write (failed|succeeded)|request returned no response|HTTP response [1-5][0-9]{2})$' \
+        "$row/publisher-startup.log" >"$row/publisher-request-status" || true
     fi
     if [ "$role" = target ]; then
       # Retain only the proxy's fixed operation and result lines.
       kf logs fence-proof-proxy -c proxy 2>/dev/null |
-        grep -E '^fixture admission (open: http=(present|missing) nats=(present|missing)|response: [1-5][0-9]{2} (accepted|DELIVERY_PUBLISHER_REFUSED|PUBLISHER_POD_UNAVAILABLE|DATABASE_UNAVAILABLE|DELIVERY_ADMISSION_CLOSED|INVALID_REQUEST|INVALID_TOKEN|UNAUTHORIZED|FORBIDDEN|IDENTITY_UNAVAILABLE|UNAUTHENTICATED|AUTH_REQUIRED|upstream-transport|other))$' \
+        grep -E '^fixture (proxy connection: (accept started|TLS failed|TLS accepted)|admission (open: http=(present|missing) nats=(present|missing)|response: [1-5][0-9]{2} (accepted|DELIVERY_PUBLISHER_REFUSED|PUBLISHER_POD_UNAVAILABLE|DATABASE_UNAVAILABLE|DELIVERY_ADMISSION_CLOSED|INVALID_REQUEST|INVALID_TOKEN|UNAUTHORIZED|FORBIDDEN|IDENTITY_UNAVAILABLE|UNAUTHENTICATED|AUTH_REQUIRED|upstream-transport|other)))$' \
         >"$row/publisher-proxy-status" || true
     fi
     fail 'publisher Deployment did not become ready'

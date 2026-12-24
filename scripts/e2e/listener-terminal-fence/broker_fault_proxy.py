@@ -135,7 +135,18 @@ def main():
                         time.sleep(0.05)
             self.output(status, payload)
 
-    server = http.server.ThreadingHTTPServer((args.bind, args.port), Handler)
+    class FixtureServer(http.server.ThreadingHTTPServer):
+        def get_request(self):
+            print('fixture proxy connection: accept started', flush=True)
+            try:
+                request = super().get_request()
+            except ssl.SSLError:
+                print('fixture proxy connection: TLS failed', flush=True)
+                raise
+            print('fixture proxy connection: TLS accepted', flush=True)
+            return request
+
+    server = FixtureServer((args.bind, args.port), Handler)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(args.cert, args.key)
     server.socket = tls.wrap_socket(server.socket, server_side=True)

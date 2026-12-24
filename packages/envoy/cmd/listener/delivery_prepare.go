@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -136,6 +139,30 @@ func (b *deliveryBroker) postDelivery(ctx context.Context, path string, input, r
 	if b == nil {
 		return errDeliveryBrokerUnavailable
 	}
+	admission, isAdmission := input.(oauthwire.DeliveryAdmissionRequest)
+	observe := publisher && isAdmission && admission.Operation == "open"
+	note := func(phase string) {
+		if observe {
+			log.Print("fixture publisher admission: ", phase)
+		}
+	}
+	note("started")
+	outcome := func(phase string, err error) {
+		if err != nil {
+			note(phase + " failed")
+		} else {
+			note(phase + " succeeded")
+		}
+	}
+	if observe {
+		ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+			DNSDone:           func(info httptrace.DNSDoneInfo) { outcome("DNS", info.Err) },
+			ConnectDone:       func(_, _ string, err error) { outcome("connect", err) },
+			TLSHandshakeStart: func() { note("TLS started") },
+			TLSHandshakeDone:  func(_ tls.ConnectionState, err error) { outcome("TLS", err) },
+			WroteRequest:      func(info httptrace.WroteRequestInfo) { outcome("write", info.Err) },
+		})
+	}
 	bound := 4 * time.Second
 	if path == "/v1/internal/delivery/current" || path == "/v1/internal/delivery/addresses" || path == "/v1/internal/delivery/registrations" {
 		bound = oauthwire.DeliveryCurrentCallTimeout
@@ -144,6 +171,7 @@ func (b *deliveryBroker) postDelivery(ctx context.Context, path string, input, r
 	defer cancel()
 	account, err := b.account.Read()
 	if err != nil {
+		note("HTTP credential read failed")
 		return errDeliveryBrokerUnavailable
 	}
 	body, err := json.Marshal(input)
@@ -158,14 +186,20 @@ func (b *deliveryBroker) postDelivery(ctx context.Context, path string, input, r
 	if publisher {
 		token, err := b.publisherToken.Read()
 		if err != nil {
+			note("NATS credential read failed")
 			return errDeliveryBrokerUnavailable
 		}
 		r.Header.Set(oauthwire.DeliveryPublisherNATSTokenHeader, token)
 	}
 	r.Header.Set("Content-Type", "application/json")
+	note("request constructed")
 	response, err := b.http.Do(r)
 	if err != nil {
+		note("request returned no response")
 		return errDeliveryBrokerUnavailable
+	}
+	if observe {
+		log.Printf("fixture publisher admission: HTTP response %d", response.StatusCode)
 	}
 	defer response.Body.Close()
 	readCode := func() string {
