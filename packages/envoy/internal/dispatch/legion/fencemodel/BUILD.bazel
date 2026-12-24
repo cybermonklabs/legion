@@ -55,7 +55,7 @@ tool_step_test(
     deadline = 60,
     env = {"MODELS_GO_TEST_BINARY": json.encode({
         "binary": "$(rlocationpath :fencemodel_test)",
-        "faults": {fault: "$(rlocationpath :fencemodel_test_%s)" % fault for fault in GO_FAULTS} | {"go-no-epoch-comparison": "$(rlocationpath :fencemodel_test)"},
+        "faults": {fault: "$(rlocationpath :fencemodel_test_%s)" % fault for fault in GO_FAULTS},
         "import_path": "github.com/sjawhar/envoy/internal/dispatch/legion/fencemodel",
         "model": "dispatch-fence",
         "module": "packages/envoy",

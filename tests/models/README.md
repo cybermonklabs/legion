@@ -190,7 +190,7 @@ If neither is set to a nonempty value, the check reports `NORESULT` without runn
 It sets `MODELS_DEPTH` to the selected depth and `LEGION_TEST_MODEL_TRACE_CACHE` to one private directory shared by all Go checks and fault trees in the run, and `GOWORK` to the tree's own workspace. A test that reuses generated traces reads the cache variable; no test in this repository reads it yet.
 Ordinary Go tests run side by side, up to `--jobs`, and their rows come in manifest order.
 By default each check invokes `go test` in its own scratch tree.
-The Bazel stall-notice, role-epoch and base delivery-promise targets each declare one test
+The Bazel stall-notice, role-epoch, base delivery-promise and dispatch-fence targets each declare one test
 executable and run it once per selected test with the declared `test2json` converter.
 A Go fault that the `faults` object of that declaration (`MODELS_GO_TEST_BINARY`) names runs the executable the object gives it in the same way, in the checkout's package directory rather than a patched tree, so its patch reaches the run only through that executable's build; other patched, tagged and fuzz tests use the source build.
 The object maps each such fault's name to its executable's path relative to `TEST_SRCDIR`, and the runner refuses a name that is no fault of a property a Go test of the declared package checks, and a path that is absolute or leaves `TEST_SRCDIR`, with `NORESULT` for that Go test.
