@@ -346,6 +346,57 @@ func TestARenewalCountsFromItsSend(t *testing.T) {
 	}
 }
 
+// slowAcquireLog is a renewLog whose Acquire answers only after the clock moved took, whose Load
+// waits for its context, and whose Release does nothing.
+type slowAcquireLog struct {
+	renewLog
+	clk  *clocktest.Fake
+	took time.Duration
+}
+
+func (l slowAcquireLog) Acquire(context.Context, uuid.UUID, string) (int64, error) {
+	l.clk.Advance(l.took)
+	return 1, nil
+}
+
+func (l slowAcquireLog) Load(ctx context.Context, _ uuid.UUID) (sessionlog.Snapshot, error) {
+	<-ctx.Done()
+	return sessionlog.Snapshot{}, ctx.Err()
+}
+
+func (slowAcquireLog) Release(context.Context, uuid.UUID, int64) error { return nil }
+
+// A lease whose Acquire answers slowly is counted from the Acquire's send, as a renewal is: the
+// database ran the statement no earlier. Control: a driver that stamps the lease when Acquire
+// answers counts it from +12 s.
+func TestATakenLeaseCountsFromItsAcquire(t *testing.T) {
+	t.Parallel()
+	clk := clocktest.New(time.Now())
+	log := slowAcquireLog{renewLog: renewLog{lease: 30 * time.Second}, clk: clk, took: 12 * time.Second}
+	d, err := unitDriver(Config{Log: log, Clock: clk, Renew: 5 * time.Second, Stop: 20 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := clk.Now()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- d.runSession(ctx, uuid.New(), &entry{kick: make(chan struct{}, 1)}) }()
+	var last time.Time
+	testwait.Eventually(t, "the driver to hold the lease", func() bool {
+		d.renewer.mu.Lock()
+		defer d.renewer.mu.Unlock()
+		for l := range d.renewer.held {
+			last = l.last
+		}
+		return !last.IsZero()
+	})
+	cancel()
+	testwait.Receive(t, "the session's loop to end", done)
+	if !last.Equal(start) {
+		t.Fatalf("the lease taken by an Acquire sent at +0 s counts from +%s, want +0s", last.Sub(start))
+	}
+}
+
 // hungRenewLog is a renewLog whose Renew answers only when its context ends, as a database that
 // stopped answering.
 type hungRenewLog struct{ renewLog }
