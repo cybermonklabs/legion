@@ -647,12 +647,11 @@ The same run puts the Postgres notification relay (`e2e/pg-notify-relay.ts`) bet
 The relay connects upstream to the TCP host or unix socket directory and port the stack's libpq URL names; each Dispatch process connects to the relay's loopback TCP port, with no query `host`, `port` or `hostaddr` left to override it.
 It is refused outside the OIDC two-process run, without that binary or the `fixturebuckets` beside it, and for any value but `1`; the harness builds no listener.
 
-`DISPATCH_E2E_GITHUB_BODIES=1`, beside `DISPATCH_E2E_GITHUB_EVENTS=1`, has `e2e/run-github-listener.sh` start that listener with `ENVOY_GITHUB_BODIES=on`, so each envelope of a non-CI kind carries GitHub's body (`github_body`), or its marker (`github_body_omitted`) for a body past the bus's max payload.
-BODIES' rows post signed deliveries of each such kind and read every envelope the listener stored for each from the stack's JetStream: with the variable they hold each to its body byte for byte, and without it to no `github_*` field. It is refused for any value but `1`, and outside an events run.
-`//packages/dispatch:e2e_github_bodies` lists and runs BODIES once each way, with declared Chromium,
-PostgreSQL, JetStream and listener binaries. It keeps the two reports and traces in `on` and `off`
-under its test outputs. Against a listener built before the bodies, the capture-on run's first row
-fails at `github_body`, which is the rows' control.
+`DISPATCH_E2E_GITHUB_BODIES=1` starts the listener with `ENVOY_GITHUB_BODIES=on`.
+BODIES posts signed deliveries and reads the envelopes from JetStream. With the setting on, it
+checks that only pull requests, reviews and pushes keep a projection, or a marker if it does not fit.
+With the setting off, it checks that no delivery adds a `github_*` field.
+`//packages/dispatch:e2e_github_bodies` runs both cases and saves their reports under `on` and `off`.
 
 ACCOUNT's signed-IAP rows start an isolated pair of their own (`e2e/iap-pair.ts`) with `DISPATCH_E2E_IDENTITY=iap` behind `e2e/iap-fixture-proxy.ts`, which signs a fresh ES256 assertion per request with a throwaway key and strips every incoming `X-Goog-*` header.
 The pair's server is the test-only entry `DISPATCH_E2E_IAP_SERVER_BIN` names, cmd/dispatch's test binary: the Bazel target below takes Bazel's build of `//packages/envoy/cmd/dispatch:dispatch_test_inner`, the Go test binary under `dispatch_test`'s deadline wrapper, and a run outside Bazel builds it with `go test -c -tags testhooks -o <build>/dispatch-iap-e2e ./cmd/dispatch` in packages/envoy; production's issuer, audience, signature and expiry checks stay, and only the key set address is the fixture's.
@@ -1039,9 +1038,11 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 `e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` opens every other corpus document as a stored version at each of 1280 by 720 and 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
 Both specs run only in `chromium-layout`.
-`bazel test //packages/dispatch:e2e_layout` runs all three shards with the declared Chromium,
+`bazel test //packages/dispatch:e2e_layout` runs every layout shard with the declared Chromium,
 PostgreSQL and contracts in a copy of the test inputs. The shards keep their own row records,
 browser reports and worker logs. Each step or document has its own deadline within the Playwright test.
+Each shard starts at most five server stacks, and no more stacks than the selected rows need.
+Bazel prepares one PostgreSQL template for all the shards. Each stack runs a private copy of it.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
 The shape comparisons keep heading levels and container boundaries, so replacing a heading level or merging sibling items changes the verdict.
 Reading rectangles can force layout inside skipped content without making its text visible.
@@ -1063,9 +1064,13 @@ All four cases check the question's room, and both narrow cases put back a frame
 The top-level and 8-deep cases also compare the frame's geometry with the base, and the 33-deep case checks that removing the nesting gates reports the editor's page-scroll.
 The nested-ask corpus documents remain in the shallow rows' selection too.
 `e2e/shallow-layout.e2e.ts` also holds one row that reads the corpus documents that hold a list or a quote until its 2 px control has parted a kept one from the base at each window.
+Each shallow row that reads corpus documents stores each batch of up to twelve of them before it reads any of that batch, then reads two of them at a time, each on pages of its own.
+Each corpus part contains a different document that the reference build kept at both windows.
+The parts divide the other documents without dropping any, and a part still fails if its base keeps no document at either window.
 The deep and shallow specs compare against a base, and each record names it.
 By default the base is the head's own page with the nesting gates taken out of its stylesheets (`nestingGates` in `e2e/nesting-layout.ts`).
 With `DISPATCH_E2E_LAYOUT_BASE_WEB_DIST` set, the base is another build's web dist: each row opens a second page whose document, scripts and stylesheets come from that dist, against this run's server, and refuses a base page that holds a nesting gate.
+When that build exposes no query activity, the comparison waits for equal block boxes at reads at least 250 ms apart.
 Build the base and run the layout specs against it, from the repository root, with the harness's Postgres provider set as above:
 
 ```bash

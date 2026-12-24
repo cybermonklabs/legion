@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -298,7 +299,12 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			TraceID:  id.New(),
 		}
 		if options.bodies {
-			input.Raw = body
+			projection, err := githubbody.Project(event, body)
+			if err != nil {
+				failures.deliveryFailed(w, githubPublishAction, fmt.Errorf("project GitHub body: %w", err), failedOn{delivery: delivery, event: event})
+				return
+			}
+			input.BodyProjection = projection
 		}
 		items := contracts.GithubEnvelopes(input, trigger)
 		carried := &deliveryBody{input: input, size: len(body)}

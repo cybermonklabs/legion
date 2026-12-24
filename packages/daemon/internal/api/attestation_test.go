@@ -283,8 +283,10 @@ func TestALateTesterFailureOfMergedWorkReachesTheEndedStepAndDefect(t *testing.T
 					}
 				}
 				if tc.wait {
-					_, err := records.WaitForJoin(ctx, tx, key, 1, "c", time.Now())
-					return err
+					var attempt int
+					return tx.QueryRow(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5, join_attempt = join_attempt + 1
+						where issue = $1 and generation = $2 and task = $3 and state = 'running' returning join_attempt`,
+						key, int64(1), "c", string(record.StepWaitJoin), time.Now()).Scan(&attempt)
 				}
 				if tc.inputMoved {
 					return records.SetPassedHead(ctx, tx, key, 1, "b", comparedHead)
@@ -736,7 +738,7 @@ func TestAnUncountedRunsCompletionIsTakenWhileItsClaimServesTheEntryBefore(t *te
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50, Branch: branch,
-			HeadSHA: "joined-head", State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			HeadSHA: attesterJoinedHead, State: record.PullRequestOpen, Failing: []string{}}); err != nil {
 			return err
 		}
 		open, err := records.OpenRuns(ctx, tx, []string{key})

@@ -100,9 +100,6 @@ func (g *Guard) destinationGit(ctx context.Context, url string, stdin io.Reader,
 	return out, nil
 }
 
-// Fetch the advertised object IDs, not the current values of the ref names. The
-// destination may have moved those refs since it advertised them. A clone's own
-// remote-tracking refs cannot prove that any commit has been published there.
 func (g *Guard) fetchDestinationHistory(ctx context.Context, req PushRequest, scratch string, ids []string) error {
 	url := againstDir(req.Dir, req.URL)
 	_, err := g.destinationGit(ctx, req.URL, strings.NewReader(strings.Join(ids, "\n")+"\n"), "fetch",
@@ -148,15 +145,10 @@ func advertisedIDs(out string) (ids []string, byBranch map[string]bool) {
 	return ids, byBranch
 }
 
-// Missing object lookups re-scan the pack directory. In a many-pack clone,
-// inventorying objects up front avoids paying that cost for every absent tip.
 const inventoryPackThreshold = 8192
 
-// A small relist is cheaper than a second inventory even in a many-pack clone.
 const inventoryRelistThreshold = 128
 
-// Direct verification of all advertised IDs took at most 9.1s in the measured
-// loose-heavy store, where an inventory took 41–45s even at 8,192 packs.
 const directTipsBeforeInventory = 12 * time.Second
 
 type tipVerification struct {
@@ -166,8 +158,6 @@ type tipVerification struct {
 	err     error
 }
 
-// Give exact direct lookups a short head start in many-pack clones. If the
-// attempt expires, discard its results and inventory both sets together.
 func (g *Guard) readLocalTips(ctx context.Context, dir string, tips, fork []string, inventory bool) (destination, parent tipVerification, err error) {
 	read := func(ctx context.Context, unseen map[string]struct{}) {
 		destination = g.verifyLocalTips(ctx, dir, tips, unseen)
@@ -212,8 +202,6 @@ func (g *Guard) preferTipInventory(ctx context.Context, dir string) (bool, error
 	if err != nil || !filepath.IsAbs(path) {
 		return false, nil
 	}
-	// count-objects -v also probes every loose object against the packs.
-	// Read only the pack directory, and stop once the threshold is met.
 	root, err := os.OpenRoot(filepath.Join(path, "pack"))
 	if err != nil {
 		return false, nil
@@ -271,8 +259,6 @@ func (g *Guard) missingFromInventory(ctx context.Context, dir string, groups ...
 	return unseen, err
 }
 
-// The inventory can rule out a candidate but cannot establish an exclusion:
-// commitTips still verifies each candidate's actual type.
 func (g *Guard) verifyLocalTips(ctx context.Context, dir string, ids []string, unseen map[string]struct{}) tipVerification {
 	if len(unseen) == 0 {
 		not, objects, missing, err := g.commitTips(ctx, dir, ids, fetchesNothing)

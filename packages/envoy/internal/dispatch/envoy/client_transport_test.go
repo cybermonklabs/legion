@@ -9,10 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -84,38 +81,5 @@ func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	}
 	if second := round("second"); second != 0 {
 		t.Fatalf("the second round opened %d new connections, want none: the first round's %d, idle again, carry it", second, atOnce)
-	}
-}
-
-func TestTheListenerTransportsTimeoutsAreTheWindowOnTheRealClockAlone(t *testing.T) {
-	defaults := http.DefaultTransport.(*http.Transport)
-	for _, row := range []struct {
-		name          string
-		options       []Option
-		header, shake time.Duration
-	}{
-		{name: "no option", header: CallWindow, shake: CallWindow},
-		{name: "WithTimeout", options: []Option{WithTimeout(time.Second)}, header: time.Second, shake: time.Second},
-		{name: "WithClock(clock.Real()) and WithTimeout", options: []Option{WithClock(clock.Real()), WithTimeout(time.Second)}, header: time.Second, shake: time.Second},
-		{name: "WithClock on a fake", options: []Option{WithClock(clocktest.New(time.Time{}))}, header: defaults.ResponseHeaderTimeout, shake: defaults.TLSHandshakeTimeout},
-		{name: "WithCallDeadline", options: []Option{WithCallDeadline(clock.DeadlineAt(time.Time{}, false))}, header: defaults.ResponseHeaderTimeout, shake: defaults.TLSHandshakeTimeout},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			transport, ok := New("http://listener.invalid", row.options...).httpClient.Transport.(*http.Transport)
-			if !ok {
-				t.Fatal("New built no *http.Transport of its own")
-			}
-			if transport.MaxIdleConnsPerHost != listenerIdleConnections {
-				t.Fatalf("the transport keeps %d idle connections per host, want %d", transport.MaxIdleConnsPerHost, listenerIdleConnections)
-			}
-			if transport.ResponseHeaderTimeout != row.header || transport.TLSHandshakeTimeout != row.shake {
-				t.Fatalf("the transport's ResponseHeaderTimeout = %v and TLSHandshakeTimeout = %v, want %v and %v",
-					transport.ResponseHeaderTimeout, transport.TLSHandshakeTimeout, row.header, row.shake)
-			}
-		})
-	}
-	given := &http.Client{}
-	if client := New("http://listener.invalid", WithHTTPClient(given)); client.httpClient != given {
-		t.Fatalf("a client given WithHTTPClient sends through %p, want the client it was given, %p", client.httpClient, given)
 	}
 }

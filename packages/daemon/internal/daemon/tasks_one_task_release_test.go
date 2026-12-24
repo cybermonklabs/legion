@@ -45,7 +45,7 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 	if given, want := r.branchesGiven(), []string{claim.IssueBranch(r.key) + " one task"}; !slices.Equal(given, want) {
 		t.Fatalf("plan_branches holds %v for %s, want %v alone, the issue's branch the upgrade gave as to a plan of one task: no name is given", given, r.key, want)
 	}
-	if queued := r.queued(); slices.Contains(queued, string(record.OutboxKindTaskBranch)) {
+	if queued := r.queued(); slices.Contains(queued, "task_branch") {
 		t.Fatalf("the outbox queued the rows %v for %s after the upgrade, want no task_branch row", queued, r.key)
 	}
 	r.onTheIssuesCopy()

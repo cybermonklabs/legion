@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -19,10 +18,7 @@ import (
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -434,15 +430,6 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 	})
 }
 
-// The confirmation of the task the boot's owner-step start leaves on the architect's claim records
-// whom the owner step reached in its own transaction (ownerToldStore), as an owner-step notice's
-// publish does: the ready that follows the confirming write at once, with nothing between them, of
-// a launch that resumed the same session tells the acceptance no second time, and a ready in a
-// fresh session is told it once. A write of a delivery no turn has confirmed records nothing.
-//
-// Its red is the head before the mark moved into the confirmation (88f2999d), where the write
-// recorded nothing and a goroutine wrote the mark later, so the same session's next ready told the
-// acceptance again. Its control (prs2-plant-owner-told.patch): the store's mark taken out.
 func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -533,31 +520,14 @@ const signOffTimeMigration = 20261217084900
 
 const noRoundCountMigration = 20261217084908
 
-const obsoleteHoldsMigrationSuffix = "_obsolete_holds.up.sql"
-
 const ownerPlanSelectionMigration = 20261221115720
 
 func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_owner_told_upgrade"))
-	if err != nil {
-		t.Fatalf("open the database of the release before: %v", err)
-	}
-	t.Cleanup(st.Close)
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
-		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
-			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
-			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
-			migration.Version == ownerPlanSelectionMigration || migration.Version == attestationBlockIdentityStamp ||
-			migration.Version == treeFenceMigration || migration.Version == sharedReturnReportsFenceMigration ||
-			migration.Version == blockerMergeReadsMigration || migration.Version == workerEventsFenceMigration ||
-			migration.Version == flowRunsMigration || strings.HasSuffix(migration.Name, obsoleteHoldsMigrationSuffix)
-	}))
+	st, _ := storeWithholding(t, "legion_owner_told_upgrade", ownerToldMigration, stepRunsMigration,
+		legacyReviewerRunsMigration, generationBoundsMigration, signOffTimeMigration, noRoundCountMigration,
+		ownerPlanSelectionMigration, attestationBlockIdentityStamp)
 	pool := st.Pool()
 	records := record.NewStore()
 	if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,

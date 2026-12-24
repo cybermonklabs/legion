@@ -764,7 +764,9 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			if !agree {
 				unread := differingReplayFacts(inputs, worlds, classes[:len(worlds)])
 				original := h.judged[m]
-				h.judged[m] = judgement{kind: NotJudged, unread: unread, peerReadOnly: w.samePeerReads(original, unread, inputs)}
+				h.judged[m] = judgement{kind: NotJudged, unread: unread,
+					peerReadOnly:     w.samePeerReads(original, unread, inputs),
+					conflictReadOnly: original.conflictReadOnly && original.onlySameReads(unread)}
 				h.kept = false
 				if c, exists := byNumber[n]; exists && original.kind != NotJudged {
 					byNumber[n] = w.admission(i, h.head, NotJudged, c.Reason)
@@ -776,7 +778,9 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				(!exists || original.Kind == first.kind) {
 				continue
 			}
-			first.peerReadOnly = first.kind == NotJudged && w.samePeerReads(h.judged[m], first.unread, inputs)
+			original := h.judged[m]
+			first.peerReadOnly = first.kind == NotJudged && w.samePeerReads(original, first.unread, inputs)
+			first.conflictReadOnly = first.kind == NotJudged && original.conflictReadOnly && original.onlySameReads(first.unread)
 			h.judged[m] = first
 			if _, exists := byNumber[n]; first.kind == NotJudged && !exists {
 				continue

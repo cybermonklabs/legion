@@ -139,26 +139,9 @@ func TestAnAttestationReadIsQueuedOnce(t *testing.T) {
 	read := workflow.Effect{Kind: workflow.EffectReadInputs, Inputs: workflow.ReadInputs{Task: "default", Attempt: 2, Position: 4, Entry: 1}}
 	r.carry("read-1", nil, read)
 	r.carry("read-2", nil, read)
-	want := []record.TaskBranch{{Generation: 7, Task: "default", Attempt: 2, ReadAttestations: true, AttestationPosition: 4, AttestationEntry: 1}}
-	if got := payloads[record.TaskBranch](r, record.TaskBranch{}.OutboxKind()); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the issue's branch rows = %+v, want the one read %+v", got, want)
-	}
-}
-
-func TestAJoinQueuesTheJoinAndKeepsItsStart(t *testing.T) {
-	t.Parallel()
-	r := newRig(t, phase.Implementing)
-	r.carry("join", func(s *workflow.State) {
-		s.Tasks[0].Wait, s.Tasks[0].JoinAttempt = workflow.WaitJoin, s.Tasks[0].JoinAttempt+1
-	},
-		workflow.Effect{Kind: workflow.EffectJoin, Join: workflow.Join{Task: "default", Attempt: 1, Role: "implementer", Place: 2,
-			Phase: workflow.Implementing, From: workflow.Testing, Reason: "input b failed"}})
-	if got := payloads[record.TaskBranch](r, record.TaskBranch{}.OutboxKind()); !reflect.DeepEqual(got, []record.TaskBranch{{Generation: 7, Task: "default", Attempt: 1}}) {
-		t.Errorf("the issue's branch rows = %+v, want the join of attempt 1", got)
-	}
-	if n := r.count(`select count(*) from plan_tasks where issue = $1 and task = 'default' and start_reason = 'input b failed'
-		and step_wait_from = 'testing' and start_moved_back`, issueKey); n != 1 {
-		t.Errorf("tasks keeping the join's start = %d, want 1", n)
+	want := []record.TaskAttestationRead{{Generation: 7, Task: "default", Attempt: 2, AttestationPosition: 4, AttestationEntry: 1}}
+	if got := payloads[record.TaskAttestationRead](r, record.OutboxKindTaskAttestationRead); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the issue's ancestry read rows = %+v, want the one read %+v", got, want)
 	}
 }
 
