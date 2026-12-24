@@ -338,7 +338,7 @@ func TestARetryOfAnOwnerStoppedTaskAnswersItsStop(t *testing.T) {
 						if recorder.Code != http.StatusOK {
 							t.Fatalf("%s = %d, want 200: the forget changed the claim; body %s", door.name, recorder.Code, recorder.Body)
 						}
-						if got, want := freshSessionNote(t, recorder), refusedAfterTheForget(token, "ses_implementer", stop, supervise.StateQueued); got != want {
+						if got, want := freshSessionNote(t, recorder), string(token)+" is back in a new session owing no task, and nothing restarted its phase: "+stop; got != want {
 							t.Errorf("%s says %q, want %q", door.name, got, want)
 						}
 					} else {
