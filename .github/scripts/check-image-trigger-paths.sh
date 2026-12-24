@@ -84,39 +84,6 @@
 #     the same thing writes its own entry and gets read by a person, and an entry that
 #     excuses no gate fails this check rather than rotting. Its own comment says what such
 #     an argument must prove.
-#   * Every IMAGE TARGET is read directly, whatever workflow publishes its image or none: each
-#     test target whose `args` name a Dockerfile after `--file` (bazel/sh/defs.bzl's step_test of
-#     a `docker buildx build`), found with `bazel query` (BAZEL names the command, default
-#     bazel). Its build is read from its own args: the Dockerfile after `--file` and the context,
-#     the last word, both under the step's `--in` directory. Its `data` must hold, as source files,
-#     each file that build reads (the Dockerfile, the .dockerignore that shapes the context, and
-#     every file each COPY, ADD and RUN bind mount source brings in), and nothing more: each source
-#     file of the data is a file the build reads, a BUILD file, or a file under a directory a COPY
-#     reads, which the data may declare whole by its tree although the .dockerignore drops some of
-#     its files. The Bazel pins every test holds are no input, nor is the runner step_test runs the
-#     build with (bazel/sh/checkout.sh, which deadline_test puts in the data of a step with a
-#     deadline), nor the downloader and the check that the action making a declared module tree
-#     runs (bazel/go/module_proxy.bzl), a tree a build reads as a named context of its own,
-#     and neither is the data of another image target in its data: that is a build on
-#     its image (the held-port image's on the smoke image's), whose own data that target answers
-#     for. On a pull request, bazel-diff reaches a test that holds an image target in its data
-#     (//packages/envoy/internal/smoke:smoke_test holds the listener image's) exactly when a change
-#     reaches that target's data, and the pull request leaves that test out and names it
-#     (.github/scripts/ci-targets/targets.py leaves out each reader of the listener image, and each
-#     test whose timeout is long or eternal), so the image job keeps its merge-group and daily
-#     placement. A merge group, the train and the daily run request every test, and the image leg
-#     builds the image for its readers; when such a test fails, its leg's failed-target file
-#     names it with the files it reads,
-#     and the merge bot removes the members of the group whose change reaches them. So the two
-#     directions are what make a change to the files an image build reads reach the tests of that
-#     image, and keep a change to any other file from doing so through it. The worker image's
-#     target is an x86_64 test whose timeout is eternal: merge groups, trains, the daily run and
-#     test-x86_64 dispatches run it, and no pull request does. A named build context in its args
-#     (`--build-context <name>=<source>`) must read from the target's runfiles
-#     (`$${TEST_SRCDIR}/...`, a file or tree its data or deps hold): any other source is a tree no
-#     data declare, as a build action's `build-contexts:` key would be, and is refused. A target
-#     whose args this check cannot read, a query that fails, and no image target at all are
-#     refused, naming them.
 #   * A build in a `run:` step is DETECTED, and EVERY detection is refused - there is no
 #     pattern that can excuse one. The detector judges ONE COMMAND at a time and is drawn
 #     broad: a container-CLI word followed later on the command by `build`, `bake` or `b`, the
@@ -246,11 +213,10 @@ RUNNER = "//bazel/sh:checkout.sh"
 MODULE_TREE_TOOLS = "//bazel/go:module-proxy.sh //bazel/tools:go-module-pinned.sh"
 
 
-def bazel_query(expression: str, output: str = "label") -> tuple[list[str] | None, str]:
-    """The lines `bazel query --output=<output>` prints for expression, or None and the last line
-    of its error."""
+def bazel_query(expression: str, output: str = "label", *, flags: tuple[str, ...] = ()) -> tuple[list[str] | None, str]:
+    """The lines the Bazel query prints, or None and the last line of its error."""
     try:
-        return bazel_patterns.query(expression, output=output), ""
+        return bazel_patterns.query(expression, output=output, flags=flags), ""
     except bazel_patterns.QueryFailed as error:
         return None, error.reason
 
@@ -369,8 +335,10 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
             continue
         others = " ".join(sorted(labels - {label}))
         data = f"labels(data, {label})" + (f" except set({others})" if others else "")
+        # A Go analyzer reached through an implicit edge is not image data.
         sources, error = bazel_query(
-            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_TOOLS})))'
+            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER} {MODULE_TREE_TOOLS})))',
+            flags=("--noimplicit_deps",),
         )
         if sources is None:
             refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")
@@ -621,16 +589,6 @@ NOT_A_BUILD_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
 # this header.
 PINNED_IMAGE_GATES: list[tuple[str, str, str, str]] = [
     # (workflow file, job id, the gate term's exact text, the argument for it)
-    (
-        ".github/workflows/ci-caches.yaml",
-        "worker-tar-cache",
-        "steps.lookup.outputs.cache-hit != 'true'",
-        "This build exports only a BuildKit cache and publishes no image. A hit on the "
-        "Dockerfile, patch inputs and context filter means that an archive for those inputs "
-        "already exists on main; BuildKit still matches each layer by content in the "
-        "worker_image target, which always builds the complete image when selected. "
-        "A missing or incompatible archive leaves the target to compile from source.",
-    ),
     (
         ".github/workflows/ci-image-build.yaml",
         "build",
@@ -1462,23 +1420,7 @@ def scan_step(workflow, job_name, step: dict, gate_step: dict, origin: str, dept
             )
             return
         cache = str(options.get("cache-from", ""))
-        # This one archive is the previous output of the cache-only tar fill on main.
-        # BuildKit checks its records against the same Dockerfile and context we read below.
-        # The Bazel build imports the same archive through packages/daemon/worker-image.sh.
-        tar_cache_only = (
-            str(workflow) == ".github/workflows/ci-caches.yaml"
-            and job_name == "worker-tar-cache"
-            and options.get("file") == "packages/daemon/docker/worker.Dockerfile"
-            and options.get("target") == "tar"
-            and options.get("outputs") == "type=cacheonly"
-            and options.get("push", False) is False
-            and options.get("load", False) is False
-            and cache == (
-                "${{ steps.restore-prior.outputs.cache-matched-key && "
-                "format('type=local,src={0}/worker-tar-cache-prior', runner.temp) || '' }}"
-            )
-        )
-        if re.search(r"type=local\b", cache) and not tar_cache_only:
+        if re.search(r"type=local\b", cache):
             problems.append(
                 f"::error file={workflow}::{place} reads cache-from {cache.strip()}, a local "
                 f"cache directory this build takes as an input; use a registry or gha cache so "

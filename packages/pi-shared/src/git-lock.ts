@@ -3,6 +3,7 @@ import { lstat } from "node:fs/promises";
 type LockReport = readonly [opening: string, closing: string];
 const GIT_LOCK_REPORTS: readonly LockReport[] = [
   ["The lockfile at '", "' might need manual deletion"],
+  ['The lockfile at "', '" might need manual deletion'],
   ["Unable to create '", "': File exists"],
 ];
 

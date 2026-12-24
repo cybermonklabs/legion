@@ -24,13 +24,16 @@ on:
       - .github/workflows/frontdoor-tailscale-image.yaml
   workflow_dispatch:
 
+# New commits replace a pull request's image build. Pushes and manual runs
+# keep their own groups and still use the build job's per-commit lock.
+concurrency:
+  group: frontdoor-tailscale-image-run-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
-  # Says whether the run is on main, for the login, the push and attest, which cannot test that in
-  # an `if:`: GitHub compares `github.ref` with a string ignoring case, so a branch named `Main`
-  # would push. The ref job holds no permission and checks nothing out.
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -81,7 +84,6 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # The hosted runner is disposable; tearing down the builder would only add wait time.
           cleanup: false
           # provenance-add-gha=false keeps $GITHUB_EVENT_PATH's JSON out of any provenance
           # predicate. image= is the copy of moby/buildkit:buildx-stable-1 (.github/ci-images.yaml).

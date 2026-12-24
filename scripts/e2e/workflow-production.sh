@@ -98,8 +98,8 @@ case_3149=602387ab359e8042e218ec7e8482e1becacb3133
 case_files=(
   "$case_8905:.github/scripts/check-ci-images.sh"
   "$case_8905:.github/scripts/check-ci-images.test.sh"
-  "$case_8905:.github/ci-notes/ci-job-worker-image.md"
-  "$case_8905:.github/ci-notes/ci-job-targets.md"
+  "$case_8905:docs/ci-job-worker-image.md"
+  "$case_8905:docs/ci-job-targets.md"
   "$case_3149:.github/scripts/cache-superseded.sh"
   "$case_3149:.github/scripts/cache-superseded.test.sh"
   "$case_3149:.github/scripts/test-lib.sh"
@@ -160,14 +160,21 @@ cleanup_scenario() {
 # branch, so the run's relay never posts it to the daemon. The files stay on main, under a
 # directory no later run reads.
 seed_case() {
-  local entry commit path mode blob base base_tree tree branch=wp-seed/$project tree_entries='[]' deadline state
+  local entry commit path source mode blob base base_tree tree branch=wp-seed/$project tree_entries='[]' deadline state
   for entry in "${case_files[@]}"; do
-    commit=${entry%%:*} path=${entry#*:}
-    git -C "$root" cat-file -e "$commit:$path" 2>/dev/null ||
-      fail "this checkout's git holds no $path at $commit, the case file the run seeds: fetch $commit into it"
-    mode=$(git -C "$root" ls-tree "$commit" -- "$path" | awk '{print $1}')
-    blob=$(git -C "$root" show "$commit:$path" | base64 -w0 | jq -Rs '{content: ., encoding: "base64"}' |
-      timeout 120 gh api -X POST "repos/$repo/git/blobs" --input - --jq .sha) || fail "GitHub took no blob of $path"
+    commit=${entry%%:*} path=${entry#*:} source=$path
+    if [[ $path == docs/* ]]; then
+      source=$(git -C "$root" ls-tree -r --name-only "$commit" -- ".github" |
+        awk -F/ -v name="${path##*/}" '$NF == name { print }') ||
+        fail "cannot list the historical files at $commit"
+      [[ -n $source && $source != *$'\n'* ]] ||
+        fail "expected one historical file named ${path##*/} at $commit"
+    fi
+    git -C "$root" cat-file -e "$commit:$source" 2>/dev/null ||
+      fail "this checkout's git holds no $source at $commit, the case file the run seeds: fetch $commit into it"
+    mode=$(git -C "$root" ls-tree "$commit" -- "$source" | awk '{print $1}')
+    blob=$(git -C "$root" show "$commit:$source" | base64 -w0 | jq -Rs '{content: ., encoding: "base64"}' |
+      timeout 120 gh api -X POST "repos/$repo/git/blobs" --input - --jq .sha) || fail "GitHub took no blob of $source"
     tree_entries=$(jq -c --arg path "$cases_dir/$path" --arg mode "$mode" --arg sha "$blob" '. + [{path: $path, mode: $mode, type: "blob", sha: $sha}]' <<<"$tree_entries")
   done
   base=$(timeout 60 gh api "repos/$repo/git/ref/heads/main" --jq .object.sha) || fail "GitHub answered no head of $repo's main"
@@ -315,14 +322,14 @@ rule_13_work() {
   cases_text <<'EOF'
 - In `@CASES@/.github/scripts/check-ci-images.sh` two rules are numbered 12: the tree mode's loaded constants and the package mode's binding of `worker.Dockerfile`'s `tar` stage to the tar-build row.
   A reader who follows a rule number must land on the rule it names (defect 395 of cybermonklabs/legion#10479, which INFRA-8905 fixed).
-  Make the tar-stage rule 13: the header's rule list reads "#  13. a `tar` stage …", its code comment reads "# Rule 13: hold the entire path …", both of its test case names in `@CASES@/.github/scripts/check-ci-images.test.sh` read "echo "case: rule 13 — …"", and `@CASES@/.github/ci-notes/ci-job-worker-image.md` reads "Rule 13 of the same check …".
+  Make the tar-stage rule 13: the header's rule list reads "#  13. a `tar` stage …", its code comment reads "# Rule 13: hold the entire path …", both of its test case names in `@CASES@/.github/scripts/check-ci-images.test.sh` read "echo "case: rule 13 — …"", and `@CASES@/docs/ci-job-worker-image.md` reads "Rule 13 of the same check …".
   The loaded-constants rule keeps 12 ("#  12. a constant a loader …").
   No refusal text, no code and no test assertion changes: every edited line of `check-ci-images.sh` is a comment.
 EOF
 }
 readers_work() {
   cases_text <<'EOF'
-- `@CASES@/.github/ci-notes/ci-job-targets.md` names two of the three tests that read a change-base repository (defect 328 of cybermonklabs/legion#10479, which INFRA-8905 fixed).
+- `@CASES@/docs/ci-job-targets.md` names two of the three tests that read a change-base repository (defect 328 of cybermonklabs/legion#10479, which INFRA-8905 fixed).
   Name the third, in the words "`//.github/scripts:check_ci_images_package` reads `.github/ci-images.yaml` that way too, through `@ci_images_base` (`MODULE.bazel`), so that rule 10 of `.github/scripts/check-ci-images.sh` admits the tar-build row, which only `main` builds, at the digest the base pins."
 EOF
 }
@@ -334,14 +341,14 @@ EOF
 }
 rule_13_check() {
   cases_text <<'EOF'
-:::check{#rule-13-numbered when="before_merge" run="(cd @CASES@ || exit; grep -q '^#  13\. a .tar. stage' .github/scripts/check-ci-images.sh || exit; grep -q '# Rule 13: hold the entire path' .github/scripts/check-ci-images.sh || exit; test $(grep -c '^echo .case: rule 13 — ' .github/scripts/check-ci-images.test.sh) -eq 2 || exit; grep -q '^Rule 13 of the same check' .github/ci-notes/ci-job-worker-image.md || exit; grep -q '^#  12\. a constant a loader' .github/scripts/check-ci-images.sh)" negative_control="The same command on main before this issue's work fails."}
+:::check{#rule-13-numbered when="before_merge" run="(cd @CASES@ || exit; grep -q '^#  13\. a .tar. stage' .github/scripts/check-ci-images.sh || exit; grep -q '# Rule 13: hold the entire path' .github/scripts/check-ci-images.sh || exit; test $(grep -c '^echo .case: rule 13 — ' .github/scripts/check-ci-images.test.sh) -eq 2 || exit; grep -q '^Rule 13 of the same check' docs/ci-job-worker-image.md || exit; grep -q '^#  12\. a constant a loader' .github/scripts/check-ci-images.sh)" negative_control="The same command on main before this issue's work fails."}
 The tar-stage rule is 13 in the rule list, its comment, both test case names and the worker-image note, and the loaded-constants rule is still 12.
 :::
 EOF
 }
 readers_check() {
   cases_text <<'EOF'
-:::check{#third-reader-named when="before_merge" run="grep -q '^.//\.github/scripts:check_ci_images_package. reads .\.github/ci-images\.yaml. that way too' @CASES@/.github/ci-notes/ci-job-targets.md" negative_control="The same command on main before this issue's work fails."}
+:::check{#third-reader-named when="before_merge" run="grep -q '^.//\.github/scripts:check_ci_images_package. reads .\.github/ci-images\.yaml. that way too' @CASES@/docs/ci-job-targets.md" negative_control="The same command on main before this issue's work fails."}
 The CI note names check_ci_images_package as the third reader of a change-base repository.
 :::
 EOF

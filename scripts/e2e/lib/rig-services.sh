@@ -18,7 +18,7 @@ start_docker_postgres() {
   rig_postgres_creating=1
   rig_postgres_id=$(docker run -d --name "$pg_container" --cpus 2 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
     --env-file "$work/postgres.env" \
-    -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:94311be7a0a147d2b358b40137c27ff7b1f0307fbb74c78c6b91e091c6549c3d -c pg_textsearch.compress_segments=off) ||
+    -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 -c pg_textsearch.compress_segments=off) ||
     fail "docker could not start $pg_container"
   [ -n "$rig_postgres_id" ] || fail "docker started $pg_container and answered no id"
   rig_postgres_creating=
@@ -76,8 +76,7 @@ projects:
 gates:
   design: off
 admission_cap: 1
-# The wake pacing off (INFRA-976): a proof starts many roles and waits on bounded times, and at
-# the default of 8 wakes a minute every wake after the first would spend those waits queueing.
+# Keep wake pacing off so a start does not wait for a pacing turn.
 worker_wakes_per_minute: 0
 instructions: $work/instructions.md
 EOF

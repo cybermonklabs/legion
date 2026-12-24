@@ -172,13 +172,6 @@ def could_pass(head_runs):
 
 
 def decide_run(event_head, draft, state, head_runs):
-    """The gate's decision, (decision, check, head, run, why): `check` alone starts build and the
-    test jobs, so a hold starts no test, with a draft's run first. check is the name ci-ok posts
-    its verdict under: the plain ci-ok where the run checks its head, or where it must fail it
-    (an older head; a hold over a head whose ci-ok passed or could still pass); else a name of its
-    own, so no failed ci-ok stands for a head that was not checked. head is the pull request's
-    current head (the event's where the state is unread or the run is a draft's), run the run that
-    the decision names."""
     if draft:
         return ("draft", NOT_TESTED["draft"], event_head, None, f"the pull request was a draft when this run's event "
                 "came; marking it ready starts the run that decides")

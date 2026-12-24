@@ -1,13 +1,4 @@
 #!/usr/bin/env bash
-# merge-group-cancels is the reference decision of a merge-group cancel, and performs none: given
-# the repository's ci.yaml runs and the facts of one merge-queue event, it says which runs a
-# canceller would cancel. CI runs no canceller of its own: a run whose group the queue no longer
-# holds starts no new test work, finishes the tests it is running, and withholds its verdict.
-# Dispatch's merge-group cancel (packages/envoy/mergegroupcancel,
-# off in production) is this decision written again in Go, and both answer every case of
-# .github/merge-group-cancels.cases.json alike. This script makes no GitHub call, and reads every
-# fact from its environment, so a test drives it from fixtures with no network. It has two modes,
-# one per event.
 #
 # The started mode, RUN_ID and HEAD_BRANCH set, for a newer group's first run. What there is to
 # cancel: the queue builds a newer group for a pull request when it rebuilds after a change below

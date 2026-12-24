@@ -1,5 +1,4 @@
 # default-image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
-# Worker image release: 32.0.0
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -22,7 +21,6 @@ spec:
       - action: Count
         onPodConditions:
           - type: DisruptionTarget
-      # daemon_go_cache_miss_pod matches the controller message for this unnamed rule.
       - action: FailJob
         onExitCodes:
           containerName: test
@@ -38,6 +36,7 @@ spec:
         ${LABEL_DOMAIN}/cpu-qos: guaranteed
       annotations:
         ${LABEL_DOMAIN}/omp-session-title: ${SESSION_TITLE}
+        # Worker cluster
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
@@ -54,29 +53,15 @@ spec:
         - name: scratch
           emptyDir:
             sizeLimit: ${SCRATCH}
-        # CI's Postgres service runs with --shm-size=1g: Postgres keeps its dynamic shared memory in
-        # /dev/shm, and a container's own is 64 MiB (.github/scripts/postgres-service-settings.sh).
         - name: shm
           emptyDir: {medium: Memory, sizeLimit: 1Gi}
         - name: shm-pg-stat
           emptyDir: {medium: Memory, sizeLimit: 1Gi}
-        # The worker image's /var/run/legion/private is a root-owned, empty mount point that an
-        # issue pod binds each role's own private directory over (packages/daemon/docker's
-        # worker.Dockerfile). The leak guard of `legion gh`, of the relay and of the push step makes
-        # its copy of the check there whenever the directory is there, and refuses where it cannot
-        # (internal/leakguard's copyBase), so the Job mounts a directory of its own there as a pod
-        # does, which this container's user can write (fsGroup).
         - name: role-private
           emptyDir: {sizeLimit: 1Gi}
       initContainers:
-        # CI's Postgres service (.github/workflows/ci.yaml's services.postgres), beside the tests as
-        # a sidecar: the image that service pins (.github/ci-images.yaml's pgvector-textsearch row),
-        # whose entrypoint makes an en_US.utf8 database as CI's does; its password; and the command
-        # line every CI service runs, which the client reads from
-        # .github/scripts/postgres-service-settings.sh --command. The test container starts once
-        # the server answers on 127.0.0.1:5432, and the runner reads each setting back.
         - name: postgres
-          image: ghcr.io/cybermonklabs/legion/ci@sha256:94311be7a0a147d2b358b40137c27ff7b1f0307fbb74c78c6b91e091c6549c3d
+          image: ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
           restartPolicy: Always
           args: ${PG_ARGS}
           securityContext:
@@ -87,9 +72,9 @@ spec:
               type: RuntimeDefault
           env:
             - {name: POSTGRES_PASSWORD, value: ci}
-            # The password verifier at one SCRAM iteration, as //bazel/postgres:server's initdb
-            # stores it (bazel/postgres/defs.bzl, scram_iterations).
-            - {name: POSTGRES_INITDB_ARGS, value: "-c scram_iterations=1"}
+            # The test container shares the server's loopback. Require a password there too,
+            # using the same authentication method and SCRAM iterations as //bazel/postgres:server.
+            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256 -c scram_iterations=1"}
             - {name: PGDATA, value: /scratch/postgres}
           volumeMounts:
             - {name: scratch, mountPath: /scratch}
@@ -99,8 +84,6 @@ spec:
               command: [pg_isready, -h, 127.0.0.1, -U, postgres]
             periodSeconds: 1
             failureThreshold: 600
-          # CPUs and memory of its own, beside the test container's; the 8 GiB hold the 1 GiB
-          # /dev/shm.
           resources:
             requests:
               cpu: "4"
@@ -108,12 +91,8 @@ spec:
             limits:
               cpu: "4"
               memory: 8Gi
-        # CI's pg_stat server (//bazel/postgres:server_pg_stat), the one the tests that read
-        # pg_stat_statements run on: the same image and settings, then the arguments that target
-        # adds, which the client reads from bazel/postgres/BUILD.bazel, on port 5433. The client
-        # runs a step on it where its package's BUILD.bazel runs the step's tests there.
         - name: postgres-pg-stat
-          image: ghcr.io/cybermonklabs/legion/ci@sha256:94311be7a0a147d2b358b40137c27ff7b1f0307fbb74c78c6b91e091c6549c3d
+          image: ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
           restartPolicy: Always
           args: ${PG_STAT_ARGS}
           securityContext:
@@ -124,7 +103,7 @@ spec:
               type: RuntimeDefault
           env:
             - {name: POSTGRES_PASSWORD, value: ci}
-            - {name: POSTGRES_INITDB_ARGS, value: "-c scram_iterations=1"}
+            - {name: POSTGRES_INITDB_ARGS, value: "--auth-host=scram-sha-256 -c scram_iterations=1"}
             - {name: PGDATA, value: /scratch/postgres-pg-stat}
           volumeMounts:
             - {name: scratch, mountPath: /scratch}
@@ -203,7 +182,7 @@ spec:
           args:
             - |
               set -euo pipefail
-              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /scratch/tools /scratch/out
+              mkdir -p "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" /scratch/tools /scratch/out /scratch/bin
               exec 3>&1
               exec > >(tee /scratch/out/bootstrap.log) 2>&1
               log_pid=$!
@@ -233,11 +212,12 @@ spec:
               if [ "$PATCH_GENERATION" != none ]; then
                 gcloud storage cp "$INPUT/change.patch#$PATCH_GENERATION" /scratch/change.patch
                 echo "$PATCH_SHA256  /scratch/change.patch" | sha256sum --check
-                git apply /scratch/change.patch
+                git apply --index /scratch/change.patch
               fi
               gcloud storage cp "$INPUT/config.json#$CONFIG_GENERATION" /scratch/run.json
               echo "$CONFIG_SHA256  /scratch/run.json" | sha256sum --check
-              bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT"
+              go build -o /scratch/bin/daemon-go-job-auth /scratch/tools/daemon-go-job-auth.go
+              PATH="/scratch/bin:$PATH" bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT"
           resources:
             requests:
               cpu: ${CPU}

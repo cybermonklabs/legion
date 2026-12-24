@@ -231,12 +231,8 @@ def ci_only_documents(documents: dict) -> dict:
     push trigger, and that reason carries to a called file only when ci.yaml is the only way
     into it. A reusable workflow runs inside its caller's run and under its caller's event, so a
     file two workflows call is live under each caller's events, and a file with a trigger of its
-    own has runs no caller starts at all. Both cases are in this repository today:
-    .github/workflows/docs-site.yaml is called by docs-pages.yaml as well, which runs on a push
-    to main, and docs-site.yaml's cache save step carries `github.event_name == 'push'` for that
-    caller; .github/workflows/worker-image.yaml is called by release.yaml twice. A file nothing
-    else calls that runs on workflow_call alone is the other case, which no workflow of this
-    repository holds today: a push condition in such a file decides nothing, as in ci.yaml."""
+    own has runs no caller starts at all. For example, release.yaml calls worker-image.yaml.
+    A push condition in a file called by ci.yaml alone decides nothing, as in ci.yaml."""
     called_elsewhere: set = set()
     for path, document in directory_workflows().items():
         if path != WORKFLOW:
@@ -748,7 +744,7 @@ def check_cache_round_trip(documents: dict, problems: list) -> None:
     expression and groups possible counterparts, not interchangeable key templates. Each save
     must serve a reader of ci.yaml's run, and each restore needs a serving save. Keys are compared
     as text and paths as ordered lists within those pairs. A family ci.yaml restores that no fill workflow saves is
-    no fault when another workflow of the directory saves it: docs-site.yaml saves go-docs.
+    no fault when another workflow of the directory saves it.
     A family no save writes is one: its restore misses on every run and nothing fails, as a
     restore whose family name is misspelled does (`go-envoy-tests-` for go-envoy-test), so every
     restore of the directory names a family some save writes: a workflow's own, and each restore of
@@ -919,8 +915,6 @@ def serves(key: str, restored: dict) -> bool:
     return key in (restored_key, restored_key + COMMIT_SUFFIX)
 
 
-# The Bazel disk cache's family and directory, which no actions/cache step may name: setup-bazel
-# sets no --disk_cache, and the remote cache holds the builds and test results a job reuses.
 BAZEL_DISK_FAMILY = "bazel-disk"
 BAZEL_DISK_PATH = "/tmp/legion-bazel/disk-cache"
 
@@ -1064,12 +1058,6 @@ def check_fill_restores(where: str, caches: dict, refilled: set, problems: list)
         given_lookup = given.get("lookup-only")
         lookup_text = str(given_lookup).strip().lower() if isinstance(given_lookup, bool) else str(given_lookup).strip()
         restore_keys = given.get("restore-keys")
-        if (where == CACHE_WORKFLOW and job_id == "worker-tar-cache"
-                and given.get("key") == "${{ steps.lookup.outputs.cache-primary-key }}"
-                and given.get("path") == "${{ runner.temp }}/worker-tar-cache"
-                and given_lookup is None and restore_keys == "worker-tar-v1-${{ runner.arch }}-"):
-            # This restore runs after the lookup and supplies BuildKit input, not a hit verdict.
-            continue
         if family in refilled:
             prefix = str(given.get("key", "")).rstrip() + "-"
             # The fill's restore of such a family has one shape: no lookup-only at all (an

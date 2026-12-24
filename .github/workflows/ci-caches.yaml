@@ -3,8 +3,6 @@ name: CI caches
 # (docs/deployment.md); a run of any other start keeps GitHub's own title.
 run-name: ${{ inputs.request_id && format('{0} · {1}', github.workflow, inputs.request_id) || '' }}
 
-# No `paths:`: a push to main is what writes main's cache scope, and the Go fills build most of
-# each module, so nearly any Go change is theirs.
 on:
   push:
     branches: [main]
@@ -39,7 +37,7 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # go-daemon: the e2e vet on both legs, and the test and race builds on the x86_64 leg.
+  # go-daemon: the e2e vet on both legs, and the test build on the x86_64 leg.
   daemon:
     if: (inputs.only || 'all') == 'all'
     strategy:
@@ -87,13 +85,10 @@ jobs:
         run: go vet -tags e2e ./...
         working-directory: packages/daemon
 
-      # The x86_64 leg alone; the test binaries are compiled, never run, and the race build's
-      # reader is forced_order_daemon_test in ci.yaml's test-x86_64 legs.
-      - name: Build the daemon module's test binaries and race build
+      # The x86_64 leg alone; the test binaries are compiled, never run
+      - name: Build the daemon module's test binaries
         if: runner.arch == 'X64'
-        run: |
-          go test -c -o /dev/null ./...
-          go test -c -o /dev/null -race ./internal/daemon/ ./internal/sessionproxy/ ./internal/launcher/ ./internal/intake/ ./internal/shimwire/
+        run: go test -c -o /dev/null ./...
         working-directory: packages/daemon
 
       - name: Delete the build cache's entries the builds did not use, and the module zips
@@ -669,107 +664,6 @@ jobs:
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
         run: .github/scripts/cache-superseded.sh build
-
-  # Export only the tar stage, so the archive cannot supply the kernel and rename checks.
-  worker-tar-cache:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    outputs:
-      key: ${{ steps.lookup.outputs.cache-primary-key }}
-      filled: ${{ steps.lookup.outputs.cache-hit != 'true' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          # BuildKit reads just these local inputs when the build targets tar.
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /.dockerignore
-            /packages/daemon/docker/worker.Dockerfile
-            /packages/daemon/docker/tar/apply-patches.sh
-            /packages/daemon/docker/tar/patches/
-      - id: lookup
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tar-cache
-          key: worker-tar-v1-${{ runner.arch }}-${{ hashFiles('packages/daemon/docker/worker.Dockerfile', 'packages/daemon/docker/tar/apply-patches.sh', 'packages/daemon/docker/tar/patches/**', '.dockerignore') }}
-          lookup-only: true
-      - id: restore-prior
-        if: steps.lookup.outputs.cache-hit != 'true'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tar-cache
-          key: ${{ steps.lookup.outputs.cache-primary-key }}
-          restore-keys: worker-tar-v1-${{ runner.arch }}-
-      - name: Keep the imported archive separate from the new export
-        if: steps.restore-prior.outputs.cache-matched-key != ''
-        run: mv -- "$RUNNER_TEMP/worker-tar-cache" "$RUNNER_TEMP/worker-tar-cache-prior"
-      - if: steps.lookup.outputs.cache-hit != 'true'
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        with:
-          cleanup: false
-          driver-opts: |
-            provenance-add-gha=false
-            image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
-      - name: Export the compiled and tested tar stage
-        if: steps.lookup.outputs.cache-hit != 'true'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        env:
-          BUILDX_METADATA_PROVENANCE: disabled
-          DOCKER_BUILD_SUMMARY: 'false'
-        with:
-          context: .
-          file: packages/daemon/docker/worker.Dockerfile
-          platforms: linux/amd64
-          target: tar
-          provenance: false
-          outputs: type=cacheonly
-          cache-from: ${{ steps.restore-prior.outputs.cache-matched-key && format('type=local,src={0}/worker-tar-cache-prior', runner.temp) || '' }}
-          cache-to: type=local,dest=${{ runner.temp }}/worker-tar-cache,mode=min
-      - name: Check that the export has its manifest and blobs
-        if: steps.lookup.outputs.cache-hit != 'true'
-        run: |
-          archive="$RUNNER_TEMP/worker-tar-cache"
-          blob() {
-            if [[ ! $1 =~ ^sha256:[0-9a-f]{64}$ ]] || [ ! -s "$archive/blobs/sha256/${1#sha256:}" ]; then
-              echo "::error::The BuildKit export is missing a manifest or blob: $1" >&2
-              return 1
-            fi
-          }
-          manifest=$(jq -er '.manifests | map(select(.annotations["org.opencontainers.image.ref.name"] == "latest")) | select(length == 1) | .[0].digest' "$archive/index.json")
-          blob "$manifest"
-          digests=$(jq -er 'select(.layers | length > 0) | .config.digest, .layers[].digest' "$archive/blobs/sha256/${manifest#sha256:}")
-          while IFS= read -r digest; do
-            blob "$digest"
-          done <<< "$digests"
-      - if: github.ref == 'refs/heads/main' && steps.lookup.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/worker-tar-cache
-          key: ${{ steps.lookup.outputs.cache-primary-key }}
-
-  worker-tar-cache-superseded:
-    needs: worker-tar-cache
-    if: needs.worker-tar-cache.outputs.filled == 'true'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
-    env:
-      JOB_TIMEOUT_MINUTES: 5
-    permissions:
-      actions: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-      - name: Delete superseded tar cache entries
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          KEEP: ${{ needs.worker-tar-cache.outputs.key }}
-          REF: ${{ github.ref }}
-        run: .github/scripts/cache-superseded.sh hash worker-tar-v1
 
   prepush-strace:
     if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'

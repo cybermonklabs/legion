@@ -43,9 +43,12 @@
 # A consumer pins a digest of the package. The gate refuses a consumer that names another
 # registry or no digest, and a FROM whose digest no row holds, because rule 7 of
 # check-ci-images.sh and .github/scripts/check-bun-version.sh read a base image's Go or Bun
-# release from its row. Any other consumer may pin a digest no current row holds: a row's
-# digest moves when its image moves, and the package keeps the digest it left under the tag it
-# had, so a branch pinned on that digest still pulls it. The gate's package mode,
+# release from its row. It refuses a CI job's `services:` image whose digest no current row
+# holds too: a service names a row's digest, so the server a job's tests run against is the
+# image that row names and moves with it (rule 6 of check-ci-images.sh). Any other consumer may
+# still pin a digest the package keeps and no current row holds: a row's digest moves when its
+# image moves, and the package keeps the digest it left under the tag it had, so a branch pinned
+# on that digest still pulls it. The gate's package mode,
 # //.github/scripts:check_ci_images_package, reads that the package holds every digest a
 # consumer pins, in the change's own run.
 #
@@ -60,7 +63,8 @@
 # pgvector-textsearch rows and at main for the tar-build row, and only then moves the row's
 # `digest:` and `tag:` and every tracked file that pins the old ones, leaving testdata
 # snapshots and history as they were. A pin that names neither, such as one written as another
-# digest, moves by hand in that push or stays where it is. A browser or pgvector-textsearch pin's
+# digest, moves by hand in that push or stays where it is, unless it is a CI `services:` image on
+# a digest no current row holds, which the gate refuses. A browser or pgvector-textsearch pin's
 # provenance names the ref and commit that built it, which need not be on main. The tar-build row
 # is built on main alone, so a change to its recipe keeps the row's digest, which rule 10 admits
 # at the digest the change base pins; after that change merges, a change of its own runs pin-built
@@ -115,8 +119,8 @@ images:
   # "The server LEGION_TEST_PG_DSN names"), Envoy's testpg.Image, and the development, end-to-end
   # and load-test scripts.
   - built: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
-    tag: pgvector-textsearch-94311be7
-    digest: sha256:94311be7a0a147d2b358b40137c27ff7b1f0307fbb74c78c6b91e091c6549c3d
+    tag: pgvector-textsearch-9521c4ab
+    digest: sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 
   # PostgreSQL 16.16, which no test starts: packages/envoy/internal/dockercanary names it by its tag
   # as an image no loader of //bazel/images loads, whose start the test Docker must refuse, and a tag
@@ -331,8 +335,8 @@ images:
   # Nothing copies it. Every CI job that can launch WebKit or Firefox runs in it, pinned by digest
   # in ci.yaml's test-browser and dispatch-browser.yaml's container jobs.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-8c905327
-    digest: sha256:8c905327e07ea245e716ae3fb942df0b2cc14682cb9ecaea80b2fc80a4b71766
+    tag: browser-048540b6
+    digest: sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
 
   # The Alpine 3.24.4 tar builder the worker's tar stage builds GNU tar in: image-publish.yaml's
   # tar-build-image job calls .github/workflows/ci-image-build.yaml to build and push it.
@@ -341,3 +345,8 @@ images:
   - built: .github/tar-build/tar-build.Dockerfile
     tag: tar-build-50cf277a
     digest: sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5
+
+  # The Linux Bazel runner for amd64 and arm64. No CI job uses it yet.
+  - built: .github/runner-image/runner.Dockerfile
+    tag: runner-ebb7d26f
+    digest: sha256:ebb7d26f403cdba022146dd2e24711cc5d0996518be80a261299a3b99b230d98

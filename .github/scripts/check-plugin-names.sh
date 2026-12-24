@@ -75,8 +75,6 @@ allowlist=(
   packages/daemon/internal/daemon/bootgate_test.go
   packages/daemon/internal/daemon/imageprobe_test.go
   packages/daemon/cmd/legion/controller_test.go
-  # The release workflow's first-release seed reads the old name's npm version, so the two new
-  # packages continue its version line instead of restarting at 0.x.
   .github/workflows/release.yaml
   # This check and its test spell the name they hunt.
   .github/scripts/check-plugin-names.sh

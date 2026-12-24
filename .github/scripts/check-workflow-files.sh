@@ -1067,7 +1067,8 @@ print(
     f"{GITHUB_CAP:,}-byte cap, parse as YAML, repeat no mapping key after upper-casing, write no "
     f"mapping key as an alias, call at most {CALL_LIMIT} unique reusable workflows, set "
     f"JOB_TIMEOUT_MINUTES and STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start "
-    f"every Postgres service on {SETTINGS}'s command line with a step that reads it back, grant each workflow they call "
+    f"every Postgres service with TCP password authentication and on {SETTINGS}'s command line "
+    f"with a step that reads it back, grant each workflow they call "
     f"every scope it declares, pass it every secret it reads (GITHUB_TOKEN and secrets it declares optional aside), write one condition in a job's name and in every `if:` beside it, "
     f"and {kept}"
 )

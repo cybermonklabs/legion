@@ -2,10 +2,6 @@ name: Dispatch browser suite
 
 # The full browser lane, which .github/workflows/dispatch-browser-nightly.yaml runs on main's tip
 # every night. ci.yaml runs the same Bazel targets in its test legs.
-# A step's budget is its measured maximum plus 15 per cent, rounded up to a whole minute with a
-# two-minute floor; a job's budget sums step budgets and the measured maxima of steps without one.
-# The shard browser step uses a hang guard based on runner spread instead. A shard or alone job pins
-# no `defaults.run.shell`, so a `run:` with no `shell:` here runs under `sh -e` and must stay POSIX.
 on:
   workflow_call:
     inputs:
@@ -25,8 +21,6 @@ on:
         required: false
 
 env:
-  # `|` falls through to direct after any proxy error, where `,` does so only after a 404 or 410;
-  # go.sum still checks the bytes the second source sends.
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
@@ -35,10 +29,8 @@ jobs:
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: &browser_image ghcr.io:443/cybermonklabs/legion/ci@sha256:8c905327e07ea245e716ae3fb942df0b2cc14682cb9ecaea80b2fc80a4b71766
+      image: &browser_image ghcr.io:443/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
       options: &browser_options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
-    # 56 minutes: step budgets and measured maxima total 47 min 12 s, leaving 528 s for two
-    # steps with no census.
     timeout-minutes: 56
     strategy:
       fail-fast: false
@@ -91,8 +83,6 @@ jobs:
         with:
           name: ${{ inputs.job }}-record-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/dispatch-e2e-record
-      # always(), not failure(): a row that failed and passed on its retry leaves the leg green,
-      # and its first attempt's trace is what explains that flake.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: always()
         with:
@@ -105,9 +95,8 @@ jobs:
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:8c905327e07ea245e716ae3fb942df0b2cc14682cb9ecaea80b2fc80a4b71766
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
-    # 22 minutes: 47 s above the sum of step budgets and measured maxima of the other steps.
     timeout-minutes: 22
     strategy:
       fail-fast: false
@@ -170,7 +159,7 @@ jobs:
     runs-on: ubuntu-24.04
     # ghcr.io:443, so the runner pulls it with no login (check-ci-images.sh rule 4).
     container:
-      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:8c905327e07ea245e716ae3fb942df0b2cc14682cb9ecaea80b2fc80a4b71766
+      image: ghcr.io:443/cybermonklabs/legion/ci@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de
       options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     timeout-minutes: 29 # 900 + 440 + 2 + 360 = 1,702 s -> 29 min.
     steps:
@@ -230,15 +219,10 @@ jobs:
           done
           # The merge job expects one blob and one count for the layout leg, not one per shard.
           # A failed shard can leave a blob but no count. Merge before checking the counts.
-          # Bazel runs each shard under a different test root. Playwright resolves testDir
-          # from the config file, so a config outside the checkout needs the absolute path.
-          merge_config="$out/playwright.config.mjs"
-          test_dir=$(jq -cn --arg path "$PWD/e2e" '$path')
-          printf 'export default { testDir: %s };\n' "$test_dir" > "$merge_config"
           status=0
           PLAYWRIGHT_BLOB_OUTPUT_DIR="$out/blob-report" \
             PLAYWRIGHT_BLOB_OUTPUT_NAME=report-alone-chromium-layout.zip \
-            bunx playwright merge-reports -c "$merge_config" --reporter=blob "$out/shard-blobs" || status=$?
+            bunx playwright merge-reports --config e2e/playwright.merge.config.cjs --reporter=blob "$out/shard-blobs" || status=$?
           if [[ ! -s "$out/blob-report/report-alone-chromium-layout.zip" ]]; then
             echo "::error::The layout shard reports did not merge into a blob (exit $status)"
             exit 1
@@ -249,8 +233,10 @@ jobs:
               echo "::error::Missing layout shard $shard blob report"
               exit 1
             fi
-            count=$(cat "$out/rows/layout-shard-$shard.txt")
-            [[ $count =~ ^[0-9]+$ ]]
+            if ! count=$(cat "$out/rows/layout-shard-$shard.txt") || [[ ! $count =~ ^[0-9]+$ ]]; then
+              echo "::error::Missing or invalid layout shard $shard row count"
+              exit 1
+            fi
             total=$((total + 10#$count))
           done
           printf '%s\n' "$total" > "$out/rows/alone-chromium-layout.txt"
@@ -280,99 +266,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Fetch main's history and the release tags, without their files
-        timeout-minutes: 2
-        run: .github/scripts/fetch-main-history.sh
-      # The Go version go.work names, for the Go cache key below: setup-bazel puts Bazel's Go SDK
-      # of that version on PATH, after this restore.
-      - id: setup-go
-        name: Read the Go version go.work names
-        run: bash .github/actions/setup-bazel/go-version.sh --output
-      # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
-      - id: go-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) || '' }}
-      - uses: ./.github/actions/setup-bun
-      # Actions reads no YAML merge key, and the previous build needs Bazel's host Go.
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
-          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
-          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
-          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
-          host-go: 'true'
-      - *publish_install
-      # The resolve of ci-caches.yaml's dispatch-builds fill, step id and output included, so this
-      # restore's key is the text of the key that fill saves.
-      - name: Resolve the previous build's commit
-        id: builds
+      - name: Resolve the previous release for the multiprocess comparison
         run: |
           previous=$(packages/envoy/scripts/dispatch-build-prepare.sh resolve previous)
-          echo "previous=$previous" >> "$GITHUB_OUTPUT"
-      # Before any step that writes a path it names: a restore after one replaces what it wrote.
-      - name: Restore the previous build
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ runner.temp }}/dispatch-previous
-          key: dispatch-previous-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.builds.outputs.previous }}
-      - name: Build the previous build
-        env:
-          PREVIOUS_COMMIT: ${{ steps.builds.outputs.previous }}
-          DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
-        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD"
-      - name: Build contracts for dispatch e2e
-        run: bun run build:dispatch
-        working-directory: packages/contracts
-      - name: Build the legs' data with Bazel
-        run: bazel build --config=ci //packages/dispatch:e2e_harness_data
-      - name: Find this tree's web dist, which the build above downloaded
-        id: web-dist
-        run: echo "dir=$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files //packages/dispatch:web_dist)" >> "$GITHUB_OUTPUT"
-      - name: Find the retention pair the roll rows need
-        id: retention
-        timeout-minutes: 3 # 140 s × 1.15 = 161 s -> 3 min.
-        env:
-          WEB_DIST: ${{ steps.web-dist.outputs.dir }}
-        run: |
-          report="$RUNNER_TEMP/retention-pair.txt"
-          set +e
-          bun e2e/tools/retention-pair.ts --a "$WEB_DIST" --b "$RUNNER_TEMP/dispatch-previous/web" \
-            --out "$RUNNER_TEMP/dispatch-retention" | tee "$report"
-          status=${PIPESTATUS[0]}
-          set -e
-          [[ "$status" -eq 0 ]] || exit "$status"
-          echo "build=$(tail -n 1 "$report")" >> "$GITHUB_OUTPUT"
-        working-directory: packages/dispatch
-      - name: Install Playwright Chromium
-        timeout-minutes: 4
-        run: bunx playwright install chromium
-        working-directory: packages/dispatch
-      - name: Pull the multiprocess stack's Postgres image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:94311be7a0a147d2b358b40137c27ff7b1f0307fbb74c78c6b91e091c6549c3d
-      - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes
+          printf 'TWO_BUILDS_PREVIOUS=%s\n' "$previous" >> "$GITHUB_ENV"
+      - *setup_bazel
+      - name: Build the multiprocess test inputs
+        run: bazel build --config=ci --build_tests_only //packages/dispatch:e2e_multiprocess
+      - name: Browser-test each multiprocess phase
         timeout-minutes: 10
-        env:
-          DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:94311be7a0a147d2b358b40137c27ff7b1f0307fbb74c78c6b91e091c6549c3d
-          DISPATCH_E2E_PG_STALL_DIR: ${{ runner.temp }}/pg-stall
-          DISPATCH_E2E_RETENTION_BUILD: ${{ steps.retention.outputs.build }}
-        run: >-
-          bazel test --config=ci --test_env=HOME --test_env=DISPATCH_E2E_PG_IMAGE
-          --test_env=DISPATCH_E2E_PG_STALL_DIR
-          --test_env=DISPATCH_E2E_RETENTION_BUILD --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP
-          --test_env=LC_ALL --test_env=LANG
-          //packages/dispatch:e2e_multiprocess
+        run: bazel test --config=ci --test_env=LC_ALL --test_env=LANG //packages/dispatch:e2e_multiprocess
+      - name: Find the multiprocess test outputs
+        if: failure()
+        id: multiprocess-outputs
+        run: echo "dir=$(bazel info --config=ci bazel-testlogs)/packages/dispatch" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: failure()
         with:
           name: ${{ inputs.job }}-multiprocess-test-results-${{ github.run_attempt }}
-          path: packages/dispatch/e2e/test-results
+          path: ${{ steps.multiprocess-outputs.outputs.dir }}/e2e_multiprocess_*/test.outputs
 
   verified-github:
     runs-on: ubuntu-24.04
@@ -479,7 +391,7 @@ jobs:
       - name: Pull the pinned Playwright copy
         run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
       - name: Pull the stack's Postgres image
-        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:94311be7a0a147d2b358b40137c27ff7b1f0307fbb74c78c6b91e091c6549c3d
+        run: docker pull ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
       - name: Build the legs' data with Bazel
         run: bazel build --config=ci //packages/dispatch:e2e_harness_data
       - name: Browser-test dispatch dashboard against its baselines
@@ -492,8 +404,6 @@ jobs:
         if: always()
         with:
           name: ${{ inputs.job }}-visual-${{ github.run_attempt }}
-          # The last pattern matches no file in this one-stack job, but it keeps the archive's root
-          # at the work directory, so test-results stays at the repository path visual-run.sh prints.
           path: |
             packages/dispatch/e2e/test-results
             packages/dispatch/e2e/__screenshots__
@@ -518,8 +428,6 @@ jobs:
         run: .github/scripts/install-frozen-bun.sh 90
       - name: Download every leg's blob report
         id: download-blobs
-        # No merge-multiple: two attempts of one leg hold the same paths, and merged, one would
-        # overwrite the other in no fixed order.
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           pattern: ${{ inputs.job }}-blob-*

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -95,14 +96,11 @@ type AgentPublisher interface {
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
 
-// CIRecords is delivery.CIRecords, the read of the listener's CI record bucket that
-// Deps.CIRecords and DepsInput.CIRecords hold, named in this package for package routes, which
-// builds DepsInput: routes names the type here, and imports neither delivery nor cistore.
-type CIRecords = delivery.CIRecords
-
 // WriteDestinationResolver reads destinations for stored events without publishing them.
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
+
+type CIRecords = delivery.CIRecords
 
 // Deps are the API's application dependencies.
 type Deps struct {
@@ -250,10 +248,13 @@ type Deps struct {
 	OutageIssueProjects []string
 	// ProjectRepositoryReaders are the verified service-account tokens that may read
 	// GET /api/v2/access/projects/{key}/repositories, each a subject bound to its issuer
-	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; readsProjectRepositories). Empty refuses
+	// (cmd/dispatch: DISPATCH_PROJECT_REPOSITORY_READERS; listsServiceAccount). Empty refuses
 	// every caller.
 	ProjectRepositoryReaders []ServiceSubject
-	ExclusionRosterReaders   map[string]string
+	// SessionMoveConsumers are the service accounts that may consume or record a session move
+	// assignment, each a subject bound to its issuer. Empty refuses every caller.
+	SessionMoveConsumers   []ServiceSubject
+	ExclusionRosterReaders map[string]string
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
 	// of searchStatementBound (cmd/dispatch: DISPATCH_SEARCH_HEDGE_AFTER; runHedgedMeaningSearch).
@@ -380,16 +381,21 @@ type Deps struct {
 	// row), so a test that changes the listener's sessions sees the change at its next read. A
 	// deployment leaves it false.
 	ListenerRosterUncached bool
-	// CIRecords is the read interface of the listener's CI record bucket the check states settler
-	// reads each head's CI from (checkStatesCIAt): a cistore.Reader opened WithSettlerLookup, and
-	// nil where the process runs with no NATS, where each check CI proves reads unknown for
-	// read_failed. It writes nothing, and no other route reads it.
+	// CIEvidence reads Dispatch's CI record, which only the CI-lane intake writes, for the check
+	// states settler (checkStatesCIAt), the results routes and the merge bot gate (readCIRecordAt).
+	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test
+	// sets it to see or fail the reads.
+	CIEvidence cievents.Reader
+	StagedCI bool
+	// CIRecords reads the listener's CI bucket for the check states settler before the cutover and
+	// after rollback. It is nil where the process has no NATS, and is never written by the settler.
 	CIRecords delivery.CIRecords
-	// CheckStatesCurrentHeadExpiry is on in a process that runs no CI reconcile pass (NATS on and
-	// no GitHub App key), so no pass reads a current head again once its record expires: the
-	// settler then wakes itself when the record of a current head leaves the bucket, as it does for
-	// a former head (recordCIExpiry).
 	CheckStatesCurrentHeadExpiry bool
+	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
+	// server builds from DISPATCH_VERDICT_APP_ID and the merge window's approval check), which the
+	// results routes, the settler and the merge bot gate never count as CI evidence (ciSelect). The
+	// zero value still lists the merge window's own runs by name, and no verdict or approval run.
+	DispatchChecks cievents.DispatchChecks
 	// Metrics is the process's registry, which register adds the API's own gauges and counters
 	// to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
@@ -654,7 +660,9 @@ type DepsInput struct {
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
 	// Deps.ProjectRepositoryReaders.
 	ProjectRepositoryReaders []ServiceSubject
-	ExclusionRosterReaders   map[string]string
+	// SessionMoveConsumers is DISPATCH_SESSION_MOVE_CONSUMERS. See Deps.SessionMoveConsumers.
+	SessionMoveConsumers   []ServiceSubject
+	ExclusionRosterReaders map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
@@ -694,10 +702,14 @@ type DepsInput struct {
 	// ListenerRosterUncached is for end-to-end test processes only; see
 	// Deps.ListenerRosterUncached.
 	ListenerRosterUncached bool
+	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
+	CIEvidence cievents.Reader
+	StagedCI bool
 	// CIRecords is the settler's reader of the listener's CI record; see Deps.CIRecords.
 	CIRecords delivery.CIRecords
-	// CheckStatesCurrentHeadExpiry; see Deps.CheckStatesCurrentHeadExpiry.
 	CheckStatesCurrentHeadExpiry bool
+	// DispatchChecks is the check runs Dispatch writes itself; see Deps.DispatchChecks.
+	DispatchChecks cievents.DispatchChecks
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
 	// AnswersLatency times the answers reads for the keyword fill's pause; see
@@ -848,6 +860,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		IssueCreateScope:         input.IssueCreateScope,
 		OutageIssueProjects:      input.OutageIssueProjects,
 		ProjectRepositoryReaders: input.ProjectRepositoryReaders,
+		SessionMoveConsumers:     input.SessionMoveConsumers,
 		ExclusionRosterReaders:   input.ExclusionRosterReaders,
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
@@ -865,7 +878,11 @@ func NewDeps(input DepsInput) (Deps, error) {
 		HorizonStallAfter:        input.HorizonStallAfter,
 		HorizonWarnEvery:         input.HorizonWarnEvery,
 		ListenerRosterUncached:   input.ListenerRosterUncached,
+		CIEvidence:               input.CIEvidence,
+		StagedCI:                 input.StagedCI,
 		CIRecords:                input.CIRecords,
+		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
+		DispatchChecks:           input.DispatchChecks,
 		Metrics:                  input.Metrics,
 		AnswersLatency:           input.AnswersLatency,
 		DashboardEntry:           input.DashboardEntry,
@@ -876,13 +893,20 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ParentStatusRule:         input.ParentStatusRule,
 		Telemetry:                input.Telemetry,
 		Logger:                   input.Logger,
-
-		CheckStatesCurrentHeadExpiry: input.CheckStatesCurrentHeadExpiry,
 	}
 	if input.Store != nil {
 		deps.MergeBot = mergebotstore.New(input.Store.Pool)
 	}
 	return deps, nil
+}
+
+// ciEvidence is the reader of Dispatch's CI record (Deps.CIEvidence): the one deps holds, else the
+// record in deps' database.
+func (d Deps) ciEvidence() cievents.Reader {
+	if d.CIEvidence != nil || d.Store == nil {
+		return d.CIEvidence
+	}
+	return cievents.StoreReader{Queryer: d.Store.Pool}
 }
 
 // RefuseMixedGitHubCredentials keeps the results-only token out of the App client's jobs.
@@ -1390,6 +1414,10 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		s.settleNotices = newSettleNotices()
 		deps.Notices.Handle(model.DeliverySettledChannel, s.settleNotices.settled)
 		deps.Notices.OnConnected(s.settleNotices.connected)
+		invalidate := func(string) { s.socketAccess.Invalidate() }
+		deps.Notices.Handle(store.AccessChangedChannel, invalidate)
+		deps.Notices.Handle(events.SessionAccessChannel, invalidate)
+		deps.Notices.OnConnected(s.socketAccess.Invalidate)
 	}
 	// A test process's hold or rollback of every delivery write (Deps.BeforeDeliveryCommit) is
 	// the server's own seam, with the write's transaction dropped: the setting that sets it names
@@ -1710,6 +1738,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// no key. It is inside the limited-token gate, which resolves the caller first, so the cut a
 	// read-only token carries is known before as_of is read (asOfGate).
 	handler = s.asOfGate(route, handler)
+	// A limited member cannot use any query, scope or target check of a settings write.
+	if route.Sight == sightProjectSettings {
+		handler = s.holdOpenViewer("limited members cannot change project settings", handler)
+	}
 	// Outside the scope gate and every layer inside it, so that, on routes without
 	// CallerIntrospection, a read-only token on a row outside the read class, or one that carries
 	// a cut on a read of kind asOfNoHistory, a results token on a row the results list does not
@@ -1781,7 +1813,7 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // (awaitLiveUpgrade, serveLiveSocket), so no check joins and cancels the read the upgrade waits on.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	admitted := s.seedBrokerSocketKept(s.refuseLimitedToken(liveSocketRoute, apiRoute{},
-		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.requestViewerOf, s.writeAuthenticationError,
+		trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewerOf, s.writeAuthenticationError,
 			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger)
@@ -2384,15 +2416,10 @@ var (
 // an operator the token was verified and refused rather than simply unknown. A
 // token the verifier could not judge because its issuer has not been discovered
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
-// reads its token as refused. While DISPATCH_PROJECT_REPOSITORY_READERS or
-// DISPATCH_ACCESS_ACCOUNTS names any entry, a verified token resolves only as a listed subject of
-// its own issuer on the project repositories route, or as an entry of its own issuer that
-// DISPATCH_ACCESS_ACCOUNTS names on the access answers, and is otherwise the 401 UNAUTHORIZED of a
-// bearer Dispatch does not know (servesServiceToken, errServiceTokenOffItsRoute): no other
-// workload of a trusted cluster is an unscoped caller, a service account of a listed name in
-// another trusted cluster among them, and the broker's own credential reads nothing else. The
-// access-log line still names its subject, with its issuer's name where DISPATCH_OIDC_ISSUER names
-// its issuers (serviceCaller).
+// reads its token as refused. While any service-account list has an entry, a verified token
+// is accepted only on that list's routes (serviceSubjectLists). Dispatch records the actor's
+// subject alone, so a named issuer's token must match a listed issuer and subject even when the
+// lists are empty: two trusted clusters can run accounts of one name.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, err := s.deps.OIDC.Verify(r.Context(), token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
@@ -2791,6 +2818,13 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 	// closure holds no apiRoute (routeHandler), with read, refusesACut and noPastAnswer; a request
 	// it does not refuse answers the zero code.
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
+		if isDispatchJudge(r) && !servesDispatchJudge(r, name) {
+			return apicode.Unauthorized, "invalid bearer token", true
+		}
+		if legionPublisherRequest(r) && (readOnlyCredential(r.Context()) == nil ||
+			r.Method != http.MethodGet || r.URL.EscapedPath() != "/api/v2/merge-bot/staging") {
+			return apicode.ReadOnlyToken, legionPublisherReadRefusal, true
+		}
 		if introspection {
 			return
 		}
@@ -2833,6 +2867,15 @@ func (s *server) refuseLimitedToken(name string, route apiRoute, next http.Handl
 		next(w, r)
 	}
 }
+
+// The broker verifies the service name before this gate. A session name or an
+// HTTP header cannot give a caller the Legion publisher's permission.
+func legionPublisherRequest(r *http.Request) bool {
+	caller, _ := r.Context().Value(resolvedCallerKey{}).(resolvedCaller)
+	return caller.err == nil && caller.actor.Service != nil && *caller.actor.Service == "legion-full-suite-publisher"
+}
+
+const legionPublisherReadRefusal = "this credential reads only Legion merge-bot staging records"
 
 // signInApproveRequest reports whether the resolved caller holds a confirmed box sign-in token.
 func signInApproveRequest(r *http.Request) bool {

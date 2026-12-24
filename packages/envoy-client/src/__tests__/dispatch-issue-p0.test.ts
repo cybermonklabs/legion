@@ -137,6 +137,7 @@ function flagLines(help: string, flag: string): string[] {
 }
 
 describe("a priority of 0 needs the p0 scope", () => {
+  // If this test fails because it is brittle, delete it.
   test("a P0 write refused for want of p0 prints the code and the scope, and exits 1", async () => {
     for (const [argv, sent] of [
       [
@@ -175,6 +176,7 @@ describe("a priority of 0 needs the p0 scope", () => {
 });
 
 describe("a move, a clear or a new child that makes work P0 needs the p0 scope", () => {
+  // If this test fails because it is brittle, delete it.
   test("a move, a clear and a new child refused for want of p0 print the code and the scope, and exit 1", async () => {
     for (const [argv, sent, words] of [
       [

@@ -176,7 +176,7 @@ if [ -z "$omp" ]; then
 fi
 echo "omp      $omp ($("$omp" --version 2>&1))"
 
-image=ghcr.io/cybermonklabs/legion/ci@sha256:94311be7a0a147d2b358b40137c27ff7b1f0307fbb74c78c6b91e091c6549c3d
+image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
 pg="${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 docker run --detach --name "$pg" --shm-size=1g -e POSTGRES_PASSWORD=ci -p 127.0.0.1::5432 "$image" \
   postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 \

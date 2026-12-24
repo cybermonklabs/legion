@@ -28,10 +28,6 @@ require() {
   done
 }
 
-# Every run of this repository that builds or tests uses the cache, with one credential: the one R2
-# key reads and writes the R2 bucket, so no list of refs is kept here. A fork's run gets no secret,
-# and runs uncached. The cache needs all four R2 settings, and no other bucket stands in for R2:
-# R2 bills nothing for the bytes a runner downloads.
 decide() {
   require GITHUB_OUTPUT REPOSITORY
   case "${BUILDS:-}" in
@@ -205,11 +201,6 @@ start() {
   # 8.9.0's default so that an upgrade that changes the default does not move the bound). Bazel's
   # default of 100 connections lets a command hold 10,000, and its input prefetcher
   # (AbstractActionInputPrefetcher.prefetchFiles) asks for every input a local action lacks at once.
-  # bazel-remote keeps buffers for each blob read in flight (server.(*grpcServer).Read: a read buffer
-  # of up to 2 MiB, gRPC's send buffer and a zstd decoder), which held most of its heap in the profiles
-  # of the arm64 probe runs; a local load of 2,000 reads in flight of 1.5 MB blobs took it to about
-  # 8 GiB, and 100 reads to 1.1 to 1.2 GiB. On 2026-12-17 it peaked at 7.1 to 10.0 GiB on five arm64
-  # legs that swapped and lost their runner.
   # A call's --remote_timeout starts once it holds a slot (GrpcCacheClient makes its stubs inside
   # withChannelFuture), so a call that waits for a slot does not time out on the wait.
   {

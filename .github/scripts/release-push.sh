@@ -295,15 +295,6 @@
 #            merged), or of the commit the branch pins while the branch's head
 #            is that later release's own pin commit (a re-run after a later
 #            release moved the branch). Any other head is replaced.
-# pin-commit: print the commit push-pin pushes for the release <tag> names,
-#            written as push-pin writes it (pin_commit_for): its author is
-#            github-actions[bot], both its dates the release commit's, and its
-#            message names the release, with a type that bumps no version. It
-#            needs no key and no GITHUB_SHA, and pushes nothing, so whoever opens
-#            or updates the release-pin pull request compares the branch's head
-#            with the pin commit for the newest legion-envoy release tag. A tag this
-#            clone lacks, and a file with no single PREVIOUS_RELEASE_COMMIT line,
-#            are each an ::error::.
 # check-built: check <tar>, a build of the Claude Envoy plugin, for what
 #            extract-built and the plugin's release accept, holding no
 #            credential and writing nothing.
@@ -1072,9 +1063,6 @@ run_commit_sha() {
   printf '%s\n' "$sha"
 }
 
-# The branch push-pin moves to each release: one branch, so no release leaves a branch nobody
-# merges, and INFRA's controller opens or updates the one pull request from it (INFRA-7803's spec,
-# "Who moves the pins").
 readonly pin_branch=release-pin
 readonly pins_file=packages/envoy/scripts/dispatch-build-pins.txt
 readonly pin_tag_prefix=legion-envoy-v

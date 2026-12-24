@@ -1,9 +1,4 @@
 #!/usr/bin/env bash
-# cache-superseded.sh <mode> [<family>]: deletes the Actions cache entries a newer save superseded,
-# keeping the one it names: a fill of .github/workflows/ci-caches.yaml,
-# or codeql.yaml's save of the Go module cache. The fills' *-superseded jobs and codeql.yaml's
-# gomod-superseded run it, each in a job of its own so the token that may delete caches is in no
-# job that builds or analyses code.
 #
 #   commit <family>        refill-superseded and bazel-superseded: KEEP is the key a fill saved,
 #                          the readers' key followed by `-$SHA`. Deletes every entry of REF created

@@ -1,11 +1,4 @@
 #!/usr/bin/env bash
-# release.yaml's version step for the Go `legion` reads only the paths $LEGION_VERSION_ARGS names
-# after its `--`: a commit that changes none of them releases no `legion`, and its release archive
-# and the tmux daemon's binary keep the code before it. Those paths are written by hand, and a
-# package the binary comes to link through packages/daemon's `replace` on
-# ../envoy is one a hand forgets: packages/envoy/programfile, the writer of every program file the
-# daemon runs, was linked for a whole pull request before anyone saw it missing.
-#
 # So this check holds the list to what the release builds legion from. It asks each question a
 # program answers for the release of that program, and holds the one rule no program answers:
 # how GitHub Actions runs the step that reads the list.

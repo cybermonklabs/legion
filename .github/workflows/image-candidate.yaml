@@ -22,9 +22,6 @@ jobs:
     name: listener candidate (${{ matrix.image }})
     # The run's name is its run-name where the workflow sets one, so the file's path names the
     # workflow instead: a keyed dispatch of Release Envoy Listener is titled with its request id.
-    # Rule 9 of .github/scripts/check-release-credentials.sh holds the three terms below that
-    # admit only another branch's dispatched run of this repository, and the absence of a
-    # checkout: with a checkout, the read run's own code would run where packages: write is.
     if: >-
       github.event.workflow_run.path == '.github/workflows/release-envoy-listener.yaml' &&
       github.event.workflow_run.conclusion == 'success' &&
@@ -97,7 +94,6 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       # Each leg's archive is pushed by the digest of its one manifest, read back and hashed, and
       # the index of the legs takes the run's head commit as its tag.
-      # Older branches may produce no loadtest or intake receiver archive; those rows may skip.
       - name: Push the candidate
         if: steps.archives.outputs.absent != 'true'
         run: |

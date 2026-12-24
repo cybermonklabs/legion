@@ -7,7 +7,7 @@
 #   selection.json         the run's manifest, which targets writes after every check and the
 #                          partition: run_id, run_attempt, head_sha, route, complete: true, and
 #                          legs.<job>.<leg> for every leg of every test job, each {labels: [...],
-#                          bun_checkout, playwright, dispatch_host, docs_chromium, machine_watch,
+#                          bun_checkout, playwright, dispatch_host, machine_watch,
 #                          dispatch_build_cache, docker, env_inherit: [...], daily: [...],
 #                          daily_withheld: {...}, step_minutes}; env_inherit is every variable a
 #                          test of the part, or a rule its data reaches, declares in its
@@ -29,10 +29,6 @@
 # SHA-256 it keeps in leg/runtime.bazelrc.sha256; and, where prepare builds them, natsd,
 # fixturebuckets and the listener in $RUNNER_TEMP/envoy-stack-bin. It runs from the checkout's root, whatever directory it
 # is called from.
-#
-# The job's steps call the subcommands in this order (the job conditions of ci.yaml read the event,
-# the targets result and the gate's tests output; the step conditions read what restores writes,
-# and the script decides the rest):
 #
 #   restores  Validates the manifest and reads the part, after its download and before any
 #             restore, and appends to $GITHUB_OUTPUT: empty=true where the part holds no label, a
@@ -149,7 +145,7 @@
 #             (a failed build is a warning that leaves no leg/test2json, and the evidence step
 #             then fails by name); and, in a test-x86_64 or test-browser leg,
 #             dispatch-e2e-prepare.sh over the leg's entry in the manifest, which makes only the
-#             browser preparations its playwright, dispatch_host and docs_chromium facts name,
+#             browser preparations its playwright and dispatch_host facts name,
 #             never reading a label, and uses the node_modules already there.
 #   service   Writes $RUNNER_TEMP/runtime.bazelrc once, after the leg's services started, as
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
@@ -534,10 +530,7 @@ cmd_prepare() {
   # The targets whose stamp's status command runs scripts/daemon-contract-order.sh, which refuses
   # a shallow clone and reads main's first-parent line from origin/main: those that link the
   # daemon API's contract order (x_defs naming STABLE_DAEMON_CONTRACT_ORDER), a test of the part
-  # or the inner test a wrapper holds in its data. The worker image's target reads that history
-  # too, for the build's LEGION_CONTRACT_ORDER (packages/daemon/worker-image.sh), and needs no
-  # stamp. The leg's step "Fetch HEAD's and main's history, without their files" put the history
-  # both read in the checkout before any of this, so nothing is fetched here.
+  # or the inner test a wrapper holds in its data.
   local stamped
   stamped=$(query_part "the part's targets that link the contract order" \
     "attr(x_defs, \"\\bSTABLE_DAEMON_CONTRACT_ORDER\\b\", deps($(part_set), 1))")
@@ -624,14 +617,14 @@ inheritors() {
 # tests and their direct Go inputs; a failed query fails the leg.
 go_tests() {
   local file="$RUNNER_TEMP/ci-leg-part.query" rules
-  printf '%s\n' "let p = $(part_set) in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test rule\$\", labels(data, \$p)))" > "$file"
+  printf '%s\n' "let p = $(part_set) in kind(\"(go|sh|service|timed_service)_test rule\", \$p) + attr(tags, \"\\bci-inner\\b\", kind(\"^go_test(_binary)? rule\$\", labels(data, \$p)))" > "$file"
   rules=$(bazel query --query_file="$file" --output=streamed_jsonproto --noproto:rule_inputs_and_outputs \
     --noproto:locations --proto:output_rule_attrs=data,tags) || fail "the query of the part's Go tests failed"
   jq -rn '
     def listed($name): [.attribute[]? | select(.name == $name) | .stringListValue[]?];
     def inner: listed("tags") | any(.[]; . == "ci-inner");
     [inputs | select(.type == "RULE") | .rule] as $rules
-    | [$rules[] | select(.ruleClass == "go_test" and inner) | .name] as $inners
+  | [$rules[] | select((.ruleClass == "go_test" or .ruleClass == "go_test_binary") and inner) | .name] as $inners
     | $rules[] | select(inner | not)
     | select(.ruleClass == "go_test" or any(listed("data")[]; . as $item | any($inners[]; . == $item)))
     | .name' <<<"$rules"
@@ -1389,7 +1382,7 @@ fast_only() {
 
 # What CI restores or installs at a path a test reads from a variable rather than from PATH.
 # <restores output>=<the variable its tests declare in env_inherit>.
-VARIABLE_RESTORES=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN worker-tar-cache=LEGION_WORKER_TAR_CACHE)
+VARIABLE_RESTORES=(uv=LEGION_TEST_UV docker-plugin=ENVOY_INFRA_DOCKER_PLUGIN)
 
 cmd_restores() {
   local empty=false whole=false infra=false darwin_vet=false label pair output variable wanted name restores=()
@@ -1398,12 +1391,9 @@ cmd_restores() {
   [ "${#labels[@]}" -gt 0 ] || [ "$docker" = true ] || empty=true
   # A leg that runs its fast tests alone (fast_only) restores no host Go cache and starts no buildx
   # builder. Every test that runs the job's host go over its module cache is external: it runs in
-  # the checkout (no-sandbox, not cacheable) or fetches modules (requires-network). The fast tests
-  # that run the host go over the job's build cache (go_build_tags_test, go_name_lists_test and
-  # part of check_go_work_sum_test) find it empty and compile more, with the same result: Go keys
-  # each entry by its inputs, and no test key holds the cache's content. Every image the builder
-  # builds is a long or eternal test (worker_image, smoke_image, heldport_image,
-  # merge_window_image, intake_receiver_image_amd64) or prepare's build for a reader of the
+  # the checkout (no-sandbox, not cacheable) or fetches modules (requires-network).
+  # Every image the builder builds is a long or eternal test (worker_image, smoke_image,
+  # heldport_image, merge_window_image, intake_receiver_image_amd64) or prepare's build for a reader of the
   # listener image, which targets.py leaves out of a pull request.
   if [ "${#labels[@]}" -gt 0 ] && ! fast_only; then
     whole=true

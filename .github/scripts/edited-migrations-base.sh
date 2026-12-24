@@ -8,28 +8,11 @@
 # developer's whole clone holds it too. A shallow repository is refused (exit 2): its history ends
 # at a cut, so a merge base or an ancestry read in it could be wrong, and a fetch here would make a
 # developer's whole clone shallow or hide a job that skipped the history step.
-# The `targets` job of .github/workflows/ci.yaml runs it, on every route, and writes what it prints
-# to base.txt: .github/scripts/ci-targets/impacted.sh hands it to bazel-diff as the base it compares
-# the head with, and the test legs give it to the tests that read history as LEGION_BASE_SHA
-# (.github/scripts/with-legion-base.sh). Each test leg checks in
-# `ci-leg.sh validate` that its own checkout holds that commit as an ancestor of HEAD. The pr-title
-# job runs it for the quality report's base. On a merge group, .github/scripts/merge-group-entries.sh
-# runs it to list the pull requests from the base to the group's head for find-pr-payload.sh,
-# through which the pr-title job checks each one's text. The clone gate
-# (//packages/dispatch:check_clones, which runs packages/dispatch/web/scripts/clone-gate.ts) reads
-# the base's clone baseline.
 #
 # The base is the commit the run's tree lands onto:
 #   * a pull request, a scheduled run, or any other event than those below: the first parent of
 #     the commit the run checked out. That is the base of a pull request's merge commit, and of
 #     main's tip on a scheduled run, which checks the tip's own change.
-#   * a merge group: the merge base of HEAD with main, the commit of main's first-parent line
-#     under the group. The queue builds each group on the head of the group ahead of it, so the
-#     first parent would check the group's own entry alone; from main a group checks every entry
-#     ahead of it too, so a group that passes has checked every entry it lands. With the queue's
-#     `HEADGREEN` grouping, the queue merges the entries ahead of a passing group whose own groups
-#     failed, and this is what makes that safe. Once the group ahead has
-#     merged, main's tip is that group's head, and that is the base.
 #   * a push of the merge bot's refs/heads/automation/merge-bot/ branch (a staging), or of its
 #     refs/heads/automation/merge-bot-run/ branch (a staging its runner tests): the merge base of
 #     HEAD with main, as for a merge_group event. A staging is built on main or on the staged
@@ -46,8 +29,9 @@
 #   For either merge base, two histories that share no commit exit 2, and so does a git merge-base
 #   that fails rather than answers.
 #   * a run outside GitHub Actions (GITHUB_ACTIONS is not true) that names no event: no base.
-#     The script prints the no-base fact CI_COMPARISON_KIND=none in place of a sha; this is the
-#     one place that writes it, and ci-leg.sh exports it in place of LEGION_BASE_SHA. The checks
+#     The script prints the no-base fact CI_COMPARISON_KIND=none in place of a sha, and ci-leg.sh
+#     exports it in place of LEGION_BASE_SHA. The off-box Go Job sets the same fact for its
+#     migration fixture build when the tested commit is already on main. The checks
 #     that compare a change with its base (check-daemon-api-contract.sh, dispatch-modules-mode.sh,
 #     clone-gate.ts, pmdoc/gen's differential.sh and edited-migrations) then run their head-only
 #     rules. A run with a base writes no CI_COMPARISON_KIND, and a run of ci.yaml, which always

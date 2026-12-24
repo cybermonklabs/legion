@@ -147,7 +147,6 @@ jobs:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # The hosted runner is discarded after the job, so tearing down its builder wastes time.
           cleanup: false
           # Disable staging GitHub's event payload in the BuildKit provenance predicate.
           driver-opts: |

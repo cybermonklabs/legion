@@ -39,6 +39,7 @@ go_library(
 
 go_test(
     name = "prompts_test",
+    size = "small",
     srcs = [
         "composition_test.go",
         "profile_test.go",
@@ -50,7 +51,6 @@ go_test(
         "roles/mechanics/interactive.md",  # keep
         "//packages/pi-legion:tree",  # keep
     ],
-    deadline = 900,  # keep
     embed = [":prompts"],
     tags = ["x86_64"],
     deps = [
@@ -59,7 +59,6 @@ go_test(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
 # keep
 filegroup(
     name = "files_all_any_md",
@@ -69,8 +68,6 @@ filegroup(
     ],
 )
 
-# Every prompt, for the plugins' suites that resolve the skill:// links the prompts use
-# (the skills' guards of pi-envoy and pi-legion).
 # keep
 filegroup(
     name = "markdown",

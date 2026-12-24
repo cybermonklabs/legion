@@ -32,9 +32,6 @@ if [ "${#labels[@]}" -eq 0 ]; then
   echo "::error::tests($suite) names no test target, so leg $leg of the full lane would run nothing" >&2
   exit 1
 fi
-# LC_ALL and LANG pass the image's C.UTF-8 through, which Bazel's test environment drops: under
-# the C locale Chromium cannot make a file name of a download named outside ASCII, and saves it
-# as `download`.
 bazel test --config=ci \
   --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH \
   --test_env=LC_ALL --test_env=LANG --nozip_undeclared_test_outputs \

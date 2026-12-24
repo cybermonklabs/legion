@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -22,14 +23,8 @@ const (
 	effectGitHubAuthority = "github_authority"
 )
 
-// AppliedDeliveriesKept is how long a delivery's effects stay recorded: more than twice the three
-// days of deliveries the redelivery sweep asks GitHub for (redeliver/index.go keeps 72 hours).
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
 
-// PullRequestEventsArrive reports whether the delivery intake applied a GitHub pull_request
-// delivery's head (applied_deliveries, effect pull_request_head) within the last
-// CommitPullHeldMost, by the database's clock. Only the intake records an applied delivery, so
-// Dispatch's own read-throughs cannot make the evidence.
 func PullRequestEventsArrive(ctx context.Context, q store.Queryer) (bool, error) {
 	var arrive bool
 	if err := q.QueryRow(ctx, `
@@ -90,6 +85,10 @@ func appliedOnce(ctx context.Context, pool *store.Pool, effect string, write fun
 	if deliveryIDOf(ctx) == "" {
 		return write(pool)
 	}
+	return appliedInTx(ctx, pool, effect, write)
+}
+
+func appliedInTx(ctx context.Context, pool *store.Pool, effect string, write func(q dbWriter) error) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -105,12 +104,22 @@ func appliedOnce(ctx context.Context, pool *store.Pool, effect string, write fun
 	return tx.Commit(ctx)
 }
 
-// PruneAppliedDeliveries deletes the records of the effects applied before before, and answers how
-// many it deleted.
 func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.Time) (int64, error) {
-	tag, err := pool.Exec(ctx, `delete from applied_deliveries where applied_at < $1`, before)
-	if err != nil {
-		return 0, err
-	}
-	return tag.RowsAffected(), nil
+	receiptBefore := before.Add(AppliedDeliveriesKept - contracts.GitHubCIReceiptTTL)
+	var pruned int64
+	err := pool.QueryRow(ctx, `with removed as (
+			delete from applied_deliveries where applied_at < $1 returning delivery_id, effect
+		), preserve as (
+			update ci_receipt_debts d set answered_through = d.raw_seq from removed a
+			where d.received_at >= $2 and d.answered_through < d.raw_seq
+				and d.delivery_guid = a.delivery_id and a.effect = 'ci_' || d.kind
+				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect)
+		), discard as (
+			delete from ci_receipt_debts d where d.received_at < $2 and not exists (
+				select 1 from ci_receipt_uncovered u where
+					(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
+					(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid))
+		)
+		select count(*) from removed`, before, receiptBefore).Scan(&pruned)
+	return pruned, err
 }

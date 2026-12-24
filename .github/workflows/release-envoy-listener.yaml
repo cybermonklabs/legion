@@ -46,12 +46,9 @@ env:
     .github/go-release-targets.json .github/agent-secrets-client-targets.json
 
 
-  # `|` falls through to direct after any proxy error, where `,` does so only after a 404 or 410;
-  # go.sum still checks the bytes the second source sends.
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  # An `if:` compares strings ignoring case, so main is this exact shell test, not github.ref.
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

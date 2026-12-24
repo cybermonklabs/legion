@@ -241,14 +241,6 @@ for point in ${drops[@]+"${drops[@]}"}; do
     die "-drop $point: no hook of nats-server $server reports \"$point\"; its points are $(paste -sd ' ' <<<"$points")"
 done
 
-# The source's tree ($source_module: the replacement module, or nats-server at the version),
-# read where the module cache extracted it: `go list -m -json` names that
-# directory and fetches nothing. `go mod download` fetches the module's zip whenever the cache holds
-# none (cmd/go/internal/modcmd/download.go calls DownloadZip), and the CI caches are saved without
-# their zips, so it would fetch
-# the zip on every run. It is the fallback, for a version no cache holds (-server 2.10.29, which
-# no build links). Both run from the work directory with no workspace,
-# so the module's own go.sum is not touched.
 source_dir="$(cd "$work" && GOWORK=off go list -m -json "$source_module" 2>/dev/null | jq -r '.Dir // empty')" ||
   source_dir=""
 if [ -z "$source_dir" ] || [ ! -d "$source_dir" ]; then
