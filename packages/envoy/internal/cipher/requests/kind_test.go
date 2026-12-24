@@ -292,8 +292,8 @@ func TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne(t *testing.T)
 			if err != nil || decision.GrantID == "" {
 				t.Fatalf("ApplyDecision(%s) = %+v, %v; want a grant", secretType, decision, err)
 			}
-			if release, err := machine.Values(t.Context(), decision.GrantID, enrollmentID, ReleaseCall{}); err == nil || release.Values != nil {
-				t.Fatalf("Values with no %s minter = %v, %v; want an error and nothing released", secretType, release.Values, err)
+			if release, err := machine.Values(t.Context(), decision.GrantID, enrollmentID, ReleaseCall{}); err == nil || release.Values != nil || release.Airlock != nil {
+				t.Fatalf("Values with no %s minter: values present=%t, airlock present=%t, error=%v; want an error and nothing released", secretType, release.Values != nil, release.Airlock != nil, err)
 			}
 			machine.Minters = map[string]TypeMinter{secretType: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 				return secrets.Minted{Value: minted}, nil

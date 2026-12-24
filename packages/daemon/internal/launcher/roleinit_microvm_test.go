@@ -53,6 +53,7 @@ type microVMAgentPlan struct {
 	IgnoreTerm  bool
 	NotDumpable bool
 	Run         string
+	Files       []string
 	Deadline    time.Time
 }
 
@@ -409,6 +410,8 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 		return s.dumpable()
 	case "admin":
 		return s.admin()
+	case "store-token":
+		return s.storeToken()
 	}
 	return fmt.Errorf("no stage case %q", plan.Case)
 }
@@ -729,6 +732,8 @@ func TestMicroVMRoleAgentHelper(t *testing.T) {
 		err = standAsAgentOfItsCommand(t, plan, say)
 	case "admin":
 		err = reachVWSSockets(plan, say)
+	case "store-token":
+		readStoreToken(plan, say)
 	default:
 		err = fmt.Errorf("no agent case %q", plan.Case)
 	}

@@ -138,7 +138,7 @@ var Allowed = []Exception{
 // (internal/dispatch/api/keyed_write_guard_test.go) holds it to the migrations.
 var WritingSQLFunctions = []string{
 	"artifact_deletions_question_revisions", "artifact_reviews_event_seq",
-	"artifact_versions_document_search", "artifact_versions_issues_search",
+	"artifact_versions_document_search", "artifact_versions_file_text", "artifact_versions_issues_search",
 	"artifact_versions_question_revisions", "artifacts_question_revisions", "asks_question_revisions",
 	"asks_search_term_queue", "attribution_database_refusal", "block_grammar_owe", "check_states_owe",
 	"check_states_owe_check_block", "check_states_owe_commit", "check_states_owe_external_link",
@@ -152,7 +152,8 @@ var WritingSQLFunctions = []string{
 	"delivery_rank_advance_project", "delivery_rank_issue_revision", "delivery_rank_link_revision",
 	"delivery_rank_setting_revision", "delivery_rank_visibility_revision",
 	"delivery_run_jobs_changed", "delivery_runs_changed", "delivery_session_groups_changed",
-	"delivery_settings_changed", "document_block_versions_owe", "document_blocks_question_revisions",
+	"delivery_settings_changed", "document_block_versions_owe", "document_blocks_owe_asks_added",
+	"document_blocks_owe_asks_gone", "document_blocks_owe_asks_moved", "document_blocks_question_revisions",
 	"document_search_items_queue", "document_search_term_queue", "embeddings_enqueue",
 	"embeddings_enqueue_ask", "embeddings_enqueue_comment", "embeddings_enqueue_document",
 	"embeddings_enqueue_issue", "embeddings_enqueue_issue_spec", "embeddings_enqueue_message",
@@ -181,7 +182,7 @@ var WritingSQLFunctions = []string{
 	"refs_forms_owe", "refs_forms_owe_deleted", "refs_forms_owe_deleted_ask_block_refs",
 	"refs_forms_owe_deleted_block_refs", "refs_forms_owe_deleted_comment_block_refs",
 	"refs_forms_owe_deleted_message_block_refs", "refs_forms_owe_version", "refs_grammar_owe",
-	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_result_forms_relay",
+	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_one_source_relay", "refs_result_forms_relay",
 	"refs_store_forms_relay", "role_holders_mirror", "search_items_bm25_counts_write",
 	"search_items_queue_by_id", "sync_route_roster_session_projects", "task_progress_owe",
 	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
