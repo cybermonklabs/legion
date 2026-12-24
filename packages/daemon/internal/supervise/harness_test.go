@@ -235,6 +235,7 @@ type memStore struct {
 	holds          map[Hold]claim.Token
 	stopIn         string
 	stop           func()
+	stamped        []claim.Token
 }
 
 func (s *memStore) stopIfNamed(ctx context.Context, method string) error {
@@ -369,6 +370,16 @@ func (s *memStore) holdOf(h Hold) (claim.Token, bool) {
 }
 
 func sessionID(id string) Hold { return Hold{Kind: HoldSessionID, Name: id} }
+
+func (s *memStore) StampStop(_ context.Context, token claim.Token, _ int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["StampStop"]; err != nil {
+		return false, err
+	}
+	s.stamped = append(s.stamped, token)
+	return true, nil
+}
 
 func (s *memStore) NextRetirementMark(context.Context) (int64, error) {
 	s.mu.Lock()
