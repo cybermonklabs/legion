@@ -43,6 +43,19 @@ theorem appendPrefixEnd {rules : Rules} {cut length : Nat} (p : Prefix rules cut
   have shift : cut + length - cut = length := by omega
   simp only [appendPrefix, splice, ite_eq_right late, shift, and_self]
 
+theorem appendPrefixBefore {rules : Rules} {cut length : Nat} (p : Prefix rules cut) (q : Prefix rules length)
+    (states : q.state 0 = p.state cut) (mail : q.sender 0 = p.sender cut) :
+    (∀ n ≤ cut, (appendPrefix p q states mail).state n = p.state n ∧
+      (appendPrefix p q states mail).sender n = p.sender n) ∧
+    ∀ n < cut, (appendPrefix p q states mail).owner n = p.owner n ∧
+      (appendPrefix p q states mail).event n = p.event n ∧
+      (appendPrefix p q states mail).senderEvent n = p.senderEvent n := by
+  refine ⟨fun n early => ⟨spliceBefore early states, spliceBefore early mail⟩, ?_⟩
+  intro n early
+  simp only [appendPrefix, splice, ite_eq_left early, and_self]
+
+#print axioms appendPrefixBefore
+
 #print axioms appendPrefix
 #print axioms appendPrefixEnd
 

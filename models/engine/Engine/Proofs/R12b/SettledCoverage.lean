@@ -439,6 +439,50 @@ private theorem quietAtClock {s mail} (q : CutQuiet s mail) (n : Nat) : CutQuiet
     ledgerRunning := q.ledgerRunning, grantAnswered := q.grantAnswered, terminalAnswered := q.terminalAnswered,
     mailReceived := q.mailReceived, notOffered := q.notOffered, notExpired := q.notExpired }
 
+/-- A concrete, lawful clock run over a settled state has no non-clock
+service offers. Apply the same guard checks as the settled scheduler. -/
+theorem temporalAtSettledClock {s mail} {profile : Profile} (q : CutQuiet s mail)
+    (r : Runner profile.rules) (clockAt : ∀ n, r.state n = atClock s (s.fleet.now + n))
+    (mailAt : ∀ n, r.sender n = mail) (policyAt : ∀ n, r.policy n = profile.rules)
+    (release : ∀ n, ReleaseQuiet profile.rules (atClock s n))
+    (transport : ∀ n, RetryTrace.NoAutomaticRequest profile.rules (atClock s n)) :
+    Temporal r := by
+  apply temporalOfServices
+  · intro p selects need n recurring
+    obtain ⟨m, _, event, next, selected, offered, urgent⟩ := recurring n (Nat.le_refl _)
+    rw [clockAt, policyAt] at offered urgent
+    have automatic := transport (s.fleet.now + m)
+    exact (nativeQuiet (quietAtClock q _) (release _) automatic.1 automatic.2.1 need
+      (fun id t _ => automatic.2.2 id t) ⟨event, next, selected, offered, urgent⟩).elim
+  · intro selects need n recurring
+    obtain ⟨m, _, event, next, selected, offered, urgent⟩ := recurring n (Nat.le_refl _)
+    rw [clockAt] at selected
+    rw [clockAt, policyAt] at offered urgent
+    exact (scopedQuiet (quietAtClock q _) need ⟨event, next, selected, offered, urgent⟩).elim
+  · intro p action need n recurring
+    obtain ⟨m, _, next, offered, urgent⟩ := recurring n (Nat.le_refl _)
+    rw [clockAt, mailAt] at offered
+    rw [clockAt, policyAt] at urgent
+    exact (senderQuiet (quietAtClock q _) need ⟨next, offered, urgent⟩).elim
+  · intro d attempt n recurring
+    obtain ⟨m, _, offered⟩ := recurring n (Nat.le_refl _)
+    unfold DutyDeliveryEnabled at offered
+    rw [clockAt, policyAt] at offered
+    exact (dutyQuiet (quietAtClock q _) d attempt offered).elim
+  · intro n; rw [clockAt n, clockAt 0]; rfl
+  · intro n deadline
+    refine ⟨n + deadline, by omega, ?_⟩
+    rw [clockAt]
+    change deadline ≤ s.fleet.now + (n + deadline)
+    omega
+  · intro n episode active
+    rw [clockAt] at active
+    obtain ⟨last, ready⟩ := q.ready
+    change (fleet s).release = .active episode at active
+    cases ready.symm.trans active
+
+#print axioms temporalAtSettledClock
+
 private def schedule : Schedule Nat Unit where
   legal := fun n _ m => m = n + 1
   serves := fun id n _ m => id = 0 ∧ m = n + 1
