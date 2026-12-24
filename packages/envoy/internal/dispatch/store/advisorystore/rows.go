@@ -32,9 +32,9 @@ const (
 // occupy different key spaces, even where their bits are equal.
 type KeyPart struct {
 	Form      KeyForm
-	Number    int64          // Literal
-	Text      string         // HashLiteral, HashInput and ExtendedHashInput (literal or prefix)
-	Transform InputTransform // optional transform before hashing an entity
+	Number    int64
+	Text      string
+	Transform InputTransform
 }
 
 type KeyForm uint8
@@ -49,7 +49,7 @@ const (
 
 type InputTransform uint8
 
-const LowerBTrim InputTransform = 1 // PostgreSQL lower(btrim(input))
+const LowerBTrim InputTransform = 1
 
 // Key has one bigint part, or two int4 parts when Second is nonzero.
 type Key struct {
@@ -81,7 +81,7 @@ type Statement struct {
 type SQLMode struct {
 	Mode          Mode
 	Function      string
-	KeyCapturedAt string // empty for a key captured at the registry's original base
+	KeyCapturedAt string
 }
 
 // StatementCapture names the commit at which the key of a row's statements of one mode and scope
@@ -119,7 +119,7 @@ type Row struct {
 	Why               string
 	ChanceMeeting     string
 	ReachedBy         string
-	KeyCapturedAt     string // empty for keys captured at the registry's original base
+	KeyCapturedAt     string
 	Statements        []Statement
 	StatementCaptures []StatementCapture
 	SQLModes          []SQLMode
@@ -127,6 +127,8 @@ type Row struct {
 }
 
 const (
+	// OwnerLockNamespace, "OWNR" in ASCII, is the first of the owner lock's two keys:
+	// pg_advisory_xact_lock(OwnerLockNamespace, hashtext('<kind>:<key>')) (store.Owner.LockKey).
 	OwnerLockNamespace             int32 = 0x4F574E52
 	OwnerLockGateNamespace         int32 = 0x4F574E47
 	OwnerLockGateKey               int32 = 0
@@ -178,10 +180,7 @@ const (
 	deploymentIssueDependenciesSQL = `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`
-	issueRankSQL = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
-	// issueRanksTry tries the distinct issue rank keys of the projects $1 once each, in ascending
-	// numeric key order, and stops at the first it is not granted, which is its one row: the least
-	// project name that gives it and the key. No row means every key was granted.
+	issueRankSQL  = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
 	issueRanksTry = `with recursive keys as (
 		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
 			row_number() over (order by hashtext('issue-rank:' || p)::bigint) as n
@@ -237,16 +236,12 @@ const (
 	textTreePartitionSQL     = `select pg_advisory_xact_lock($1)`
 	textTreePartitionTry     = `select pg_try_advisory_lock($1)`
 	textTreePartitionUnlock  = `select pg_advisory_unlock($1)`
-	// pullRequestLinkReadKey is a pull request's link-read key, over the repository $1 and a
-	// relation pr(number) that the statement around it binds.
-	pullRequestLinkReadKey  = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
-	pullRequestLinkReadSQL  = `select pg_advisory_xact_lock(` + pullRequestLinkReadKey + `) from (values ($2::bigint)) pr(number)`
-	pullRequestLinkReadsSQL = `
+	pullRequestLinkReadKey   = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
+	pullRequestLinkReadSQL   = `select pg_advisory_xact_lock(` + pullRequestLinkReadKey + `) from (values ($2::bigint)) pr(number)`
+	pullRequestLinkReadsSQL  = `
 	select pg_advisory_xact_lock(key)
 	from (select distinct ` + pullRequestLinkReadKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
-	// pullRequestLinkReadPairsSQL is pullRequestLinkReadKey over pull requests of several
-	// repositories, the repository $1[i] beside the number $2[i].
 	pullRequestLinkReadPairsSQL = `
 	select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
@@ -274,15 +269,10 @@ const (
 	hnswFreezeWorkExclusive       = `select pg_advisory_lock($1, 0)`
 	hnswFreezeWorkUnlock          = `select pg_advisory_unlock($1, 0)`
 	backlinkCountsExpansionTry    = `select pg_try_advisory_xact_lock(hashtext('backlink_counts'), 0)`
-	// backlinkCountsMarkedAskTry and backlinkCountsAskToFillTry try an ask's backlink-count key in
-	// the where of a select over asks, each over the column its select names the ask by: the
-	// recount's marked asks m(target_id), and the fill's elements a of its array.
-	backlinkCountsMarkedAskTry = `pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(m.target_id))`
-	backlinkCountsAskToFillTry = `pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(a))`
+	backlinkCountsMarkedAskTry    = `pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(m.target_id))`
+	backlinkCountsAskToFillTry    = `pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(a))`
 )
 
-// The two storetest template locks take their class as $1, so a scheme of storetest's own rows
-// never meets the production scheme's keys.
 const (
 	storetestTemplateBuildSQL    = `select pg_advisory_lock(hashtext($1), 0)`
 	storetestTemplateBuildUnlock = `select pg_advisory_unlock(hashtext($1), 0)`
@@ -296,11 +286,8 @@ const (
 	chance64 = "Distinct entity values can share a 64-bit hashtextextended key by chance."
 )
 
-// ownerRow is the row of one owner kind's lock. The owner lock is one row for each owner kind
-// (owner-lock/issue, owner-lock/artifact, owner-lock/project), so each kind is a class of its own
-// and its timers carry its own label, while the three share the owner lock's statements
-// (OwnerLocks, ownerOf). Waiting callers pass one kind's keys per statement
-// (store.ownerLockKeyGroups); only tries take the keys of several kinds in one statement.
+// ownerRow is the row of one owner kind's lock: the owner lock is one row for each owner kind
+// (owner-lock/issue, owner-lock/artifact, owner-lock/project).
 func ownerRow(kind, guards string) Row {
 	return Row{
 		Name: "owner-lock/" + kind, Key: pair(literal(int64(OwnerLockNamespace)), hashInput(kind+":")),
@@ -316,7 +303,8 @@ var (
 	OwnerProject  = ownerRow("project", "A project's state, its event order and the reads that decide its writes.")
 	// No statement of this tree reaches OwnerLockGate: owner_lock and the protocol-0 refusals take
 	// no gate (migration 20261221082654_owner_lock_gate_retired), and the row stands only while
-	// owner_lock_fleet, which tries it, does.
+	// owner_lock_fleet, which tries it, does. Its two keys are OwnerLockGateNamespace, "OWNG" in
+	// ASCII, and OwnerLockGateKey.
 	OwnerLockGate = Row{
 		Name: "owner-lock-gate", Key: pair(literal(int64(OwnerLockGateNamespace)), literal(int64(OwnerLockGateKey))),
 		Modes: Tried, Scopes: Transaction, Extent: Deployment,
@@ -567,9 +555,7 @@ var (
 		Guards:        "A pull request's owed link read and its attribution against the write of its head: the head write, the park of owed link reads and the walk of stored merged pull requests (delivery.AttributePullRequests) each take it before they read the pull request's rows, so one commits before the other reads them.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "7481eb71",
-		// The head write takes one pull request's key; the park takes those of several in key order,
-		// and the walk those of several repositories in key order.
-		Statements: []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
+		Statements:    []Statement{{Exclusive, Transaction, pullRequestLinkReadSQL}, {Exclusive, Transaction, pullRequestLinkReadsSQL}, {Exclusive, Transaction, pullRequestLinkReadPairsSQL}},
 	}
 	MergeWindowPostBudget = Row{
 		Name: "merge-window-post-budget", Key: pair(literal(int64(MergeWindowPostBudgetNamespace)), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -755,7 +741,5 @@ var SQLFunctions = map[string][]*Row{
 // take an advisory lock, with the rows those takes are. Such a take runs once, as the migration
 // applies.
 var SQLMigrations = map[string][]*Row{
-	// It fills legion_current under the observations' lock, so an intake write waits for the
-	// fill rather than lock a row the fill holds in the other order.
 	"20261222194310_legion_current_changed_at_fill.up.sql": {&LegionObservations},
 }

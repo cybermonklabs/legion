@@ -1076,9 +1076,9 @@ func TestMigrateClearsThePgxStatementCacheItReset(t *testing.T) {
 	if err := store.migrate(ctx, set); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	// The runner sent the migration row's unlock in pgx's cache mode on each connection it held the
-	// key on, last before that connection's reset, so pgx held it in that connection's statement
-	// cache until the reset cleared it.
+	// The runner sent advisorystore.LockMigration's Unlock in pgx's cache mode on each connection
+	// it held the key on, last before that connection's reset, so pgx held it in that connection's
+	// statement cache until the reset cleared it.
 	var held []*pgxpool.Conn
 	for i := range poolSize {
 		conn, err := store.Pool.Acquire(ctx)

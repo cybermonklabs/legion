@@ -219,7 +219,7 @@ func (s *server) markInboxReadUnder(
 // An Agent thread has no issue or document owner to lock.
 //
 //  0. the advisory lock of the caller's marks
-//     (lockPersonMarks, marksBesideTheInbox);
+//     (lockPersonMarks, marksBesideTheInbox), before it reads the threads it marks;
 //  1. the owner of every thread it marks, in shared mode (store.LockOwnersShared), documents
 //     then issues, each statement taking its own in ascending lock-key order
 //     (lockInboxReadOwners);
@@ -300,8 +300,7 @@ func (s *server) markInboxReadUnder(
 //     locks first, in one call that takes each once, documents no issue owns before issues and
 //     then by hash within each kind (store.LockOwners, which store.LockOwnerRows and
 //     events.Broker.LockOwners call). The owner's row is taken later, in the write phase, where an
-//     event the writer appends takes it; while an earlier build, which serialises on the row, is
-//     in the fleet, the row is taken right after the advisory lock (store.LockOwners);
+//     event the writer appends takes it;
 //  2. a node's graph_nodes row is written before any projection row whose foreign key names it
 //     (document_blocks, block_refs and comments, migration 20261109022248), so the write that
 //     makes a node and the write that points at it never meet in the opposite order;

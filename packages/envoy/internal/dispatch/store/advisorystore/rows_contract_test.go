@@ -106,7 +106,6 @@ func TestAQueuedWaitingTakeScanFailureKeepsBatchResultOrder(t *testing.T) {
 			var answer int
 			err = results.QueryRow().Scan(&answer)
 			if mode == pgx.QueryExecModeCacheStatement {
-				// pgx's pipeline stops at failed rows, even for a client-side scan failure.
 				if !errors.Is(err, scanErr) {
 					t.Errorf("the pipeline's following read returned %v, want its first error %v", err, scanErr)
 				}
@@ -177,7 +176,6 @@ func TestATakeStopsItsRowsOnAnInternalDecodeFailure(t *testing.T) {
 			must(t, err)
 			t.Cleanup(rows.Close)
 			decodeErr := errors.New("the connection's codec refused the registry's value")
-			// Query has already read any clocks preceding the take; fail its own value.
 			failRowsCodec(t, conn, tc.oid, decodeErr)
 			if rows.Next() {
 				t.Error("Next returned true after the registry's own decode failed")
@@ -255,7 +253,6 @@ func TestAnUntracedTakeReadFailureEndsItsWait(t *testing.T) {
 			if !errors.Is(err, readErr) {
 				t.Fatalf("the read returned %v, want %v", err, readErr)
 			}
-			// The wait must already be observed, without another Next or an explicit Close.
 			r.counts(&BuildAnnounce, 1, 0)
 			rowsContractConnectionReady(t, conn)
 			rows.Close()

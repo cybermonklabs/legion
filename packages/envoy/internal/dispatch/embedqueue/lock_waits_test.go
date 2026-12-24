@@ -28,9 +28,7 @@ func TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		roleDefault, bound time.Duration
-		// endsAtItsBound is a case whose bound is shorter than the role's default, so the holder
-		// outlasts the bound.
-		endsAtItsBound bool
+		endsAtItsBound     bool
 	}{
 		{name: "a bound past the role's default outlasts it", roleDefault: storetest.LockWaitRoleDefault, bound: 5 * time.Second},
 		{name: "a bound short of the role's default ends the wait", roleDefault: 3 * time.Second, bound: 400 * time.Millisecond, endsAtItsBound: true},
@@ -72,8 +70,6 @@ func TestTheCoverageCountsLockWaitsUnderItsTransactionsOwnBound(t *testing.T) {
 				}
 				return
 			}
-			// A wait its own bound did not end waits for the holder, which lets the lock go only at
-			// the end of the test.
 			select {
 			case err = <-answered:
 			case <-time.After(2 * tc.roleDefault):

@@ -365,6 +365,8 @@ func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor m
 	return nil
 }
 
+// lockRecordedIssue takes the issue's owner lock in shared mode (store.LockOwnersShared) for a
+// write of a workflow run, a plan or an attestation.
 func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pgx.Tx, key string) (string, bool) {
 	if err := store.LockOwnersShared(r.Context(), tx, store.IssueOwner(key)); err != nil {
 		s.writeHandlerError(w, r, err)

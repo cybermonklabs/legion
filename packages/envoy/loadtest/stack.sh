@@ -107,7 +107,8 @@
 # and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
 # into stack.json (`stack.sh status` prints them); LOADTEST_METRICS_PORT and DISPATCH_METRICS_ADDR,
 # which named the retired metrics listener, set nothing and draw a warning
-# (warn_retired_metrics_variables); LOADTEST_PROXY_RTT (1ms);
+# (warn_retired_metrics_variables); a stack.json that records ports.metrics keeps that key, unused,
+# and draws a warning (warn_retired_metrics_port); LOADTEST_PROXY_RTT (1ms);
 # LOADTEST_PG_BINDIR selects a native PostgreSQL 18 bin directory (default /usr/lib/postgresql/18/bin).
 # setup records pg_bindir and postgres_version in stack.json. Later commands use that installation
 # with the override unset and refuse a conflicting override. It must supply the server, clients,

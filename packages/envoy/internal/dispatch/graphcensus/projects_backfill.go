@@ -783,7 +783,8 @@ func partiesRefused(parties []string) bool {
 }
 
 // lockObjectOwners takes the owner lock each row of ids stands under (objectKind.owners), each
-// once and in store.LockOwners order.
+// once, documents before issues and each kind by the hashtext of its lock keys
+// (store.LockOwnerRows, store.LockOwners).
 func lockObjectOwners(ctx context.Context, tx pgx.Tx, kind objectKind, ids []string) error {
 	rows, err := tx.Query(ctx, kind.owners, ids)
 	if err != nil {

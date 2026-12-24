@@ -1,7 +1,5 @@
 package advisorystore
 
-//ci:reads packages/envoy/internal/dispatch/store/advisorystore/README.md TestTheREADMEStatesThePublishedOrder reads the published lock order between its markers.
-
 import (
 	"os"
 	"strings"
@@ -37,7 +35,6 @@ func TestTheREADMEStatesThePublishedOrder(t *testing.T) {
 	}
 }
 
-// statedOrder reads the classes between the order markers of note.
 func statedOrder(note string) ([]string, error) {
 	_, rest, found := strings.Cut(note, orderStart)
 	if !found {

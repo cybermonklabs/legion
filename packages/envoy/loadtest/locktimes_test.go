@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// fixtureLocks keeps testdata/metrics_advisory_locks.txt, two scrapes of /metrics from a server
-// taken before and after two creates in one project that queued behind its rank lock for 2 s, as
-// in-window samples of the 5 s sampler, and answers the sampler.
 func fixtureLocks(t *testing.T) *sampler {
 	t.Helper()
 	text, err := os.ReadFile("testdata/metrics_advisory_locks.txt")
@@ -55,7 +52,6 @@ func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 	if _, booted := s.locks.first[`envoy_dispatch_advisory_lock_wait_seconds_count{lock="migration"}`]; !booted {
 		t.Fatal("the fixture's first scrape holds no migration lock series; the case of a lock that did not move reads nothing")
 	}
-	// The samples, which samples.json writes, keep no lock series.
 	for i, sm := range s.all() {
 		for key := range sm.Metrics {
 			if strings.HasPrefix(key, advisoryLockPrefix) {
@@ -92,7 +88,6 @@ func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 	}
 	checkRowWidths(t, md)
 
-	// One scrape gives no delta, so no reading.
 	if one := summarizeAdvisoryLocks(lockScrapes{first: s.locks.first}); one != nil {
 		t.Errorf("one in-window scrape reads %v, want none", one)
 	}
@@ -110,14 +105,12 @@ func TestALockTimerPastItsLastBoundReadsAsAbove(t *testing.T) {
 	}
 }
 
-// section is the text of the markdown section that title opens, up to the next section.
 func section(md, title string) string {
 	_, rest, _ := strings.Cut(md, "## "+title+"\n")
 	text, _, _ := strings.Cut(rest, "\n## ")
 	return text
 }
 
-// checkRowWidths fails when a table row has more or fewer cells than its table's header.
 func checkRowWidths(t *testing.T, md string) {
 	t.Helper()
 	width := 0

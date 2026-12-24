@@ -73,6 +73,8 @@ func runTables(args []string) error {
 	return nil
 }
 
+// readStep reads a summary.json that holds the retired commit_order_lock all the same: it warns,
+// naming advisory_locks, with would_refuse=true.
 func readStep(dir string) (stepData, error) {
 	st := stepData{name: filepath.Base(filepath.Clean(dir))}
 	path := filepath.Join(dir, "summary.json")

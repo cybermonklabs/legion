@@ -750,8 +750,6 @@ func (c *fatalPgErrorConn) armFatal(t testing.TB, code, message string) {
 	c.mu.Unlock()
 }
 
-// fatalConnOf finds the fatalPgErrorConn beneath conn: the registry's write clock wraps a
-// connection's final conn, and exposes the conn it wraps through NetConn, as *tls.Conn does.
 func fatalConnOf(t testing.TB, conn net.Conn) *fatalPgErrorConn {
 	t.Helper()
 	for {

@@ -8,28 +8,16 @@ import (
 	"strings"
 )
 
-// Dispatch's advisory-lock registry times each lock its Go code takes, by the lock's registry row:
-// envoy_dispatch_advisory_lock_wait_seconds is the time of the lock statement, and
-// envoy_dispatch_advisory_lock_hold_seconds the time from the grant to the end of its transaction,
-// to the rollback of the savepoint it was taken under, to the unlock of a session lock, or to the
-// close of its connection (internal/dispatch/store/advisorystore). The sampler keeps both from the first and the latest
-// in-window scrape of /metrics alone (lockScrapes), and summarizeAdvisoryLocks reads the window's
-// waits and holds of each lock from the histograms' deltas between the two.
-
 const (
 	advisoryLockWaitMetric = advisoryLockPrefix + "wait_seconds"
 	advisoryLockHoldMetric = advisoryLockPrefix + "hold_seconds"
 )
 
-// advisoryLockTimes is one advisory lock's waits and holds over the window.
 type advisoryLockTimes struct {
 	Wait lockTimer `json:"wait"`
 	Hold lockTimer `json:"hold"`
 }
 
-// lockTimer is one histogram of one lock over the window: the count of observations and the upper
-// bounds, in ms, of the buckets that hold the 50th and the 99th percentile. A percentile is null
-// with no observation, or when its bucket is +Inf: AboveMs is then the last finite bound, in ms.
 type lockTimer struct {
 	Count   float64  `json:"count"`
 	P50Ms   *float64 `json:"p50_ms"`
@@ -37,10 +25,6 @@ type lockTimer struct {
 	AboveMs *float64 `json:"above_ms,omitempty"`
 }
 
-// lockScrapes is the advisory-lock series of the first and the latest in-window scrape of
-// /metrics that worked; last is nil until a second such scrape. The sampler keeps them apart from
-// sample.Metrics: each sample would otherwise hold about 42 series for each lock taken, in memory
-// and in samples.json, and only these two scrapes are read.
 type lockScrapes struct{ first, last map[string]float64 }
 
 func (l *lockScrapes) add(series map[string]float64) {
@@ -63,8 +47,7 @@ func takeLockSeries(m map[string]float64) map[string]float64 {
 }
 
 // summarizeAdvisoryLocks is each lock whose waits or holds moved between the first and the latest
-// in-window scrape of l, by its row's name; nil with fewer than two such scrapes, or when no lock
-// moved. A series the first scrape lacks counts from 0 (a lock first taken in the window).
+// in-window scrape of l, by its row's name.
 func summarizeAdvisoryLocks(l lockScrapes) map[string]advisoryLockTimes {
 	if l.last == nil {
 		return nil
@@ -108,7 +91,6 @@ func summarizeAdvisoryLocks(l lockScrapes) map[string]advisoryLockTimes {
 	return out
 }
 
-// summarizeLockTimer reads a histogram's window from its bucket deltas, +Inf among them.
 func summarizeLockTimer(buckets []histBucket) lockTimer {
 	var t lockTimer
 	finite := 0.0
@@ -153,8 +135,6 @@ func advisoryLocksTable(md *markdown, steps []stepData) {
 	}
 }
 
-// percentiles is "p50 / p99" in ms, ">bound" for one above the last finite bound, "-" with no
-// observation.
 func (t lockTimer) percentiles() string {
 	cell := func(v *float64) string {
 		switch {

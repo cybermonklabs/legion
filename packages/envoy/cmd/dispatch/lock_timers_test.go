@@ -52,8 +52,6 @@ func TestMetricsGiveALockWaitAndHoldByName(t *testing.T) {
 	waitingOn(t, database.Pool, "the first create to wait at the rank lock", `%hashtext('issue-rank:'%`)
 	go create("Second create")
 	waitingOn(t, database.Pool, "the second create to wait at the project's owner lock", `%public.owner_lock(%`)
-	// Seen waiting, the second create has waited at least this long once the holder commits, and
-	// the first create longer at the rank lock, holding the owner lock all the while.
 	testwait.Span(t, 1200*time.Millisecond, "the waits and the hold this test reads are spans the server's lock timers measure on the wall clock: no state shows that one has passed a bucket's bound, synctest.Wait does not reach the server's process or Postgres, and the one later action, the holder's commit, ends both waits, so the holder keeps the rank lock past one second before it lets go")
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the rank lock: %v", err)
@@ -82,8 +80,6 @@ func TestMetricsGiveALockWaitAndHoldByName(t *testing.T) {
 	}
 }
 
-// waitingOn waits for a backend of the test's database, running a statement like pattern, to wait
-// on a lock.
 func waitingOn(t *testing.T, pool *store.Pool, what, pattern string) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
@@ -97,8 +93,6 @@ func waitingOn(t *testing.T, pool *store.Pool, what, pattern string) {
 	})
 }
 
-// lockTimers is the bucket counts of the two lock histograms of one scrape, by metric, lock and
-// bound.
 type lockTimers struct {
 	buckets map[string]map[string]map[string]int64
 	text    []string
@@ -106,14 +100,8 @@ type lockTimers struct {
 
 var lockSeriesLine = regexp.MustCompile(`^(envoy_dispatch_advisory_lock_(?:wait|hold)_seconds)(_bucket|_sum|_count)\{([^}]*)\} (\S+)$`)
 
-// lockCancelledLine is a series of the count of batched takes whose context cancelled them
-// (envoy_dispatch_advisory_lock_cancelled_total), labelled by the lock alone as the histograms are.
 var lockCancelledLine = regexp.MustCompile(`^envoy_dispatch_advisory_lock_cancelled_total\{([^}]*)\} (\S+)$`)
 
-// lockSeries reads every series of the two lock histograms in scrape, and fails the test on one
-// whose labels are not the lock alone (and le, for a bucket), or whose lock names no row of the
-// registry: a label that held an issue key, a project key or a session would show here. It holds
-// each series of the count of cancelled takes to the lock alone, naming a row, too.
 func lockSeries(t *testing.T, scrape string) lockTimers {
 	t.Helper()
 	rows := map[string]bool{}
@@ -173,8 +161,6 @@ func lockSeries(t *testing.T, scrape string) lockTimers {
 	return timers
 }
 
-// lockLabels reads the labels of a lock series, set, the text between its braces, and fails the
-// test on a label that reads as no name and quoted value.
 func lockLabels(t *testing.T, set, line string) map[string]string {
 	t.Helper()
 	labels := map[string]string{}
@@ -190,14 +176,11 @@ func lockLabels(t *testing.T, set, line string) map[string]string {
 	return labels
 }
 
-// aboveOneSecond is how many observations of metric for lock are above 1 s: the +Inf bucket's
-// count less the 1 s bucket's.
 func (l lockTimers) aboveOneSecond(metric, lock string) int64 {
 	bounds := l.buckets[metric][lock]
 	return bounds["+Inf"] - bounds["1"]
 }
 
-// lines is the scrape's lines of metric for lock, for a failure's message.
 func (l lockTimers) lines(metric, lock string) string {
 	var lines []string
 	for _, line := range l.text {

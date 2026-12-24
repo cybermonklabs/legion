@@ -10,9 +10,6 @@ func Held(value any) int {
 	return heldBytes(reflect.ValueOf(value), map[uintptr]struct{}{})
 }
 
-// heldBytes is the bytes of text and binary data value holds, whatever its kind: every string and
-// byte slice or array it reaches through pointers, interfaces, slices, arrays, maps and struct
-// fields, each pointer read once.
 func heldBytes(value reflect.Value, seen map[uintptr]struct{}) int {
 	switch value.Kind() {
 	case reflect.String:

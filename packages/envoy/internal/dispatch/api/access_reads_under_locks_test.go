@@ -18,13 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// A write that reads an access fact before its locks reads it again under them, and the second
-// read decides (internal/dispatch/store/advisorystore/README.md names each one). Each test holds
-// the lock the write takes before its second read, starts the write, sees its own backend queue
-// behind the lock, makes the fact refuse the write, commits, and sees the write refused:
-// a write that stood on its first read would have gone through.
-
-// scopedRig is a test server with two projects, ALPHA and BETA, and a token that names BETA.
 type scopedRig struct {
 	*brokerTokenRig
 	caller *brokerCaller
@@ -36,7 +29,6 @@ func newScopedRig(t *testing.T) scopedRig {
 	return newScopedRigOn(t, testServerOptions{})
 }
 
-// newScopedRigOn is newScopedRig on a server built from serving.
 func newScopedRigOn(t *testing.T, serving testServerOptions) scopedRig {
 	t.Helper()
 	rig := scopedRig{brokerTokenRig: newBrokerTokenRigOn(t, serving), caller: newBrokerCaller(t), token: "a-token-scoped-to-beta"}
@@ -51,27 +43,16 @@ func newScopedRigOn(t *testing.T, serving testServerOptions) scopedRig {
 	return rig
 }
 
-// asBeta sends a request with the token that names BETA from another goroutine (sendAlone), and
-// answers its response on the channel it returns, with the backend process id the request runs
-// on.
 func (r scopedRig) asBeta(t *testing.T, method, path string, body any) (<-chan *httptest.ResponseRecorder, uint32) {
 	t.Helper()
 	return sendAlone(t, r.deps, r.caller.presenting(t, method, path, r.token, body))
 }
 
-// asPersonAsync sends a request as the rig's person from another goroutine (sendAlone), and
-// answers its response on the channel it returns, with the backend process id the request runs
-// on.
 func (r scopedRig) asPersonAsync(t *testing.T, method, path string, body any) (<-chan *httptest.ResponseRecorder, uint32) {
 	t.Helper()
 	return sendAlone(t, r.deps, withPerson(brokerRequest(t, method, path, body, "", ""), brokerTestPerson))
 }
 
-// sendAlone serves request from another goroutine through deps' routes on a store of one
-// connection of its own (oneConnectionHandler), and answers its response on the channel it
-// returns, with that connection's backend process id. The test watches that one backend queue
-// behind the lock it holds (requireQueuedBehind): background work can satisfy a count of the
-// database's waiters.
 func sendAlone(t *testing.T, deps Deps, request *http.Request) (<-chan *httptest.ResponseRecorder, uint32) {
 	t.Helper()
 	handler, pid := oneConnectionHandler(t, deps)
@@ -84,10 +65,6 @@ func sendAlone(t *testing.T, deps Deps, request *http.Request) (<-chan *httptest
 	return answered, pid
 }
 
-// requireQueuedBehind waits for backend pid, the one the request what names runs on, to queue
-// behind hold, directly or behind an earlier waiter (storetest.WaitForQueuedBehind). A request
-// that answers first never waited for hold's lock, so no read under that lock decided its answer:
-// the test fails with that answer, whatever its status.
 func requireQueuedBehind(t *testing.T, hold *lockstep.Hold, pid uint32, answered <-chan *httptest.ResponseRecorder, what string) {
 	t.Helper()
 	if answer, early := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); early {
@@ -102,7 +79,6 @@ func (r scopedRig) issueIn(t *testing.T, project, title string) string {
 	})).Key
 }
 
-// makePrivate turns project private in tx and commits it.
 func makePrivate(t *testing.T, tx pgx.Tx, project string) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `update projects set visibility = 'private' where key = $1`, project); err != nil {
@@ -113,8 +89,6 @@ func makePrivate(t *testing.T, tx pgx.Tx, project string) {
 	}
 }
 
-// markDeletedIn marks the document artifactID deleted by alice in tx, as markDeleted's row of
-// artifact_deletions marks it, and commits it.
 func markDeletedIn(t *testing.T, tx pgx.Tx, artifactID string) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `
@@ -157,10 +131,6 @@ func TestACreateIsRefusedWhenItsProjectTurnsPrivateBetweenItsTwoReads(t *testing
 	}
 }
 
-// A parent or a blocked_by target of another project: its project is read before any lock
-// (foreignDependencyTargets), and again under the dependency locks (readCreateParent,
-// validateIssueParent, writeBlockedBy), so a create or a PATCH that names one whose project
-// turned private meanwhile is refused as naming an issue that does not exist.
 func runDependencyVisibilityRace(t *testing.T, write string) {
 	t.Helper()
 	for _, field := range []string{"parent", "blocked_by"} {
@@ -204,9 +174,6 @@ func runDependencyVisibilityRace(t *testing.T, write string) {
 	}
 }
 
-// holdDependencyLock holds project's dependency lock, the lock a write that names a parent or a
-// blocked_by target takes before it reads them again (lockIssueDependencyWrite), in a transaction
-// of its own.
 func holdDependencyLock(t *testing.T, rig scopedRig, project string) *lockstep.Hold {
 	t.Helper()
 	hold := &lockstep.Hold{Name: project + "'s dependency lock"}

@@ -449,13 +449,12 @@ type txBeginner interface {
 }
 
 // withTextTreePartitionKey runs inTx in one transaction of db under a lock_timeout of
-// textTreeEnsureLockTimeout, after it takes TextTreePartitionLockKey
-// (advisorystore.LockTextTreePartition, whose wait that lock_timeout bounds) and reads the
-// partitions of text_trees, which it passes to inTx; an error of inTx rolls the transaction back.
-// The transaction is READ COMMITTED, the pool's default: under REPEATABLE READ the catalog read
-// would use a snapshot taken before the key's wait, and miss a partition the key's last holder
-// made. On a connection that holds the key at session level already (withTextTreePartitionKeyHeld),
-// the transaction's take of it returns at once.
+// textTreeEnsureLockTimeout, after it takes TextTreePartitionLockKey and reads the partitions of
+// text_trees, which it passes to inTx; an error of inTx rolls the transaction back. The transaction
+// is READ COMMITTED, the pool's default: under REPEATABLE READ the catalog read would use a
+// snapshot taken before the key's wait, and miss a partition the key's last holder made. On a
+// connection that holds the key at session level already (withTextTreePartitionKeyHeld), the
+// transaction's take of it returns at once.
 func withTextTreePartitionKey(ctx context.Context, db txBeginner, inTx func(tx pgx.Tx, partitions []TextTreePartition) error) error {
 	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`set local lock_timeout = %d`, textTreeEnsureLockTimeout.Milliseconds())); err != nil {
@@ -473,9 +472,9 @@ func withTextTreePartitionKey(ctx context.Context, db txBeginner, inTx func(tx p
 }
 
 // withTextTreePartitionKeyHeld runs fn on one connection of pool while that connection holds
-// TextTreePartitionLockKey at session level, tried without waiting
-// (advisorystore.TryTextTreePartition): one repair at a time across processes. Where another
-// session holds the key it runs nothing and answers ErrTextTreePartitionRepairBusy.
+// TextTreePartitionLockKey at session level, taken with pg_try_advisory_lock: one repair at a time
+// across processes. Where another session holds the key it runs nothing and answers
+// ErrTextTreePartitionRepairBusy.
 //
 // The key and the connection are given back in a defer, so an early return or a panic in fn never
 // hands the pool a connection that still holds the key: duty.FreeSessionLock unlocks, and returns
@@ -489,7 +488,7 @@ func withTextTreePartitionKeyHeld(ctx context.Context, pool *Pool, fn func(conn 
 }
 
 // holdTextTreePartitionKey is withTextTreePartitionKeyHeld with the take that tries the key, try,
-// whose statement answers pg_try_advisory_lock's boolean and whose unlock frees the key.
+// which answers pg_try_advisory_lock's boolean.
 func holdTextTreePartitionKey(ctx context.Context, pool *Pool, try advisorystore.Take, fn func(conn *pgxpool.Conn) error) (err error) {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
@@ -645,8 +644,7 @@ var errTextTreeAttached = errors.New("the table is attached to text_trees")
 // ensure can change while that lock is held. Dropping by name alone would race an ensure that
 // attaches a new table of the name between the read that found it standalone and the DROP, and a
 // DROP of an attached partition takes ACCESS EXCLUSIVE on text_trees, holding every read and store
-// behind it. It locks text_trees in no mode. The table's lock goes through ExecLockWait, which keeps
-// the statement_timeout the transaction set for the wait. The DROP itself waits up to
+// behind it. It locks text_trees in no mode. The DROP itself waits up to
 // textTreeDropStandaloneLockTimeout for the table's TOAST relation and indexes, which an autovacuum
 // of the detached table can hold.
 //

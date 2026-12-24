@@ -1,7 +1,5 @@
 package advisorystore
 
-//ci:reads packages/envoy/internal/dispatch/store/migrations/* TestEveryMigrationLockNamesARow loads these migrations as the runner does and reads the live SQL functions and other statements of each order it applies them in.
-
 import (
 	"fmt"
 	"maps"
@@ -18,7 +16,7 @@ type migration struct{ name, sql string }
 
 type token struct {
 	text string
-	kind byte // w word or identifier, s string, d dollar body, n number, p punctuation
+	kind byte
 }
 
 func sqlTokens(sql string) []token {
@@ -103,7 +101,6 @@ func (t token) is(kind byte, text string) bool          { return t.kind == kind 
 func wordAt(ts []token, i int, text string) bool        { return i < len(ts) && ts[i].is('w', text) }
 func punctuationAt(ts []token, i int, text string) bool { return i < len(ts) && ts[i].is('p', text) }
 
-// arguments returns the comma-separated expressions inside the parenthesis at open.
 func arguments(ts []token, open int) ([][]token, int) {
 	var result [][]token
 	start, depth := open+1, 0
@@ -165,8 +162,6 @@ func functionID(ts []token, i int) (name, id string, rest []token) {
 				break
 			}
 		}
-		// When an argument starts with two words, its first is the argument name, except
-		// for PostgreSQL's built-in types whose names are written as several words.
 		if len(arg) > 1 && arg[0].kind == 'w' && arg[1].kind == 'w' {
 			switch arg[0].text {
 			case "double", "character", "bit", "national", "timestamp", "time":
@@ -179,7 +174,6 @@ func functionID(ts []token, i int) (name, id string, rest []token) {
 			typ.WriteString(tok.text)
 		}
 		s := strings.TrimPrefix(typ.String(), "pg_catalog.")
-		// The aliases used in these migrations are PostgreSQL's built-in type names.
 		for _, alias := range [][2]string{{"int", "integer"}, {"int4", "integer"}, {"int8", "bigint"}, {"bool", "boolean"}, {"float8", "doubleprecision"}, {"timestamptz", "timestampwithtimezone"}} {
 			if s == alias[0] || s == alias[0]+"[]" {
 				s = alias[1] + strings.TrimPrefix(s, alias[0])
@@ -197,9 +191,6 @@ type sqlUnit struct {
 	function   bool
 }
 
-// liveLockProblems judges the advisory locks of orders, each order in which a database applies the
-// migrations' statements (readApplyOrders): every statement an order runs outside a function, and
-// every function live once an order has run.
 func liveLockProblems(orders [][]migration, functions, files map[string][]*Row) []string {
 	var statements []sqlUnit
 	for _, migrations := range orders {
@@ -264,8 +255,6 @@ func liveLockProblems(orders [][]migration, functions, files map[string][]*Row) 
 			statements = append(statements, unit)
 		}
 	}
-	// listed is the list that names unit's takes and the rows it gives them: a function's in
-	// functions, by its name; any other statement's in files, by its migration's file.
 	listed := func(unit sqlUnit) (list string, rows []*Row) {
 		if unit.function {
 			return "SQLFunctions", functions[unit.name]
@@ -298,7 +287,6 @@ func liveLockProblems(orders [][]migration, functions, files map[string][]*Row) 
 			}
 		}
 	}
-	// A statement that both orders run, or a function live in both, is reported once.
 	slices.Sort(problems)
 	return slices.Compact(problems)
 }
@@ -328,8 +316,6 @@ func matchesLockKey(function string, key Key, args [][]token) bool {
 		return false
 	}
 	if function == "owner_lock" && len(args) == 2 {
-		// The Go constructor supplies the namespace; the function sets key_hash from
-		// hashtext of the requested prefixed keys and hashes the tried key directly.
 		first := constantPartMatches(key.First, args[0]) || len(args[0]) == 1 && wordAt(args[0], 0, "lock_namespace")
 		second := len(args[1]) == 1 && wordAt(args[1], 0, "key_hash") ||
 			slices.Equal(args[1], []token{{"pg_catalog", 'w'}, {".", 'p'}, {"hashtext", 'w'}, {"(", 'p'}, {"locked_key", 'w'}, {")", 'p'}})
@@ -356,7 +342,6 @@ func constantPartMatches(key KeyPart, args []token) bool {
 		}
 		return slices.Equal(args, []token{{"hashtext", 'w'}, {"(", 'p'}, {key.Text, 's'}, {")", 'p'}})
 	case ExtendedHashInput:
-		// hashtextextended(<prefix> || <the entity's text>, 0): the prefix is the key's constant part.
 		if wordAt(args, 0, "pg_catalog") && punctuationAt(args, 1, ".") {
 			args = args[2:]
 		}
@@ -370,12 +355,6 @@ func constantPartMatches(key KeyPart, args []token) bool {
 	return false
 }
 
-// readApplyOrders reads the migrations as the orders a database applies their statements in
-// (pgmigrate.PlanRun). A database whose version table records a version applies every file but
-// the baselines, which record themselves and run none of their statements, in version order. An
-// empty one runs the newest baseline's statements, then each file the baseline neither covers nor
-// is, in version order. The two can leave different functions live: a file merged after a
-// baseline's cut, below its version, replaces a body the baseline restates only in the second.
 func readApplyOrders(t *testing.T) [][]migration {
 	t.Helper()
 	set, err := pgmigrate.Load(os.DirFS(".."), "migrations")
@@ -418,8 +397,8 @@ func TestTheMigrationScanSeesAPlantedFunction(t *testing.T) {
 	observations := `select pg_advisory_xact_lock(` + strconv.FormatInt(int64(ObservationsLockKey), 10) + `, 0);`
 	for _, tc := range []struct {
 		name, sql, want string
-		listed          *Row // the row SQLFunctions lists planted under, in a clone; nil lists none
-		file            *Row // the row SQLMigrations lists planted.up.sql under, in a clone; nil lists none
+		listed          *Row
+		file            *Row
 	}{
 		{"unlisted function", planted, "planted takes pg_advisory_xact_lock with no row", nil, nil},
 		{"wrong key", `create or replace function public.owner_lock_fleet(legacy_window_secs double precision, mark_window_secs double precision) returns boolean language sql as $$ select pg_try_advisory_xact_lock_shared(4242, 0); $$;`, "owner_lock_fleet takes pg_try_advisory_xact_lock_shared with scope or key arguments that do not match owner-lock-gate", nil, nil},
@@ -438,7 +417,6 @@ func TestTheMigrationScanSeesAPlantedFunction(t *testing.T) {
 		{"listed anonymous block", `do $tag$ begin perform ` + strings.TrimPrefix(observations, "select ") + ` end; $tag$;`, "", nil, &LegionObservations},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// A planted entry goes in a clone: the package's lists are shared by parallel tests.
 			functions, files := SQLFunctions, SQLMigrations
 			if tc.listed != nil {
 				functions = maps.Clone(SQLFunctions)
