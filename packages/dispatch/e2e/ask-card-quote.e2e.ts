@@ -12,19 +12,17 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createProjectDocument,
   dashboardOrigin,
-  getArtifactText,
   getAsk,
   getIssueEvents,
   handAskOn,
   listAskFollowers,
   rejectSuggestion,
-  requestApproval,
-  withOpenedAsk,
 } from "./api";
-import { asTester, defineRule, PROJECT, seedProject, seedSurface, selectWords } from "./ask-card";
+import { asTester, defineRule, PROJECT, seedProject, selectWords } from "./ask-card";
 import {
   COMMENT_QUOTE,
   COMMENT_REWRITTEN,
@@ -1210,8 +1208,7 @@ test("on the new issue page's opened thread record a comment and a message quote
   );
 });
 
-// SLOW(>=2s): three surfaces read, each with a fixed wait past the bar's own.
-test("over a decided suggestion's thread, a document's own text and a decision block, a selection offers no Quote reply and q quotes nothing", async ({
+test("a decided suggestion's thread takes no Quote reply", async ({
   page,
 }) => {
   await page.setViewportSize(WIDE);
@@ -1229,10 +1226,6 @@ test("over a decided suggestion's thread, a document's own text and a decision b
     suggestion: { replace_with: "cat" },
   });
   await rejectSuggestion(suggestion.id, { login: "bob" });
-  const approval = withOpenedAsk(
-    await requestApproval(issue.primary_artifact_id, { summary: "The order." }, asTester)
-  );
-  const block = await seedSurface("decision block", { title: "Flip order" });
   const open = await createComment(
     issue.key,
     { body: "The fox moves first because the cat waits on it." },
@@ -1257,24 +1250,47 @@ test("over a decided suggestion's thread, a document's own text and a decision b
   await releaseFocus(page);
   await selectWords(thread.getByRole("insertion"), "cat");
   await expectNoQuoteReply(page);
-
-  await page.goto(`/?item=${approval.ask.id}`);
-  const document = inboxPane(page).locator(".ProseMirror");
-  await expect(document).toContainText("quick brown fox");
-  await selectWords(document, "quick brown fox");
-  await expectNoQuoteReply(page);
-  expect((await getArtifactText(issue.primary_artifact_id)).markdown).toContain(
-    "The quick brown fox moves first."
-  );
-
-  await page.goto(`/?item=${block.askId}`);
-  const frame = inboxPane(page).locator('[data-proof-block-type="ask"]');
-  await expect(frame).toBeVisible();
-  await selectWords(frame.locator("[data-proof-block-content]"), "flip audit");
-  await expectNoQuoteReply(page);
-  await selectWords(frame.locator(`[data-ask-card="${block.askId}"] fieldset`), "Run it first");
-  await expectNoQuoteReply(page);
 });
+
+for (const surface of ["Spec", "Plan", "project document"] as const) {
+  test(`document Quote reply opens the composer from ${surface} @phone`, async ({
+    context,
+    page,
+  }, { project }) => {
+    await seedProject();
+    const outline = surface === "Plan";
+    if (outline) await withIssuePage(context, "alice");
+    const content = "The **ledger** moves first.";
+    const issue = await createIssue({ project: PROJECT, spec: content, title: "Move order" });
+    const path =
+      surface === "project document"
+        ? `/projects/${PROJECT}/documents/${(await createProjectDocument(PROJECT, { content, name: "Move order.md" })).artifact.slug}`
+        : outline
+          ? `/issues/${issue.key}/artifacts/${(await createIssueArtifact(issue.key, { content, name: "plan.md" })).artifact.slug}`
+          : `/issues/${issue.key}/spec`;
+    await page.goto(path);
+    const editor = page.locator(".ProseMirror");
+    await expect(editor).toContainText("The ledger moves first.");
+    await selectWords(editor, "ledger");
+    const button = page.locator(".dispatch-action-bar").getByRole("button", { name: /Quote reply/ });
+    await expect(button).toBeVisible({ timeout: 5_000 });
+    if (project.name === "iphone" || surface !== "Spec") await button.click();
+    else await page.keyboard.press("q");
+    const field = (
+      surface === "project document"
+        ? page.locator("[data-margin-composer]")
+        : outline
+          ? page.locator("[data-composer-write]")
+          : page.getByRole("form", { name: "Comment composer" })
+    ).getByRole("textbox", { name: "Comment", exact: true });
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue(
+      surface === "project document"
+        ? "> **ledger**\n\n"
+        : new RegExp(`^> \\*\\*ledger\\*\\*\\n>\\n> \\[.*\\]\\(dispatch://${issue.key}/[^)]*#b-[^)]+\\)\\n\\n$`)
+    );
+  });
+}
 
 // SLOW(>=2s): the phone Inbox, a touch selection's settling time, and one quote.
 test("on a phone the bar stands at the foot of the screen, and its Quote reply quotes as on a desktop @phone @phone-only", async ({
