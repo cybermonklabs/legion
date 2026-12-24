@@ -261,6 +261,7 @@ const nativeRows = [
       [605, "2026-01-02 05:00:00", 42, withoutChange],
       [606, "2026-01-02 06:30:00", 41, withoutChange],
       [607, "2026-01-02 04:30:00", 43, withoutChange],
+      [608, "2026-01-02 03:08:00", 43, withoutChange],
     ] as const
   ).map(([id, at, number, head]) =>
     run(id, at, at, at, {
@@ -329,18 +330,22 @@ function pushed(
   before: string,
   after: string,
   at: string,
-  { repository = "example/project", written = at } = {}
+  {
+    repository = "example/project",
+    received = at,
+    written = received,
+    timed = true,
+  }: { repository?: string; received?: string; written?: string; timed?: boolean } = {}
 ) {
   const payload = JSON.stringify({
     ref: `refs/heads/${branch}`,
     before,
     after,
-    forced: "false",
-    pushed_at: `${at.replace(" ", "T")}Z`,
+    ...(timed && { pushed_at: `${at.replace(" ", "T")}Z` }),
   });
   return (
     `(${literal(repository)},${literal(repository)},'push','',${literal(payload)},'','push-${id}',` +
-    `${literal(at)},${literal(written)},0,7,'push-${id}')`
+    `${literal(received)},${literal(written)},0,7,'push-${id}')`
   );
 }
 
@@ -374,7 +379,12 @@ const fixtureTables: Record<string, string> = {
         }),
         pushed(4, "stable-next", earlier, notRead[2], "2026-01-02 01:15:00"),
         pushed(5, "stable", earlier, holder, "2026-01-02 02:00:00"),
-        pushed(6, "stable", holder, earlier, "2026-01-02 03:00:00"),
+        // The push back is delivered 20 minutes late; its push time decides.
+        pushed(6, "stable", holder, earlier, "2026-01-02 03:00:00", {
+          received: "2026-01-02 03:20:00",
+        }),
+        // A delivery without a push time cannot be ordered among pushes, so it says nothing.
+        pushed(7, "stable", earlier, holder, "2026-01-02 04:00:00", { timed: false }),
       ].join(",\n    ")
     })`,
   ci_markers_public: `values('repository String, event String, delivery_id String, received_at DateTime64(3), written_at DateTime64(3)',
@@ -767,10 +777,11 @@ sqlTest(
       }
     );
     // #43's runs at 01:30 and 02:03 come before stable held the change for five minutes, the one
-    // at 02:10 after, and the one at 04:30 after stable was pushed back without it (a workflow
-    // run of the holding revision at 03:30 is not a push); #42's two runs have a delivery
-    // without a base.
-    expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 5 });
+    // at 02:10 after, and those at 03:08 and 04:30 after stable was pushed back without it at
+    // 03:00 (delivered at 03:20; a workflow run of the holding revision at 03:30 is not a push,
+    // and a delivery without a push time at 04:00 is not a known state);
+    // #42's two runs have a delivery without a base.
+    expect(evidence.containment).toEqual({ contains: 1, lacks: 0, unknown: 6 });
     expect(evidence.comparison.total).toBe(1);
     // The pushes read are stable's own, by the cutoff, in this repository.
     expect(asked).toContain(holder);

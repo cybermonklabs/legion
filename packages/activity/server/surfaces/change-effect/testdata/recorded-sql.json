@@ -140,7 +140,7 @@
       ["workflowBranch", "''"],
       ["workflowEvent", "'pull_request'"]
     ],
-    "ndjson": "{\"baseline_before\":0,\"baseline_first\":1767310200000,\"baseline_last\":1767310200000,\"baseline_gap\":0,\"baseline_after\":1767317400000,\"comparison_before\":1767310200000,\"comparison_first\":1767317400000,\"comparison_last\":1767330000000,\"comparison_gap\":6600000,\"comparison_after\":1767335400000}\n"
+    "ndjson": "{\"baseline_before\":0,\"baseline_first\":1767310200000,\"baseline_last\":1767310200000,\"baseline_gap\":0,\"baseline_after\":1767317400000,\"comparison_before\":1767310200000,\"comparison_first\":1767317400000,\"comparison_last\":1767330000000,\"comparison_gap\":3480000,\"comparison_after\":1767335400000}\n"
   },
   {
     "fingerprint": "1b388dc0d94329292fd91340231956c85ca27606600f43dd5bd817893610a09c",
@@ -333,63 +333,6 @@
       ["revision", "'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'"]
     ],
     "ndjson": "{\"path\":\".github\\/workflows\\/check.yaml\",\"id\":\"2\",\"at_ms\":1767312005000}\n"
-  },
-  {
-    "fingerprint": "a89ae1a3ffc39b8d13c4db1db71e5887c8d9a5e862c3fad8f9b43c096ad7ced5",
-    "params": [
-      ["baselineFrom", "1767225600000"],
-      ["baselineTo", "1767312000000"],
-      ["branch", "'main'"],
-      ["changeMs", "1767312000000"],
-      ["comparisonFrom", "1767312060000"],
-      ["comparisonTo", "1767398400000"],
-      ["cutoffMs", "1767399000000"],
-      ["destination", "'refs/heads/main'"],
-      ["refs", "['refs/heads/main']"],
-      ["repository", "'example/project'"],
-      ["workflow", "'.github/workflows/check.yaml'"],
-      ["workflowBranch", "''"],
-      ["workflowEvent", "'pull_request'"]
-    ],
-    "ndjson": ""
-  },
-  {
-    "fingerprint": "a89ae1a3ffc39b8d13c4db1db71e5887c8d9a5e862c3fad8f9b43c096ad7ced5",
-    "params": [
-      ["baselineFrom", "1767290400000"],
-      ["baselineTo", "1767312000000"],
-      ["branch", "'main'"],
-      ["changeMs", "1767312000000"],
-      ["comparisonFrom", "1767312060000"],
-      ["comparisonTo", "1767333600000"],
-      ["cutoffMs", "1767340800000"],
-      ["destination", "'refs/heads/main'"],
-      ["refs", "['refs/heads/main']"],
-      ["repository", "'example/project'"],
-      ["workflow", "'.github/workflows/retarget.yaml'"],
-      ["workflowBranch", "''"],
-      ["workflowEvent", "'pull_request'"]
-    ],
-    "ndjson": ""
-  },
-  {
-    "fingerprint": "a89ae1a3ffc39b8d13c4db1db71e5887c8d9a5e862c3fad8f9b43c096ad7ced5",
-    "params": [
-      ["baselineFrom", "1767290400000"],
-      ["baselineTo", "1767312000000"],
-      ["branch", "'main'"],
-      ["changeMs", "1767312000000"],
-      ["comparisonFrom", "1767312060000"],
-      ["comparisonTo", "1767333600000"],
-      ["cutoffMs", "1767340800000"],
-      ["destination", "'refs/heads/main'"],
-      ["refs", "['refs/heads/stable']"],
-      ["repository", "'example/project'"],
-      ["workflow", "'.github/workflows/bases.yaml'"],
-      ["workflowBranch", "''"],
-      ["workflowEvent", "'pull_request'"]
-    ],
-    "ndjson": "{\"branch\":\"stable\",\"before\":\"dddddddddddddddddddddddddddddddddddddddd\",\"after\":\"9999999999999999999999999999999999999999\",\"at_ms\":1767315600000}\n{\"branch\":\"stable\",\"before\":\"9999999999999999999999999999999999999999\",\"after\":\"cccccccccccccccccccccccccccccccccccccccc\",\"at_ms\":1767319200000}\n{\"branch\":\"stable\",\"before\":\"cccccccccccccccccccccccccccccccccccccccc\",\"after\":\"9999999999999999999999999999999999999999\",\"at_ms\":1767322800000}\n"
   },
   {
     "fingerprint": "b06976140cf7f57420f8bc55cbcf1889b547a86caeca0dc2e89d70bd2a091e5c",
@@ -610,7 +553,7 @@
       ["workflowBranch", "''"],
       ["workflowEvent", "'pull_request'"]
     ],
-    "ndjson": "{\"cohort\":\"baseline\",\"total\":1,\"attempts\":[[\"9999999999999999999999999999999999999999\",0,0,1767310200000,[41]]],\"workflow_ids\":[8],\"first_ms\":1767310200000,\"last_ms\":1767310200000,\"through_ms\":1767310200000,\"unplaced\":0}\n{\"cohort\":\"comparison\",\"total\":6,\"attempts\":[[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767330000000,[42]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767328200000,[43]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767319380000,[43]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767319800000,[43]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767317400000,[43]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767326400000,[42]]],\"workflow_ids\":[8],\"first_ms\":1767317400000,\"last_ms\":1767330000000,\"through_ms\":1767330000000,\"unplaced\":0}\n"
+    "ndjson": "{\"cohort\":\"baseline\",\"total\":1,\"attempts\":[[\"9999999999999999999999999999999999999999\",0,0,1767310200000,[41]]],\"workflow_ids\":[8],\"first_ms\":1767310200000,\"last_ms\":1767310200000,\"through_ms\":1767310200000,\"unplaced\":0}\n{\"cohort\":\"comparison\",\"total\":7,\"attempts\":[[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767330000000,[42]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767328200000,[43]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767319380000,[43]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767319800000,[43]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767317400000,[43]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767323280000,[43]],[\"dddddddddddddddddddddddddddddddddddddddd\",0,0,1767326400000,[42]]],\"workflow_ids\":[8],\"first_ms\":1767317400000,\"last_ms\":1767330000000,\"through_ms\":1767330000000,\"unplaced\":0}\n"
   },
   {
     "fingerprint": "b3ac397e1118d766759b8e4bc43dc9e9fb2424ef931353cf90ad207e3bbf1980",
@@ -686,6 +629,63 @@
       ["workflowEvent", "'pull_request'"]
     ],
     "ndjson": "{\"number\":43,\"bases\":[\"stable\"]}\n{\"number\":42,\"bases\":[\"\",\"main\"]}\n"
+  },
+  {
+    "fingerprint": "cbc3ccd2467d99ea718bf978def344583f20ab68487adf869ee9bc80ef116bc6",
+    "params": [
+      ["baselineFrom", "1767225600000"],
+      ["baselineTo", "1767312000000"],
+      ["branch", "'main'"],
+      ["changeMs", "1767312000000"],
+      ["comparisonFrom", "1767312060000"],
+      ["comparisonTo", "1767398400000"],
+      ["cutoffMs", "1767399000000"],
+      ["destination", "'refs/heads/main'"],
+      ["refs", "['refs/heads/main']"],
+      ["repository", "'example/project'"],
+      ["workflow", "'.github/workflows/check.yaml'"],
+      ["workflowBranch", "''"],
+      ["workflowEvent", "'pull_request'"]
+    ],
+    "ndjson": ""
+  },
+  {
+    "fingerprint": "cbc3ccd2467d99ea718bf978def344583f20ab68487adf869ee9bc80ef116bc6",
+    "params": [
+      ["baselineFrom", "1767290400000"],
+      ["baselineTo", "1767312000000"],
+      ["branch", "'main'"],
+      ["changeMs", "1767312000000"],
+      ["comparisonFrom", "1767312060000"],
+      ["comparisonTo", "1767333600000"],
+      ["cutoffMs", "1767340800000"],
+      ["destination", "'refs/heads/main'"],
+      ["refs", "['refs/heads/main']"],
+      ["repository", "'example/project'"],
+      ["workflow", "'.github/workflows/retarget.yaml'"],
+      ["workflowBranch", "''"],
+      ["workflowEvent", "'pull_request'"]
+    ],
+    "ndjson": ""
+  },
+  {
+    "fingerprint": "cbc3ccd2467d99ea718bf978def344583f20ab68487adf869ee9bc80ef116bc6",
+    "params": [
+      ["baselineFrom", "1767290400000"],
+      ["baselineTo", "1767312000000"],
+      ["branch", "'main'"],
+      ["changeMs", "1767312000000"],
+      ["comparisonFrom", "1767312060000"],
+      ["comparisonTo", "1767333600000"],
+      ["cutoffMs", "1767340800000"],
+      ["destination", "'refs/heads/main'"],
+      ["refs", "['refs/heads/stable']"],
+      ["repository", "'example/project'"],
+      ["workflow", "'.github/workflows/bases.yaml'"],
+      ["workflowBranch", "''"],
+      ["workflowEvent", "'pull_request'"]
+    ],
+    "ndjson": "{\"branch\":\"stable\",\"before\":\"dddddddddddddddddddddddddddddddddddddddd\",\"after\":\"9999999999999999999999999999999999999999\",\"at_ms\":1767315600000,\"untimed\":0}\n{\"branch\":\"stable\",\"before\":\"9999999999999999999999999999999999999999\",\"after\":\"cccccccccccccccccccccccccccccccccccccccc\",\"at_ms\":1767319200000,\"untimed\":0}\n{\"branch\":\"stable\",\"before\":\"cccccccccccccccccccccccccccccccccccccccc\",\"after\":\"9999999999999999999999999999999999999999\",\"at_ms\":1767322800000,\"untimed\":0}\n{\"branch\":\"stable\",\"before\":\"9999999999999999999999999999999999999999\",\"after\":\"cccccccccccccccccccccccccccccccccccccccc\",\"at_ms\":1767326400000,\"untimed\":1}\n"
   },
   {
     "fingerprint": "e5868aef0c652f593e19f416d6f41f31ac5c6f90eae9e6945dcf7febad493bc9",

@@ -246,9 +246,11 @@ GROUP BY number`;
 
 // GitHub's push deliveries say a branch moved from one revision to another, and when it was
 // pushed, so in order they give the branch's states exactly; workflow runs only follow pushes and
-// can be created late for an older one. A delivery stored twice is read once.
+// can be created late for an older one. A delivery stored twice is read once. One without a push
+// time is placed at its receipt, whose order can differ from the pushes', so it is `untimed`.
 const branchPushesSql = `/* change-effect: branch-pushes */
-SELECT branch, before, after, toUnixTimestamp64Milli(coalesce(pushed, received)) AS at_ms
+SELECT branch, before, after, toUnixTimestamp64Milli(coalesce(pushed, received)) AS at_ms,
+    isNull(pushed) AS untimed
 FROM (
     SELECT substring(JSONExtractString(payload, 'ref'), 12) AS branch,
         JSONExtractString(payload, 'before') AS before,
@@ -329,7 +331,13 @@ const workflowRow = z.object({
 });
 const pullBaseRow = z.object({ number: nonnegative, bases: z.array(z.string()) });
 const branchPushRow = z
-  .object({ branch: z.string(), before: z.string(), after: z.string(), at_ms: nonnegative })
+  .object({
+    branch: z.string(),
+    before: z.string(),
+    after: z.string(),
+    at_ms: nonnegative,
+    untimed: flag.optional(),
+  })
   .transform(({ at_ms, ...push }) => ({ ...push, at: at_ms }));
 const captureRow = z.object({
   baseline_before: nonnegative,
@@ -482,31 +490,39 @@ export function placeHead(head: string, change: ChangePoint, view: MirrorView | 
   return view.changeChecked && row.present ? "lacks" : "unknown";
 }
 
-/** A push delivery: the branch moved from `before` to `after` at `at`. */
-export type BranchPush = { branch: string; before: string; after: string; at: number };
+/** A push delivery: the branch moved from `before` to `after` at `at`; `untimed` when the store
+ * has no push time, so `at` is its receipt. */
+export type BranchPush = {
+  branch: string;
+  before: string;
+  after: string;
+  at: number;
+  untimed?: boolean;
+};
 /** A branch's states, oldest first: when each was seen, and how many of the states before index
  * i did not hold the change (lacking or unknown), so a run is judged by two binary searches. */
 export type BranchHistory = { at: number[]; unheld: number[] };
 
 /** What each branch is known to have held: the merge record says the base the change landed on
  * held it from the merge, and each push says the branch was at its `after` revision from the
- * push; a revision the mirror cannot place leaves the branch's state unknown. A push whose
- * `before` is not the branch's previous `after` shows a push the store did not capture, so the
- * state is unknown from the previous push on. `pushes` are in the query's order: by branch,
- * then time. */
+ * push; a revision the mirror cannot place, or a push without a push time, leaves the branch's
+ * state unknown. A push whose `before` is not the branch's previous `after` shows a push the
+ * store did not capture, so the state is unknown from the previous push on. Pushes at the same
+ * moment keep their given order. */
 export function branchStates(
   change: ChangePoint,
   pushes: readonly BranchPush[],
   view: MirrorView | null
 ): Map<string, BranchHistory> {
+  const ordered = pushes.toSorted((a, b) => a.branch.localeCompare(b.branch) || a.at - b.at);
   const known = [
     ...(change.landed ? [{ branch: change.landed, at: change.at, holds: true }] : []),
-    ...pushes.flatMap((push, index) => {
-      const previous = pushes[index - 1];
+    ...ordered.flatMap((push, index) => {
+      const previous = ordered[index - 1];
       const state = {
         branch: push.branch,
         at: push.at,
-        holds: placeHead(push.after, change, view) === "contains",
+        holds: !push.untimed && placeHead(push.after, change, view) === "contains",
       };
       return previous?.branch === push.branch && previous.after !== push.before
         ? [{ branch: push.branch, at: previous.at, holds: false }, state]

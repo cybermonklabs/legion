@@ -470,6 +470,24 @@ test("a pull request run tests its base, so its creation time can place it", () 
     resetMirror
   );
   expect([30, 66].map((offset) => runAt(gap, offset))).toEqual(["unknown", "contains"]);
+  // The same gap among another branch's pushes, in any order, is still seen.
+  const other = (offset: number) => ({
+    branch: "release",
+    before: holding,
+    after: holding,
+    at: changeMs + offset * minute,
+  });
+  const interleaved = branchStates(
+    change,
+    [
+      { branch: "main", before: unrelatedRevision, after: holding, at: changeMs + 60 * minute },
+      other(20),
+      { branch: "main", before: revision, after: holding, at: changeMs + 10 * minute },
+      other(40),
+    ],
+    resetMirror
+  );
+  expect([30, 66].map((offset) => runAt(interleaved, offset))).toEqual(["unknown", "contains"]);
   expect(place(otherRevision, later, [])).toBe("unknown");
   expect(place(otherRevision, changeMs - 1, [31])).toBe("lacks");
   expect(place(otherRevision, null, [30])).toBe("lacks");
