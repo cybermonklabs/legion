@@ -24,6 +24,7 @@ type treeOptions struct {
 	patched      map[string]bool
 	fault, warm  string
 	workspace    *manifest.GoWorkspace
+	sourceLinks  map[string]bool
 }
 
 func (s *session) inputs(model manifest.Model, use string) []string {
@@ -36,12 +37,22 @@ func (s *session) inputs(model manifest.Model, use string) []string {
 	return paths
 }
 
-func (s *session) linkLeanBuild(m manifest.Model, exe, tree string, env checker.Env) error {
+func (s *session) linkLeanBuild(ctx context.Context, m manifest.Model, exe, tree, mod string, env checker.Env) error {
 	if !m.Lean.Cgo {
 		return nil
 	}
 	if exe == "" {
 		return errors.New("Lean build did not pass")
+	}
+	out := s.capture(ctx, checker.Command{Args: []string{"go", "env", "CGO_ENABLED"}, Dir: mod, Env: env, SplitStderr: true})
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if out.Incomplete() || out.Code != 0 {
+		return fmt.Errorf("go env CGO_ENABLED: %s", cmp.Or(out.Problem, manifest.OneLine(out.Stderr), fmt.Sprintf("exit %d", out.Code)))
+	}
+	if strings.TrimSpace(out.Text) != "1" {
+		return errors.New("linked Lean comparison requires CGO_ENABLED=1")
 	}
 	build := filepath.Dir(filepath.Dir(exe))
 	dir := filepath.Dir(filepath.Dir(build))
@@ -118,7 +129,18 @@ func (s *session) tree(ctx context.Context, model manifest.Model, opts treeOptio
 	}
 	paths := append([]string{model.Dir}, opts.extra...)
 	if opts.lean {
-		paths = append(paths, s.inputs(model, "lean-source")...)
+		inputs := s.inputs(model, "lean-source")
+		targets := model.LinkTargets(inputs)
+		if len(targets) > 0 {
+			opts.sourceLinks = make(map[string]bool)
+			for _, p := range append(slices.Clone(inputs), targets...) {
+				if info, err := os.Lstat(filepath.Join(s.Root, p)); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+					opts.sourceLinks[p] = true
+				}
+			}
+		}
+		paths = append(paths, inputs...)
+		paths = append(paths, targets...)
 	}
 	if model.Kind == "quint" {
 		imports, err := manifest.QuintImportsOutside(s.Root, filepath.Join(s.Root, model.Dir))
@@ -249,7 +271,7 @@ func (s *session) patchRemovals(ctx context.Context, tree, patch string) (map[st
 
 func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeOptions, tree string, paths []string) error {
 	var links []string
-	mode := copyMode{}
+	mode := copyMode{sourceLinks: opts.sourceLinks}
 	if opts.workspace != nil {
 		paths = slices.Clone(paths)
 		for i, p := range paths {
@@ -329,12 +351,21 @@ func (s *session) populateTree(ctx context.Context, m manifest.Model, opts treeO
 }
 
 type copyMode struct {
-	verbatim bool
-	keep     bool
-	removed  map[string]bool
-	links    *[]string
+	verbatim    bool
+	keep        bool
+	removed     map[string]bool
+	links       *[]string
+	sourceLinks map[string]bool
 }
 
+func (mode copyMode) belowSourceLink(path string) bool {
+	for dir := filepath.Dir(path); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
+		if mode.sourceLinks[dir] {
+			return true
+		}
+	}
+	return false
+}
 func (mode copyMode) asLinks() bool { return mode.verbatim || mode.links != nil }
 
 func copyPaths(ctx context.Context, source, target string, paths []string, mode copyMode) error {
@@ -358,8 +389,11 @@ func copyPaths(ctx context.Context, source, target string, paths []string, mode 
 		if slices.ContainsFunc(directories, func(dir string) bool { return manifest.Within(dir, p) }) {
 			continue
 		}
+		if mode.belowSourceLink(p) {
+			continue
+		}
 		stat := root.Stat
-		if mode.asLinks() {
+		if mode.asLinks() || mode.sourceLinks[p] {
 			stat = root.Lstat
 		}
 		info, err := stat(p)
@@ -413,7 +447,7 @@ func copyPath(ctx context.Context, root *os.Root, source, target string, info fs
 			}
 			p := filepath.Join(source, name)
 			stat := root.Stat
-			if mode.asLinks() {
+			if mode.asLinks() || mode.sourceLinks[p] {
 				stat = root.Lstat
 			}
 			child, err := stat(p)
@@ -457,6 +491,22 @@ func copyLink(root *os.Root, source, target string, mode copyMode) error {
 	text, err := root.Readlink(source)
 	if err != nil {
 		return err
+	}
+	if mode.sourceLinks[source] {
+		base := filepath.Join(root.Name(), filepath.Dir(source))
+		full := text
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(base, text)
+		}
+		if !manifest.Within(root.Name(), full) {
+			return fmt.Errorf("copy %s: Lean source link leaves the repository", source)
+		}
+		if filepath.IsAbs(text) {
+			text, err = filepath.Rel(base, full)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err

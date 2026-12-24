@@ -70,12 +70,13 @@ func (s *session) buildGo(ctx context.Context, m manifest.Model, test manifest.G
 		return err
 	}
 	defer os.RemoveAll(tree)
+	mod := filepath.Join(tree, test.Module)
 	env := s.goEnv(m, tree, exe, m.Depths[s.options.Depth])
-	if err := s.linkLeanBuild(m, exe, tree, env); err != nil {
+	if err := s.linkLeanBuild(ctx, m, exe, tree, mod, env); err != nil {
 		return err
 	}
 	pkg := selection.GoPackage(test.Package)
-	out := s.Capture(ctx, checker.Command{Args: buildGoCommand(test, pkg), Dir: filepath.Join(tree, test.Module), Env: env})
+	out := s.Capture(ctx, checker.Command{Args: buildGoCommand(test, pkg), Dir: mod, Env: env})
 	if out.Problem != "" {
 		return fmt.Errorf("go test: %s", out.Problem)
 	}

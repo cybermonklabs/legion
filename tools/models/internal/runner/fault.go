@@ -235,6 +235,7 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 	rebuild := false
 	if exe != "" {
 		inputs := s.inputs(m, "lean-source")
+		inputs = append(inputs, m.LinkTargets(inputs)...)
 		for p := range patched {
 			if manifest.Within(m.Dir, p) || slices.Contains(inputs, p) {
 				rebuild = true
@@ -242,18 +243,20 @@ func (s *session) goFault(ctx context.Context, m manifest.Model, f manifest.Faul
 			}
 		}
 	}
-	if !rebuild {
-		warm = ""
-	}
-	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, lean: rebuild, warm: warm, patched: patched})
+	tree, err := s.faultTree(ctx, m, f, treeOptions{test: &test, patched: patched})
 	if err != nil {
 		return faultTreeError(ctx, row, err)
 	}
 	defer os.RemoveAll(tree)
 	var buildOut checker.Output
 	if rebuild {
+		leanTree, err := s.faultTree(ctx, m, f, treeOptions{lean: true, warm: warm, patched: patched})
+		if err != nil {
+			return faultTreeError(ctx, row, err)
+		}
+		defer os.RemoveAll(leanTree)
 		var build verdict.BuildResult
-		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(tree, m.Dir))
+		buildOut, build, exe, _, err = s.leanBuild(ctx, m, filepath.Join(leanTree, m.Dir))
 		if interruptErr(ctx) != nil {
 			return nil
 		}

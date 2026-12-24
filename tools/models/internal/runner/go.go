@@ -260,7 +260,10 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	mod := filepath.Join(tree, test.Module)
 	pkg := selection.GoPackage(test.Package)
 	env := s.goEnv(m, tree, exe, depth)
-	if err := s.linkLeanBuild(m, exe, tree, env); err != nil {
+	if err := s.linkLeanBuild(ctx, m, exe, tree, mod, env); err != nil {
+		if interrupted := interruptErr(ctx); interrupted != nil {
+			return report.Row{}, interrupted
+		}
 		row.Verdict = noResult(err.Error())
 		return row, nil
 	}
