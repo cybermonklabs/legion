@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -17,58 +16,48 @@ import (
 // as routed only over a pool connection: the system account's pinned connection ("account":
 // "$SYS") stays up while every pool connection between two members is down, and the pool's next
 // registration, the first again, clears each one's record of the other. Each row serves three
-// members' /routez from stand-in monitors through the hub's own reader, each monitor stamping its
-// connections when it serves them: pool connections of three per peer stand a few seconds unless a
-// row says otherwise.
+// members' /routez from stand-in monitors through the hub's own reader.
 func TestTheHubsSettleCheckCountsOnlyAPoolConnectionAsARouteToAPeer(t *testing.T) {
 	t.Parallel()
-	route := func(rid int, peer, account string, started time.Time) map[string]any {
-		r := map[string]any{"rid": rid, "remote_name": peer, "start": started.UTC().Format(time.RFC3339Nano)}
+	route := func(rid int, peer, account string) map[string]any {
+		r := map[string]any{"rid": rid, "remote_name": peer}
 		if account != "" {
 			r["account"] = account
 		}
 		return r
 	}
-	pool := func(peer string, started time.Time, pinned int, rids ...int) []map[string]any {
-		routes := []map[string]any{route(pinned, peer, "$SYS", started)}
+	pool := func(peer string, pinned int, rids ...int) []map[string]any {
+		routes := []map[string]any{route(pinned, peer, "$SYS")}
 		for _, rid := range rids {
-			routes = append(routes, route(rid, peer, "", started))
+			routes = append(routes, route(rid, peer, ""))
 		}
 		return routes
 	}
-	full := func(old time.Time) map[string][]map[string]any {
+	full := func() map[string][]map[string]any {
 		return map[string][]map[string]any{
-			"n1": append(pool("n2", old, 8, 31, 32, 33), pool("n3", old, 19, 16, 17, 18)...),
-			"n2": append(pool("n1", old, 8, 29, 30, 31), pool("n3", old, 19, 16, 17, 18)...),
-			"n3": append(pool("n1", old, 11, 8, 9, 10), pool("n2", old, 15, 12, 13, 14)...),
+			"n1": append(pool("n2", 8, 31, 32, 33), pool("n3", 19, 16, 17, 18)...),
+			"n2": append(pool("n1", 8, 29, 30, 31), pool("n3", 19, 16, 17, 18)...),
+			"n3": append(pool("n1", 11, 8, 9, 10), pool("n2", 15, 12, 13, 14)...),
 		}
 	}
 	for _, row := range []struct {
 		name    string
-		members func(now time.Time) map[string][]map[string]any
+		members func() map[string][]map[string]any
 		want    string
 	}{
-		{"a full pool between every two members", func(now time.Time) map[string][]map[string]any {
-			return full(now.Add(-3 * time.Second))
-		}, ""},
-		{"one pool connection between every two members", func(now time.Time) map[string][]map[string]any {
-			members := full(now.Add(-3 * time.Second))
-			members["n1"] = append(pool("n2", now.Add(-3*time.Second), 8, 31), pool("n3", now.Add(-3*time.Second), 19, 16)...)
-			members["n2"] = append(pool("n1", now.Add(-3*time.Second), 8, 29), pool("n3", now.Add(-3*time.Second), 19, 16)...)
+		{"a full pool between every two members", full, ""},
+		{"one pool connection between every two members", func() map[string][]map[string]any {
+			members := full()
+			members["n1"] = append(pool("n2", 8, 31), pool("n3", 19, 16)...)
+			members["n2"] = append(pool("n1", 8, 29), pool("n3", 19, 16)...)
 			return members
 		}, ""},
-		{"two members that reach each other only over the system connection, each with a full pool to the third", func(now time.Time) map[string][]map[string]any {
-			old := now.Add(-3 * time.Second)
-			members := full(old)
-			members["n1"] = append(pool("n2", old, 8), pool("n3", old, 19, 16, 17, 18)...)
-			members["n2"] = append(pool("n1", old, 8), pool("n3", old, 19, 16, 17, 18)...)
+		{"two members that reach each other only over the system connection, each with a full pool to the third", func() map[string][]map[string]any {
+			members := full()
+			members["n1"] = append(pool("n2", 8), pool("n3", 19, 16, 17, 18)...)
+			members["n2"] = append(pool("n1", 8), pool("n3", 19, 16, 17, 18)...)
 			return members
 		}, "member n1 has no pool route to member n2"},
-		{"a full pool with one connection younger than the settle time", func(now time.Time) map[string][]map[string]any {
-			members := full(now.Add(-3 * time.Second))
-			members["n3"][1] = route(8, "n1", "", now.Add(time.Hour))
-			return members
-		}, "member n3's route 8 to n1 started"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -83,7 +72,7 @@ func TestTheHubsSettleCheckCountsOnlyAPoolConnectionAsARouteToAPeer(t *testing.T
 	}
 }
 
-func standInSettle(t *testing.T, members func(now time.Time) map[string][]map[string]any) (string, error) {
+func standInSettle(t *testing.T, members func() map[string][]map[string]any) (string, error) {
 	t.Helper()
 	h := &hub{http: &http.Client{Transport: &http.Transport{}}, ctx: testwait.Context(t)}
 	t.Cleanup(h.http.CloseIdleConnections)
@@ -93,7 +82,7 @@ func standInSettle(t *testing.T, members func(now time.Time) map[string][]map[st
 				http.NotFound(w, r)
 				return
 			}
-			body, err := json.Marshal(map[string]any{"routes": members(time.Now())[name]})
+			body, err := json.Marshal(map[string]any{"routes": members()[name]})
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return

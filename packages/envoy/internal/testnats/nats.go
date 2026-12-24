@@ -643,6 +643,13 @@ func startAuthenticated(t testing.TB, config string, serverArgs []string, authen
 
 func startIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
 	t.Helper()
+	server := newServerIn(t, parent, config, serverArgs, authentication, options...)
+	server.launch(t).write(t, server.id)
+	return server
+}
+
+func newServerIn(t testing.TB, parent, config string, serverArgs []string, authentication natsserver.Authentication, options ...startSettings) *Server {
+	t.Helper()
 	var settings startSettings
 	if len(options) != 0 {
 		settings = options[0]
@@ -696,7 +703,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, authentic
 	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write the server's configuration: %v", err)
 	}
-	server.launch(t).write(t, server.id)
 	return server
 }
 
@@ -796,7 +802,25 @@ func (b waitEnd) gaveUp(t testing.TB, what, reading string) {
 	t.Fatalf("%s", text)
 }
 
+type launching struct {
+	srv       *natsserver.Server
+	jetStream bool
+	returned  chan struct{}
+	failed    <-chan struct{}
+	began     time.Time
+	starting  time.Time
+	started   time.Time
+	launched  bool
+}
+
 func (s *Server) launch(t testing.TB) startTimes {
+	t.Helper()
+	launch := s.begin(t)
+	defer launch.abandon()
+	return s.finish(t, launch)
+}
+
+func (s *Server) begin(t testing.TB) *launching {
 	t.Helper()
 	began := observeBegin()
 	opts, err := serverOptions(s.configPath, s.args, s.store, s.host, s.authentication, startSettings{
@@ -811,42 +835,45 @@ func (s *Server) launch(t testing.TB) startTimes {
 	}
 	failed := s.log.newRun()
 	srv.SetLoggerV2(s.log, opts.Debug, opts.Trace, false)
-	starting := observeBegin()
-	returned := make(chan struct{})
-	started := time.Now()
+	launch := &launching{srv: srv, jetStream: opts.JetStream, returned: make(chan struct{}), failed: failed, began: began, starting: observeBegin(), started: time.Now()}
 	go func() {
-		defer close(returned)
+		defer close(launch.returned)
 		srv.Start()
 	}()
-	launched := false
-	defer func() {
-		if !launched {
-			srv.Shutdown()
-			srv.WaitForShutdown()
-		}
-	}()
-	if err := awaitStart(t, returned, failed); err != nil {
+	return launch
+}
+
+func (l *launching) abandon() {
+	if !l.launched {
+		l.srv.Shutdown()
+		l.srv.WaitForShutdown()
+	}
+}
+
+func (s *Server) finish(t testing.TB, launch *launching) startTimes {
+	t.Helper()
+	if err := awaitStart(t, launch.returned, launch.failed); err != nil {
 		t.Fatalf("NATS did not start: %v: %s", err, s.log.String())
 	}
-	if err := awaitReady(t, srv, s.log); err != nil {
+	if err := awaitReady(t, launch.srv, s.log); err != nil {
 		t.Fatalf("NATS did not accept connections: %v: %s", err, s.log.String())
 	}
-	if err := outliveResponseTimers(srv); err != nil {
+	if err := outliveResponseTimers(launch.srv); err != nil {
 		t.Fatalf("keep the NATS server's response timers from firing during the test: %v", err)
 	}
 	var timing startTimes
-	if !began.IsZero() {
-		timing.made, timing.ran = starting.Sub(began), time.Since(starting)
+	if !launch.began.IsZero() {
+		timing.made, timing.ran = launch.starting.Sub(launch.began), time.Since(launch.starting)
 		timing.jetStream, timing.jetStreamLogged = s.log.jetStreamSpan()
-		timing.withJetStream = opts.JetStream
+		timing.withJetStream = launch.jetStream
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.srv = srv
-	s.started = started
-	launched = true
-	s.jetStream = opts.JetStream
-	if addr := srv.MonitorAddr(); addr != nil {
+	s.srv = launch.srv
+	s.started = launch.started
+	launch.launched = true
+	s.jetStream = launch.jetStream
+	if addr := launch.srv.MonitorAddr(); addr != nil {
 		s.monitor = "http://" + addr.String()
 	}
 	return timing

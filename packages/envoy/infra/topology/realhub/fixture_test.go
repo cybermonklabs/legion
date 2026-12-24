@@ -342,11 +342,10 @@ func (h *hub) stop(t *testing.T, i int) (continueAfter func(time.Duration)) {
 }
 
 type route struct {
-	Rid        uint64    `json:"rid"`
-	RemoteName string    `json:"remote_name"`
-	Account    string    `json:"account"`
-	Start      time.Time `json:"start"`
-	Subjects   []string  `json:"subscriptions_list"`
+	Rid        uint64   `json:"rid"`
+	RemoteName string   `json:"remote_name"`
+	Account    string   `json:"account"`
+	Subjects   []string `json:"subscriptions_list"`
 }
 
 func (h *hub) routes(i int, query string) ([]route, error) {
@@ -501,7 +500,7 @@ func (h *hub) settledRoutes() (string, error) {
 			return "", fmt.Errorf("read member %s's routes: %w", members[i], err)
 		}
 		for _, route := range routes {
-			conns[members[i]] = append(conns[members[i]], testnats.RouteConn{Rid: route.Rid, Peer: route.RemoteName, Account: route.Account, Start: route.Start})
+			conns[members[i]] = append(conns[members[i]], testnats.RouteConn{Rid: route.Rid, Peer: route.RemoteName, Account: route.Account})
 		}
 	}
 	return testnats.SettledRoutes(members, conns)

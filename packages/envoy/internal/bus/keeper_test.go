@@ -366,8 +366,8 @@ func TestTheKeeperKeepsAnOperatorsRaiseOfTheByteLimitAndRaisesALowerOne(t *testi
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
 	logs := captureLogs()
-	settings := []ConnectOption{WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), WithKeepInterval(testKeepInterval), WithLogger(logs.logger), heldKeeperStepGuard(t)}
-	first := startOnCluster(t, cluster, settings...)
+	settings := []ConnectOption{WithReplicas(3), WithStreamMaxBytes(keeperByteLimit), WithLogger(logs.logger), heldKeeperStepGuard(t)}
+	first := startOnCluster(t, cluster, append([]ConnectOption{keptOnFake()}, settings...)...)
 	info := testnats.AwaitSettledStream(t, js, Stream)
 
 	raise := info.Config
@@ -388,7 +388,7 @@ func TestTheKeeperKeepsAnOperatorsRaiseOfTheByteLimitAndRaisesALowerOne(t *testi
 	if writes := counting.written(); len(writes) != 0 {
 		t.Fatalf("a start with the old limit wrote %v, want nothing", writes)
 	}
-	second := startOnCluster(t, cluster, settings...)
+	second := startOnCluster(t, cluster, append([]ConnectOption{keptOnFake()}, settings...)...)
 	heldFor(t, []*Client{first, second}, js, Stream, "the operator's raise", 6, unchanged)
 	if logged := restoredLog(t, logs); logged != "" {
 		t.Fatalf("the keepers restored %q over the operator's raise, want nothing", logged)
@@ -396,10 +396,8 @@ func TestTheKeeperKeepsAnOperatorsRaiseOfTheByteLimitAndRaisesALowerOne(t *testi
 
 	lower := raised
 	lower.MaxBytes = keeperByteLimit / 2
-	open := holdKeeperUpdates(t, first, second)
 	testnats.UpdateStream(t, js, lower)
-	open()
-	awaitKept(t, js, Stream, "the byte limit", func(info *nats.StreamInfo) bool { return info.Config.MaxBytes == keeperByteLimit })
+	awaitKeptBy(t, []*Client{first, second}, js, Stream, "the byte limit", func(info *nats.StreamInfo) bool { return info.Config.MaxBytes == keeperByteLimit })
 	awaitRestoredLog(t, logs, fmt.Sprintf("max_bytes %d -> %d", lower.MaxBytes, keeperByteLimit))
 }
 

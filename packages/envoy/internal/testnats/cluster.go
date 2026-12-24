@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
@@ -120,11 +123,26 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 	}
 	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, fileStoreLimit: l}
 	for i := range n {
-		server := startIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
+		server := newServerIn(t, parent, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), l)+config, []string{"-js"}, nil)
 		server.name = memberName(i)
-		members[i].Store(server)
 		cluster.Servers[i] = server
 	}
+	launches := make([]*launching, n)
+	defer func() {
+		for _, launch := range launches {
+			if launch != nil {
+				launch.abandon()
+			}
+		}
+	}()
+	for i, server := range cluster.Servers {
+		launches[i] = server.begin(t)
+	}
+	for i, server := range cluster.Servers {
+		server.finish(t, launches[i]).write(t, server.id)
+		members[i].Store(server)
+	}
+	cluster.campaignMeta(t)
 	return cluster
 }
 
@@ -297,23 +315,9 @@ func (c *Cluster) AwaitInterest(t testing.TB, subject string) {
 
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
-	listening := time.Now()
-	restarts := 0
 	untilErr(t, boundOf(t), "the JetStream meta group to be ready on every running member, over settled routes", func() (error, bool) {
 		err := c.settledMeta(memberRoutes)
-		if err == nil {
-			return nil, true
-		}
-		if startsMute[natsserver.VERSION] && restarts < muteRestarts {
-			if i := c.mute(time.Since(listening)); i >= 0 {
-				t.Logf("restart cluster member %s: no other member's JetStream meta group heard from it within %s (%v)", c.Name(i), muteAfter, err)
-				c.Servers[i].stop(t)
-				c.Servers[i].launch(t)
-				restarts++
-				listening = time.Now()
-			}
-		}
-		return err, false
+		return err, err == nil
 	})
 }
 
@@ -334,8 +338,6 @@ func (c *Cluster) settledMeta(read func(*natsserver.Server) ([]*natsserver.Route
 	}
 	return nil
 }
-
-const routeSettle = 2 * time.Second
 
 func memberRoutes(srv *natsserver.Server) ([]*natsserver.RouteInfo, error) {
 	routes, err := srv.Routez(&natsserver.RoutezOptions{})
@@ -359,39 +361,37 @@ func (c *Cluster) routeSet(read func(*natsserver.Server) ([]*natsserver.RouteInf
 		}
 		members = append(members, c.Name(i))
 		for _, info := range infos {
-			routes[c.Name(i)] = append(routes[c.Name(i)], RouteConn{Rid: info.Rid, Peer: info.RemoteName, Account: info.Account, Start: info.Start})
+			routes[c.Name(i)] = append(routes[c.Name(i)], RouteConn{Rid: info.Rid, Peer: info.RemoteName, Account: info.Account})
 		}
 	}
 	return SettledRoutes(members, routes)
 }
 
 // RouteConn is one route connection a member reports, as nats-server's route monitor (Routez,
-// /routez) names its fields: rid, remote_name, account and start.
+// /routez) names its fields: rid, remote_name and account.
 type RouteConn struct {
 	Rid     uint64
 	Peer    string
 	Account string
-	Start   time.Time
 }
 
 // SettledRoutes is the route connections of members, each member's from routes, as member, route
-// id and peer, sorted and joined, or an error naming the first member, in members' order, whose
-// routes are not settled: it routes to every other member over at least one pool connection, and
-// each of its route connections started at least routeSettle ago. A caller compares two of its
-// answers, read around the step that needs the settled routes, to see that nothing registered in
-// between: AwaitReady reads around the members' records, and a real hub's start around a placement
-// probe. A connection pinned to an account (Account, "$SYS" for the system account's) does not
-// count toward a peer: it stays up while every pool connection to that peer is down, and the
-// pool's next registration, the first again, clears each member's record of the other
-// (server/route.go:2371-2389).
+// id and peer, sorted and joined, or an error naming the first member, in members' order, that does
+// not route to every other member over at least one pool connection. A caller reads it twice,
+// around the step that needs the settled routes, and takes the routes as settled only when both
+// answers are the same: AwaitReady reads around the members' records, and a real hub's start around
+// a placement probe. A pool connection that registers between the reads changes the second answer.
+// One still to come leaves its two members with no pool connection until it registers: nats-server
+// v2.15.4 drops both connections of a pair that solicited each other at once and solicits again
+// about 1 s later (server/route.go:2528-2566, :2921-2933). A connection pinned to an account
+// (Account, "$SYS" for the system account's) does not count toward a peer: it stays up while every
+// pool connection to that peer is down, and the pool's next registration, the first again, clears
+// each member's record of the other (server/route.go:2394-2416).
 func SettledRoutes(members []string, routes map[string][]RouteConn) (string, error) {
 	var set []string
 	for _, member := range members {
 		peers := map[string]bool{}
 		for _, route := range routes[member] {
-			if age := time.Since(route.Start); age < routeSettle {
-				return "", fmt.Errorf("member %s's route %d to %s started %s ago", member, route.Rid, route.Peer, age.Round(time.Millisecond))
-			}
 			if route.Account == "" {
 				peers[route.Peer] = true
 			}
@@ -522,31 +522,7 @@ func storedLast(srv *natsserver.Server, account, stream string) (uint64, bool, e
 	return 0, false, nil
 }
 
-const (
-	muteAfter     = 15 * time.Second
-	muteRestarts  = 3
-	metaGroupName = "_meta_"
-)
-
-var startsMute = map[string]bool{"2.10.29": true}
-
-func (c *Cluster) mute(listened time.Duration) int {
-	if listened < muteAfter {
-		return -1
-	}
-	groups := make([]*natsserver.RaftzGroup, len(c.Servers))
-	for i, server := range c.Servers {
-		if srv := server.natsServer(); srv != nil {
-			groups[i] = metaGroup(srv)
-		}
-	}
-	for i, group := range groups {
-		if group != nil && !heard(groups, i, listened) {
-			return i
-		}
-	}
-	return -1
-}
+const metaGroupName = "_meta_"
 
 func heard(groups []*natsserver.RaftzGroup, i int, within time.Duration) bool {
 	for j, group := range groups {
@@ -575,6 +551,105 @@ func metaGroup(srv *natsserver.Server) *natsserver.RaftzGroup {
 		}
 	}
 	return nil
+}
+
+type metaVote struct {
+	id, vote string
+	term     uint64
+}
+
+type metaVotes struct {
+	leader string
+	cast   []metaVote
+	states []string
+}
+
+func (v metaVotes) String() string { return strings.Join(v.states, "; ") }
+
+func (v metaVotes) begun() bool {
+	for _, cast := range v.cast {
+		if cast.term == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func (v metaVotes) mostVoted() int {
+	var term uint64
+	for _, cast := range v.cast {
+		term = max(term, cast.term)
+	}
+	counts := map[string]int{}
+	for _, cast := range v.cast {
+		if cast.term == term && cast.vote != "" {
+			counts[cast.vote]++
+		}
+	}
+	most := 0
+	for i, cast := range v.cast {
+		if counts[cast.id] > counts[v.cast[most].id] {
+			most = i
+		}
+	}
+	return most
+}
+
+func (c *Cluster) readMetaVotes() metaVotes {
+	votes := metaVotes{cast: make([]metaVote, len(c.Servers))}
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil {
+			votes.states = append(votes.states, c.Name(i)+" stopped")
+			continue
+		}
+		group := metaGroup(srv)
+		if group == nil {
+			votes.states = append(votes.states, c.Name(i)+" runs no meta group yet")
+			continue
+		}
+		votes.cast[i] = metaVote{id: group.ID, vote: group.Vote, term: group.Term}
+		votes.states = append(votes.states, fmt.Sprintf("%s (%s) %s term %d voted for %q leader %q", c.Name(i), group.ID, group.State, group.Term, group.Vote, group.Leader))
+		if group.Leader != "" {
+			votes.leader = group.Leader
+		}
+	}
+	return votes
+}
+
+func (c *Cluster) campaignMeta(t testing.TB) {
+	t.Helper()
+	votes := until(t, boundOf(t), "every member's JetStream meta group to have begun its first term, or one member to know its leader", func() (metaVotes, bool) {
+		votes := c.readMetaVotes()
+		return votes, votes.leader != "" || votes.begun()
+	})
+	if votes.leader != "" {
+		return
+	}
+	i := votes.mostVoted()
+	node, err := metaNode(c.Servers[i].natsServer())
+	if err != nil {
+		t.Fatalf("make member %s campaign for the JetStream meta group: %v", c.Name(i), err)
+	}
+	if err := node.CampaignImmediately(); err != nil && !node.Leader() {
+		t.Fatalf("member %s's JetStream meta group did not campaign: %v (%s)", c.Name(i), err, votes)
+	}
+}
+
+func metaNode(srv *natsserver.Server) (natsserver.RaftNode, error) {
+	server := reflect.ValueOf(srv).Elem()
+	lock, groups := server.FieldByName("rnMu"), server.FieldByName("raftNodes")
+	if !lock.IsValid() || lock.Type() != reflect.TypeFor[sync.RWMutex]() || !groups.IsValid() || groups.Type() != reflect.TypeFor[map[string]natsserver.RaftNode]() {
+		return nil, fmt.Errorf("nats-server %s's Server holds no rnMu sync.RWMutex and raftNodes map[string]RaftNode, the Raft groups its lookupRaftNode reads (nats-server v2.15.4 server/server.go:354-355, server/raft.go:904-912)", natsserver.VERSION)
+	}
+	mu := (*sync.RWMutex)(unsafe.Pointer(lock.UnsafeAddr()))
+	mu.RLock()
+	defer mu.RUnlock()
+	node := reflect.NewAt(groups.Type(), unsafe.Pointer(groups.UnsafeAddr())).Elem().Interface().(map[string]natsserver.RaftNode)[metaGroupName]
+	if node == nil {
+		return nil, fmt.Errorf("nats-server %s runs no Raft group %s on this member", natsserver.VERSION, metaGroupName)
+	}
+	return node, nil
 }
 
 func (c *Cluster) metaReady(read func(*natsserver.Server) (map[string]peerRecord, error)) error {
