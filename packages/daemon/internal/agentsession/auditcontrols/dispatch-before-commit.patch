@@ -1,9 +1,9 @@
 diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
 --- a/packages/daemon/internal/agentsession/driver/effects.go
 +++ b/packages/daemon/internal/agentsession/driver/effects.go
-@@ -87,7 +87,38 @@
- // one's seq. It reads only what never changes while the session is held, so a model call's
- // goroutine calls it too.
+@@ -76,7 +76,38 @@ func (s *session) writeEvent(ev event.Event) error {
+ }
+ 
  func (s *session) commit(ev event.Event) (int64, error) {
 -	seqs, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, ev)
 +	var seqs []int64

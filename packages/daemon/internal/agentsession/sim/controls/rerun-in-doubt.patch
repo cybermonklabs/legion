@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/effects.go
 +++ b/packages/daemon/internal/agentsession/driver/effects.go
-@@ -38,8 +38,12 @@
+@@ -36,8 +36,12 @@ func (s *session) do(eff core.Effect) error {
  		}
  		return s.write(event.KindCancelApplied, event.CancelApplied{Turn: int(e.Turn), Killed: killed, Code: logCode(e.Code)})
  	case core.MarkMayHaveRun:
@@ -13,5 +13,5 @@
 +		}
 +		return s.runTool(core.CallID(plan.CallID))
  	case core.Attach:
- 		// The executor follows an attached call itself since it answered Reconcile, and appends its
- 		// result to the log, where the driver reads it.
+ 		return nil
+ 	case core.EndTurn:

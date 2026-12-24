@@ -1,8 +1,8 @@
 --- a/packages/daemon/internal/agentsession/driver/incarnation.go
 +++ b/packages/daemon/internal/agentsession/driver/incarnation.go
-@@ -11,6 +11,7 @@
+@@ -10,6 +10,7 @@ import (
+ )
  
- // checkIncarnations detects executor restarts and removals without waiting for a new lease.
  func (s *session) checkIncarnations() error {
 +	return nil
  	var byExecutor map[string][]string

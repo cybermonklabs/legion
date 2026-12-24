@@ -1,7 +1,7 @@
 diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/daemon/cmd/legion-harness/harness_driver.go
 --- a/packages/daemon/cmd/legion-harness/harness_driver.go
 +++ b/packages/daemon/cmd/legion-harness/harness_driver.go
-@@ -11,6 +11,7 @@
+@@ -11,6 +11,7 @@ import (
  	"net/http"
  	"net/url"
  	"os"
@@ -9,7 +9,7 @@ diff --git a/packages/daemon/cmd/legion-harness/harness_driver.go b/packages/dae
  	"os/user"
  	"path/filepath"
  	"regexp"
-@@ -508,7 +509,25 @@
+@@ -490,7 +491,25 @@ func runHarness(ctx context.Context, hf harnessFlags, df driverFlags, ef executo
  	driverCtx, stopDriver := context.WithCancel(ctx)
  	driven := make(chan error, 1)
  	go func() { driven <- d.Run(driverCtx) }()

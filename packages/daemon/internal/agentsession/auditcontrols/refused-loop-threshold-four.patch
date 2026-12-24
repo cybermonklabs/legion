@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/facts.go
 +++ b/packages/daemon/internal/agentsession/driver/facts.go
-@@ -87,7 +87,7 @@
+@@ -89,7 +89,7 @@ func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) fa
  	return f
  }
  

@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -88,6 +88,15 @@
+@@ -97,6 +97,15 @@ func (s *session) callModel(e core.CallModel) error {
  			if err != nil {
  				return err
  			}

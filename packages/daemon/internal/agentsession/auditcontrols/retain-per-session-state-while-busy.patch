@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/driver.go
 +++ b/packages/daemon/internal/agentsession/driver/driver.go
-@@ -173,6 +173,7 @@
+@@ -158,6 +158,7 @@ type Driver struct {
  
  	mu       sync.Mutex
  	sessions map[uuid.UUID]*entry
@@ -8,7 +8,7 @@
  	wg       sync.WaitGroup
  }
  
-@@ -272,6 +273,10 @@
+@@ -255,6 +256,10 @@ func (d *Driver) notice(ctx context.Context, n sessionlog.Notice) {
  	}
  	d.mu.Lock()
  	defer d.mu.Unlock()
@@ -21,15 +21,15 @@
  			if n.Seq == 0 || n.Seq > e.leftAt {
 --- a/packages/daemon/internal/agentsession/driver/model.go
 +++ b/packages/daemon/internal/agentsession/driver/model.go
-@@ -20,6 +20,7 @@
- // modelRun is a model call running beside the session's loop.
+@@ -19,6 +19,7 @@ import (
+ 
  type modelRun struct {
  	turn, step int64
 +	retained   []byte
  	cancel     context.CancelFunc
- 	// cancelled is set when a cancel request stopped the call.
- 	cancelled atomic.Bool
-@@ -85,6 +86,13 @@
+ 	cancelled  atomic.Bool
+ }
+@@ -75,6 +76,13 @@ func (s *session) callModel(e core.CallModel) error {
  	firstReq = configure(firstReq)
  	ctx, cancel := context.WithCancel(s.ctx())
  	run := &modelRun{turn: e.Turn, step: e.Step, cancel: cancel}
@@ -42,4 +42,4 @@
 +	}
  	s.model = run
  	client := s.client()
- 	// A route whose known context window cannot hold the request is skipped with no call.
+ 	routes, done, size := s.routes, s.modelDone, s.requestTokens()

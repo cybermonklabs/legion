@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/effects.go
 +++ b/packages/daemon/internal/agentsession/driver/effects.go
-@@ -46,7 +46,11 @@
+@@ -42,7 +42,11 @@ func (s *session) do(eff core.Effect) error {
  		return nil
  	case core.EndTurn:
  		model, usage := s.turnFacts(int(s.state.Turn))

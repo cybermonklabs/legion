@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/driver/facts.go
 +++ b/packages/daemon/internal/agentsession/driver/facts.go
-@@ -35,7 +35,7 @@
+@@ -28,7 +28,7 @@ func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) fa
  	switch ev.Kind {
  	case event.KindTurnStarted:
  		if b, err := event.Decode[event.TurnStarted](ev.Body); err == nil {
