@@ -21,7 +21,7 @@ two servers never count one issue at once, since each count takes that issue's o
   A failed registration is logged and tried again by the definition loop, after a second, then twice as long each time up to a minute.
 
 - **The definition loop.**
-  Each server reads the objects its count reads, in one statement, when it starts, whenever a server joins or leaves the registry (a release's servers join once its migrations have committed, whichever server ran them), and whenever a count of its mark loop or fill is refused because those objects changed; it registers its definition again when a migration changed them.
+  Each server reads the objects its count reads, in one statement, when it starts, whenever a server joins or leaves the registry (a release's servers join once its migrations have committed, whichever server ran them), whenever a count of its mark loop or fill is refused because those objects changed, and whenever its report (below) finds no row of its definition to move `seen_at` on; it registers its definition again when a migration changed them or its row is gone.
   Once an hour it also reads the catalog-row stamp (G2) alone, which deparses nothing, and whether the keys function (below) exists, and reads the objects again only if either moved: a change made outside any migration fires no trigger and adds no server.
   If a function the count calls is no longer the one the server's own migrations made, the server cannot tell what that function reads now:
   it counts nothing and reads no stored count, and logs `dispatch: backlink count definition unverifiable` once, naming the function, until the server that made the change replaces it in the roll.

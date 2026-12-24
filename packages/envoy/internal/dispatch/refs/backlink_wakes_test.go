@@ -99,6 +99,17 @@ func backlinkDefinitionRowExists(t *testing.T, database *store.Store, definition
 	return exists
 }
 
+func backlinkDefinitionSeenAt(t *testing.T, database *store.Store, definition string) time.Time {
+	t.Helper()
+	var seen time.Time
+	if err := database.Pool.QueryRow(context.Background(), `
+		select seen_at from issue_backlink_count_definitions where id = $1
+	`, definition).Scan(&seen); err != nil {
+		t.Fatalf("read the seen_at of definition %s: %v", definition, err)
+	}
+	return seen
+}
+
 type backlinkIdentityLoop struct {
 	identity   *BacklinkIdentity
 	pool       *backlinkRecordingPool
@@ -148,6 +159,13 @@ func (l *backlinkIdentityLoop) stampReads() int { return l.pool.sends(backlinkCa
 //     signal, reads the catalog again and registers the definition anew, after which the mark loop
 //     counts the issue;
 //   - fill-catalog-moved: likewise for a round of the fill;
+//   - report-finds-the-row-gone: after the definition's fill ended, three reports of the
+//     process's reporter, each ended before the row is touched, move its seen_at and wake
+//     nothing; then, with the row and its counts deleted, the stored read of ACME-4 answers none
+//     and the identity loop still waits, since the fill had ended and runs no round that could
+//     meet the catalog moved; one tick, whose refresh of seen_at finds no row, wakes it: it reads
+//     the catalog again and registers the definition anew, after which the fill counts every
+//     issue again and every stored read answers Q;
 //   - fallback: a fallback tick reads G2 alone and not the whole catalog; once a counted function
 //     is made again with its own text, which moves G2 and not the fingerprint, the next tick reads
 //     G2 and then the whole catalog, and stores the moved stamp.
@@ -207,6 +225,59 @@ func TestTheIdentityLoopRefreshesOnItsWakes(t *testing.T) {
 			reads, exists := loop.fullReads(), backlinkDefinitionRowExists(t, database, definition.ID)
 			return fmt.Sprintf("%d whole reads after %d, the row there %t", reads, before, exists), reads > before && exists
 		})
+	})
+
+	t.Run("report-finds-the-row-gone", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		database := storetest.Open(t)
+		newBacklinkSeed(t, database)
+		loop := startBacklinkIdentityLoop(t, database)
+		definition, _ := loop.identity.Current()
+		startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkFill(ctx, loop.identity, 1) })
+		testwait.Until(t, "the definition's fill to end", func() (time.Time, bool) {
+			_, ended := fillTimes(t, database, definition.ID)
+			return ended, !ended.IsZero()
+		})
+		requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
+		ticks := make(chan time.Time)
+		reporter := NewBacklinkReporter(loop.identity, nil, slog.New(slog.DiscardHandler))
+		reporting := startBacklinkLoop(t, func(ctx context.Context) { RunBacklinkReport(ctx, reporter, ticks) })
+		seenBefore := backlinkDefinitionSeenAt(t, database, definition.ID)
+		before := loop.fullReads()
+		for range 3 {
+			send(t, "the reporter's tick with the definition's row there", ticks, time.Now())
+		}
+		untilBacklinkLoopIdles(t, reporting, "RunBacklinkReport", "the reporter to wait in its own select after its third report")
+		untilBacklinkLoopIdles(t, loop.goroutine, "RunBacklinkIdentity", "the identity loop to wait in its own select after three reports with the definition's row there")
+		if reads := loop.fullReads(); reads != before {
+			t.Errorf("three reports with the definition's row there read the whole catalog %d times, want none", reads-before)
+		}
+		if seenAfter := backlinkDefinitionSeenAt(t, database, definition.ID); !seenAfter.After(seenBefore) {
+			t.Errorf("three reports with the definition's row there left its seen_at at %s from %s, want it moved forward", seenAfter, seenBefore)
+		}
+		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+			execFixture(t, tx, "delete the definition's counts", `delete from issue_backlink_counts where definition_id = $1`, definition.ID)
+			execFixture(t, tx, "delete the definition's row", `delete from issue_backlink_count_definitions where id = $1`, definition.ID)
+		})
+		if read, err := ReadStoredBacklinkCount(ctx, database.Pool, "ACME-4", definition, backlinkAlice); err != nil || read.Stored {
+			t.Fatalf("with the definition's row and counts deleted, the stored read of ACME-4 answers %+v (error %v), want none", read, err)
+		}
+		untilBacklinkLoopIdles(t, loop.goroutine, "RunBacklinkIdentity", "the identity loop to wait in its own select with the definition's row gone")
+		if backlinkDefinitionRowExists(t, database, definition.ID) {
+			t.Fatal("the definition's row came back before the next report")
+		}
+		before = loop.fullReads()
+		send(t, "the reporter's tick with the definition's row gone", ticks, time.Now())
+		testwait.Until(t, "the identity loop to read the catalog again and register the definition anew after the report", func() (string, bool) {
+			reads, exists := loop.fullReads(), backlinkDefinitionRowExists(t, database, definition.ID)
+			return fmt.Sprintf("%d whole reads after %d, the row there %t", reads, before, exists), reads > before && exists
+		})
+		testwait.Until(t, "the definition registered anew to fill again", func() (time.Time, bool) {
+			_, ended := fillTimes(t, database, definition.ID)
+			return ended, !ended.IsZero()
+		})
+		requireBacklinkCountsAreQ(t, database, definition.ID, backlinkReaders)
 	})
 
 	t.Run("fallback", func(t *testing.T) {

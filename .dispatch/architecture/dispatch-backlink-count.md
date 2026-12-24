@@ -53,8 +53,8 @@ Once a day, under one lease across the processes, the sweep compares every store
 A sweep that stops does not serve the day, and the next try compares every issue again (`TestASweepThatFailedAtAnIssueIsTriedAgainInTheSameDayUntilItEnds`); a comparison the count's bound ends does not stop it.
 
 The daily sweep is within the rule that a timer only checks liveness: it rescans for what no change source can name, a mark lost after its write committed, as R11 requires.
-Its other two timers check liveness at constant cost: the mark loop's probe reads one index entry, the oldest mark more than a second old, and the identity loop's hourly read reads only the catalog-row stamp and whether the keys function exists, for DDL run outside any migration.
-Each wakes its loop only when it finds work no notice announced; every other wake is a change source (`TestTheMarkLoopProbeWakesItForAnOverdueMarkAlone`, `TestTheIdentityLoopRefreshesOnItsWakes`).
+Its other three timers check liveness at constant cost: the mark loop's probe reads one index entry, the oldest mark more than a second old, the identity loop's hourly read reads only the catalog-row stamp and whether the keys function exists, for DDL run outside any migration, and each process's minute report updates `seen_at` on its definition's one row.
+Each wakes a loop only when it finds work no notice announced, the report the identity loop when it finds that row gone, since with no row distribution queues the definition no mark and no count meets the moved catalog; every other wake is a change source (`TestTheMarkLoopProbeWakesItForAnOverdueMarkAlone`, `TestTheIdentityLoopRefreshesOnItsWakes`).
 
 A count that changes an issue's parts notifies at its commit, and each process's relay sends every subscription of that issue one frame of the live socket, which is no event and moves no cursor of the event feed (`TestTheNoticeIsNoEvent`).
 Only a reader who may read the issue gets a frame: the subscribe refuses any other with `NOT_FOUND`, and each later frame checks the reader's right again (`TestBacklinkCountView`).
