@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/engine"
 )
 
-// factTypeNames uses Go's method sets, including promoted methods, to find concrete Fact types.
 func factTypeNames(t *testing.T, pkg *types.Package) []string {
 	t.Helper()
 	obj := pkg.Scope().Lookup("Fact")
@@ -46,7 +45,6 @@ func factTypeNames(t *testing.T, pkg *types.Package) []string {
 	return names
 }
 
-// factTypesIn type-checks a standalone, import-free fixture.
 func factTypesIn(t *testing.T, fset *token.FileSet, files []*ast.File) []string {
 	t.Helper()
 	pkg, err := (&types.Config{}).Check("fixture", fset, files, nil)
@@ -56,7 +54,6 @@ func factTypesIn(t *testing.T, fset *token.FileSet, files []*ast.File) []string 
 	return factTypeNames(t, pkg)
 }
 
-// loadFactTypes loads the package's actual Go types. An overlay plants a control in its source.
 func loadFactTypes(t *testing.T, dir string, overlay map[string][]byte) []string {
 	t.Helper()
 	cfg := &packages.Config{
@@ -74,7 +71,6 @@ func loadFactTypes(t *testing.T, dir string, overlay map[string][]byte) []string
 	return factTypeNames(t, loaded[0].Types)
 }
 
-// vocabularyNames is the type name of each fact Vocabulary holds, sorted.
 func vocabularyNames() []string {
 	var names []string
 	for _, fact := range Vocabulary() {
@@ -88,8 +84,6 @@ func vocabularyNames() []string {
 	return names
 }
 
-// Vocabulary names every type of this package that has Fact's method, each once, and nothing
-// else. The walk finds a fact type planted in a source of its own, which the vocabulary lacks.
 func TestTheVocabularyNamesEveryFactType(t *testing.T) {
 	t.Parallel()
 	dir := testcheckout.Dir(t)
@@ -113,7 +107,6 @@ func TestTheVocabularyNamesEveryFactType(t *testing.T) {
 	}
 }
 
-// Embedded types inherit methods. The vocabulary walk must see both concrete fact types.
 func TestVocabularyWalkFindsPromotedFactMethods(t *testing.T) {
 	t.Parallel()
 	fset := token.NewFileSet()
@@ -130,7 +123,6 @@ type Promoted struct { Leaf }`, 0)
 	}
 }
 
-// missingFrom is each name of a that b lacks.
 func missingFrom(a, b []string) []string {
 	var missing []string
 	for _, name := range a {
@@ -141,7 +133,6 @@ func missingFrom(a, b []string) []string {
 	return missing
 }
 
-// The owner table covers every fact type and keeps the workflow's repeat rules.
 func TestTheFactOwnersTableIsValid(t *testing.T) {
 	t.Parallel()
 	owners, err := FactOwners()
@@ -166,7 +157,7 @@ func TestTheFactOwnersTableIsValid(t *testing.T) {
 	slices.Sort(retried)
 	wantRetry := []string{
 		"BackwardMove", "CheckReport", "CloseRoot", "GateRegistered", "HandoffComplete", "ListenerWake",
-		"PendingBasisRead", "PodBackstopDue", "RetroReport", "RetryOrEscalate", "SignOff", "TaskJoined", "TaskStopped",
+		"PendingBasisRead", "PodBackstopDue", "RetroReport", "SignOff", "TaskJoined", "TaskStopped",
 	}
 	if !slices.Equal(retried, wantRetry) {
 		t.Errorf("types that retry when unspent = %v, want %v", retried, wantRetry)
@@ -180,9 +171,6 @@ func TestTheFactOwnersTableIsValid(t *testing.T) {
 	}
 }
 
-// unspentRequestsMarkedFinal is each fact of facts whose type is an architect's request and whose
-// row in owners is Final: a refused request is left unspent (workflow's requestRefusal), and a
-// Final fact left unspent fails its task.
 func unspentRequestsMarkedFinal(t *testing.T, owners *engine.Owners, facts []Fact) []string {
 	t.Helper()
 	var final []string
@@ -201,8 +189,6 @@ func unspentRequestsMarkedFinal(t *testing.T, owners *engine.Owners, facts []Fac
 	return final
 }
 
-// Each fact type that carries an architect's request retries when unspent or is judged on every
-// delivery; a table that marks one Final is caught.
 func TestEachArchitectRequestFactRetriesWhenUnspent(t *testing.T) {
 	t.Parallel()
 	owners, err := FactOwners()

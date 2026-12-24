@@ -445,6 +445,7 @@ var (
 	// (storedAnswer).
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
+	KeyNotReceiving          = both("KEY_NOT_RECEIVING", http.StatusNotFound)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)
 	LegionLabelNotPermitted  = both("LEGION_LABEL_NOT_PERMITTED", http.StatusForbidden)
 	LegionNotConfigured      = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
@@ -505,11 +506,14 @@ var (
 	// browser: a confirmed box sign-in's token on any route whose declaration carries
 	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
 	// decides a credential request or mints or changes a personal token).
-	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
-	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
-	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
-	PausePointInput       = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
-	PlanApprovedByReview  = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
+	BrowserSignInRequired    = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
+	PushOff                  = both("PUSH_OFF", http.StatusNotFound)
+	PushEndpointRefused      = both("PUSH_ENDPOINT_REFUSED", http.StatusBadRequest)
+	PushSubscriptionNotFound = both("PUSH_SUBSCRIPTION_NOT_FOUND", http.StatusNotFound)
+	PauseArmed               = both("PAUSE_ARMED", http.StatusConflict)
+	PauseNotArmed            = both("PAUSE_NOT_ARMED", http.StatusNotFound)
+	PausePointInput          = both("PAUSE_POINT_INPUT", http.StatusBadRequest)
+	PlanApprovedByReview     = both("PLAN_APPROVED_BY_REVIEW", http.StatusConflict)
 	// PodViewUnavailable refuses a configured pod view that cannot read its bindings or series.
 	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable)
 	PossibleDuplicate  = both("POSSIBLE_DUPLICATE", http.StatusConflict)
@@ -580,6 +584,7 @@ var (
 	ReplyForbidden        = both("REPLY_FORBIDDEN", http.StatusForbidden)
 	RequestBodyUnreadable = both("REQUEST_BODY_UNREADABLE", http.StatusBadRequest)
 	RequestTooLarge       = both("REQUEST_TOO_LARGE", http.StatusRequestEntityTooLarge)
+	TreeNodeTooLarge      = v2Only("TREE_NODE_TOO_LARGE", http.StatusRequestEntityTooLarge)
 	// RestoreNotAvailable refuses every restore of a document, of a deleted one and of a live one
 	// alike, with nothing written, while the restore is withheld: a page of the release before the
 	// delete mark still holding edits typed before a delete would send them into the restored
@@ -866,6 +871,8 @@ var (
 	// AccessAccountRequired refuses an access answer to a caller that is no verified service
 	// account DISPATCH_ACCESS_ACCOUNTS names.
 	AccessAccountRequired = both("ACCESS_ACCOUNT_REQUIRED", http.StatusForbidden)
+	PrivacyStoreRequired  = both("PRIVACY_STORE_REQUIRED", http.StatusForbidden)
+	PrivacyRevisionStale  = both("PRIVACY_REVISION_STALE", http.StatusConflict)
 	// TokenProjectsInput refuses a personal token's list of projects: more than the most a token
 	// lists, a project the minting credential does not see or no project holds, or a list on a
 	// read-only token.
@@ -994,7 +1001,9 @@ var (
 	// PositionInvalid refuses a log's after beyond its last written position, or an after or
 	// before that does not match the format of the log's position field. /api/v2 alone uses
 	// this code and the message names the parameter and position field.
-	PositionInvalid = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	PositionInvalid           = v2Only("POSITION_INVALID", http.StatusBadRequest)
+	ParentApprovalNeedsPerson = v2Only("PARENT_APPROVAL_NEEDS_PERSON", http.StatusConflict)
+	ParentApproverRequired    = v2Only("PARENT_APPROVER_REQUIRED", http.StatusForbidden)
 	// PreconditionRequired is a write that takes effect only over the state its caller read, and
 	// whose If-Match names no ETag of that state: PUT /api/v2/comments/{id}/body sent with none, or
 	// with `*` (the api package's ifMatchMissingRefusal).

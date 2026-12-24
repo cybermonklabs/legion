@@ -70,6 +70,7 @@ export const TREE_PAIRS: readonly string[] = [
   "PriorityRow.description",
   "ReferenceLink.name",
   "ReferenceTarget.name",
+  "ReferenceTargetPin.text",
   "ReferencedBy.excerpt",
   "ReplyBlockWithTrees.text",
   "RequirementCoverage.text",

@@ -6,7 +6,6 @@
 # name. Biome prints the file and the line of each real-clock sleep it reports. Then, whatever
 # Biome found, check-biome-sleeps.ts checks the policy that keeps the rule in force: the list, its
 # fixed boundary and its base, the configurations, the canaries and the suppressions.
-# .github/ci-notes/ci-job-lint.md#the-sleep-rule-of-the-typescript-tests lists each check.
 #
 # The whole-tree check (check-biome-tree.sh) skips the plugin; this check runs only the plugin
 # (--only=plugin), so neither pays for the other's rules.

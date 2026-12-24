@@ -62,6 +62,7 @@ import type {
   EditArtifactResponse,
   EditAskInput,
   FileRoundTripInput,
+  GraphEdge,
   GraphEdgeKind,
   GraphReferences,
   Handoff,
@@ -104,6 +105,7 @@ import type {
   ProjectPlans,
   RecordCheckResultInput,
   RelatedCheckInput,
+  RequestKeyReceived,
   ResolveAskInput,
   RiskInput,
   RiskWritten,
@@ -652,6 +654,7 @@ export interface SearchOptions {
 
 export type GraphReferencesQuery = ({ readonly to: string } | { readonly from: string }) & {
   readonly kind?: readonly GraphEdgeKind[];
+  readonly dependencyKind?: NonNullable<GraphEdge["dependency_kind"]>;
   readonly since?: number;
 };
 
@@ -2249,26 +2252,38 @@ export class DispatchClient {
    *  Dispatch holds the take to the checks of `acceptMessageDelivery`, on a post written to this
    *  session itself; any refusal throws a `DispatchServiceError` naming the check. A process of a
    *  build without the route answers no route, and the take goes again after each of
-   *  `NO_ROUTE_RETRY_DELAYS_MS`. Optional timing is only for logs. If `beforeFirstSend` throws
-   *  after the credential is ready, no PUT is sent. */
+   *  `NO_ROUTE_RETRY_DELAYS_MS`. Optional timing is only for logs. `firstHandling`, the proof of
+   *  the listener's first-handling record, goes as `first_handling` with its key as the
+   *  request's Idempotency-Key, so Dispatch takes an attempt older than a minute that the
+   *  listener saw this session receive in time. If `beforeFirstSend` throws after the
+   *  credential is ready, no PUT is sent. */
   async acceptCommentDelivery(
     id: string,
     attempt: number,
-    input: { readonly actor: Actor },
+    input: {
+      readonly actor: Actor;
+      readonly firstHandling?: { readonly token: string; readonly key: string };
+    },
     beforeFirstSend?: () => void,
     timing?: {
       readonly envoy_stored_at: string;
       readonly plugin_receipt_to_accept_ms: number;
     }
   ): Promise<AcceptedCommentDelivery> {
+    const proof = input.firstHandling;
     return this.#json(
       "PUT",
       ["api", "v1", "comments", id, "deliveries", String(attempt), "state"],
-      { state: "accepted", ...input, ...timing },
+      {
+        state: "accepted",
+        actor: input.actor,
+        ...timing,
+        ...(proof === undefined ? {} : { first_handling: proof.token }),
+      },
       undefined,
       undefined,
       {},
-      undefined,
+      proof === undefined ? undefined : { [IDEMPOTENCY_KEY_HEADER]: proof.key },
       beforeFirstSend
     );
   }
@@ -2824,6 +2839,7 @@ export class DispatchClient {
       ...(query.kind === undefined || query.kind.length === 0
         ? {}
         : { kind: query.kind.join(",") }),
+      ...(query.dependencyKind === undefined ? {} : { dependency_kind: query.dependencyKind }),
       ...(query.since === undefined ? {} : { since: query.since }),
     });
   }
@@ -3497,6 +3513,7 @@ export class DispatchClient {
           body,
           silenceMs,
           limit,
+          credential,
           via?.init
         );
       } catch (error) {
@@ -3691,6 +3708,7 @@ export class DispatchClient {
     body: EncodedBody | undefined,
     silenceMs: number,
     limit: AbortSignal,
+    credential: RequestCredential,
     transport?: ProxyTransport["init"]
   ): Promise<Response> {
     const cut = new AbortController();
@@ -3698,24 +3716,94 @@ export class DispatchClient {
     const armSilence = this.writeRetry.armSilence ?? armTimer;
     let disarm = armSilence(silenceMs, silent);
     let answered = false;
-    const progress = (): void => {
-      if (answered) return;
+    let movedAt = this.#now();
+    const moved = (at?: number): void => {
+      const now = this.#now();
+      const when = at ?? now;
+      if (answered || when < movedAt) return;
+      movedAt = when;
       disarm();
-      disarm = armSilence(silenceMs, silent);
+      disarm = armSilence(Math.max(0, when + silenceMs - now), silent);
     };
+    const signal = AbortSignal.any([limit, cut.signal]);
+    const sent = body === undefined ? { headers } : attemptBody(body, headers, moved);
+    const key = headers[IDEMPOTENCY_KEY_HEADER];
+    const stopAsking =
+      sent.body instanceof ReadableStream && key !== undefined
+        ? this.#askReceived(key, silenceMs, signal, credential, transport, () => movedAt, moved)
+        : () => {};
     try {
-      return await this.#fetch(url, {
-        method,
-        signal: AbortSignal.any([limit, cut.signal]),
-        ...transport,
-        ...(body === undefined ? { headers } : attemptBody(body, headers, progress)),
-      });
+      return await this.#fetch(url, { method, signal, ...transport, ...sent });
     } catch (error) {
       if (cut.signal.aborted && !limit.aborted) throw cut.signal.reason;
       throw error;
     } finally {
       answered = true;
       disarm();
+      stopAsking();
+    }
+  }
+
+  #askReceived(
+    key: string,
+    silenceMs: number,
+    attempt: AbortSignal,
+    credential: RequestCredential,
+    transport: ProxyTransport["init"] | undefined,
+    movedAt: () => number,
+    moved: (at: number) => void
+  ): () => void {
+    const stop = new AbortController();
+    const asking = AbortSignal.any([attempt, stop.signal]);
+    const everyMs = silenceMs / 4;
+    const url = this.#url(["api", "v1", "request-keys", key, "received"]);
+    void (async () => {
+      let earlier: { readonly received: number; readonly at: number } | undefined;
+      for (;;) {
+        try {
+          await pauseFor(everyMs, asking);
+        } catch {
+          return;
+        }
+        if (this.#now() - movedAt() < everyMs) continue;
+        const at = this.#now();
+        const received = await this.#received(
+          url,
+          credential,
+          transport,
+          AbortSignal.any([asking, AbortSignal.timeout(everyMs)])
+        );
+        if (asking.aborted) return;
+        if (received === undefined) continue;
+        if (earlier !== undefined && received > earlier.received) moved(earlier.at);
+        earlier = { received, at };
+      }
+    })();
+    return () => stop.abort();
+  }
+
+  async #received(
+    url: string,
+    credential: RequestCredential,
+    transport: ProxyTransport["init"] | undefined,
+    signal: AbortSignal
+  ): Promise<number | undefined> {
+    try {
+      const presented = await credential.headers("GET", url, undefined, signal);
+      this.#sent.note(presented);
+      const response = await this.#fetch(url, {
+        headers: requestHeaders({ Accept: "application/json" }, presented, this.#userAgent),
+        signal,
+        ...transport,
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        return undefined;
+      }
+      const answer = (await response.json()) as RequestKeyReceived;
+      return answer.received;
+    } catch {
+      return undefined;
     }
   }
 

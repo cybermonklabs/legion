@@ -99,9 +99,11 @@ export async function acceptUserTurn(
       frame !== undefined && elapsedMs !== undefined && Number.isFinite(elapsedMs) && elapsedMs >= 0
         ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
         : undefined;
-    const take = { actor: { id: options.actorId, kind: "session" as const } };
-    const firstHandling =
-      delivery.resource === "message" ? frame?.claimFirstHandling?.() : undefined;
+    const firstHandling = frame?.claimFirstHandling?.();
+    const take = {
+      actor: { id: options.actorId, kind: "session" as const },
+      ...(firstHandling === undefined ? {} : { firstHandling }),
+    };
     const accepted =
       delivery.resource === "comment"
         ? await dispatch.acceptCommentDelivery(
@@ -114,7 +116,7 @@ export async function acceptUserTurn(
         : await dispatch.acceptMessageDelivery(
             delivery.id,
             delivery.attempt,
-            firstHandling === undefined ? take : { ...take, firstHandling },
+            take,
             options.checkRecipient,
             timing
           );

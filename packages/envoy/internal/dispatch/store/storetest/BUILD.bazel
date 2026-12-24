@@ -28,6 +28,7 @@ go_library(
         "plans.go",
         "question_map_revisions.go",
         "rollback.go",
+        "runs.go",
         "second.go",
         "send_request_key_column.go",
         "sent.go",
@@ -42,7 +43,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
@@ -72,10 +73,9 @@ go_test(
         "jit_test.go",
         "pool_hold_test.go",
         "sent_test.go",
-        "server_template_children_test.go",
-        "server_template_rows_test.go",
         "storetest_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/storetest/storetest_test.tsv",
     data = glob(["testdata/**"]),
     deadline = 1800,  # keep
     embed = [":storetest"],

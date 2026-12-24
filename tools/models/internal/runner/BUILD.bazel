@@ -70,8 +70,10 @@ go_test(
             "TestActualNestedModelCommand",
             "TestBuildGoLeavesRunsGoTestNothingToCompile",
             "TestBuildGoStartsTestMainWithDeepInputsButRunsNoTest",
+            "TestLeanGoCheckCompilesAgainstLakeOutput",
         ]),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:tools/models/internal/runner/runner_test.tsv",
     data = glob(["testdata/**"]),
     deadline = 120,  # keep
     embed = [":runner"],
@@ -88,17 +90,29 @@ go_test(
     ],
 )
 
-# The model manifest names these files, not their enclosing packages.
 # keep
 filegroup(
     name = "manifest_source_paths",
     testonly = True,
     srcs = [
+        "//packages/daemon/internal/daemon:issue_reconcile.go",
+        "//packages/daemon/internal/daemon:outbox.go",
+        "//packages/daemon/internal/intake:consume.go",
+        "//packages/daemon/internal/intake:giveup.go",
+        "//packages/daemon/internal/notify:notify.go",
+        "//packages/daemon/internal/workflow:engine_dispatch.go",
         "//packages/envoy/cmd/dispatch:merge_state.go",
         "//packages/envoy/cmd/dispatch:startup_github_loops.go",
+        "//packages/envoy/cmd/listener:api.go",
         "//packages/envoy/cmd/listener:merge_state.go",
+        "//packages/envoy/cmd/listener:role_keep.go",
+        "//packages/envoy/cmd/listener:send_role.go",
         "//packages/envoy/internal/cipher/proxyrules:manifest_paths",
+        "//packages/envoy/internal/dispatch/api:status_change.go",
         "//packages/envoy/internal/dispatch/githubapp:client.go",
+        "//packages/envoy/internal/dispatch/store/postmirror:manifest_paths",
+        "//packages/envoy/internal/dispatch/store/storetest:moved_posts.go",
+        "//packages/envoy/internal/dispatch/store:post_mirror_model_code",
         "//packages/envoy/internal/webhook:github.go",
     ],
     visibility = ["//tests/models:__pkg__"],
@@ -149,4 +163,22 @@ go_test_part(
     ],
     deadline = 180,
     tools = ["go"],
+)
+
+# keep
+go_test_part(
+    name = "runner_linked_lean_test",
+    size = "small",
+    timeout = "short",
+    of = "runner_test",
+    args = [
+        "-test.run",
+        anchored(["TestLeanGoCheckCompilesAgainstLakeOutput"]),
+    ],
+    deadline = 60,
+    tools = [
+        "cc",
+        "git",
+        "go",
+    ],
 )

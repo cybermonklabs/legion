@@ -81,10 +81,6 @@ func keptReviewStandIn(t *testing.T, reviews func() string, reads, writerReads *
 		case "/repos/acme/widgets/pulls/86/reviews":
 			reads.Add(1)
 			_, _ = w.Write([]byte(reviews()))
-		case "/repos/acme/widgets/rules/branches/main":
-			_, _ = w.Write([]byte(`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"pr-checks-result"}]}}]`))
-		case "/repos/acme/widgets/branches/main":
-			_, _ = w.Write([]byte(`{"name":"main","protected":false}`))
 		case "/repos/acme/widgets/collaborators/a-writer/permission":
 			writerReads.Add(1)
 			_, _ = w.Write([]byte(`{"permission":"write","user":{"login":"a-writer"}}`))

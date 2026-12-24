@@ -1,16 +1,3 @@
-// post_history.go is what a write of a comment's body does to the body it replaces: the one write
-// that keeps it (postBodyHistoryStep), the clear the delete makes of it and of the sends still
-// carrying it (clearDeletedPostBody, queueDeletedPostSettlement), and the reads that serve the
-// kept bodies, GET /api/v1/comments/{id}/history and GET /api/v1/messages/{id}/history, and their
-// /api/v2 successors GET /api/v2/comments/{id}/corrections and GET
-// /api/v2/messages/{id}/corrections (postHistory, one statement). An issue message is a comment,
-// so its history is its comment's. One table holds the kept bodies of comments and of the
-// messages the release before wrote, keyed by the one of comment_id and message_id its row
-// carries (post_body_history, migration 20261110224508).
-//
-// Every write here is planned in the route's read phase and returned as a step of its write
-// phase (docs.WriteStep), which the route queues on its ledger, since a comment's route joins a
-// document ledger (Docs.Join).
 package api
 
 import (

@@ -21,9 +21,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -611,15 +611,12 @@ func TestSlackLoginSameSeedKeepsTheChainNewSeedStartsOne(t *testing.T) {
 	}
 }
 
-// slackUnreadable is a store of Slack login chains that answers no transaction.
 type slackUnreadable struct{ secretstore.Database }
 
 func (slackUnreadable) InTx(context.Context, func(secretstore.Tx) error) error {
 	return errors.New("fixture store down")
 }
 
-// slackChainState is everything the fixture's store holds of its source, each chain row whole and
-// each retired seed, as JSON, so a test can say that a call wrote nothing.
 func (f *slackFixture) slackChainState() string {
 	f.t.Helper()
 	var state string
@@ -634,8 +631,6 @@ func (f *slackFixture) slackChainState() string {
 	return state
 }
 
-// retireSeed records the fixture's seed as one a newer seed's chain retired, as store does when
-// that chain commits, and leaves no chain row of it.
 func (f *slackFixture) retireSeed() {
 	f.t.Helper()
 	ctx := f.t.Context()
@@ -647,29 +642,12 @@ func (f *slackFixture) retireSeed() {
 	}
 }
 
-// slackCalls is how many calls the fixture's Slack stand-in answered, refreshes and auth.tests.
 func (f *slackFixture) slackCalls() int {
 	f.formsMu.Lock()
 	defer f.formsMu.Unlock()
 	return len(f.forms) + int(f.authCalls.Load())
 }
 
-// TestSlackLoginMetadataRefusesAsMintDoesAndAsksSlackNothing: the metadata a session's release of a
-// slack-login name behind the airlock reads in place of a mint (SlackLogin.Metadata) makes each
-// refusal Mint makes before it asks Slack anything, with the same error and with nothing written:
-// a stored value the decoder does not read, a deployment that binds no Cloud KMS key or no store to
-// Slack login chains, a chain it cannot read, a seed a newer seed's chain retired, a chain whose
-// sign-in Slack refused, a chain whose refresh a broker claimed and never finished, and a stored
-// pair that does not open, fresh or stale. For a request Mint would mint it answers metadata that
-// names nothing, the release being one bare token: from the seed, from a stored pair, and from a
-// stale pair another broker is refreshing, which Mint waits for without opening the pair. None of
-// it calls Slack, so a slack-login grant behind the airlock still costs its one mint, the proxy's.
-//
-// Controls: Metadata calling Mint settles the expired claim and costs the mintable requests a
-// refresh; Metadata skipping the refused sign-in, the expired claim, the retired seed or the
-// pair's opening answers that chain's request with metadata; Metadata opening only fresh pairs
-// answers the stale pair's request with metadata; Metadata opening the pair another broker is
-// refreshing refuses that request.
 func TestSlackLoginMetadataRefusesAsMintDoesAndAsksSlackNothing(t *testing.T) {
 	refused := newSlackFixture(t)
 	refused.serveRefresh = func(_ int, w http.ResponseWriter) {

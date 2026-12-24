@@ -1263,6 +1263,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 			"refs_store_forms_owed",
 			// kept for one release: result-forms-ref-repair
 			"refs_result_forms_owed",
+			// kept for one release: one-source-ref-repair
+			"refs_one_source_owed",
 		} {
 			if hasTable(t, side.database, queue) {
 				owedQueues = append(owedQueues, queue)

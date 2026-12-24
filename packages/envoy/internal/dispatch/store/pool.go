@@ -20,7 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -558,9 +558,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - block-index: the block-index reconciliation.
 //   - moved-posts: the moved posts' tick (docs.MovedPostsLease), which the block-index loop runs
 //     beside its own on its goroutine and its one connection, each tick under its own lease.
-//   - refs-forms-result: the reference forms drain (docs.RefsFormsLease), at the block index's
-//     pace, on a goroutine of its own, one lease for its four queues and one pass of each active
-//     queue per tick.
+//   - refs-forms-one-source: the reference forms drain (docs.RefsFormsLease), at the block index's
+//     pace, on a goroutine of its own, one lease for its five live queues and two bootstrap
+//     queues and one pass of each active queue per tick.
 //   - search-term-stats: the term-statistics refresh.
 //   - issue-ask-repair: the repair of closed and reopened issues' asks (api.RunIssueAskRepair).
 //   - suggestion-outcomes: the keyed writes' maintenance sweep (api.RunMaintenanceSweep).
@@ -618,8 +618,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // on a connection of this pool. Two can be in flight per intake at once: the hold's renewal
 // goroutine (duty.Hold's renew, every 5 s, each bounded by the renew interval), and the intake's own
 // goroutine (duty.HoldToken, duty.TryHold, SetToken, Release, one at a time), whose SetToken runs
-// inside the take-over beside its lease's connection. That is six more callers, and the CI intake's
-// hold two more: its renewal and its goroutine, with no take-over (delivery.ReserveCIIntakeLeases).
+// inside the take-over beside its lease's connection. That is six more callers. The CI copy,
+// receipt, and repair holds each have two callers: renewal and the intake goroutine, with no
+// take-over (delivery.ReserveCIIntakeLeases).
 //
 // The keyword fill (textversions.Run) holds a hold of its own, search-text-versions-fill, for as
 // long as its process fills the keyword table. Its own goroutine takes and releases the hold and
@@ -641,16 +642,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the search items fill one more, the meaning vector fill one more, the check states settler
-// one more, the HNSW freeze one more, the four sequential boot repairs one more and the CI
-// intake's hold two more. The parent status repair before a process serves uses issue owner locks
-// instead of a lease. The HNSW freeze also opens one direct work connection
-// (HNSWFreezeConnections), so a serving process opens at most 130 connections
-// (ConnectionsPerProcess, including healthRetirementAllowance taken from sharedPoolSize). Three
-// such processes need 390 connections against the Dispatch deployment's configured 800. A tier
-// with max_connections=500 and three reserved slots admits three processes at that ceiling, not
-// four: 4*130=520 exceeds 497. A tier with 800 admits six (780 of 797), not seven. Count serving,
-// surge and terminating pods and other clients together, and read SHOW max_connections before
-// changing a deployment's replica or roll limits.
+// one more, the HNSW freeze one more, the four sequential boot repairs one more, the three CI
+// intake holds and renewals six more, and the push sender's hold and renewal two more.
+// The parent status repair before a process serves uses issue owner locks instead of a lease.
+// The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
+// A serving process opens at most 136 connections (ConnectionsPerProcess, including
+// healthRetirementAllowance). Count serving, surge and terminating pods and other clients
+// together, and read SHOW max_connections before changing replica or roll limits.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -664,7 +662,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 38
+const LeasePoolSize = 44
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

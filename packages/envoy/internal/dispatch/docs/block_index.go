@@ -1009,7 +1009,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	if err != nil {
 		return model.Event{}, err
 	}
-	publicationSeq := latePublicationSequence(ctx, eventID)
+	publicationSeq := graphstore.LatestEvent
 	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil, &publicationSeq)
 	if err != nil {
 		return model.Event{}, err
@@ -1019,11 +1019,9 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 			return model.Event{}, err
 		}
 	}
-	publishes := false
-	if publicationSeq != graphstore.NoEvent {
-		if publishes, err = refs.Unstamped(ctx, tx, "artifact", artifactID); err != nil {
-			return model.Event{}, err
-		}
+	publishes, err := refs.Unstamped(ctx, tx, "artifact", artifactID)
+	if err != nil {
+		return model.Event{}, err
 	}
 	payload := model.ReferencesPublishedEventPayload{ArtifactID: artifactID, Version: version}
 	if eventID != graphstore.NoEvent {
@@ -1038,7 +1036,7 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 			}, func(event model.Event) { published = event }); err != nil {
 				return err
 			}
-			queueLatePublication(b, artifactID, publicationSeq)
+			refs.QueueStamp(b, "artifact", artifactID)
 		}
 		graphstore.QueueCaused(b, stated, eventID)
 		return nil
@@ -1046,21 +1044,6 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 		return model.Event{}, err
 	}
 	return published, nil
-}
-
-func latePublicationSequence(ctx context.Context, versionEvent int64) int64 {
-	if control, _ := ctx.Value(versionPublicationForTest{}).(bool); control {
-		return versionEvent
-	}
-	return graphstore.LatestEvent
-}
-
-func queueLatePublication(b *store.WriteBatch, artifactID string, publicationSeq int64) {
-	if publicationSeq == graphstore.LatestEvent {
-		refs.QueueStamp(b, "artifact", artifactID)
-	} else if publicationSeq != graphstore.NoEvent {
-		refs.QueueStampAt(b, "artifact", artifactID, publicationSeq)
-	}
 }
 
 func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int) (int64, error) {

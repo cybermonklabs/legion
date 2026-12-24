@@ -44,7 +44,6 @@ func (s *server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 
 const acceptedAsUserTurn = "user_turn"
 
-// MessageDeliveryAcceptances are the marks a session can leave on an accepted delivery.
 var MessageDeliveryAcceptances = []string{acceptedAsUserTurn}
 
 const acceptFresh = `created_at >= now() - interval '1 minute'`

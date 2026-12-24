@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
@@ -148,7 +149,7 @@ func stateLines(out, prefix string) []string {
 	return lines
 }
 
-//nolint:paralleltest // it sets environment variables of the whole process (legionState).
+//nolint:paralleltest // legiontest.LegionState changes the process environment.
 func TestPauseCommands(t *testing.T) {
 	t.Run("pause, state, resume, state", func(t *testing.T) {
 		d := newPauseCommandDaemon(t)
@@ -264,20 +265,20 @@ func TestPauseCommands(t *testing.T) {
 	})
 
 	t.Run("config check names the setting that turns the pause off", func(t *testing.T) {
-		legionState(t)
+		legiontest.LegionState(t)
 		tmux, _ := workflowConfig(t, 13370, "")
 		for _, tc := range []struct {
 			name, config, want string
 		}{
 			{"runtime: tmux", tmux, tmuxPauseUnavailable},
-			{"idle_minutes: 0", kubernetesCheckConfig(t, "    idle_release: {idle_minutes: 0}\n"),
+			{"idle_minutes: 0", legiontest.KubernetesCheckConfig(t, "    idle_release: {idle_minutes: 0}\n"),
 				"pause unavailable: runtime.kubernetes.idle_release.idle_minutes: 0\n"},
-			{"wake pacing explicitly off", kubernetesCheckConfig(t, "worker_wakes_per_minute: 0\n"), ""},
-			{"wake rate omitted", kubernetesCheckConfig(t, ""), ""},
+			{"wake pacing explicitly off", legiontest.KubernetesCheckConfig(t, "worker_wakes_per_minute: 0\n"), ""},
+			{"wake rate omitted", legiontest.KubernetesCheckConfig(t, ""), ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var out, errb bytes.Buffer
-				code := run(context.Background(), []string{"legion", "config", "check", "--config", tc.config}, &out, &errb)
+				code := runDaemon(t, context.Background(), []string{"legion", "config", "check", "--config", tc.config}, &out, &errb)
 				if code != 0 || errb.Len() != 0 {
 					t.Fatalf("legion config check = %d, stderr %q; want 0", code, errb.String())
 				}
@@ -436,12 +437,12 @@ func TestProjectReleaseFindsTheDaemonAsLegionStateDoes(t *testing.T) {
 			}
 			first := d.operatorRequests()[0]
 			var body api.ProjectReleaseRequest
-			if err := json.Unmarshal(first.body, &body); err != nil {
+			if err := json.Unmarshal(first.Body, &body); err != nil {
 				t.Fatal(err)
 			}
-			if first.method != http.MethodPost || first.path != api.ProjectReleaseRoute || first.authorization != "Bearer "+claimsOperatorToken ||
+			if first.Method != http.MethodPost || first.Path != api.ProjectReleaseRoute || first.Authorization != "Bearer "+claimsOperatorToken ||
 				body != (api.ProjectReleaseRequest{Bound: "1m0s"}) {
-				t.Fatalf("the first request was %s %s %+v with %q, want the release's POST with the bound and the bearer", first.method, first.path, body, first.authorization)
+				t.Fatalf("the first request was %s %s %+v with %q, want the release's POST with the bound and the bearer", first.Method, first.Path, body, first.Authorization)
 			}
 		})
 	}

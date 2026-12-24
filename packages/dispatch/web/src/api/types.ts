@@ -19,6 +19,7 @@ export type {
   ArchitectureSource,
   ArchitectureTree,
   ArchitectureTreeComponent,
+  ArchitectureTreeDependency,
   ArchitectureTreeIssue,
   ArchitectureTreeIssueRef,
   ArchitectureTreeNone,

@@ -328,11 +328,6 @@ func TestAnApproveGrantEndsAtItsEndOrWithItsSignIn(t *testing.T) {
 	}
 }
 
-// TestAPlaceholderTradeThatTakesASessionNameLogsIt: a placeholder trade claims its session name as
-// every exchange does (claimSession), so a claim that takes the name from the account paired with
-// its own writes the warning the exchange writes for the same take, once the claim has committed,
-// naming the session, whom it took the name from and who has it now.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // logtest.SetDefault

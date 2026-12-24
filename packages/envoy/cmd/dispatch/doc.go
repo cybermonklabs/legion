@@ -629,14 +629,14 @@
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
 //     (lockSettlementFence).
 //   - In api: a conversation's artifacts, a project's and the deployment's issue dependencies, a
-//     root's spec terms, a person's marks, the row of the message a delivery is accepted on
-//     (lockDeliveredMessage), the rows of the messages a stop withdraws (lockWithdrawnMessages),
-//     the row of the parent a reply names a block of (queueReplyParentMessageLock), the root of
-//     the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
-//     moves (lockSessionMoves), and the row of the attempt the delivery relay checks its claim on, a
-//     message's (lockMessageAttemptTx) or a mention's (lockCommentAttemptTx). Also the Inbox's rows,
-//     under its own 10 s: the Agent threads' roots (lockInboxAgentRoots), the caller's dismissals of
-//     them (lockInboxAgentThreads) and the caller's threads (lockInboxThreads).
+//     root's spec terms, a person's marks, the row of the direct post a take accepts or a reply
+//     names a block of (lockDirectPost), the rows of the posts a stop withdraws
+//     (lockWithdrawnPosts), the mention a Retry claims an attempt of (lockCommentMention), the root
+//     of the Agent thread a person's own reply marks read (queueOwnAgentReplyRootLock), a session's
+//     moves (lockSessionMoves), and the row of the mention attempt the delivery relay checks its
+//     claim on (lockCommentAttemptTx). Also the Inbox's rows, under its own 10 s: the Agent
+//     threads' roots (lockInboxAgentRoots), the caller's dismissals of them (lockInboxAgentThreads)
+//     and the caller's threads (lockInboxThreads).
 //   - In boardrank: a project's board rank (Lock) and a contended rank key a move waits for alone
 //     (WaitKey's lockKey).
 //   - In access: a group's name, the Slack channels and an owner's groups. Also a person's
@@ -648,7 +648,9 @@
 //     approval check ask holds to its commit (lockWindowFacts), and a repository's merge-window
 //     base, which a base move's mark holds to its commit (lockWindowBase). In mergebotstore: a
 //     repository's staging starts (lockStagingStarts) and a staging half's pull requests
-//     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation.
+//     (lockStagingPullRequests). In prioritystore: the priority order's rank allocation. In
+//     pushstore: the push waits' lock, which the sender's comparison and a subscription write take
+//     (LockWaits), and the subscription write's lock on its person's row (lockPerson).
 //   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
 //     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
 //     lock that the priority_members and issue_resolved boot fills' batches take

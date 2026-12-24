@@ -16,10 +16,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -77,9 +77,9 @@ func newBodyLimitRig(t *testing.T) *bodyLimitRig {
 		GitHub:     &webhook.GitHubWebhook{Secret: webhookSecret, MentionTrigger: "@legion"},
 		Slack:      &webhook.SlackWebhook{Secret: webhookSecret},
 		BodyBudget: bodybudget.DefaultBodyBudget,
-	}, nil, nil, webhook.WithSlackClock(fake), webhook.WithSlackAnswerClock(fake))
+	}, nil, nil, nil, webhook.WithSlackClock(fake), webhook.WithSlackAnswerClock(fake))
 	gate := newStartingGate("webhook", logging.New("test"))
-	openWebhooks(gate, hooks, client, nil, ciStore, nil)
+	openWebhooks(gate, hooks, client, nil, ciStore, nil, nil)
 	var webhookPaths []string
 	for _, hook := range hooks {
 		webhookPaths = append(webhookPaths, hook.path)

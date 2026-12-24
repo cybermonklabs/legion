@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { CommentRead } from "@legion/contracts";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import type { Server, SQL } from "bun";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
@@ -90,6 +91,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: serveListener });
       stack = await startDispatchStack({
         work: directories.stack,

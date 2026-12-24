@@ -105,7 +105,7 @@ func LockCommentOwners(ctx context.Context, tx pgx.Tx, ids []string) error {
 	if err := store.LockOwners(ctx, tx, owners...); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
+	if err := store.ExecLockWait(ctx, tx, `
 		select 1 from comments
 		where id = any($1::uuid[]) and issue_key is null and artifact_id is null
 		order by id for no key update

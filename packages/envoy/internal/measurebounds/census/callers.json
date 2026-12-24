@@ -256,7 +256,7 @@
     "Function": "Client.TakeoverRecords",
     "Helper": "RequestOnConnection",
     "Calls": 1,
-    "RecoversIn": "cmd/listener.runTakenRoleDrain; releases the role guard before waiting for reconnect",
+    "RecoversIn": "cmd/listener.runTakenRolePasses; holds no role guard, waits for Reconnected and reads the records again",
     "Kind": "read",
     "OnLoss": "sends-again",
     "Holds": "none",

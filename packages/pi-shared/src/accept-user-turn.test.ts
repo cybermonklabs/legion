@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import {
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_HEADER,
   NO_ROUTE_RETRY_DELAYS_MS,
 } from "@legion/contracts";
 import { bearerCredential } from "@legion/envoy-client/bearer";
@@ -11,6 +12,7 @@ import { commentFrame } from "../test/comment-frames";
 import {
   acceptUserTurn,
   USER_TURN_ACCEPT_TIMEOUT_MS,
+  type UserTurnAcceptFrame,
   type UserTurnRefusal,
 } from "./accept-user-turn";
 
@@ -420,5 +422,87 @@ describe("a person's direct post", () => {
     }
     const longest = NO_ROUTE_RETRY_DELAYS_MS.reduce((total, delay) => total + delay * 1.25, 0);
     expect(USER_TURN_ACCEPT_TIMEOUT_MS - longest).toBeGreaterThanOrEqual(10_000);
+  });
+
+  async function takeOnTheWire(frame: UserTurnAcceptFrame) {
+    const sent: { path: string; key: string | null; body: unknown }[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      sent.push({
+        path: `${init?.method} ${new URL(String(input)).pathname}`,
+        key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER),
+        body: JSON.parse(String(init?.body)),
+      });
+      return Response.json({
+        body: "Ship it.",
+        delivery: "steer",
+        comment_id: MESSAGE,
+        attempt: 1,
+      });
+    }) as typeof fetch;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    const accepted = await acceptUserTurn({
+      ...host({ dispatch: async () => client }),
+      rendered: renderInbound(personPosts("Ship it?"), SESSION, DIRECT),
+      frame,
+    });
+    expect(accepted?.turn).toEqual({ body: "Ship it.", messageId: MESSAGE, mode: "steer" });
+    return sent;
+  }
+
+  test("a take whose frame holds the listener's first-handling proof sends its token under its key", async () => {
+    const storedAt = "2026-12-03T04:05:06.123456789Z";
+    const proof = { token: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", key: crypto.randomUUID() };
+    let claims = 0;
+
+    const sent = await takeOnTheWire({
+      storedAt,
+      receivedAtMonotonicMs: performance.now(),
+      claimFirstHandling: () => {
+        claims += 1;
+        return proof;
+      },
+    });
+
+    expect(claims).toBe(1);
+    expect(sent).toEqual([
+      {
+        path: `PUT /api/v1/comments/${MESSAGE}/deliveries/1/state`,
+        key: proof.key,
+        body: {
+          state: "accepted",
+          actor: { id: SESSION, kind: "session" },
+          envoy_stored_at: storedAt,
+          plugin_receipt_to_accept_ms: expect.any(Number),
+          first_handling: proof.token,
+        },
+      },
+    ]);
+  });
+
+  test("a take whose frame holds no first-handling proof sends no token and no key", async () => {
+    const storedAt = "2026-12-03T04:05:06.123456789Z";
+    for (const frame of [
+      { storedAt, receivedAtMonotonicMs: performance.now() },
+      { storedAt, receivedAtMonotonicMs: performance.now(), claimFirstHandling: () => undefined },
+    ]) {
+      const sent = await takeOnTheWire(frame);
+
+      expect(sent).toEqual([
+        {
+          path: `PUT /api/v1/comments/${MESSAGE}/deliveries/1/state`,
+          key: null,
+          body: {
+            state: "accepted",
+            actor: { id: SESSION, kind: "session" },
+            envoy_stored_at: storedAt,
+            plugin_receipt_to_accept_ms: expect.any(Number),
+          },
+        },
+      ]);
+    }
   });
 });

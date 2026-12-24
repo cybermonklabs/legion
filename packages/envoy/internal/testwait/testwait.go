@@ -14,20 +14,7 @@ import (
 	shared "github.com/sjawhar/envoy/testwait"
 )
 
-// marginCap is the most a wait of this package gives up before the test binary's deadline: the
-// time the failing test's cleanups and its failure have to run in before go test's alarm panics
-// the binary. Under a -test.timeout shorter than marginShare times marginCap, 3 minutes, the margin
-// is that timeout divided by marginShare instead, so the waits of a short binary still wait: one
-// that bazel/sh/deadline.sh gives 55 s gives up 9.17 s before its deadline, 45.83 s after it began.
-const (
-	marginCap   = 30 * time.Second
-	marginShare = 6
-)
-
-// marginOf is the margin of a test binary whose -test.timeout is timeout.
-func marginOf(timeout time.Duration) time.Duration {
-	return min(marginCap, timeout/marginShare)
-}
+const marginCeiling = 30 * time.Second
 
 const pace = 10 * time.Millisecond
 
@@ -404,24 +391,41 @@ func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 	return deadline.Add(-Margin()), true
 }
 
+// Margin is how long before the test binary's deadline a wait gives up, and so what its test keeps
+// for its cleanup to end and report: 30 s, or a quarter of the binary's -test.timeout where that is
+// shorter, so a 60-second test's binary keeps three quarters of its time for its waits.
+func Margin() time.Duration {
+	if span, ok := timeoutFlag(); ok && span/4 < marginCeiling {
+		return span / 4
+	}
+	return marginCeiling
+}
+
 func flagDeadline() (time.Time, bool) {
 	if at, set := shared.AlarmDeadline(); set {
 		return at, true
 	}
-	if span := binaryTimeout(); span > 0 {
-		return started.Add(span), true
+	span, ok := timeoutFlag()
+	if !ok {
+		return time.Time{}, false
 	}
-	return time.Time{}, false
+	return started.Add(span), true
 }
 
-// binaryTimeout is the binary's -test.timeout as Run leaves it: 0 under -timeout 0, and in a binary
-// that is no test binary, which has no such flag.
-func binaryTimeout() time.Duration {
+func timeoutFlag() (time.Duration, bool) {
 	timeout := flag.Lookup("test.timeout")
 	if timeout == nil {
-		return 0
+		return 0, false
 	}
-	return timeout.Value.(flag.Getter).Get().(time.Duration)
+	getter, ok := timeout.Value.(flag.Getter)
+	if !ok {
+		return 0, false
+	}
+	span, ok := getter.Get().(time.Duration)
+	if !ok || span <= 0 {
+		return 0, false
+	}
+	return span, true
 }
 
 var oneLine = strings.NewReplacer("\n", `\n`, "\r", `\r`)

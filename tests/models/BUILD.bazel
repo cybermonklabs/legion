@@ -14,9 +14,6 @@ _CATALOG_READS = [
     "//:bazel_pins",
     "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
     "//packages/envoy/internal/ciphertoken:all_files",
-    "//packages/envoy/internal/dispatch/store/postmirror:manifest_paths",
-    "//packages/envoy/internal/dispatch/store/storetest:moved_posts.go",
-    "//packages/envoy/internal/dispatch/store:post_mirror_model_code",
     "//packages/envoy/internal/fold:go_files",
     "//packages/envoy/scripts:airlock-lean-axioms.sh",
     "//tools/models/cmd/models",
@@ -112,6 +109,32 @@ with_tools_test(
 )
 
 # keep
+[
+    with_tools_test(
+        name = "formal_model_" + model.replace("-", "_") + "_typecheck",
+        size = "small",
+        args = [
+            "--",
+            "quint",
+            "typecheck",
+            "tests/models/%s/%s_checks.qnt" % (
+                model,
+                model.replace("-", "_"),
+            ),
+        ],
+        data = ["//:bazel_pins"] + glob([model + "/*.qnt"]),
+        deadline = 60,
+        tags = ["block-network"],
+        test = "//bazel/sh:checkout.sh",
+        tools = ["quint"],
+    )
+    for model in [
+        "dispatch-intake",
+        "notice-delivery",
+    ]
+]
+
+# keep
 exports_files(
     [
         "delivery-promise/delivery_promise.qnt",
@@ -165,13 +188,10 @@ workspace_sources(name = "tree")
 # keep
 filegroup(
     name = "nested_manifest_paths",
-    srcs = [
-        "manifest.json",
-        "//packages/envoy/internal/dispatch/store:post_mirror_model_code",
-        "//packages/envoy/internal/dispatch/store/postmirror:manifest_paths",
-        "//packages/envoy/internal/dispatch/store/storetest:moved_posts.go",
-    ] + glob([
+    srcs = ["manifest.json"] + glob([
         "delivery-promise/**",
+        "dispatch-intake/**",
+        "notice-delivery/**",
         "role-epoch/**",
         "stall-notice-envoy/**",
     ]),

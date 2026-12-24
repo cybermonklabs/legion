@@ -9,17 +9,6 @@ import (
 
 const Poll = pace
 
-// Margin is how far before the test binary's deadline GiveUpAt puts the moment every wait for a
-// fact gives up: marginOf the binary's -test.timeout as Run leaves it, read at each call, so a
-// caller reads it once flags are parsed, never at package init. Under -timeout 0 no wait gives up
-// before a deadline, and Margin is marginCap, 30 s, for a caller that uses it as a plain span.
-func Margin() time.Duration {
-	if timeout := binaryTimeout(); timeout > 0 {
-		return marginOf(timeout)
-	}
-	return marginCap
-}
-
 const PastTheRun = 24 * time.Hour
 
 func UntilPolling[T any](t testing.TB, poll time.Duration, what string, read func() (T, bool)) T {

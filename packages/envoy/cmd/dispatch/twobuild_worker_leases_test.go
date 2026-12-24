@@ -19,22 +19,13 @@ import (
 )
 
 const (
-	// excerptLeaseNamespace is the first key every leased loop takes its session advisory lock
-	// under (duty.leaseNamespace, the four bytes of "LOOP"); the second key is hashtext(name).
-	excerptLeaseNamespace int32 = 0x4C4F4F50
-	// previousRefsFormsLease is the lease the release before runs its forms duty under. That duty
-	// drains refs_forms_owed, the Decisions page's queues and refs_store_forms_owed. Older builds
-	// run under decisionsRefsFormsLease or legacyRefsFormsLease. This build's forms drain runs
-	// under docs.RefsFormsLease, which none of them takes. A row that holds the forms drain of a
-	// database an earlier build serves holds all four names (formsLeases).
-	previousRefsFormsLease  = "refs-forms-store"
-	decisionsRefsFormsLease = "refs-forms-decisions"
-	legacyRefsFormsLease    = "refs-forms"
+	excerptLeaseNamespace   int32 = 0x4C4F4F50
+	previousRefsFormsLease        = "refs-forms-result"
+	storeRefsFormsLease           = "refs-forms-store"
+	decisionsRefsFormsLease       = "refs-forms-decisions"
+	legacyRefsFormsLease          = "refs-forms"
 )
 
-// processOutputs is the output of each of its processes, a nil one skipped, read when it is
-// printed: a wait that returns it in its reading (readWith) prints it when it gives up, and no
-// attempt of the wait copies it.
 type processOutputs []*dispatchProcess
 
 func (o processOutputs) String() string {
@@ -51,20 +42,10 @@ func (o processOutputs) String() string {
 	return out.String()
 }
 
-// unlockExcerptWorkerLeases gives back, in one statement, the session-level advisory locks of the
-// leases $2 names under the namespace $1, and answers true only where the session held every one
-// of them: duty.FreeSessionLock scans the one boolean pg_advisory_unlock answers.
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
-// formsLeases holds each name a build of the pair can take the forms drain's lease by: this
-// build's docs.RefsFormsLease and all three earlier names.
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
+var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
 
-// holdWorkerLeases takes, on one dedicated session of database, the session-level two-key advisory
-// lock of each lease leases names, in order, keyed exactly as duty.takeLease keys them, waiting
-// (testwait.Until) for a pass in flight to give each back. While held, any server serving database
-// skips those passes ("leased pass skipped"). The returned release function frees every one of
-// them once, requiring the session held each, and is also registered with t.Cleanup.
 func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases []string, processes ...*dispatchProcess) func() {
 	t.Helper()
 	ctx := context.Background()
@@ -72,9 +53,6 @@ func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases 
 	if err != nil {
 		t.Fatalf("%s: acquire a connection to hold worker leases: %v", label, err)
 	}
-	// taken is the leases the session holds so far. A failure before it holds every one, a read's
-	// or the wait's give-up, ends this goroutine through t.Fatalf, which runs the deferred call
-	// below: it gives back the leases taken, or the connection as it is where none was taken.
 	var taken []string
 	defer func() {
 		if len(taken) == len(leases) {

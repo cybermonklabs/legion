@@ -25,14 +25,14 @@ func TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline(t *testing.T) {
 		gaveUp  string
 	}{
 		{
-			name:    "a 55 s timeout gives a sixth of it",
+			name:    "a 55 s timeout gives a quarter of it",
 			timeout: 55 * time.Second,
-			read:    "Context ends 9.166666666s before the deadline; Margin 9.166666666s, CleanupShare 3.055555555s",
-			gaveUp:  "gave up waiting for a fact that never holds 9.166666666s before the test binary's deadline",
+			read:    "Context ends 13.75s before the deadline; Margin 13.75s, CleanupShare 4.583333333s",
+			gaveUp:  "gave up waiting for a fact that never holds 13.75s before the test binary's deadline",
 		},
 		{
-			name:    "a 180 s timeout gives 30 s",
-			timeout: 180 * time.Second,
+			name:    "a 120 s timeout gives 30 s",
+			timeout: 120 * time.Second,
 			read:    "Context ends 30s before the deadline; Margin 30s, CleanupShare 10s",
 			gaveUp:  "gave up waiting for a fact that never holds 30s before the test binary's deadline",
 		},

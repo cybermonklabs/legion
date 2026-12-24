@@ -478,7 +478,10 @@ a real Dispatch server: by default the `dispatch` of the directory `LEGION_ENVOY
 else one it builds with `go build` from `packages/envoy` into its
 own scratch directory, makes a database of its own on the server `DISPATCH_TEST_DATABASE_URL`
 names and drops it at the end, starts the server, which migrates that database as it boots, and
-answers its URL and the agent bearer token it minted for the run. Among the tests that run on it,
+answers its URL and the agent bearer token it minted for the run. Its wait for the server to answer
+ends at the guard in force: the row's under `bun test`, which a hook with a timeout of its own
+declares with `useRowGuard`, and `LEGION_PROOF_DEADLINE_MS` outside it, where a start with neither
+refuses before it makes its database. Among the tests that run on it,
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
@@ -983,7 +986,13 @@ fatal-error handlers do), or a SIGKILL. A watch in the group (`spawnWatched` in
 `src/process-group.ts`) reads a pipe the process holds and kills the group once the kernel has
 closed it. The command's stdout goes to a file whose name is removed before the command starts,
 so no exit leaves the value on disk under a name. It runs only when its section's resolver is
-about to use the value (the section on, no variable overriding the field). Its value
+about to use the value (the section on, no variable overriding the field). A Dispatch read given
+`commands: "kept"` (`fileValue`, `fileBearer`, `dispatchSettings`, `sessionDispatchSettings`)
+never runs it: only an outcome a run already kept in the process answers, and with none Dispatch
+is off with an error saying the command has not run. `commands` may instead be a function, for a
+caller whose deadline the reads before the command spend too (the Codex hook): a read that would
+start the command asks it just before the start, once the command's output file is made, and an
+answer of `kept` reads as above. Its value
 is kept for the process, shared across module instances (one map on `globalThis` under
 `Symbol.for("legion.envoy-config.commands.v1")`, since Oh My Pi loads each extension instance, a
 `task` subagent's included, as a fresh module, and pi-envoy and pi-legion, released separately,
@@ -1150,20 +1159,20 @@ An attempt that goes 20 s without progress before
 its answer begins (`silenceMs`) is cut off and asked again the same way, so a write Dispatch is
 slow to finish is answered `409 KEY_IN_FLIGHT` and then replayed rather than waited on for the
 whole deadline.
-Progress is a read of the body: a body of a megabyte or more goes out as a stream
-read 64 KiB at a time, with its `Content-Length`, and each read restarts the bound; a smaller body
-leaves in one write.
-The bound counts those reads, not the bytes that leave.
+Progress is a read of the body, or Dispatch reporting that it has read more of it.
+A body of a megabyte or more goes out as a stream read 64 KiB at a time, with its `Content-Length`, and each read restarts the bound; a smaller body leaves in one write.
 Bun's fetch reads the
 next 64 KiB only once the connection's buffers have room for it, and they hold megabytes, so on a
 slow line the reads come seconds apart and the last read comes while megabytes are still to go.
-An attempt is cut off when its next read takes longer than `silenceMs`, or when the rest of its
-bytes and Dispatch's answer after its last read take longer together, and either can happen while
-the upload is still going out.
 Measured in build pods
-against a stand-in Dispatch that reads at a fixed rate, with the 20 s bound: at 128 KiB/s an
+against a stand-in Dispatch that reads at a fixed rate, with the 20 s bound counting the reads alone: at 128 KiB/s an
 upload was cut off 20 s after its last read, 0.88 MiB of its 12 MiB short of the stand-in, and at
 64 KiB/s 20 s after a read part way through, 9.88 MiB short.
+So while such an upload waits for its answer and has not moved for a quarter of the bound (5 s), the client asks Dispatch how much of the body it has read (`GET /api/v1/request-keys/{key}/received`, one ask at a time, each given 5 s to answer).
+An increase in the count Dispatch reports restarts the bound, dated at the moment the ask before it went out, since Dispatch read the new bytes after it answered that ask: an upload whose bytes reach Dispatch at least once every 10 s is not cut off for silence, and one whose bytes stop is cut off within 20 s of the last byte Dispatch read.
+Dispatch keeps that count per process, in the memory of the process that reads the body, so an ask that reaches another replica, or a Dispatch older than the route, is answered 404, which tells the client nothing.
+The bound then counts the reads alone: an attempt is cut off when its next read takes longer than `silenceMs`, or when the rest of its bytes and Dispatch's answer after its last read take longer together, and either can happen while the upload is still going out.
+The `dispatch` command's client ends every call, an upload's included, at its 60 s deadline (`DISPATCH_TOOL_DEADLINE_MS`), so an upload through the command must finish within 60 s: 5 MiB at 128 KiB/s takes 40 s, and 12 MiB takes 96 s, which no attempt bound can save.
 Once a small write's attempt was cut off for silence or answered `409 KEY_IN_FLIGHT`, Dispatch may still be running it.
 The client asks every 3 s at most until 55 s after construction (`inFlightPauseMs`, `inFlightWithinMs`), then every 10 s (`runPauseMs`), honoring a longer `Retry-After`.
 It asks until Dispatch's run limit and one lease after the attempt that could have started the run: 10 minutes plus 60 s (`IDEMPOTENCY_RUN_LIMIT_MS`, `IDEMPOTENCY_LEASE_MS` in `@legion/contracts`).
@@ -1509,7 +1518,9 @@ a session that reaches Dispatch at an address they cannot (a Legion pod's in-clu
 settings carry it as `publicUrl`, less a trailing slash; every link the executor prints resolves
 against it rather than the API's URL, which every call still goes to; a dashboard URL given as a
 `ref` resolves on either address; and a value that is not an http or https URL disables Dispatch,
-naming it in `error`.
+naming it in `error`. Beside the `dispatch` command's token files it has a second meaning: it
+decides which `DISPATCH_URL` the command takes, and its origin is the one each proof names when
+`DISPATCH_URL` is a Kubernetes Service name (the `dispatch` command's token files, below).
 
 With no bearer configured at all, the session's credential is traded at the secrets broker
 instead (`AGENT_SECRETS_URL` with `AGENT_SECRETS_MACHINE_IDENTITY`, `brokerCredential`). The
@@ -2822,13 +2833,32 @@ live launcher credential is bound to. Keeping every other token off the key is t
 driver that trades for the copy.
 
 With both set, the command's one Dispatch credential presents `Authorization: DPoP <token>` and a
-proof signed with the key, naming the request's method, its URL and the token (`ath`). It sends
-them to `DISPATCH_URL` alone, and refuses a request to any other origin. `DISPATCH_URL` must be
-Dispatch's public origin, because Dispatch checks each proof's URL against it. The command reads
-both files again before each request and keeps neither, so the driver renews the token by writing
-a new file and renaming it over the old one, and keeps the key. The Envoy listener never gets the
-token: it takes only its own settings (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN`, `envoy.token`), and the
-command makes no trade at the broker for Dispatch or for any other service.
+proof signed with the key, naming the request's method, a URL without its query, and the token
+(`ath`). It sends them to `DISPATCH_URL` alone, and refuses a request to any other origin, that of
+`DISPATCH_PUBLIC_URL` included where the two differ. Dispatch takes a proof that names its public
+origin (`DISPATCH_SERVER_URL`'s) at any address the request reached, and one that names an origin
+its `DISPATCH_PROOF_ORIGINS` or `DISPATCH_SERVED_ORIGINS` adds. When `DISPATCH_PUBLIC_URL` is unset,
+the proof names the request's own URL. When it is set, the command takes its origin for that public
+origin, and three cases hold, decided before any request:
+
+- A `DISPATCH_URL` on the origin of `DISPATCH_PUBLIC_URL` is used as it is, and the proof names the
+  request's own URL.
+- A `DISPATCH_URL` whose host is a Kubernetes Service name (it ends in `.svc.cluster.local`), the
+  name a pod uses for Dispatch's Service, gets each request, and the proof names the request's path
+  on the origin of `DISPATCH_PUBLIC_URL`. The host is the one the URL parser reads, in lower case: a
+  host with a trailing dot, the bare `svc.cluster.local`, an IP address, and a name that holds
+  `.svc.cluster.local` anywhere but at its end are not Service names. The rule reads the name
+  alone: an ExternalName Service can give such a name to a host outside the cluster.
+- Any other `DISPATCH_URL`, the public host with another scheme or port among them, makes the
+  command refuse to start (below). Dispatch takes a proof for its public origin at any address, so
+  such a host would hold the token and a proof Dispatch accepts: the refusal sends that pair only to
+  Dispatch's public origin or to a Service name. A caller outside the cluster leaves
+  `DISPATCH_PUBLIC_URL` unset, and each proof then names the request's own URL.
+
+The command reads both files again before each request and keeps neither, so the driver renews
+the token by writing a new file and renaming it over the old one, and keeps the key. The Envoy
+listener never gets the token: it takes only its own settings (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN`,
+`envoy.token`), and the command makes no trade at the broker for Dispatch or for any other service.
 
 A person's read trade does not extend the launcher credential of the person's sign-in. Once that
 credential lapses, the broker refuses the driver's read trades and names the cure: one ordinary
@@ -2845,13 +2875,17 @@ settings is set alone, when `DISPATCH_URL` is not set, or when any of these is s
 `dispatch.token` in the chosen `envoy.json`, or a `dispatch.token` in the checkout's
 `.envoy/envoy.json`. The checkout's file is read for this check even with `DISPATCH_URL` set, and
 one that cannot be read is refused too, since whether it holds a token cannot be told. A `!`
-command in either `dispatch.token` is found by the field's presence and never run. `dispatch login`
-exits 2 too, `--help` aside, before any request, while either setting is set, and names each of the
-variables above that is set beside them: a device login asks the broker and keeps a login in a file,
-and the token files trade nothing. A file that cannot be read, a token file that is empty or blank,
-and a key that is not P-256 in one PKCS#8 PEM block each fail the request with an error that names
-the setting and the file and quotes none of its bytes. Under a read-only token, a write prints
-Dispatch's refusal (`READ_ONLY_TOKEN: …`) and exits 1.
+command in either `dispatch.token` is found by the field's presence and never run. It refuses to
+start and exits 2 as well when `DISPATCH_PUBLIC_URL` is set and is not an http or https URL
+(`DISPATCH_PUBLIC_URL must be an http or https URL`), and when it is set and `DISPATCH_URL` is
+neither on its origin nor at a Kubernetes Service name: that refusal names both settings and why,
+and quotes neither value, since either may carry user info. `dispatch login` exits 2 too, `--help`
+aside, before any request, while either setting is set, and names each of the variables above that
+is set beside them: a device login asks the broker and keeps a login in a file, and the token files
+trade nothing. A file that cannot be read, a token file that is empty or blank, and a key that is
+not P-256 in one PKCS#8 PEM block each fail the request with an error that names the setting and
+the file and quotes none of its bytes. Under a read-only token, a write prints Dispatch's refusal
+(`READ_ONLY_TOKEN: …`) and exits 1.
 
 Only the `dispatch` command reads the two settings: it passes `tokenFiles` to
 `sessionDispatchSettings`. Every other caller of `dispatchSettings` that finds either set, each

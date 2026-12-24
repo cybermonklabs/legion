@@ -27,6 +27,7 @@ SH
 stand_in .github/scripts/check-image-trigger-paths.sh
 stand_in bazel/test-inventory.sh
 stand_in .github/scripts/check-planted-modes.sh
+stand_in .github/scripts/ci-leg.test.sh
 for program in graph_inputs.py go_name_lists.py deadline_timeouts.py; do
   stand_in ".github/scripts/$program.sh"
   printf 'import os, sys\nos.execv("%s", ["%s"] + sys.argv[1:])\n' \
@@ -64,27 +65,27 @@ echo '{}' > "$work/execution.json"
 echo "all pass"
 run pass --execution "$work/execution.json"
 check "it exits 0" "$(is "$(cat "$work/pass.status")" 0)"
-check "it runs the image check, inventory, graph audit, deadline check, planted modes, and remote check" \
-  "$(is "$(sed -E 's/ --(rules|execution) .*//; s/ +$//' "$work/pass/ran" | paste -sd ' ' -)" "check-image-trigger-paths.sh test-inventory.sh graph_inputs.py.sh go_name_lists.py.sh deadline_timeouts.py.sh check-planted-modes.sh bazel test --config=remote //bazel/remote:all_files")"
+check "it runs the other graph checks and the failed-target query" \
+  "$(is "$(sed -E 's/ --(rules|execution) .*//; s/ +$//' "$work/pass/ran" | paste -sd ' ' -)" "check-image-trigger-paths.sh test-inventory.sh graph_inputs.py.sh go_name_lists.py.sh deadline_timeouts.py.sh check-planted-modes.sh ci-leg.test.sh --failed-targets-graph bazel test --config=remote //bazel/remote:all_files")"
 check "it hands the checker the --execution file" \
   "$(contains "$(grep '^graph_inputs.py.sh' "$work/pass/ran")" "^graph_inputs.py.sh --execution $work/execution.json --rules ")"
 check "it prints each check's ceiling" \
-  "$(is "$(grep -o 'ceiling [0-9]* s' "$work/pass.out" | paste -sd ' ' -)" "ceiling 600 s ceiling 360 s ceiling 600 s ceiling 360 s ceiling 60 s ceiling 120 s")"
+  "$(is "$(grep -o 'ceiling [0-9]* s' "$work/pass.out" | paste -sd ' ' -)" "ceiling 600 s ceiling 360 s ceiling 600 s ceiling 360 s ceiling 60 s ceiling 120 s ceiling 120 s")"
 check "it prints none of a passing Bazel's output" "$(is "$(grep -c 'No test targets' "$work/pass.out" || true)" 0)"
-check "neither the image check nor the planted modes gets a rule-graph file" \
-  "$(is "$(grep -E '^check-(image|planted)' "$work/pass/rules" | cut -d' ' -f2 | paste -sd ' ' -)" "none none")"
-rules_file=$(grep -Ev '^check-(image|planted)' "$work/pass/rules" | awk '{print $2}' | sort -u)
+check "checks that read their own inputs get no rule-graph file" \
+  "$(is "$(grep -E '^(check-(image|planted)|ci-leg\.test\.sh)' "$work/pass/rules" | cut -d' ' -f2 | paste -sd ' ' -)" "none none none")"
+rules_file=$(grep -Ev '^(check-(image|planted)|ci-leg\.test\.sh)' "$work/pass/rules" | awk '{print $2}' | sort -u)
 check "every other check gets the same one" \
-  "$(is "$(grep -cEv '^check-(image|planted)' "$work/pass/rules") $(wc -l <<< "$rules_file") $(grep -c '^none$' <<< "$rules_file" || true)" "4 1 0")"
+  "$(is "$(grep -cEv '^(check-(image|planted)|ci-leg\.test\.sh)' "$work/pass/rules") $(wc -l <<< "$rules_file") $(grep -c '^none$' <<< "$rules_file" || true)" "4 1 0")"
 run pass_again --execution "$work/execution.json"
-check "and the next run a new one" "$(is "$(grep -Ev '^check-(image|planted)' "$work/pass_again/rules" | awk '{print $2}' | sort -u | grep -cxF "$rules_file" || true)" 0)"
+check "and the next run a new one" "$(is "$(grep -Ev '^(check-(image|planted)|ci-leg\.test\.sh)' "$work/pass_again/rules" | awk '{print $2}' | sort -u | grep -cxF "$rules_file" || true)" 0)"
 
 echo "one fails"
 echo 1 > "$(case_dir inventory)/test-inventory.sh"
 run inventory --execution "$work/execution.json"
 check "it exits 1" "$(is "$(cat "$work/inventory.status")" 1)"
 check "it names the failed check" "$(contains "$(cat "$work/inventory.out")" '^::error::the test inventory failed (exit 1)')"
-check "the other checks still run" "$(is "$(wc -l < "$work/inventory/ran")" 7)"
+check "the other checks still run" "$(is "$(wc -l < "$work/inventory/ran")" 8)"
 
 echo "past a ceiling"
 echo 124 > "$(case_dir ceiling)/check-image-trigger-paths.sh"
@@ -113,6 +114,12 @@ run modes --execution "$work/execution.json"
 check "it exits 1" "$(is "$(cat "$work/modes.status")" 1)"
 check "it names the planted file modes" "$(contains "$(cat "$work/modes.out")" '^::error::the planted file modes failed (exit 1)')"
 
+echo "failed-target query fails"
+echo 1 > "$(case_dir failed_tree)/ci-leg.test.sh"
+run failed_tree --execution "$work/execution.json"
+check "a missing whole-tree mark fails the graph checks" "$(is "$(cat "$work/failed_tree.status")" 1)"
+check "it names the failed-target query" "$(contains "$(cat "$work/failed_tree.out")" '^::error::the failed-target graph query failed (exit 1)')"
+
 echo "remote refused"
 echo 2 > "$(case_dir remote)/bazel-test"
 run remote --execution "$work/execution.json"
@@ -120,7 +127,7 @@ check "it exits 1" "$(is "$(cat "$work/remote.status")" 1)"
 check "it prints Bazel's ERROR line" "$(contains "$(cat "$work/remote.out")" '^ERROR: --remote_timeoutt=120s :: Unrecognized option')"
 check "it names the exit" "$(contains "$(cat "$work/remote.out")" '^::error::bazel test --config=remote exited 2 where')"
 check "it names the failed check" "$(contains "$(cat "$work/remote.out")" '^::error::the remote configuration failed (exit 1)')"
-check "the other checks ran" "$(is "$(wc -l < "$work/remote/ran")" 7)"
+check "the other checks ran" "$(is "$(wc -l < "$work/remote/ran")" 8)"
 echo 0 > "$(case_dir remote_zero)/bazel-test"
 run remote_zero --execution "$work/execution.json"
 check "a run that exits 0 fails it too" "$(is "$(cat "$work/remote_zero.status")" 1)"
@@ -138,4 +145,4 @@ run usage --bogus
 check "it exits 2" "$(is "$(cat "$work/usage.status")" 2)"
 check "it runs no check" "$(is "$(wc -l < "$work/usage/ran")" 0)"
 
-summary "graph-checks.sh runs the image check, the inventory, the graph-input audit, the deadline timeouts, the planted modes and the remote configuration check, each under its ceiling, and fails when any fails or runs past its bound"
+summary "graph-checks.sh runs each check under its ceiling and fails when any fails or runs past its bound"

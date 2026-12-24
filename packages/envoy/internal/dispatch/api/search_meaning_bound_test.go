@@ -1377,6 +1377,7 @@ type statementTrace struct {
 	mu         sync.Mutex
 	events     []statementTraceEvent
 	starts     map[string]*statementTraceHold
+	bounds     map[string]time.Duration
 	rollbacks  map[string]*statementTraceHold
 	rollbackOf map[uint32]*statementTraceHold
 }
@@ -1385,12 +1386,16 @@ func (s *statementTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	started := statementTraceEvent{pid: conn.PgConn().PID(), sql: data.SQL}
 	s.mu.Lock()
 	hold := s.starts[data.SQL]
+	bound, bounded := s.bounds[data.SQL]
 	if rollback := s.rollbacks[data.SQL]; rollback != nil {
 		s.rollbackOf[started.pid] = rollback
 	}
 	s.mu.Unlock()
 	if hold != nil {
 		hold.wait()
+	}
+	if bounded {
+		_, _ = conn.Exec(ctx, store.StatementTimeoutSetting(bound))
 	}
 	s.mu.Lock()
 	s.events = append(s.events, started)
@@ -1425,6 +1430,15 @@ func (s *statementTrace) holdStart(t *testing.T, sql string) *statementTraceHold
 	}
 	s.starts[sql] = hold
 	return hold
+}
+
+func (s *statementTrace) boundStart(sql string, bound time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bounds == nil {
+		s.bounds = map[string]time.Duration{}
+	}
+	s.bounds[sql] = bound
 }
 
 func (s *statementTrace) holdRollbackAfter(t *testing.T, sql string) *statementTraceHold {
@@ -1529,7 +1543,8 @@ func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinIts
 	const hedge, bound = 100 * time.Millisecond, 2 * time.Second
 	w := newHedgeWorld(t, hedge)
 	meaning, keyword := hedgeStatements()
-	endSearchStatementsAt(t, w.served, bound)
+	endSearchStatementsAt(t, w.served, time.Hour)
+	w.trace.boundStart(meaning, bound)
 	release := holdMeaningStatements(t, w.database)
 	mark := len(w.trace.recorded())
 	answer := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
@@ -1687,7 +1702,9 @@ func TestASearchWithNoHedgeFallsBackAfterTheBound(t *testing.T) {
 	meaning, keyword := hedgeStatements()
 	t.Run("a meaning statement its bound ends", func(t *testing.T) {
 		w := newHedgeWorld(t, 0)
-		endSearchStatementsAt(t, w.served, 2*time.Second)
+		endSearchStatementsAt(t, w.served, time.Hour)
+		w.served.searchFallbackBudget = pastTheRun
+		w.trace.boundStart(meaning, 2*time.Second)
 		release := holdMeaningStatements(t, w.database)
 		mark := len(w.trace.recorded())
 		answer := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))

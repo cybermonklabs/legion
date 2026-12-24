@@ -485,9 +485,8 @@ func race[T any](fleet *brokerFleet, step func(client *ciphertest.Client) T) []T
 // is built once for every row here.
 //
 // If this test fails because it is brittle, delete it.
-//
-//nolint:paralleltest // it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (its draining row must see both observations and send the second SIGTERM inside the broker's 120 s drain, and hold a request in flight past oldShutdownBudget inside it).
 func TestTwoBrokers(t *testing.T) {
+	t.Parallel()
 	binary := buildBroker(t)
 	pair := startBrokerPair(t, binary)
 	conn := pair.database(t)

@@ -6,18 +6,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/engine"
 )
 
-// The handlers that own fact types: the one whose case decides what a fact of the type does.
 const (
-	// OwnerWorkflow is workflow.Engine.apply.
-	OwnerWorkflow engine.Owner = "workflow"
-	// OwnerAdmission is admission (admit.Admission.Apply and the passes it runs).
+	OwnerWorkflow  engine.Owner = "workflow"
 	OwnerAdmission engine.Owner = "admission"
-	// OwnerMirror is the blockers mirror of Dispatch's claims.
-	OwnerMirror engine.Owner = "mirror"
+	OwnerMirror    engine.Owner = "mirror"
 )
 
-// Vocabulary is a zero value of every fact type. TestTheVocabularyNamesEveryFactType holds it to
-// the package's sources: every type with Fact's method is here, and nothing else.
 func Vocabulary() []Fact {
 	return []Fact{
 		BackwardMove{}, BasePush{}, BasisChangesRead{}, CatchUpApplied{}, CheckBound{}, CheckLookEnded{},
@@ -35,18 +29,12 @@ func Vocabulary() []Fact {
 		PullRequestMergeStateUnread{}, PullRequestMergeability{}, PullRequestMerged{}, PullRequestMissing{},
 		PullRequestOpened{}, PullRequestReview{}, PullRequestReviewRequests{}, PullRequestStreamRead{},
 		PullRequestSynchronized{}, PullRequestUnwatched{}, Push{}, RankDecisionRead{}, RankExpired{},
-		ReparentRead{}, RestartPhase{}, RetroBoundEnded{}, RetroReport{}, RetryOrEscalate{},
+		ReparentRead{}, RestartPhase{}, RetroBoundEnded{}, RetroReport{},
 		SessionLost{}, SessionStoreFault{}, SignOff{}, SignalDeadline{}, TaskConfirmed{}, TaskJoined{},
 		TaskStopped{}, VolumeNearFull{}, WaitDeclared{}, WaitDue{}, WaitNews{},
 	}
 }
 
-// owned records who answers each fact. Workflow owns MergeRead: it records the observation,
-// and admission acts on it in the same transaction. RetryUnspent applies when a handler leaves a
-// refusal unspent (Result.Unspent) whose cause can clear while the event id stays the same.
-// Judge applies when every delivery is judged against the store, and Final applies otherwise.
-// TestEachArchitectRequestFactRetriesWhenUnspent and workflow's TestEveryHandlerThatLeavesAFactUnspentRetriesIt
-// hold those policies to the handlers.
 var owned = []engine.Owned{
 	engine.Own[PlanGiven](OwnerWorkflow, engine.Judge),
 
@@ -59,7 +47,6 @@ var owned = []engine.Owned{
 	engine.Own[PendingBasisRead](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[PodBackstopDue](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[RetroReport](OwnerWorkflow, engine.RetryUnspent),
-	engine.Own[RetryOrEscalate](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[SignOff](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[TaskJoined](OwnerWorkflow, engine.RetryUnspent),
 	engine.Own[TaskStopped](OwnerWorkflow, engine.RetryUnspent),
@@ -148,7 +135,6 @@ var owned = []engine.Owned{
 	engine.Own[WaitNews](OwnerWorkflow, engine.Final),
 }
 
-// FactOwners is the checked owner table of every fact type, built once.
 var FactOwners = sync.OnceValues(func() (*engine.Owners, error) {
 	vocabulary := Vocabulary()
 	kinds := make([]engine.Kind, len(vocabulary))

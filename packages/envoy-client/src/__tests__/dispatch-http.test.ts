@@ -518,6 +518,33 @@ describe("DispatchClient", () => {
       actor,
     });
   });
+
+  test("getReferences writes dependency_kind only when the query names a dependency kind", async () => {
+    const { fetchImpl, requests } = fakeFetch(
+      Array.from({ length: 3 }, () => jsonResponse({ node: { kind: "component" }, edges: [] }))
+    );
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    await client.getReferences({
+      from: "dispatch://ACME/component/web",
+      kind: ["depends_on"],
+      dependencyKind: "runtime",
+    });
+    await client.getReferences({ to: "dispatch://ACME/component/server", dependencyKind: "build" });
+    await client.getReferences({ from: "dispatch://ACME/component/web", kind: ["depends_on"] });
+
+    expect(
+      requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
+    ).toEqual([
+      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on&dependency_kind=runtime",
+      "/api/v1/references?to=dispatch%3A%2F%2FACME%2Fcomponent%2Fserver&dependency_kind=build",
+      "/api/v1/references?from=dispatch%3A%2F%2FACME%2Fcomponent%2Fweb&kind=depends_on",
+    ]);
+  });
   // If this test fails because it is brittle, delete it.
   test("reads the live text under Dispatch-Asks and a version without it, and refuses a stored file as a version", async () => {
     const storedFile = '{"markdown":"","number":1,"version":{"number":1},"blocks":[]}';
@@ -1870,6 +1897,35 @@ test("takes a direct post's attempt with a PUT of the state accepted, sent again
   ]);
   for (const request of requests) {
     expect(requestBody(request)).toEqual({ state: "accepted", actor, ...timing });
+  }
+});
+
+test("a take with a first-handling proof sends its token, under its key on every send", async () => {
+  const { fetchImpl, requests } = fakeFetch([
+    jsonResponse(
+      {
+        code: "NOT_FOUND",
+        error: "no route for PUT /api/v1/comments/comment-1/deliveries/1/state",
+        hint: "GET /api/v1 lists every route",
+      },
+      404
+    ),
+    jsonResponse({ comment_id: "comment-1", body: "Ship it.", delivery: "steer", attempt: 1 }),
+  ]);
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+    sleep: noWait,
+  });
+  const firstHandling = { token: "ABCDEFGHIJKLMNOPQRSTUVWXYZ", key: crypto.randomUUID() };
+
+  await client.acceptCommentDelivery("comment-1", 1, { actor, firstHandling });
+
+  expect(keysOf(requests)).toEqual([firstHandling.key, firstHandling.key]);
+  for (const request of requests) {
+    expect(requestBody(request)).toEqual({
+      state: "accepted",
+      actor,
+      first_handling: firstHandling.token,
+    });
   }
 });
 

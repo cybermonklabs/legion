@@ -574,11 +574,6 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	}
 }
 
-// An open child holds the operator's retry of an entered worker, as it holds any retried start:
-// the retry of the current tester, whose run stands on an entry, puts the issue in awaiting_children
-// holding the start of testing of its task default for the open child, and starts no tester. The
-// wait ends when the child closes: the return takes the issue back into testing and starts the
-// tester once.
 func TestAnOpenChildHoldsTheRetryOfAnEnteredStep(t *testing.T) {
 	t.Parallel()
 	engine := engineRunningByDefault(t, "implementer", "tester")
