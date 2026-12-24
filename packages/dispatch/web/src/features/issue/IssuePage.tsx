@@ -434,6 +434,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   if (activeTab !== "threads" && !activatedTabs[activeTab]) {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
+  const [threadsRoute, setThreadsRoute] = useState<IssueRoute>();
+  if (activeTab === "threads" && threadsRoute !== route) setThreadsRoute(route);
 
   useDocumentTitle(
     issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
@@ -606,14 +608,15 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
         id="issue-threads-panel"
         role="tabpanel"
       >
-        {activeTab === "threads" ? (
+        {threadsRoute !== undefined ? (
           <React.Suspense fallback={null}>
             <ThreadsView
               addressActs={addressActs}
               defaultPage
-              addressedEntry={isItemRoute(route) ? route.id : undefined}
+              addressedEntry={isItemRoute(threadsRoute) ? threadsRoute.id : undefined}
               issue={issue.data}
-              route={route}
+              route={threadsRoute}
+              visible={activeTab === "threads"}
             />
           </React.Suspense>
         ) : null}

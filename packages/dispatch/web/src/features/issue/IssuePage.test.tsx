@@ -48,8 +48,6 @@ import type {
   UserIssueState,
   Version,
 } from "../../api/types";
-import * as conversationCards from "../conversation/ConversationCards";
-import * as conversationTurns from "../conversation/ConversationTurns";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
@@ -1662,7 +1660,7 @@ test("IssuePage opens the Spec tab and leaves open asks out of the main column",
 
   try {
     await screen.findByRole("tab", { name: "Spec", selected: true });
-    expect(screen.getByRole("tab", { name: "Conversation", selected: false })).toBeDefined();
+    expect(screen.getByRole("tab", { name: "Threads", selected: false })).toBeDefined();
     expect(screen.getByRole("tab", { name: "Children", selected: false })).toBeDefined();
     expect(screen.getByRole("tab", { name: "Activity", selected: false })).toBeDefined();
     expect(screen.queryByLabelText("Issue board")).not.toBeInTheDocument();
@@ -1838,8 +1836,8 @@ test("IssuePage keeps the Spec mounted across tabs", async () => {
       )
     );
 
-    await user.click(screen.getByRole("tab", { name: "Conversation" }));
-    await screen.findByRole("tab", { name: "Conversation", selected: true });
+    await user.click(screen.getByRole("tab", { name: "Threads" }));
+    await screen.findByRole("tab", { name: "Threads", selected: true });
     await user.click(screen.getByRole("tab", { name: "Spec" }));
     await screen.findByRole("tab", { name: "Spec", selected: true });
 
@@ -2150,13 +2148,14 @@ test("at a past version of the spec, a coverage read that finds no requirement d
   await expectNothingDrawnAtTheFirstVersion(coverageAnswer([]));
 });
 
-test("IssuePage preserves an in-progress Conversation composer draft across a tab round-trip", async () => {
+test("IssuePage preserves an in-progress Threads comment draft across a tab round-trip", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
   const view = renderIssuePage("/issues/CORE-1/conversation");
 
   try {
-    await screen.findByRole("tab", { name: "Conversation", selected: true });
+    await screen.findByRole("tab", { name: "Threads", selected: true });
+    await user.click(await screen.findByRole("button", { name: "New comment", exact: true }));
     const composer = (await screen.findByLabelText("Comment")) as HTMLTextAreaElement;
     await user.click(composer);
     await user.paste("Draft in progress");
@@ -2164,8 +2163,8 @@ test("IssuePage preserves an in-progress Conversation composer draft across a ta
 
     await user.click(screen.getByRole("tab", { name: "Spec" }));
     await screen.findByRole("tab", { name: "Spec", selected: true });
-    await user.click(screen.getByRole("tab", { name: "Conversation" }));
-    await screen.findByRole("tab", { name: "Conversation", selected: true });
+    await user.click(screen.getByRole("tab", { name: "Threads" }));
+    await screen.findByRole("tab", { name: "Threads", selected: true });
 
     expect((screen.getByLabelText("Comment") as HTMLTextAreaElement).value).toBe(
       "Draft in progress"
@@ -2176,10 +2175,9 @@ test("IssuePage preserves an in-progress Conversation composer draft across a ta
   }
 });
 
-test("a new answer of the issue read draws the header again and none of the Conversation's list", async () => {
+test("a new answer of the issue read updates the header without replacing a Threads row", async () => {
   const restore = stubIssuePage(issue);
   api.listCommentThreads = async () => commentThreadPage([itemComment]);
-  const lists = spyOn(conversationTurns, "DrawnTurns");
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -2187,7 +2185,8 @@ test("a new answer of the issue read draws the header again and none of the Conv
 
   try {
     await screen.findByText("Anchored note.");
-    const drawn = lists.mock.calls.length;
+    const row = (await screen.findByText("Anchored note.")).closest("[data-thread-row]");
+    expect(row).not.toBeNull();
     act(() => {
       queryClient.setQueryData(["issue", "CORE-1"], {
         ...issue,
@@ -2195,7 +2194,7 @@ test("a new answer of the issue read draws the header again and none of the Conv
         updated_at: "2026-09-09T00:01:00Z",
       });
     });
-    expect(lists, "the Conversation's list is not drawn again").toHaveBeenCalledTimes(drawn);
+    expect(screen.getByText("Anchored note.").closest("[data-thread-row]")).toBe(row);
 
     act(() => {
       queryClient.setQueryData(["issue", "CORE-1"], {
@@ -2207,12 +2206,11 @@ test("a new answer of the issue read draws the header again and none of the Conv
     expect(await screen.findByText("Review the spec again")).toBeTruthy();
   } finally {
     view.unmount();
-    lists.mockRestore();
     restore();
   }
 });
 
-test("a document's new version draws no card of the Conversation, and its new address moves the card's link", async () => {
+test("an opened thread follows the current address of the document it quotes", async () => {
   const spec = issue.artifacts[0];
   const notes = {
     ...spec,
@@ -2228,17 +2226,19 @@ test("a document's new version draws no card of the Conversation, and its new ad
     commentThreadPage([
       { ...itemComment, anchor: { ...itemComment.anchor, artifact_id: notes.id } },
     ]);
-  const cards = spyOn(conversationCards, "CommentTurn");
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  const view = renderIssuePage("/issues/CORE-1/conversation", undefined, undefined, queryClient);
+  const view = renderIssuePage(
+    `/issues/CORE-1/threads/${itemComment.id}`,
+    undefined,
+    undefined,
+    queryClient
+  );
   const documentLink = () => screen.getByRole("link", { name: "Open in document" });
 
   try {
-    await screen.findByText("Anchored note.");
-    expect(documentLink().getAttribute("href")).toContain("/notes");
-    const drawn = cards.mock.calls.length;
+    await waitFor(() => expect(documentLink().getAttribute("href")).toContain("/notes"));
     act(() => {
       queryClient.setQueryData(["issue", "CORE-1"], {
         ...withNotes,
@@ -2247,7 +2247,7 @@ test("a document's new version draws no card of the Conversation, and its new ad
         updated_at: "2026-09-09T00:01:00Z",
       });
     });
-    expect(cards, "no card is drawn again").toHaveBeenCalledTimes(drawn);
+    expect(documentLink().getAttribute("href")).toContain("/notes");
 
     act(() => {
       queryClient.setQueryData(["issue", "CORE-1"], {
@@ -2268,7 +2268,6 @@ test("a document's new version draws no card of the Conversation, and its new ad
     await waitFor(() => expect(documentLink().getAttribute("href")).toContain("/meeting-notes"));
   } finally {
     view.unmount();
-    cards.mockRestore();
     restore();
   }
 });
@@ -3027,7 +3026,7 @@ test("IssuePage keeps version controls in the active Spec tab row", async () => 
     expect(within(tabs).getByRole("button", { name: "Name version" })).not.toBeNull();
     expect(screen.queryByTestId("spec-document-toolbar")).not.toBeInTheDocument();
 
-    for (const tab of ["Conversation", "Children", "Artifacts 1", "Activity"] as const) {
+    for (const tab of ["Threads", "Children", "Artifacts 1", "Activity"] as const) {
       await user.click(screen.getByRole("tab", { name: tab }));
       await screen.findByRole("tab", { name: tab, selected: true });
       expect(screen.queryByRole("button", { name: pickNamed("Version") })).not.toBeInTheDocument();
@@ -3980,7 +3979,7 @@ test("IssuePage reads an item whose address writes its id whole without resolvin
 
   try {
     await waitFor(() => expect(getComment).toHaveBeenCalledWith(WHOLE_ID));
-    await screen.findByRole("tab", { name: /Conversation/ });
+    await screen.findByRole("tab", { name: /Threads/ });
     expect(getComment.mock.calls).toEqual([[WHOLE_ID]]);
     expect(getReferences).not.toHaveBeenCalled();
     expect(screen.getByTestId("current-route").textContent).toBe(

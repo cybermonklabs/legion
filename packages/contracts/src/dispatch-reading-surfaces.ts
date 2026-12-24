@@ -408,8 +408,8 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
   },
   {
     cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/conversation/HandoffTurn.tsx"],
-    reach: "/issues/<ISSUE>/conversation, a handoff card opened on its body",
+    files: ["packages/dispatch/web/src/features/conversation/HandoffFields.tsx"],
+    reach: "/issues/<ISSUE>/threads, open a handoff version",
     reason:
       "A handoff is no record of the reference graph (`textSourceKind`): the renderer draws the words its session wrote - each string field, each proof entry, a body that is no JSON object - from the reading the server sends for each (`field_trees`), and is given no `source`, so a `#id` in them names nothing.",
     record: false,
@@ -417,8 +417,8 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     surface: "conversation-handoff-body",
   },
   {
-    files: ["packages/dispatch/web/src/features/conversation/HandoffTurn.tsx"],
-    reach: "/issues/<ISSUE>/conversation, a handoff card's field of JSON",
+    files: ["packages/dispatch/web/src/features/conversation/HandoffFields.tsx"],
+    reach: "/issues/<ISSUE>/threads, open a handoff version with a JSON field",
     reason:
       "A handoff field that holds an array, an object, a number, a boolean or null is the data its session wrote, not words: it is shown as the JSON it is.",
     record: false,

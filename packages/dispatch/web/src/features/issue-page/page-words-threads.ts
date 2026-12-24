@@ -23,6 +23,7 @@ export const THREADS_WORDS = freeze({
   resolve_comment: "Resolve",
   retry_action: "Retry",
   open_quoted_post: "Open quoted post",
+  open_in_document: "Open in document",
   back_to_list: "Back to the list",
   close_record: "Close the thread and return to the list",
   kinds: {

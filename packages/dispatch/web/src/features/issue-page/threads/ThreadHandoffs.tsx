@@ -81,7 +81,7 @@ export function ThreadHandoff({
   }
   if (handoff === undefined) return <p>{THREADS_WORDS.handoff_missing}</p>;
   return (
-    <article className="min-w-0 space-y-2">
+    <article aria-current="true" className="min-w-0 space-y-2" data-thread-handoff={handoff.id}>
       <h2 ref={heading} tabIndex={-1} {...{ elementtiming: "issue-panel-content" }}>
         {handoffTitle(handoff.phase, handoff.version)}
       </h2>

@@ -7,7 +7,6 @@
  *  page names, and what each act in place writes. The tiles row turns the setting on at its end,
  *  to read the new page's Verification view by the rule its tiles count by (R6). */
 
-import { conversationItemId } from "../web/src/features/issue/pins";
 import {
   DECLARED_WORDS,
   VERIFICATION_WORDS,
@@ -85,7 +84,6 @@ const TODAYS_TABS: readonly (string | RegExp)[] = [
   "Verification",
   "Plan",
   "Steps",
-  "Conversation",
   /^Threads( \d+)?$/,
   "Children",
   /^Artifacts( \d+)?$/,
@@ -280,27 +278,19 @@ async function expectCardOpened(
   older: readonly string[],
   what: string
 ): Promise<void> {
-  const card = (id: string) => page.locator(`li[data-turn="${conversationItemId("handoff", id)}"]`);
-  await expect(
-    page.getByRole("tab", { exact: true, name: "Conversation" }),
-    `${what} did not open Conversation`
-  ).toHaveAttribute("aria-selected", "true");
-  await expect(card(newest), `${what} did not mark its handoff's card`).toHaveAttribute(
-    "aria-current",
+  const card = (id: string) => page.locator(`[data-thread-handoff="${id}"]`);
+  await expect(page.getByRole("tab", { name: /^Threads(?: |$)/ }), what).toHaveAttribute(
+    "aria-selected",
     "true"
   );
+  await expect(card(newest), `${what}: wrong handoff`).toHaveAttribute("aria-current", "true");
   await expect(
-    card(newest).getByRole("button", { name: "Hide fields" }),
-    `${what} left its handoff's card shut`
-  ).toHaveAttribute("aria-expanded", "true");
-  await expect(card(newest), `${what} did not bring its handoff's card into view`).toBeInViewport();
+    card(newest).getByRole("heading"),
+    `${what}: handoff did not take focus`
+  ).toBeFocused();
+  await expect(card(newest), `${what}: handoff is off screen`).toBeInViewport();
   for (const id of older) {
-    await expect(card(id), `${what}: Conversation draws no card of the older ${id}`).toHaveCount(1);
-    await expect(card(id), `${what} marked the older ${id}`).not.toHaveAttribute("aria-current");
-    await expect(
-      card(id).getByRole("button", { name: "Show fields" }),
-      `${what} opened the older ${id}`
-    ).toHaveAttribute("aria-expanded", "false");
+    await expect(card(id), `${what}: older handoff ${id} also opened`).toHaveCount(0);
   }
 }
 

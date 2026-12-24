@@ -39,10 +39,12 @@ export function ThreadsView({
   issue,
   route,
   defaultPage = false,
+  visible = true,
 }: SlotProps & {
   readonly addressActs?: RefObject<AbortController | undefined>;
   readonly addressedEntry?: string | undefined;
   readonly defaultPage?: boolean;
+  readonly visible?: boolean;
 }): ReactNode {
   const { hash, search, state } = useLocation();
   const navigate = useNavigate();
@@ -118,7 +120,7 @@ export function ThreadsView({
       label: THREADS_WORDS.close_record,
       palette: false,
       run: () => navigate(listPath),
-      when: () => hasAddress,
+      when: () => visible && hasAddress,
     },
   ]);
 

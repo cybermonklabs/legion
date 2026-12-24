@@ -22,6 +22,7 @@ import {
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { compareTimestamps } from "../web/src/lib/timestamps";
+import { setSessionSendStatus } from "./agents";
 import {
   createComment,
   createHandoff,
@@ -33,7 +34,6 @@ import {
   getMessage,
   listComments,
   patchIssue,
-  setSessionSendStatus,
 } from "./api";
 import { literal } from "./dashboard-support";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
