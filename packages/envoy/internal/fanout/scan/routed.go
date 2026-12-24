@@ -8,7 +8,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A routed owner is a partition's owner as the read-once router arm (internal/fanout/router) runs
@@ -148,6 +147,7 @@ func (p *Partition) Turn(ctx context.Context) error {
 	if err := p.stopped(ctx); err != nil {
 		return err
 	}
+	p.serveMarks()
 	if err := p.recoverAfterHold(ctx); err != nil {
 		return err
 	}
@@ -207,43 +207,28 @@ func (p *Partition) CommitThrough(ctx context.Context, through uint64) error {
 }
 
 // CheckAbsence is the owner's check of absence at now on its stream-time clock, which Run makes
-// once each checkpoint interval: it applies the presence its reader read and has the core weigh
-// each context's absence (store.PresenceReader.CheckAbsence), then requests the retirement of
-// each context absent for protocol.AbsenceLimit, naming the revision of the head the core applied
-// for it (store.Owner.RequestRetirement). Fan-out writes no retirement commit: catch-up commits
-// one while the head key still holds that revision. A request the owner could not store, a full
-// stream's refusal among the causes, is requested again at the next check while the core still
-// holds that context registered at that revision; so is a request of a session whose view is
-// pending (SetPending), at each check until one after EndPending. The core's state holds from then
-// on each presence the reader took, which the next checkpoint names (Partition.presenceAt).
+// once each checkpoint interval: it serves the marks loop's views hand-off, applies the presence
+// its reader read and has the core weigh each context's absence (store.PresenceReader.CheckAbsence),
+// gives the core its marked contexts' handled positions and oldest waiting copies (readAges), and
+// acts on what the core owes by kind (dispatchAbsence): it requests the retirement of each context
+// absent for protocol.AbsenceLimit, naming the revision of the head the core applied for it
+// (store.Owner.RequestRetirement). Fan-out writes no retirement commit: catch-up commits one while
+// the head key still holds that revision. A request the owner could not store, a full stream's
+// refusal among the causes, is requested again at a later check while it is still owed, and so is
+// an absence request of a session whose view is pending (SetPending), at each check until one after
+// EndPending. The core's state holds from then on each presence the reader took, which the next
+// checkpoint names (Partition.presenceAt).
 func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 	if !p.started {
 		return errNotStarted
 	}
+	p.serveMarks()
+	p.marks.loadViews(ctx)
 	owed, err := p.presence.CheckAbsence(ctx, p.core, now)
 	if err != nil {
 		return err
 	}
 	p.presenceAt = p.presence.Applied()
-	requests := append(p.retirements, owed...)
-	p.retirements = nil
-	for _, w := range requests {
-		st, ok := p.core.Context(protocol.ContextKey{Session: w.Session, Context: w.Context})
-		if !ok || st.Status != listenerwire.FanoutContextStatusRegistered || st.Revision != w.Revision {
-			continue
-		}
-		if _, pending := p.pending[w.Session]; pending {
-			p.retirements = append(p.retirements, w)
-			continue
-		}
-		if _, err := p.owner.RequestRetirement(ctx, w.Session, w.Context, w.Revision); err != nil {
-			if stop := p.stopped(ctx); stop != nil {
-				return stop
-			}
-			p.log.Warn("the owner could not store a retirement request; it requests it again at its next check",
-				"session", w.Session, "context", w.Context, "revision", w.Revision, "error", err)
-			p.retirements = append(p.retirements, w)
-		}
-	}
-	return nil
+	p.readAges(ctx)
+	return p.dispatchAbsence(ctx, owed)
 }

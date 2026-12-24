@@ -84,6 +84,7 @@ func TestTheHandledReplayKeepsTheCheckpoint(t *testing.T) {
 			return done, done
 		})
 	}
+	leadDurableFromStreamLeader(t, w.ops.JetStream(positions), positions, scan.ReaderDurable(native.PositionsBucket, 0))
 	awaitComplete(t, "the handled replay to pass S - 1, the message there deleted and nothing after it")
 	requireHandled := func(t *testing.T, sid, ctx string, want store.HandledPosition, found bool) {
 		t.Helper()
@@ -134,6 +135,7 @@ func TestTheHandledReplayKeepsTheCheckpoint(t *testing.T) {
 		_, found := reader.Handled(sid, ctxN(3))
 		return found, !found
 	})
+	leadDurableFromStreamLeader(t, w.ops.JetStream(positions), positions, scan.ReaderDurable(native.PositionsBucket, 0))
 	awaitComplete(t, "the handled replay after the reset")
 	requireHandled(t, sid, ctxN(1), store.HandledPosition{Rev: keptRev, MailboxSeq: 3, MailboxStreamID: mailboxes}, true)
 }

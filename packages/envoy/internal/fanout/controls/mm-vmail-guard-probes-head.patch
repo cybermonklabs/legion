@@ -4,10 +4,11 @@ which only the mark rows import, so marks turn on with that import withheld.
 It must fail TestTheStartGuardRefusesUntilItsProbeAnswers, then TestMarksVMail10:
   go -C packages/envoy test -tags natslive -count=1 -parallel 1 -timeout 300s -run '^TestTheStartGuardRefusesUntilItsProbeAnswers$' ./internal/fanout/store/
 
+
 --- a/packages/envoy/internal/fanout/store/start_guard.go
 +++ b/packages/envoy/internal/fanout/store/start_guard.go
-@@ -45,7 +45,8 @@
- 	if !g.setting {
+@@ -50,7 +50,8 @@
+ 		g.markProbed()
  		return
  	}
 -	stream := "KV_" + native.MarksBucket

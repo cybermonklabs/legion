@@ -1,0 +1,19 @@
+Control mm-vmail-position-ahead of marks-v-mail (1): the answer reports a handled position ahead of
+the one the positions reader holds, its context's last copy below P.
+It must fail TestTheAnswerNeverRunsAheadOfTheHandledPosition, then TestMarksVMail1:
+  go -C packages/envoy test -tags natslive -parallel 1 -count=1 -run '^TestTheAnswerNeverRunsAheadOfTheHandledPosition$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/marks_apply.go
++++ b/packages/envoy/internal/fanout/scan/marks_apply.go
+@@ -656,10 +656,7 @@
+ 			p.log.Warn("the owner could not read a context's last copy below a mark; it sends no answer, and the owner's retry decides the mark", "session", job.sid, "context", c.key.Context, "error", err)
+ 			return
+ 		}
+-		var handled uint64
+-		if h, ok := p.positions.Handled(c.key.Session, c.key.Context); ok && h.MailboxStreamID == job.mailboxes {
+-			handled = h.MailboxSeq
+-		}
++		handled := last
+ 		applied.Contexts = append(applied.Contexts, native.MarkAppliedContext{Context: c.key.Context, LastBelowP: last, Handled: handled})
+ 	}
+ 	slices.SortFunc(applied.Contexts, func(a, b native.MarkAppliedContext) int {

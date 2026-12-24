@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/marks"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -153,6 +154,8 @@ type Partition struct {
 	maxUnsettled       atomic.Int64
 	maxAboveCheckpoint atomic.Int64
 	maxCommitLag       atomic.Int64
+	// marks is the partition's mark state (marksLoop).
+	marks *marksLoop
 }
 
 // delivery is one delivery of the partition's durable: its source's sequence and how it is
@@ -272,6 +275,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 		clock: cfg.clock(), js: js, client: &bus.Client{Conn: conn}, routed: routed,
 		running: running, halt: halt, halted: make(chan struct{}), holds: map[string]*sessionHold{}, pending: map[string]*pendingView{},
 	}
+	p.marks = newMarksLoop(p, cfg.Marks)
 	go func() {
 		<-running.Done()
 		p.runs.Wait()
@@ -423,9 +427,11 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
 		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits, Visibility: p.cfg.Visibility,
 		FreshnessWindow: p.cfg.FreshnessWindow, SourceCheck: p.cfg.SourceCheck, PublisherSourceAllowed: p.cfg.PublisherSourceAllowed,
+		Marks: p.marks.configured, RewakeInterval: p.marks.cfg.RewakeInterval,
 	}, state); err != nil {
 		return nil, err
 	}
+	p.marks.loadViews(ctx)
 	p.seen, p.settled = rec.After.Seq, rec.After.Seq
 	if rec.Checkpoint != nil && rec.Checkpoint.RecoveryID != "" && rec.Checkpoint.RestoredThrough != nil {
 		p.restore = listenerwire.RecoveryLink{RecoveryID: rec.Checkpoint.RecoveryID, RestoredThrough: *rec.Checkpoint.RestoredThrough}
@@ -593,13 +599,19 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
 	p.incoming, p.behind = survivors(rec, waiting), survivors(rec, p.behind)
 	next := p.core.State()
 	next.Applied = rec.After
-	if p.core, err = protocol.New(protocol.Config{
+	core, err := protocol.New(protocol.Config{
 		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
 		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits, Visibility: p.cfg.Visibility,
 		FreshnessWindow: p.cfg.FreshnessWindow, SourceCheck: p.cfg.SourceCheck, PublisherSourceAllowed: p.cfg.PublisherSourceAllowed,
-	}, next); err != nil {
+		Marks: p.marks.configured, RewakeInterval: p.marks.cfg.RewakeInterval,
+	}, next)
+	if err != nil {
 		return err
 	}
+	core.CarryPresenceFrom(p.core)
+	p.core = core
+	p.marks.restoreViews(core)
+	core.PresenceMaxAge(p.presence.MaxAge())
 	if p.identity != rec.Chain.Identity {
 		// The deliveries since the last CommitStep are the replaced stream's, which the owner
 		// drops unacknowledged (store.Owner.ObserveNotifications).
@@ -727,11 +739,20 @@ func (p *Partition) Start(ctx context.Context) error {
 			return fmt.Errorf("scan: open partition %d's durable %s: %w", p.partition, Durable(p.partition), err)
 		}
 	}
+	// A partition that may hold marked views reads every retained presence key again from the
+	// bucket's first message, since a held checkpoint position skips the live puts below it, and
+	// replays the handled positions below its positions reader's counting start.
+	presenceAt, opts := p.recorded.presence, []store.PositionsOption(nil)
+	if p.marks.configured {
+		presenceAt, opts = store.ReaderPosition{}, append(opts, store.WithHandled())
+	}
 	if p.presence, p.positions, err = p.owner.ReadReaders(ctx, p.cfg.Partitions,
-		ReaderDurable(native.PresenceBucket, p.partition), p.recorded.presence,
-		ReaderDurable(native.PositionsBucket, p.partition), p.recorded.positions); err != nil {
+		ReaderDurable(native.PresenceBucket, p.partition), presenceAt,
+		ReaderDurable(native.PositionsBucket, p.partition), p.recorded.positions, opts...); err != nil {
 		return err
 	}
+	p.core.PresenceMaxAge(p.presence.MaxAge())
+	p.marks.start()
 	p.started = true
 	if err := p.CommitStep(ctx); err != nil {
 		return err
@@ -782,6 +803,7 @@ func (p *Partition) State() protocol.State { return p.core.State() }
 // storing again under the same id after each refusal. Partition 0's owner runs its authority
 // passes meanwhile, so a rebuilt repository event the core holds for a pass gets one.
 func (p *Partition) Process(ctx context.Context, src protocol.Source) error {
+	p.serveMarks()
 	if err := p.decide(ctx, src); err != nil {
 		return err
 	}
@@ -939,6 +961,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 	}
 	p.committed, p.accepted, p.saved, p.weighed = true, through, next, weighed
 	p.dropJoined(through)
+	p.marks.pruneCopies(through)
 	if len(p.window) >= p.batch() && !p.lowSettledAt.IsZero() {
 		p.noteLag(p.clock.Now())
 	}
@@ -1084,6 +1107,7 @@ func (p *Partition) Run(ctx context.Context) error {
 		if err := p.stopped(ctx); err != nil {
 			return err
 		}
+		p.serveMarks()
 		if err := p.owner.HoldDamaged(ctx); err != nil {
 			return err
 		}
@@ -1290,6 +1314,7 @@ func (p *Partition) decideNext(ctx context.Context) error {
 	if n := int64(len(p.window)); n > p.maxAboveCheckpoint.Load() {
 		p.maxAboveCheckpoint.Store(n)
 	}
+	p.serveMarks()
 	return p.decide(ctx, src)
 }
 
@@ -1517,9 +1542,13 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 		before = &snapshot{state: p.core.State(), presence: p.presenceAt}
 	}
 	src.ControlStreamID = p.control
+	var marked marks.Pending
+	if cls.Class == protocol.ClassMark {
+		marked = p.core.MarkPending(cls.Session)
+	}
 	var result protocol.Result
 	var err error
-	if protocol.OnWriterLane(cls) {
+	if protocol.ReadsHeaderBlock(cls) {
 		result, err = store.DecideLaneSource(ctx, store.LaneBlocks{Client: p.client}, p.core, src)
 		if err != nil {
 			if stop := p.stopped(ctx); stop != nil {
@@ -1539,6 +1568,11 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 		p.refusedSenderNotices.Add(1)
 	}
 	p.report(src, result)
+	for _, w := range result.Writes {
+		if w.Kind == protocol.WriteMark {
+			p.stepMark(src, marked, w)
+		}
+	}
 	if result.Pending != nil {
 		p.held = &heldSource{src: src, before: before}
 		return p.resolve(ctx)
@@ -1734,8 +1768,14 @@ func (p *Partition) store(ctx context.Context, o *owed) error {
 			var seqs []uint64
 			seqs, err = o.backfill.Store(ctx, p.cw)
 			o.stored += len(seqs)
-		} else if _, err = p.cw.Store(ctx, o.writes[o.stored], o.src); err == nil {
-			o.stored++
+		} else {
+			var mailbox uint64
+			if mailbox, err = p.cw.Store(ctx, o.writes[o.stored], o.src); err == nil {
+				if w := o.writes[o.stored]; w.Kind == protocol.WriteCopy && p.marks.configured {
+					p.marks.noteCopy(protocol.ContextKey{Session: w.Session, Context: w.Context}, o.src.Position(), mailbox)
+				}
+				o.stored++
+			}
 		}
 		if err != nil {
 			if stop := p.stopped(ctx); stop != nil {

@@ -5,10 +5,10 @@ It must fail TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -355,7 +355,12 @@
- 	}, state); err != nil {
+@@ -429,7 +429,12 @@
  		return nil, err
  	}
+ 	p.marks.loadViews(ctx)
 -	p.seen, p.settled = rec.After.Seq, rec.After.Seq
 +	// Control resume-above-checkpoint: the restarted owner resumes after every retained source.
 +	status, err := p.client.StreamStatus(ctx, bus.Stream, "")

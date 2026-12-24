@@ -8,22 +8,22 @@ TestARoutedOwnerWithTheSourceCheckOnWithholdsAForgedSource:
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -414,7 +414,8 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
+@@ -423,7 +423,8 @@
  	if p.core, err = protocol.New(protocol.Config{
  		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
  		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits, Visibility: p.cfg.Visibility,
 -		FreshnessWindow: p.cfg.FreshnessWindow, SourceCheck: p.cfg.SourceCheck, PublisherSourceAllowed: p.cfg.PublisherSourceAllowed,
 +		// Control source-check-unwired: the owner hands its core no source check.
 +		FreshnessWindow: p.cfg.FreshnessWindow,
+ 		Marks: p.marks.configured, RewakeInterval: p.marks.cfg.RewakeInterval,
  	}, state); err != nil {
  		return nil, err
- 	}
-@@ -578,7 +579,7 @@ func (p *Partition) recoverInPlace(ctx context.Context) error {
- 	if p.core, err = protocol.New(protocol.Config{
+@@ -590,7 +591,7 @@
+ 	core, err := protocol.New(protocol.Config{
  		Partition: p.partition, Partitions: p.cfg.Partitions, AgentInputAfter: p.cfg.AgentInputAfter,
  		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits, Visibility: p.cfg.Visibility,
 -		FreshnessWindow: p.cfg.FreshnessWindow, SourceCheck: p.cfg.SourceCheck, PublisherSourceAllowed: p.cfg.PublisherSourceAllowed,
 +		FreshnessWindow: p.cfg.FreshnessWindow,
- 	}, next); err != nil {
- 		return err
- 	}
+ 		Marks: p.marks.configured, RewakeInterval: p.marks.cfg.RewakeInterval,
+ 	}, next)
+ 	if err != nil {

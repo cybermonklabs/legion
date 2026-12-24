@@ -283,6 +283,9 @@ type Config struct {
 	// with each pending session (Partition.SetPending) whose mark's source the batch bound lets its
 	// checkpoint pass before EndPending, once for each pending view; nil does nothing.
 	BatchBoundReached func(sid string)
+	// Marks is each owner's marks loop's configuration (MarksLoopConfig); nil runs no mark step,
+	// refuses every mark off and reads presence and positions as an owner before the marks did.
+	Marks *MarksLoopConfig
 	// LagReadEvery is how often each owner reads its partition's oldest owed source again after its
 	// acquisition (Partition.ReadOwedNow), 0 for DefaultLagReadEvery.
 	LagReadEvery time.Duration

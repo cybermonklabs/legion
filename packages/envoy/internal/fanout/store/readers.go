@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -427,16 +428,18 @@ type tailWait struct {
 
 // ReadReaders starts both of the owner's readers for its partition of partitions at once:
 // envoy_presence's through presenceDurable from presenceAt (ReadPresence), and
-// envoy_session_positions' through positionsDurable from positionsAt (ReadPositions). It answers
-// once both have answered; where either fails, it stops the one that started and answers the
-// failures.
-func (o *Owner) ReadReaders(ctx context.Context, partitions uint32, presenceDurable string, presenceAt ReaderPosition, positionsDurable string, positionsAt ReaderPosition) (*PresenceReader, *PositionReader, error) {
+// envoy_session_positions' through positionsDurable from positionsAt (ReadPositions, with opts).
+// It answers once both have answered; where either fails, it stops the one that started and
+// answers the failures.
+func (o *Owner) ReadReaders(ctx context.Context, partitions uint32, presenceDurable string, presenceAt ReaderPosition, positionsDurable string, positionsAt ReaderPosition, opts ...PositionsOption) (*PresenceReader, *PositionReader, error) {
 	var presence *PresenceReader
 	var positions *PositionReader
 	var presenceErr, positionsErr error
 	var opens sync.WaitGroup
 	opens.Go(func() { presence, presenceErr = o.ReadPresence(ctx, partitions, presenceDurable, presenceAt) })
-	opens.Go(func() { positions, positionsErr = o.ReadPositions(ctx, partitions, positionsDurable, positionsAt) })
+	opens.Go(func() {
+		positions, positionsErr = o.ReadPositions(ctx, partitions, positionsDurable, positionsAt, opts...)
+	})
 	opens.Wait()
 	if err := errors.Join(presenceErr, positionsErr); err != nil {
 		if presence != nil {
@@ -881,7 +884,10 @@ func (p *PositionReader) Handled(sid, ctx string) (HandledPosition, bool) {
 // reader has taken a delivery at or past the earlier of S - 1 and that last sequence, or where the
 // stream holds nothing below S. Where the message there is gone, deleted or aged out with nothing
 // after it, the reader's durable shows it: its information answers nothing pending past the last
-// delivery the reader took. Without the replay it answers true.
+// delivery the reader took. That information is counted on the copy of the stream its consumer
+// leader's server holds, which a follower's lags, so it counts only where that server leads the
+// stream and its copy holds that sequence (durableOnStreamLeader); otherwise the next call reads
+// again. Without the replay it answers true.
 func (p *PositionReader) HandledComplete(ctx context.Context) (bool, error) {
 	p.mu.Lock()
 	if p.handled == nil || p.replay.complete {
@@ -902,11 +908,15 @@ func (p *PositionReader) HandledComplete(ctx context.Context) (bool, error) {
 		replay.complete = true
 	}
 	if !replay.complete {
+		leader, err := streamLeader(ctx, p.r.owner.h.client, p.r.stream, replay.until)
+		if err != nil {
+			return false, fmt.Errorf("store: read %s's leader for the handled replay: %w", p.r.stream, err)
+		}
 		info, err := p.r.consumer.Info(ctx)
 		if err != nil {
 			return false, fmt.Errorf("store: read %s's reader durable for the handled replay: %w", p.r.stream, err)
 		}
-		replay.complete = info.NumPending == 0 && info.Delivered.Stream == taken && taken < start
+		replay.complete = leader.first > replay.until || durableOnStreamLeader(info.Cluster, leader) && info.NumPending == 0 && info.Delivered.Stream == taken && taken < start
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -914,6 +924,74 @@ func (p *PositionReader) HandledComplete(ctx context.Context) (bool, error) {
 		p.replay = replay
 	}
 	return p.replay.complete, nil
+}
+
+// leaderRead is what a read of a stream's leader found: the leader's server name, whether the
+// stream runs on one server outside a cluster, whose answers name no cluster, whether the leader's
+// copy of the stream is short of the sequence the read asked for, and the stream's first sequence.
+type leaderRead struct {
+	name              string
+	standalone, short bool
+	first             uint64
+}
+
+// streamLeader reads stream's information at its leader on client ($JS.API.STREAM.INFO, a grant
+// every reader holds), refusing an answer whose copy names another peer the leader, and reports
+// whether that leader's copy holds until.
+func streamLeader(ctx context.Context, client *bus.Client, stream string, until uint64) (leaderRead, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, bus.RequestTimeout)
+		defer cancel()
+	}
+	reply, err := client.Connection().RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, []byte("{}"))
+	if err != nil {
+		return leaderRead{}, bus.Reconnecting(err)
+	}
+	var info struct {
+		jetstream.StreamInfo
+		Error *jetstream.APIError `json:"error"`
+	}
+	if err := json.Unmarshal(reply.Data, &info); err != nil {
+		return leaderRead{}, err
+	}
+	if info.Error != nil {
+		return leaderRead{}, info.Error
+	}
+	if info.Cluster == nil {
+		return leaderRead{standalone: true, short: info.State.LastSeq < until, first: info.State.FirstSeq}, nil
+	}
+	if !answeredByLeader(info.Cluster) {
+		return leaderRead{}, fmt.Errorf("%w: the copy of %s that answered is not its leader", ErrUndecided, stream)
+	}
+	return leaderRead{name: info.Cluster.Leader, short: info.State.LastSeq < until, first: info.State.FirstSeq}, nil
+}
+
+// answeredByLeader reports whether cluster, an answer's view of its group, is its leader's: one
+// that names a leader its peers do not include.
+func answeredByLeader(cluster *jetstream.ClusterInfo) bool {
+	if cluster == nil || cluster.Leader == "" {
+		return false
+	}
+	for _, peer := range cluster.Replicas {
+		if peer != nil && peer.Name == cluster.Leader {
+			return false
+		}
+	}
+	return true
+}
+
+// durableOnStreamLeader reports whether a durable's information whose answer named cluster was
+// counted on leader's copy of the stream, which holds every message the read of leader asked for:
+// its consumer leader answered, and its server leads the stream.
+func durableOnStreamLeader(cluster *jetstream.ClusterInfo, leader leaderRead) bool {
+	switch {
+	case leader.short:
+		return false
+	case leader.standalone:
+		return cluster == nil
+	}
+	return answeredByLeader(cluster) && cluster.Leader == leader.name
 }
 
 // Weighed is the sequence of the last write of a session of the partition the reader weighed, 0

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 )
 
@@ -26,6 +27,16 @@ type MarksHooks struct {
 	// BeforeStoredTime runs before the stored-time read of seq (Partition.StoredTimeAt): an error
 	// fails the read.
 	BeforeStoredTime func(ctx context.Context, partition uint32, seq uint64) error
+	// BeforeMarkDecision runs in a mark's job before it decides the mark of session sid, which
+	// waits until it returns while the partition and the loop go on.
+	BeforeMarkDecision func(sid string)
+	// HoldViews runs on the partition's goroutine before it serves the marks loop's views hand-off.
+	HoldViews func(partition uint32)
+	// MarkWakeDecided takes each marked session's wake the core decides (protocol.WriteMarkWake),
+	// and changes nothing.
+	MarkWakeDecided func(w protocol.Write)
+	// MarkStore wraps the partition's marks store adapter, for a test's fake answers.
+	MarkStore func(partition uint32, s MarkStore) MarkStore
 }
 
 // OwedOutcome is what a read of a partition's oldest owed source found.
