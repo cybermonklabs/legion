@@ -44,6 +44,7 @@ func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFr
 		case !forwardRefused(err) && frame.delivered < relayReceiptDeliveries:
 			m.logger.Warn(roleReceiptAgainLine, append(attrs, slog.String("error", err.Error()))...)
 			delay := relayNakDelayFor(m.nakDelay, frame.delivered)
+			m.receiptOwedAgain(frame)
 			m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
 			return m.clk().Now().Add(delay)
 		case !forwardRefused(err):

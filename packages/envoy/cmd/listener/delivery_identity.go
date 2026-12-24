@@ -53,7 +53,6 @@ type relayReceipt struct {
 	notice    bool
 	naked     bool
 	answered  bool
-	dropped   bool
 }
 
 type relayConsumerFloor struct {
@@ -340,25 +339,6 @@ func (m *sessionRelays) dropTokensLocked(token string, frame *relayFrame) {
 	delete(m.noticeFrames, frame.noticeToken())
 }
 
-func (m *sessionRelays) noticeDroppedLocked(frame *relayFrame) {
-	identity, token := frame.identity, frame.noticeToken()
-	if frame.relay == nil || frame.relay.ended || identity == nil || identity.settled || token == "" || !slices.Contains(identity.notices, token) {
-		return
-	}
-	if m.forgotten == nil {
-		m.forgotten = map[string]relayReceipt{}
-	}
-	m.forgotten[token] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, notice: true, dropped: true}
-	identity.forgotten = append(identity.forgotten, token)
-	m.boundForgottenLocked(identity)
-}
-
-func (m *sessionRelays) droppedNoticeAnsweredLocked(identity *relayIdentity, token, reply string) {
-	if reply == bus.RelayReplyNak || reply == bus.RelayReplyDone {
-		identity.notices = slices.DeleteFunc(identity.notices, func(pending string) bool { return pending == token })
-	}
-}
-
 func (m *sessionRelays) receiptLocked(record *relayRecord, identity *relayIdentity) {
 	if identity.received {
 		return
@@ -537,6 +517,22 @@ func (m *sessionRelays) roleReceiptDueLocked(frame *relayFrame, notice, withheld
 		m.dropIdentityLocked(record, identity)
 	}
 	return true
+}
+
+func (m *sessionRelays) receiptOwedAgain(frame *relayFrame) {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	record, identity := frame.relay, frame.identity
+	if record == nil || record.ended || identity == nil {
+		return
+	}
+	identity.receiptSent = false
+	if _, held := record.identities[identity.key]; !held {
+		if record.identities == nil {
+			record.identities = map[relayIdentityKey]*relayIdentity{}
+		}
+		record.identities[identity.key] = identity
+	}
 }
 
 func (m *sessionRelays) closeReceiptLocked(record *relayRecord, identity *relayIdentity) {
