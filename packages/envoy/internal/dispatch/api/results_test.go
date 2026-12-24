@@ -3263,7 +3263,7 @@ func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
 	page, err := strconv.Atoi(r.URL.Query().Get("page"))
 	if err != nil || page < 1 || r.URL.Query().Get("filter") != "all" {
 		w.WriteHeader(http.StatusUnprocessableEntity)
-		fmt.Fprintf(w, `{"message":"want filter=all and a page, got %s"}`, r.URL.RawQuery)
+		_, _ = fmt.Fprintf(w, `{"message":"want filter=all and a page, got %s"}`, r.URL.RawQuery)
 		return
 	}
 	f.mu.Lock()
@@ -3277,10 +3277,10 @@ func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
 	if fault != 0 {
 		w.WriteHeader(fault)
 		if faultBody != "" {
-			fmt.Fprint(w, faultBody)
+			_, _ = fmt.Fprint(w, faultBody)
 			return
 		}
-		fmt.Fprintf(w, `{"message":"Server Error at the check runs of %s"}`, sha)
+		_, _ = fmt.Fprintf(w, `{"message":"Server Error at the check runs of %s"}`, sha)
 		return
 	}
 	from, to := min((page-1)*100, len(runs)), min(page*100, len(runs))
@@ -4575,16 +4575,16 @@ func TestACIReadOfAStoredHeadRowSendsGitHubNoNameItDoesNotAllow(t *testing.T) {
 			switch {
 			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/access_tokens"):
 				w.WriteHeader(http.StatusCreated)
-				fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
+				_, _ = fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(pastTheRun).Format(time.RFC3339))
 			case strings.HasSuffix(r.URL.Path, "/installation"):
-				fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
+				_, _ = fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read"}}`)
 			case strings.HasSuffix(r.URL.Path, "/check-runs"):
-				fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
+				_, _ = fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
 			case r.URL.Path == "/repos/acme/widgets":
-				fmt.Fprint(w, `{"full_name":"acme/widgets","default_branch":"main"}`)
+				_, _ = fmt.Fprint(w, `{"full_name":"acme/widgets","default_branch":"main"}`)
 			default:
 				w.WriteHeader(http.StatusNotFound)
-				fmt.Fprint(w, `{"message":"Not Found"}`)
+				_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
 			}
 		},
 	})

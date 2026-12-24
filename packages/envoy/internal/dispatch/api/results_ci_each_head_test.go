@@ -153,7 +153,7 @@ func (g *legacyEachHeadGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if !listed {
 		w.WriteHeader(http.StatusUnprocessableEntity)
-		fmt.Fprintf(w, `{"message":"No commit found for SHA: %s"}`, r.PathValue("sha"))
+		_, _ = fmt.Fprintf(w, `{"message":"No commit found for SHA: %s"}`, r.PathValue("sha"))
 		return
 	}
 	if page, _ := strconv.Atoi(r.URL.Query().Get("page")); page > 1 {
