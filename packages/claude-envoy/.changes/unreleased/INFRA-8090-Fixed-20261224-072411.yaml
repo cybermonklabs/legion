@@ -1,7 +1,0 @@
-kind: Fixed
-body: |-
-  The Codex `dispatch` tool runs `dispatch parent-approve` as the session.
-  It refused that command before, as not supported by the tool.
-time: 2026-12-24T07:24:11Z
-custom:
-    Issue: INFRA-8090
