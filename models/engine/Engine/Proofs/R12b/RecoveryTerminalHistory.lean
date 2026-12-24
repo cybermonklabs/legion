@@ -277,7 +277,7 @@ theorem terminalRecoveryAnswers (merge : OpaqueMerge.State) (faulty : Bool) :
         fleet := armTerminalFleet merge
         native := (queuedStop merge).native.captureFleet (queuedStop merge).fleet terminalRebootLabel
           (armTerminalFleet merge) } = _
-      rw [frame]
+      rw [frame] <;> rfl
     rw [before]
     exact RootShutdown.commitStop context
   · let s := terminalRecovered merge
@@ -796,7 +796,7 @@ private theorem terminalDroppedScoped (merge : OpaqueMerge.State) (n : Nat) (eve
   · cases attached
   · obtain ⟨_, _, _, _, target, phase, _⟩ := record
     exact terminalDroppedNotDraining phase
-  · obtain ⟨_, found, undecided, _⟩ := rejected.1
+  · obtain ⟨_, found, undecided, _⟩ := rejected
     have exactId := onlyTerminalRow found
     subst id
     cases undecided
@@ -842,5 +842,145 @@ private theorem terminalDroppedMail (merge : OpaqueMerge.State) (n : Nat)
 #print axioms terminalDroppedNoDuty
 #print axioms terminalDroppedScoped
 #print axioms terminalDroppedMail
+
+private theorem terminalOnlyAttempt {merge n id a}
+    (found : (world (terminalDroppedAt merge n)).daemon.attempts id = some a) :
+    (id = 3 ∧ a = ⟨RootShutdown.key, .architect, .running⟩) ∨
+      (id = 9 ∧ a = ⟨RootShutdown.key, .worker, .ended⟩) := by
+  by_cases architect : id = 3
+  · subst id; exact Or.inl ⟨rfl, (Option.some.inj found).symm⟩
+  · by_cases worker : id = 9
+    · subst id; exact Or.inr ⟨rfl, (Option.some.inj found).symm⟩
+    · change put (put (put (put (put (fun _ : Nat => (none : Option Attempt))
+        3 (some ⟨RootShutdown.key, .architect, .pending⟩)) 3 (some ⟨RootShutdown.key, .architect, .running⟩))
+        9 (some ⟨RootShutdown.key, .worker, .pending⟩)) 9 (some ⟨RootShutdown.key, .worker, .running⟩))
+        9 (some ⟨RootShutdown.key, .worker, .ended⟩) id = some a at found
+      simp [put, worker, architect] at found
+
+private theorem terminalNoPending {merge n id ticket} (pending : (terminalDroppedAt merge n).fleet.pending id ticket) :
+    False := by
+  rcases terminalOnlyAttempt (merge := merge) (n := n) pending.2.2 with ⟨_, shape⟩ | ⟨_, shape⟩ <;>
+    cases congrArg Attempt.phase shape
+
+private theorem terminalSlotKey {merge n key}
+    (held : (fleet (terminalDroppedAt merge n)).hasAdmittedSlot key) : key = RootShutdown.key := by
+  obtain ⟨res, member, same, _⟩ := held
+  have only : res ∈ [RootShutdown.res] := member
+  have sameRes := List.mem_singleton.mp only
+  subst res
+  exact same.symm
+
+private theorem terminalNoRelease {merge n res}
+    (held : res ∈ (fleet (terminalDroppedAt merge n)).occupied)
+    (reason : (∃ why, (fleet (terminalDroppedAt merge n)).grantReplies res.id = some (.refused why)) ∨
+      ∃ row, (world (terminalDroppedAt merge n)).dispatch.issues res.key.issue = some row ∧
+        (row.key res.key.issue ≠ res.key ∨ row.row.status = .done ∨ row.row.status = .backlog ∨
+          row.row.status = .icebox ∨ row.row.status = .triage)) : False := by
+  have only : res ∈ [RootShutdown.res] := held
+  have sameRes := List.mem_singleton.mp only
+  subst res
+  rcases reason with ⟨why, refused⟩ | ⟨row, found, obsolete⟩
+  · cases refused
+  · have same : RootShutdown.working = row := Option.some.inj found
+    subst row
+    rcases obsolete with changed | done | backlog | icebox | triage
+    · exact changed rfl
+    · cases done
+    · cases backlog
+    · cases icebox
+    · cases triage
+
+private theorem terminalNoFreshWorker {merge n} {key : EscalationKey} {req : V3.RequestKey} {payload : V3.WorkRequest}
+    {id : Nat} (committed : (world (terminalDroppedAt merge n)).dispatch.work key.issue req = some payload)
+    (chosen : payload.worker = id) (fresh : (world (terminalDroppedAt merge n)).daemon.attempts id = none) : False := by
+  change (if key.issue = 0 then put (fun _ => (none : Option V3.WorkRequest)) ⟨0, 1⟩ (some ⟨1, 9⟩)
+    else fun _ => none) req = some payload at committed
+  by_cases same : key.issue = 0
+  · have request : req = ⟨0, 1⟩ := onlyTerminalRow (by simpa [same] using committed)
+    subst req
+    have row : some (⟨1, 9⟩ : V3.WorkRequest) = some payload := by simpa [same, put] using committed
+    have shape := Option.some.inj row
+    subst payload
+    change 9 = id at chosen
+    subst id
+    cases fresh
+  · simp [same] at committed
+
+private theorem terminalDaemonBase {merge n action next}
+    (step : Fleet.Step (fleet (terminalDroppedAt merge n)) .daemon action next)
+    (guard : (terminalDroppedAt merge n).fleet.baseGuard action)
+    (selected : DaemonHandler (.base action) ∨ ∃ id duty, action = .work (.enqueue id duty)) : False := by
+  rcases selected with handler | ⟨_, _, rfl⟩
+  · cases action <;> try cases handler
+    case admission event =>
+      cases event <;> try cases handler
+      case reserve =>
+        cases step
+        cases ‹Admission.Step _ _ _ _›
+        exact Nat.lt_irrefl 1 (by assumption)
+      case release =>
+        cases step
+        cases ‹Admission.Step _ _ _ _›
+        exact terminalNoRelease (by assumption) (by assumption)
+    case engine action =>
+      cases action <;> try cases handler
+      case enqueue =>
+        cases step
+        cases ‹V7.Step _ _ _ _› <;> expose_names
+        · obtain ⟨linked, _, _, _, _, _, _, _, _⟩ := current
+          change put (fun _ : IssueId => (none : Option IssueId)) 0 none _ = some _ at linked
+          simp [put] at linked
+        · cases recorded
+      case engine event =>
+        cases event <;> try cases handler
+        case wakePersonWait issue =>
+          obtain ⟨id, ask, row, registration, _⟩ := guard
+          cases registration
+        case nudgeArchitect =>
+          cases step
+          cases ‹V7.Step _ _ _ _›
+          cases ‹Move _ _ _ _›
+          expose_names
+          exact terminalDroppedNoDuty merge n _ (.work _) ⟨_, recorded, rfl, openAct⟩
+  · cases step
+    cases ‹WorkStep _ _ _ _›
+    expose_names
+    cases ‹DispatchDuty› with
+    | deliver id => obtain ⟨_, _, found, _⟩ := ready; cases found
+    | commit id decision =>
+      obtain ⟨clock, _, _, recorded, keyEq, _, _, _, fresh, _⟩ := ready
+      exact terminalDroppedNoDuty merge n _ (.work id) ⟨clock, recorded, keyEq, fresh⟩
+
+private def terminalDaemonTimed : TimedFleet.Event → Prop
+  | .start .. => True
+  | .base action => DaemonHandler (.base action) ∨ ∃ id duty, action = .work (.enqueue id duty)
+  | event => DaemonHandler event
+
+private theorem terminalDaemonTimedQuiet {merge n e t}
+    (step : TimedFleet.Step (terminalDroppedAt merge n).fleet .daemon e t)
+    (selected : terminalDaemonTimed e) : False := by
+  cases step
+  case base => exact terminalDaemonBase (by assumption) (by assumption) selected
+  case start =>
+    cases ‹Fleet.Step _ _ _ _›
+    expose_names
+    have held := (‹_ ∧ (fleet (terminalDroppedAt merge n)).hasAdmittedSlot _›).2
+    have same := terminalSlotKey held
+    subst_vars
+    exact unique ⟨3, ⟨RootShutdown.key, .architect, .running⟩, rfl, rfl, rfl, Or.inl rfl⟩
+  case worker =>
+    expose_names
+    cases ‹Fleet.Step _ _ _ _›
+    cases ‹V7.Step _ _ _ _›
+    exact terminalNoFreshWorker (merge := merge) (n := n) (by assumption) (by assumption) (by assumption)
+  case send => exact terminalNoPending (by assumption)
+  case timeout => exact terminalNoPending (by assumption)
+  case retire => exact terminalNoPending (by assumption)
+  case finishRelease =>
+    obtain ⟨_, actor⟩ : ∃ who, (terminalDroppedAt merge n).fleet.releaseActor = some who := ⟨_, by assumption⟩
+    cases actor
+  all_goals cases selected
+
+#print axioms terminalDaemonTimedQuiet
 
 end Engine.V7.Proofs.R12b.RecoveredDecision
