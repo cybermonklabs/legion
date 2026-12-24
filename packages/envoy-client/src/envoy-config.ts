@@ -544,7 +544,7 @@ export async function readEnvoyConfig(
           await moveNotice(
             oldCheckout,
             checkoutPath,
-            `mkdir -p ${shellQuote(path.dirname(checkoutPath))} && mv ${shellQuote(oldCheckout)} ${shellQuote(checkoutPath)}`,
+            `mkdir -p ${path.dirname(checkoutPath)} && mv ${oldCheckout} ${checkoutPath}`,
             deviceOf
           ),
         ]
