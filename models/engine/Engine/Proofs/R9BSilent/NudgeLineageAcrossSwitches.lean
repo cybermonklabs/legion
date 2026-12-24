@@ -121,6 +121,9 @@ theorem inheritedNudgeInstalledThroughRun (r : Runner Original) (boot : Boots r)
       some { entry with installed := some (((r.state finish).native.drain.ledger (timed (r.state finish)) issue).epoch) } := by
   classical
   let issue := entry.source.clock.key.issue
+  change (r.state finish).native.dutyDrain.workerNudges (entry.source.clock.key.issue, owed) =
+    some { entry with installed := some (((r.state finish).native.drain.ledger (timed (r.state finish))
+      entry.source.clock.key.issue).epoch) }
   let Exit (m : Nat) := Outbox.DrainExitLabel (r.state m) (r.event m) issue
   have firstClock := inheritedNudgeEntryHasExactOwedClock r boot start issue owed _ first
   have clock (m : Nat) (later : start ≤ m) :=
@@ -146,13 +149,19 @@ theorem inheritedNudgeInstalledThroughRun (r : Runner Original) (boot : Boots r)
         ⟨oldMode, oldRow, seen, fenced.1, fenced.2.1.trans rowEpoch.symm⟩
         (fun j lo hi => current j lo (by omega)) (fun j lo hi => unreplaced j lo (by omega))
         (fun j lo hi => pending j lo (by omega)) (fun j lo hi => unwritten j lo (by omega))
+      change (r.state fence).native.dutyDrain.workerNudges (entry.source.clock.key.issue, owed) =
+        some { entry with installed := some (((r.state fence).native.drain.ledger (timed (r.state fence))
+          entry.source.clock.key.issue).epoch) } at oldEntry
+      have fenceEpoch : ((r.state fence).native.drain.ledger (timed (r.state fence)) entry.source.clock.key.issue).epoch = epoch :=
+        fenced.2.1
+      rw [fenceEpoch] at oldEntry
       have epochAtExit := (window m earlier (Nat.le_refl _)).2
       obtain ⟨abort, conclusion⟩ := actualDrainExitConcludes r boot m issue (epoch+1) oldMode targetMode limits (config m)
         (drainExitFromDispatch r m issue exit) exit draining epochAtExit
       let installed := if abort then epoch+2 else epoch+1
       have atInstall := onwardInheritedNudgeInstallationIsExact r boot limits config fence m epoch owed
         {entry with installed := some epoch} oldMode targetMode abort
-        (by simpa only [fenced.2.1] using oldEntry) rfl fenced earlier noEarlyExit conclusion
+        oldEntry rfl fenced earlier noEarlyExit conclusion
         (fun j lo hi => current j (by omega) (by omega)) (fun j lo hi => unreplaced j (by omega) (by omega))
         (fun j lo hi => pending j (by omega) (by omega)) (fun j lo hi => unwritten j (by omega) (by omega))
       have tagged := R9ADelivery.cutoverHasConclusionLabel r conclusion
@@ -163,8 +172,8 @@ theorem inheritedNudgeInstalledThroughRun (r : Runner Original) (boot : Boots r)
         ⟨mode, active⟩ after read row found
       have entryKeeps := inheritedNudgeKeepsEntryBeforeInstall r (m+1) finish issue owed entry.source.clock
         (clock (m+1) (by omega)) (by omega) noLater
-      rw [aligned.trans (same.trans modeEpoch), entryKeeps]
-      exact atInstall
+      rw [aligned.trans (same.trans modeEpoch)]
+      exact entryKeeps.trans atInstall
     · have noExit : ∀ k, start ≤ k → k < finish → ¬ Exit k := fun k lo hi exit => any ⟨k, lo, hi, exit⟩
       obtain ⟨baseRow, visible, exactEpoch⟩ := startRow
       have same := noExitBeforeActiveKeepsRowMode r limits config start finish issue past noExit
