@@ -1,25 +1,22 @@
 # Running tests with Bazel
 
-Every modelled Go test, Bun suite, and shell or Python harness has a Bazel target in the `BUILD.bazel` beside its code, and CI selects and runs them through Bazel alongside plain `go test` and `bun test`:
+Run a Go test, Bun suite, or shell or Python harness through its Bazel target:
 
 ```sh
 bazel test //packages/daemon/internal/api:api_test                 # one Go test target
 bazel test --config=race //packages/envoy/internal/bus:bus_test    # first bus shard, under the race detector (also --config=e2e, memory, multiprocess, natslive, pulumilive, serverchange, smoke, twobuild)
 bazel test //packages/contracts:bun_test //packages/contracts:typecheck  # Bun tests and package scripts
-bazel test //.github/scripts:check_workflow_files_test             # one shell harness
+bazel test //bazel/go:go_name_lists_test                            # one shell harness
 bazel run //:gazelle                                               # refresh Go BUILD.bazel files after adding, removing, or changing Go files or imports
 bazel/test-inventory.sh                                            # check every tracked test file belongs to a Bazel test target
 ```
 
-For a pushed public commit, [run named Go tests on GitHub Actions](../../scripts/e2e/docs/github-hosted-runner.md#named-go-tests).
-Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) for private inputs, unpushed commits, or worker-image tests.
+Use [the daemon Go build Job](../../scripts/e2e/docs/daemon-go-job.md) to run a named Go test on the build cluster, including tests that need private inputs, unpushed commits or the worker image.
 
-CI chooses its tests from the Bazel graph alone; no other list of targets exists.
-The `targets` job of `.github/workflows/ci.yaml` runs `.github/scripts/ci-targets/targets.py`, which selects on a pull request the tests bazel-diff finds the change reaches (every test where the change edits a file a run of `ci.yaml` executes, an option line of `.bazelrc`, or the program every test runs under, below).
-It selects every test on a merge group, the merge train, the merge bot's staging push, a schedule or a dispatch of `main` that names no job, less those tagged `merge-group-excluded` on all but a schedule; the named job's class on a dispatch that names one; and the tests tagged `release-comparison` on a release dispatch.
-Every route leaves out the tests tagged `ci-shared-image` or `graph-audit`, and Bazel's test cache answers each cacheable test whose inputs did not change.
-A pull request also leaves out the reached tests whose timeout is long or eternal, those tagged `external` and those that read the listener image, which the merge group or the train runs (`pull_request_left_out` in [`.github/scripts/ci-targets/targets.py`](../../.github/scripts/ci-targets/targets.py)).
-A test's tags give its class: `browser`, then `x86_64`, and arm64 for a test with neither; the job `test-<class>` runs the class's tests, spread over its legs.
+The GitHub `ci` job runs only on pull requests.
+It builds affected targets and runs affected small tests, using Bazel's target graph and Sky Query's build-file loading edges.
+Separately, the deployment runs `bazel test //...` and publishes `legion/full-suite` on the tested commit.
+Bazel reuses results where every declared input matches.
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 A test runs under its own `HOME`.
 A cacheable test under `--config=ci` starts with a fixed `PATH` and declares the managed programs it runs in `tools`.
@@ -35,12 +32,18 @@ The daemon's PostgreSQL gate census and its tree-barrier census also run as per-
 Each receipt names its analyzer and the packages whose validations it requires (`bazel/go/nogo_receipt.bzl`).
 An uncached test run does not recompile Go packages to read their type information.
 The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
-`//packages/envoy:code_rules_vet_tag_sets` checks that the configured tag sets cover the Linux builds reported by `.github/scripts/go_build_tags.py`.
+`//packages/envoy:code_rules_vet_tag_sets` checks that the configured tag sets cover the Linux builds reported by `bazel/go/go_build_tags.py`.
 On shared development boxes, use the [Envoy development recipe](../../packages/envoy/README.md#development) for a direct code-rule vet that reuses Go's build cache without hiding changes in build-excluded files.
-Each Bazel package that holds a Go file, in its own directory or in a subdirectory with no `BUILD.bazel`, or a `go_sleeps.txt`, has a `small` test `:go_sleep_test` (`packages/envoy/internal/lint/testsleep/defs.bzl`), which runs the sleep rule of the Go tests over the package's test files, whatever their build tags and module, against the package's own `go_sleeps.txt`, the list of the real-clock sleeps that stay, beside its `BUILD.bazel`; a change that removes sleeps runs `sleeplist prune -root <checkout>` (`packages/envoy/internal/lint/testsleep/sleeplist`), which lowers or deletes their lines, and commits the lists it rewrote; `//packages/envoy/internal/lint/testsleep:testsleep_test` holds every list (`//:go_sleeps_tree`) and `seed.txt` to their form and to the lists and seed at `LEGION_BASE_SHA` (pass `--repo_env=LEGION_BASE_SHA=<commit>`), ends its result with the base state and each category's lines and sleeps at the base and the head, and with no base judges the lists against the seed alone.
+Each Bazel package that holds Go files or a `go_sleeps.txt` has a small `:go_sleep_test` target (`packages/envoy/internal/lint/testsleep/defs.bzl`).
+It checks the package's test files, regardless of build tags or module, against the allowed sleeps in `go_sleeps.txt` beside `BUILD.bazel`.
+After removing a listed sleep, run `sleeplist prune -root <checkout>` (`packages/envoy/internal/lint/testsleep/sleeplist`) and commit the updated lists.
+`//packages/envoy/internal/lint/testsleep:testsleep_test` checks the lists (`//:go_sleeps_tree`) and `seed.txt` against the change base and reports the counts for each category at the base and the head.
+To compare locally, pass `--repo_env=LEGION_BASE_SHA=<commit>`; pull-request CI passes the merge base.
+To inspect the base's files, use `bash bazel/change-base.sh <checkout> <commit> <out> <path>...`.
+Without a base, the test checks against the seed alone unless the configuration requires a base.
 
-Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
-the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.sh` runs `bazel/test-inventory.sh` once in each run that selects tests.
+Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
+The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
 Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files.
 Gazelle's Go rules call it; hand-written BUILD files call it directly.
 A target that reads a directory tree uses a flat group declared with `workspace_sources()` at the tree's root.
@@ -79,7 +82,7 @@ Give it an explicit Bazel label to test the invocation without running the whole
 
 ## How many tests an edit reruns
 
-[Count the Bazel tests and measured seconds an edit reaches](bazel-edit-impact.md).
+[List the tests an edit reaches and find their measured durations](bazel-edit-impact.md).
 
 ## Optional servers for a target
 
