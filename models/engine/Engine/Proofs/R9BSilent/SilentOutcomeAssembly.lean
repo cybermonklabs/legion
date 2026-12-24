@@ -46,8 +46,7 @@ theorem silentReplacementFromExactContinuations (r : Runner Original) (input : I
     | none => rfl
     | some decision =>
       have remains := R9.recordedDecisionPersists r m (m+1) id (Nat.le_succ _) decision wrote
-      apply noOutcome
-      exact Or.inr ⟨m, after, Or.inl (by rw [remains]; intro nope; cases nope)⟩
+      exact False.elim (noOutcome (Or.inr ⟨m, after, Or.inl (by rw [remains]; intro nope; cases nope)⟩))
   have sameRun (m : Nat) (after : n ≤ m) : ¬ IssueReplaced r m owed.key :=
     fun gone => noOutcome (Or.inr ⟨m, after, Or.inr (Or.inl gone)⟩)
   have currentAt := R9A.noReplacementKeepsCurrent r n owed.key (nativeSilentReaderHasCurrentRun r boot n reader owed.key stamped) sameRun
