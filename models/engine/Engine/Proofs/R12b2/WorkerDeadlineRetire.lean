@@ -19,6 +19,17 @@ theorem staleWorkerCanRetire {s : RuleRunner.State} {id : SessionId} {key : Esca
   have frame := step.runningRetirementFrame running rfl
   exact ⟨t, step, frame.1, frame.2.2.2.1, frame.2.2.2.2.2.2.1⟩
 
+def SpentBudgetProgress {rules : Rules} (r : Runner rules) (b : Boundary) : Prop :=
+  ∀ n id key, (world (r.state n)).daemon.attempts id = some ⟨key, .worker, .running⟩ →
+    b.workerBudget key.issue ≤ b.workerSpent n id →
+    ∃ m ≥ n, IssueReplaced r m key ∨
+      (b.workerExhausted m id ∧
+       (world (r.state (m + 1))).daemon.attempts id = some ⟨key, .worker, .ended⟩)
+
+theorem spentBudgetClause {rules : Rules} (r : Runner rules) (b : Boundary) :
+    CombinedWorkerDeadline r b → SpentBudgetProgress r b :=
+  fun deadline => deadline.2.1
+
 /-- To refute spent-budget progress, a trace needs a real retirement event
 and an unchanged issue thereafter, not just the existence of a stale stamp. -/
 theorem spentModeRetirementMissesBudget {rules : Rules} (r : Runner rules) (input : InputTrace)
@@ -28,9 +39,9 @@ theorem spentModeRetirementMissesBudget {rules : Rules} (r : Runner rules) (inpu
     (taken : r.event n = .retireOlder id)
     (neverReplaced : ∀ m ≥ n, ¬ IssueReplaced r m key)
     (ended : ∀ m > n, (world (r.state m)).daemon.attempts id = some ⟨key, .worker, .ended⟩) :
-    ¬ RevisedWorkerDeadline r (project r input) := by
-  intro deadlines
-  obtain ⟨m, later, replaced | ⟨⟨actual, fresh, recorded, live, _⟩, _⟩⟩ := deadlines.2.1 n id key running spent
+    ¬ SpentBudgetProgress r (project r input) := by
+  intro budget
+  obtain ⟨m, later, replaced | ⟨⟨actual, fresh, recorded, live, _⟩, _⟩⟩ := budget n id key running spent
   · exact neverReplaced m later replaced
   · by_cases same : m = n
     · subst m

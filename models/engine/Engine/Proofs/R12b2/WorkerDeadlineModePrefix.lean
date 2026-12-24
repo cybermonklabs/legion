@@ -159,7 +159,7 @@ private theorem emptyCut (merge : OpaqueMerge.State) :
     have found : NativeDutyDrain.eligible before.fleet 0 duty = some debt := by
       cases eq : NativeDutyDrain.eligible before.fleet 0 duty with
       | none => rw [eq] at recorded; cases recorded
-      | some _ => exact recorded
+      | some _ => rw [eq] at recorded; exact recorded
     have opened := (NativeDutyDrain.eligibleSource found).2.2.2
     cases duty with
     | work id =>
@@ -172,6 +172,9 @@ private theorem emptyCut (merge : OpaqueMerge.State) :
     | parent _ => obtain ⟨_, _, ⟨_, found⟩, _, _⟩ := opened; cases found
   · intro _ _ proposed
     cases proposed
+
+private theorem andTrueLeft {a b : Bool} (both : a && b = true) : a = true := by
+  cases a <;> cases b <;> cases both <;> rfl
 
 private theorem allEffectsDisposed (merge : OpaqueMerge.State) :
     ((addressed merge 6).native.drain.ledger (addressed merge 6).fleet 0).covered := by
@@ -192,12 +195,12 @@ private theorem allEffectsDisposed (merge : OpaqueMerge.State) :
         fun _ => none) = some effect at found
     split at found
     · rename_i guard
-      exact notSeven (of_decide_eq_true (Bool.and_eq_true.mp guard).1).1
+      exact notSeven (of_decide_eq_true (andTrueLeft guard)).1
     · change ((if decide (3 = id ∧ key.issue = 0 ∧ a.starts id = none) && _ then _ else none).orElse
         fun _ => none) = some effect at found
       split at found
       · rename_i guard
-        exact notThree (of_decide_eq_true (Bool.and_eq_true.mp guard).1).1
+        exact notThree (of_decide_eq_true (andTrueLeft guard)).1
       · cases found
   case executionGrant =>
     by_cases three : id = 3
@@ -223,7 +226,7 @@ private theorem allEffectsDisposed (merge : OpaqueMerge.State) :
         fun _ => none) = some effect at found
       split at found
       · rename_i guard
-        exact three (of_decide_eq_true (Bool.and_eq_true.mp (Bool.and_eq_true.mp guard).1).1).1.symm
+        exact three (of_decide_eq_true (andTrueLeft (andTrueLeft guard))).1.symm
       · cases found
   case workDecision =>
     by_cases nine : id = 9
@@ -233,7 +236,7 @@ private theorem allEffectsDisposed (merge : OpaqueMerge.State) :
       fun _ => none) = some effect at found
     split at found
     · rename_i guard
-      exact nine (of_decide_eq_true (Bool.and_eq_true.mp guard).1).1.symm
+      exact nine (of_decide_eq_true (andTrueLeft guard)).1.symm
     · cases found
 
 private noncomputable def aborted (merge : OpaqueMerge.State) : RuleRunner.State :=
@@ -334,8 +337,8 @@ private theorem emptyCutAgain (merge : OpaqueMerge.State) :
     have found : NativeDutyDrain.eligible before.fleet 0 duty = some debt := by
       cases eq : NativeDutyDrain.eligible before.fleet 0 duty with
       | none => rw [eq] at recorded; cases recorded
-      | some _ => exact recorded
-    exact noActualDutyAfterRetire merge duty debt.key (NativeDutyDrain.eligibleSource found).2.2.2
+      | some _ => rw [eq] at recorded; exact recorded
+    exact (noActualDutyAfterRetire merge duty debt.key (NativeDutyDrain.eligibleSource found).2.2.2).elim
   · intro _ _ proposed
     cases proposed
 
