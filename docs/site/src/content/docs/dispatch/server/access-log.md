@@ -20,6 +20,10 @@ A `499` says the client closed the request before its answer: a page that naviga
 A client that closed only its own side of the connection still reads the status the handler wrote.
 Compare `elapsed_ms` with the web app's request deadline, `REQUEST_DEADLINE_MS` (30 s), to tell a slow request from a caller that gave up.
 
+To trace a result read that used a token from the secrets broker, join its access line to the `dispatch: broker-backed GitHub token used` and `dispatch: broker-backed GitHub comparison answered` lines by `log_id`.
+Join the token-use line's `grant_id` to `grant` on the broker's `broker: released a grant` line, and that line's `request` to `request_id` on the broker's `broker: grant log` decision line.
+The comparison line names the repository and the compared `base` and `head`, not the authorization header or the response body.
+
 ## Handler error lines
 
 Handler error lines never contain the error's message, which can quote private document text even after formatting loses the identifying error chain.
