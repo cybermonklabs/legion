@@ -511,10 +511,10 @@ func (l *listing) testsReadCleanly(importPath string) bool {
 	return found
 }
 
-func (l *listing) extension(importPath string) (goBuild, string, []string, bool) {
+func (l *listing) extension(importPath string) (goBuild, string, []string, []string, bool) {
 	pkg := l.pkgs[importPath]
 	if pkg == nil {
-		return goBuild{}, "", nil, false
+		return goBuild{}, "", nil, nil, false
 	}
 	undefined := map[string][]string{}
 	for _, id := range []string{importPath + " [" + importPath + ".test]", importPath + "_test [" + importPath + ".test]"} {
@@ -529,7 +529,7 @@ func (l *listing) extension(importPath string) (goBuild, string, []string, bool)
 		}
 	}
 	if len(undefined) == 0 {
-		return goBuild{}, "", nil, false
+		return goBuild{}, "", nil, nil, false
 	}
 	tags := map[string]bool{}
 	if l.build.tags != "" {
@@ -537,7 +537,9 @@ func (l *listing) extension(importPath string) (goBuild, string, []string, bool)
 			tags[tag] = true
 		}
 	}
+	own := maps.Clone(tags)
 	added := false
+	var bringers []string
 	declarers := map[string][]string{}
 	for _, file := range pkg.IgnoredGoFiles {
 		if !strings.HasSuffix(file, "_test.go") {
@@ -585,9 +587,14 @@ func (l *listing) extension(importPath string) (goBuild, string, []string, bool)
 		if fb.build.tags == "" {
 			continue
 		}
+		brings := false
 		for _, tag := range strings.Split(fb.build.tags, ",") {
 			added = added || !tags[tag]
+			brings = brings || !own[tag]
 			tags[tag] = true
+		}
+		if brings {
+			bringers = append(bringers, file)
 		}
 	}
 	var names, files, undeclared, unresolved []string
@@ -602,13 +609,13 @@ func (l *listing) extension(importPath string) (goBuild, string, []string, bool)
 		files = append(files, declarers[key]...)
 	}
 	if !added {
-		return goBuild{}, "", nil, false
+		return goBuild{}, "", nil, nil, false
 	}
 	why := fmt.Sprintf("its test files use %s, declared in %s", strings.Join(slices.Compact(slices.Sorted(slices.Values(names))), ", "), strings.Join(slices.Compact(slices.Sorted(slices.Values(files))), ", "))
 	if len(undeclared) > 0 {
 		why += fmt.Sprintf(", and %s, which no test file of its package declares", strings.Join(slices.Compact(slices.Sorted(slices.Values(undeclared))), ", "))
 	}
-	return goBuild{goos: l.build.goos, goarch: l.build.goarch, tags: strings.Join(slices.Sorted(maps.Keys(tags)), ",")}, why, unresolved, true
+	return goBuild{goos: l.build.goos, goarch: l.build.goarch, tags: strings.Join(slices.Sorted(maps.Keys(tags)), ",")}, why, unresolved, bringers, true
 }
 
 func (l *listing) drop(importPath string) {

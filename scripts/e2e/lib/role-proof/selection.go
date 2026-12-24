@@ -12,6 +12,13 @@ import (
 	"time"
 )
 
+// extensionOf is where a directory's extended build started: the declared build, and the test files
+// whose builds brought in the tags it added.
+type extensionOf struct {
+	from     goBuild
+	bringers []string
+}
+
 type extendedRoots struct {
 	roots      map[string]string
 	only       map[string]bool
@@ -55,7 +62,7 @@ func (r *runner) extend(l *listing, roots map[string]string, only map[string]boo
 	checked := 0
 	for _, dir := range slices.Sorted(maps.Keys(roots)) {
 		importPath := roots[dir]
-		build, why, unresolved, ok := l.extension(importPath)
+		build, why, unresolved, bringers, ok := l.extension(importPath)
 		checked++
 		activity.advance(checked)
 		if _, kept := selected[dir]; !ok && !unmade[dir] && (kept || !l.testsReadCleanly(importPath)) {
@@ -67,6 +74,20 @@ func (r *runner) extend(l *listing, roots map[string]string, only map[string]boo
 				extended[build] = &extendedRoots{roots: map[string]string{}, only: map[string]bool{}, undeclared: map[string][]undeclaredNames{}}
 			}
 			extended[build].roots[dir] = importPath
+			if r.extendedFrom == nil {
+				r.extendedFrom = map[module]map[goBuild]map[string]extensionOf{}
+			}
+			if r.extendedFrom[l.mod] == nil {
+				r.extendedFrom[l.mod] = map[goBuild]map[string]extensionOf{}
+			}
+			if r.extendedFrom[l.mod][build] == nil {
+				r.extendedFrom[l.mod][build] = map[string]extensionOf{}
+			}
+			ext := extensionOf{from: l.build}
+			for _, file := range bringers {
+				ext.bringers = append(ext.bringers, path.Join(dir, file))
+			}
+			r.extendedFrom[l.mod][build][dir] = ext
 			if len(unresolved) > 0 {
 				extended[build].undeclared[dir] = append(extended[build].undeclared[dir], undeclaredNames{from: l, errs: unresolved})
 			}

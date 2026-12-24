@@ -129,6 +129,7 @@ type runner struct {
 	baseModules               []baseModule
 	failed                    map[string]string
 	declared                  map[module]map[goBuild]map[string][]string
+	extendedFrom              map[module]map[goBuild]map[string]extensionOf
 	diffPaths                 map[string]bool
 	compareBase               *runner
 	preexistingBuilds         []preexistingBuild

@@ -242,6 +242,40 @@ type testFile struct {
 	file            *ast.File
 }
 
+// declaringFiles is, for each root directory, the test files whose constraint declares l's build,
+// and the declared builds they name: for a build extended from declared ones, the files of the
+// build each directory's extension started from, since the extended build is that declared build
+// with the tags its files need, and apart, the files whose builds brought those tags in.
+func (r *runner) declaringFiles(l *listing, roots map[string]string) (map[string][]string, map[goBuild]bool, []string) {
+	declared := r.declared[l.mod][l.build]
+	origins := map[goBuild]bool{}
+	if declared != nil {
+		origins[l.build] = true
+	}
+	from := r.extendedFrom[l.mod][l.build]
+	if len(from) == 0 {
+		return declared, origins, nil
+	}
+	merged := maps.Clone(declared)
+	if merged == nil {
+		merged = map[string][]string{}
+	}
+	var bringers []string
+	for dir, ext := range from {
+		if _, ok := roots[dir]; !ok {
+			continue
+		}
+		merged[dir] = append(merged[dir], r.declared[l.mod][ext.from][dir]...)
+		origins[ext.from] = true
+		bringers = append(bringers, ext.bringers...)
+	}
+	if len(merged) == 0 {
+		return nil, origins, nil
+	}
+	slices.Sort(bringers)
+	return merged, origins, slices.Compact(bringers)
+}
+
 func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[string]bool) []testEntry {
 	if l.unlisted {
 		return nil
@@ -250,7 +284,7 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 	for _, importPath := range roots {
 		rootIDs[importPath] = true
 	}
-	declared := r.declared[l.mod][l.build]
+	declared, origins, bringers := r.declaringFiles(l, roots)
 	problems := l.listProblems(rootIDs)
 	if declared == nil {
 		l.report(problems)
@@ -311,7 +345,7 @@ func (r *runner) inventoryOf(l *listing, roots map[string]string, only map[strin
 	}
 	r.progress("type check %s: %s in %s", l.where(), count(len(l.typed), "repository package", "repository packages"), r.lap("type check", started))
 	activity.end()
-	if declared != nil && r.incompleteAtBase(l, rootIDs, declared, problems) {
+	if declared != nil && r.incompleteAtBase(l, rootIDs, declared, origins, bringers, problems) {
 		return nil
 	}
 	l.report(problems)
