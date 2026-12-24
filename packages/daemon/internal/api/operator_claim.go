@@ -127,7 +127,7 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		State:              string(c.State),
 		Session:            c.Session,
 		SessionFile:        c.SessionFile,
-		Locator:            c.Locator,
+		Locator:            ServedLocator(c.Locator),
 		Budgets:            BudgetsViewOf(c.Budgets),
 		UncertainStreak:    c.UncertainStreak,
 		SuspendedBy:        string(c.SuspendedBy),

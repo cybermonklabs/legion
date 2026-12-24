@@ -4,6 +4,6 @@
 --
 -- begin;
 -- alter table claims drop column if exists github_role_ends;
--- delete from schema_version where version = 20261223003628;
+-- delete from schema_version where version = 20261224172118;
 -- commit;
 alter table claims add column github_role_ends jsonb;

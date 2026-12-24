@@ -405,7 +405,7 @@ func TestTheMeterCountsARepeatedGetOfOneURL(t *testing.T) {
 	})
 
 	t.Run("a POST and a HEAD", func(t *testing.T) {
-		r, registry := newRepeatRig(t, Options{})
+		r, registry := newRepeatRig(t, Options{GitHubWriteCheck: allowFixtureGitHubWrite})
 		readA.hold(r, repeatToken, repeatInstallation)
 		a := readA.client(r, r.addr)
 		r.answerWith(stored(`"method"`, "representation"))
