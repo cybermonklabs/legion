@@ -54,8 +54,13 @@ go_test(
             "TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated",
         ]),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_test.tsv",
     embed = [":baseline_lib"],
     services = ["postgres"],  # keep
+    tags = [
+        "cpu:24",
+        "resources:memory:768",
+    ],  # keep
     # Crafted source commits compile a standard-library-only driver; schema comparisons use pg_dump.
     tools = [
         "git",
@@ -69,7 +74,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testcheckout",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_test.tsv",
 )
 
 # Keep the real commits from a fixed, independently chosen point on upstream main to the oldest
@@ -102,6 +106,7 @@ go_test_part(
             "TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated",
         ]),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_prove_test.tsv",
     data = [":baseline_history"],
     deadline = 240,
     env = {
@@ -109,6 +114,8 @@ go_test_part(
         "CGO_ENABLED": "0",
     },
     tags = [
+        "cpu:40",
+        "resources:memory:1280",
         "x86_64",
     ],
     tools = [
@@ -116,5 +123,4 @@ go_test_part(
         "go",
         "postgresql",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/store/cmd/baseline/baseline_prove_test.tsv",
 )
