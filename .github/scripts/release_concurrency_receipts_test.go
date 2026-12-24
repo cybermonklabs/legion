@@ -18,50 +18,33 @@ reject() {
   exit 97
 }
 request="$*"
-key='' filter='.' dir=''
-case "${1-} ${2-}" in
-  'run download')
-    [[ $# = 9 && $3 =~ ^[0-9]+$ && $4 = --repo && $5 = "$GITHUB_REPOSITORY" &&
-       $6 = -n && $7 = event-fields && $8 = -D && -n $9 ]] || reject "unrecorded command: $request"
-    key="fields:$3" dir=$9 ;;
-  *)
-    [[ ${1-} = api ]] || reject "unrecorded command: $request"
-    shift
-    url='' status=''
-    while (($#)); do
-      case "$1" in
-        --paginate) shift ;;
-        --method) [[ ${2-} = GET ]] || reject "not read-only: $request"; shift 2 ;;
-        --jq) [[ $# -ge 2 ]] || reject "no filter: $request"; filter=$2; shift 2 ;;
-        -f|-F)
-          [[ ${2-} = *=* ]] || reject "unrecorded field: $request"
-          if [[ $2 = status=* ]]; then status=${2#status=}; fi
-          shift 2 ;;
-        "repos/$GITHUB_REPOSITORY/"*) [[ -z $url ]] || reject "multiple endpoints: $request"; url=$1; shift ;;
-        *) reject "unrecorded argument: $request" ;;
-      esac
-    done
-    path=${url#"repos/$GITHUB_REPOSITORY/"}
-    path=${path%%\?*}
-    if [[ $path = actions/workflows/ci.yaml/runs && $url =~ [\?\&]event=([a-z_]+) ]]; then
-      key="ci:${BASH_REMATCH[1]}"
-    elif [[ $path = actions/workflows/release.yaml/runs && -n $status ]]; then
-      key="releases:$status"
-    elif [[ $path =~ ^commits/([0-9a-f]+)/check-runs$ ]]; then
-      key="checks:${BASH_REMATCH[1]}"
-    elif [[ $path =~ ^actions/runs/([0-9]+)/attempts/([0-9]+)/jobs$ ]]; then
-      key="jobs:${BASH_REMATCH[1]}:${BASH_REMATCH[2]}"
-    elif [[ $path =~ ^actions/runs/([0-9]+)$ ]]; then
-      key="run:${BASH_REMATCH[1]}"
-    fi ;;
-esac
+key='' filter=''
+[[ ${1-} = api ]] || reject "unrecorded command: $request"
+shift
+url='' status=''
+while (($#)); do
+  case "$1" in
+    --paginate) shift ;;
+    --method) [[ ${2-} = GET ]] || reject "not read-only: $request"; shift 2 ;;
+    --jq) [[ $# -ge 2 ]] || reject "no filter: $request"; filter=$2; shift 2 ;;
+    -f|-F)
+      [[ ${2-} = *=* ]] || reject "unrecorded field: $request"
+      if [[ $2 = status=* ]]; then status=${2#status=}; fi
+      shift 2 ;;
+    "repos/$GITHUB_REPOSITORY/"*) [[ -z $url ]] || reject "multiple endpoints: $request"; url=$1; shift ;;
+    *) reject "unrecorded argument: $request" ;;
+  esac
+done
+path=${url#"repos/$GITHUB_REPOSITORY/"}
+path=${path%%\?*}
+if [[ $path = actions/workflows/release.yaml/runs && -n $status ]]; then
+  key="releases:$status"
+elif [[ $path =~ ^actions/runs/([0-9]+)/attempts/([0-9]+)/jobs$ ]]; then
+  key="jobs:${BASH_REMATCH[1]}:${BASH_REMATCH[2]}"
+fi
 [[ -n $key ]] || reject "unrecorded endpoint: $request"
 body=$(jq -ce --arg key "$key" '.[$key]' "$GH_RECORDS") || reject "missing record $key: $request"
-if [[ -n $dir ]]; then
-  mkdir -p -- "$dir" && printf '%s\n' "$body" > "$dir/event-fields.json" || reject "cannot write $key: $request"
-else
-  jq -r "$filter" <<<"$body" || reject "invalid filter for $key: $request"
-fi
+jq -r "$filter" <<<"$body" || reject "invalid filter for $key: $request"
 printf '%s\n' "$key" >> "$GH_TRACE"
 `
 
@@ -114,7 +97,6 @@ func newGitReceipts(t *testing.T, w workflows) gitReceipts {
 		"PATH": bin + ":/usr/bin:/bin", "HOME": home, "LANG": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_ALLOW_PROTOCOL": "file",
 		"GITHUB_WORKSPACE": dir, "GITHUB_REPOSITORY": repository, "GITHUB_REPOSITORY_OWNER": "cybermonklabs",
 		"GITHUB_OUTPUT": filepath.Join(dir, "output"), "TMPDIR": dir, "GH_RECORDS": api, "GH_TRACE": trace,
-		"RELEASE_TREE_CHECK_GH": gh,
 	}}
 	r.git(t, "init", "-q", "-b", "main")
 	r.git(t, "config", "user.name", "Release replay")
@@ -251,76 +233,11 @@ func (r gitReceipts) latest(t *testing.T, commit, current string) promotion {
 }
 
 type gateEvidence struct {
-	untestedTip, failedBypass, foreignBypass bool
-	nativeSuite                              string
-	finished, marker, bypassInputs           object
+	finished, marker object
 }
 
-func checkRow(suite int64, conclusion string) object {
-	return object{"name": "ci-ok", "conclusion": conclusion, "check_suite": object{"id": suite}}
-}
-
-func (r gitReceipts) records(t *testing.T, commit string, evidence gateEvidence) object {
-	t.Helper()
-	rows := map[string][]object{"merge_group": {}, "push": {}, "workflow_dispatch": {}}
-	checks := map[string][]object{}
-	staged, landed := stage, r.newest
-	if evidence.untestedTip {
-		staged, landed = abortedStage, r.divergent
-	}
-	addTree := func(source recordedRun, treeCommit string, suite int64, verdict string) object {
-		row := source.payload()
-		row["head_commit"] = object{"tree_id": r.git(t, "rev-parse", treeCommit+"^{tree}")}
-		row["check_suite_id"], row["run_attempt"] = suite, 1
-		rows[source.event] = append(rows[source.event], row)
-		checks[source.sha] = append(checks[source.sha], checkRow(suite, verdict))
-		return row
-	}
-	bypassVerdict := "success"
-	if evidence.failedBypass {
-		bypassVerdict = "failure"
-	}
-	bypass := addTree(bypassCI.at(r.older), r.older, 1001, bypassVerdict)
-	addTree(staged, landed, 1002, "success")
-	inputs := evidence.bypassInputs
-	if inputs == nil {
-		inputs = object{}
-	}
-	records := object{fmt.Sprintf("fields:%d", bypassCI.id): object{"inputs": inputs}}
-	if evidence.nativeSuite != "" {
-		row := nativeCI.at(r.newest).payload()
-		row["check_suite_id"], row["run_attempt"] = nativeCISuite, 1
-		rows["merge_group"] = append(rows["merge_group"], row)
-		checks[r.newest] = []object{checkRow(nativeCISuite, evidence.nativeSuite), checkRow(nativeCISuite+1, "success")}
-	}
-	if evidence.foreignBypass {
-		other := maps.Clone(bypass)
-		other["id"], other["check_suite_id"] = 9001, 1003
-		rows["workflow_dispatch"] = append(rows["workflow_dispatch"], other)
-		checks[r.older] = append(checks[r.older], checkRow(1003, "success"))
-		records["fields:9001"] = object{"inputs": object{}}
-	}
-	for _, sha := range []string{commit, r.newest} {
-		if _, ok := checks[sha]; !ok {
-			checks[sha] = []object{}
-		}
-	}
-	for event, runs := range rows {
-		records["ci:"+event] = object{"workflow_runs": runs}
-	}
-	for sha, runs := range checks {
-		records["checks:"+sha] = object{"check_runs": runs}
-	}
-	for _, source := range []recordedRun{bypassCI, bypassCancelled} {
-		run := source.at(r.older).payload()
-		run["status"], run["run_attempt"] = "completed", 1
-		run["repository"], run["actor"] = object{"full_name": repository}, object{"login": "github-actions[bot]"}
-		run["check_suite_id"] = 1001
-		if source.id == bypassCancelled.id {
-			run["check_suite_id"] = 1004
-		}
-		records[fmt.Sprintf("run:%d", source.id)] = run
-	}
+func releaseRecords(evidence gateEvidence) object {
+	records := object{}
 	finished := []object{}
 	if evidence.finished != nil {
 		finished = append(finished, evidence.finished)
@@ -346,10 +263,7 @@ func (r gitReceipts) trace(t *testing.T) []string {
 
 func (r gitReceipts) preflight(t *testing.T, commit string, root object, evidence gateEvidence) *decision {
 	t.Helper()
-	if root == nil {
-		_, root = r.w.productionSlot(t, finalDispatch.at(commit), nil, nil)
-	}
-	data, err := json.Marshal(r.records(t, commit, evidence))
+	data, err := json.Marshal(releaseRecords(evidence))
 	must(t, err)
 	must(t, os.WriteFile(r.env["GH_RECORDS"], data, 0o600))
 	must(t, os.WriteFile(r.env["GH_TRACE"], nil, 0o600))
@@ -362,21 +276,19 @@ func (r gitReceipts) preflight(t *testing.T, commit string, root object, evidenc
 		}
 	}()
 	github := root["github"].(object)
-	bound := map[string]string{"GITHUB_REF": expressionText(github["ref"]), "GITHUB_ACTOR": expressionText(github["actor"]),
-		"GITHUB_EVENT_NAME": expressionText(github["event_name"]), "GITHUB_RUN_ID": expressionText(github["run_id"])}
-	doc := r.w.docs[treeGateFile]
+	bound := map[string]string{"GITHUB_REF": expressionText(github["ref"]), "GITHUB_RUN_ID": expressionText(github["run_id"])}
+	doc := r.w.docs[intakeFile]
 	job := jobNamed(t, doc, "check")
-	_, caller := oneCall(t, r.w.docs[packagesFile], treeGateFile)
+	_, caller := oneCall(t, r.w.docs[packagesFile], intakeFile)
 	inputs := workflowInputs(t, doc.On["workflow_call"].Inputs, caller.With, root)
 	steps := object{}
 	ctx := with(with(root, "inputs", inputs), "steps", steps)
 	if !jobEnabled(t, caller, root) || !jobEnabled(t, job, ctx) {
 		return &decision{status: "skipped"}
 	}
-	observed := map[string]object{}
 	for _, step := range job.Steps {
-		if step.Run == "" && !strings.HasPrefix(step.Uses, "actions/checkout@") {
-			t.Fatalf("unmodelled gate action %q", step.Uses)
+		if step.Run == "" {
+			t.Fatalf("unmodelled intake action %q", step.Uses)
 		}
 		status, out := 0, object{}
 		if condition(t, step.If, evaluator{context: ctx}) && step.Run != "" {
@@ -384,10 +296,9 @@ func (r gitReceipts) preflight(t *testing.T, commit string, root object, evidenc
 		}
 		if step.ID != "" {
 			steps[step.ID] = object{"outputs": out}
-			observed[step.ID] = out
 		}
 		if status != 0 {
-			return &decision{status: "failure", steps: observed}
+			return &decision{status: "failure"}
 		}
 	}
 	jobOutputs := object{}
@@ -399,5 +310,5 @@ func (r gitReceipts) preflight(t *testing.T, commit string, root object, evidenc
 	for key, value := range doc.On["workflow_call"].Outputs {
 		outputs[key] = interpolate(t, value.Value, e)
 	}
-	return &decision{status: "success", outputs: outputs, steps: observed}
+	return &decision{status: "success", outputs: outputs}
 }

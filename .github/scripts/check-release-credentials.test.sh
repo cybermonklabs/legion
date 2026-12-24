@@ -339,13 +339,13 @@ jobs:
       DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
 YAML
   cat > "$dir/release-tree-tested.yaml" <<'YAML'
-name: Release tree check
+name: Release source
 on: workflow_call
 permissions: {}
 jobs:
   check:
     if: inputs.relevant
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       actions: read
@@ -354,13 +354,10 @@ jobs:
     cache-mode: none
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: .github
-          persist-credentials: false
-      - id: check
-        run: .github/scripts/release-tree-check.sh >> "$GITHUB_OUTPUT"
+      - id: coverage
+        env:
+          RELEASE_SHA: ${{ github.sha }}
+        run: printf 'release_sha=%s\n' "$RELEASE_SHA" >> "$GITHUB_OUTPUT"
 YAML
   cat > "$dir/release-envoy-listener.yaml" <<'YAML'
 name: Release Envoy Listener
@@ -1092,12 +1089,12 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "refuses cache access in the intake" "$(contains "$out" 'production intake must be read-only without an Environment, secrets, or cache access')"
 
-echo "case: run the CI completion head's code in the intake"
-root=$(fixture intake-head)
-mutate "$root/$TREE" 'ref: ${{ github.sha }}' 'ref: ${{ github.event.workflow_run.head_sha }}'
+echo "case: check out code in the production intake"
+root=$(fixture intake-checkout)
+mutate "$root/$TREE" '      - id: coverage' $'      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n      - id: coverage'
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
-check "refuses a triggering-head checkout" "$(contains "$out" 'production intake checkout must pin the receiving run source')"
+check "refuses an intake checkout" "$(contains "$out" 'production intake must not run actions or check out code')"
 
 echo "case: no release_publish"
 root=$(fixture no-release-publish)
