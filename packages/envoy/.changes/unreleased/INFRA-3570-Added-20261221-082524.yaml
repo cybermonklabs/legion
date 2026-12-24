@@ -2,7 +2,7 @@ kind: Added
 body: |-
   Dispatch preserves task needs that name another issue's task, such as
   `dispatch://ACME-2/artifact/plan-md#b-build`. Block schema 21 stages the
-  structured writer until schema 22; saving a need does not run the plan.
+  structured writer until schema 24, provisionally; saving a need does not run the plan.
 time: 2026-12-21T08:25:24Z
 custom:
   Issue: INFRA-3570

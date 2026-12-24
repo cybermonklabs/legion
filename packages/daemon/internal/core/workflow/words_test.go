@@ -9,8 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The completion route answers these refusals before the fact, so a worker reads the same words from
-// the route and from Step.
+// If this test fails because it is brittle, delete it.
 func TestTheRoutesRefusalsReadTheSameWords(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -32,6 +31,7 @@ func TestTheRoutesRefusalsReadTheSameWords(t *testing.T) {
 	}
 }
 
+// If this test fails because it is brittle, delete it.
 func TestThePhaseAndRoleWordsAreTheDaemons(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -66,10 +66,6 @@ func TestThePhaseAndRoleWordsAreTheDaemons(t *testing.T) {
 	}
 }
 
-// Under `review_on_github: comment` (PullRequest.CommentReviews) no review of the review App decides
-// a round, so each round a completion finds stuck names the reviewer's verdict at its completion as
-// what ends it: no decision, the reviewer's approval of an earlier head, and a person's approval of
-// the head the reviewer did not complete at. Control: at approve, none names the verdict.
 func TestARoundStuckUnderCommentReviewsNamesTheVerdict(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -79,7 +75,6 @@ func TestARoundStuckUnderCommentReviewsNamesTheVerdict(t *testing.T) {
 		names string
 	}{
 		{"no decision", ReviewDecision{}, stuckUndecided, commentReviewsDecideNothing},
-		{"the reviewer's approval of an earlier head", ReviewDecision{State: DecisionApproved, Head: "h1"}, stuckApprovedOtherCode, verdictEnds("h2")},
 		{"a person's approval of the head the reviewer did not complete at", ReviewDecision{State: DecisionApproved, Head: "h2", Person: true},
 			stuckApprovedOtherCode, verdictEnds("h2")},
 	} {

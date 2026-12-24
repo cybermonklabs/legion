@@ -27,7 +27,7 @@ const ResolveSessionTitlesQuery = `select session_id, title from session_titles 
 // Every write stamps a model.Actor (including its ActorOrigin.SessionTitle) as JSONB onto the row
 // it wrote and onto the matching events row, and the trigger on events (migration
 // 20261117100015) records the title of each such event in session_titles, in the event's own
-// transaction, with the boot's fill (store.FillSessionTitles) covering the events stored before
+// transaction, with the release fill (store.FillSessionTitles) covering the events stored before
 // it; this reads that table by primary key. The name is the newest title the session stamped,
 // not the title on its newest event: a later write carrying none -- a delivery reply stamps no
 // origin at all (postDeliveryReply) -- does not take the name away (INFRA-1368). It is durable --
@@ -40,8 +40,6 @@ func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []str
 	if len(sessionIDs) == 0 {
 		return titles, nil
 	}
-	// One statement for every id of the read, over the primary key, rather than one query per id:
-	// a Delivery timeline page can name hundreds of distinct sessions across its window.
 	rows, err := q.Query(ctx, ResolveSessionTitlesQuery, sessionIDs)
 	if err != nil {
 		return nil, err

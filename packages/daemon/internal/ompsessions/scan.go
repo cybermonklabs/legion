@@ -11,36 +11,20 @@ import (
 	"os"
 )
 
-// pi-envoy writes a roleClaimEntry for a successful claim unless the session is stopping or
-// the newest record on the branch already matches the claim of the launch role. The entry data
-// is {role, session_id, client_instance_id} (packages/pi-envoy/extensions/envoy.ts:3674-3692).
-// This reader uses only role.
 const roleClaimEntry = "envoy-role-claim"
 
 const headBytes = 64 << 10
 
 type Description struct {
-	// Title and TitleSource are the title Oh My Pi shows (its title slot's, else the header's),
-	// empty when it has none.
-	Title       string
-	TitleSource string
-	// ID, Timestamp and Cwd come from the session header.
-	ID        string
-	Timestamp string
-	Cwd       string
-	// ParentSession is the header's parentSession. The pinned Oh My Pi sets it when it creates a
-	// subagent transcript (task/executor.ts:4857-4866 and SessionManager.open). It also sets it
-	// when forking (SessionManager.fork and forkFrom), branching (createBranchedSession), or
-	// moving to a sibling (session-manager.ts:3892-3905). This field alone does not identify a subagent.
+	Title         string
+	TitleSource   string
+	ID            string
+	Timestamp     string
+	Cwd           string
 	ParentSession string
-	// RoleClaim is the role token the session's last envoy-role-claim entry names, empty when it
-	// has none or that entry handed the role back.
-	RoleClaim string
+	RoleClaim     string
 }
 
-// Describe reads a session's content for its Description: the title slot and header from its first
-// records, and the role claim entries from every record. A line that is not JSON is skipped, as Oh
-// My Pi skips it.
 func Describe(content []byte) Description {
 	var d Description
 	_ = describe(&d, contentLines(content), false)
@@ -153,8 +137,6 @@ func describe(d *Description, read func() ([]byte, error), headOnly bool) error 
 			d.RoleClaim = *custom.Data.Role
 		}
 	}
-	// The title slot, when the file has one, is the title: an empty one clears the header's
-	// (session-loader.ts applyTitleSlot).
 	if hasSlot {
 		d.Title, d.TitleSource = slotTitle, slotSource
 	} else {
@@ -163,11 +145,6 @@ func describe(d *Description, read func() ([]byte, error), headOnly bool) error 
 	return nil
 }
 
-// parseTitleSlot reads the fixed-width first line Oh My Pi keeps a session's title in, by its own
-// rule (session-title-slot.ts's parseTitleSlotObject, which its loader and its store both read the
-// line with): a JSON object whose type is "title", whose v is the number 1, whose title, updatedAt
-// and pad are strings, and whose source, where it has one, is "auto" or "user". Each key is read
-// as written, never folded to another case. It returns false for a line that is not a title slot.
 func parseTitleSlot(line []byte) (title, source string, ok bool) {
 	var slot map[string]json.RawMessage
 	if json.Unmarshal(line, &slot) != nil {
@@ -192,19 +169,12 @@ func parseTitleSlot(line []byte) (title, source string, ok bool) {
 	return title, source, true
 }
 
-// Listed is a session the table holds, as its row's path and title columns name it.
 type Listed struct {
-	Path string
-	// Title and TitleSource are the row's title and title_source, where Oh My Pi keeps a title it
-	// sets under SQL storage, each empty where NULL. Titled is false where title is NULL, as in a
-	// row Import wrote, whose title is in its content's head (DescribeHead).
+	Path               string
 	Title, TitleSource string
 	Titled             bool
 }
 
-// List lists every session the table holds, in path order, by its row's path, title and
-// title_source alone, in one statement that reads no content and no part, so it costs the table's
-// row count and not its sessions' size. A database without the session table holds no session.
 func List(ctx context.Context, conn *Conn) ([]Listed, error) {
 	var listed []Listed
 	err := inTransaction(ctx, conn, true, func(p pinned) error {
@@ -239,10 +209,6 @@ func List(ctx context.Context, conn *Conn) ([]Listed, error) {
 	return listed, nil
 }
 
-// DescribeHead reads the session the table holds at path for its title slot and header, as
-// DescribeFile reads a file's head: its first headBytes bytes, read as Read reads the whole of it
-// (readHead), and no role claim. ok is false when the table holds no row at path; a database
-// without the session tables holds none.
 func DescribeHead(ctx context.Context, conn *Conn, path string) (d Description, ok bool, err error) {
 	var head []byte
 	err = inTransaction(ctx, conn, true, func(p pinned) error {
@@ -266,12 +232,6 @@ func DescribeHead(ctx context.Context, conn *Conn, path string) (d Description, 
 	return d, ok, nil
 }
 
-// headerID is the session id the session header at the start of head names, by the rule Oh My
-// Pi's store keeps its id table by (sessionHeaderIdInPrefix, session-storage.ts): the first line,
-// or the line after it where the first is a title slot (parseTitleSlot), whole up to its newline,
-// parsed as JSON, an object whose type is "session" and whose id is a string. Each key is read as
-// written. ok is false where head holds no such line: no newline ends it, it is no JSON object, or
-// it is another record.
 func headerID(head []byte) (id string, ok bool) {
 	if first, rest, cut := bytes.Cut(head, []byte("\n")); cut {
 		if _, _, slot := parseTitleSlot(first); slot {
@@ -292,8 +252,6 @@ func headerID(head []byte) (id string, ok bool) {
 	return jsonString(header["id"])
 }
 
-// jsonString is the string raw holds where raw is a JSON string, and false for any other value,
-// null among them, or none.
 func jsonString(raw json.RawMessage) (string, bool) {
 	var s string
 	if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &s) != nil {

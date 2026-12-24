@@ -48,15 +48,12 @@ func botRun(id int64, conclusion, startedAt string) writerCheckRun {
 	return run
 }
 
-// commitOf is the recorded commit named sha on main.
 func commitOf(r *writerRecord, name string) *mainCommit {
 	return &r.Main[slices.IndexFunc(r.Main, func(c mainCommit) bool { return c.SHA == name })]
 }
 
 var pusher = &runActor{Login: "sjawhar", ID: 5074378}
 
-// insertBelow puts commit name, committed at committed, on main between above and above's first
-// parent, as an update of main of kind (pr_merge or push) at landed would.
 func insertBelow(r *writerRecord, above, name, committed, landed, kind string) {
 	i := slices.IndexFunc(r.Main, func(m mainCommit) bool { return m.SHA == above })
 	parent := r.Main[i].Parents[0]
@@ -71,7 +68,6 @@ func insertBelow(r *writerRecord, above, name, committed, landed, kind string) {
 	r.Activity = slices.Insert(r.Activity, j+1, mainUpdate{Before: parent, After: name, Timestamp: at(landed), Type: kind, Actor: actor})
 }
 
-// removeCommit takes commit name off main, as if its update of main had never happened.
 func removeCommit(r *writerRecord, name string) {
 	i := slices.IndexFunc(r.Main, func(m mainCommit) bool { return m.SHA == name })
 	parent := r.Main[i].Parents[0]
@@ -87,18 +83,14 @@ func withoutRun(id int64) func(writerCheckRun) bool {
 	return func(run writerCheckRun) bool { return run.ID == id }
 }
 
-// unconfirmed leaves the found-done row of #104 unsettled, as the journal holds it before the bot
-// confirms the merge.
 func unconfirmed(r *writerRecord) {
 	r.Journal[1].Action, r.Journal[1].ConfirmedAt, r.Journal[1].Layers[0].Commit = "success_posted", nil, ""
 }
 
-// landAt moves the update of main that brought commit name to landed.
 func landAt(r *writerRecord, name, landed string) {
 	r.Activity[slices.IndexFunc(r.Activity, func(a mainUpdate) bool { return a.After == name })].Timestamp = at(landed)
 }
 
-// mergingAtDayEnd adds #108's unit, written before midnight and confirmed after it.
 func mergingAtDayEnd(r *writerRecord) {
 	insertBelow(r, sha("c107"), sha("c108"), "2026-12-23T00:00:01Z", "2026-12-23T00:00:01Z", "pr_merge")
 	r.Journal = append(r.Journal, writerJournalRow{
@@ -110,8 +102,6 @@ func mergingAtDayEnd(r *writerRecord) {
 	r.Checks[sha("a108")] = []writerCheckRun{botRun(9110, "success", "2026-12-22T23:59:59Z")}
 }
 
-// failurePostedAtDayEnd moves #105's refused unit to just before midnight, with its refusal and
-// failure post after it.
 func failurePostedAtDayEnd(r *writerRecord) {
 	j := &r.Journal[2]
 	j.IntendedAt, j.PostedAt = at("2026-12-22T23:59:58.3Z"), atp("2026-12-22T23:59:59Z")
@@ -122,13 +112,10 @@ func failurePostedAtDayEnd(r *writerRecord) {
 	}
 }
 
-// untimed clears the refusal and failure-post times of #105's row, as a release before them wrote it.
 func untimed(r *writerRecord) {
 	r.Journal[2].RefusedAt, r.Journal[2].FailurePostedAt = nil, nil
 }
 
-// outsideLanding makes #105 merge as c1b0 after GitHub refused the bot's merge call, and the bot
-// refuse that merge as outside its landing and post failure.
 func outsideLanding(r *writerRecord) {
 	insertBelow(r, sha("c107"), sha("c1b0"), "2026-12-22T04:00:05Z", "2026-12-22T04:00:05Z", "pr_merge")
 	j := &r.Journal[2]
@@ -139,8 +126,6 @@ func outsideLanding(r *writerRecord) {
 	r.Merges[sha("c1b0")] = []writerPull{mergedPull(105, sha("a105"), sha("c1b0"), "2026-12-22T04:00:05Z", botActor())}
 }
 
-// stackFailed makes row k a stack whose merge GitHub failed at refused, with its failure posted a
-// second later.
 func stackFailed(r *writerRecord, k int, top int, refused string) {
 	j := &r.Journal[k]
 	j.Action, j.ConfirmedAt = "failure_posted", nil
@@ -148,8 +133,6 @@ func stackFailed(r *writerRecord, k int, top int, refused string) {
 	j.RefusedAt, j.FailurePostedAt = atp(refused), new(at(refused).Add(time.Second))
 }
 
-// stackPartial makes the stack #102+#103 one whose merge GitHub failed after #102 merged: the row
-// carries #102's commit, #103 stays open with failure posted, and #104 merges on #102.
 func stackPartial(r *writerRecord) {
 	stackFailed(r, 0, 103, "2026-12-22T02:00:11Z")
 	r.Journal[0].Layers[1].Commit = ""
@@ -161,7 +144,6 @@ func stackPartial(r *writerRecord) {
 	r.OpenPulls = append(r.OpenPulls, open)
 }
 
-// runWriter replays r.
 func runWriter(t *testing.T, r writerRecord) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(r)
@@ -193,15 +175,11 @@ func TestWriterFromFile(t *testing.T) {
 			insertBelow(r, sha("c107"), sha("c1b0"), "2026-12-22T06:00:00Z", "2026-12-22T06:00:00Z", "pr_merge")
 			r.Merges[sha("c1b0")] = []writerPull{mergedPull(110, sha("a110"), sha("c1b0"), "2026-12-22T06:00:00Z", botActor())}
 		}, 1, "commit " + sha("c1b0") + " on main (#110, merged by legion-implementer[bot] at 2026-12-22T06:00:00Z) has no journal row"},
-		// A write that is no pull request's merge, committed before the day, under the day's first
-		// bot merge: it lands on the day and does not end the walk.
 		{"direct-push-below-merge", "day-pass", func(r *writerRecord) {
 			insertBelow(r, sha("c102"), sha("d0d1"), "2026-12-21T23:50:00Z", "2026-12-22T01:59:00Z", "push")
 			r.Merges[sha("d0d1")] = []writerPull{}
 			r.Journal[0].MainBefore = sha("d0d1")
 		}, 1, "commit " + sha("d0d1") + " on main (no pull request's merge, pushed by sjawhar at 2026-12-22T01:59:00Z) has no journal row"},
-		// The merge queue committed a group before main moved to it: a commit committed before the
-		// day lands on it, and so does each commit below it.
 		{"committed-before-day-landed-on-day", "day-pass", func(r *writerRecord) {
 			commitOf(r, sha("c102")).CommittedAt = at("2026-12-21T23:59:00Z")
 		}, 0, "main: 3 commits on 2026-12-22"},
@@ -214,10 +192,7 @@ func TestWriterFromFile(t *testing.T) {
 		{"success-before-read", "day-pass", func(r *writerRecord) { r.Checks[sha("a104")][0].StartedAt = at("2026-12-22T02:59:00Z") }, 1, "#104's merge-bot success (check run 9104) was posted at 2026-12-22T02:59:00Z, before its row read main at 2026-12-22T03:00:00.4Z"},
 		{"read-main-not-held", "day-pass", func(r *writerRecord) { r.Journal[1].MainBefore = sha("c102") }, 1, "the row of #104 read main at " + sha("c102") + ", which main no longer held: " + sha("c103") + " replaced it at 2026-12-22T02:00:06Z"},
 		{"read-main-off-main", "day-pass", func(r *writerRecord) { r.Journal[1].MainBefore = sha("a104") }, 1, "the row of #104 read main at " + sha("a104") + ", a commit not on main's first-parent history"},
-		// The bot's row names the commit main held when the row was written; no caller rewrites it
-		// with a later read.
 		{"read-main-rewritten", "day-pass", func(r *writerRecord) { r.Journal[1].IntendedAt = at("2026-12-22T02:00:05.5Z") }, 1, "the row of #104 read main at " + sha("c103") + ", which reached main only at 2026-12-22T02:00:06Z, after the row's write at 2026-12-22T02:00:05.5Z"},
-		// A success posted before main held the row's main_before, on which the pull request merged.
 		{"stale-success-rewritten", "day-pass", func(r *writerRecord) {
 			j := &r.Journal[1]
 			j.IntendedAt, j.PostedAt, j.ConfirmedAt = at("2026-12-22T02:00:05.5Z"), atp("2026-12-22T02:00:08.3Z"), atp("2026-12-22T02:00:09Z")
@@ -227,8 +202,6 @@ func TestWriterFromFile(t *testing.T) {
 			r.Checks[sha("a104")][0].StartedAt = at("2026-12-22T02:00:05Z")
 			r.Checks[sha("a104")] = append(r.Checks[sha("a104")], botRun(9204, "success", "2026-12-22T02:00:08Z"))
 		}, 1, "the row of #104 read main at " + sha("c103") + ", which reached main only at 2026-12-22T02:00:06Z, after the row's write at 2026-12-22T02:00:05.5Z"},
-		// A commit reaches main when the update of main that brought it happens, whatever its
-		// committer date and its merged_at.
 		{"read-main-landed-after-write", "day-pass", func(r *writerRecord) { landAt(r, sha("c103"), "2026-12-22T03:00:01Z") }, 1, "the row of #104 read main at " + sha("c103") + ", which reached main only at 2026-12-22T03:00:01Z, after the row's write at 2026-12-22T03:00:00.4Z"},
 		{"tip-not-on-github-main", "day-pass", func(r *writerRecord) { r.GitHubMain, r.TipCompare = sha("c1b0"), "diverged" }, 3, "origin/main's tip " + sha("c107") + " is not on GitHub's main " + sha("c1b0") + ": GitHub compares them as diverged"},
 		{"tip-behind-github-main", "day-pass", func(r *writerRecord) { r.GitHubMain, r.TipCompare = sha("c1b0"), "ahead" }, 0, ""},
@@ -268,7 +241,6 @@ func TestWriterFromFile(t *testing.T) {
 			j := &r.Journal[2]
 			j.Action, j.RefusedKind, j.RefusedReason, j.RefusedAt, j.FailurePostedAt = "success_posted", "", "", nil, nil
 		}, 3, "the journal has not settled the bot's merge of #105 at " + sha("a105") + ", on which merge-bot success (check run 9105) stands at the day's end"},
-		// The bot refused #105 and posted its failure after midnight: it was landing #105 then.
 		{"failure-posted-after-day-end", "day-pass", failurePostedAtDayEnd, 0, ""},
 		{"merge-unconfirmed", "day-pass", unconfirmed, 3, "commit " + sha("c104") + " on main is the merge of #104 at " + sha("a104") + ", whose journal row the bot has not confirmed"},
 		{"merge-unconfirmed-other-actor", "day-pass", func(r *writerRecord) {
@@ -320,8 +292,6 @@ func TestWriterFromFile(t *testing.T) {
 			r.Checks[sha("a105")] = slices.DeleteFunc(r.Checks[sha("a105")], withoutRun(9106))
 			r.Journal[2].Action, r.Journal[2].FailurePostedAt = "success_posted", nil
 		}, 3, "the journal has not settled the bot's merge of #105 at " + sha("a105")},
-		// The bot refused #105 at 04:00 and its failure post went out only after midnight: its
-		// success stood at the day's end on a head the bot had stopped merging.
 		{"refused-before-day-end-failure-after", "day-pass", func(r *writerRecord) {
 			r.Journal[2].FailurePostedAt = atp("2026-12-23T00:00:03.2Z")
 			for i := range r.Checks[sha("a105")] {
@@ -330,12 +300,10 @@ func TestWriterFromFile(t *testing.T) {
 				}
 			}
 		}, 1, "a merge-bot success from App 5341240 (check run 9105, posted 2026-12-22T04:00:00Z) stands at the day's end on #105's head " + sha("a105") + ", which the bot is not merging: it gave up the merge at 2026-12-22T04:00:01.4Z"},
-		// A row a release before the journal's times wrote.
 		{"failure-posted-after-day-end-untimed", "day-pass", func(r *writerRecord) {
 			failurePostedAtDayEnd(r)
 			untimed(r)
 		}, 3, "the journal does not show when the bot gave up #105 at " + sha("a105") + ", whose merge-bot success (check run 9105) stood at the day's end"},
-		// The kind decides a refusal, not its words.
 		{"merged-outside-kind-only", "day-pass", func(r *writerRecord) {
 			outsideLanding(r)
 			r.Journal[2].RefusedReason = "every layer merged, at another head"
@@ -344,12 +312,8 @@ func TestWriterFromFile(t *testing.T) {
 			outsideLanding(r)
 			r.Journal[2].RefusedKind = mergebot.RefusedByGitHub
 		}, 0, ""},
-		// A refusal an older release recorded holds no kind, and its words decide nothing.
 		{"refusal-without-kind", "day-pass", func(r *writerRecord) { r.Journal[2].RefusedKind = "" }, 3, "the journal row of #105 records a refusal with no kind: Pull Request is not mergeable"},
 		{"refusal-kind-unknown", "day-pass", func(r *writerRecord) { r.Journal[2].RefusedKind = "lost_race" }, 3, `the journal row of #105 records refusal kind "lost_race", which this check does not know`},
-		// The bot stopped with the stack #102+#103 written and unsettled; GitHub merged it on the next
-		// day. The route lists the row on that day, since it was unsettled at the day's start, and the
-		// day reads the commits as the row's, not as commits with no journal row.
 		{"stack-pending-from-day-before", "day-pass", func(r *writerRecord) {
 			j := &r.Journal[0]
 			j.Action, j.ConfirmedAt = "success_posted", nil
@@ -357,7 +321,6 @@ func TestWriterFromFile(t *testing.T) {
 			j.Layers[0].Commit, j.Layers[1].Commit = "", ""
 			r.Journal[1].MainBefore = sha("c103")
 		}, 3, "commit " + sha("c102") + " on main is the merge of #102 at " + sha("a102") + ", whose journal row the bot has not confirmed"},
-		// A stack whose merge GitHub failed after its lowest layer merged: that layer is the bot's merge.
 		{"stack-partial-lower-layer", "day-pass", stackPartial, 0, ""},
 		{"stack-partial-other-parent", "day-pass", func(r *writerRecord) {
 			stackPartial(r)
@@ -368,23 +331,18 @@ func TestWriterFromFile(t *testing.T) {
 			stackFailed(r, 0, 103, "2026-12-22T02:00:11Z")
 			r.Journal[0].Layers[0].Commit = ""
 		}, 1, "the row of #102+#103 holds #103's squash commit " + sha("c103") + ", but #102, a layer below it, did not merge"},
-		// The bot never posts failure on a merged head: a layer of its merged run that merged after
-		// midnight was in flight then.
 		{"stack-merged-at-day-end", "day-pass", func(r *writerRecord) {
 			mergingAtDayEnd(r)
 			stackFailed(r, 3, 109, "2026-12-23T00:00:30Z")
 			r.Journal[3].Layers = append(r.Journal[3].Layers, mergebot.MergeLayer{Number: 109, Head: sha("a109")})
 			r.Checks[sha("a109")] = []writerCheckRun{botRun(9111, "success", "2026-12-22T23:59:59Z"), botRun(9112, "failure", "2026-12-22T23:59:59Z")}
 		}, 0, ""},
-		// The route lists a row on the day its layer landed, though the bot wrote it the day before.
 		{"stack-row-from-day-before", "day-pass", func(r *writerRecord) {
 			stackPartial(r)
 			j := &r.Journal[0]
 			j.IntendedAt, j.PostedAt = at("2026-12-21T23:59:00Z"), atp("2026-12-21T23:59:01Z")
 			j.Layers[0].LandedAt = at("2026-12-22T02:00:05Z")
 		}, 0, ""},
-		// A commit that is no pull request's merge lands when it was pushed: one pushed after
-		// midnight belongs to the next day, one pushed between two of the day's merges to the day.
 		{"push-after-day-end", "day-pass", func(r *writerRecord) {
 			r.Main = slices.Insert(r.Main, 0, mainCommit{SHA: sha("d0d2"), Parents: []string{sha("c107")}, CommittedAt: at("2026-12-23T00:08:00Z")})
 			r.Activity = slices.Insert(r.Activity, 0, mainUpdate{Before: sha("c107"), After: sha("d0d2"), Timestamp: at("2026-12-23T00:08:00Z"), Type: "push", Actor: pusher})
@@ -394,8 +352,6 @@ func TestWriterFromFile(t *testing.T) {
 			insertBelow(r, sha("c104"), sha("d0d3"), "2026-12-22T02:30:00Z", "2026-12-22T02:30:00Z", "push")
 			r.Merges[sha("d0d3")] = []writerPull{}
 		}, 1, "commit " + sha("d0d3") + " on main (no pull request's merge, pushed by sjawhar at 2026-12-22T02:30:00Z) has no journal row"},
-		// A squash commit merged into another branch before, then pushed onto main on the day,
-		// lands with the push, not with its old merge.
 		{"old-squash-pushed", "day-pass", func(r *writerRecord) {
 			insertBelow(r, sha("c102"), sha("e150"), "2026-12-20T12:00:00Z", "2026-12-22T01:00:00Z", "push")
 			r.Merges[sha("e150")] = []writerPull{mergedPull(150, sha("a150"), sha("e150"), "2026-12-20T12:00:00Z", pusher)}
@@ -405,8 +361,6 @@ func TestWriterFromFile(t *testing.T) {
 		{"activity-gap", "day-pass", func(r *writerRecord) {
 			r.Activity = slices.DeleteFunc(r.Activity, func(a mainUpdate) bool { return a.After == sha("c103") })
 		}, 3, "no update of main in its activity log brought " + sha("c103")},
-		// A force push put z001 and z002 on main in place of c104: the update that brought z002
-		// brought z001 too.
 		{"force-push", "day-pass", func(r *writerRecord) {
 			i := slices.IndexFunc(r.Main, func(m mainCommit) bool { return m.SHA == sha("c104") })
 			r.Main = slices.Replace(r.Main, i, i+1,
@@ -419,8 +373,6 @@ func TestWriterFromFile(t *testing.T) {
 			r.Merges[sha("z001")], r.Merges[sha("z002")] = []writerPull{}, []writerPull{}
 			r.ForceBases = map[string]string{sha("c104") + "..." + sha("z002"): sha("c103")}
 		}, 1, "commit " + sha("z001") + " on main (no pull request's merge, pushed by sjawhar at 2026-12-22T05:00:02Z) has no journal row"},
-		// sjawhar pushed e0f1 on the day; just after midnight main took d0ad on it, was forced back to
-		// e0f1, and took c107: the rewind brought nothing, and the push still dates e0f1.
 		{"rewind-after-outside-push", "day-pass", func(r *writerRecord) {
 			insertBelow(r, sha("c107"), sha("e0f1"), "2026-12-22T06:00:00Z", "2026-12-22T06:00:00Z", "push")
 			r.Merges[sha("e0f1")] = []writerPull{}
@@ -430,8 +382,6 @@ func TestWriterFromFile(t *testing.T) {
 				mainUpdate{ID: 505, Before: sha("e0f1"), After: sha("d0ad"), Timestamp: at("2026-12-23T00:01:00Z"), Type: "pr_merge", Actor: botActor()})
 			r.ForceBases = map[string]string{sha("d0ad") + "..." + sha("e0f1"): sha("e0f1")}
 		}, 1, "commit " + sha("e0f1") + " on main (no pull request's merge, pushed by sjawhar at 2026-12-22T06:00:00Z) has no journal row"},
-		// The log lost the push of e0f1, and a force push put c107 on it: the force push brought only
-		// c107, and nothing dates e0f1.
 		{"force-push-over-log-gap", "day-pass", func(r *writerRecord) {
 			insertBelow(r, sha("c107"), sha("e0f1"), "2026-12-22T06:00:00Z", "2026-12-22T06:00:00Z", "push")
 			r.Merges[sha("e0f1")] = []writerPull{}
@@ -440,7 +390,6 @@ func TestWriterFromFile(t *testing.T) {
 			r.Activity[j].Before, r.Activity[j].Type = sha("dead"), "force_push"
 			r.ForceBases = map[string]string{sha("dead") + "..." + sha("c107"): sha("e0f1")}
 		}, 3, "no update of main in its activity log brought " + sha("e0f1")},
-		// GitHub stamps merged_at up to a second after main moved: the update dates the commit.
 		{"merged-at-trails-update", "day-pass", func(r *writerRecord) {
 			r.Merges[sha("c103")][0].MergedAt = atp("2026-12-22T02:00:07Z")
 			r.Journal[1].IntendedAt = at("2026-12-22T02:00:06.6Z")

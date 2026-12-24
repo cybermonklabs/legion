@@ -8,8 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// X3: a boot step that takes the fact lock opens in the facts class, not in the boot class its
-// caller names.
 func TestTheBootTransactionThatTakesTheFactLockCountsAsFacts(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

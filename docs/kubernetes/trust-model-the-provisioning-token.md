@@ -77,8 +77,8 @@ and when the workspace's `.jj/repo` names any other directory, followed through 
 The worker image's jj is 0.46; on the tmux runtime, which runs the host's jj through the same code, the daemon refuses to start with a jj older than 0.38 (`resolveTools`, naming `LEGION_JJ_PATH`), since before 0.38 `.jj/repo/config.toml` is the repository's live configuration.
 
 The rules above concern the provisioning token alone.
-Since LEGION-631 each role holds its own App's tokens in the gh bundle its `LEGION_GH_OWNERS_DIR` names, which only its own namespaces bind ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)):
-an implement role (the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of the issue's plan of the type implementation) holds the implement App's tokens, and a review role (every other role, among them the architect, planner, tester, reviewer, each other role of `roles` and each role of the issue's plan of another type or of none) the review App's.
+Each role holds its own App's tokens in the gh bundle its `LEGION_GH_OWNERS_DIR` names, which only its own namespaces bind ([Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod)):
+the implementer, the merger and each role of the issue's plan of type `implementation` hold the implement App's tokens; the other roles hold the review App's.
 Every directory of the bundle holds a lease of its owner's installation at the role's own permissions, the implement App's write set or the review App's review set.
 It reaches every repository that installation holds.
 No directory holds a reading lease of another owner.

@@ -127,8 +127,9 @@ func TestAPlaceInTheWaitingLineCountsFromOneAndTheBlockersKeepTheDaemonsOrder(t 
 // no other project's, and whether a `phase` row older than the newest holds a value distinct from
 // the newest one's, a `null` counting as a value. Two equal rows in a row, which the intake never
 // writes, are no start: a probe that asked only whether an older row exists would call that one
-// seen. An issue whose newest phase is `null`, or that has no row, is not recorded, and an
-// admission block written `null` is none.
+// seen, and the phase stands since the first of the two, when Dispatch first saw its value
+// (legion_current.changed_at keeps it through the repeat). An issue whose newest phase is `null`,
+// or that has no row, is not recorded, and an admission block written `null` is none.
 func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToStart(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -216,7 +217,7 @@ func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToSt
 	}{
 		{"a phase that moved", "INFRA-2", PhaseImplementing, hour(2), true},
 		{"a phase that came back after a null", "INFRA-3", PhasePlanning, hour(3), true},
-		{"a phase written twice with one value", "INFRA-4", PhasePlanning, hour(2), false},
+		{"a phase written twice with one value", "INFRA-4", PhasePlanning, hour(1), false},
 	} {
 		got := read("INFRA", row.key)
 		if !got.Recorded || got.State.Phase != row.phase || !got.State.PhaseSince.Equal(row.since) || got.PhaseStartSeen != row.seen {

@@ -2,8 +2,6 @@ package plan
 
 import "slices"
 
-// Merging returns the sorted IDs of tasks whose work merges by itself: tasks whose block says
-// merges, and top-level tasks (PartOf == "") that no task needs regardless of what their block says.
 func Merging(tasks []Task) []string {
 	needed := neededIDs(tasks)
 	var merging []string

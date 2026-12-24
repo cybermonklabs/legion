@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { closeSync, createReadStream, fstatSync, openSync, readSync } from "node:fs";
 import { chmod, cp, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import type { SessionAnswer } from "@legion/contracts";
 import { roleTopic } from "@legion/contracts";
 import { SHELL_OUTPUT_MAX } from "@legion/contracts/agent-stream";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
@@ -39,7 +38,6 @@ import {
   withHostHistoryCounts,
 } from "./resume-host-contract";
 import { assertEffectsAfterAdmission, assertStoredCoverage } from "./resume-host-coverage";
-import { ITEM, LIST } from "./session-answers-requests";
 
 export const HOUR = 3_600_000;
 export const START = Date.parse("2026-12-01T00:00:00.000Z");
@@ -60,7 +58,6 @@ export const GATE_PATH = "/proof/hold-history";
 // Keep complete words and full rendered answer messages. This is deliberately not a short
 // stand-in for the former fixture's 2,000-character answer or 3,000-character ask.
 export const ANSWER_WORDS = [
-  LIST,
   "Keep the release on the tested revision. The session that resumes must recover the same current role, the same command receipts and the same answers that a complete transcript supplies. A transport acknowledgement is not an authorization to execute a command, and a newer record from an abandoned branch must not replace the role of the active branch.",
   "For the storage check, use only the disposable database made for this run. Read a transcript through the storage that owns it rather than through the filesystem. Keep the session header, the original request anchors and the exact words of every answer. Report the actual bytes returned by the backend, including the encoded reducer states and the entry identifier set.",
   "Do not rerun a person's shell command when its previous delivery already launched it. Restore the handled attempt before asking Dispatch to accept a fresh copy. If that answer needs entries before the compaction cut, wait for the actual read to finish before accepting, replying, showing a card or starting a model request. A receipt belonging to another addressed session grants no permission here.",
@@ -189,7 +186,6 @@ interface Sent {
 }
 export interface ProofServices {
   now: number;
-  items: SessionAnswer[];
   stream: string;
   gap: boolean;
   owed: boolean;
@@ -718,7 +714,6 @@ export async function startProof(options: {
   const traceLines = lineCounter(trace);
   const services: ProofServices = {
     now: START,
-    items: [],
     stream: "standin-stream",
     gap: false,
     owed: false,
@@ -906,14 +901,6 @@ export async function startProof(options: {
         if (image && route === "/api/v1/artifacts/resume-picture-id/versions/1") {
           return new Response(image, { headers: { "Content-Type": "image/png" } });
         }
-        const answerRoute = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(route);
-        if (answerRoute)
-          return Response.json({
-            session_id: decodeURIComponent(answerRoute[1]!),
-            since: new Date(services.now - 72 * HOUR).toISOString(),
-            total: services.items.length,
-            items: services.items,
-          });
         if (route === "/api/v1/asks/open")
           return Response.json({
             session_id: "",
@@ -1114,16 +1101,6 @@ export async function startProof(options: {
   return proof;
 }
 
-export function answerAt(proof: Proof, label: string) {
-  proof.services.items = [
-    {
-      ...ITEM,
-      id: label,
-      at: new Date(proof.now).toISOString(),
-      text: `${label}\n${ANSWER_WORDS}`,
-    },
-  ];
-}
 export async function life(
   proof: Proof,
   run: (rpc: Rpc) => Promise<void>,
@@ -1426,7 +1403,6 @@ export const PRODUCERS = {
   replay: ["envoy-replay-delivered", "envoy-replay-state"],
   consumer: ["envoy-consumer-state"],
   notice: ["envoy-replay-notice"],
-  answers: ["envoy-answers-sent"],
   phase: ["legion-phase-stall"],
   workspace: ["legion-workspace-recreated"],
   askReminder: ["dispatch-ask-reminder"],

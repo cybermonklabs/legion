@@ -18,6 +18,19 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+const tmuxPlaceWire = `{` +
+	`"socket":"/tmp/tmux-1000/default",` +
+	`"server_pid":"4242",` +
+	`"session_name":"legion",` +
+	`"window_id":"@7",` +
+	`"window_index":3,` +
+	`"window_name":"infra-883",` +
+	`"pane_id":"%12",` +
+	`"pane_index":1,` +
+	`"layout":"a1b2,180x44,0,0,7",` +
+	`"zoomed":true` +
+	`}`
+
 // The full agents list must keep listener fields and heartbeat ordering independently of the
 // states read's smaller, heartbeat-stable representation.
 func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
@@ -77,8 +90,6 @@ func TestTheAgentsListStillAnswersAsBefore(t *testing.T) {
 	}
 }
 
-// statesRig uses the stored roster rather than bypassing it. A listener change expires that
-// roster so the next read observes the change without waiting for routeRosterTTL.
 type statesRig struct {
 	handler  http.Handler
 	served   *server
@@ -105,8 +116,6 @@ func (rig *statesRig) read(t *testing.T, target, ifNoneMatch string) *httptest.R
 	return listRead(t, rig.handler, target, listReadOptions{etag: ifNoneMatch})
 }
 
-// statesSeen is the moment the states tests' sessions last registered, fixed, so two reads of the
-// listener's list find the same rows.
 const statesSeen = int64(1_764_972_000_000)
 
 const statesRole = "role-states-t"
@@ -140,8 +149,6 @@ func sessionSet(id, key string, value any) func([]map[string]any) []map[string]a
 	}
 }
 
-// statesAnswer is a list envelope as a client reads it: GET /api/v1/agents/states's answer, and
-// GET /api/v2/agents's.
 type statesAnswer struct {
 	Items  []map[string]any `json:"items"`
 	Total  int              `json:"total"`
@@ -244,9 +251,8 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 		target string
 		seed   func() []map[string]any
 		change func([]map[string]any) []map[string]any
-		// moves is whether the change reaches the answer; shows, where set, holds the new answer.
-		moves bool
-		shows func(*testing.T, statesAnswer)
+		moves  bool
+		shows  func(*testing.T, statesAnswer)
 	}{
 		{name: "a named session joins", target: named, seed: seeds(a),
 			change: sessionsWith(b()), moves: true, shows: lists("ses-named-a", "ses-named-b")},
@@ -332,7 +338,6 @@ func TestTheStatesReadChangesOnlyWithItsSessions(t *testing.T) {
 // the listener names none.
 func TestTheStatesReadOrdersBySessionID(t *testing.T) {
 	t.Parallel()
-	// Newest heartbeat first would answer ses-order-1, ses-order-3, ses-order-2.
 	one := statesSession("ses-order-1", statesSeen+300_000)
 	one["tmux_place"] = json.RawMessage(tmuxPlaceWire)
 	two := statesSession("ses-order-2", statesSeen+100_000, statesRole)

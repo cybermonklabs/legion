@@ -40,12 +40,6 @@ const controls = [
     test: "suppressing an old handled-attempt fence",
   },
   {
-    name: "four-answers",
-    file: "test/resume-host-negative-controls.test.ts",
-    marker: "CONTROL_FOUR_ANSWERS",
-    test: "four-answer truncation",
-  },
-  {
     name: "omission",
     file: "test/resume-real-host-omp.test.ts",
     marker: "normal startup must not complete older history",

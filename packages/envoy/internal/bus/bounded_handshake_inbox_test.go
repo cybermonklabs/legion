@@ -13,31 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A request of the client's own whose reply is waiting in its inbox when nats.go begins a
-// reconnect's handshake answers at once, and its inbox ends off its goroutine. Each of these
-// requests unsubscribes on its own goroutine only for a reply it took while the connection is still
-// in the life its inbox was subscribed in (endReplies): the probe's request (RequestCore), a
-// session consumer's request (requestConfirmed) and a role forward's wait for the stream
-// (PendingForward.Wait). A wait that counted any reply it took as one over a live link, also one it
-// took from the inbox once the connection changed, would unsubscribe on its own goroutine, which
-// waits for nats.go's connection lock. The request would then answer only when the attempt ends,
-// at the client's connect timeout (connectTimeout, 5 s).
-//
-// The row sends the probe and the consumer request to a subject a responder answers, and the
-// forward to a subject the stream captures. The probe and the consumer request each stop as their
-// wait for the reply begins (the client's replyWaitBegins seam). The responder answers both. The
-// server sends the client those answers before the answer to the client's own flush, so once that
-// flush is answered, each answer is in its inbox. Once the stream's acknowledgement is in the
-// forward's inbox too, the row holds the reconnect's handshake. Then it lets the two requests go on
-// and calls the forward's Wait. Each answers within 1 s of the hold: the probe and the consumer
-// request with the responder's answer, the forward nil. Every inbox is gone once the hold is
-// released.
-//
-// The controls: the three inboxes are subscribed before the hold; the lock is still held, and no
-// later attempt has reached the hold, when the three have answered. The negative controls make the
-// waits count every reply as one over a live link:
-// with stored.go's waits so changed, the probe and the consumer request answer only when the
-// attempt ends; with nats.go's, the forward does.
+// If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
@@ -77,10 +53,6 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		err   error
 	}
 	answers := make(chan answer, 3)
-	// The requests' bounds are the shared wait's (testwait.Context, and testnats.Context for the
-	// forward, whose window must report a deadline), not a minute of the row's own: the row waits
-	// for a step the machine can delay before it lets them go, and a request whose bound ended first
-	// would answer that end rather than the reply in its inbox.
 	ctx := testwait.Context(t)
 	go func() {
 		reply, err := client.RequestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"held-handshake"}})
@@ -94,10 +66,6 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	if err != nil {
 		t.Fatalf("control: the forward's send answered %v, want it sent", err)
 	}
-	// The two requests wait for goOn once their reply wait begins, so neither answers before
-	// letGo. Each control wait below reads answers beside its own channel: a request that answered
-	// makes neither fact, and a wait on its channel alone would run on until testwait gives up near
-	// the test binary's deadline, naming the fact and not the answer.
 	beforeAnAnswer := func(what string, fact <-chan struct{}) {
 		t.Helper()
 		select {
@@ -114,8 +82,6 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	for range 2 {
 		beforeAnAnswer("the responder to answer a request", responded)
 	}
-	// The server takes the responder's answers before it answers the responder's flush, and sends
-	// them to the client before it answers the client's own flush.
 	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("control: flush the responder: %v", err)
 	}

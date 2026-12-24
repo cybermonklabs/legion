@@ -38,8 +38,9 @@ const (
 
 // KeptToken is what a personal token's lookup answered (api's personalTokenActor), as a Cache
 // keeps it: the token's row, with Scopes already the ones its credential acts under (a read-only
-// token's without read), and whether the row was revoked or past its expires_at when the
-// database read it. A revoked or expired answer is kept too, since neither changes back.
+// token's without read), Projects the projects it lists (none for a read-only token), and whether
+// the row was revoked or past its expires_at when the database read it. A revoked or expired
+// answer is kept too, since neither changes back.
 //
 // ExpiresBy is the moment, on the cache's clock, when the time the database said was left to
 // ExpiresAt runs out, counted from the read's start (Read.After): an answer that reaches a caller
@@ -49,6 +50,7 @@ const (
 type KeptToken struct {
 	ID, Name, Owner string
 	Scopes          []string
+	Projects        []string
 	ReadOnly        bool
 	ExpiresAt       time.Time
 	ExpiresBy       time.Time
@@ -232,7 +234,8 @@ func (c *Cache) KeepRecorded(login string, read Read) {
 }
 
 // Token is the answer kept for the personal token whose SHA-256 is hash, and false when no entry
-// stands. The answer's Scopes are shared with the entry: a caller must not write to them.
+// stands. The answer's Scopes and Projects are shared with the entry: a caller must not write to
+// them.
 func (c *Cache) Token(hash [sha256.Size]byte) (KeptToken, bool) {
 	if c == nil {
 		return KeptToken{}, false
@@ -258,8 +261,9 @@ func (c *Cache) KeepToken(hash [sha256.Size]byte, token KeptToken, read Read, st
 // once for every caller that misses on the token while it runs (join), or the entry a read that
 // ended just before it kept. lookUp keeps its own answer from the Read it is handed (KeepToken);
 // its found is false for a token no table holds, of which it keeps nothing. The answer is every
-// joined caller's, and its Scopes are the entry's: a caller must not write to them. An answer that
-// refuses the token - not found, revoked or past its expiry - is handed on whatever its age.
+// joined caller's, and its Scopes and Projects are the entry's: a caller must not write to them.
+// An answer that refuses the token - not found, revoked or past its expiry - is handed on whatever
+// its age.
 func (c *Cache) JoinToken(ctx context.Context, hash [sha256.Size]byte,
 	lookUp func(context.Context, [sha256.Size]byte, Read) (KeptToken, bool, error),
 ) (KeptToken, bool, error) {
@@ -285,7 +289,8 @@ func tokenAdmits(answer any) bool {
 }
 
 // ForgetLogin drops login's entries, its cookie's and its record's, once a write that ends its
-// sign-in has committed: a sign-out, a sign-in Membership ends, a sign-in under another account.
+// sign-in has committed: a sign-out, a sign-in Membership ends, a sign-in under another account, a
+// retirement of a refresh token stored in plain text.
 func (c *Cache) ForgetLogin(login string) {
 	if c == nil {
 		return

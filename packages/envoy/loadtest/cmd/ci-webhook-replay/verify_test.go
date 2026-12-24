@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// verifyCase is the sent lines, copies, record and check runs of one judged run.
 type verifyCase struct {
 	sent   []sentLine
 	copies []copyLine
@@ -16,9 +15,6 @@ type verifyCase struct {
 	runs   map[int64]bool
 }
 
-// goodRun is a run in which every delivery has its one outcome: a check run applied with its run's
-// row, a workflow job acknowledged, a workflow run parked at its copy's place, and a push, which
-// no CI copy stands for, ignored.
 func goodRun() verifyCase {
 	at := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
 	const epoch = 1_766_088_000_000_000
@@ -28,26 +24,24 @@ func goodRun() verifyCase {
 			{GUID: "job-1", Event: "workflow_job", SHA256: "sum-job-1", Status: 202, Time: at},
 			{GUID: "wfr-1", Event: "workflow_run", SHA256: "sum-wfr-1", Status: 200, Time: at},
 			{GUID: "push-1", Event: "push", SHA256: "sum-push-1", Status: 202, Time: at},
+			{GUID: "st-1", Event: "status", SHA256: "sum-st-1", Status: 200, Time: at},
 		},
 		copies: []copyLine{
 			{GUID: "run-1", Kind: "check_run", SHA256: "sum-run-1", Epoch: epoch, Sequence: 10, RunID: 90_000_000_000},
 			{GUID: "job-1", Kind: "workflow_job", SHA256: "sum-job-1", Epoch: epoch, Sequence: 11},
 			{GUID: "wfr-1", Kind: "workflow_run", SHA256: "sum-wfr-1", Epoch: epoch, Sequence: 12},
+			{GUID: "st-1", Kind: "status", SHA256: "sum-st-1", Epoch: epoch, Sequence: 14},
 		},
 		facts: map[string]dbFacts{
 			"run-1": {Effects: map[string]int{"ci_check_run": 1}},
-			"job-1": {Effects: map[string]int{"ci_job_ack": 1}},
-			"wfr-1": {Parked: []parkedRow{{Kind: "workflow_run", Reason: "no_handler", Seq: 12, Epoch: epoch}}},
+			"job-1": {Effects: map[string]int{"ci_workflow_job": 1}},
+			"wfr-1": {Effects: map[string]int{"ci_workflow_run": 1}},
+			"st-1":  {Effects: map[string]int{"ci_status": 1}},
 		},
 		runs: map[int64]bool{90_000_000_000: true},
 	}
 }
 
-// Verify passes a run in which every CI delivery has its one copy and its one outcome, and a copy
-// delivered again at its sequence; and it names the delivery of each break: a missing, doubled,
-// mislabelled, invalid or altered copy, an answer that is not 2xx, a missing, doubled or wrong
-// claim, a delivery applied and parked, a parked row with another reason or place, a held claim,
-// a check run with no row, and a run in which nothing was sent or no copy was seen.
 func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 	if problems := judge(goodRun().sent, goodRun().copies, goodRun().facts, goodRun().runs); len(problems) != 0 {
 		t.Fatalf("the good run has mismatches: %v", problems)
@@ -73,17 +67,16 @@ func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 		{"an answer that is not 2xx", "job-1", func(c *verifyCase) { c.sent[1].Status = 503 }},
 		{"a request with no answer", "job-1", func(c *verifyCase) { c.sent[1].Status, c.sent[1].Error = 0, "connection refused" }},
 		{"no claim", "run-1", func(c *verifyCase) { delete(c.facts, "run-1") }},
-		{"a claim of another effect", "run-1", func(c *verifyCase) { c.facts["run-1"] = dbFacts{Effects: map[string]int{"ci_job_ack": 1}} }},
+		{"a claim of another effect", "run-1", func(c *verifyCase) { c.facts["run-1"] = dbFacts{Effects: map[string]int{"ci_workflow_job": 1}} }},
 		{"a second effect", "job-1", func(c *verifyCase) { c.facts["job-1"].Effects["ci_check_run"] = 1 }},
 		{"applied and parked", "run-1", func(c *verifyCase) {
 			c.facts["run-1"] = dbFacts{Effects: map[string]int{"ci_check_run": 1}, Parked: []parkedRow{{Kind: "check_run", Reason: "poison", Seq: 10}}}
 		}},
-		{"parked as poison", "wfr-1", func(c *verifyCase) { c.facts["wfr-1"].Parked[0].Reason = "poison" }},
-		{"parked at another sequence", "wfr-1", func(c *verifyCase) { c.facts["wfr-1"].Parked[0].Seq = 99 }},
-		{"parked twice", "wfr-1", func(c *verifyCase) {
-			f := c.facts["wfr-1"]
-			f.Parked = append(f.Parked, f.Parked[0])
-			c.facts["wfr-1"] = f
+		{"a workflow run parked, not applied", "wfr-1", func(c *verifyCase) {
+			c.facts["wfr-1"] = dbFacts{Parked: []parkedRow{{Kind: "workflow_run", Reason: "no_handler", Seq: 12}}}
+		}},
+		{"a status parked, not applied", "st-1", func(c *verifyCase) {
+			c.facts["st-1"] = dbFacts{Parked: []parkedRow{{Kind: "status", Reason: "no_handler", Seq: 14}}}
 		}},
 		{"a held claim", "job-1", func(c *verifyCase) {
 			f := c.facts["job-1"]
@@ -91,7 +84,7 @@ func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 			c.facts["job-1"] = f
 		}},
 		{"no check run row", "run-1", func(c *verifyCase) { c.runs = map[int64]bool{} }},
-		{"nothing sent", "UNKNOWN", func(c *verifyCase) { c.sent = c.sent[3:] }},
+		{"nothing sent", "UNKNOWN", func(c *verifyCase) { c.sent = c.sent[3:4] }},
 		{"no copy seen", "UNKNOWN", func(c *verifyCase) { c.copies = nil }},
 		{"one GUID sent twice", "run-1", func(c *verifyCase) { c.sent = append(c.sent, c.sent[0]) }},
 	} {
@@ -106,8 +99,6 @@ func TestVerifyPassesOnlyWhenEveryDeliveryHasItsOneOutcome(t *testing.T) {
 	}
 }
 
-// The signature control's run has one mismatch alone: the delivery the listener answered 401,
-// which has no copy and no row. load.sh's control reads exactly this.
 func TestTheSignatureControlIsItsRunsOnlyMismatch(t *testing.T) {
 	c := goodRun()
 	c.sent = append(c.sent, sentLine{GUID: "bad-1", Event: "check_run", SHA256: "sum-bad-1", Status: 401, BadSignature: true})
@@ -121,9 +112,6 @@ func TestTheSignatureControlIsItsRunsOnlyMismatch(t *testing.T) {
 	}
 }
 
-// A copy is the copy of one delivery only under notifications.github.<owner>.<repo>.ci.<event>.<token>,
-// from GitHub, on its own subject, with a source_event_id and the raw copy's dedupe key
-// github-ci.<GUID>; its GUID, payload hash and check run come from the envelope.
 func TestACopyIsTheCopyOfOneDelivery(t *testing.T) {
 	const subject = "notifications.github.o.r.ci.check_run.completed"
 	envelope := func(source, dedupe, topic string) []byte {

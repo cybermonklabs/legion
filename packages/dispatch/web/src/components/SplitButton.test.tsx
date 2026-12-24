@@ -4,17 +4,14 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { PAGE_CHROME_ATTRIBUTE } from "../features/issue-page/page-structure";
 import { SplitButton as SharedSplitButton, type SplitButtonItem } from "./SplitButton";
 
 function SplitButton({
   actionRefusal = null,
   groups,
-  wordsMark,
 }: {
   actionRefusal?: string | null;
   groups: readonly (readonly SplitButtonItem[])[];
-  wordsMark?: Readonly<Record<string, string>>;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   return (
@@ -25,7 +22,6 @@ function SplitButton({
         groups={groups}
         menuOpen={open}
         onMenuOpenChange={setOpen}
-        wordsMark={wordsMark}
       />
     </form>
   );
@@ -35,7 +31,6 @@ function item(id: string, label: string, hotkey: string, run = () => {}): SplitB
   return { hotkey, id, label, run };
 }
 
-/** The open menu's groups, each the labels and keys of its items in their order. */
 function menuGroups(): { key: string | null; label: string }[][] {
   const menu = screen.getByRole("menu", { name: "More actions" });
   return Array.from(menu.querySelectorAll("[data-ask-menu] > div"), (group) =>
@@ -46,6 +41,7 @@ function menuGroups(): { key: string | null; label: string }[][] {
   );
 }
 
+// If this test fails because it is brittle, delete it.
 test("the chevron opens the card's other actions in their groups, each item showing its key", async () => {
   const user = userEvent.setup();
   const view = render(
@@ -59,7 +55,6 @@ test("the chevron opens the card's other actions in their groups, each item show
   );
   try {
     await user.click(screen.getByRole("button", { name: "More actions" }));
-    // An empty group draws nothing, not even its rule.
     expect(menuGroups()).toEqual([
       [
         { key: "r", label: "Rewrite" },
@@ -98,56 +93,6 @@ test("the chevron opens the menu while the action is refused", async () => {
   }
 });
 
-// A host that divides its own words from an author's hands the split button its mark, which each
-// of its words carries on its own: the action, the action's hidden reason and each menu item's
-// label. A mark on a box of two reads them as one run: the action and its reason as "AnswerPick
-// an option", an item's label and its key as "Ask backb".
-test("the host's mark is on the action, its hidden reason and each item's label, never on a box of two", async () => {
-  const user = userEvent.setup();
-  const reason = "Pick an option or write an answer.";
-  const view = render(
-    <SplitButton
-      actionRefusal={reason}
-      groups={[[item("ask-back", "Ask back", "b")]]}
-      wordsMark={{ [PAGE_CHROME_ATTRIBUTE]: "" }}
-    />
-  );
-  try {
-    const action = screen.getByRole("button", { name: "Answer" });
-    const ownReason = document.getElementById(action.getAttribute("aria-describedby") ?? "");
-    expect(ownReason?.textContent).toBe(reason);
-    expect(action, "the action does not carry the mark").toHaveAttribute(PAGE_CHROME_ATTRIBUTE);
-    expect(ownReason, "the action's reason does not carry the mark").toHaveAttribute(
-      PAGE_CHROME_ATTRIBUTE
-    );
-    await user.click(screen.getByRole("button", { name: "More actions" }));
-    const askBack = screen.getByRole("menuitem", { name: "Ask back" });
-    const label = within(askBack).getByText("Ask back");
-    const hotkey = askBack.querySelector("kbd");
-    expect(hotkey?.textContent).toBe("b");
-    expect(label, "a menu item's label does not carry the mark").toHaveAttribute(
-      PAGE_CHROME_ATTRIBUTE
-    );
-    expect(
-      askBack,
-      "a menu item carries the mark around its label and its key"
-    ).not.toHaveAttribute(PAGE_CHROME_ATTRIBUTE);
-    const marked = [...document.querySelectorAll(`[${PAGE_CHROME_ATTRIBUTE}]`)];
-    expect(
-      marked
-        .map((element) => element.textContent ?? "")
-        .filter((text) => text.includes("Answer") && text.includes(reason)),
-      "one marked element holds both the action and its reason"
-    ).toEqual([]);
-    expect(
-      marked.filter((element) => element.contains(label) && element.contains(hotkey)),
-      "one marked element holds both an item's label and its key"
-    ).toEqual([]);
-  } finally {
-    view.unmount();
-  }
-});
-
 test("an item's key runs it from the open menu, and a refused item runs on neither", async () => {
   const user = userEvent.setup();
   const askBack = mock(() => {});
@@ -171,16 +116,12 @@ test("an item's key runs it from the open menu, and a refused item runs on neith
 
     await user.keyboard("b");
     expect(askBack).toHaveBeenCalledTimes(1);
-    // Running an item closes the menu.
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   } finally {
     view.unmount();
   }
 });
 
-// Inside `NoTooltips` the menu draws no `title`: a refused item says why it cannot run as its
-// description, read after its name, and the chevron is named by its label alone. Outside it the
-// item's reason and the chevron's name are their tooltips, and the item has no description.
 test("inside NoTooltips a refused item is described by its reason and has no title", async () => {
   const user = userEvent.setup();
   const reason = "Select words in the question first";

@@ -48,15 +48,6 @@ type ChildTrial =
   | { readonly kind: "unverified"; readonly rootSessionID?: string }
   | { readonly kind: "no-trial" };
 
-/** A Task child's question to its root thread about its trial. */
-export interface ChildTrialLookup {
-  /** The root's reply if it came within the lookup's bound, else undefined. */
-  readonly answer: Promise<ChildTrial | undefined>;
-  /** The root's reply whenever it comes, or undefined once the lookup is closed. */
-  readonly reply: Promise<ChildTrial | undefined>;
-  close(): void;
-}
-
 const lookupChannel = "legion:trial-prompt:lookup:v1";
 
 export class TrialPromptLineage {
@@ -88,7 +79,6 @@ export class TrialPromptLineage {
       )
         return;
       const resolved = this.#resolve(request.sessionID);
-      // A different registered roster must not win the reply race with an empty answer.
       if (!resolved) return;
       const reply = new BroadcastChannel(`${lookupChannel}:${request.reply}`);
       try {
@@ -117,33 +107,23 @@ export class TrialPromptLineage {
     return root;
   }
 
-  /** Past `boundMs` the lookup keeps listening, until the root replies or it is closed. */
-  lookupChild(sessionID: string, boundMs: number): ChildTrialLookup {
-    if (isMainThread || !sessionID) {
-      const reply = Promise.resolve(isMainThread ? this.#resolve(sessionID) : undefined);
-      return { answer: reply, reply, close: () => {} };
-    }
-    const id = crypto.randomUUID();
-    const receive = new BroadcastChannel(`${lookupChannel}:${id}`);
-    // The child's own session keeps its thread up; a root that never answers must not.
-    receive.unref();
-    const answer = Promise.withResolvers<ChildTrial | undefined>();
-    const reply = Promise.withResolvers<ChildTrial | undefined>();
-    const clock = setTimeout(() => answer.resolve(undefined), boundMs);
-    const settle = (trial: ChildTrial | undefined) => {
-      clearTimeout(clock);
-      receive.close();
-      answer.resolve(trial);
-      reply.resolve(trial);
-    };
-    receive.onmessage = ({ data }) => settle(data as ChildTrial);
+  async resolveChild(sessionID: string, timeoutMs = 1_000): Promise<ChildTrial | undefined> {
+    if (isMainThread) return this.#resolve(sessionID);
+    if (!sessionID) return undefined;
+    const reply = crypto.randomUUID();
+    const receive = new BroadcastChannel(`${lookupChannel}:${reply}`);
     const send = new BroadcastChannel(lookupChannel);
+    const { promise, resolve } = Promise.withResolvers<ChildTrial | undefined>();
+    const clock = setTimeout(() => resolve(undefined), timeoutMs);
+    receive.onmessage = ({ data }) => resolve(data as ChildTrial | undefined);
     try {
-      send.postMessage({ sessionID, reply: id });
+      send.postMessage({ sessionID, reply });
+      return await promise;
     } finally {
+      clearTimeout(clock);
       send.close();
+      receive.close();
     }
-    return { answer: answer.promise, reply: reply.promise, close: () => settle(undefined) };
   }
 
   #resolve(sessionID: string): ChildTrial | undefined {
@@ -205,7 +185,6 @@ export class TrialPromptLineage {
   }
 }
 
-// Agent Registry is process-wide, including nested Task sessions whose plugins load independently.
 const lineageKey = Symbol.for("@legion/pi-legion/authenticated-trial-prompts");
 const registries = globalThis as typeof globalThis & {
   [lineageKey]?: WeakMap<object, TrialPromptLineage>;
@@ -228,7 +207,6 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** A previously prepared Legion policy can survive in a provider prefix after process restart. */
 export function hasPreparedTrialPolicy(entries: readonly unknown[]): boolean {
   return entries.some((entry) => {
     const row = recordOf(entry);

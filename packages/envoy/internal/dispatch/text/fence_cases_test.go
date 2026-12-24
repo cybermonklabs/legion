@@ -6,11 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/fencecases"
 )
 
-// TestCodeBlockLinesReadsTheFenceCases reads the shared fence cases (testdata/cases/fences.json),
-// each a text and what one of its lines is as CommonMark reads it: "opens" for the opening fence of
-// a fenced code block, "closes" for its closing fence, "code" for any other line of a code block,
-// and "prose" for a line outside every code block. CodeBlockLines holds the line exactly where it
-// is no prose, and answers one entry for each line strings.Split cuts.
 func TestCodeBlockLinesReadsTheFenceCases(t *testing.T) {
 	t.Parallel()
 	for _, c := range fencecases.Read(t, "testdata/cases/fences.json") {

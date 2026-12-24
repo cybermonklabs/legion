@@ -23,7 +23,7 @@ type finding struct {
 	line           int
 	message, level string
 	native         json.RawMessage
-	paths          []string // Other modules in a dependency violation.
+	paths          []string
 }
 
 func newFinding(path, rule string, line int, message, level string) finding {
@@ -126,8 +126,6 @@ var generatedHeader = regexp.MustCompile(`^Code generated .* DO NOT EDIT\.$`)
 
 func generatedFile(p string) (bool, error) {
 	f, err := os.Open(p)
-	// A report can name a dependency (Knip/package manifest or dependency-cruiser
-	// module), or be captured outside its source tree. An absent file has no header.
 	if os.IsNotExist(err) {
 		return false, nil
 	}

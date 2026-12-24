@@ -9,8 +9,6 @@ claude-envoy is the same design for Claude Code.
 
 - The extension: the session's registration and role state at the listener, inbound delivery, a person's turns from Dispatch, and the model-request context.
   It publishes the plugin interface from its factory.
-  A factory that succeeds publishes weak role-claim routes, and a completed stop replaces them with refusals that hold only the session id.
-  So a stopped session is still refused, and the process-wide bridge owns no finished factory.
 
 - The `dispatch` command: a second bundle of `@legion/envoy-client`'s CLI, on the session's `PATH`.
   The extension registers no Dispatch tool, so every host reaches Dispatch through one executor.
@@ -39,6 +37,13 @@ claude-envoy is the same design for Claude Code.
 
 - A Legion controller is told every event delivered to its conversation; a person's Dispatch message is first checked against Dispatch's stored copy.
 
+- Every path that runs per model request, per watch or per history page follows pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`): a typed turn's tag and a card's details are read once per process, and the projection of a card names the entry it wraps (`STORED_SOURCE`), so its readers share that read.
+  A model request's card ages and a history page's turn origins read their session reducers, which fold only the entries the session gained since the last read: the host's own fold, or, on a host without session reducers, `readReducer`'s fallback fold (`packages/pi-shared/src/session-reducers.ts`).
+  A history page's handled deliveries and history start are walked only over the entries the session gained since the last walk (pi-shared's grown fold).
+
+- The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.
+  The first watch's projection of the branch is made as the stream's walk of the whole transcript reads it, so the walk's slices of the event loop hold its work too.
+
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.
 
@@ -50,7 +55,6 @@ claude-envoy is the same design for Claude Code.
 `scripts/pi-plugin-prepack.sh` packs both Oh My Pi plugins: for this one, the entry and the `dispatch` CLI bundled into `dist/` with every dependency but Oh My Pi's host packages, and this plugin's share of `skills/` (root `ARCHITECTURE.md`, "Skills, in `skills/`").
 The release workflow (`.github/workflows/release.yaml`) points the manifest at the bundle in a tree it discards, packs, publishes to npm and tags `pi-envoy-v<version>`; nothing commits a version.
 A session installs it with `omp plugin install @sjawhar/pi-envoy`, the worker image carries it, and this checkout's root `package.json` loads the source entry (`README.md`, "Published package").
-A checkout's filtered skill directory is shared by fresh evaluations of the same installation and release, with one host-exit cleanup through `@legion/pi-shared/process-resources`.
 
 ## Where to start
 

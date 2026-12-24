@@ -21,18 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dpopproof"
 )
 
-// revokeHost is the Host every request of the multiprocess and failover rows names: the host of
-// the dashboard origin each process serves (DISPATCH_SERVER_URL), the one Host a dev sign-in
-// server answers whatever port it holds (routes.requireHost). revokeOrigin is that origin, which a
-// cookie's write names as its Origin and a broker token's proof names in its htu.
 const (
 	revokeHost   = "127.0.0.1"
 	revokeOrigin = "http://" + revokeHost
 )
 
-// brokerToken trades a subject token of a pod of the rig's DaemonExchangeAccount for an access
-// token at the rig's token endpoint, proved with key, and answers the access token: a session's
-// token, legion-daemon:EXAMPLE of project EXAMPLE acting for the rig's Operator, bound to key.
 func brokerToken(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey) string {
 	t.Helper()
 	form := url.Values{
@@ -61,8 +54,6 @@ func brokerToken(t *testing.T, rig *ciphertest.Rig, key *ecdsa.PrivateKey) strin
 	return traded.AccessToken
 }
 
-// brokerHeaders are the credential headers of a request presenting token with a fresh proof of
-// key for method on path at revokeOrigin, the origin each process checks a proof's htu against.
 func brokerHeaders(t *testing.T, key *ecdsa.PrivateKey, token, method, path string) http.Header {
 	t.Helper()
 	hash := sha256.Sum256([]byte(token))

@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# A regional copy is keyed by the pinned digest, so a rebuilt archive cannot replace bytes
-# a submitted Job already expects. Only snapshots and module archives use sliding expiry;
-# nats-server and jj stay pinned to the selected source generation.
 set -euo pipefail
 object=$1 generation=$2 sha256=$3 file=$4 policy=${5:-fixed}
 check() {
@@ -34,7 +31,6 @@ regional_read=$regional regional_generation='' refill_generation=0
 if [ -n "$regional" ] && [ "$policy" = refresh ]; then
   regional_read=''
   if regional_generation=$(current_generation "$regional" 2>/dev/null); then
-    # The version the pod downloads must be the one it protected from expiry.
     renew "$regional" "$regional_generation" regional
     regional_read="$regional#$regional_generation"
   fi
@@ -47,7 +43,6 @@ if [ -n "$regional_read" ] && gcloud storage cp "$regional_read" "$file" 2>/dev/
     exit 0
   fi
   if [ "$check_status" -eq 1 ] && [ -n "$regional_generation" ]; then
-    # Repair the rejected version only if a concurrent writer has not already replaced it.
     refill_generation=$regional_generation
   fi
 fi

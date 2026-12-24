@@ -1,5 +1,5 @@
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
-import { handledAttemptKey, handledAttemptRecord } from "@legion/pi-shared/dispatch-user-turn";
+import { handledAttemptKey, handledRecord } from "@legion/pi-shared/dispatch-user-turn";
 import {
   DROPPED_KEYS_FORMAT,
   isDroppedKeys,
@@ -181,7 +181,7 @@ const droppedMessage = (id: string) => `message:${id}`;
 
 /**
  * Whether each attempt and message a query names was handled, on every branch, at any age
- * (`handledAttemptRecord`): the accept check asks about the attempt a frame names, and the agent
+ * (`handledRecord`): the accept check asks about the attempt a frame names, and the agent
  * stream's restore about the messages its live turns are tagged with. A record's state keeps the
  * attempts first handled in the 72 hours before its build (`DELIVERY_DUPLICATE_WINDOW_MS`, the
  * stream's redelivery window) and a filter of the attempts and messages it drops: a query of one
@@ -197,7 +197,7 @@ export function handledAttemptsReducer(
     retains: `the attempts of every branch first handled in the 72 hours before the record, and ${DROPPED_KEYS_FORMAT} of the older attempts and their messages`,
     init: () => ({ attempts: [], dropped: "" }),
     step(state, entry) {
-      const record = handledAttemptRecord(entry);
+      const record = handledRecord(entry);
       if (record === undefined) return;
       const key = handledAttemptKey(record.messageId, record.attempt);
       if (rowAt(state.attempts, attemptOf, key) === undefined) {

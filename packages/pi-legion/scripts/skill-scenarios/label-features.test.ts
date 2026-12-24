@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
@@ -9,7 +8,6 @@ import { OWN_CONTRACT, plantLabel } from "./daemon-standin-harness";
 import {
   attestPlan,
   FEATURE_PLANS,
-  labelFeaturesCommand,
   readLabelFeatures,
   subOwnerPlan,
   UNATTESTED_PLAN,
@@ -22,16 +20,8 @@ import { RunRow } from "./scored-runs-contracts";
 import { hostToolsBin, realGit } from "./tree-key-fixtures";
 
 const fresh = temporaryDirectories("label-features");
-/** The host's own git, go, jq and bash, read here, before any directory of a row's own goes first
- * on a child's PATH (docs/testing/bun-tests.md, hostTool): every child of this file runs under a
- * HOME of its own (versionControlEnvironment), where a mise shim of one of them finds no
- * configuration it trusts and exits before the program runs. */
 const HOST_TOOLS = { git: realGit, go: hostTool("go"), jq: hostTool("jq"), bash: hostTool("bash") };
-/** A directory of a link to each of HOST_TOOLS, first on each child's PATH. */
 const hostBin = hostToolsBin("label-features-tools", HOST_TOOLS);
-// The reasons plan.Supported gives these probes, word for word (packages/daemon/internal/plan
-// validate.go and validate_steps.go): quoted() writes a short key as the bare word, and Supported
-// names every reason that applies, so the two-task probe, whose tasks are both sinks, gets three.
 const YET = " This release of Legion does not carry it out yet.";
 type PlanReason = { task: string; reason: string };
 const TASK_COUNT: PlanReason = {
@@ -63,22 +53,15 @@ const REFUSALS: Record<Exclude<keyof typeof FEATURE_PLANS, "unjoinedSteps">, Pla
   subOwners: [{ task: "rig-a", reason: `task rig-a names owner.${YET}` }],
 };
 const TAKEN = { status: 200, body: '{"taken":true}' };
-/** The route's 409 PLAN_REFUSED with REASONS; its error marks the body as the planted one. */
 const refused = (reasons: PlanReason[]) => ({
   status: 409,
   body: JSON.stringify({ code: "PLAN_REFUSED", error: "planted feature refusal", reasons }),
 });
-/** A planted head's refusal of an implementation task that no step attests, in the planted
- * label's own words: the reader takes any reason that names attestation. */
 const UNATTESTED: PlanReason = {
   task: "rig-a",
   reason: "task rig-a has an implementation step that no step attests.",
 };
-/** The step roles this repository's daemon declares (packages/daemon/internal/plan plan.go
- * builtinRoles), which a planted label declares unless a row gives it others. */
 const PLAN_ROLES = ["planner", "implementer", "tester", "reviewer", "acceptance"];
-/** A plan package whose non-test Go declares ROLES as builtinRoles, as plan.go does, beside a
- * comment and a string that name the declaration. */
 const planGo = (roles: readonly string[]) =>
   [
     "package plan",
@@ -94,21 +77,6 @@ const planGo = (roles: readonly string[]) =>
     "",
   ].join("\n");
 
-/** A built label whose planted entry takes every feature probe when `on` and refuses each with its
- * capability's reason otherwise (with `only`, it takes that probe alone, and the needs probe beside
- * manyTasks), whose non-test Go declares DeploymentRolesFragment and ComposeSubOwner when
- * `declaration`, and whose launch takes the field `roles` when `roles`; both default to `on`. Its
- * plan package declares `stepRoles` as builtinRoles (planGo, or `plan` as written where given; no
- * plan package where `stepRoles` is null), and a test file declares another builtinRoles. Its
- * plan-check refuses an implementation task that no step attests (UNATTESTED_PLAN) as unattested
- * (UNATTESTED) when `on`, whatever `only` is, and takes it otherwise; its composed owner prompts
- * name attestation (OWNER_SENTENCE) when `sentence`, which defaults to `on`. Its plan-check takes
- * the attestation probe (attestPlan) of each role of `attests` and refuses every other role's but
- * the implementer's as unattested, whichever `on` is: only a head whose plan-check refuses
- * UNATTESTED_PLAN has those probes sent. Its launch refuses a sub-owner's claim as a field it does
- * not know unless `subOwners` maps roles to prompts; then it composes the sub-owner of each role
- * the map names with that prompt, and its plan-check takes the plan of a task that names such a
- * role as its owner (subOwnerPlan) and refuses that of each other step role. */
 function planted({
   on,
   declaration = on,
@@ -212,8 +180,6 @@ function planted({
       subOwners,
     })
   );
-  // The commit's identity is the fixture's own, as label-texts.test.ts gives it: the git config is
-  // /dev/null, and no inherited GIT_AUTHOR_* or GIT_COMMITTER_* is needed.
   git("init", "-q", "-b", "main");
   git("add", "-A");
   git(
@@ -228,7 +194,6 @@ function planted({
   return { label, entryDir, env, git };
 }
 
-/** Each request the planted entry was given. */
 function requestsSeen(entryDir: string): unknown[] {
   return readFileSync(path.join(entryDir, "feature-requests.jsonl"), "utf8")
     .trim()
@@ -278,17 +243,10 @@ for (const feature of [
         expect(record.features.subOwners.composer.present).toBe(on);
       }
       if (feature === "roles") {
-        expect(
-          seen.some(
-            (request) =>
-              typeof request === "object" &&
-              request !== null &&
-              "roles" in request &&
-              Array.isArray(request.roles)
-          )
-        ).toBe(true);
         expect(record.features.roles.launchable).toBe(on);
-        if (!on) expect(record.features.roles.evidence).toContain('unknown field "roles"');
+        expect(record.features.roles.evidence).toContain(
+          `its prompt ${on ? "names" : "does not name"} zqprobedrole (testing)`
+        );
       }
       if (feature === "attestation")
         expect(record.features.attestation.sentences).toEqual(
@@ -319,7 +277,6 @@ function scoredFeatureRun(
     planned: 0,
     declares: {
       fileUnderRoleNameRefusal: false,
-      specWriter: false,
       roleFileConversion: false,
       filePreconditionRefusal: false,
       fileVersionTokens: false,
@@ -331,53 +288,29 @@ function scoredFeatureRun(
   return runs;
 }
 
-// Only arm h takes runs of B3 (owner-cases.ts ARMS), so only its line names the set: the lines of
-// n, d and e, which take none of its runs, name nothing of it.
-test("a B3 set with roles present but no launch field is not run and its cell is UNKNOWN", () => {
+test("a B3 set with roles present whose launch tells no role file is not run and its cell is UNKNOWN", () => {
   const fixture = planted({ on: false, declaration: true, roles: false });
   const label = readLabelFeatures(fixture.label, fixture.env);
+  const reason =
+    "roles present, but the owner's launch tells it no role of its workspace's role files";
   expect(ownerCasesSet(label.features, "b3")).toMatchObject({
     required: true,
     outcome: "not run",
-    reason: expect.stringContaining('"roles"'),
+    reason,
   });
   const runs = scoredFeatureRun(label, label);
   expect(ownerCasesCells(runs).find((cell) => cell.cell === "set:b3")).toMatchObject({
     verdict: "UNKNOWN",
     count: 20,
     scored: 0,
-    notRun: expect.stringContaining('"roles"'),
+    notRun: expect.stringContaining(reason),
   });
   const lines = ownerCasesArmLines(runs);
   expect(lines.map((line) => line.split(",")[0])).toEqual(["arm h", "arm n", "arm d", "arm e"]);
   expect(lines[0]).toContain(
-    'set b3: not run: roles present, but launch refuses the field "roles"; verdict UNKNOWN'
+    "set b3: not run: roles present, but the owner's launch tells it no role of its workspace's role files; verdict UNKNOWN"
   );
   expect(
     lines.slice(1).filter((line) => line.includes("set b3") || line.includes("set split"))
   ).toEqual([]);
-});
-
-// Catches: a read that runs `go run` where the run names Bazel's build of label-features.go, one
-// that runs a build where the run names none, or a named build that does not exist taken as unset.
-test("label-features.go runs as the build SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM names, by go run where it names none, and a named build that does not exist is refused", () => {
-  const restore = captureEnvironment(["SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM"]);
-  try {
-    delete process.env.SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM;
-    expect(labelFeaturesCommand()).toEqual([
-      "go",
-      "run",
-      path.join(import.meta.dir, "label-features.go"),
-    ]);
-    const built = path.join(fresh("label-features-build"), "label_features");
-    writeFileSync(built, "");
-    process.env.SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM = built;
-    expect(labelFeaturesCommand()).toEqual([built]);
-    process.env.SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM = `${built}-missing`;
-    expect(() => labelFeaturesCommand()).toThrow(
-      `SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM names ${JSON.stringify(`${built}-missing`)}, which does not exist`
-    );
-  } finally {
-    restore();
-  }
 });

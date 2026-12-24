@@ -53,8 +53,6 @@ func TestRunSeedsATinyScaleUnderEachProfile(t *testing.T) {
 // readings that group, issues per project the first, have no line with a value.
 func TestReportDistributionsReadsEveryFigureOfAnEmptyDatabase(t *testing.T) {
 	t.Parallel()
-	// The readings only select, so every profile reads the one database; its cleanup is the
-	// parent's, which runs once the parallel subtests end.
 	database := storetest.Open(t)
 	form, err := versions.ReadForm(t.Context(), database.Pool)
 	if err != nil {

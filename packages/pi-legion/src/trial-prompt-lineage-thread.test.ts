@@ -21,24 +21,7 @@ const child = agent("trial-child", "sub", "trial-child-session", root.id);
 const foreignRoot = agent("foreign-root", "main", "foreign-root-session");
 const foreignChild = agent("foreign-child", "sub", "foreign-child-session", foreignRoot.id);
 
-// The flags a test and its Task worker share while the test holds the root thread busy.
-const rootBusy = 0;
-const childReached = 1;
-
-type WorkerRequest =
-  | boolean
-  | {
-      readonly sessionID: string;
-      /** The child's lookup bound; the product's own where unset. */
-      readonly lookupMs?: number;
-      /** Ends the child's session after its first request. */
-      readonly endSession?: boolean;
-      /**
-       * Holds the root thread busy from before the child asks until the child has decided its
-       * prompt ("prompt") or sent its first request ("request").
-       */
-      readonly busyRoot?: { readonly flags: Int32Array; readonly until: "prompt" | "request" };
-    };
+type WorkerRequest = boolean | { sessionID: string };
 
 if (parentPort) {
   const port = parentPort;
@@ -47,20 +30,12 @@ if (parentPort) {
       root,
       child,
       foreignRoot,
-      // This worker's view cannot give its sibling a different parent or invent a new child.
       { ...foreignChild, parentId: root.id },
       agent("forged-child", "sub", "forged-child-session", root.id),
     ],
   };
   const lineage = trialLineageFor(roster);
-  const lookup = async (sessionID: string) => {
-    const asked = lineage.lookupChild(sessionID, 1_000);
-    try {
-      return await asked.answer;
-    } finally {
-      asked.close();
-    }
-  };
+  const lookup = (sessionID: string) => lineage.resolveChild(sessionID);
 
   port.on("message", async (request: WorkerRequest) => {
     if (typeof request === "object") {
@@ -73,13 +48,7 @@ if (parentPort) {
           }));
         },
       });
-      // The workspace supplies the host module at run time through the plugin above.
-      const {
-        default: legionExtension,
-        lateChildTrialSettledForTests,
-        setLegionChildTrialLookupForTests,
-      } = await import("../extensions/legion");
-      setLegionChildTrialLookupForTests(request.lookupMs);
+      const { default: legionExtension } = await import("../extensions/legion");
       const handlers = new Map<
         string,
         ((event: unknown, context: SessionContext) => Promise<unknown>)[]
@@ -108,41 +77,17 @@ if (parentPort) {
       } as SessionContext;
       const beforeStart = handlers.get("before_agent_start");
       const beforeRequest = handlers.get("before_provider_request");
-      const shutdown = handlers.get("session_shutdown");
-      if (!beforeStart?.length || !beforeRequest?.length || !shutdown?.length) {
-        throw new Error("Legion did not register Task prompt, journal and shutdown hooks");
+      if (!beforeStart?.length || !beforeRequest?.length) {
+        throw new Error("Legion did not register Task prompt and journal hooks");
       }
       const preparation = {
         prompt: "Read the repository.",
         systemPrompt: ["Ordinary Task policy."],
       };
-      const busy = request.busyRoot;
-      const reached = (flags: Int32Array) => {
-        Atomics.store(flags, childReached, 1);
-        Atomics.notify(flags, childReached);
-      };
-      if (busy) {
-        port.postMessage("asking");
-        Atomics.wait(busy.flags, rootBusy, 0);
-      }
       let prepared: unknown;
       for (const hook of beforeStart) prepared = (await hook(preparation, context)) ?? prepared;
-      let entriesAtReply: unknown[] | undefined;
-      if (busy?.until === "prompt") {
-        reached(busy.flags);
-        await lateChildTrialSettledForTests();
-        entriesAtReply = [...entries];
-      }
       for (const hook of beforeRequest) await hook({ payload: {} }, context);
-      if (busy?.until === "request") reached(busy.flags);
-      if (request.endSession) for (const hook of shutdown) await hook({}, context);
-      await lateChildTrialSettledForTests();
-      port.postMessage({
-        isMainThread,
-        prepared,
-        entries,
-        ...(entriesAtReply === undefined ? {} : { entriesAtReply }),
-      });
+      port.postMessage({ isMainThread, prepared, entries });
     } else if (request) {
       const [verified, foreign, forged] = await Promise.all([
         lookup("trial-child-session"),
@@ -155,10 +100,7 @@ if (parentPort) {
     }
   });
 } else {
-  // The Worker loads this file as its entry point, outside the test runner.
   const { expect, test } = await import("bun:test");
-  // The shared wait imports `bun:test` too, which the Worker cannot load.
-  const { settled, timeLeft } = await import("@legion/test-fixtures/wait");
 
   const trial: LaunchTrialPrompt = {
     arms: [
@@ -209,51 +151,23 @@ if (parentPort) {
     const worker = new Worker(new URL(import.meta.url), { env });
     try {
       const answer = Promise.withResolvers<unknown>();
-      worker.on("message", (message: unknown) => {
-        const busy = typeof request === "object" ? request.busyRoot : undefined;
-        if (message !== "asking" || !busy) {
-          answer.resolve(message);
-          return;
-        }
-        Atomics.store(busy.flags, rootBusy, 1);
-        Atomics.notify(busy.flags, rootBusy);
-        // This thread answers the child's lookup, so the answer waits out this whole hold.
-        if (Atomics.wait(busy.flags, childReached, 0, timeLeft()) === "timed-out") {
-          answer.reject(new Error(`The Task child never reached its ${busy.until} step`));
-        }
-      });
+      worker.once("message", answer.resolve);
       worker.once("error", answer.reject);
       worker.once("exit", (code) =>
         answer.reject(new Error(`Task worker exited with code ${code}`))
       );
       worker.postMessage(request);
-      return await settled("the Task worker's report", answer.promise);
+      return await answer.promise;
     } finally {
       await worker.terminate();
     }
   }
 
-  // A root busy until the child reaches `until` outlasts any lookup bound.
-  function busyRoot(until: "prompt" | "request") {
-    return { flags: new Int32Array(new SharedArrayBuffer(8)), until } as const;
-  }
-
-  const lateTrialEntry = {
-    customType: "experiments",
-    data: {
-      v: 1,
-      live: { issueKey: null, ancestry: "unverified", rootSessionId: "trial-root-session" },
-    },
-  };
-
   test("the Task prompt hook uses the authenticated host reply without a manifest flag", async () => {
     const lineage = trialLineageFor({ list: () => [root, child] });
     lineage.register("trial-root-session", trial);
     try {
-      // The bound outlasts the row, so only the host's reply decides the prompt.
-      expect(
-        await requestOnWorker({ sessionID: "trial-child-session", lookupMs: timeLeft() })
-      ).toEqual({
+      expect(await requestOnWorker({ sessionID: "trial-child-session" })).toEqual({
         isMainThread: false,
         prepared: {
           systemPrompt: [
@@ -287,10 +201,9 @@ if (parentPort) {
   });
 
   test("the Task prompt hook does not journal an unverified trial from a manifest flag and no host reply", async () => {
-    // With no host to reply, the child's lookup settles only at its session's end.
     expect(
       await requestOnWorker(
-        { sessionID: "trial-child-session", endSession: true },
+        { sessionID: "trial-child-session" },
         { [systemPromptArmsVariable]: "/nonexistent/trial.arms.json" }
       )
     ).toEqual({ isMainThread: false, prepared: undefined, entries: [] });
@@ -318,59 +231,6 @@ if (parentPort) {
           },
         ],
       });
-    } finally {
-      lineage.forget("trial-root-session");
-    }
-  });
-
-  test("a Task child whose busy root answers past the bound keeps its ordinary prompt and journals one unverified record", async () => {
-    const lineage = trialLineageFor({ list: () => [root, child] });
-    lineage.register("trial-root-session", trial);
-    try {
-      expect(
-        await requestOnWorker({
-          sessionID: "trial-child-session",
-          lookupMs: 20,
-          busyRoot: busyRoot("request"),
-        })
-      ).toEqual({ isMainThread: false, prepared: undefined, entries: [lateTrialEntry] });
-    } finally {
-      lineage.forget("trial-root-session");
-    }
-  });
-
-  test("a late root answer that comes before the Task child's first request is journaled at that request", async () => {
-    const lineage = trialLineageFor({ list: () => [root, child] });
-    lineage.register("trial-root-session", trial);
-    try {
-      expect(
-        await requestOnWorker({
-          sessionID: "trial-child-session",
-          lookupMs: 20,
-          busyRoot: busyRoot("prompt"),
-        })
-      ).toEqual({
-        isMainThread: false,
-        prepared: undefined,
-        entriesAtReply: [],
-        entries: [lateTrialEntry],
-      });
-    } finally {
-      lineage.forget("trial-root-session");
-    }
-  });
-
-  test("a late no-trial answer journals nothing for the Task child", async () => {
-    const lineage = trialLineageFor({ list: () => [root, child] });
-    lineage.attach("trial-root-session");
-    try {
-      expect(
-        await requestOnWorker({
-          sessionID: "trial-child-session",
-          lookupMs: 20,
-          busyRoot: busyRoot("request"),
-        })
-      ).toEqual({ isMainThread: false, prepared: undefined, entries: [] });
     } finally {
       lineage.forget("trial-root-session");
     }

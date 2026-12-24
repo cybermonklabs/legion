@@ -1,9 +1,3 @@
-// packages/envoy/cmd/cipher/tag_printed_test.go
-//
-// What the secret forms print about a tag flag's value, or a NAME, they refuse: the flag and the
-// rule the value broke, never the value. A flag's value is where a person who pasted a credential
-// in the wrong place puts it, and the broker's tag parsers (internal/cipher/policy) quote each
-// entry they refuse, so the forms say a refusal in words of their own.
 package main
 
 import (
@@ -13,13 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
-// TestARefusedTagValueOrNameIsNotPrinted: each tag flag's rule, and the NAME a form takes, refuses
-// a made-up secret put where a person types the value, naming the flag (or NAME) and its rule,
-// and no part of the secret. Control: each rule still takes a value it accepts.
 func TestARefusedTagValueOrNameIsNotPrinted(t *testing.T) {
 	t.Parallel()
-	// The secret holds a '.', which no GitHub login holds, an upper-case letter, which no scope
-	// name or email entry holds, and lower case, which no secret NAME holds.
 	const secret = "hunter2pw-Tags.7c3e91"
 	refusals := []struct {
 		name  string
@@ -37,7 +26,6 @@ func TestARefusedTagValueOrNameIsNotPrinted(t *testing.T) {
 		{"--requesters, none beside an entry", func() error { _, err := checkRequesters("none "+secret, true); return err }, "--requesters: none removes the tag and is given alone"},
 		{"--requesters, none on create", func() error { _, err := checkRequesters("none "+secret, false); return err }, "--requesters: none names no person or service"},
 		{"--scopes, an entry that is no scope name", func() error { _, err := checkScopes(secret, false); return err }, "--scopes: scopes names the part of a Google scope"},
-		// The secret in lower case passes a scope name's pattern, so the list fails on its repeat.
 		{"--scopes, a scope given twice", func() error {
 			_, err := checkScopes("hunter2pw-tags.7c3e91 hunter2pw-tags.7c3e91", false)
 			return err
@@ -89,10 +77,6 @@ func TestARefusedTagValueOrNameIsNotPrinted(t *testing.T) {
 	})
 }
 
-// TestARefusedTargetIsNotPrinted: the exec form's --target refuses a value that is no GitHub login
-// or repository name, naming the flag and its rule and no part of the value, since a value in the
-// wrong flag may be a pasted credential (valueNotPrinted): the rule the removed GitHub flags kept
-// before --target replaced them. Control: a login and a repository name still narrow.
 func TestARefusedTargetIsNotPrinted(t *testing.T) {
 	t.Parallel()
 	const secret = "hunter2pw.narrow-77aa"

@@ -35,6 +35,9 @@
         "null"
       ]
     },
+    "blocker_evidence": {
+      "$ref": "#/components/schemas/IssueBlockerEvidence"
+    },
     "blocks": {
       "items": {
         "type": "string"

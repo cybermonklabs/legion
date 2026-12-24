@@ -104,6 +104,77 @@ export function foldReducer<State>(
   return state;
 }
 
+interface FallbackWalk {
+  readonly state: unknown;
+  readonly root: unknown;
+  entries: number;
+  entryTip: unknown;
+  branch: number;
+  branchTip: unknown;
+}
+
+const fallbackWalks = new WeakMap<object, FallbackWalk>();
+
+function grownState<State>(
+  reducer: SessionReducer<State, unknown, never>,
+  entries: readonly unknown[],
+  branch: readonly unknown[]
+): State {
+  const list = reducer.scope === "path" ? branch : entries;
+  const fresh = (): State => {
+    const state = foldReducer(reducer, entries, branch);
+    fallbackWalks.set(reducer, {
+      state,
+      root: list[0],
+      entries: list.length,
+      entryTip: list.at(-1),
+      branch: branch.length,
+      branchTip: branch.at(-1),
+    });
+    return state;
+  };
+  const walk = fallbackWalks.get(reducer);
+  if (
+    walk === undefined ||
+    walk.root !== list[0] ||
+    walk.entries > list.length ||
+    (walk.entries > 0 && list[walk.entries - 1] !== walk.entryTip)
+  ) {
+    return fresh();
+  }
+  const state = walk.state as State;
+  const added = list.slice(walk.entries);
+  if (reducer.scope === "path") {
+    for (const entry of added) {
+      if (typeof entry === "object" && entry !== null) {
+        reducer.step(state, entry as HostEntry, { onPath: true });
+      }
+    }
+  } else {
+    if (
+      walk.branch > branch.length ||
+      (walk.branch > 0 && branch[walk.branch - 1] !== walk.branchTip)
+    ) {
+      return fresh();
+    }
+    const addedIds = new Set(added.map(entryId));
+    const onPath = new Set(branch.slice(walk.branch).map(entryId));
+    for (const id of onPath) {
+      if (!addedIds.has(id)) return fresh();
+    }
+    for (const entry of added) {
+      if (typeof entry === "object" && entry !== null) {
+        reducer.step(state, entry as HostEntry, { onPath: onPath.has(entryId(entry)) });
+      }
+    }
+  }
+  walk.entries = list.length;
+  walk.entryTip = list.at(-1);
+  walk.branch = branch.length;
+  walk.branchTip = branch.at(-1);
+  return state;
+}
+
 /**
  * `reducer`'s answer for `query`: the host's own read (`readReducer`), from the newest resume
  * record that stores its state plus the entries from that record's cut on, which throws Oh My
@@ -131,7 +202,7 @@ export function readReducer<State, Answer, Query>(
       query
     );
   }
-  const state = foldReducer(
+  const state = grownState(
     reducer as SessionReducer<State, unknown, never>,
     reducer.scope === "file" ? manager.getEntries() : [],
     manager.getBranch?.() ?? []

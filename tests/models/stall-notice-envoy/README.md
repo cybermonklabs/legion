@@ -33,17 +33,6 @@ bounds that [Fairness](#fairness) and the premise table below state.
 | A lost event | nobody, possibly | none | a webhook delivery lost past the 72-hour redelivery sweep owes no read | possibly never | a session whose base push was lost | `toldDespiteALostEvent` |
 | Each fairness premise | nobody, possibly | none | without one fairness premise a stable conflict can stay untold | possibly never | a session left untold on the control's trace | `toldWithoutEvents`, `toldWithoutGitHub`, `toldWithoutReads`, `toldWithoutTicks`, `toldWithoutPublish`, `toldWithoutSessions` |
 
-`TestMergeStateReadmeClaimsMatchTheManifest` in `packages/envoy/internal/mergestate` holds this
-table to the manifest's entry: each row names only properties the entry holds, and each property
-of the entry is named by a row, but the test's own. Its subtests take out each row in turn, put a
-missing name in a row and put an unquoted name in a row, and each must fail. To see a failure, run
-from `packages/envoy`:
-
-```sh
-STALL_NOTICE_ENVOY_README_CONTROL=row-removed go test -count=1 -run '^TestMergeStateReadmeClaimsMatchTheManifest$' ./internal/mergestate
-STALL_NOTICE_ENVOY_README_CONTROL=missing-property go test -count=1 -run '^TestMergeStateReadmeClaimsMatchTheManifest$' ./internal/mergestate
-```
-
 ## Fairness
 
 `told` and `toldCurrent` hold under eight premises, each a conjunct a control removes alone.
@@ -422,7 +411,7 @@ copy while another pull request's copy arrives.
 It fails when pinned Quint is unavailable. Envoy's ordinary Go test target,
 `//packages/envoy/internal/mergestate:mergestate_test`, skips the model's four Go tests by name
 with its `-test.skip` argument (`MODEL_TESTS` in that package's `BUILD.bazel`), and the go-tests
-leg runs them through the models command with the tools installed.
+leg runs them through the models command with Bazel's declared tools.
 At `ci` the depth runs as two legs, each a Bazel target in `internal/mergestate` under the
 five-minute limit: `quint` (`:formal_model_stall_notice_envoy_quint`) runs the typecheck, the
 Quint tests, the simulator and TLC with every planted fault, and `go-tests`
@@ -537,14 +526,14 @@ and 12,600 at S=525. Thus the base-push table is not a hard cap on GitHub traffi
 From the repository root:
 
 ```sh
-export MODELS_TOOLS_DIR="$HOME/.cache/legion-models-tools"
-export PATH="$MODELS_TOOLS_DIR/quint-0.35.0:$PATH"
-export QUINT_HOME="$MODELS_TOOLS_DIR/quint-home"
-MODELS_JAVA=1 go -C tools run ./models/cmd/models run stall-notice-envoy --depth ci --jobs 2
+bazel test --config=ci \
+  //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_quint \
+  //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
 ```
 
-From `packages/envoy`, with the pinned Quint on `PATH` as above, since the model's Go tests fail
-without it:
+To check the `deep` depth on demand, run `models run stall-notice-envoy --depth deep` with the pinned model tools supplied in its environment.
+
+Run the non-model Go checks from `packages/envoy`:
 
 ```sh
 go vet -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch

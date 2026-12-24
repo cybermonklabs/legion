@@ -19,35 +19,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// An admission judgement reads only the tables whose writes record.Store.JudgedWrites counts
-// (record's judgedTables). The admission pass uses its last judgement again while that count does
-// not change (admit's finalJudgement). So if a judgement read a table that is not on the list, a
-// write to that table would leave the old judgement in use, and the pass would publish a stale
-// admission block and a stale free-slot answer.
-//
-// The seeded project makes every read a pass can make return rows:
-//   - a live tree with its slot, its lifecycle and its open design gate;
-//   - a start the project owes;
-//   - an admitted child whose Dispatch row has a claim and waits on an unfinished issue, and that
-//     has an open child of its own in Dispatch;
-//   - a member whose parent is done;
-//   - a member of a tree whose root is done;
-//   - a member at a step of a role the deployment defines, with that step's open run, whose
-//     record computes its step role from the step-run rows (stepRoleSQL), so the judgement's
-//     read of it reads step_starts.
-//
-// The test reads the slots and judges the admission as a pass does (blockers.JudgeAdmission), in a
-// new transaction. Then it reads in that same transaction each user table that Postgres counts a
-// scan of (pg_stat_xact_user_tables), and fails with the name of each scanned table that is not on
-// the list. It reads those counts at the start of the transaction too, and takes as scanned only
-// the tables whose count rose: Postgres shows there a backend's counts of earlier transactions it
-// has not flushed yet, and the pool gives the judgement the backend the seed ran on, so the seed's
-// own reads would else read as the judgement's.
 func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_record_test")
-	records := record.NewStore()
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
+	records := record.NewStoreWithBlockerMerges("LEGION", time.Hour, func() time.Time { return now })
 	const (
 		root, child, grandchild, blocker = "LEGION-1", "LEGION-2", "LEGION-3", "LEGION-9"
 		member, doneParent               = "LEGION-4", "LEGION-5"
@@ -74,8 +51,6 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		} {
 			seedAt(t, tx, seeded, seeded.Phase)
 		}
-		// The member at step: its plan `implementer checker`, its task running at the checker's
-		// step, and that step's open run, the run the record of it reads its step role from.
 		version := record.PlanVersion{Issue: stepping, Generation: 1, Version: 1, ArtifactID: "artifact-plan-6", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-1-architect", GivenAt: now}
 		task := record.PlanTask{Issue: stepping, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the change.",
@@ -118,6 +93,14 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 				return err
 			}
 		}
+		if err := records.PutBlockerMergeReads(ctx, tx, []record.BlockerMerge{{
+			Issue: blocker, Seq: 4, ReadAt: now, Repo: "acme/widgets", Known: true,
+		}}); err != nil {
+			return err
+		}
+		if _, err := records.AcceptBlockerMerges(ctx, tx, child, 1, "merge", []string{grandchild}); err != nil {
+			return err
+		}
 		owed, err := record.NewOutboxRow(member, record.SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleImplementer,
 			Generation: 1, Phase: phase.Implementing, Task: "Implement the change.", NeedsSlot: true}, now)
 		if err != nil {
@@ -136,7 +119,6 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// scans is the count of scans of each user table that Postgres shows the transaction.
 	scans := func(when string) map[string]int64 {
 		t.Helper()
 		rows, err := tx.Query(ctx, `select relname, seq_scan + coalesce(idx_scan, 0) from pg_stat_xact_user_tables`)
@@ -163,7 +145,6 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("judge the admission: %v", err)
 	}
-	// Each conditional read of the judgement found the rows it reads, so each of them ran.
 	facts := judged.Facts
 	var unread []string
 	for read, found := range map[string]bool{
@@ -174,6 +155,9 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		"the done root":                   len(facts.Roots) > 0,
 		"the child's open Dispatch child": len(facts.ChildWaits) > 0,
 		"the child's Dispatch row":        len(judged.Rows[child].Blockers) > 0,
+		"the blocker's merge observation": judged.Rows[blocker].Merge != nil && judged.Rows[blocker].Merge.Seq == 4 &&
+			judged.Rows[blocker].Merge.ReadAt.Equal(now),
+		"the child's accepted merge": judged.Rows[child].Accepted[grandchild] == "merge",
 	} {
 		if !found {
 			unread = append(unread, read)
@@ -194,6 +178,11 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 	if !slices.Contains(scanned, "issues") {
 		t.Fatalf("the transaction counts scans of %v and none of issues: Postgres counted none of the judgement's reads", scanned)
 	}
+	for _, table := range []string{"blocker_merge_reads", "blocker_merge_acceptances"} {
+		if !slices.Contains(scanned, table) {
+			t.Errorf("the transaction counts scans of %v and none of %s", scanned, table)
+		}
+	}
 	var outside []string
 	for _, table := range scanned {
 		if !slices.Contains(record.JudgedTables, table) {
@@ -204,8 +193,6 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 		t.Fatalf("an admission judgement reads %v, which judgedTables does not hold: a write to one of them leaves the pass's last judgement in use (admit's finalJudgement); it read %v",
 			outside, scanned)
 	}
-	// The premise of the list's step_starts: the judgement read the step role of the member at
-	// step, which its record computes from that step's open run.
 	if !slices.Contains(scanned, "step_starts") {
 		t.Fatalf("the transaction counts scans of %v and none of step_starts: the judgement read no step role of %s, the member at step", scanned, stepping)
 	}

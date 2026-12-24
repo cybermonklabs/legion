@@ -48,9 +48,22 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - `src/role-skills.json` is the one role skill catalog, which also names the Legion skills pi-legion ships, and `src/role-skills.ts` holds the one model-invocation policy.
   Each community skill it names, one a role loads but its release keeps for a person's command, loses its `disable-model-invocation` line in that row's copy, since no person types in a role.
 
-- Fresh evaluations of one installed plugin release share its temporary skill resources (`src/process-resources.ts`), which one cleanup removes at host exit, so a consumer that stops leaves another session's discovery paths valid.
-
 - A module claude-envoy bundles imports Oh My Pi as types only: that host has none.
+
+- No path that runs per model request, per watch or per history page reads a field Oh My Pi keeps behind an accessor, such as an older message's tag or content, a card's details or a custom entry's data, more than once per entry per process (`src/read-once.ts`); a projection that wraps an entry names the entry it wraps, so its readers share the entry's read.
+  Oh My Pi parses an entry's stored record again on each such access, so a walk of a long session's branch that read them each time would block the loop for seconds; pi-envoy's extension test counts those reads over a stored session.
+  `storedFacts` reads a custom message's details only for the types a reader keys on (`KEYED_CUSTOM_TYPES`): Oh My Pi keeps no details larger than a few hundred bytes in memory, so each such read parses the whole stored record, and Oh My Pi runs a full collection after each 16 MiB of records parsed, which holds the loop for up to most of a second on a long session.
+
+- A reader that walks a session's entries on every model request or history page walks only the entries the session gained since it last walked that array (`src/grown-fold.ts`): in a tree of entries, an array that holds the entry a walk ended at, at the place it ended, holds every entry before it.
+  A model request of a long session otherwise walks hundreds of thousands of entries for each such reader, and together they block the loop for most of a second.
+  A session reducer read on a host without session reducers (upstream Oh My Pi, older builds, the test stand-ins) keeps the same bound: `readReducer` keeps one fold per reducer over the entry arrays it last folded, steps only the entries they gained, and folds from `init()` again on any change it cannot show is an append (`src/session-reducers.ts`).
+  That fold is the one reducer state pi-shared keeps rather than the host, since such a host keeps none.
+
+- While the history source hands the same array of messages, a page after the first reads only its own rows and the rows the array gained: the agent stream places the transcript's rows once, keeps them in place order and walks only the rows that array gains (`AgentStreamPublisher`'s page index); a source that hands a new array has its rows placed again.
+
+- The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).
+  The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
+  Each arm puts the state and the replacement on the wire once, and nothing before it: a watch announces an arm its own call makes, the stream announces any later arm, and a restore that arms the stream says so, so its caller adds no replacement.
 
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
 
@@ -58,6 +71,11 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - During a worker's declared wait, the phase reminder stays quiet only while the daemon's owed answer names that wait and the session has had no news of it: news ends the quiet whether or not its report reached the daemon, and news the session could not send is kept and sent after a relaunch.
   A tool call written as text still gets its correction during the wait, with no completion ask, and the architect's notice names that cause rather than an unanswered completion.
+
+- The phase reminder, not the daemon, wakes a claim that sits between turns: a due timer of a phase worker that owes its phase sends the task the daemon records for its step (`POST /legion/v1/claims/task`), an architect's timer sends the task the daemon records for it, a timer whose owed read fails asks again at the reminder's interval, and a turn closed with no `session_stop` pass arms a timer for the reminder it earned.
+  An empty answer does not end the asking: a timer that finds a worker owes nothing, or an architect's that finds no task, asks again at the reminder's interval and reports no wake, so the daemon's silence rule reads the claim's quiet as before.
+  The daemon keeps the record of each step and its task and sends no task because an agent is silent.
+  No task is read while a declared wait stands.
 
 - A session reducer answers only from what its bounded state holds: a read that needs more, a key the fixed-size omitted-key filter (`src/dropped-keys.ts`) may hold or a position inside a dropped timestamp span included, throws the host's history fence, and the caller loads the older entries and reads again.
   A false positive of the filter costs a full read, never an answer from a shorter history.

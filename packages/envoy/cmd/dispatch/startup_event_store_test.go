@@ -16,13 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
-// The boot snapshot reads each project at its own newest visibility event, so a change in flight
-// as it reads outranks it once it lands. P and Q are public. A first transaction takes P's lock as
-// the API does and makes P private, which takes event id x and does not commit; a second makes Q
-// private and commits, at y > x. The snapshot then reads P public at an id below x, and Q private
-// at y; P's change, once it commits, carries x, above P's snapshot row. Control: P's row stamped
-// with the log's newest id a read in the snapshot's moment sees, as a snapshot stamped with that
-// id would be, is refused by the same check, so the check can fail.
 func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -79,8 +72,6 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 	for _, project := range snapshot {
 		read[project.Project] = project
 	}
-	// keepsInFlight is the check of P's row: public, the visibility it had before the change in
-	// flight, at an id below that change's, so the change outranks it once it lands.
 	keepsInFlight := func(p telemetry.Visibility) error {
 		if p.Visibility != model.ProjectPublic || p.EventID >= uint64(x.ID) {
 			return fmt.Errorf("the snapshot reads P %q at event %d, want public at an id below its in-flight change's %d", p.Visibility, p.EventID, x.ID)
@@ -99,15 +90,6 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 	t.Logf("P's in-flight change took %d, Q's %d; the snapshot read P public at %d and Q private at %d; the log's newest visible id was %d", x.ID, y.ID, read["PP"].EventID, read["QQ"].EventID, newest)
 }
 
-// The boot snapshot carries each project's GitHub repositories as Dispatch counts them (api's
-// projectsNameRepositoryQuery): its default repository, as PUT /api/v1/projects/{key}/default-
-// repository writes it, and each repository one of its issues names as its own, as the issue
-// create writes it, each once, in lower case as the store's GitHub and CI tables hold them. A
-// project with neither has none. A row of repo_projects adds nothing: no Dispatch code writes or
-// reads that table now, and INFRA-8501 drops it. The store keeps a private project's GitHub and CI
-// rows from legion_reader by these names. PP has a default, an issue naming another repository, an
-// issue naming its default and an issue naming none; RR has an issue's repository alone, SS a
-// default alone, QQ neither.
 func TestTheBootSnapshotCarriesEachProjectsRepositories(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -151,8 +133,6 @@ func TestTheBootSnapshotCarriesEachProjectsRepositories(t *testing.T) {
 	t.Logf("the snapshot's repositories: %v", read)
 }
 
-// setDefaultRepository sets project key's default repository to repo with the statement Dispatch's
-// PUT /api/v1/projects/{key}/default-repository runs (api's writeProjectDefaultRepository).
 func setDefaultRepository(t *testing.T, pool *store.Pool, key, repo string) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), `
@@ -163,9 +143,6 @@ func setDefaultRepository(t *testing.T, pool *store.Pool, key, repo string) {
 	}
 }
 
-// createIssueNaming inserts issue key of project, numbered number, naming repo as its own
-// repository ("" for none), with the columns of the issue create's insert (api's createIssue) it
-// does not leave null. Each issue of one project takes its own number, which ranks it.
 func createIssueNaming(t *testing.T, pool *store.Pool, key, project string, number int, repo string) {
 	t.Helper()
 	var named *string
@@ -180,7 +157,6 @@ func createIssueNaming(t *testing.T, pool *store.Pool, key, project string, numb
 	}
 }
 
-// newestEventID is the newest event id a REPEATABLE READ transaction begun now sees.
 func newestEventID(t *testing.T, begin func(context.Context, pgx.TxOptions) (pgx.Tx, error)) int64 {
 	t.Helper()
 	ctx := context.Background()

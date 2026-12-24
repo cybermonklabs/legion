@@ -6,6 +6,8 @@ import {
   ENVOY_PLUGIN_INTERFACE_VERSION,
   type EnvoyPluginInterface,
   envoyPluginInterface,
+  LEGACY_LEGION_LOADED_KEY,
+  LEGION_PLUGIN_LOADED_KEY,
   publishEnvoyPluginInterface,
   readEnvoyPluginInterface,
   resetEnvoyPluginInterfaceForTests,
@@ -19,7 +21,6 @@ import { clearStartupTurn, markStartupTurnPending, markStartupTurnSent } from ".
 
 const store = globalThis as typeof globalThis & { [key: symbol]: unknown };
 
-/** An Envoy instance as envoy.ts binds one, recording the claims that reach it. */
 function instance(sessionID: string, claims: string[]): LegionRoleClaimInstance {
   return {
     claim: async (_sessionID, role) => {
@@ -30,7 +31,6 @@ function instance(sessionID: string, claims: string[]): LegionRoleClaimInstance 
   };
 }
 
-/** The object a build at `version` of this module would have created, published from `from`. */
 function foreignInterface(version: number, from: string): EnvoyPluginInterface {
   return {
     sessionReducers: new Map(),
@@ -63,15 +63,11 @@ beforeEach(() => {
 afterEach(() => {
   stopSink();
   resetEnvoyPluginInterfaceForTests();
-  // The real clock comes back after every row, whatever a row pinned with `setSystemTime`, so no
-  // pin outlives the row that set it.
   setSystemTime();
 });
 
 describe("the Envoy plugin interface", () => {
   test("is created by whoever touches it first, and a later publisher joins that same object with the consumer's state intact", () => {
-    // A Legion consumer runs before any Envoy entry published: it records a sent turn on the
-    // object it created.
     noteInjectedUserTurn("ses_1", "ship it", "m-1");
     const consumerView = envoyPluginInterface();
     expect(readEnvoyPluginInterface()).toEqual({ kind: "absent" });
@@ -127,7 +123,6 @@ describe("the Envoy plugin interface", () => {
     expect(warning?.message).toContain(`version ${ENVOY_PLUGIN_INTERFACE_VERSION}`);
     expect(warning?.message).toContain("file:///plugins/pi-envoy-next/dist/envoy.js");
     expect(warning?.message).toContain("file:///plugins/pi-envoy/dist/envoy.js");
-    // Consumers keep reading the one object, whatever its version.
     expect(envoyPluginInterface()).toBe(foreign);
   });
 
@@ -154,8 +149,15 @@ describe("the Envoy plugin interface", () => {
     expect(readEnvoyPluginInterface()).toEqual({ kind: "present", iface: published });
   });
 
-  // Version 5: the mark carries a start that is due and not sent yet (`sentAt` undefined), which
-  // the operator's controller sets at `session_start` and its start command's send overwrites.
+  // If this test fails because it is brittle, delete it.
+  test("names the symbols the daemon's probe reads from globalThis, the old package's marker among them", () => {
+    expect(Symbol.keyFor(ENVOY_PLUGIN_INTERFACE_KEY)).toBe(
+      "legion.pi-shared.envoy-plugin-interface"
+    );
+    expect(Symbol.keyFor(LEGION_PLUGIN_LOADED_KEY)).toBe("legion.pi-legion.loaded");
+    expect(Symbol.keyFor(LEGACY_LEGION_LOADED_KEY)).toBe("legion.pi-envoy.legion-loaded");
+  });
+
   test("carries the startup-turn mark unsent, then sent, cleared only by the session it names and only at this build's version", () => {
     publishEnvoyPluginInterface("file:///plugins/pi-envoy/dist/envoy.js");
     const iface = envoyPluginInterface();
@@ -166,7 +168,6 @@ describe("the Envoy plugin interface", () => {
     clearStartupTurn("ses_task_subagent");
     expect(iface.startupTurn).toEqual({ session: "ses_controller", sentAt: undefined });
 
-    // The mark is stamped on `Date.now()`, held here at one moment so the stamp is read exactly.
     const sentAt = Date.now();
     setSystemTime(new Date(sentAt));
     try {
@@ -179,7 +180,6 @@ describe("the Envoy plugin interface", () => {
     clearStartupTurn("ses_controller");
     expect(iface.startupTurn).toBeUndefined();
 
-    // An object another build's Envoy entry published is left as it is.
     const foreign = foreignInterface(
       ENVOY_PLUGIN_INTERFACE_VERSION + 1,
       "file:///plugins/pi-envoy-next/dist/envoy.js"

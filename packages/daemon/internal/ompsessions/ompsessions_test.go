@@ -24,8 +24,6 @@ import (
 
 const sessionPath = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces--/2026-10-08T12-00-00-000Z_0001.jsonl"
 
-// session is a two-entry session file, with a multi-byte character so its byte length and its
-// character count differ.
 const session = `{"type":"session","version":3,"id":"0001","cwd":"/legion/workspaces/sjawhar/legion/legion-654"}
 {"type":"message","id":"a1","message":{"role":"user","content":"remember the nonce — BETA"}}
 `
@@ -55,8 +53,6 @@ func TestSessionEvidenceClosesTransportWithoutWaitingForTLSAlert(t *testing.T) {
 	if err := <-peer; err != nil {
 		t.Fatal(err)
 	}
-	// The peer deliberately stops reading after the actual TLS handshake. With a normal
-	// TLS Close the close-notify alert stalls on the unbuffered socket.
 	if err := client.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +103,6 @@ func TestSessionEvidenceDoesNotBlockOnPostgresStartupRefusal(t *testing.T) {
 			return
 		}
 		backend.Send(&pgproto3.ErrorResponse{Severity: "FATAL", Code: "28000", Message: "test startup refusal"})
-		// Do not read the client's TLS close-notify alert.
 		peer <- backend.Flush()
 	}()
 	connected := make(chan error, 1)
@@ -148,9 +143,6 @@ func connect(t *testing.T) (*Conn, string) {
 	return conn, dsn
 }
 
-// A copied session is the row Oh My Pi reads as one an older release of it wrote: the whole file as
-// the row's content, byte_len its size in bytes (not characters), mtime_ms the file's, no title and
-// no parts, in a database no Oh My Pi has opened yet, whose two tables the copy makes.
 func TestImportWritesTheRowOhMyPiReadsAsAnOlderReleases(t *testing.T) {
 	t.Parallel()
 	conn, dsn := connect(t)
@@ -186,9 +178,6 @@ func TestImportWritesTheRowOhMyPiReadsAsAnOlderReleases(t *testing.T) {
 	}
 }
 
-// A copy run again copies nothing twice: a session the table holds byte for byte is identical, and
-// one it holds with other content, an agent's entries appended under SQL storage as parts or another
-// file, is refused and left as it was, naming both sizes and digests.
 func TestImportIsIdempotentAndRefusesARowWithOtherContent(t *testing.T) {
 	t.Parallel()
 	conn, dsn := connect(t)
@@ -224,8 +213,6 @@ func TestImportIsIdempotentAndRefusesARowWithOtherContent(t *testing.T) {
 	}
 }
 
-// A part left under a path with no row (an earlier session's, deleted) would follow the copied
-// content when Oh My Pi reads the session, so the copy deletes it in the same transaction.
 func TestImportDropsPartsAPathWithNoRowLeft(t *testing.T) {
 	t.Parallel()
 	conn, dsn := connect(t)
@@ -247,8 +234,6 @@ func TestImportDropsPartsAPathWithNoRowLeft(t *testing.T) {
 	}
 }
 
-// Written is the launcher's check: no session in a database no Oh My Pi has opened, the copied one
-// once copied, at the mtime it was copied with to the millisecond mtime_ms keeps, and no other.
 func TestWrittenFindsOnlyASessionTheTableHoldsAndWhenItWasWritten(t *testing.T) {
 	t.Parallel()
 	conn, _ := connect(t)
@@ -268,9 +253,6 @@ func TestWrittenFindsOnlyASessionTheTableHoldsAndWhenItWasWritten(t *testing.T) 
 	}
 }
 
-// The session a pod's PI_SESSION_FILE named, captured in the planner's pod on 2026-11-19, as Oh My
-// Pi keeps it: `<sessions>/<folder named for the working directory>/<timestamp>_<session id>.jsonl`,
-// written at the instant its timestamp names.
 const (
 	podSessions    = "/home/legion/.omp/profiles/legion/agent/sessions"
 	podFolder      = podSessions + "/--legion-workspaces-cybermonklabs-legion-infra-4108--"
@@ -278,23 +260,16 @@ const (
 	podSessionFile = podFolder + "/2026-11-19T22-12-27-829Z_" + podSessionID + ".jsonl"
 )
 
-// podSessionWritten is when podSessionFile was written, as its row's mtime_ms holds it.
 var podSessionWritten = time.Date(2026, 11, 19, 22, 12, 27, 829_000_000, time.UTC).UnixMilli()
 
-// podSession is a two-entry session as podSessionFile holds it: its header names podSessionID, the
-// id its file is named for, as FindByID requires of the file it answers. It holds a multi-byte
-// character, as session does.
 const podSession = `{"type":"session","version":3,"id":"` + podSessionID + `","cwd":"/legion/workspaces/cybermonklabs/legion/infra-4108"}
 {"type":"message","id":"a1","message":{"role":"user","content":"remember the nonce — BETA"}}
 `
 
-// header is a one-line session whose header names id.
 func header(id string) string {
 	return `{"type":"session","version":3,"id":"` + id + `"}` + "\n"
 }
 
-// putSession is a row of Oh My Pi's session table at path whose header names id, last written at
-// mtimeMs (milliseconds since the epoch), with no parts.
 func putSession(t *testing.T, fixture *pgx.Conn, path, id string, mtimeMs int64) {
 	t.Helper()
 	content := header(id)
@@ -304,16 +279,6 @@ func putSession(t *testing.T, fixture *pgx.Conn, path, id string, mtimeMs int64)
 	}
 }
 
-// On a database with no id table, an older one, a start that names a session by its id alone
-// resumes the newest row of the table that is one of that session's: a row whose path ends
-// `_<id>.jsonl`, compared as text, and whose header names the id. Of two folders holding the
-// session, the one written last; of two written in the same millisecond, the lesser path. A row of
-// another session whose id shares the first 30 characters, a subagent's file under the session's
-// own folder, and a row that would match only were `_` or `%` a wildcard are none of its, and a
-// path whose folder holds both is matched as written: each such row's header names the id asked
-// for, so its name alone keeps it out. A newer row named for the id whose header names another
-// session is passed over. A table holding no row of it, or no table at all, is no session and no
-// error, as Written answers. An id that is no single path element is refused before any query.
 func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -334,7 +299,6 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	t.Run("the newest of two folders holding the session", func(t *testing.T) {
 		conn, dsn := connectWithTables(t)
 		fixture := connectFor(t, dsn)
-		// The newer row's path is the greater, so an order by path alone would take the older.
 		newer := podSessions + "/--state-workspaces-cybermonklabs-legion-infra-4108--/2026-11-19T23-12-27-829Z_" + podSessionID + ".jsonl"
 		putSession(t, fixture, podSessionFile, podSessionID, podSessionWritten)
 		putSession(t, fixture, newer, podSessionID, later)
@@ -357,7 +321,6 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 		putSession(t, fixture, podSessionFile, podSessionID, podSessionWritten)
 		putSession(t, fixture, podFolder+"/2026-11-19T23-12-27-829Z_"+other+".jsonl", podSessionID, later)
 		finds(t, conn, podSessionID, podSessionFile)
-		// A row named for the other session whose header names the 30 characters alone.
 		putSession(t, fixture, podSessions+"/--elsewhere--/2026-11-19T23-12-27-829Z_"+other+".jsonl", podSessionID[:30], later)
 		findsNone(t, conn, podSessionID[:30])
 	})
@@ -379,12 +342,8 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 		fixture := connectFor(t, dsn)
 		literal := podSessions + "/--legion-workspaces-cyber_monk%labs-legion-infra-4108--/2026-11-19T22-12-27-829Z_" + podSessionID + ".jsonl"
 		putSession(t, fixture, literal, podSessionID, podSessionWritten)
-		// A newer row whose name has a `-` where the session's own `_` stands before its id: only a
-		// `_` read as a wildcard matches it.
 		putSession(t, fixture, podFolder+"/2026-11-19T23-12-27-829Z-"+podSessionID+".jsonl", podSessionID, later)
 		finds(t, conn, podSessionID, literal)
-		// Ids that name the session only where `_` or `%` stands for another character, each the id
-		// of a row named for the session.
 		for _, id := range []string{strings.Replace(podSessionID, "-", "_", 1), podSessionID[:24] + "%"} {
 			putSession(t, fixture, podSessions+"/--wildcard-"+strconv.Itoa(len(id))+"--/2026-11-19T21-12-27-829Z_"+podSessionID+".jsonl", id, later)
 			findsNone(t, conn, id)
@@ -416,8 +375,6 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	})
 
 	t.Run("an id that is no single path element", func(t *testing.T) {
-		// No connection: a query on it panics, so an id refused before any query is the one
-		// answer that returns.
 		for _, id := range []string{"", "01a1f5de/4835", "../" + podSessionID, podSessionID + "\x00"} {
 			func() {
 				defer func() {
@@ -433,8 +390,6 @@ func TestFindByIDReadsTheNewestRowWhosePathEndsInTheID(t *testing.T) {
 	})
 }
 
-// Content Postgres cannot keep as text is refused, by Postgres itself, naming the session, and
-// nothing is written.
 func TestImportRefusesContentNoTextValueHolds(t *testing.T) {
 	t.Parallel()
 	conn, _ := connect(t)
@@ -451,8 +406,6 @@ func TestImportRefusesContentNoTextValueHolds(t *testing.T) {
 	}
 }
 
-// Connect's refusals name why the URL file cannot be read, never its path (ReadDSN), or the
-// database's address, never the URL's password.
 func TestConnectNamesTheFileOrTheAddressAndNeverThePassword(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -476,15 +429,11 @@ func TestConnectNamesTheFileOrTheAddressAndNeverThePassword(t *testing.T) {
 	}
 }
 
-// claudeTranscript is a Claude Code transcript's path, the key its role launcher keeps it under,
-// and claudeRecord its phase-reminder record's.
 const (
 	claudeTranscript = "/legion/scratch/state/implementer/claude/projects/-legion-workspaces-legion-208/0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c.jsonl"
 	claudeRecord     = "/legion/scratch/state/implementer/claude/legion-phase-stall-0b9c2f4e-2d3a-4c55-9a1e-6f7d8e9a0b1c.json"
 )
 
-// connectWithTables is a connection to a fresh database that holds Oh My Pi's two tables, as a
-// writer of Append and Replace makes them once it connects.
 func connectWithTables(t *testing.T) (*Conn, string) {
 	t.Helper()
 	conn, dsn := connect(t)
@@ -494,7 +443,6 @@ func connectWithTables(t *testing.T) (*Conn, string) {
 	return conn, dsn
 }
 
-// partsOf is the parts the table holds under path, by offset.
 func partsOf(t *testing.T, fixture *pgx.Conn, path string) map[int64]string {
 	t.Helper()
 	rows, err := fixture.Query(context.Background(), "SELECT start_offset, content FROM omp_session_files_parts WHERE path = $1", path)
@@ -517,16 +465,11 @@ func partsOf(t *testing.T, fixture *pgx.Conn, path string) map[int64]string {
 	return parts
 }
 
-// A Claude Code session is written in Oh My Pi's own form, so Read and Oh My Pi read it back as
-// written: a whole write is the row with no content of its own, byte_len its size in bytes and
-// mtime_ms the file's, and the bytes as parts of at most 1 MiB, none splitting a character; an
-// append is one part at the old byte_len, which grows by the part's bytes, mtime_ms moving with it.
 func TestAClaudeSaveWritesOhMyPisOwnForm(t *testing.T) {
 	t.Parallel()
 	conn, dsn := connectWithTables(t)
 	fixture := connectFor(t, dsn)
 	ctx := context.Background()
-	// A multi-byte character straddles the 1 MiB mark, so the split backs off to before it.
 	line := strings.Repeat("a", partBytes-1) + "—" + "\n"
 	written := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
 	if err := Replace(ctx, conn, claudeTranscript, Absent, []byte(line), written); err != nil {
@@ -566,9 +509,6 @@ func TestAClaudeSaveWritesOhMyPisOwnForm(t *testing.T) {
 	}
 }
 
-// A writer saves only over what it last saved: a writer whose view is stale, of a row another
-// writer made or grew since, is refused naming both lengths, and the row reads as the other writer
-// left it.
 func TestAClaudeSaveRefusesAStaleWriter(t *testing.T) {
 	t.Parallel()
 	conn, _ := connectWithTables(t)
@@ -615,9 +555,6 @@ func TestAClaudeSaveRefusesAStaleWriter(t *testing.T) {
 	}
 }
 
-// A Claude Code row beside an Oh My Pi one never leaves a NULL byte_len, which would stop every Oh
-// My Pi process at its index load, and every row's byte_len is its bytes as Oh My Pi measures
-// them; the Oh My Pi session reads, and was written, exactly as before.
 func TestAClaudeRowHasAByteLenBesideAnOhMyPiRowLeftAsItWas(t *testing.T) {
 	t.Parallel()
 	conn, dsn := connectWithTables(t)
@@ -669,8 +606,6 @@ func TestAClaudeRowHasAByteLenBesideAnOhMyPiRowLeftAsItWas(t *testing.T) {
 	}
 }
 
-// Content Postgres cannot keep as text is refused by Postgres itself, naming the session, as
-// Import's is, and nothing is written: neither a first whole write nor an append to a saved row.
 func TestAClaudeSaveRefusesContentNoTextValueHolds(t *testing.T) {
 	t.Parallel()
 	conn, _ := connectWithTables(t)

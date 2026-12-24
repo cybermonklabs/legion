@@ -21,13 +21,13 @@ go_library(
 
 go_test(
     name = "provider_test",
+    size = "small",  # keep
     srcs = [
         "integers_test.go",
         "provider_test.go",
     ],
-    # After its tests pass, the component-input proof over this run's test.xml (check).
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
-    deadline = 1800,  # keep
+    deadline = 60,  # keep
     embed = [":provider"],
     deps = [
         "//packages/envoy/infra/internal/pulumitest",

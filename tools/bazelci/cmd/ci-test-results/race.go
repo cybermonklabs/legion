@@ -9,8 +9,6 @@ import (
 	"path/filepath"
 )
 
-// The model is the pinned implementation's timings/deal, not a Go translation. The checks
-// around it refuse missing timings and retain the source-parity witness before comparing.
 const raceProgram = `import sys, pathlib, json, math
 import go_legs, go_legs_groups as g
 names = [l for l in pathlib.Path(sys.argv[1]).read_text().splitlines() if go_legs.TEST_NAME.match(l)]
@@ -110,8 +108,6 @@ func runRaceReader(ctx context.Context, m *proofManifest, files *sourceFiles, re
 	}
 	cmd := exec.CommandContext(ctx, "python3", args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = work, out, stderr
-	// go_legs.py imports yaml: the caller's PYTHONPATH stays after the readers' directory, so a
-	// PyYAML the caller put on PYTHONPATH is the one it reads. No Bazel test runs this reader.
 	pythonPath := dir
 	if caller := os.Getenv("PYTHONPATH"); caller != "" {
 		pythonPath += string(os.PathListSeparator) + caller

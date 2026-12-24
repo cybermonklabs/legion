@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // Three of the migrations that restate graph_edges after 20261109215947: the one that adds the
@@ -47,38 +49,41 @@ const (
 	restatedNotesFirstBlock = "CORE/notes#b1"
 )
 
-// The view as a database migrates it (lastRestatement, which answers what 20261126050007 answers)
-// answers every row 20261126050002's view answered, and no other. The fixture gives every arm of
-// the migrated view at least one row. It holds a tuple of each kind of the class `store`
-// (changed_by_run, has_kind, triggered_by, constrained_by and prevented_by, and the part_of and
-// authored_by of a lens, a risk, a constraint and an interaction), a finding's relations, which
-// the arm after the tuple arm answers as `lens_block`, an ask's relations from the asks arms and
-// from the tuple arm, and tuples neither view answers. The test reads the view under the migrated
-// definition, then restates it with 20261126050002's own text in a transaction it rolls back, and
-// reads it again. The two answers are equal row for row, so a database that ran 20261126050002
-// alone reads the same rows after it runs the restatements after it.
-func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered(t *testing.T) {
+func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openTestStore(t)
-	storeClassView, err := migrationFiles.ReadFile("migrations/" + storeClassRestatement + ".up.sql")
-	if err != nil {
-		t.Fatalf("read %s: %v", storeClassRestatement, err)
+	upgraded := openMigratedTestStore(t, migrationBefore(t, 20261126050002))
+	if err := upgraded.migrate(ctx, migrationsWithout(t, storeClassRestatement, storeClassLastRestatement, lastRestatement)); err != nil {
+		t.Fatalf("migrate without %s, %s and %s: %v", storeClassRestatement, storeClassLastRestatement, lastRestatement, err)
 	}
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
+	if err := upgraded.Migrate(ctx); err != nil {
+		t.Fatalf("apply the outstanding graph restatements: %v", err)
 	}
-	defer tx.Rollback(ctx)
-	writeEveryGraphEdgesArm(t, tx)
-	requireEveryGraphEdgesArmAnswers(t, tx)
-	migrated := graphEdgesInOrder(t, tx)
+	answers := func(database *Store) []graphEdgeAnswer {
+		t.Helper()
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		writeEveryGraphEdgesArm(t, tx)
+		edges := graphEdgeAnswers(t, tx)
+		requireGraphEdgeRelationships(t, edges)
+		return edges
+	}
+	fresh, afterUpgrade := answers(openTestStore(t)), answers(upgraded)
+	if len(fresh) != len(afterUpgrade) {
+		t.Fatalf("graph_edges returned %d rows on a fresh store and %d after upgrade", len(fresh), len(afterUpgrade))
+	}
+	for i, got := range afterUpgrade {
+		if got != fresh[i] {
+			t.Fatalf("edge %d after upgrade = %v; want %v from a fresh store", i, got, fresh[i])
+		}
+	}
+}
 
-	if _, err := tx.Exec(ctx, string(storeClassView)); err != nil {
-		t.Fatalf("restate graph_edges with %s: %v", storeClassRestatement, err)
-	}
-	restated := graphEdgesInOrder(t, tx)
-	answered := graphEdgesAnswered(t, tx)
+func requireGraphEdgeRelationships(t *testing.T, edges []graphEdgeAnswer) {
+	t.Helper()
 	for _, row := range [][5]string{
 		// The tuple arm's classes that consult a projection row, each row naming its node.
 		{"block", restatedStoredBlock, "part_of", "artifact", "CORE-1/spec"},
@@ -114,86 +119,54 @@ func TestTheLastGraphEdgesRestatementAnswersWhatTheStoreClassRestatementAnswered
 		{"lens_block", restatedFinding, "authored_by", "person", restatedAuthor},
 		{"lens_block", restatedFinding, "changed_by_run", "interaction", restatedRun},
 	} {
-		if !answered[row] {
-			t.Errorf("%s's graph_edges answers no %v: the fixture holds no row of that kind", storeClassRestatement, row)
+		if !slices.ContainsFunc(edges, func(edge graphEdgeAnswer) bool { return edge.identity == row }) {
+			t.Errorf("graph_edges does not return %v", row)
 		}
-	}
-	if !slices.Equal(migrated, restated) {
-		t.Errorf("graph_edges as migrated answers %d rows and as %s states it %d\nonly as migrated: %q\nonly as %s states it: %q",
-			len(migrated), storeClassRestatement, len(restated),
-			rowsMissingFrom(migrated, restated), storeClassRestatement, rowsMissingFrom(restated, migrated))
 	}
 }
 
-// graph_edges ends on lastRestatement's definition whatever else a database ran before it. From
-// empty a database runs 20261120122700, 20261125163553 and 20261125163554, then 20261126050002,
-// 20261126050007 and lastRestatement, in version order. A database that holds every other version,
-// some of them numbered above the first two of these three (20261126203311_delivery_run_jobs_failed),
-// meets the three as pending migrations, which the runner applies whatever their number, in
-// version order: it too runs them after every other restatement, lastRestatement last. The first
-// database runs the set without the three and then the whole set; the second runs the whole set
-// from empty. Both views have one definition, and it is the one lastRestatement's own text states,
-// restated over the second in a transaction the test rolls back.
-func TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	ranOtherVersionsFirst := openEmptyTestStore(t)
-	if err := ranOtherVersionsFirst.migrate(ctx, migrationsWithout(t, storeClassRestatement, storeClassLastRestatement, lastRestatement)); err != nil {
-		t.Fatalf("migrate without %s, %s and %s: %v", storeClassRestatement, storeClassLastRestatement, lastRestatement, err)
-	}
-	if err := ranOtherVersionsFirst.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the rest of the set: %v", err)
-	}
-	fromEmpty := openEmptyTestStore(t)
-	if err := fromEmpty.Migrate(ctx); err != nil {
-		t.Fatalf("migrate from empty: %v", err)
-	}
-	const otherVersionsFirst = "every other version before 20261126050002, 20261126050007 and " + lastRestatement
-	definitions := map[string]string{}
-	for name, database := range map[string]*Store{otherVersionsFirst: ranOtherVersionsFirst, "from empty": fromEmpty} {
-		var definition string
-		if err := database.Pool.QueryRow(ctx, `select pg_get_viewdef('graph_edges', true)`).Scan(&definition); err != nil {
-			t.Fatalf("read graph_edges' definition %s: %v", name, err)
-		}
-		definitions[name] = definition
-	}
-	if definitions[otherVersionsFirst] != definitions["from empty"] {
-		t.Errorf("graph_edges' definition differs by the order its restatements ran in\n%s:\n%s\nfrom empty:\n%s",
-			otherVersionsFirst, definitions[otherVersionsFirst], definitions["from empty"])
-	}
+type graphEdgeAnswer struct {
+	identity   [5]string
+	provenance string
+}
 
-	lastView, err := migrationFiles.ReadFile("migrations/" + lastRestatement + ".up.sql")
+func graphEdgeAnswers(t *testing.T, tx pgx.Tx) []graphEdgeAnswer {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), `
+		select from_kind, from_id, kind, to_kind, to_id,
+			row(case when created_at = now() then 'fixture transaction start'
+			         else created_at::text end, source_seq)::text
+		from graph_edges
+		order by 1, 2, 3, 4, 5, 6
+	`)
 	if err != nil {
-		t.Fatalf("read %s: %v", lastRestatement, err)
+		t.Fatal(err)
 	}
-	tx, err := fromEmpty.Pool.Begin(ctx)
+	edges, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphEdgeAnswer, error) {
+		var edge graphEdgeAnswer
+		id := &edge.identity
+		err := row.Scan(&id[0], &id[1], &id[2], &id[3], &id[4], &edge.provenance)
+		return edge, err
+	})
 	if err != nil {
-		t.Fatalf("begin: %v", err)
+		t.Fatalf("read graph edge answers: %v", err)
 	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, string(lastView)); err != nil {
-		t.Fatalf("restate graph_edges with %s: %v", lastRestatement, err)
-	}
-	var restated string
-	if err := tx.QueryRow(ctx, `select pg_get_viewdef('graph_edges', true)`).Scan(&restated); err != nil {
-		t.Fatalf("read graph_edges' definition as %s states it: %v", lastRestatement, err)
-	}
-	if restated != definitions["from empty"] {
-		t.Errorf("graph_edges ends on a definition other than %s's\nfrom empty:\n%s\nas %s states it:\n%s",
-			lastRestatement, definitions["from empty"], lastRestatement, restated)
-	}
+	return edges
 }
 
 // migrationsWithout is the embedded set without every file of the migrations it names, each
-// named by its file's stem (<version>_<name>). It names at least one: the whole set is
-// Store.Migrate's. A name that matches no file fails the test: such a set would be the whole set
-// under another name.
+// named by its file's stem (<version>_<name>), and without its baselines
+// (pgmigrate.WithoutBaselines), since the database it stands for applied each file it holds; a
+// baseline that covers a file it leaves out would also make Load refuse the set. It names at least
+// one: the whole set is Store.Migrate's. A name that matches no file fails the test: such a set
+// would be the whole set under another name.
 func migrationsWithout(t *testing.T, names ...string) fstest.MapFS {
 	t.Helper()
 	if len(names) == 0 {
 		t.Fatal("migrationsWithout names no migration to leave out: migrate the whole set with Store.Migrate")
 	}
-	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	embedded := pgmigrate.WithoutBaselines(migrationFiles, "migrations")
+	entries, err := fs.ReadDir(embedded, "migrations")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +181,7 @@ func migrationsWithout(t *testing.T, names ...string) fstest.MapFS {
 			delete(left, stem)
 			continue
 		}
-		data, err := migrationFiles.ReadFile("migrations/" + entry.Name())
+		data, err := fs.ReadFile(embedded, "migrations/"+entry.Name())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -296,22 +269,22 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		insert into ask_followers (ask_id, session_id, node_kind, node_address)
 		values ('@storedAsk', 's-stored', 'ask', '@storedAsk');
 
-		insert into comments (id, issue_key, author, body, anchor)
+		insert into comments (id, issue_key, author, body, anchor, created_at)
 		values ('@anchoredComment', 'CORE-1', '{"kind":"user","id":"alice"}', 'anchored',
-		        '{"artifact_id": "@spec", "mark_id": "m1"}');
-		insert into comments (id, artifact_id, author, body)
-		values ('@ownedComment', '@notes', '{"kind":"user","id":"alice"}', 'owned');
-		insert into comments (id, issue_key, author, body, reply_to, answers)
-		values ('@replyComment', 'CORE-1', '{"kind":"user","id":"alice"}', 'reply', '@anchoredComment', '@ownedComment');
-		insert into comments (id, issue_key, author, body, ask_id, replies_to_block)
-		values ('@askReply', 'CORE-1', '{"kind":"user","id":"alice"}', 'about that part', '@partedAsk', 'ask/@partedAsk#b1');
-		insert into comments (id, issue_key, author, body, replies_to_block)
-		values ('@blockReply', 'CORE-1', '{"kind":"user","id":"alice"}', 'about that paragraph', 'comment/@ownedComment#b1');
-		insert into comments (id, issue_key, author, body, anchor, node_kind, node_address)
+		        '{"artifact_id": "@spec", "mark_id": "m1"}', now());
+		insert into comments (id, artifact_id, author, body, created_at)
+		values ('@ownedComment', '@notes', '{"kind":"user","id":"alice"}', 'owned', now());
+		insert into comments (id, issue_key, author, body, reply_to, answers, created_at)
+		values ('@replyComment', 'CORE-1', '{"kind":"user","id":"alice"}', 'reply', '@anchoredComment', '@ownedComment', now());
+		insert into comments (id, issue_key, author, body, ask_id, replies_to_block, created_at)
+		values ('@askReply', 'CORE-1', '{"kind":"user","id":"alice"}', 'about that part', '@partedAsk', 'ask/@partedAsk#b1', now());
+		insert into comments (id, issue_key, author, body, replies_to_block, created_at)
+		values ('@blockReply', 'CORE-1', '{"kind":"user","id":"alice"}', 'about that paragraph', 'comment/@ownedComment#b1', now());
+		insert into comments (id, issue_key, author, body, anchor, node_kind, node_address, created_at)
 		values ('@storedAnchored', 'CORE-1', '{"kind":"user","id":"alice"}', 'held anchored',
-		        '{"artifact_id": "@spec"}', 'comment', '@storedAnchored');
-		insert into comments (id, artifact_id, author, body, node_kind, node_address)
-		values ('@storedOwned', '@notes', '{"kind":"user","id":"alice"}', 'held owned', 'comment', '@storedOwned');
+		        '{"artifact_id": "@spec"}', 'comment', '@storedAnchored', now());
+		insert into comments (id, artifact_id, author, body, node_kind, node_address, created_at)
+		values ('@storedOwned', '@notes', '{"kind":"user","id":"alice"}', 'held owned', 'comment', '@storedOwned', now());
 
 		insert into messages (id, issue_key, author, body)
 		values ('@rootMessage', 'CORE-1', '{"kind":"session","id":"s1"}', 'hello');

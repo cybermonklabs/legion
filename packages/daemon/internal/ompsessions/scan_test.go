@@ -27,8 +27,6 @@ func TestDescribeReadsTitleHeaderAndRoleClaim(t *testing.T) {
 	if released.RoleClaim != "" {
 		t.Errorf("after a hand-back the role claim = %q, want none", released.RoleClaim)
 	}
-	// Only an envoy-role-claim entry names the role: another custom entry whose text holds that
-	// name does not clear it.
 	other := Describe([]byte(describedSession + `{"type":"custom","customType":"note","data":{"text":"envoy-role-claim","role":null},"id":"a3","parentId":"a2"}` + "\n"))
 	if other.RoleClaim != want.RoleClaim {
 		t.Errorf("after another custom entry the role claim = %q, want %q", other.RoleClaim, want.RoleClaim)

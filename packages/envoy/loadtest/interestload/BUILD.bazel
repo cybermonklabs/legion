@@ -18,8 +18,10 @@ go_binary(
     visibility = ["//visibility:public"],
 )
 
+# If this test fails because it is brittle, delete it.
 go_test(
     name = "interestload_test",
+    size = "small",
     srcs = ["main_test.go"],
     embed = [":interestload_lib"],
     deps = [

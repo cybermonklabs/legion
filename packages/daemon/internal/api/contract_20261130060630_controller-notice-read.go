@@ -31,5 +31,4 @@ func init() {
 	})
 }
 
-// AnswerControllerNotice is the controller notice read-back's answer (ControllerNoticeResponse).
 const AnswerControllerNotice AnswerID = "controller-notice"

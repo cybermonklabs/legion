@@ -10,18 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// attributeLinearHistory records each production apply of repo's deploy runs on main as the deploy
-// the delivery timeline records of it, and attributes each merged pull request of repo to the
-// first of them, by completion, whose run GitHub created after the merge: the deploy whose commit
-// holds the merge on a history whose main is linear, which is the history a test that seeds runs
-// and pull requests with no commits to compare stands for. It is the attribution step's answer for
-// such a history (reconcileDeployAttribution), written with no GitHub to ask, and it replaces
-// every deploy and attribution stored before.
-//
-// It follows the rule of linearhistory.ShipLinearly, the writer every other fixture calls, rather
-// than calling it: its callers are tests inside package delivery, and linearhistory imports
-// delivery, so a test inside the package that imported linearhistory (or deliveryseed or
-// deliverytest, which import it) would be an import cycle.
 func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool, repo string, production Production) {
 	t.Helper()
 	for _, table := range []string{"pull_request_deploys", "deploys"} {
@@ -53,8 +41,6 @@ func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool,
 		}
 		deployOf[apply.RunID] = id
 	}
-	// Every merged pull request of repo, with no cap: a test's history can hold more than a
-	// window's read does.
 	rows, err := pool.Query(ctx, `select number, merged_at, coalesce(merge_commit_sha, '') from delivery_pull_requests
 		where repo = $1 and merged_at is not null`, repo)
 	if err != nil {

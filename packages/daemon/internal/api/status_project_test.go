@@ -15,12 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// foreignProject is the Dispatch project of the issues these tests name that are not the daemon's:
-// the daemon's is testDispatchProject.
 const foreignProject = "OTHER"
 
-// wantBothProjects holds a refusal's text to naming the issue's project and the daemon's, each as
-// the refusal names it, "Dispatch project <project>", not by the issue key that holds the first.
 func wantBothProjects(t *testing.T, text string) {
 	t.Helper()
 	if !strings.Contains(text, "Dispatch project "+foreignProject) || !strings.Contains(text, "Dispatch project "+testDispatchProject) {
@@ -28,8 +24,6 @@ func wantBothProjects(t *testing.T, text string) {
 	}
 }
 
-// controllerGrantMints are the two controller grants a set_status is made with: one a controller
-// session minted, and one the operator's bearer minted.
 var controllerGrantMints = []struct {
 	name string
 	mint func(t *testing.T, h *harness) string
@@ -38,13 +32,8 @@ var controllerGrantMints = []struct {
 	{"the operator's grant", func(t *testing.T, h *harness) string { return controllerGrant(t, h).GrantID }},
 }
 
-// A controller's set_status on an issue of another Dispatch project is refused 403
-// ISSUE_OF_ANOTHER_PROJECT, naming that project and the daemon's, before anything is read or
-// written: Dispatch holds no write of it, read from the fake after the refusal, and the record and
-// the outbox hold nothing of it. A key that is no issue key is refused 400 INVALID_ISSUE before it
-// reaches Dispatch, by the rule the Dispatch consumer reads an event's key with (intake's
-// projectIssueKey).
 func TestSetStatusOnAnotherProjectsIssueIsRefusedBeforeAnyDispatchWrite(t *testing.T) {
+	t.Parallel()
 	const foreign = foreignProject + "-12"
 	for _, grant := range controllerGrantMints {
 		t.Run(grant.name, func(t *testing.T) {
@@ -84,12 +73,8 @@ func TestSetStatusOnAnotherProjectsIssueIsRefusedBeforeAnyDispatchWrite(t *testi
 	}
 }
 
-// An architect's release_children that names a child of another Dispatch project is refused 403
-// ISSUE_OF_ANOTHER_PROJECT for the whole wave, naming that project and the daemon's, before the
-// release reads any child: no child of the wave is read, adopted, recorded or written, wherever the
-// foreign child stands in the wave and whether Dispatch shows it backlog or already todo, which a
-// release records in the tree (enterTodoChild).
 func TestReleaseChildrenRefusesAChildOfAnotherProjectBeforeAnyWrite(t *testing.T) {
+	t.Parallel()
 	const own, foreign = "LEGION-301", foreignProject + "-31"
 	for _, foreignStatus := range []string{"backlog", "todo"} {
 		for _, wave := range [][]string{{own, foreign}, {foreign, own}} {
@@ -119,11 +104,8 @@ func TestReleaseChildrenRefusesAChildOfAnotherProjectBeforeAnyWrite(t *testing.T
 	}
 }
 
-// An architect's rerun_child of a child of another Dispatch project is refused 403
-// ISSUE_OF_ANOTHER_PROJECT, naming that project and the daemon's: the record can hold one,
-// recorded in the tree from Dispatch's todo, and the rerun neither reads it from Dispatch nor
-// writes it, and leaves its record as it was.
 func TestRerunChildRefusesAChildOfAnotherProject(t *testing.T) {
+	t.Parallel()
 	const foreign = foreignProject + "-40"
 	h, _, statuses := statusHarness(t)
 	root := statusRoot
@@ -149,11 +131,8 @@ func TestRerunChildRefusesAChildOfAnotherProject(t *testing.T) {
 	}
 }
 
-// The control of the project refusal: a controller's set_status on an issue of the daemon's own
-// project, at the sequence of a current reading, writes Dispatch at that sequence, and the record
-// takes the write in the same request: the running child is parked at the write's own sequence
-// before the route answers.
 func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) {
+	t.Parallel()
 	h, _, statuses := statusHarness(t)
 	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", map[string]any{
 		"grantId": h.controllerSession(), "issue": statusChild, "status": "backlog", "expectedSequence": 4,
@@ -169,8 +148,8 @@ func TestSetStatusOnTheGrantsOwnProjectWritesDispatchAndTheRecord(t *testing.T) 
 	}
 }
 
-// A controller's park is accepted without closing a verification wait.
 func TestTheControllersParkOfAMergedChildKeepsItsVerificationWait(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"backlog", "icebox"} {
 		for _, grant := range controllerGrantMints {
 			t.Run(status+" by "+grant.name, func(t *testing.T) {
@@ -210,23 +189,14 @@ func TestTheControllersParkOfAMergedChildKeepsItsVerificationWait(t *testing.T) 
 	}
 }
 
-// set_status answers its refusals in one order: a blank field, a missing or non-positive
-// expectedSequence among them (400 MISSING_FIELD), then the grant's refusals, then a grant that is
-// no controller's (CONTROLLER_REQUIRED), then an issue of another project
-// (ISSUE_OF_ANOTHER_PROJECT), then the status (INVALID_STATUS). Each row sends a bad status beside
-// the refusal it drives, so a check of the status made earlier answers instead. No row writes
-// Dispatch.
 func TestSetStatusAnswersItsRefusalsInOrder(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	h, _, statuses := newArchitectHarness(t, credential.New(func() time.Time { return now }), nil)
 	const foreign = foreignProject + "-12"
 	statuses.issues[foreign] = dispatch.Issue{Key: foreign, Status: "backlog", LastSeq: 7}
 	seedTree(t, h, statusRoot, statusChild)
 
-	// The controller session registers, its grant is revoked by a newer mint of the controller
-	// capability, and it registers again under that one. A mint revokes every controller grant
-	// minted before it, the operator's too, so the operator's grant that expires is minted after
-	// the last mint, and the controller's current grant after the clock moved past that one's end.
 	revoked := h.controllerSessionGrantID(h.registeredController(h.mintedSecret(), controllerSession).Secret)
 	current := h.registeredController(h.mintedSecret(), controllerSession)
 	expired := controllerGrant(t, h).GrantID

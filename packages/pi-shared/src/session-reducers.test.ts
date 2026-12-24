@@ -36,6 +36,26 @@ test("an older host folds full history with file and path scope", () => {
   expect(readReducer(manager, { ...SUM, scope: "path" }, 2)).toBe(5);
 });
 
+test("an older host's later read takes in what the session appended, and a branch move folds again", () => {
+  const root = { id: "a", value: 3 };
+  const entries: Record<string, unknown>[] = [root];
+  const branch: Record<string, unknown>[] = [root];
+  const manager = { getEntries: () => entries, getBranch: () => branch };
+  const path = { ...SUM, scope: "path" as const };
+  expect(readReducer(manager, SUM, 0)).toBe(3);
+  expect(readReducer(manager, path, 0)).toBe(3);
+  const appended = { id: "b", value: 5 };
+  entries.push(appended);
+  branch.push(appended);
+  expect(readReducer(manager, SUM, 0)).toBe(8);
+  expect(readReducer(manager, path, 0)).toBe(8);
+  const moved = { id: "c", value: 7 };
+  entries.push(moved);
+  branch.splice(1, 1, moved);
+  expect(readReducer(manager, SUM, 0)).toBe(15);
+  expect(readReducer(manager, path, 0)).toBe(10);
+});
+
 test("re-bound factories and copies hand the host the first copy's object and add no carry rule", () => {
   const registered: AnySessionReducer[] = [];
   const carried: string[] = [];

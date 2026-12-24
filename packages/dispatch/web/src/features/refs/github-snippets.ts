@@ -1,35 +1,3 @@
-/**
- * The lines of a file a GitHub line link names, drawn under the link where the link stands alone in
- * its paragraph, as GitHub draws such a link: a link to
- * `https://github.com/OWNER/REPO/blob/REF/PATH#La-Lb`, or to one line (`#La`), that is the whole
- * paragraph's content, alone or under emphasis (`**`, `*`, `~~`), in a rendered body as in the
- * document editor. A link inside a sentence stays a link.
- *
- * The lines come from Dispatch's snippet route (`GET /api/v1/repositories/{owner}/{repo}/snippet`),
- * which answers them only to a reader who sees a project whose repositories include the link's
- * repository, and answers no snippet for every other reader, for a file it cannot read, for a range
- * past the file's end and for a file over its bound. With no snippet, and on any failed read, the
- * link stays the plain link it was drawn as, and nothing on the page says why. The route is handed
- * the link's REF and PATH as the one run of names the link writes after `blob/` (`blob`), and tells
- * the two apart itself, since a branch's name may hold a `/`; its answer names the file's path.
- *
- * The plain link draws first, and the snippet replaces it when its answer arrives, so the first
- * draw is no slower: in a rendered body the paragraph is replaced by the snippet's figure, whose
- * header is the link (`drawGitHubSnippets`, a `drawnSources` drawing as a Mermaid diagram is), and
- * in a tight list item, whose paragraph the body draws unwrapped into the item, the link alone is,
- * so the item stays; in the document editor, a past version's included, the figure is drawn into a
- * widget under the paragraph, which stays the editable link (`gitHubSnippetPreviews`, the editor's
- * `LinkPreviewDrawer`). A paragraph at any depth draws one: in a quote, and in a list item, loose or
- * tight, a task item's and one followed by a nested list among them. The lines are drawn as a code
- * block of the file's language, which the code highlighter colours as it colours every block of
- * that language (`drawCodeHighlights`).
- *
- * Answers belong to the verified principal, GitHub identity and connection generation. The
- * server's remaining authority bounds every reuse. Reader/link changes, repository events and
- * incomplete replays discard answers and in-flight results and withdraw drawn source. They do
- * not immediately ask again: a later mount or paint starts a new read. Null answers still recover
- * after one minute.
- */
 import type { GitHubAccountStatus, GitHubSnippetLines } from "@legion/contracts";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { LinkPreviewDrawer } from "@legion/proof-editor";
@@ -48,10 +16,6 @@ import { decorationWouldInterrupt } from "./idle-decoration";
 import { decodedSegment } from "./page-routes";
 import { rememberUpTo } from "./worker-queue";
 
-/** A GitHub line link as its address names it: the repository's owner and name as the address
- *  writes them, what it names after `blob/` (its ref and its file's path, each name unescaped),
- *  and its first and last lines, `to` equal to `from` for a link to one line. The server reads the
- *  repository's canonical name itself. */
 export interface GitHubLineLink {
   readonly owner: string;
   readonly repo: string;
@@ -60,17 +24,10 @@ export interface GitHubLineLink {
   readonly to: number;
 }
 
-/** A line anchor: `#L10` or `#L10-L20`, each a line number counted from 1. */
 const LINE_ANCHOR = /^#L([1-9][0-9]{0,8})(?:-L([1-9][0-9]{0,8}))?$/;
-/** A whole commit id, 40 hex digits or a SHA-256 repository's 64, which names its commit for good. */
 const COMMIT = /^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/;
-/** The one query a line link may carry, GitHub's own, which shows a file's source rather than its
- *  rendering, built as `URL` writes a query so that it compares with `url.search` as it stands. */
 const PLAIN_SOURCE_QUERY = `?${new URLSearchParams({ plain: "1" })}`;
 
-/** One name of a ref or a path, unescaped (`decodedSegment`), or undefined for one that names
- *  nothing a repository holds: one that does not decode, an empty one, one with a control
- *  character, `.`, `..`, or one that decodes to a `/` of its own. */
 function nameOf(segment: string): string | undefined {
   const decoded = decodedSegment(segment);
   return decoded === "." || decoded === ".." || decoded?.includes("/") === true
@@ -78,14 +35,6 @@ function nameOf(segment: string): string | undefined {
     : decoded;
 }
 
-/**
- * The GitHub line link `href` is, or undefined for any other address: an `https` or `http` address
- * whose host is github.com as the URL parser reads it (the host rule of
- * `@legion/contracts/github-addresses`), with no port and no credentials, a path of a repository
- * Dispatch reads (`parseGitHubRepository`, which only decides that here), `blob` and at least a ref
- * and a file name, no query but GitHub's own `?plain=1`, and a line anchor whose last line is not
- * before its first.
- */
 export function parseGitHubLineLink(href: string): GitHubLineLink | undefined {
   let url: URL;
   try {
@@ -123,10 +72,6 @@ export function parseGitHubLineLink(href: string): GitHubLineLink | undefined {
   return { owner, repo, blob: names.join("/"), from, to };
 }
 
-/** A link alone in its paragraph: the `<a>`, its address and the GitHub line link it is, the
- *  element that draws the paragraph's words (`holder`), the child of `holder` the link is drawn in
- *  (`outer`: the `<a>`, or the outermost emphasis that holds it), and the task item's box drawn
- *  first in them (`box`), if any. */
 export interface StandaloneGitHubLineLink {
   readonly anchor: HTMLAnchorElement;
   readonly href: string;
@@ -136,24 +81,14 @@ export interface StandaloneGitHubLineLink {
   readonly box: HTMLInputElement | undefined;
 }
 
-/** The selector of every element a painted body draws a paragraph's words in: a paragraph, and a
- *  tight list item, whose one paragraph `MarkdownBody`'s paint unwraps into the item. A tight item
- *  that holds a nested list or any other block keeps its paragraph, which is a `p` of its own. */
 const PARAGRAPH_HOLDERS = "p, li[data-spread='false']";
 
-/** The elements a painted body draws Markdown's emphasis as (`**`, `*`, `~~`). A link under them
- *  is still its paragraph's only words, as the document editor reads a link under those marks. */
 const EMPHASIS = new Set(["STRONG", "EM", "DEL"]);
 
-/** Whether `node` is white space alone, which leaves a link alone among its siblings. */
 function blank(node: Node): boolean {
   return node.nodeType === node.TEXT_NODE && (node.textContent ?? "").trim() === "";
 }
 
-/** The one `<a>` among `nodes`, and the node of them it is drawn in: the `<a>` itself, with
- *  nothing beside it but white space, or an emphasis element (`EMPHASIS`) that holds the `<a>`
- *  alone in the same way; undefined where `nodes` hold anything else, more words or a second link
- *  among them. */
 function loneAnchor(
   nodes: Iterable<Node>
 ): { readonly anchor: HTMLAnchorElement; readonly outer: HTMLElement } | undefined {
@@ -174,13 +109,6 @@ function loneAnchor(
   return found;
 }
 
-/**
- * The link of `holder`, an element that draws a paragraph's words (`PARAGRAPH_HOLDERS`), where the
- * link is all those words - one `<a>`, alone or under emphasis (`loneAnchor`), with nothing beside
- * it but white space and, first, the box a task item draws (`drawTaskCheckboxes`) - and its address
- * is a GitHub line link; undefined for every other element, a link inside a sentence among them,
- * and a list item that holds a block, whose paragraph is a `p` of its own.
- */
 export function standaloneGitHubLineLink(holder: Element): StandaloneGitHubLineLink | undefined {
   if (!holder.matches(PARAGRAPH_HOLDERS)) return undefined;
   const nodes = Array.from(holder.childNodes);
@@ -198,8 +126,6 @@ export function standaloneGitHubLineLink(holder: Element): StandaloneGitHubLineL
     : { anchor: lone.anchor, box, holder: holder as HTMLElement, href, link, outer: lone.outer };
 }
 
-/** The words of a snippet's header: the repository, the file's path, the lines, and the commit
- *  shortened to its first seven digits as GitHub shortens one, beside the whole id. */
 export interface GitHubSnippetHeader {
   readonly repository: string;
   readonly path: string;
@@ -208,16 +134,12 @@ export interface GitHubSnippetHeader {
   readonly commitId: string;
 }
 
-/** A snippet the page draws: the commit its lines were read at, the file's path, and its lines. */
 export interface DrawnGitHubSnippet {
   readonly commit: string;
   readonly path: string;
   readonly lines: readonly string[];
 }
 
-/** What the route answered for a link, as the page draws it: its snippet, or null where the link
- *  draws alone, which is the route's null and also a snippet whose `lines` are null, an answer
- *  the route's shape allows and that names no line to draw. */
 export function drawableGitHubSnippet(
   snippet: GitHubSnippetLines | null
 ): DrawnGitHubSnippet | null {
@@ -225,8 +147,6 @@ export function drawableGitHubSnippet(
   return { commit: snippet.commit, lines: snippet.lines, path: snippet.path };
 }
 
-/** The header of `link`'s snippet as the route answered it, `snippet`, which names the file's path
- *  and the commit its lines were read at. */
 export function gitHubSnippetHeader(
   link: GitHubLineLink,
   snippet: DrawnGitHubSnippet
@@ -240,9 +160,6 @@ export function gitHubSnippetHeader(
   };
 }
 
-/** The extensions whose language the highlighter names otherwise, by the language it reads them
- *  as; every other extension is read as itself (`codeLanguage`), and one it does not know draws
- *  the lines plain, as a code block of an unknown language draws. */
 const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
   cc: "cpp",
   cjs: "javascript",
@@ -256,8 +173,6 @@ const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
   tsx: "typescript",
 };
 
-/** The language a code block of the file at `path` is written in, for the highlighter, or "" for
- *  a file whose language it does not highlight. */
 export function fileLanguage(path: string): string {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const dot = name.lastIndexOf(".");
@@ -267,13 +182,6 @@ export function fileLanguage(path: string): string {
   return codeLanguage(language) === undefined ? "" : language;
 }
 
-/**
- * The figure that draws `snippet`, the lines of `link` (written as `href`), in a header and a
- * code block. Its groups, in order: the header, a link to `href` that holds the file (the
- * repository, then the path), the lines and the commit, each a group of its own that wraps whole to
- * the next line where the row is narrow and cuts its own words with an ellipsis, its whole text as
- * its title; then the lines, a code block of the file's language that scrolls inside its own box.
- */
 export function gitHubSnippetFigure(
   link: GitHubLineLink,
   href: string,
@@ -320,12 +228,9 @@ export function gitHubSnippetFigure(
   return figure;
 }
 
-/** The snippet the route answered for a link, or null where the link draws alone. */
 type GitHubSnippet = DrawnGitHubSnippet | null;
 
-/** How many links' answers the page keeps; the oldest goes first. */
 const ANSWERS_LIMIT = 64;
-/** Branches and null answers recover after one minute. Commit answers also need live authority. */
 const BRANCH_ANSWER_MS = 60_000;
 
 type SnippetDraw = {
@@ -346,21 +251,14 @@ const answers = new Map<
   }
 >();
 type SnippetRead = { readonly waiting: Set<SnippetDraw>; readonly serial: number };
-/** The read a drawing of each key joins. */
 const reading = new Map<string, SnippetRead>();
-/** Every read still out, those a newer read replaced in `reading` among them. */
 const inFlight = new Set<SnippetRead>();
 const drawings = new Set<SnippetDraw>();
 let serial = 0;
 let allInvalidatedAt = 0;
-/** The latest targeted invalidation a read was out for. A read begun before it may be of an
- * invalidated repository, which only its answer names, so a drawing that starts later does not
- * join it. */
 let targetedInvalidatedAt = 0;
 const repositoryInvalidatedAt = new Map<string, number>();
 
-/** Withdraw matching drawings and reads without re-requesting source on an open body. A read
- * whose repository id is not known yet checks the invalidation serial when its headers arrive. */
 export function invalidateGitHubSnippets(repositoryIds?: readonly string[]): void {
   serial += 1;
   const ids =
@@ -383,10 +281,6 @@ export function invalidateGitHubSnippets(repositoryIds?: readonly string[]): voi
   }
 }
 
-/** Set the signed-in person, their opaque verified principal ("" without one) and the current
- * link before child bodies paint. An answer depends on the person, who sees the projects that
- * name a repository, and on the link, so each is part of the partition. The first account read
- * holds source requests. A later partition change withdraws drawings but never restarts them. */
 export function setGitHubSnippetReader(
   login: string,
   principalKey = "",
@@ -434,8 +328,6 @@ function startSnippet(drawing: SnippetDraw): void {
       })
       .then(
         (answer) => {
-          // A read a newer one replaced still answers its own drawings, and leaves the key's
-          // entry and retained answer to the newer read.
           const current = reading.get(key) === started;
           if (current) reading.delete(key);
           inFlight.delete(started);
@@ -481,8 +373,6 @@ function startSnippet(drawing: SnippetDraw): void {
   pending.waiting.add(drawing);
 }
 
-/** Subscribe a drawing to one read and its later withdrawal. Cancellation removes the drawing
- * from both the retained-view set and any request still out. */
 export function requestGitHubSnippet(
   link: GitHubLineLink,
   draw: (snippet: GitHubSnippet) => void
@@ -496,24 +386,11 @@ export function requestGitHubSnippet(
   };
 }
 
-/**
- * Draws, once its answer arrives, the figure of the lines of each GitHub line link of `root`, a
- * painted body, that is all the words of its paragraph (`standaloneGitHubLineLink`), and leaves
- * every other paragraph, and one whose link has no snippet, as it was. A paragraph of its own is
- * replaced by the figure, which carries a copy of a task item's box first in its header; in a tight
- * list item, which holds the paragraph's words itself, the link alone is, with the emphasis it is
- * drawn in (`outer`), so the item, its box and the list around it stay as they were. Each figure
- * is a drawing of what it replaced (`drawnSources`), so a repaint that keeps that keeps the figure,
- * and its lines are coloured as a code block of the file's language is. `request` is
- * `requestGitHubSnippet`, which a test names a stand-in for. Answers the cancel of every answer and
- * colouring still owed.
- */
 export function drawGitHubSnippets(
   root: HTMLElement,
   request: typeof requestGitHubSnippet = requestGitHubSnippet
 ): () => void {
   const cancels: (() => void)[] = [];
-  // A preserving repaint can retain a figure but cancels its previous subscription.
   for (const figure of root.querySelectorAll("figure[data-github-snippet]")) {
     const source = drawnSources.get(figure);
     if (source !== undefined) figure.replaceWith(source);
@@ -547,7 +424,6 @@ export function drawGitHubSnippets(
         const caption = preview.querySelector("figcaption");
         if (replaced === holder && box !== undefined) caption?.prepend(box.cloneNode(true));
         if (decorationWouldInterrupt(replaced)) {
-          // Keep this layout until a source repaint; tabbing out must not move the next link.
           caption?.remove();
           replaced.after(preview);
         } else {
@@ -567,9 +443,6 @@ export function drawGitHubSnippets(
   };
 }
 
-/** The document editor's drawer of a link alone in its paragraph: a GitHub line link's snippet,
- *  drawn into the widget the editor places under the paragraph, which stays empty where the link
- *  has none. */
 export const gitHubSnippetPreviews: LinkPreviewDrawer = {
   previews: (href) => parseGitHubLineLink(href) !== undefined,
   draw(href, container) {

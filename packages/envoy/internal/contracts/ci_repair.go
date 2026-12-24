@@ -16,8 +16,6 @@ const GithubCheckRun = "check_run"
 // GithubCheckSuite is the GitHub event of a check suite.
 const GithubCheckSuite = "check_suite"
 
-// githubCIToken is the kind token of the GitHub lane's CI subjects,
-// notifications.github.<owner>.<repo>.ci.…, which Dispatch's durable dispatch-ci reads.
 const githubCIToken = "ci"
 
 // GithubCIRepair is the token after githubCIToken on the subject Dispatch publishes its repair and
@@ -32,20 +30,18 @@ func GithubCIRepairSubject(owner, repo string) string {
 	return GithubSubject(owner, repo, githubCIToken) + "." + GithubCIRepair
 }
 
-// dispatchCIEvents names the copy kinds Dispatch applies or parks until a handler is available.
 var dispatchCIEvents = []string{GithubWorkflowJob, GithubWorkflowRun, GithubCheckRun, GithubCheckSuite, GithubStatusKind}
 
 // DispatchCIFilterSubjects are the filter subjects of Dispatch's durable dispatch-ci on the
-// notification stream (bus.DispatchCIDurableConfig): notifications.github.*.*.ci.<event>.> for each
-// event of dispatchCIEvents, then every repository's repair subject (GithubCIRepairSubject). The CI
-// intake refuses a message under none of them. Each call returns a fresh slice.
+// notification stream (bus.DispatchCIDurableConfig): its CI deliveries, receipts, and repair answers.
+// Each call returns a fresh slice.
 func DispatchCIFilterSubjects() []string {
 	prefix := GithubTopicPrefix + "*.*." + githubCIToken + "."
-	filters := make([]string, 0, len(dispatchCIEvents)+1)
+	filters := make([]string, 0, len(dispatchCIEvents)+2)
 	for _, event := range dispatchCIEvents {
 		filters = append(filters, prefix+event+".>")
 	}
-	return append(filters, prefix+GithubCIRepair)
+	return append(filters, prefix+GithubCIRepair, GitHubCIReceiptFilter)
 }
 
 // CIRepairSource is the envelope source of every repair message (GithubCIRepairEnvelope).
@@ -160,9 +156,6 @@ type CIRepair struct {
 // IsRead reports whether the message is a read of GitHub, every reason but RepairReplay.
 func (r CIRepair) IsRead() bool { return r.Reason != RepairReplay }
 
-// repairRead is the payload of a read: the ordinary read's members, always present, with body where
-// GitHub answered one that fits, listing_result on a listing's last message alone, and W1-D's
-// delivery and cut on its marker repair alone.
 type repairRead struct {
 	Repair        bool            `json:"repair"`
 	Kind          string          `json:"kind"`
@@ -186,7 +179,6 @@ type repairRead struct {
 	Body          json.RawMessage `json:"body,omitempty"`
 }
 
-// repairReplay is the payload of a RepairReplay message: exactly these seven members.
 type repairReplay struct {
 	Repair   bool            `json:"repair"`
 	Kind     string          `json:"kind"`
@@ -211,8 +203,6 @@ func GithubCIRepairEnvelope(in RepairInput) Envelope {
 			replayOf = *in.ReplayOf
 			replayOf.PublishedAt = replayOf.PublishedAt.UTC()
 		}
-		// A struct of strings, numbers and raw JSON encodes unless the raw JSON is invalid, which the
-		// caller's body, a delivery's or GitHub's answer, never is.
 		payload, _ = json.Marshal(repairReplay{
 			Repair: true, Kind: in.Kind, Repo: in.Repo, Reason: in.Reason, Delivery: in.Delivery,
 			ReplayOf: replayOf, Body: rawObject(in.Body),
@@ -257,8 +247,6 @@ func GithubCIRepairEnvelope(in RepairInput) Envelope {
 	}
 }
 
-// rawObject is body as the payload embeds it: nil (no member) where it holds nothing, so an empty
-// answer is never written as an empty raw message, which encoding/json refuses.
 func rawObject(body json.RawMessage) json.RawMessage {
 	if len(body) == 0 {
 		return nil
@@ -267,16 +255,21 @@ func rawObject(body json.RawMessage) json.RawMessage {
 }
 
 // RepairMessageID is the message id of a repair message (D19). A read's is
-// repair:<kind>:<owner/repo>:<object id>:<read_at in nanoseconds>, for a status
-// repair:status:<owner/repo>:<sha>:<first 16 hex digits of the SHA-256 of the context>:<read_at in
-// nanoseconds>, so a publish sent again keeps it and each read is new. The backfill's is
+// repair:<kind>:<owner/repo>:<object>:<read_at in nanoseconds>. The object is the ID,
+// <id>/<attempt> for a named workflow attempt, or <sha>:<context digest> for a status.
+// Republishing an answer keeps its ID; distinct objects in the same pass have distinct IDs.
+// The backfill's ID is
 // backfill:<kind>:<owner/repo>:<object>:<first 16 hex digits of the SHA-256 of the answer>:<the run's
-// start in nanoseconds>, its object the id, or for a status <sha>:<context digest>. A replay's is
+// start in nanoseconds>, its object the id, for a status <sha>:<context digest>, and for a
+// lane_start_cover the head's sha. A replay's is
 // replay:<kind>:<stream_epoch>:<stream_seq>, the parked message's own pair.
 func RepairMessageID(in RepairInput) string {
 	object := fmt.Sprint(in.ObjectID)
-	if in.Kind == GithubStatusKind {
+	switch in.Kind {
+	case GithubStatusKind:
 		object = in.HeadSHA + ":" + digest16([]byte(in.ObjectName))
+	case GithubLaneStartCoverKind:
+		object = in.HeadSHA
 	}
 	switch in.Reason {
 	case RepairReplay:
@@ -287,6 +280,9 @@ func RepairMessageID(in RepairInput) string {
 	case RepairColdStart:
 		return fmt.Sprintf("backfill:%s:%s:%s:%s:%d", in.Kind, in.Repo, object, digest16(in.Body), in.BackfillStartedAt.UnixNano())
 	default:
+		if in.Kind == GithubWorkflowRun && in.Attempt > 0 {
+			object = fmt.Sprintf("%d/%d", in.ObjectID, in.Attempt)
+		}
 		return fmt.Sprintf("repair:%s:%s:%s:%d", in.Kind, in.Repo, object, in.ReadAt.UnixNano())
 	}
 }
@@ -299,7 +295,6 @@ func digest16(b []byte) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-// errNotRepair refuses a payload that is no repair message.
 var errNotRepair = errors.New("contracts: the payload is no CI-lane repair message")
 
 // DecodeCIRepair reads a repair message's payload. It refuses one whose repair member is not true,

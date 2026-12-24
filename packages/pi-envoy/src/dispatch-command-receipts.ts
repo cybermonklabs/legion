@@ -23,7 +23,6 @@ const address = z.object({
   attempt: z.number().int().positive(),
 });
 const markedReceipt = address.extend({
-  // The session stored this outcome after Dispatch confirmed the accept.
   command_outcome: z.enum(["not_sent", "refused"]).optional(),
   state: z.enum([
     "refuse",
@@ -47,9 +46,6 @@ const receipt = z.union([
 export type CommandAddress = z.infer<typeof address>;
 export type CommandReceipt = z.infer<typeof receipt>;
 
-/** The receipt `entry` holds when it is a `COMMAND_RECEIPT_ENTRY` whose data parses, else
- *  undefined: the one reading of a receipt, which `commandReceipts` and `commandReceiptsReducer`
- *  share. */
 function commandReceiptOf(entry: unknown): CommandReceipt | undefined {
   if (typeof entry !== "object" || entry === null) return undefined;
   if (!("type" in entry) || entry.type !== "custom") return undefined;
@@ -63,7 +59,6 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
   const receipts = new Map<string, CommandReceipt>();
   for (const entry of entries) {
     const mark = commandReceiptOf(entry);
-    // Forks copy custom entries, not authority to act for their parent.
     if (mark === undefined || mark.session_id !== session) continue;
     const key = handledAttemptKey(mark.message_id, mark.attempt);
     receipts.set(key, mark);
@@ -71,8 +66,6 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
   return receipts;
 }
 
-/** What a read of command receipts asks: the session the receipts must be for, and the
- *  `message_id#attempt` keys of the frames it checks. */
 export interface ReceiptsQuery {
   readonly session: string;
   readonly keys: readonly string[];
@@ -83,17 +76,8 @@ interface ReceiptsState {
   dropped: string;
 }
 
-/** The filter key of the session and attempt whose receipt a bound dropped. */
 const droppedReceipt = (session: string, key: string) => `${session}\n${key}`;
 
-/**
- * The newest receipt of each key a query names, of the session it names, on every branch, at any
- * age (`commandReceipts`): a fork's transcript holds its parent's receipts, which give it no
- * authority, and a reducer's step knows no session. A record's state keeps the receipts whose
- * newest entry is of the 72 hours before its build (`DELIVERY_DUPLICATE_WINDOW_MS`, the stream's
- * redelivery window) and a filter of the session and key of each it drops: a query of a key it
- * holds no receipt for, and may have dropped, throws the fence, so no receipt expires.
- */
 export function commandReceiptsReducer(
   fence: HistoryFence
 ): SessionReducer<ReceiptsState, Map<string, CommandReceipt>, ReceiptsQuery> {
@@ -159,9 +143,6 @@ const lateReceipt = markedReceipt.extend({
   state: z.enum(["refuse", "spent", "answered", "shell-too-late"]),
 });
 
-// Moved or expired commands and their answers go to the addressed session's private state,
-// even if its transcript is open. Pi also writes spent and answered markers here when their
-// transcript is closed. These markers cannot authorize execution and never hold command text.
 function lateReceiptFile(env: NodeJS.ProcessEnv, address: CommandAddress): string {
   const key = handledAttemptKey(address.message_id, address.attempt);
   const name = createHash("sha256").update(key).digest("hex");

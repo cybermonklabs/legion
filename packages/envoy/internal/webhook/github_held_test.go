@@ -13,11 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// heldSHA is the commit of the deliveries below, and heldRepository the repository that sent them.
 const heldSHA = "abcdef1234567890abcdef1234567890abcdef12"
 
-// heldRunBody is a completed check_run delivery of name from the App appID, listing pulls (none
-// where it is empty), whose check suite's head branch is branch.
 func heldRunBody(name, appID, branch string, pulls []any) map[string]any {
 	return map[string]any{
 		"action": "completed",
@@ -39,8 +36,6 @@ func heldRunBody(name, appID, branch string, pulls []any) map[string]any {
 	}
 }
 
-// heldRepository is the repository of these deliveries, whose default branch a finished Actions
-// job of no pull request is published for.
 func heldRepository() map[string]any {
 	return map[string]any{
 		"name":           "example-repo",
@@ -50,8 +45,6 @@ func heldRepository() map[string]any {
 	}
 }
 
-// postHeld posts body as a signed delivery of event and answers the handler's response and its
-// log.
 func postHeld(t *testing.T, handler http.HandlerFunc, logged *capturedLog, event string, body map[string]any) (*httptest.ResponseRecorder, string) {
 	t.Helper()
 	raw, err := json.Marshal(body)
@@ -68,10 +61,6 @@ func postHeld(t *testing.T, handler http.HandlerFunc, logged *capturedLog, event
 	return response, logged.String()
 }
 
-// A CI delivery that names no pull request goes onto the records the listener already holds of its
-// commit, under the attributed path's own rules: the verdict rule for a run, the suite rules for a
-// suite, and no commit status. A delivery that names a pull request takes the attributed path
-// alone, and a finished Actions job of the default branch is published as before.
 func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	const verdictApp = "77"
 	held := []contracts.CIHead{{Owner: "example-org", Repo: "example-repo", Number: "7", SHA: heldSHA}}
@@ -125,8 +114,6 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 		recorder := &mockRecorder{heldErr: fmt.Errorf("store unavailable")}
 		publisher := &mockPublisher{}
 		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
-		// A finished Actions job of the default branch, which the envelope path would publish:
-		// nothing published shows the held write comes first and its failure ends the delivery.
 		response, lines := postHeld(t, handler, logged, "check_run", heldRunBody("unit", "15368", "main", []any{}))
 		failures := linesStarting(lines, "github ci record ")
 		if response.Code != http.StatusServiceUnavailable || len(failures) != 1 {
@@ -151,9 +138,6 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	})
 	t.Run("a held write that a record past its bounds refuses", func(t *testing.T) {
 		logged := captureLog(t)
-		// The store wrote #7 and a record past its bounds refused the run (bus.ErrTooLarge), as it
-		// refuses every run of that record: the refusal logs the line the webhook-refused alarm
-		// counts, and the delivery goes on, so a finished job of the default branch is published.
 		refused := fmt.Errorf("publish: %w: head example-org.example-repo.pr9.%s's record would be 395334 bytes, past its 393216-byte bound", bus.ErrTooLarge, heldSHA)
 		recorder := &mockRecorder{heldHeads: held, heldErr: refused}
 		publisher := &mockPublisher{}
@@ -284,8 +268,12 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 				}
 				return
 			}
-			if len(publisher.published) != 1 || publisher.published[0].Topic != topic {
-				t.Fatalf("publishes = %+v, want one attempt on %s", publisher.published, topic)
+			wantPublishes := 2
+			if row.copyErr != nil {
+				wantPublishes = 1
+			}
+			if len(publisher.published) != wantPublishes || publisher.published[0].Topic != topic {
+				t.Fatalf("publishes = %+v, want %d starting on %s", publisher.published, wantPublishes, topic)
 			}
 			copyLine := "github published "
 			if row.copyErr != nil {

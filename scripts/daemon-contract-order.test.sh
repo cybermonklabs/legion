@@ -1,25 +1,4 @@
 #!/usr/bin/env bash
-# daemon-contract-order.test.sh - Drives scripts/daemon-contract-order.sh over a scratch
-# repository of this test's own, whose history holds each shape a build reads the merge order
-# from (dispatch://INFRA-1569/spec, "How a build reads the merge order"). Its main adds entry B,
-# then entry A, whose id is earlier; a branch adds C and then forward-merges main; a merge group's
-# line past main adds D, then C again with an id earlier than D's, and holds no merge commit;
-# another line adds two entries in one commit. Every case of the script reads a clone of that
-# repository, as a build does, so main is refs/remotes/origin/main there, the default the script
-# reads. One case runs the script from the clone's packages/daemon and requires the list the root
-# prints. Another reads a clone that holds main's history and only the merge group's newest
-# commit, and requires the script to fail naming the commit before it, which that clone lacks.
-#
-# The adapter's cases run bazel/go/contract-order-status.sh, the status command of a manual
-# stamped run, as Bazel runs it: from the root of a fixture that holds copies of it and of the
-# script at their repository paths. In a clone of the repository it prints three lines: the key
-# STABLE_DAEMON_CONTRACT_ORDER and the stamp the script prints there, then BUILD_HOST ci and
-# BUILD_USER ci, which replace Bazel's host and user in stable-status.txt so the stamped link's
-# cache key is the same on every machine. Outside a git checkout, in a clone without
-# refs/remotes/origin/main and in a shallow clone, where the script fails, it exits nonzero and
-# prints no line of the key, so Bazel fails the build rather than link an empty order.
-#
-# Run from the repository root: bash scripts/daemon-contract-order.test.sh
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -29,20 +8,14 @@ temporary_dir="$(mktemp -d "${TMPDIR:-/tmp}/daemon-contract-order-test.XXXXXX")"
 readonly temporary_dir
 trap 'rm -rf -- "$temporary_dir"' EXIT
 
-# git reads no configuration of the machine or the user, so a signing key, a hook or a default
-# branch name of theirs changes nothing here, and every commit carries one fixed identity.
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME='Order test' GIT_AUTHOR_EMAIL=order-test@example.invalid
 export GIT_COMMITTER_NAME='Order test' GIT_COMMITTER_EMAIL=order-test@example.invalid
 
-# git looks for no repository above the scratch directory, so a fixture that is none stays outside
-# every checkout, wherever TMPDIR is.
 export GIT_CEILING_DIRECTORIES="$temporary_dir"
 
 readonly api=packages/daemon/internal/api
 readonly B=20261102000000 A=20261101000000 C=20261103000000 D=20261104000000
-# The two entries of one commit: the earlier id has the later slug, so an order by file name's
-# slug, or by the order the commit wrote them, is not taken for the id order.
 readonly Y=20261105000000 Z=20261106000000
 
 readonly origin="${temporary_dir}/origin"
@@ -69,8 +42,6 @@ git -C "$origin" checkout -q feature
 commit 'entry C' "contract_${C}_charlie.go"
 git -C "$origin" merge -q --no-ff -m 'merge main into feature' main
 
-# The merge group's line past main: the squash commit of another pull request, adding D, then the
-# branch's squash commit, adding C.
 git -C "$origin" checkout -q -b merge-group main
 commit 'entry D' "contract_${D}_delta.go"
 commit 'entry C, squashed' "contract_${C}_charlie.go"
@@ -171,27 +142,21 @@ else
   echo "ok ${case_name}"
 fi
 
-# The adapter's cases. A fixture holds copies of the adapter and of the script at their
-# repository paths, where the adapter's cd to its ../.. finds the script.
 readonly adapter=bazel/go/contract-order-status.sh
 readonly key=STABLE_DAEMON_CONTRACT_ORDER
 
-# fixture <directory>: the directory, with those copies in it.
 fixture() {
   mkdir -p "$1/bazel/go" "$1/scripts"
   cp "${project_root}/${adapter}" "$1/${adapter}"
   cp "$script" "$1/scripts/"
 }
 
-# run_adapter <fixture>: runs the adapter from the fixture's root, where Bazel starts a status
-# command.
 run_adapter() {
   status=0
   output="$(cd "$1" && bash "$adapter" 2>"$temporary_dir/stderr")" || status=$?
   errors="$(cat "$temporary_dir/stderr")"
 }
 
-# refused: the adapter failed and printed no line of the key.
 refused() {
   if [[ $status == 0 ]]; then
     fail 'expected a failure'

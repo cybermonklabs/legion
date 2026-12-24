@@ -13,7 +13,6 @@ import {
   REPLAY_STATE_ENTRY,
   replayLedgerReducer,
 } from "./missed-messages";
-import { ANSWERS_SENT_ENTRY, answersReducer } from "./session-answers-context";
 import {
   ASK_REMINDER_MESSAGE,
   BRANCH_STARTED,
@@ -24,10 +23,9 @@ import {
   ROLE_RECORD,
 } from "./session-records";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
+import { AGENT_STREAM_BRANCH_ENTRY, liveContextReducer } from "./transcript-branch";
 import {
-  AGENT_STREAM_BRANCH_ENTRY,
   DISPATCH_FIRST_ENTRY,
-  liveContextReducer,
   RUNTIME_CONTEXT_ENTRY,
   USER_TURN_ORIGIN_ENTRY,
   userTurnOriginsReducer,
@@ -46,13 +44,12 @@ export const ENVOY_UNCARRIED = [
   REPLAY_STATE_ENTRY,
   REPLAY_NOTICE_ENTRY,
   CONSUMER_STATE_ENTRY,
-  ANSWERS_SENT_ENTRY,
   STOP_WITHDRAWN_ENTRY,
   AGENT_STREAM_BRANCH_ENTRY,
   DISPATCH_FIRST_ENTRY,
   RUNTIME_CONTEXT_ENTRY,
   USER_TURN_ORIGIN_ENTRY,
-  // Older builds wrote AskGate's verdicts and records; no reader remains, and a long session still holds them.
+  "envoy-answers-sent",
   "advisor-gate",
   "advisor-gate-record",
 ] as const;
@@ -69,7 +66,6 @@ export function envoySessionReducers(fence: HistoryFence) {
     notices: heldNoticesReducer(fence),
     consumer: CONSUMER_STATE,
     cards: cardTimesReducer(fence),
-    answers: answersReducer(fence),
     live: liveContextReducer(fence),
     reads: cardReadsReducer(fence),
     origins: userTurnOriginsReducer(fence),

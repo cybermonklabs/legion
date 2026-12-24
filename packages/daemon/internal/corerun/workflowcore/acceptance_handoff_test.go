@@ -9,17 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
-// The move out of the owner's acceptance carries the architect's report, and the acceptance hands
-// on no handoff: it raises no entry and writes no completion, so its report is empty. The core's
-// settle of attestations makes that move once the sign-off passed the acceptance, and its carrier
-// starts the step after accepting on that empty report, though the record holds no row of it: the
-// task stands at that place, running, with that step's role started. A worker's report the record
-// does not hold is still an error (the second case): only the acceptance's empty report stands for
-// a row the record has none of.
-//
-// The fault it catches is a carrier that asks the record for the acceptance's completion (its
-// control: handoffOf with no acceptanceHandoff), under which the first case fails on "the record
-// holds no completed row of that report", as every sign-off the daemon's gate walked did.
 func TestTheMoveOutOfTheOwnersAcceptanceStartsOnItsEmptyReport(t *testing.T) {
 	t.Parallel()
 	moveOut := func(t *testing.T, report workflow.Handoff) (*rig, int64, error) {
@@ -67,7 +56,6 @@ func TestTheMoveOutOfTheOwnersAcceptanceStartsOnItsEmptyReport(t *testing.T) {
 	})
 }
 
-// slicesIndexPhase is the index of the first step of line at phase p, -1 for none.
 func slicesIndexPhase(line []workflow.LineStep, p workflow.Phase) int {
 	for i, step := range line {
 		if step.Phase == p {

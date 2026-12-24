@@ -219,8 +219,7 @@ After a stop or disconnect, frames without `done` return for up to 72 hours.
 A frame published while the session is stopped or disconnected also waits for replay.
 Each frame is shown once unless the session skips it.
 A `notifications.team.<name>` topic is stored and delivered like any other followed topic.
-`packages/envoy/docs/architecture.md`, "Runtime shape", states the listener's side for every host
-(its "Session consumers" item).
+`sessionRelays` in `packages/envoy/cmd/listener/session_relay.go` implements the listener's side for every host.
 
 A message published while the session's NATS connection was down, or while the session was not
 running, waits in that consumer: nothing has to be fetched back. It is shown once when the
@@ -306,8 +305,7 @@ id, and, on a host without `sendUserInput`, where the record finds a turn by its
 run ends, a Send the host runs as a turn of its own after the run's `agent_end` and a prompt
 template or file command, whose stream carries the expanded text. A turn read back from the
 transcript (below) is tagged by the tag the host wrote on it, where the transcript records that
-the session handled that Dispatch message (`handledMessages` in
-`@legion/pi-shared/dispatch-user-turn`); a `!command` report, which the host never writes as a
+the session handled that Dispatch message; a `!command` report, which the host never writes as a
 turn, is not read back, and the page shows the person's line and the session's reply from
 Dispatch's store instead.
 
@@ -332,15 +330,11 @@ so they do not return as cards, and writes one private `envoy-stop-withdrawn` tr
 with the turn id, message ids and time. That entry reaches neither the model nor a card.
 If abort throws synchronously, the frames are released for redelivery without either record,
 as after Escape. Their canceled preparation cannot later hand them to the host.
-A stopped answer carrying withdrawals can arrive through Dispatch's late-answer window:
-the initial five-second deadline plus sixty seconds. Past that cutoff the reply expires, and its
-warning names each withdrawn message id, since those messages neither run nor show as **Not run**.
-Replies without withdrawals expire at the initial deadline. Neither path waits on the promise
-returned by abort.
-Automatic reference context also excludes those message ids, including fresh reads, cached lists
-and lists rebuilt after a restart.
-Other messages, answers and comments remain available.
-The filter changes no Dispatch history or stored message, and a later tagged delivery can run.
+A stopped answer can arrive through Dispatch's late-answer window, with or without withdrawals:
+the initial five-second deadline plus sixty seconds, so a turn whose abort outlasts the five
+seconds still reports that it stopped. Past that cutoff the reply expires, and its warning names
+each withdrawn message id, since those messages neither run nor show as **Not run**.
+Neither path waits on the promise returned by abort.
 
 These hosts reserve at most 100 pending model inputs before accepting them from Dispatch.
 At the bound, a new input gets a delivery error asking the person to resend later, without being
@@ -404,7 +398,7 @@ A copy at another path on an older host is not marked reducer-backed: the host s
 Each reads its own derived state and the loaded tail through `readReducer`, not a transcript rebuilt from picked entries.
 Path reducers exclude abandoned branches; file reducers retain their file-wide behavior.
 Handled attempts, command receipts, replay topics and sparse consumer follows have no new expiry.
-Handled-attempt keys and command receipts keep a 72-hour storage window; the answers record keeps no message position, answers record or failed call, only each role's span of dropped timestamps, the dropped anchors' time span and filter, and a filter of failed calls.
+Handled-attempt keys and command receipts keep a 72-hour storage window.
 The replay ledger keeps its newest 128 records and written cards, within 16 KiB, and puts each older one younger than 72 hours in one of nine 9-hour slices, each a 2 KiB filter, dropped once everything it can hold is 72 hours old.
 Card times keep one row of each card event an entry named, the delivery, ledger time or card time its reads take; each entry that names an event moves its row to the newest end, touched at the reducer's clock, the newest time of any entry, so a delivery recorded before its card's message after an idle gap is as young as its own time.
 After each step, rows leave from the least recently named end, into a slice of the same kind by the clock then: past 1,536 rows whatever their age, and past 1,024 rows each one touched 72 hours or more before the clock, a slice being forgotten once the clock is 72 hours past it.
@@ -413,13 +407,6 @@ Card-wake status keeps the newest 64 card ids within 8 KiB and every card id sho
 For card times, the stream keeps a message 72 hours, so it shows a card again only within them.
 Held notices keep the 16 ids handed last, a notice handed again moving to the end, and a 1 KiB filter of every id that window displaced; a notice held again after its id was displaced is read from the whole history.
 These are storage bounds, not reader limits: a query that might need dropped state throws the host's `SessionHistoryNotLoadedError`, loads full history and retries only that pure read before effects.
-For example, a request that holds the anchor of an answers message from before the cut loads full history rather than treating that message as absent.
-A request carries the messages from the cut on, so it reads full history only where it ends at, or holds, a message from before the cut.
-Stop state keeps at most 256 outstanding message ids and 16 KiB of JSON.
-The count cap allows two fully reserved 100-input Stop batches with headroom; the byte cap still applies to long opaque ids.
-Once either bound is exceeded, the stored state keeps an overflow flag for good instead of an incomplete set, and every withdrawal query throws the canonical history fence until full history is loaded.
-A later tagged user delivery clears its withdrawal in the full fold too.
-A failed call is kept in a dropped-key filter of its own, so a later result cannot make an old failed call count as a successful step.
 Card folds use keyed indexes without changing duplicate ordering or persisted JSON keys.
 The stream and picture readers use the live context without reading pre-cut message bodies.
 A read of the stream's branch alone reads no message body.
@@ -439,7 +426,6 @@ It forwards and counts actual host registrations, checks for load errors, seeds 
 It checks that each later copy, and each copy a task subagent binds again, hands the host the object the first copy registered, never its own lookalike.
 The host registers that object again for the owner that registered it.
 A host with the join registers it for a copy at another path too; an older host refuses it with its ownership error, which the plugin catches, and the case accepts either answer.
-The source hard-link case in `extensions/session-answers-omp.test.ts` also remains a whole-file check.
 Run the focused copy check from the repository root with `LEGION_TEST_OMP` naming the host:
 
 ```sh
@@ -458,7 +444,7 @@ It accepts the control only when all three cases fail on the actual host's refus
 It records each arm's exact command, exit, stdout, stderr, bundle hashes, read/registration reports and host binary hash.
 Its before/arm/after inventories cover regular source files in the three plugin packages, plus `bun.lock`, `package.json` and `biome.json`.
 It leaves the host and every existing test unchanged.
-It does not replace `test/resume-real-host-omp.test.ts` or the source-copy case in `extensions/session-answers-omp.test.ts`.
+It does not replace `test/resume-real-host-omp.test.ts`.
 
 ## A `task` subagent
 
@@ -495,145 +481,9 @@ set -g set-clipboard on
 
 ## What every model request carries
 
-A session with Dispatch configured — a top-level session, a Legion pane or a `task` subagent —
-sends the `dispatch-first` skill after any compaction summary. A top-level session also receives
-what people wrote to it in the last 72 hours: answers to its asks, replies on them and in its
-comment threads, comments on its documents and routed issues, mentions, and messages, newest
-first and word for word. A task subagent does not read or receive session answers. The list
-block stays under 8,000 characters: it leaves out the items that do not fit, and its last line
-says how many and that `dispatch answers` prints them all. Each read waits at most 800 ms for
-Dispatch. Past that,
-or when the read fails, the read gives the last list read, with the time it was read and why
-this read failed, or, when no list read has an item from the last 72 hours, one line saying the
-list could not be read and why. A Dispatch build older than the answers route answers it with its
-own `404 NOT_FOUND` "no route for …". Against that Dispatch a request carries no such line, since
-`dispatch answers` cannot read it either; a list read before from it is still carried, its
-left-out line naming no command; the log says once per session that the Dispatch has no answers
-route; and that Dispatch is not asked again for 5 minutes. Any other answer, a proxy's 404 page or
-a 200 that is no answers list included, is a failed read.
-
-What people wrote goes to the model in answers messages: user messages of their own, never at the head and never merged into a message of the conversation.
-When the conversation has no answers message, the request carries the full list.
-Later messages carry only new or changed items.
-The second block identifies previously shown items whose new words do not fit, and items removed from the read's covered range.
-Items beyond a read's character cutoff are not reported as removed.
-The line saying the list could not be read is a message of one block.
-The session file records each answers message with its exact text, structured items, printed identities and where the message went.
-What a request has already shown is the records whose place it still holds, read through the answers reducer, so a session resumed from its newest compaction appends the same new and changed items as a read of its whole branch.
-Later requests rebuild each message at that place with the same bytes unless Stop withdrew an item it contains or the targeted-message take rule removes one.
-Both rules match Dispatch ids, not words in the rendered prompt.
-A legacy list with no item identities is replaced once when a structured read is available; that request changes the cached prefix rather than guessing which items the old list showed.
-A request otherwise changes no earlier byte, except during compaction or when the host moved to another session while the read waited or the write failed.
-A request whose read shows nothing new adds nothing and ends with its own last message.
-
-After Stop, each affected historical list is rebuilt without the withdrawn message items.
-The stored snapshots and transcript remain unchanged.
-Withdrawal reads use the session's synchronous answers reducer query through `readHistory`.
-After the Dispatch read and after any history load, the branch and its Stop state are read again before the decision records anything, with no await between those final reads and the decision.
-History loads retry only pure queries; they never repeat the Dispatch read, warning or answers record.
-When the filtered read adds or changes an item, the request appends that item.
-Unchanged historical lists keep their exact bytes.
-A withdrawn item that the character cap never showed does not rewrite the old list.
-A list Dispatch explicitly left out at a cut records an empty snapshot and keeps its omission notice byte for byte after Stop.
-The shared envoy-client helpers own window filtering and comparison-word decoding.
-An affected legacy list without structured items uses the current fresh or cached structured source.
-An explicit omission at a cut is no such source.
-If neither source exists, the request omits only that unsafe list and still carries the current list, the omission notice or the failure line.
-The plugin logs this exceptional legacy path once per session and never refuses the model request for it.
-
-A person's targeted Dispatch message is in a request's lists only once the session's file proves the session took it.
-Dispatch marks such a message `targeted` in the list: a direct message, a Send, an Aside, a BTW, a person's command, a message on an issue aimed at the session or at a role it holds, and a broadcast delivered to it.
-The rule goes by the message's Dispatch id, never by its words, and reads only the owning session's file-scoped take reducer.
-The reducer keeps the newest take rows fitting 256 rows and 16 KiB of JSON, with dropped-key filters for older Dispatch ids and untagged turn keys.
-A query that might need an evicted take loads that session's full history before deciding; it never treats an evicted proof as no take.
-Outside mixed-version recovery below, it adds no network call.
-After a history load, the request reads its branch, Stop state and takes again before filtering and recording, without an await between those reads and the decision.
-The path-scoped answers reducer also keeps target identities and final-command proofs from unanchored historical lists: those of the 256 ids mentioned last, within 16 KiB of ids, and a filter of every id that window displaced.
-An id mentioned again after the window displaced it starts a new proof that holds only the mentions from then on.
-A request that reads that proof before its command ended loads the session's full history, since the displaced proof may have held the ended command; once a mention ends it, the proof answers alone.
-A request first reads every proof, before Dispatch's list is known, then reads the proofs of the ids its own lists name; the proofs of that first read decide only where the host left the session and nothing read the left session.
-Once a target was displaced, that first read gives the proofs the window keeps, marked incomplete, and loads no history.
-When the host leaves the session while a request of it waits, the request reads that session's stored transcript once the host serves another: Oh My Pi records the file each session it left was last at (`getLeftSessions`), and the request reads it through Oh My Pi's lock-free transcript read, along the branch to the leaf a resume of it opens at, and decides its proofs and takes from that read, as a full read does.
-A read that finds that transcript, however little it holds, is a whole read past the reducers' bound: it counts once per request in Oh My Pi's count of whole reads by reason (`SessionManager.historyFallbacks`), under `read pi-envoy.answers and pi-envoy.answers-takes (a request whose host left the session: its stored transcript)`, as a history load for a read past the bound counts under its reason.
-Every entry that lands in the session before the move is in that file by then: file storage writes an append before it returns, and the request waits for an indexed store's queued writes to that file first; an entry written after the move, such as a card the host persists late, lands in the session the host moved to.
-Where nothing reads the left session (a session with no file, or one the host left before it wrote the file, as before its first assistant message; or a host without that read), the request decides from its first read, and where that read was incomplete it carries no list, since the left session's history cannot be loaded then and the kept proofs may lack a displaced proof's ended command.
-Where the store fails to give that transcript (its drain or the load throws), the request carries no list either, since its first read can lack what the session wrote since, such as a later Stop; the read counts under `read pi-envoy.answers and pi-envoy.answers-takes (a request whose host left the session: its stored transcript could not be read)`, and the log says why.
-A transcript the store gave whose fold throws, which only a defect causes, leaves the request deciding from its first read; besides the read, it counts under `read pi-envoy.answers and pi-envoy.answers-takes (a request whose host left the session: its stored transcript failed to fold)`, so a check that reads those counts fails on it, and the log says why.
-A read of every proof for an older list with no words loads the session's full history once a target was displaced.
-These facts survive partial resume without retaining rendered text or scanning the whole file on each request.
-The proof is a message the host wrote: a typed turn whose tag names the message, or a card whose details name it.
-A local shell-report card can be written while its final reply POST is pending, so its details identify new input but prove no take.
-The plugin writes a take entry (`envoy-dispatch-message-taken`) for a `pi.sendUserMessage` turn, a BTW whose answer Dispatch took, a command whose final reply Dispatch took without an outcome, and a `/` command the host ran that printed nothing, which posts no reply: the host's answer that it handled the command is the command's end.
-The entry holds the session's id and the Dispatch message's id; a text turn's entry also holds its message key so new input is recognized after resume.
-A command whose outcome reads `ran`, `refused` or `not_sent` is taken whatever the file holds; `not_known` is also what a command still running reads, so it needs the entry.
-A handled attempt, a claim or a frame received proves nothing: a message the host still holds, one whose frame has not reached the plugin, as at a start or a resume, and one an older release took on a path that left no proof, are all left out until the session takes them or they leave the 72 hours.
-A request also leaves out every targeted message it carries as its new input, after its last reply, so the first request after the session's reply to it adds a list that holds it.
-An update applies the same check before showing an item that was below the full list's cutoff.
-Each list rendered again for this keeps its header, its window and its cut: the items it still prints keep their bytes, and its left-out line counts the same items, so no item the character cap left out takes a removed item's place.
-An answers message sent before that prints such a message, as an older release could send, is rebuilt the same way, by the target the current read names where its own items name none; an affected legacy list without structured items follows the legacy path above.
-An item Dispatch marks no target for, every item of an older Dispatch among them, stays as read.
-When the session's file cannot be read, targeted messages need a posted final command outcome; every other item stays and the log says why once.
-With differently released extension copies loaded together, this copy recovers a trailing legacy list from the same session and Dispatch URL's raw memory or disk cache only if its complete re-render matches.
-It uses the recovered items to compare later reads, even when they have no targeted metadata.
-If no cache matches, this copy uses its ordinary ordered read under the read's deadline, then applies the take rule.
-That mixed-version recovery is the only extra network-read path; the log says whether cache recovery or the ordered read ran.
-Already interleaved host lists are identified at their recorded anchors and rebuilt once from their structured records; ordinary quoted lists remain conversation.
-Take-aware extension copies share a separate decision marker and publish safe decisions to older copies too, so neither handler order can restore an unfiltered list.
-
-A request adds an answers message after its last message when its read gives a list or the
-failure line and the request holds no answers message. Otherwise it adds one when the read shows
-a new item, a changed item, or an item withdrawn while its time is still inside the 72 hours.
-The appended message excludes items already shown unchanged, and its notice identifies items no
-longer in the read. Items the 8,000-character limit leaves out still count as changes: the
-message says how many were left out. An item that only aged out adds nothing, and neither does a
-list that differs only in the read it names. When the only item was withdrawn, the request adds
-the no-item list. Except for the legacy case above, earlier messages stay where they went.
-
-A read with no list to give adds the line saying the list could not be read, and adds it once:
-later failed reads add nothing. A later list appends its new or changed items, or the read's
-status when none changed. A read that Dispatch answers with no item
-adds nothing after that line, so the line stays the newest answers message, unless an item of
-the newest list sent was withdrawn inside the 72 hours: then the request adds the list with no
-item. A read that fails but still gives the last list read, with the same items, adds nothing,
-so that request does not tell the model that its read failed. The log says why a read failed
-once per failure episode, whether the request tells the model or not. A failure episode runs
-from a failed read to the next read that Dispatch answers, and a read that misses the 800 ms
-deadline is a failed read, so a failure that lasts is one line. A Dispatch with no answers
-route, when no list read before from it has an item from the last 72 hours (none was read, or
-every item of it has aged out), or no Dispatch at all, adds nothing and keeps every answers
-message sent.
-
-When a compaction summarizes the message an answers message followed, or the branch moves away
-from it, that answers message leaves the request and is no longer compared. When none is left,
-the next read with a list or the failure line adds its text after the last message. While Oh My
-Pi compacts the session, a main-loop request carries none of the answers messages sent: its read's
-list or failure line goes after its last message and is not recorded. So a request made while a
-speculative compaction runs in the background changes bytes from the first answers message sent
-on, which is a known limit. On Anthropic, Oh My Pi puts no cache anchor on a message the
-extension adds, so every byte before the answers message that a change adds, the answers
-messages sent before it included, is in the cached prefix of the request before it.
-
-Oh My Pi also builds requests that are not turns of the conversation from it. A side turn (a
-Dispatch BTW, the stop-time self-check, `/btw`, the subagent progress probe) and the handoff go out
-over the conversation the main loop sent, so each repeats the answers messages of the main loop's
-last request, as that request sent them, and the provider reads those bytes from its cache. The
-extension keeps each session's last main-loop decision in memory for this, whichever copy of it
-made the decision, and leaves out a list that holds a message a later Stop withdrew. Neither
-request reads Dispatch, adds an answers message or records one: a side turn's last message stays
-its question, and the handoff's stays the handoff prompt. Where the decision it repeats holds a
-list, it reads the session's Stop withdrawals through the answers reducer, as a main-loop request
-does, and leaves the lists out where it cannot read them. A side turn or handoff that comes before
-any main-loop request of the process, as right after a restart, carries no answers message: the
-session file alone cannot prove what a main-loop request held back from a list. A remote
-compaction's request carries the skill but no answers message, records none, and ends where the
-compaction cuts the conversation. Two others
-that the extension cannot tell from a turn, Oh My Pi's LLM-request dump and Codex live steering,
-can add and record a list after their own last message, and so can a request the host never
-sends (a stop or an abort after the extension ran). The next request then carries that list
-after that message, and no byte already sent changes. The requests of one session decide in the
-order they started. So when a new request starts while a stopped one still waits on its read,
-the new request decides after the stopped one and reads the session file again first: it
-carries the stopped request's list where it went, and the two never both add the same change.
+A session with Dispatch configured sends the `dispatch-first` skill after any compaction summary.
+Envoy still delivers people's answers and messages to the session.
+Run `dispatch answers` to read what people wrote to the session in the last 72 hours.
 
 ## The run-end self-check
 
@@ -732,24 +582,21 @@ tmux place test's row in a pane (`extensions/tmux-place-omp.test.ts`) also needs
 the tmux it runs and reads the layout of (tmux 3.8 writes its layout as JSON, an older tmux in the
 old form). It resolves a bare command name on the caller's PATH, or a relative path against the
 caller's working directory, before it links that absolute path into the session's PATH. On GitHub
-Actions they never skip. The two package scripts run them as CI does, each in a process of its
-own, under the one `--timeout 266000` and the row-deadline preload:
+Actions they never skip. `bun run test:omp` runs them in one process, under the one
+`--timeout 50000` and the row-deadline preload:
 
 ```sh
-LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun run test:answers-omp
-LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:delivery-omp
+LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:omp
 ```
 
-The harness gives compiled processes a test-owned home and the parent's temporary directory through `TMPDIR`, `TMP`, and `TEMP`.
-Set `TMPDIR` and `XDG_CACHE_HOME` to scratch-volume directories before you run these tests.
-By default, children receive no XDG variables, so they use the native links under their private home.
-
-`bazel test //packages/pi-envoy:bun_test_answers_omp //packages/pi-envoy:bun_test_delivery_omp`
-needs none of the three variables: each lane runs the pinned Oh My Pi as the declared `omp` tool,
-and the delivery lane starts a NATS server of its own (the `nats` service) and runs the pinned tmux
-(the `tmux` tool, which sets `LEGION_TEST_TMUX`) for its tmux place. Bazel declares the `omp` tool
-for linux x86_64 alone (the pinned release's only Linux archive is linux-x64), so Bazel skips both
-lanes on another machine.
+Bazel runs each real-binary file as a target of its own, `bun_test_<file>` (for example
+`//packages/pi-envoy:bun_test_session_answers_omp`), and needs none of the three variables: each
+target runs the pinned Oh My Pi as the declared `omp` tool, a file that starts a session on NATS
+starts a NATS server of its own (the `nats` service), and the tmux place target runs the pinned tmux
+(the `tmux` tool, which sets `LEGION_TEST_TMUX`). Bazel declares the `omp` tool for linux x86_64
+alone (the pinned release's only Linux archive is linux-x64), so Bazel skips these targets on
+another machine. `extensions/envoy.test.ts` runs in three targets, each a part of its rows by name:
+`bun_test_envoy_host_switches`, `bun_test_envoy_a_rows` and `bun_test_envoy`.
 
 ## Published package
 

@@ -105,11 +105,11 @@
       "expectedExit": 0
     },
     {
-      "name": "Five isolated semantic negative controls",
+      "name": "Four isolated semantic negative controls",
       "command": "proof_check bun run test/resume-host-controls.ts",
       "expectedExit": 0,
-      "childExpectedExits": [1, 1, 1, 1, 1],
-      "note": "The driver records exact child commands/statuses/logs and rejects import/setup failures. Required failure markers: CONTROL_PATH_FILE, CONTROL_HANDLED_FENCE, CONTROL_FOUR_ANSWERS, normal startup must not complete older history, FULL_HISTORY_BEFORE_FIRST_HOOK. The omission record must first admit under its same mutated module/declarations then hit a genuine fence; late admission must show a real hook before the actual prefix load ends with complete stored-byte coverage."
+      "childExpectedExits": [1, 1, 1, 1],
+      "note": "The driver records exact child commands/statuses/logs and rejects import/setup failures. Required failure markers: CONTROL_PATH_FILE, CONTROL_HANDLED_FENCE, normal startup must not complete older history, FULL_HISTORY_BEFORE_FIRST_HOOK. The omission record must first admit under its same mutated module/declarations then hit a genuine fence; late admission must show a real hook before the actual prefix load ends with complete stored-byte coverage."
     },
     {
       "name": "SQLite 1/10/50 MiB live/RPC v2 context digest equivalence",
@@ -127,7 +127,7 @@
       "name": "Context-digest semantic control",
       "command": "proof_check env LEGION_RESUME_NEGATIVE_CONTROL=context-digest LEGION_RESUME_PROOF=1 LEGION_RESUME_BACKEND=file bun test --preload @legion/test-fixtures/row-deadline --timeout 360000 test/resume-real-host-omp.test.ts -t 'context-digest semantic control'",
       "expectedExit": 0,
-      "note": "Not one of the five isolated controls above. One ASCII letter of the oldest generated user message, before the 512 KiB tail, changes in the second complete-history arm only. Both arms must keep equal message and byte counts and complete stored-byte coverage, and the comparison must fail on 'the complete-history opens differ in their context digest'. The transcript the comparison found is then back byte for byte, and the same comparison of the exactly restored input must pass."
+      "note": "Not one of the four isolated controls above. One ASCII letter of the oldest generated user message, before the 512 KiB tail, changes in the second complete-history arm only. Both arms must keep equal message and byte counts and complete stored-byte coverage, and the comparison must fail on 'the complete-history opens differ in their context digest'. The transcript the comparison found is then back byte for byte, and the same comparison of the exactly restored input must pass."
     }
   ],
   "recordAccounting": {

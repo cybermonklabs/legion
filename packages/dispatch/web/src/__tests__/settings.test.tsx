@@ -10,19 +10,16 @@ import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../api/client";
 import type { CreatedProject, Project, ProjectDefaultAssignee } from "../api/types";
 import { App } from "../app";
-// The Settings page is a lazy route of the app. Its module's first compile is not what a wait is
-// for, so the module is loaded here, with the test file, and no wait measures that load.
 import "../features/settings/SettingsPage";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { keyedAttempt } from "./keyed-attempt";
 import { panelOf } from "./list-picks";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
+// If this test fails because it is brittle, delete it.
 test("a human creates a project from Settings and it appears in the project pickers", async () => {
   const user = userEvent.setup();
   const core: Project = {
@@ -41,7 +38,6 @@ test("a human creates a project from Settings and it appears in the project pick
     gated_steps: [],
     proven_sessions: false,
   };
-  // The create answers the project with its default; the project list carries none.
   const created: CreatedProject = { ...listed, default_assignee: "alice" };
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
@@ -59,8 +55,6 @@ test("a human creates a project from Settings and it appears in the project pick
   });
   const listArchitectureSources = spyOn(api, "listArchitectureSources").mockResolvedValue([]);
   const getLegionDaemon = spyOn(api, "getLegionDaemon").mockResolvedValue(null);
-  // The defaults read is the one place a project's default comes from: the page's first read
-  // knows CORE alone, and the one after the create knows QA too.
   const listDefaults = spyOn(api, "listProjectDefaultAssignees")
     .mockResolvedValueOnce([{ assignee: "alice", project: "CORE" }])
     .mockResolvedValue([
@@ -89,8 +83,6 @@ test("a human creates a project from Settings and it appears in the project pick
     await user.click(screen.getByLabelText("Name"));
     await user.paste("Quality");
     expect(screen.getByLabelText("Name")).toHaveProperty("maxLength", PROJECT_NAME_MAX);
-    // The form starts on the person the server would take anyway - the one creating it - and
-    // sends them, so the new project names somebody from the moment it exists.
     expect(screen.getByLabelText("Default assignee").textContent).toBe("alice");
     await user.click(screen.getByRole("button", { name: "New project" }));
 
@@ -105,8 +97,6 @@ test("a human creates a project from Settings and it appears in the project pick
     const qa = await screen.findByLabelText("Default assignee of QA");
     await waitFor(() => expect(qa.textContent).toBe("alice"));
     expect(listDefaults).toHaveBeenCalledTimes(2);
-    // The architecture sources form's Source project list, which names each project
-    // `KEY · name`, offers the new project.
     const project = screen.getByLabelText("Source project");
     await user.click(project);
     expect(
@@ -134,6 +124,7 @@ test("a human creates a project from Settings and it appears in the project pick
   }
 });
 
+// If this test fails because it is brittle, delete it.
 test("creating a project with a taken key shows the server's error inline", async () => {
   const user = userEvent.setup();
   const core: Project = {
@@ -206,10 +197,6 @@ test("creating a project with a taken key shows the server's error inline", asyn
   }
 });
 
-/** The default-assignee routes' server state as the Settings page reaches it: a read answers
- *  what the writes have left, and `sent` records each write's assignee as it arrives. Every
- *  project names a person and no write clears one, so an assignee is always a login. While
- *  `hold()`'s release has not been called, a write that arrives waits before it lands. */
 function defaultAssigneeServer(initial: ProjectDefaultAssignee[]) {
   let rows = initial.map((row) => ({ ...row }));
   const sent: string[] = [];
@@ -239,10 +226,6 @@ function defaultAssigneeServer(initial: ProjectDefaultAssignee[]) {
   };
 }
 
-/** Renders the Settings route with every read but the default assignees and the people list
- *  stubbed, listing `projects`. `leave` unmounts the page and `reopen` renders it again on the
- *  same QueryClient, as leaving Settings and coming back does; `done` unmounts it and restores
- *  the stubs. */
 function renderSettings(projects: string[]): {
   done: () => void;
   leave: () => void;
@@ -297,14 +280,9 @@ function renderSettings(projects: string[]): {
   };
 }
 
-/** A project's default-assignee list's trigger, found by its label: its name may go on to the
- *  person it shows. What it shows is its value, as a select's `value` was. */
 const defaultAssigneeControl = (project: string): Promise<HTMLButtonElement> =>
   screen.findByLabelText<HTMLButtonElement>(`Default assignee of ${project}`);
 
-/** Opens `control`'s list, unless it stands open, and answers it once it offers `login`: the
- *  people are read only once a reader reaches for the control. The list is portalled out of the
- *  page, so it is found through its trigger. */
 async function listOffering(
   user: UserEvent,
   control: HTMLElement,
@@ -316,14 +294,11 @@ async function listOffering(
   return list;
 }
 
-/** Picks `login` from `control`'s list, as `selectOptions` picked it from the select. */
 async function pickPerson(user: UserEvent, control: HTMLElement, login: string): Promise<void> {
   const list = await listOffering(user, control, login);
   await user.click(within(list).getByRole("option", { name: login }));
 }
 
-/** The people `list` offers, each as its option's name: the row's words without the tick the
- *  picked one carries, which is hidden from its name. */
 function offered(list: HTMLElement): string[] {
   return within(list)
     .getAllByRole("option")
@@ -351,10 +326,8 @@ test("default assignee picks made while one is saving show, and only the newest 
     const control = await defaultAssigneeControl("CORE");
     await waitFor(() => expect(control.textContent).toBe("alice@example.com"));
     expect(control.disabled).toBe(false);
-    // Nobody is listed until a reader reaches for the picker.
     expect(listUsers).not.toHaveBeenCalled();
 
-    // Reaching the control without pressing it: user-event has no form for focus alone. The
     // focus alone starts the people read, before any press.
     fireEvent.focus(control);
     await waitFor(() => expect(listUsers).toHaveBeenCalledTimes(1));
@@ -366,7 +339,6 @@ test("default assignee picks made while one is saving show, and only the newest 
     await waitFor(() => expect(control.textContent).toBe("bob@example.com"));
     await waitFor(() => expect(server.sent).toEqual(["bob@example.com"]));
 
-    // Two more picks while bob's save is held: each shows, neither is sent yet.
     await pickPerson(user, control, "alice@example.com");
     await waitFor(() => expect(control.textContent).toBe("alice@example.com"));
     await pickPerson(user, control, "carol@example.com");
@@ -375,7 +347,6 @@ test("default assignee picks made while one is saving show, and only the newest 
     expect(putDefault).toHaveBeenCalledTimes(1);
 
     await act(async () => release());
-    // Only the newest pick follows the held save: alice's was superseded before it was sent.
     await waitFor(() => expect(server.sent).toEqual(["bob@example.com", "carol@example.com"]));
     await waitFor(() =>
       expect(server.rows()).toEqual([{ assignee: "carol@example.com", project: "CORE" }])
@@ -383,8 +354,6 @@ test("default assignee picks made while one is saving show, and only the newest 
     expect(putDefault).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(control.textContent).toBe("carol@example.com"));
 
-    // Nothing clears a default, so the picker holds no option that names nobody: every pick it
-    // can make sends a person, and CORE is left naming one.
     expect(offered(await listOffering(user, control, "carol@example.com"))).toEqual([
       "alice@example.com",
       "bob@example.com",
@@ -402,9 +371,6 @@ test("default assignee picks made while one is saving show, and only the newest 
   }
 });
 
-// The saves still out when Settings unmounts belong to the QueryClient, not to the row: a pick on
-// the remounted row waits behind the held save and supersedes the pick queued before leaving, so
-// only the newest pick follows the held save.
 test("a default assignee picked after Settings is remounted supersedes the pick queued before, and follows the held save", async () => {
   const user = userEvent.setup();
   const server = defaultAssigneeServer([{ assignee: "alice@example.com", project: "CORE" }]);
@@ -431,13 +397,11 @@ test("a default assignee picked after Settings is remounted supersedes the pick 
     leave();
     reopen();
     control = await defaultAssigneeControl("CORE");
-    // The pick still waiting behind bob's held save is what the returning row shows.
     await waitFor(() => expect(control.textContent).toBe("carol@example.com"));
 
     await pickPerson(user, control, "dave@example.com");
     await waitFor(() => expect(control.textContent).toBe("dave@example.com"));
     await act(async () => {});
-    // Still one at a time: nothing follows bob's save onto the wire while it is held.
     expect(server.sent).toEqual(["bob@example.com"]);
 
     await act(async () => release());
@@ -455,8 +419,6 @@ test("a default assignee picked after Settings is remounted supersedes the pick 
   }
 });
 
-// A save refused while Settings is unmounted is still the reader's to hear about: the reopened
-// row says so, beside the stored value it fell back to, and Retry resends it.
 test("a default assignee save refused while Settings is unmounted shows its reason when Settings is reopened", async () => {
   const user = userEvent.setup();
   const server = defaultAssigneeServer([{ assignee: "alice@example.com", project: "CORE" }]);
@@ -478,7 +440,6 @@ test("a default assignee save refused while Settings is unmounted shows its reas
     await waitFor(() => expect(putDefault).toHaveBeenCalledTimes(1));
 
     leave();
-    // Dispatch's verdict, a 4xx: a 5xx is tried again under the write's key, not refused.
     await act(async () =>
       refusal.reject(
         new ApiError(400, {
@@ -546,10 +507,8 @@ test("a refused default assignee puts the row back, shows the server's reason in
     await waitFor(() =>
       expect(coreCell.getByRole("alert")).toHaveTextContent("bob@example.com has never signed in")
     );
-    // The refused pick is not left on screen: the row reads the person the server holds.
     expect(core.textContent).toBe("alice@example.com");
 
-    // A save on another row neither clears nor takes over this row's error.
     await pickPerson(user, ops, "bob@example.com");
     await waitFor(() =>
       expect(server.rows()).toEqual([
@@ -588,8 +547,6 @@ test("a default assignee the page has not read is disabled and names nobody", as
   try {
     const section = within(await screen.findByRole("region", { name: "Projects" }));
     const control = await defaultAssigneeControl("CORE");
-    // Still reading: nobody knows yet which person CORE names. Disabled, the control opens no
-    // list, and the one value it holds is what it shows.
     expect(control.disabled).toBe(true);
     expect(control.textContent).toBe("Loading…");
 

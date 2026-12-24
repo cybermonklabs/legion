@@ -1,11 +1,9 @@
 // Each opt-in row deliberately retains the positive semantic answer and must exit 1. Run each
 // in its own process; a setup/import failure does not satisfy the mutation-control command.
 import { expect, test } from "bun:test";
-import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import { fullAnswer, resumedAcross } from "@legion/pi-shared/test/session-reducers";
 import { CARD_DELIVERED_ENTRY, cardTimes, cardTimesReducer } from "../src/card-age";
-import { ANSWERS_SENT_ENTRY, answersReducer, onWholeBranch } from "../src/session-answers-context";
 import { handledAttemptsReducer } from "../src/session-records";
 
 const control = process.env.LEGION_RESUME_NEGATIVE_CONTROL;
@@ -81,39 +79,5 @@ test.skipIf(control !== "handled-fence")(
         ),
       "CONTROL_HANDLED_FENCE"
     ).toThrow(Fence);
-  }
-);
-
-test.skipIf(control !== "four-answers")(
-  "negative control: four-answer truncation must fail the complete anchored answer",
-  () => {
-    const entries: Record<string, unknown>[] = [];
-    const messages: unknown[] = [];
-    for (let index = 0; index < 10; index++) {
-      const message = { role: "user", timestamp: index };
-      messages.push(message);
-      entries.push(
-        row(`message-${index}`, index, { type: "message", message }),
-        row(`answer-${index}`, index, {
-          type: "custom",
-          customType: ANSWERS_SENT_ENTRY,
-          data: { after: `user@${index}`, blocks: [`${SESSION_ANSWERS_MARKER}\nanswer ${index}`] },
-        })
-      );
-    }
-    const correct = answersReducer(fence);
-    const mutant: typeof correct = {
-      ...correct,
-      read(state, now, query) {
-        const answer = correct.read(state, now, query);
-        return { ...answer, records: answer.records.slice(-4) };
-      },
-    };
-    const actual = fullAnswer(mutant, entries, entries, START + 12 * HOUR, {
-      messages,
-      position: true,
-    });
-    const expected = onWholeBranch(entries, messages);
-    expect(actual, "CONTROL_FOUR_ANSWERS").toEqual(expected);
   }
 );

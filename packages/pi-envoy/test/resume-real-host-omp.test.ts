@@ -26,7 +26,6 @@ import {
 import {
   ANSWER_WORDS,
   ASK_QUESTION,
-  answerAt,
   appendShellBytes,
   assertPartial,
   COLD_GUARD_MS,
@@ -112,7 +111,6 @@ const scenarios = [
   "attempt-command",
   "card-clock",
   "replay-consumer-notice",
-  "answers",
   "phase-workspace",
 ] as const;
 const producerFamilies = {
@@ -120,7 +118,6 @@ const producerFamilies = {
   "attempt-command": ["handled", "command"],
   "card-clock": ["card"],
   "replay-consumer-notice": ["replay", "consumer", "notice"],
-  answers: ["answers"],
   "phase-workspace": ["phase", "workspace"],
 } as const satisfies Record<(typeof scenarios)[number], readonly (keyof typeof PRODUCERS)[]>;
 
@@ -264,30 +261,6 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
                 })
               )
             );
-          } else if (scenario === "answers") {
-            for (let index = 0; index < 10; index++) {
-              await clock(proof, rpc, proof.now + 1_000);
-              answerAt(proof, `answer-${index}`);
-              await prompt(proof, rpc, `Anchored answer request ${index}.`);
-            }
-            await flush(proof, rpc);
-            const written = writtenLines(await textOf(proof), "alive").map((line) =>
-              JSON.parse(line)
-            );
-            const anchor = written.find(
-              (entry) =>
-                entry.type === "message" &&
-                JSON.stringify(entry.message).includes("Anchored answer request 2.")
-            );
-            expect(
-              anchor,
-              "the actual producer must write more than four reachable request anchors"
-            ).toBeDefined();
-            answerKeep = z.string().min(1).parse(anchor?.id);
-            // The answers producer keys each record to its request as `role@timestamp`, so every
-            // later prompt takes a millisecond of its own: the shared final prompt below would
-            // otherwise read as request 9 with a reply after it.
-            await clock(proof, rpc, proof.now + 1_000);
           } else {
             proof.services.owed = true;
             await prompt(
@@ -335,8 +308,6 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
               "Start the interrupted turn before recovering the recreated workspace notice."
             );
           }
-          // Each arm starts from the saved clock, so both move to the same new millisecond.
-          if (scenario === "answers") await clock(proof, rpc, proof.now + 1_000);
           await prompt(
             proof,
             rpc,
@@ -408,53 +379,6 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
                 .filter((entry) => entry.customType === "envoy-message")
             ).toEqual(before);
           }
-          if (scenario === "answers") {
-            const request = proof.pane.turns().at(-1);
-            const messages = JSON.stringify(request?.body.messages);
-            expect(
-              messages.split("[Dispatch: what people wrote to this session").length - 1
-            ).toBeGreaterThan(4);
-            expect(messages).toContain("This list replaces every earlier list of people's answers");
-            // These expected blocks come from the actual writer before the cut, not the stored
-            // reducer. Every retained request anchor must still precede its full original block.
-            let previous = -1;
-            const all = records(prefix);
-            for (let index = 2; index < 10; index++) {
-              const label = `Anchored answer request ${index}.`;
-              const anchor = all.find(
-                (entry) => entry.type === "message" && JSON.stringify(entry.message).includes(label)
-              );
-              expect(anchor).toBeDefined();
-              const message = z
-                .object({ role: z.string(), timestamp: z.number() })
-                .parse(anchor!.message);
-              const written = all.find(
-                (entry) =>
-                  entry.customType === "envoy-answers-sent" &&
-                  typeof entry.data === "object" &&
-                  entry.data !== null &&
-                  "after" in entry.data &&
-                  entry.data.after === `${message.role}@${message.timestamp}`
-              );
-              expect(written, `the actual answers producer must witness ${label}`).toBeDefined();
-              const data = z
-                .object({ blocks: z.array(z.string()), words: z.array(z.string()) })
-                .parse(written!.data);
-              const words = data.words.flatMap((word) =>
-                z.array(z.unknown()).parse(JSON.parse(word))
-              );
-              expect(words).toContain(`answer-${index}\n${ANSWER_WORDS}`);
-              const anchorPosition = messages.indexOf(label);
-              expect(anchorPosition).toBeGreaterThan(previous);
-              const block = data.blocks.find((text) => text.includes(`answer-${index}`));
-              expect(block).toBeDefined();
-              expect(block).toContain(ANSWER_WORDS);
-              previous = messages.indexOf(JSON.stringify(block).slice(1, -1), anchorPosition);
-              expect(previous, `the complete answer must follow ${label}`).toBeGreaterThan(
-                anchorPosition
-              );
-            }
-          }
           if (duplicate) {
             const before = proof.services.effects.filter((effect) =>
               effect.path.endsWith("/accept")
@@ -465,7 +389,6 @@ describe.skipIf(!enabled || backend !== "file")("real compiled host producer fam
               proof.services.effects.filter((effect) => effect.path.endsWith("/accept"))
             ).toHaveLength(before);
           }
-          if (scenario === "answers") await clock(proof, rpc, proof.now + 1_000);
           await prompt(proof, rpc, "The producer effects remain exactly once.");
         });
         const resumedRows = await jsonLines<ObserverRow>(proof.observations);
@@ -825,7 +748,6 @@ for (const partial of [true, false])
           )
         ).envelope;
         await card(proof, rpc, "TRANSPARENCY-ORIGINAL-CARD");
-        answerAt(proof, "transparency-answer");
         await prompt(
           proof,
           rpc,
@@ -968,7 +890,6 @@ for (const { days, cardsPerHour, records: requiredRecords } of checks.recordAcco
                   if (minute % 15 !== 0 && (minute * cardsPerHour) % 60 >= cardsPerHour) continue;
                   await clock(proof, rpc, START + (hour + 1) * HOUR + minute * 60_000);
                   if (minute % 15 === 0) {
-                    answerAt(proof, `canonical-${name}-${hour}-${minute}`);
                     if (minute === 15) {
                       await send(
                         proof,
@@ -1048,7 +969,6 @@ for (const { days, cardsPerHour, records: requiredRecords } of checks.recordAcco
                 "replay",
                 "consumer",
                 "notice",
-                "answers",
                 "phase",
                 "phaseReminder",
               ],
@@ -1178,7 +1098,6 @@ for (const sqlBackend of ["sqlite", "postgres"] as const)
             async () => {
               useRowGuard(TWO_LIFE_GUARD_MS);
               await life(proof, async (rpc) => {
-                answerAt(proof, "sql-final-answer");
                 await prompt(proof, rpc, "The final real-plugin turn before the storage cut.");
                 await compact(proof, rpc);
               });

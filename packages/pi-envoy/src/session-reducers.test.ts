@@ -54,7 +54,6 @@ import {
   replayOmissions,
   replaySnapshot,
 } from "./missed-messages";
-import { ANSWERS_SENT_ENTRY, answersReducer, onWholeBranch } from "./session-answers-context";
 import {
   BRANCH_STARTED,
   type HandledQuery,
@@ -68,11 +67,13 @@ import {
 } from "./session-records";
 import {
   AGENT_STREAM_BRANCH_ENTRY,
+  liveContextReducer,
+  transcriptBranchView,
+} from "./transcript-branch";
+import {
   DISPATCH_FIRST_ENTRY,
   journalUserTurnIds,
-  liveContextReducer,
   type TurnOrigin,
-  transcriptBranchView,
   USER_TURN_ORIGIN_ENTRY,
   userTurnOriginsReducer,
 } from "./transcript-messages";
@@ -310,6 +311,8 @@ function history(rows: readonly Record<string, unknown>[]): HostEntry[] {
 
 const custom = (customType: string, data: unknown) => ({ type: "custom", customType, data });
 
+const RETIRED_ANSWERS_ENTRY = "envoy-answers-sent";
+
 /** A card the host wrote for `event`, with card id `card`. */
 const envoyCardEntry = (event: string, card: string) => ({
   type: "custom_message",
@@ -461,50 +464,6 @@ test("notice handed-before-hold markers and duplicate holds never revive or reor
     { id: "b", content: "first" },
     { id: "c", content: "second" },
   ]);
-});
-
-test("more than four anchored answers preserve blocks and order; an evicted anchor fences", () => {
-  const rows: Record<string, unknown>[] = [];
-  for (let index = 0; index < 40; index++) {
-    rows.push({ type: "message", message: { role: "user", timestamp: index } });
-    rows.push(
-      custom(ANSWERS_SENT_ENTRY, {
-        after: `user@${index}`,
-        blocks: [`${SESSION_ANSWERS_MARKER}\nanswer ${index}`],
-        words: [`${index}`],
-      })
-    );
-  }
-  rows.push({ type: "message", message: { role: "user", timestamp: 41 } });
-  const entries = history(rows);
-  const reducer = answersReducer(fence);
-  const messages = Array.from({ length: 10 }, (_, index) => ({
-    role: "user",
-    timestamp: index + 30,
-  }));
-  const query = { messages, position: true };
-  const expected = onWholeBranch(entries, messages);
-  // The cut is at the 21st person message: a request carries messages from the cut on.
-  expect(resumedAcross(reducer, entries, entries, query, ["m40"], RESUME)).toEqual(expected);
-  expect(expected.records).toHaveLength(10);
-  // An anchored answer before the cut, which the record keeps none of: the read fences and a full
-  // read gives all.
-  for (const old of [
-    [{ role: "user", timestamp: 0 }],
-    Array.from({ length: 40 }, (_, timestamp) => ({ role: "user", timestamp })),
-  ]) {
-    const read = { messages: old, position: true };
-    expect(() => resumedAcross(reducer, entries, entries, read, ["m40"], RESUME)).toThrow(Fence);
-    expect(fullAnswer(reducer, entries, entries, RESUME, read)).toEqual(
-      onWholeBranch(entries, old)
-    );
-  }
-  expect(
-    onWholeBranch(
-      entries,
-      Array.from({ length: 40 }, (_, timestamp) => ({ role: "user", timestamp }))
-    ).records
-  ).toHaveLength(40);
 });
 
 test("card wake order and owed startup cards agree with the full-history reader", () => {
@@ -731,7 +690,7 @@ test("generated mixed histories preserve every reader answer or fence before ret
         };
       }
       if (index % 16 === 15) {
-        return custom(ANSWERS_SENT_ENTRY, {
+        return custom(RETIRED_ANSWERS_ENTRY, {
           after: `user@${index - 1}`,
           blocks: [`${SESSION_ANSWERS_MARKER}\nanchored answer ${index}`],
           words: [`anchored-${index}`],
@@ -802,7 +761,7 @@ test("generated mixed histories preserve every reader answer or fence before ret
             clock_offset: id,
           });
         case 14:
-          return custom(ANSWERS_SENT_ENTRY, {
+          return custom(RETIRED_ANSWERS_ENTRY, {
             after: `user@${index - 1}`,
             blocks: [`${SESSION_ANSWERS_MARKER}\nanswer ${index}`],
             words: [`word-${index}`],
@@ -963,10 +922,6 @@ test("generated mixed histories preserve every reader answer or fence before ret
       const owed = new Set(ids.slice(0, 2));
       return { query: { cards, owed }, expected: unreadCards(branch, cards, owed) };
     });
-    const request = branch.flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
-    for (const messages of [request, request.slice(-16)]) {
-      compare(answersReducer(fence), { messages, position: true }, onWholeBranch(branch, messages));
-    }
     const turns = journalUserTurnIds(entries);
     const recorded = new Map<string, TurnOrigin["origin"]>();
     for (const entry of entries) {
@@ -998,7 +953,7 @@ test("generated mixed histories preserve every reader answer or fence before ret
       branch: transcriptBranchView(branch),
     });
   }
-  expect(checked.size).toBe(13);
+  expect(checked.size).toBe(12);
   expect(successes.size).toBeGreaterThanOrEqual(8);
   expect(fences.get("pi-envoy.handled-attempts")).toBeGreaterThan(0);
   expect(fences.get("pi-envoy.command-receipts")).toBeGreaterThan(0);
@@ -1009,23 +964,6 @@ test("generated mixed histories preserve every reader answer or fence before ret
   expect(fences.get("pi-envoy.card-reads")).toBeGreaterThan(0);
   expect(successes.get("pi-envoy.card-times")).toBeGreaterThan(0);
   expect(fences.get("pi-envoy.card-times")).toBeUndefined();
-  expect(fences.get("pi-envoy.answers")).toBeGreaterThan(0);
-});
-
-test("non-scalar position values fence after JSON persistence instead of changing the full-reader match", () => {
-  for (const timestamp of [{ malformed: true }, Number.NaN, Number.POSITIVE_INFINITY, 1n]) {
-    const message = { role: "user", timestamp };
-    const entries = history([
-      { type: "message", message },
-      { type: "custom", customType: "unrelated", data: {} },
-    ]);
-    const query = { messages: [message], position: true };
-    const reducer = answersReducer(fence);
-    expect(fullAnswer(reducer, entries, entries, RESUME, query)).toEqual(
-      onWholeBranch(entries, query.messages)
-    );
-    expect(() => resumedAcross(reducer, entries, entries, query, ["m1"], RESUME)).toThrow(Fence);
-  }
 });
 
 test("card reducers preserve prototype and numeric event ids, duplicate records and branch order", () => {
@@ -1390,68 +1328,6 @@ test("first ledger times preserve null and non-finite semantics or fence after p
       );
     }
   }
-});
-
-test("bounded failed-call ids never turn a later result of an old failure into a successful step", () => {
-  const failedIds = [
-    "__proto__",
-    "constructor",
-    "0",
-    ...Array.from({ length: 2045 }, (_, index) => `failed-${index}`),
-  ];
-  const requestMessage = { role: "user", timestamp: 9999 };
-  const entries = history([
-    {
-      type: "message",
-      message: {
-        role: "assistant",
-        timestamp: 1,
-        stopReason: "error",
-        content: failedIds.map((id) => ({ type: "toolCall", id })),
-      },
-    },
-    ...Array.from({ length: 130 }, (_, index) => ({
-      type: "message",
-      message: { role: "assistant", timestamp: index + 2, stopReason: "error" },
-    })),
-    { type: "custom", customType: "cut" },
-    { type: "message", message: requestMessage },
-    { type: "message", message: { role: "toolResult", timestamp: 10000, toolCallId: "__proto__" } },
-  ]);
-  const reducer = answersReducer(fence);
-  const query = { messages: [requestMessage], position: true };
-  const cuts = ["m1", "m131"];
-  const stored = storedState(
-    reducer,
-    entries,
-    new Set(entries.map((entry) => entry.id)),
-    "m131",
-    START
-  );
-  const state = stored.state;
-  if (!reducer.validate(state)) throw new Error("the answers reducer rejected its bounded state");
-  expect(state.failedCalls).toEqual([]);
-  expect(failedIds.every((id) => mayHaveDropped(state.droppedCalls, id))).toBe(true);
-  expect(fullAnswer(reducer, entries, entries, RESUME, query)).toEqual(
-    onWholeBranch(entries, query.messages)
-  );
-  expect(onWholeBranch(entries, query.messages).position.at).toBe("last");
-  expect(() => resumedAcross(reducer, entries, entries, query, cuts, RESUME)).toThrow(Fence);
-
-  // A definite later message settles the position even when the old result's status is uncertain.
-  const extended = [
-    ...entries,
-    {
-      id: "later",
-      type: "message",
-      timestamp: new Date(RESUME).toISOString(),
-      message: { role: "user", timestamp: 10001 },
-    },
-  ];
-  expect(resumedAcross(reducer, extended, extended, query, cuts, RESUME)).toEqual(
-    onWholeBranch(extended, query.messages)
-  );
-  expect(onWholeBranch(extended, query.messages).position.at).toBe("before");
 });
 
 /** The event id of card `card`: 32 hex digits, as Envoy mints them, so a state's size is the size

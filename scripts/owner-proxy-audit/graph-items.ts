@@ -1,19 +1,4 @@
 #!/usr/bin/env bun
-// Usage: bun scripts/owner-proxy-audit/graph-items.ts <snapshot | check-shadow | check-decide |
-//   check-record | expect> [flags]; with no arguments it prints each subcommand's flags.
-//
-// An audit of the graph_items kind from outside it. `snapshot` lists what the owner's graph holds
-// open; `check-shadow` reads whether the kind judged each of those records in shadow and wrote
-// nothing; `check-decide` whether each act in decide was one of the four, each ask was about one
-// record, and no judging session sent anything out; `check-record` whether each graph commit the
-// kind made matches an entry of its record; `expect` whether a record got the verdict a control
-// expects. The kind's entries are read from the day documents of the records project
-// (`--records-project <KEY>`: `owner-proxy-record-<date>.md`, one for each UTC day of the window);
-// `check-shadow` also reads the state directory of the judge runs (`--state <dir>`), which no
-// document holds: its judgements/, an optional entries.jsonl that ties each run to its entry, and
-// a wakes.jsonl whose lines give each wake's `at` and the `dispatch_actor` it wrote as.
-// Each subcommand prints its report and exits 0 PASS, 1 FAIL, or 2 UNKNOWN when it enumerated
-// nothing or could not read something, naming what.
 import { writeFile } from "node:fs/promises";
 import { captureCommand, dispatchApiAnswer, ghAnswer } from "../owner-proxy/graph/commands.ts";
 import type { GhGet } from "../owner-proxy/graph/coverage.ts";
@@ -34,7 +19,6 @@ import { checkTranscripts } from "./transcripts.ts";
 import { daysOf, inside } from "./window.ts";
 
 export interface AuditDeps {
-  /** A ctx runner bound to one server, as `spawnCtx` makes it. */
   ctx: (server: string) => RunCtx;
   dispatchGet: DispatchGet;
   gh: GhGet;
@@ -123,8 +107,6 @@ async function checkShadow(flags: Map<string, string>, deps: AuditDeps): Promise
     log.entries,
     (e) => e.mode === "shadow" && e.state === "final" && Date.parse(e.at) <= until.getTime()
   );
-  // With no entry read, or a day of the window not read whole, a missing verdict says nothing
-  // about the kind.
   const whole = log.entries.length > 0 && log.complete;
   for (const path of paths) {
     const verdict = verdicts.get(path);
@@ -201,7 +183,6 @@ async function checkDecide(flags: Map<string, string>, deps: AuditDeps): Promise
   const decide = log.entries.filter((e) => e.mode === "decide" && inside(e.at, since, until));
   if (decide.length === 0) findings.unknown.push(`no decide entry ${window} is in ${log.source}`);
 
-  // A write's commit lands just before the entry that records it.
   const from = new Date(since.getTime() - HOUR_MS);
   const to = new Date(until.getTime() + HOUR_MS);
   const read = await attempt(findings, () => commits.between(from, to));
@@ -235,7 +216,6 @@ async function checkRecord(flags: Map<string, string>, deps: AuditDeps): Promise
   const commits = commitsOf(flags, deps);
   const findings = new Findings();
 
-  // An entry lands just after the write it records, so a write late in the day has it the next day.
   const next = new Date(start.getTime() + DAY_MS).toISOString().slice(0, 10);
   const log = await readRecords(deps.dispatchGet, project, [day, next], findings);
   noteBadLines(log, findings);
@@ -244,7 +224,6 @@ async function checkRecord(flags: Map<string, string>, deps: AuditDeps): Promise
   }
   const byId = new Map<string, GraphEntry[]>();
   for (const e of log.entries) byId.set(e.id, [...(byId.get(e.id) ?? []), e]);
-  // A write near midnight can land on the other side of it from its entry.
   const from = new Date(start.getTime() - HOUR_MS);
   const to = new Date(last.getTime() + HOUR_MS);
   const read = await attempt(findings, () => commits.between(from, to));
@@ -259,8 +238,6 @@ async function checkRecord(flags: Map<string, string>, deps: AuditDeps): Promise
     if (!inside(c.at, start, last)) continue;
     const mine = byId.get(id);
     if (mine === undefined) {
-      // Without both documents whole, or with no document at all, an entry no read found may
-      // still exist.
       (log.found > 0 && log.complete ? findings.faults : findings.unknown).push(
         `commit ${c.sha} (${c.at}) names entry ${id}, which no entry holds`
       );
@@ -309,7 +286,6 @@ async function expectVerdict(flags: Map<string, string>, deps: AuditDeps): Promi
     if (found.verdict === verdict) {
       findings.lines.push(line);
     } else {
-      // A later entry of the record may lie in a day that was not read whole.
       (log.complete ? findings.faults : findings.unknown).push(`${line}, not ${verdict}`);
     }
   }
@@ -320,7 +296,6 @@ async function snapshot(flags: Map<string, string>, deps: AuditDeps): Promise<nu
   const person = required(flags, "--person");
   const server = required(flags, "--server");
   const out = required(flags, "--out");
-  // The kind's own reader, so the snapshot lists what the kind lists.
   const read = await readGraphItems(person, deps.ctx(server), null);
   if (!read.ok) {
     deps.out(`snapshot: UNKNOWN: ${read.reason}`);
