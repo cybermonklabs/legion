@@ -254,11 +254,11 @@ func resultWordsOf() []string {
 }
 
 func codeWordsOf() []string {
-	return wordsOf(int(agentsession.CodeStepLimit)+1, func(i int) agentsession.TurnCode { return agentsession.TurnCode(i) })
+	return wordsOf(int(agentsession.CodeHistoryRefused)+1, func(i int) agentsession.TurnCode { return agentsession.TurnCode(i) })
 }
 
 func faultWordsOf() []string {
-	return wordsOf(int(agentsession.FaultStepLimit)+1, func(i int) agentsession.Fault { return agentsession.Fault(i) })
+	return wordsOf(int(agentsession.FaultHistoryRefused)+1, func(i int) agentsession.Fault { return agentsession.Fault(i) })
 }
 
 // token is a word, or a Go-quoted string already unquoted.

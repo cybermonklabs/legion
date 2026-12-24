@@ -162,6 +162,9 @@ func (r request) promptAndStep() (string, int) {
 func failure(w http.ResponseWriter, fail string) {
 	code, kind := http.StatusInternalServerError, "api_error"
 	switch fail {
+	case "history_refused":
+		invalidRequest(w, "messages[0]: provider refused the input")
+		return
 	case "overloaded":
 		code, kind = 529, "overloaded_error"
 	case "rate_limit":

@@ -276,7 +276,7 @@ func (g *gen) answer(e agentsession.Effect) {
 		r := agentsession.Reply{Seq: seq, Turn: e.Turn, Step: e.Step, RequestSeq: from + int64(g.src.intn(int(seq-from)))}
 		switch g.src.intn(8) {
 		case 0:
-			r.Fault = agentsession.FaultCostLimit + agentsession.Fault(g.src.intn(int(agentsession.FaultStepLimit-agentsession.FaultCostLimit)+1))
+			r.Fault = agentsession.FaultCostLimit + agentsession.Fault(g.src.intn(int(agentsession.FaultHistoryRefused-agentsession.FaultCostLimit)+1))
 		case 1, 2:
 			r.Final = true
 		case 3:
@@ -388,7 +388,7 @@ func (g *gen) junk() {
 
 func (g *gen) turnCode() agentsession.TurnCode {
 	const first = agentsession.CodeCostLimit
-	n := g.src.intn(2 + int(agentsession.CodeStepLimit-first) + 1)
+	n := g.src.intn(2 + int(agentsession.CodeHistoryRefused-first) + 1)
 	if n < 2 {
 		return agentsession.TurnCode(n)
 	}

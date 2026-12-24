@@ -25,6 +25,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/envoy/agentloop/requestcheck"
 )
 
 func main() {
@@ -101,7 +103,9 @@ func (m *mock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	a := m.scenario.answer(req.Model, prompt, step)
 	var requestFault string
-	if _, checksImages := m.scenario.ImageLimits[req.Model]; checksImages {
+	if err := requestcheck.AnthropicMessages(body); err != nil {
+		requestFault = err.Error()
+	} else if _, checksImages := m.scenario.ImageLimits[req.Model]; checksImages {
 		requestFault = req.imageFault(m.scenario.ImageLimits)
 	}
 	if requestFault == "" {

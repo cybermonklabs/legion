@@ -1,0 +1,2 @@
+kind: Fixed
+body: The agent harness keeps tool-call history valid across model routes, runs exact duplicate calls once, and retries refused history once without provider-specific reasoning. If the provider still refuses the request, the turn ends with history_refused, and the next turn does not replay the refused prefix to that route.

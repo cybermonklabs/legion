@@ -49,7 +49,9 @@ go_test(
     name = "driver_test",
     size = "small",  # keep
     srcs = [
+        "callids_test.go",
         "driver_test.go",
+        "history_test.go",
         "rig_test.go",
     ],
     args = [

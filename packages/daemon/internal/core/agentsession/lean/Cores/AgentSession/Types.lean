@@ -35,12 +35,12 @@ deriving DecidableEq, Repr, Inhabited
 
 inductive TurnCode where
   | done | cancelled | costLimit | contextOverflow | modelRefused | providerError | refusedLoop
-  | closed | outputLimit | stepLimit
+  | closed | outputLimit | stepLimit | historyRefused
 deriving DecidableEq, Repr, Inhabited
 
 inductive Fault where
   | none | costLimit | contextOverflow | modelRefused | providerError | refusedLoop | outputLimit
-  | stepLimit
+  | stepLimit | historyRefused
 deriving DecidableEq, Repr, Inhabited
 
 /-- Go's `Fault.Code`: the turn code a failed model call ends its turn with. -/
@@ -51,6 +51,7 @@ def Fault.code : Fault → TurnCode
   | .refusedLoop => .refusedLoop
   | .outputLimit => .outputLimit
   | .stepLimit => .stepLimit
+  | .historyRefused => .historyRefused
   | _ => .providerError
 
 def Fault.answered : Fault → Bool

@@ -92,7 +92,7 @@ func (s *session) callModel(e core.CallModel) error {
 		return req
 	}
 	firstRoute := s.routes[0]
-	firstReq, err := s.window.Build(current, reqctx.Target{API: firstRoute.Model.Endpoint.Kind, Model: firstRoute.Model.ID})
+	firstReq, err := s.window.Build(current, reqctx.RouteTarget(firstRoute))
 	if err != nil {
 		return s.failReply(e, event.CodeProviderError, fmt.Errorf("build the request: %w", err))
 	}
@@ -110,7 +110,7 @@ func (s *session) callModel(e core.CallModel) error {
 			if route.Route == firstRoute.Route {
 				return firstReq, nil
 			}
-			req, err := window.Build(current, reqctx.Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID})
+			req, err := window.Build(current, reqctx.RouteTarget(route))
 			return configure(req, route), err
 		}
 		defer cancel()
@@ -137,7 +137,7 @@ func (s *session) callModel(e core.CallModel) error {
 				return err
 			}
 			written = append(written, seq)
-			if !a.Answered() && len(written) < len(routes) && a.Code != event.CodeContextOverflow {
+			if !a.Answered() && len(written) < len(routes) && a.Code != event.CodeContextOverflow && a.HistoryRefusal == "" {
 				live.AttemptFailed(sid, turn, step, fmt.Sprintf("%s failed (%s); the next model is tried", a.Route.Route, a.Code))
 			}
 			return nil

@@ -1,0 +1,77 @@
+package modelcall
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+)
+
+// ReplayScope is a conservative identity for the route that received the opaque items. Two
+// routes only share them if they address the same API, model, and configured credential scope.
+// No credential value is read here. An account change behind an unchanged endpoint and
+// credential selector is handled by the recorded 400 recovery, not guessed from token contents.
+func (r Route) ReplayScope() string {
+	e := r.Model.Endpoint
+	fields := []string{string(e.Kind), r.Model.ID, r.Provider, r.Account, r.APIVersion,
+		e.BaseURL, e.Query.Encode(), e.Deployment, r.credentialScope}
+	h := sha256.New()
+	for _, field := range fields {
+		h.Write([]byte(field))
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// Match the providers' input parameter/path or their history-specific error names, not every
+// bad request (invalid tool configuration, output limit, temperature, and so on).
+var rejectedHistory = regexp.MustCompile("(?i)invalid_encrypted_content|encrypted_content.{0,80}(invalid|expired|not issued)|invalid.{0,16}signature.{0,32}thinking|reasoning.{0,80}required following item|[\"']param[\"']\\s*:\\s*[\"'](?:input|messages)(?:[.\\[]|[\"'])|(?:^|[\\s\"'])(?:input|messages)(?:\\[[0-9]+\\]|\\.[0-9]+|\\s*:)")
+
+func historyWasRefused(r agentloop.CallResult) bool {
+	return r.Fault == agentloop.FaultProviderError && r.Status == http.StatusBadRequest && rejectedHistory.MatchString(r.Detail)
+}
+
+// withoutOpaque leaves message positions intact for ToolChanges, but makes the SDK encode a
+// fresh prefix. No retry is made when there is nothing to remove, so no rejected body is resent.
+func withoutOpaque(req Request) (Request, bool) {
+	strip := func(messages []agentloop.Message) ([]agentloop.Message, bool) {
+		var out []agentloop.Message
+		for i, m := range messages {
+			if !slices.ContainsFunc(m.Blocks, opaqueBlock) {
+				continue
+			}
+			if out == nil {
+				out = slices.Clone(messages)
+			}
+			out[i].Blocks = slices.DeleteFunc(slices.Clone(m.Blocks), opaqueBlock)
+		}
+		if out == nil {
+			return messages, false
+		}
+		return out, true
+	}
+	history, h := strip(req.History)
+	input, i := strip(req.Input)
+	req.History, req.Input, req.Prefix = history, input, nil
+	return req, h || i
+}
+
+func opaqueBlock(b agentloop.Block) bool {
+	return b.Kind == agentloop.ReasoningBlock || b.Kind == agentloop.ThinkingBlock
+}
+
+func markHistoryRefusal(a *Attempt, opaque bool) {
+	if opaque {
+		a.HistoryRefusal = event.HistoryRefusedOpaque
+	} else {
+		a.HistoryRefusal = event.HistoryRefusedPlain
+	}
+	if !strings.HasPrefix(a.Result.Detail, "provider refused the request history:") {
+		a.Result.Detail = "provider refused the request history: " + a.Result.Detail
+	}
+}

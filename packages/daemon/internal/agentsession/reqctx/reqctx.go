@@ -62,6 +62,8 @@ type Window struct {
 	bodies          []body
 	projections     map[Target]*projection
 	workspaceNotice bool
+	refusals        map[Target]rejection
+	refusalsRead    int
 }
 
 type body struct {
@@ -170,11 +172,19 @@ func Resume(checkpoint *event.Event, tail []event.Event) (Window, error) {
 	return WindowOf(*checkpoint, tail)
 }
 
-// Target is the model a request is for. A reply's opaque items (thinking signatures, encrypted
-// reasoning) go back only to the API kind and model that wrote them.
+// Target is the destination of a request. ReplayScope binds opaque items to the
+// provider's credential scope, in addition to its API and model.
 type Target struct {
-	API   agentloop.Kind
-	Model string
+	API           agentloop.Kind
+	Model         string
+	ReplayScope   string
+	headDigest    string
+	opaqueThrough int64
+}
+
+// RouteTarget is the request destination of a resolved model route.
+func RouteTarget(route modelcall.Route) Target {
+	return Target{API: route.Model.Endpoint.Kind, Model: route.Model.ID, ReplayScope: route.ReplayScope()}
 }
 
 // WindowHead is the head a window opens with: h as one system prompt, and the tools, with a digest
@@ -204,7 +214,8 @@ func Build(current event.WindowHead, w Window, target Target) (modelcall.Request
 	if w.Checkpoint != nil && w.Checkpoint.WindowHead != nil {
 		head = *w.Checkpoint.WindowHead
 	}
-	items, err := Items(w, target)
+	w, target = w.forRequest(target, head.Digest, w.rejectionFor(target))
+	items, err := projectItems(w, target)
 	if err != nil {
 		return modelcall.Request{}, err
 	}
@@ -229,7 +240,7 @@ func request(head event.WindowHead, msgs []agentloop.Message, split int) modelca
 	for i, t := range head.Tools {
 		tools[i] = agentloop.ToolSpec{Name: t.Name, Description: t.Description, Schema: t.Schema}
 	}
-	return modelcall.Request{System: head.SystemPrompt, History: msgs[:split:split], Input: msgs[split:len(msgs):len(msgs)], Tools: tools}
+	return modelcall.Request{System: head.SystemPrompt, HeadDigest: head.Digest, History: msgs[:split:split], Input: msgs[split:len(msgs):len(msgs)], Tools: tools}
 }
 
 // WorkspaceChanges renders provider-native tool changes without editing the window's tools
@@ -291,15 +302,24 @@ func (w Window) WorkspaceChanges(head event.WindowHead, req modelcall.Request) [
 const noResult = "No result was recorded for this call: it did not run to its end."
 
 // Items is the window as Open Responses items: the checkpoint's window items, then each event's in
-// order. A failed attempt adds nothing. A reply's opaque items are kept only for target's API kind
-// and model. An input that committed after a reply's request was built (above its request_seq)
+// order. A failed attempt supplies no reply. Opaque items are kept only for the API, model,
+// credential scope and prompt head that produced them. An input committed above request_seq
 // follows that reply, which never saw it. Each call's output follows the reply that made it, before
 // any input that arrived while the reply's calls ran, since a provider reads a call's answer in the
 // message right after it.
 func Items(w Window, target Target) ([]event.Item, error) {
+	digest := ""
+	if w.Checkpoint != nil && w.Checkpoint.WindowHead != nil {
+		digest = w.Checkpoint.WindowHead.Digest
+	}
+	w, target = w.forRequest(target, digest, w.rejectionFor(target))
+	return projectItems(w, target)
+}
+
+func projectItems(w Window, target Target) ([]event.Item, error) {
 	var f itemFold
 	if w.Checkpoint != nil {
-		f.out = append(f.out, w.Checkpoint.WindowItems...)
+		f.checkpoint(w.Checkpoint.WindowItems)
 	}
 	order, err := placeInputs(w)
 	if err != nil {
@@ -316,22 +336,39 @@ func Items(w Window, target Target) ([]event.Item, error) {
 
 type itemFold struct {
 	out, deferred []event.Item
-	pending       []string
+	pending       []pendingCall
+	seenCalls     map[string]bool
+	seenReasoning map[string]bool
 }
 
-func (f *itemFold) answer(callID string) bool {
-	for i, id := range f.pending {
-		if id == callID {
+type pendingCall struct{ logID, requestID string }
+
+func (f *itemFold) call(item event.Item) event.Item {
+	if f.seenCalls == nil {
+		f.seenCalls = make(map[string]bool)
+	}
+	id := item.CallID
+	for n := len(f.seenCalls); f.seenCalls[item.CallID]; n++ {
+		item.CallID = "r" + strconv.Itoa(n) + "_" + id
+	}
+	f.seenCalls[item.CallID] = true
+	f.pending = append(f.pending, pendingCall{id, item.CallID})
+	return item
+}
+
+func (f *itemFold) answer(callID string) (string, bool) {
+	for i, call := range f.pending {
+		if call.logID == callID {
 			f.pending = append(f.pending[:i], f.pending[i+1:]...)
-			return true
+			return call.requestID, true
 		}
 	}
-	return false
+	return "", false
 }
 
 func (f *itemFold) settle() {
-	for _, id := range f.pending {
-		f.out = append(f.out, modelcall.ResultItem(id, event.StatusError, event.TextResult(noResult, true)))
+	for _, call := range f.pending {
+		f.out = append(f.out, modelcall.ResultItem(call.requestID, event.StatusError, event.TextResult(noResult, true)))
 	}
 	f.pending = f.pending[:0]
 	f.out = append(f.out, f.deferred...)
@@ -356,26 +393,49 @@ func (f *itemFold) event(ev event.Event, b body, target Target) error {
 			return nil
 		}
 		f.settle()
-		replay := reply.API == string(target.API) && reply.Model == target.Model
-		for _, item := range reply.Items {
+		replay := target.ReplayScope != "" && ev.Seq > target.opaqueThrough && reply.ReplayScope == target.ReplayScope &&
+			reply.API == string(target.API) && reply.Model == target.Model && reply.ReplayHead == target.headDigest
+		// A Responses reasoning item must precede its associated output. A cut or
+		// thinking-only reply cannot supply that output.
+		follows := lastReplyOutput(reply.Items)
+		var inline []event.Item
+		for i, item := range reply.Items {
 			switch item.Type {
-			case event.ItemReasoning, modelcall.ItemAnthropicThinking, modelcall.ItemAnthropicRedactedThinking:
-				if !replay {
+			case event.ItemReasoning:
+				if !replay || target.API != agentloop.OpenAIResponses || i >= follows ||
+					item.ID == "" || item.EncryptedContent == "" || f.seenReasoning[item.ID] {
+					continue
+				}
+				if f.seenReasoning == nil {
+					f.seenReasoning = make(map[string]bool)
+				}
+				f.seenReasoning[item.ID] = true
+			case modelcall.ItemAnthropicThinking, modelcall.ItemAnthropicRedactedThinking:
+				if !replay || (target.API != agentloop.AnthropicMessages && target.API != agentloop.AzureAnthropic) ||
+					i >= follows || item.EncryptedContent == "" {
 					continue
 				}
 			case event.ItemFunctionCall:
-				f.pending = append(f.pending, item.CallID)
+				item = f.call(item)
 			case event.ItemFunctionCallOutput:
-				f.answer(item.CallID)
+				inline = append(inline, item)
+				continue
 			}
 			f.out = append(f.out, item)
 		}
+		for _, item := range inline {
+			if id, ok := f.answer(item.CallID); ok {
+				item.CallID = id
+				f.out = append(f.out, item)
+			}
+		}
 	case event.KindToolResult:
 		r := b.result
-		if !f.answer(r.CallID) {
+		id, ok := f.answer(r.CallID)
+		if !ok {
 			return nil
 		}
-		item := modelcall.ResultItem(r.CallID, r.Status, r.Result)
+		item := modelcall.ResultItem(id, r.Status, r.Result)
 		item.ID = resultID(ev.Seq)
 		f.out = append(f.out, item)
 		if len(f.pending) == 0 {

@@ -258,6 +258,7 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 		"step_limit":       {"worker", "e2e-turn-step-limit"},
 		"model_refused":    {"worker", "e2e-turn-refusal"},
 		"provider_error":   {"worker", "e2e-turn-provider-error"},
+		"history_refused":  {"worker", "e2e-turn-history-refused"},
 		"refused_loop":     {"worker", "e2e-turn-refused-loop"},
 	}
 	if len(cases) != len(event.TurnCodes()) {
@@ -270,6 +271,9 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 				t.Fatalf("no fault drives committed turn code %s", code)
 			}
 			sid := do(t, tc.agent, tc.prompt, code)
+			if code == event.CodeHistoryRefused {
+				checkStoppedAfter(t, r.events(sid), "turn-history-refused", 1)
+			}
 			if code == event.CodeOutputLimit {
 				evs := r.events(sid)
 				replies := ofKind(evs, event.KindModelReply)

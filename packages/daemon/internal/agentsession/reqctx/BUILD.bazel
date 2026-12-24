@@ -1,10 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "reqctx",
     srcs = [
         "compact.go",
         "projection.go",
+        "recovery.go",
         "reqctx.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/reqctx",
@@ -21,11 +22,14 @@ go_test(
     name = "reqctx_test",
     size = "small",  # keep
     srcs = [
+        "history_fuzz_test.go",
         "log_test.go",
+        "recovery_test.go",
         "reqctx_test.go",
         "window_changes_test.go",
     ],
     embed = [":reqctx"],
+    data = glob(["testdata/fuzz/**"]),
     # Its log test uses a Postgres server of the target's own (services) and reaches no server a job runs.
     services = ["postgres"],
     tags = ["x86_64"],  # keep
@@ -38,6 +42,28 @@ go_test(
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/requestcheck",
         "@com_github_google_uuid//:uuid",
     ],
+)
+
+# keep
+go_test_part(
+    name = "reqctx_wire_fuzz_test",
+    size = "small",
+    of = "reqctx_test",
+    args = [
+        "-test.run",
+        "^$$",
+        "-test.fuzz",
+        "^FuzzWindowBuildsValidRequests$$",
+        "-test.fuzztime",
+        "20s",
+        "-test.parallel",
+        "2",
+        "-test.fuzzcachedir",
+        "/tmp/reqctx-wire-fuzzcache",
+    ],
+    deadline = 55,
+    services = [],
 )

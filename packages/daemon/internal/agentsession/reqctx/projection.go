@@ -19,7 +19,9 @@ type projection struct {
 	split    int
 	prefix   agentloop.RequestPrefix
 	// Preview can extend the last message. Save its committed value before lending the buffer.
-	last agentloop.Message
+	last     agentloop.Message
+	target   Target
+	rejected rejection
 }
 
 // Build projects the newly committed events in an append-only window. The message slices
@@ -31,18 +33,20 @@ func (w *Window) Build(current event.WindowHead, target Target) (modelcall.Reque
 	if w.Checkpoint != nil && w.Checkpoint.WindowHead != nil {
 		head = *w.Checkpoint.WindowHead
 	}
+	rejected := w.rejectionFor(target)
+	requestWindow, replayTarget := w.forRequest(target, head.Digest, rejected)
 	if w.projections == nil {
 		w.projections = make(map[Target]*projection)
 	}
 	p := w.projections[target]
-	if p == nil {
-		p = &projection{}
-		if w.Checkpoint != nil {
-			p.fold.out = append(p.fold.out, w.Checkpoint.WindowItems...)
+	if p == nil || p.target != replayTarget || p.rejected != rejected {
+		p = &projection{target: replayTarget, rejected: rejected}
+		if requestWindow.Checkpoint != nil {
+			p.fold.checkpoint(requestWindow.Checkpoint.WindowItems)
 		}
 		w.projections[target] = p
 	}
-	msgs, split, ok := p.build(*w, target)
+	msgs, split, ok := p.build(requestWindow, replayTarget)
 	if !ok {
 		// Preserve the full builder's error and item index. A malformed provisional
 		// tail may also be reordered by the next reply, so do not keep a partial fold.

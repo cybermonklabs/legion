@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"iter"
 	"regexp"
-	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -188,17 +188,22 @@ func terminalReplies(tail []event.Event) map[int64]core.Fault {
 		if err != nil || r.Fault == nil {
 			continue
 		}
+		if r.Fault.HistoryRefusal == event.HistoryRefusedPlain {
+			out[ev.Seq] = core.FaultHistoryRefused
+		}
 	later:
 		for _, next := range tail[i+1:] {
 			switch next.Kind {
 			case event.KindModelReply:
 				n, err := event.Decode[event.ModelReply](next.Body)
 				if err == nil && n.Turn == r.Turn && n.Step == r.Step {
+					delete(out, ev.Seq)
 					break later
 				}
 			case event.KindCancelApplied:
 				n, err := event.Decode[event.CancelApplied](next.Body)
 				if err == nil && n.Turn == r.Turn {
+					delete(out, ev.Seq)
 					break later
 				}
 			case event.KindTurnEnded:
@@ -217,40 +222,71 @@ func terminalReplies(tail []event.Event) map[int64]core.Fault {
 // tool_use id.
 var callIDChars = regexp.MustCompile(`[^A-Za-z0-9_-]`)
 
-// maxModelCallID leaves room in the executor's 128 characters for the turn and step prefix.
-const maxModelCallID = 96
+// maxWireCallID is shared across routes so switching providers never changes the association.
+const maxWireCallID = 64
 
-// sessionCallIDs gives each tool call of a reply an id unique in its session: the turn and step,
-// whose answered reply the session holds one of, then the model's own id cut to the characters the
-// executor takes. The model's ids can repeat across replies, and a session's call ids cannot. A
-// result block agentloop answered in the reply takes its call's new id.
+// sessionCallIDs gives distinct calls session-wide ids, but an exact repetition by the
+// provider is one call, not another execution. Inline SDK results follow all the calls.
 func sessionCallIDs(blocks []agentloop.Block, turn, step int64) []agentloop.Block {
-	out := slices.Clone(blocks)
-	renamed := map[string]string{}
+	first := 0
+	for first < len(blocks) && blocks[first].Kind != agentloop.ToolCallBlock && blocks[first].Kind != agentloop.ToolResultBlock {
+		first++
+	}
+	if first == len(blocks) {
+		return blocks
+	}
+	prefix := fmt.Sprintf("t%ds%d_", turn, step)
+	out := make([]agentloop.Block, first, len(blocks))
+	copy(out, blocks)
+	type namedID struct{ id, name string }
+	type callKey struct {
+		namedID
+		args string
+	}
+	seen := map[callKey]bool{}
+	firstID := map[string]string{}
+	named := map[namedID]string{}
 	used := map[string]bool{}
-	for i, b := range out {
-		if b.Kind != agentloop.ToolCallBlock {
+	for _, b := range blocks[first:] {
+		switch b.Kind {
+		case agentloop.ToolResultBlock:
+			continue
+		case agentloop.ToolCallBlock:
+			key := namedID{b.ToolCallID, b.Name}
+			exact := callKey{key, string(b.Input)}
+			if seen[exact] {
+				continue
+			}
+			seen[exact] = true
+			own := callIDChars.ReplaceAllString(b.ToolCallID, "_")
+			id := prefix + own[:min(len(own), maxWireCallID-len(prefix))]
+			for n := 2; used[id]; n++ {
+				suffix := "_" + strconv.Itoa(n)
+				id = prefix + own[:min(len(own), maxWireCallID-len(prefix)-len(suffix))] + suffix
+			}
+			used[id] = true
+			if firstID[key.id] == "" {
+				firstID[key.id] = id
+			}
+			if named[key] == "" {
+				named[key] = id
+			}
+			b.ToolCallID = id
+		}
+		out = append(out, b)
+	}
+	for _, b := range blocks[first:] {
+		if b.Kind != agentloop.ToolResultBlock {
 			continue
 		}
-		own := callIDChars.ReplaceAllString(b.ToolCallID, "_")
-		if len(own) > maxModelCallID {
-			own = own[:maxModelCallID]
+		id := named[namedID{b.ToolCallID, b.Name}]
+		if id == "" && b.Name == "" {
+			id = firstID[b.ToolCallID]
 		}
-		id := fmt.Sprintf("t%ds%d_%s", turn, step, own)
-		for n := 2; used[id]; n++ {
-			id = fmt.Sprintf("t%ds%d_%s_%d", turn, step, own, n)
-		}
-		used[id] = true
-		if _, ok := renamed[b.ToolCallID]; !ok {
-			renamed[b.ToolCallID] = id
-		}
-		out[i].ToolCallID = id
-	}
-	for i, b := range out {
-		if b.Kind == agentloop.ToolResultBlock {
-			if id, ok := renamed[b.ToolCallID]; ok {
-				out[i].ToolCallID = id
-			}
+		if used[id] {
+			delete(used, id)
+			b.ToolCallID = id
+			out = append(out, b)
 		}
 	}
 	return out
@@ -297,6 +333,7 @@ var turnCodes = []struct {
 	{event.CodeClosed, core.CodeClosed},
 	{event.CodeOutputLimit, core.CodeOutputLimit},
 	{event.CodeStepLimit, core.CodeStepLimit},
+	{event.CodeHistoryRefused, core.CodeHistoryRefused},
 }
 
 func coreCode(c event.TurnCode) (core.TurnCode, error) {
@@ -330,6 +367,8 @@ func faultOf(c event.TurnCode) core.Fault {
 		return core.FaultRefusedLoop
 	case event.CodeStepLimit:
 		return core.FaultStepLimit
+	case event.CodeHistoryRefused:
+		return core.FaultHistoryRefused
 	}
 	return core.FaultProviderError
 }
