@@ -486,6 +486,8 @@ h1 {
 .row-effort {
   display: flex;
   height: 100%;
+  min-width: 0;
+  overflow: hidden;
   flex-direction: column;
   justify-content: center;
   align-items: flex-end;
@@ -493,12 +495,16 @@ h1 {
   font-size: 12px;
   white-space: nowrap;
 }
+.row-effort > * {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .row-effort small {
   font-size: 10px;
   color: var(--color-text-muted);
 }
 .row-effort .row-work-coverage {
-  white-space: normal;
   text-align: right;
   line-height: 1.1;
 }
@@ -816,11 +822,18 @@ h1 {
     width: min(435px, 100%);
     max-height: none;
   }
+  /* One fact per line: a wrapped line must not start with a separator. */
   .scope-summary {
-    gap: 3px 9px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
   }
   .scope-summary > span + span:not(.window-caption)::before {
-    margin-inline-end: 5px;
+    content: none;
+  }
+  /* The phone column is too narrow for the word; the cell's title and screen-reader text keep it. */
+  .row-effort .coverage-word {
+    display: none;
   }
   .window-caption {
     flex-basis: 100%;

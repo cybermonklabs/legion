@@ -40,6 +40,7 @@ import {
   activeEffortLabel,
   classifiedWaitingLabel,
   countLabel,
+  rowEffortLabel,
   stamp,
   unknownTimeLabel,
   words,
@@ -358,7 +359,7 @@ function TimelineRows({
           const unknown = unknownTimeLabel(data.timeByPart);
           return (
             <div className="row-effort">
-              <span>{activeEffortLabel(data.timeByPart, partial)}</span>
+              <span className="row-effort-hours">{rowEffortLabel(data.timeByPart, partial)}</span>
               {unknown && <small className="row-work-coverage">{unknown}</small>}
               {incomplete ? (
                 <small className="row-work-coverage" title={incomplete}>
@@ -366,8 +367,8 @@ function TimelineRows({
                   <span aria-hidden="true">
                     {sessions === undefined
                       ? countLabel(partial, "session")
-                      : `${partial} of ${sessions}`}{" "}
-                    incomplete
+                      : `${partial} of ${sessions}`}
+                    <span className="coverage-word"> incomplete</span>
                   </span>
                 </small>
               ) : sessions !== undefined ? (

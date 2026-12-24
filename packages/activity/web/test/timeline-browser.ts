@@ -88,11 +88,12 @@ try {
     await evaluate(
       'performance.getEntriesByType("resource").map(e => new URL(e.name)).filter(u => /\\/api\\/timeline\\//.test(u.pathname)).map(u => [u.pathname.split("/").pop(), u.searchParams.get("generation"), u.searchParams.get("hours"), u.searchParams.has("from") || u.searchParams.has("to")])'
     ),
+    // The first transcript page starts when the session panel opens, before the Events tab.
     [
       ["roles", "fixture-generation", "24", false],
       ["sessions", "fixture-generation", "24", false],
-      ["markers", "fixture-generation", "24", false],
       ["transcript", "fixture-generation", "24", false],
+      ["markers", "fixture-generation", "24", false],
     ]
   );
   await click("Close inspector");
@@ -146,6 +147,15 @@ try {
   await find("canvas");
   await text("TEST-1");
   assert.equal(await evaluate("innerWidth"), 390);
+  // Each effort cell's text stays inside its narrow phone column instead of covering the lane.
+  const spilled = await evaluate(`[...document.querySelectorAll('.row-effort')].flatMap((cell) => {
+    const box = cell.getBoundingClientRect();
+    return [...cell.children].filter((child) => {
+      const part = child.getBoundingClientRect();
+      return part.width > 0 && (part.left < box.left - 0.5 || part.right > box.right + 0.5);
+    }).map((child) => child.textContent);
+  })`);
+  assert.deepEqual(spilled, [], "Active effort text fits its phone column");
   const coordinates = (await evaluate(`(() => {
     const box = document.querySelector('.marker-tick[data-tone="alert"]').getBoundingClientRect();
     return [box.x + box.width / 2, box.y + box.height / 2];

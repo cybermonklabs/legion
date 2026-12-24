@@ -43,6 +43,13 @@ export function activeEffortLabel(parts: TimeParts | null, partialWorkSessions: 
   return incomplete ? `${hours(parts.work)} recorded` : hours(parts.work);
 }
 
+/** The hours alone, for a table cell whose own coverage line already says the time is partial. */
+export function rowEffortLabel(parts: TimeParts | null, partialWorkSessions: number) {
+  if (parts === null) return "Unknown";
+  const incomplete = partialWorkSessions > 0 || parts.unknown > 0;
+  return incomplete && parts.work === 0 ? "Unknown" : hours(parts.work);
+}
+
 export function classifiedWaitingLabel(
   { timeByPart, partialWorkSessions }: Summary["totals"],
   coverage: readonly Coverage[]
