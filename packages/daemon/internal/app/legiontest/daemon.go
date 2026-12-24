@@ -1,5 +1,6 @@
-// Package legiontest holds fixtures for the legion and legiond command tests: a fake daemon
-// for `legion controller start`, and the configuration and registry homes those tests write.
+// Package legiontest holds the fixtures the tests of the legion command line and of the commands
+// legiond runs for it share: a fake daemon `legion controller start` reaches, and the configuration
+// and registry homes those tests write.
 package legiontest
 
 import (
@@ -82,8 +83,9 @@ func (m *memoryController) RegisterController(_ context.Context, _ string, gener
 	return true, nil
 }
 
-// ControllerDaemon serves `legion controller start` over a loopback HTTP server backed by
-// an in-memory controller record, and records every request.
+// ControllerDaemon is the daemon's HTTP surface as `legion controller start` reaches it:
+// the real api.NewServer over an in-memory controller record and grants, on a loopback port,
+// with every request that reached it recorded.
 type ControllerDaemon struct {
 	URL        string
 	Controller *memoryController
@@ -207,7 +209,9 @@ func (fixedStateSource) Claim(context.Context, pgx.Tx, legionclaim.Token) (super
 	return supervise.Claim{}, false, nil
 }
 
-// NewControllerDaemonWithOptions starts a ControllerDaemon and closes it when the test ends.
+// NewControllerDaemonWithOptions is the daemon's HTTP surface as `legion controller start` reaches it:
+// the real api.NewServer over an in-memory controller record and grants, on a loopback port,
+// with every request that reached it recorded.
 func NewControllerDaemonWithOptions(t *testing.T, opts ControllerDaemonOptions) *ControllerDaemon {
 	t.Helper()
 	d := &ControllerDaemon{Controller: &memoryController{}}

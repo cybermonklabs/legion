@@ -77,8 +77,7 @@ The daemon is one pipeline, and each stage has one home:
 - The daemon alone starts phase workers, and an architect hands code, tests, reviews and merges to them rather than starting their processes itself; phase state lives in the daemon's record, not in GitHub or Dispatch labels.
 
 - A worker asks for a phase move through `handoff_complete` or `request_backward_move`.
-  An architect moves phases through `sign_off`, `close_root` and, from accepting, `request_backward_move`.
-  A Dispatch status write can also move a phase, and the workflow acts on GitHub's review and merge events.
+  An architect moves phases through `sign_off`, `close_root` and, from accepting, `request_backward_move`; so does a Dispatch status write, and the workflow acts on GitHub's review and merge events.
 
 - A caller moves an issue's status in Dispatch, which decides who may write the move.
   The daemon follows child status events without asking which session owns the child.

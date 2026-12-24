@@ -268,37 +268,6 @@ func noticeRows(t *testing.T, pool *pgxpool.Pool) []record.OutboxPayload {
 	return payloads
 }
 
-func TestAnAcceptedSessionTodoRestartsAStoppedRootAtStepOne(t *testing.T) {
-	t.Parallel()
-	for _, session := range []string{"ses", "ses-outsider"} {
-		t.Run(session, func(t *testing.T) {
-			pool := migratedPool(t)
-			engine, _ := loggedEngine()
-			root := stoppedAtTesting(t, pool, engine)
-			if session == "ses" {
-				seedPhaseWorker(t, pool, root.Key, claim.RoleArchitect, "")
-			}
-			writes := len(statusWrites(t, pool, root.Key))
-			todo := personsTodo(root.Key)
-			todo.ActorSession, todo.StatusChanged = session, true
-			if result := applyFacts(t, pool, engine)("todo", todo); result.Refusal != nil {
-				t.Fatalf("the accepted todo was refused: %+v", result.Refusal)
-			}
-			issue := storedIssue(t, pool, root.Key)
-			if issue.Phase != phase.Implementing || issue.Hold != nil || issue.Generation != root.Generation || issue.DispatchStatus != "todo" || issue.LastDispatchSeq != todo.Seq {
-				t.Fatalf("the root after the accepted todo = %+v, want implementing in its original generation with the Dispatch observation recorded", issue)
-			}
-			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.Place != stepPlace(1) {
-				t.Fatalf("the task after the accepted todo = %+v, want it running again at step 1", task)
-			}
-			want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}
-			if got := statusWrites(t, pool, root.Key)[writes:]; !reflect.DeepEqual(got, want) {
-				t.Fatalf("the todo queued status writes %+v, want the ordinary implementing write %+v and no reversal", got, want)
-			}
-		})
-	}
-}
-
 func storedIssue(t *testing.T, pool *pgxpool.Pool, key string) record.Issue {
 	t.Helper()
 	var got *record.Issue

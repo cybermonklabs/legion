@@ -406,6 +406,10 @@ review.
 An issue with a live binding in `accepting`, `retro` or `merging` gives no slot back for a link wait.
 A parent that its open children stop moves into `awaiting_children` and gives its slot back, also
 after its approval, and comes back through the line.
+A parent that Legion holds for the issues beneath it holds no slot while the hold stands.
+On a new run, that hold is before both the merge and the retro.
+At release, a parent with a live binding takes its slot before the merger's start can be claimed.
+On an old run, it takes the slot before the retro phase's start can be claimed instead.
 
 A wait on another issue in a phase that keeps a slot is the exception: a started issue with an
 unfinished `blocked_by` dependency, or whose own first phase waits on an open child, holds no
@@ -808,7 +812,8 @@ Legion uses GitHub's own review mechanisms rather than labels:
   the first such completion, which moves nothing, unless that entry was raised before the issue's
   last wait for its children, and refuses a later one with `HANDOFF_NOT_CURRENT_PHASE`. An issue
   on the backlog, closed, at `admitted`, in `awaiting_children` or under any other hold refuses
-  even the first. A stopped task is read as held, a phase no role works, so
+  even the first. One hold is the exception: a parent held for its children is read at the phase
+  it stands at (`record.StandsAt`). A stopped task is read as held, a phase no role works, so
   every report of it, the report of the step its stop ended among them, is refused
   `HANDOFF_NOT_CURRENT_PHASE`.
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
@@ -1505,9 +1510,10 @@ written beside that word, the moment, and the four counts against the limits abo
 architect that owns the issue reads it on the claim, and the controller reads it with the limits
 beside it.
 
-A restart sets the root to `backlog` and then to `todo` in Dispatch.
-If its work never merged, the tree runs at a new generation, starting from its architect.
-If its work merged, the same pair starts one next change of the root ([the close](#the-close)).
+A restart, the root set to `backlog` and then to `todo` by a person or an operator, runs the whole
+tree over as a new generation where its work never
+merged, which is the move for a tree that must start from its architect. Where its work merged, the
+same pair starts one next change of the root ([the close](#the-close)).
 
 **The Dispatch claim of a session the daemon leaves behind.** A fresh session leaves the claim's
 old session behind, and so does a retry or any other start of the claim in a new session. The

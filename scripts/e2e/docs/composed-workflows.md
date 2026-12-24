@@ -1,7 +1,7 @@
 # composed-workflows.sh
 
 This proof checks the issue scalar's reader release through real Dispatch, the full daemon, the real `dispatch` CLI and local Git.
-With no arguments, the script runs only `readers`.
+The default selects the available `readers` case.
 The `obsolete-holds` case checks the upgrade of a database that earlier releases wrote, including their obsolete holds, and the way back.
 
 `bazel test //scripts:composed_workflows_test` runs the `readers` case.
@@ -80,8 +80,7 @@ Keep `producer-manifest.json` and `producer-archive.sha256` beside each set.
 Preserve the run's bytes.
 Biome excludes this directory.
 Keep logs, dumps and installed source archives out of the repository.
-The historical writer capture overlays one `_test.go` harness on the pinned `4803fa09` archive.
-The capture accepts `ordinary-child` and `held-parent` only, not owner/part or multi-task states.
+The `4803fa09` capture overlays one `_test.go` harness and accepts `ordinary-child` and `held-parent` only.
 Both forms start the child with a person's Dispatch `PATCH` to `todo`.
 The harness waits for the child to plan in its own slot in the parent's tree before saving its state and event log.
 Capture overlays never change a producer's production or generated source.
