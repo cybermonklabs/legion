@@ -62,3 +62,6 @@ build:pulumilive --@rules_go//go/config:tags=pulumilive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
+
+# INFRA-8440 tester: the forcing of INFRA-7852 row 1758's control (b8651821), never merged.
+test --test_env=TESTNATS_ROUTE_HOLD=5s --test_env=TESTNATS_ROUTE_LOG=1
