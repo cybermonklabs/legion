@@ -276,15 +276,16 @@ export function createVendorBaseTrial(deps: TrialDependencies) {
     },
 
     /**
-     * The replaced request body, or none, with the exposure this request had: a request after the holdback
-     * end or after endsAt can have another arm or status than its run's start. A request the module leaves
-     * unchanged reports nothing; a module that throws leaves the body and reports a failed exposure.
+     * The replaced request body, or none, with the vendor exposure this request had: a run that started in
+     * the control arm before the holdback end has its later requests replaced. A request in any other state
+     * reports nothing, because Oh My Pi keeps the blocks its run started with; a module that throws leaves the
+     * body and reports a failed exposure.
      */
     async payload<T>(
       input: TrialInput & { readonly payload: T }
     ): Promise<{ payload?: T; exposure?: TrialExposure }> {
       const { exposure, config: trial } = await decide(input.issueKey);
-      if (!trial || exposure.status !== "applied") return { exposure };
+      if (!trial || exposure.status !== "applied") return {};
       try {
         const vendor = await module(trial.module);
         const payload = vendor.vendorBasePayload(input.payload, input.model, {

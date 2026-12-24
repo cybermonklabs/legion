@@ -203,9 +203,9 @@ describe("createVendorBaseTrial", () => {
     const result = await trial().blocks({ blocks: ["base"], model, subagent: false, issueKey });
     expect(result.blocks).toBeUndefined();
     expect(result.exposure.status).toBe("control");
-    expect(await trial().payload({ payload: { a: 1 }, model, subagent: false, issueKey })).toEqual({
-      exposure: result.exposure,
-    });
+    expect(await trial().payload({ payload: { a: 1 }, model, subagent: false, issueKey })).toEqual(
+      {}
+    );
   });
 
   test("a one-arm trial gives every issue of the assignee the vendor prompt", async () => {
@@ -252,9 +252,9 @@ describe("createVendorBaseTrial", () => {
     expect(after.blocks).toEqual(["VENDOR"]);
     now = Date.parse("2026-01-14T23:59:59Z");
     const request: Record<string, unknown> = { a: 1 };
-    expect(await holdback.payload({ payload: request, model, subagent: false, issueKey })).toEqual({
-      exposure: before.exposure,
-    });
+    expect(await holdback.payload({ payload: request, model, subagent: false, issueKey })).toEqual(
+      {}
+    );
     now = Date.parse("2026-01-15T00:00:30Z");
     expect(await holdback.payload({ payload: request, model, subagent: false, issueKey })).toEqual({
       payload: { a: 1, replaced: true },
