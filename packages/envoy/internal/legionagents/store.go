@@ -178,7 +178,9 @@ func (s *Store) read(ctx context.Context, sessionID string) (Entry, uint64, erro
 	if err := ctx.Err(); err != nil {
 		return Entry{}, 0, err
 	}
-	found, err := s.bucket().Get(sessionKey(sessionID))
+	callCtx, cancel := context.WithTimeout(ctx, s.readWait)
+	defer cancel()
+	found, err := s.bucket().GetWithin(callCtx, sessionKey(sessionID))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return Entry{}, 0, fmt.Errorf("%w %s", ErrNotFound, sessionID)
 	}
