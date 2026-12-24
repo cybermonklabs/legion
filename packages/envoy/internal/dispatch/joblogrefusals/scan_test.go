@@ -8,7 +8,7 @@ import (
 )
 
 func TestScanCountsAnActionsTokensRefusalsAsOnePrimaryFinding(t *testing.T) {
-	log, err := os.Open("testdata/actions-token-refusal.log")
+	log, err := os.Open("testdata/actions-token-refusal.txt")
 	if err != nil {
 		t.Fatal(err)
 	}

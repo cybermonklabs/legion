@@ -91,7 +91,7 @@ func logLines(t *testing.T, written *bytes.Buffer) []logLine {
 func TestEachOwedLogIsReadOnceAndEachRefusedClassWritesOneLine(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
-	refused, err := os.ReadFile("testdata/actions-token-refusal.log")
+	refused, err := os.ReadFile("testdata/actions-token-refusal.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
