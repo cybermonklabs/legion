@@ -1,4 +1,3 @@
-// Package aws holds the components that run Envoy on AWS.
 package aws
 
 import (
@@ -24,9 +23,6 @@ const natsServiceType = "envoy-infra:aws:NatsService"
 
 const nfsPort = 2049
 
-// NatsServiceArgs are the inputs of an envoy-infra:aws:NatsService. Only the images and the tailnet
-// credentials are required. Every other input names an existing piece or sets a value; left out,
-// the component makes the piece or derives the value from its name (resolve).
 type NatsServiceArgs struct {
 	Authorization *AuthorizationArgs `pulumi:"authorization,optional"`
 	ConfigHeader  []string           `pulumi:"configHeader,optional"`
@@ -74,7 +70,6 @@ type NatsServiceArgs struct {
 	Adopt                         bool              `pulumi:"adopt,optional"`
 }
 
-// AuthorizationArgs mirror core.Authorization field for field.
 type AuthorizationArgs struct {
 	Users           []UserArgs            `pulumi:"users"`
 	NoAuthUser      string                `pulumi:"noAuthUser,optional"`
@@ -82,12 +77,8 @@ type AuthorizationArgs struct {
 	PrivateProjects bool                  `pulumi:"privateProjects,optional"`
 }
 
-// Annotate names the type aws:Authorization in the schema: generated SDKs append Args to an object
-// type's name for its input type, so the Go name would reach consumers as AuthorizationArgsArgs.
 func (a *AuthorizationArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "Authorization") }
 
-// UserArgs mirror core.User field for field. Its rules are nats:Rules, the type every NATS
-// component shares.
 type UserArgs struct {
 	Name       string          `pulumi:"name"`
 	NKey       string          `pulumi:"nkey,optional"`
@@ -97,7 +88,6 @@ type UserArgs struct {
 	ClickHouse bool            `pulumi:"clickHouse,optional"`
 }
 
-// Annotate names the type aws:User in the schema, for the reason AuthorizationArgs's Annotate gives.
 func (u *UserArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "User") }
 
 func (a *AuthorizationArgs) core() *core.Authorization {
@@ -110,8 +100,6 @@ func (a *AuthorizationArgs) core() *core.Authorization {
 	return &core.Authorization{Users: users, NoAuthUser: a.NoAuthUser, Callout: a.Callout.Core(), PrivateProjects: a.PrivateProjects}
 }
 
-// NatsService is Envoy's NATS server on ECS Fargate: JetStream on one EFS file system, a Tailscale
-// sidecar serving the client port on the tailnet with its state on another, registered in Cloud Map.
 type NatsService struct {
 	pulumi.ResourceState
 	ServiceArn            pulumi.StringOutput      `pulumi:"serviceArn"`
@@ -131,15 +119,6 @@ type NatsService struct {
 	TaskRoleArn           pulumi.StringOutput      `pulumi:"taskRoleArn"`
 }
 
-// NewNatsService registers the NATS service. Each child is named from name as the reference names
-// its root-level resource from envoy-nats, the Cloud Map service by cloudMapServiceLogicalName and
-// the metric filters by metricFilterLogicalNamePrefix. It resolves its inputs (resolve), then
-// requires an aws provider, and only then registers anything. Each Input it registers from fails
-// once it resolves to a value holding a seed (refuseSeedInputs). What the consumer names it runs
-// on; what the consumer leaves out it makes, each a child named from name: the network
-// (newNetwork), the task's group (newTaskSecurityGroup), the cluster, the namespace and the two
-// roles. Reads it makes through its aws provider (the region, the zones, a named VPC's CIDR) go
-// through the component, so they take the provider the consumer passed.
 func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opts ...pulumi.ResourceOption) (*NatsService, error) {
 	if err := refuseSeededName(natsServiceType, name); err != nil {
 		return nil, err

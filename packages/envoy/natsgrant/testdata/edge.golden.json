@@ -9,6 +9,7 @@
     "notifications.envoy.relayreply.>",
     "notifications.envoy.resume.>",
     "notifications.envoy.exceptions.notifications.agent.>",
+    "notifications.envoy.refused_message_end.*",
     "notifications.envoy.exceptions.notifications.role.PRIV.>",
     "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
     "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",

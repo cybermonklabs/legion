@@ -794,6 +794,19 @@ type Config struct {
 	// it lapses, so taking an entry out stops that registrar's new registrations at once and its
 	// old ones within 24 hours.
 	PodRegistrars api.PodRegistrars
+	// BROKER_RESTRICTED_POD_SERVICES: pod accounts that each have one registrar, whitespace-separated
+	// <service>=<pod account>=<registrar account> entries. An entry binds the pod account to the
+	// service, as BROKER_SERVICES does, and pairs it with its registrar, as BROKER_POD_REGISTRARS
+	// does; this map holds each pod account's one registrar. Refused at start, naming the setting:
+	// an entry without exactly two "=", a service that is not lowercase letters, digits and
+	// hyphens of at most 64, the service "shared", the owner of a secret nobody owns alone, or
+	// "person", the login service of every person's pod, an account of another form or a namespace's
+	// default account, a pod account named twice, one that BROKER_SERVICES binds or
+	// BROKER_POD_REGISTRARS names as a pod account, a service that is not registered, a registrar
+	// that is the pod account or does not log in as the service (BROKER_SERVICE_LOGINS), and a pod
+	// account that no exchange entry names with exactly one pod issuer. Unset or empty, it sets
+	// nothing.
+	PodEnrollmentRegistrars map[string]string
 	// BROKER_PANE_REGISTRARS: the machine identities whose box's daemon may register tmux pane
 	// sessions at POST /v1/oauth/exchange/pane-sessions, whitespace-separated accounts, each as
 	// BROKER_API_ACCOUNTS names one (a Kubernetes ServiceAccount subject,
@@ -1518,6 +1531,65 @@ func parsePodRegistrars(setting, value string) (api.PodRegistrars, error) {
 		registrars[api.PodRegistrar{Registrar: registrar, Pod: pod}] = struct{}{}
 	}
 	return registrars, nil
+}
+
+// Older brokers cannot use these pairs for service enrollment or pod registration because
+// the pairs are absent from both legacy settings.
+func (cfg *Config) readRestrictedPodServices(value string) error {
+	const setting = "BROKER_RESTRICTED_POD_SERVICES"
+	entries := strings.Fields(value)
+	if len(entries) == 0 {
+		return nil
+	}
+	singleIssuer, err := cfg.Identity.SingleIssuerPodAccounts()
+	if err != nil {
+		return err
+	}
+	cfg.PodEnrollmentRegistrars = make(map[string]string, len(entries))
+	for _, text := range entries {
+		if strings.Count(text, "=") != 2 {
+			return fmt.Errorf("%s must be service=pod account=registrar account entries, got %q", setting, text)
+		}
+		last := strings.LastIndexByte(text, '=')
+		service, err := parseServiceAccounts(setting, text[:last], false)
+		if err != nil {
+			return err
+		}
+		entry, registrar := service[0], text[last+1:]
+		if _, err := boot.ParseServiceAccount(setting, text, registrar); err != nil {
+			return err
+		}
+		if cfg.PodEnrollmentRegistrars[entry.subject] != "" {
+			return fmt.Errorf("%s names %s twice", setting, entry.subject)
+		}
+		if _, exists := cfg.ServicesByAccount[entry.subject]; exists {
+			return fmt.Errorf("%s: %s is already bound by BROKER_SERVICES", setting, entry.subject)
+		}
+		if !slices.Contains(cfg.PolicyConfiguration.RegisteredServices, entry.service) {
+			return fmt.Errorf("%s: %s must name an existing service, got %q", setting, entry.subject, entry.service)
+		}
+		for pair := range cfg.PodRegistrars {
+			if pair.Pod == entry.subject {
+				return fmt.Errorf("%s: %s is already named by BROKER_POD_REGISTRARS", setting, entry.subject)
+			}
+		}
+		if registrar == entry.subject || cfg.ServiceLogins[registrar].Service != entry.service {
+			return fmt.Errorf("%s: %s needs one registrar distinct from the pod account and logged in as %s", setting, entry.subject, entry.service)
+		}
+		if !singleIssuer[entry.subject] {
+			return fmt.Errorf("%s: %s needs an exchange entry that names exactly one pod issuer", setting, entry.subject)
+		}
+		if cfg.ServicesByAccount == nil {
+			cfg.ServicesByAccount = map[string]string{}
+		}
+		cfg.PodEnrollmentRegistrars[entry.subject] = registrar
+		cfg.ServicesByAccount[entry.subject] = entry.service
+		if cfg.PodRegistrars == nil {
+			cfg.PodRegistrars = api.PodRegistrars{}
+		}
+		cfg.PodRegistrars[api.PodRegistrar{Registrar: registrar, Pod: entry.subject}] = struct{}{}
+	}
+	return nil
 }
 
 // parsePaneRegistrars reads setting's whitespace-separated accounts, BROKER_PANE_REGISTRARS, each
@@ -3110,6 +3182,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.PodRegistrars, err = parsePodRegistrars("BROKER_POD_REGISTRARS", getenv("BROKER_POD_REGISTRARS")); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.readRestrictedPodServices(getenv("BROKER_RESTRICTED_POD_SERVICES")); err != nil {
 		return Config{}, err
 	}
 	if len(cfg.PodRegistrars) > 0 {

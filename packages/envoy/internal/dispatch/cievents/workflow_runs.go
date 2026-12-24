@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -71,11 +72,15 @@ func lockWorkflowRuns(ctx context.Context, tx pgx.Tx, msgs []Message) error {
 	for _, key := range slices.Compact(keys) {
 		runs, attempts = append(runs, key.run), append(attempts, int64(key.attempt))
 	}
-	if _, err := tx.Exec(ctx, `select w.run_id from ci_workflow_runs w join unnest($1::bigint[], $2::bigint[]) k (run_id, run_attempt)
-		on w.run_id = k.run_id and w.run_attempt = k.run_attempt order by w.run_id, w.run_attempt for update of w`, runs, attempts); err != nil {
+	if err := lockWorkflowRunRows(ctx, tx, runs, attempts); err != nil {
 		return fmt.Errorf("cievents: lock %d workflow-run attempts: %w", len(keys), err)
 	}
 	return nil
+}
+
+func lockWorkflowRunRows(ctx context.Context, tx pgx.Tx, runs, attempts []int64) error {
+	return store.ExecLockWait(ctx, tx, `select w.run_id from ci_workflow_runs w join unnest($1::bigint[], $2::bigint[]) k (run_id, run_attempt)
+		on w.run_id = k.run_id and w.run_attempt = k.run_attempt order by w.run_id, w.run_attempt for update of w`, runs, attempts)
 }
 
 func sign(n int64) int64 {

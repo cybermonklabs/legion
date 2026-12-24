@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { posix as path } from "node:path";
 import { promisify } from "node:util";
 import { DISPATCH_KEY_PATTERN, type LegionRole, type LegionStepRole } from "@legion/contracts";
+import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { LEGION_PHASES, type LegionIssue, type LegionPhase } from "@legion/contracts/legion-api";
 import { staleGitLockNote } from "./git-lock";
 
@@ -206,7 +207,7 @@ const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;
 
 export const RECORD_HEAD = /^[0-9a-f]{40}$/;
 
-function reportHead(report: string): string | undefined {
+function reportHead(report: string, pattern = RECORD_HEAD): string | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(report);
@@ -215,7 +216,7 @@ function reportHead(report: string): string | undefined {
   }
   if (parsed === null || typeof parsed !== "object" || !("head" in parsed)) return undefined;
   const head = parsed.head;
-  return typeof head === "string" && RECORD_HEAD.test(head) ? head : undefined;
+  return typeof head === "string" && pattern.test(head) ? head : undefined;
 }
 
 export async function findPushedBranchHead(input: {
@@ -248,6 +249,13 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   const at = input.step?.phase ?? input.phase;
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
+  if (of === "step" && input.step?.phase === "step" && report !== undefined) {
+    const head = reportHead(report, COMMIT_ID_PATTERN);
+    if (head === undefined) {
+      throw new Error("Set report.head to the commit you checked.");
+    }
+    return { commit: head };
+  }
   if (handoff === undefined || handoff.role !== role) {
     return { ...(await standingReport(input, jj)), ...(report === undefined ? {} : { report }) };
   }

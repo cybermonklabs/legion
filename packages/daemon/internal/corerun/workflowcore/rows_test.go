@@ -15,7 +15,7 @@ import (
 
 func TestARowReadAsTheRowOfNoStepIsWrittenBackThere(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Reviewing, nil)
+	r := newRig(t, phase.Reviewing)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer"})
 	})
@@ -33,7 +33,7 @@ func TestARowReadAsTheRowOfNoStepIsWrittenBackThere(t *testing.T) {
 
 func TestLoaderSortsAndDeduplicatesPhaseRows(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Testing, nil)
+	r := newRig(t, phase.Testing)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
 		for _, row := range []record.PhaseRow{
 			{Issue: issueKey, Role: claim.RoleReviewer, StepTask: "default", StepPlace: 4, HandoffCommit: "review"},
@@ -90,15 +90,16 @@ func TestLoaderSortsAndDeduplicatesPhaseRows(t *testing.T) {
 
 func TestATaskTheStepStartsGetsItsBranch(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting', branch = '' where issue = $1`, issueKey)
+		_, err := tx.Exec(ctx, `update plan_tasks set state = 'waiting', branch = '', running_kind = '', position = 0 where issue = $1`, issueKey)
 		return err
 	})
 	r.carry("start", func(s *workflow.State) {
-		s.Tasks[0].Wait, s.Tasks[0].JoinAttempt = workflow.WaitJoin, s.Tasks[0].JoinAttempt+1
-	}, workflow.Effect{Kind: workflow.EffectJoin, Join: workflow.Join{Task: "default", Attempt: 1, Role: "planner", Place: 1, Phase: workflow.Planning}})
-	if n := r.count(`select count(*) from plan_tasks where issue = $1 and branch = $2`, issueKey, claim.IssueBranch(issueKey)); n != 1 {
-		t.Fatalf("tasks on the issue's own branch = %d, want the started task's", n)
+		s.Tasks[0].State, s.Tasks[0].At = workflow.TaskRunning, 1
+	})
+	if n := r.count(`select count(*) from plan_tasks where issue = $1 and task = 'default' and branch = $2
+		and state = 'running' and running_kind = 'step' and position = 1 and step_wait = ''`, issueKey, claim.IssueBranch(issueKey)); n != 1 {
+		t.Fatalf("running tasks at step 1 on the issue's own branch without a wait = %d, want 1", n)
 	}
 }
