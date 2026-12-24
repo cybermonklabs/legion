@@ -534,6 +534,9 @@ interface BeginOptions {
       });
       await until("E1 report held", () => steps(first.host, "gap", "called").length === 1);
       await reportRetryArmed(first.clock, E1_E2, before);
+      // A tail check of the rival answered unavailable would have the pacer move this clock and
+      // fire the report retry, of the same interval, before the restore.
+      const paced = rowDrivesRetries(first.clock);
       // A marker of R1 would reach the first run's live subscription and start a tail check that
       // takes R1 in force, so the first run would never send its E1 acknowledgement.
       service.leaveUnmarked(E1_E2);
@@ -547,6 +550,7 @@ interface BeginOptions {
       await purgeNotificationsBelow(harness, r1 + 1);
       await landSync();
       await pass(first.clock, periods.hostRetryMs, "E1 report success");
+      paced();
       await until("replacement after E2", () => commits(E1_E2).length === 3);
       const stale = await until("the acknowledgement answered with E2 observed", () =>
         registrations(E1_E2, before).find(
@@ -1364,6 +1368,8 @@ interface BeginOptions {
       });
       await until("first instance's report", () => steps(first.host, "gap", "called").length === 1);
       await reportRetryArmed(first.clock, COMPETING, before);
+      // As in (4, exact E1/E2): the second instance's refused tail check would fire this retry.
+      const paced = rowDrivesRetries(first.clock);
       expect(acknowledged(COMPETING, before)).toEqual([]);
 
       const second = await begin(COMPETING, {
@@ -1380,6 +1386,7 @@ interface BeginOptions {
       expect(steps(second.host, "gap", "recorded")).toHaveLength(1);
 
       await pass(first.clock, periods.hostRetryMs, "first instance's report retry");
+      paced();
       await until("first instance committed", () => commits(COMPETING).length === 3);
       expect(steps(first.host, "gap", "recorded")).toHaveLength(1);
       expect(commits(COMPETING)).toHaveLength(3);
@@ -1398,6 +1405,8 @@ interface BeginOptions {
         () => steps(first.host, "gap", "called").length === 1
       );
       await reportRetryArmed(first.clock, STALE_UNEQUAL, before);
+      // As in (4, exact E1/E2): the rival's refused tail check would fire this retry.
+      const paced = rowDrivesRetries(first.clock);
       expect(acknowledged(STALE_UNEQUAL, before)).toEqual([]);
 
       const rival = await begin(STALE_UNEQUAL, { follows: [SEED] });
@@ -1412,6 +1421,7 @@ interface BeginOptions {
 
       const sent = service.requestsOf("register", STALE_UNEQUAL).length;
       await pass(first.clock, periods.hostRetryMs, "first instance's report retry");
+      paced();
       const result = await until("stale acknowledgement answered registered", () =>
         service
           .requestsOf("register", STALE_UNEQUAL)

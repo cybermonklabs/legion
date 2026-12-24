@@ -16,8 +16,12 @@ import type { DrivenClock } from "./driven-clock";
  * the service cannot yet tell. A session waits out that retry on its driven clock, which only its
  * row moves, so any wait of the row on that session would stall until the row's guard. Each
  * session a row starts on the service is registered here (`sessionOptions`), and while it runs its
- * clock is moved past each such retry, once the retry is on it. A row that tests a retry's own
- * timing makes the retries of its clock its own (`rowDrivesRetries`) and moves the clock itself.
+ * clock is moved past each such retry, once a timer of the retry's interval is on it. The service
+ * records a context's requests, not a session's, so one session's refused request moves the clock
+ * of each session of that context, and the move fires every timer due within it, a host retry of
+ * the same interval among them. A row that tests a retry's own timing, or whose clock must stay
+ * put while another session of its context runs, makes the retries of its clock its own
+ * (`rowDrivesRetries`) and moves the clock itself.
  */
 
 /** The verbs of a context's requests the service answers `unavailable` with an interval. */
@@ -120,7 +124,11 @@ export function serveRetries(
   }
 }
 
-/** Leaves the retries of the sessions on `clock` to the row, which moves the clock itself. */
-export function rowDrivesRetries(clock: DrivenClock): void {
+/** Leaves the retries of the sessions on `clock` to the row, which moves the clock itself, until
+ *  the row calls the function this returns. */
+export function rowDrivesRetries(clock: DrivenClock): () => void {
   rowDriven.add(clock);
+  return () => {
+    rowDriven.delete(clock);
+  };
 }
