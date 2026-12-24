@@ -62,7 +62,7 @@ func (c *Client) CIConsumerInfoOn(ctx context.Context, stream, durable string) (
 		return CIConsumerState{}, fmt.Errorf("bus: read the info of %s's %s: %w", stream, durable, err)
 	}
 	if response.Error != nil {
-		eventline.APIErrorCode("Client.CIConsumerInfo", "CONSUMER.INFO", int(response.Error.ErrorCode))
+		eventline.APIErrorCode("Client.CIConsumerInfoOn", "CONSUMER.INFO", int(response.Error.ErrorCode))
 		switch response.Error.ErrorCode {
 		case jetstream.JSErrCodeConsumerNotFound:
 			return CIConsumerState{}, nil

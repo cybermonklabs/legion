@@ -753,7 +753,7 @@ const heldLookups = 2
 const (
 	heldLookupCaller     = "heldDurable.consumerInfo"
 	heldCreateCaller     = "refusalReads.AddConsumer"
-	ciReadCaller         = "Client.CIConsumerInfo"
+	ciReadCaller         = "Client.CIConsumerInfoOn"
 	clickHouseReadCaller = "Client.ClickHouseDurableReads"
 )
 
