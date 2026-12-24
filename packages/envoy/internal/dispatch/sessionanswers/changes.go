@@ -44,10 +44,6 @@ type Change struct {
 	Next    Position
 }
 
-// ErrCursorStale is a cursor the event log no longer holds: its event is gone, or the id names an
-// event of another created_at, as it does once the log is reset and fills again; or the log's
-// events after it reach back further than the oldest window an after read renders, which a read
-// would walk whole; or more events follow it than an after read walks (maxAfterEvents).
 var ErrCursorStale = errors.New("the answers cursor names a place the event log no longer holds")
 
 // ErrCursorMalformed is a text no answers read wrote as a cursor.
@@ -146,21 +142,20 @@ type queryRower interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// cursorCheckQuery reads what the event log holds at the cursor's event $1: that event's
-// created_at, the created_at of the first event after it, and how many events follow it up to the
-// horizon $2, counted along the primary key to at most $3 (maxAfterEvents + 1).
 const cursorCheckQuery = `
+	with walked as materialized (
+		select e.id, e.created_at, e.engine_issue_key is not null as engine_only
+		from events e where e.id > $1 and e.id <= $2
+		order by e.id limit $3
+	)
 	select (select e.created_at from events e where e.id = $1),
-	       (select e.created_at from events e where e.id > $1 and e.engine_issue_key is null order by e.id limit 1),
-	       (select count(*) from (select from events e
-	         where e.id > $1 and e.id <= $2 and e.engine_issue_key is null limit $3) walked)`
+	       (select created_at from walked where not engine_only order by id limit 1),
+	       count(*) filter (where not engine_only), count(*)
+	from walked`
 
 // touchedQuery lists the items an after read touched, by kind and id: 'ask' for an ask's answer
 // and decline, 'comment' and 'message'. It reads two sources.
 //
-// The events after the cursor's event $1 up to the horizon $2, read along the primary key, of any
-// type and any actor: every event whose payload names an item or what an item renders from. An
-// ask's events name the ask (its answer, its decline, its wording, its owner), and an
 // ask.edited or a change of its followers names every comment in its thread too, which renders
 // the ask's question and whether the session owns the ask; a comment's or a suggestion's events
 // name the comment, and a mention's receipt (comment.delivery) the comment it delivered; a
@@ -343,12 +338,6 @@ var (
 // session reads its whole list again. A horizon below after.ID, a process whose horizon is behind
 // the one that answered the cursor, reads up to after.ID: every event at or below it was final
 // then.
-//
-// It refuses a cursor the log no longer holds (ErrCursorStale): one whose event is gone or has
-// another created_at, one whose log after it reaches back before since, which is no window the
-// read renders, and one that more than maxAfterEvents events follow up to upTo (checkCursor). It
-// reads in one repeatable-read snapshot, which every event at or below upTo is in, so the next
-// position's Unsettled names each publication this read did not see settled.
 func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, after Position, upTo int64, since time.Time, commandOutcomes bool) (Change, error) {
 	upTo = max(upTo, after.ID)
 	var change Change
@@ -382,24 +371,15 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 	return change, nil
 }
 
-// maxAfterEvents is the most events an after read walks past its cursor; a cursor further behind
-// the horizon is refused as stale, and the caller reads the whole list. The read's cost follows
-// the events it walks (touchedQuery reads each, of any type) and the items they name (the render
-// reads each), not the ids they span, so a bound in ids would not bound it: production's event
-// ids are sparse, about a hundred to an event, but come in dense bursts. Measured on production's
-// event mix, a walk of 250 events cost at most half the cheapest full read of a session's list,
-// whether one event in three named an item, as in a burst of comments, or almost none; 500 events
-// cost about as much as that full read. In a unit test on this package's answers fixture, where
-// three events in four named an item, 250 events cost about what the full read of the fixture's
-// reader did (18.0 ms against 16.9 ms), so the bound must not be raised.
-const maxAfterEvents = 250
+const (
+	maxAfterEvents  = 250
+	maxAfterLogRows = 1_000
+)
 
-// checkCursor refuses after where the log no longer holds it, or where more than maxAfterEvents
-// events follow it up to upTo (ErrCursorStale).
 func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, since time.Time) error {
 	var createdAt, next *time.Time
-	var following int64
-	if err := tx.QueryRow(ctx, cursorCheckQuery, after.ID, upTo, maxAfterEvents+1).Scan(&createdAt, &next, &following); err != nil {
+	var following, walked int64
+	if err := tx.QueryRow(ctx, cursorCheckQuery, after.ID, upTo, maxAfterLogRows+1).Scan(&createdAt, &next, &following, &walked); err != nil {
 		return fmt.Errorf("read the cursor's event: %w", err)
 	}
 	switch {
@@ -407,6 +387,9 @@ func checkCursor(ctx context.Context, tx pgx.Tx, after Position, upTo int64, sin
 		return fmt.Errorf("%w: the log holds no event %d", ErrCursorStale, after.ID)
 	case after.ID > 0 && createdAt.UnixMicro() != after.CreatedAt.UnixMicro():
 		return fmt.Errorf("%w: event %d was created at %s, not %s", ErrCursorStale, after.ID, createdAt.UTC(), after.CreatedAt)
+	case walked > maxAfterLogRows:
+		return fmt.Errorf("%w: more than %d event rows follow event %d up to the horizon %d",
+			ErrCursorStale, maxAfterLogRows, after.ID, upTo)
 	case next != nil && next.Before(since):
 		return fmt.Errorf("%w: the event after %d was created at %s, before %s", ErrCursorStale, after.ID, next.UTC(), since)
 	case following > maxAfterEvents:

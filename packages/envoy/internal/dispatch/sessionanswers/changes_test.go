@@ -574,10 +574,6 @@ func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 	}
 }
 
-// An after read walks at most maxAfterEvents events past its cursor, however many ids they span:
-// with that many events after the cursor, a hundred ids apart as production's are, it reads, and
-// with one more it refuses the cursor as stale, so the caller reads the whole list rather than the
-// log since the cursor.
 func TestAnAfterReadRefusesACursorTooFarBehindTheHorizon(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
@@ -611,6 +607,7 @@ func TestAnAfterReadSkipsEngineOnlyEvents(t *testing.T) {
 	f := afterReadFixture(t)
 	cursor := f.position(t)
 	now := time.Now()
+	const rawLimit = 1_000
 	engineEvents := func(count int, at time.Time) {
 		f.exec(`
 			insert into events (engine_issue_key, seq, type, actor, payload, notify, engine_payload, created_at)
@@ -649,9 +646,75 @@ func TestAnAfterReadSkipsEngineOnlyEvents(t *testing.T) {
 				if node.Loops != 1 || node.Rows != 1 {
 					t.Fatalf("the touched walk produced %v rows in %v scans, want one row in one scan", node.Rows, node.Loops)
 				}
+				read := node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck
+				if node.Relation != "events" || read > float64(maxAfterEvents+3) {
+					t.Errorf("the touched walk visited %.0f rows via %s, want at most %d event rows:\n%s",
+						read, node, maxAfterEvents+3, plan)
+				}
 				return
 			}
 		}
 		t.Fatalf("the plan did not report the logged event scan:\n%s", plan)
+	})
+
+	checkPlan := func(t testing.TB, plan json.RawMessage, bound int) {
+		t.Helper()
+		var read float64
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation == "events" {
+				read += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
+			}
+		}
+		if read == 0 {
+			t.Fatalf("the cursor plan did not report visiting any event rows:\n%s", plan)
+		}
+		if read > float64(bound) {
+			t.Errorf("the cursor check visited %.0f event rows, want at most %d:\n%s", read, bound, plan)
+		}
+	}
+
+	t.Run("mixed cursor plan", func(t *testing.T) {
+		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), f.database.Pool, cursorCheckQuery, nil,
+			cursor.ID, newest, rawLimit+1)
+		checkPlan(t, plan, maxAfterEvents+4)
+	})
+
+	engineEvents(rawLimit-(maxAfterEvents+1), now)
+	f.send()
+	atLimit := f.newest(t)
+	engineEvents(1, now)
+	f.send()
+	overLimit := f.newest(t)
+
+	t.Run("raw limit", func(t *testing.T) {
+		ctx := t.Context()
+		since := now.Add(-7 * 24 * time.Hour)
+		change, err := Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, recent, atLimit, since, false)
+		if err != nil || len(change.Changed) != 0 || len(change.Removed) != 0 || change.Next.ID != atLimit {
+			t.Errorf("at the raw event limit, got %+v, %v, want an empty change and next event %d", change, err, atLimit)
+		}
+		_, err = Changes(ctx, f.database.Pool, *model.ServerViewer, answersReader, recent, overLimit, since, false)
+		if !errors.Is(err, ErrCursorStale) {
+			t.Errorf("one event over the raw event limit, got %v, want ErrCursorStale", err)
+		}
+	})
+
+	engineEvents(rawLimit, now)
+	f.send()
+	engineHorizon := f.newest(t)
+	t.Run("engine-only cursor plan", func(t *testing.T) {
+		pool := f.database.Pool
+		const controlQuery = `
+			select created_at from events
+			where id > $1 and id <= $2 and engine_issue_key is null
+			order by id limit 1`
+		control := explaintest.AnalyzedPlanUnder(t, t.Context(), pool, controlQuery, nil, recent.ID, engineHorizon)
+		explaintest.RequireControlFails(t, "the engine-only range", "filtering before the limit",
+			"bounded access from a scan that discards engine-only rows", control, func(t testing.TB) {
+				checkPlan(t, control, rawLimit+2)
+			})
+		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), pool, cursorCheckQuery, nil,
+			recent.ID, engineHorizon, rawLimit+1)
+		checkPlan(t, plan, rawLimit+2)
 	})
 }
