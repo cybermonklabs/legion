@@ -111,7 +111,10 @@
 // changes included. Cache marks are still placed on the full conversation, and the provider
 // receives the full request. The reuse stops at the first message that can change the request
 // outside itself, which the SDK then encodes with the rest: a tool change's system message, a
-// file that is no inline image, and a provider-run tool.
+// file that is no inline image, and a provider-run tool. On anthropic-messages and
+// azure-anthropic each user text and text tool output of 4 KiB or more in the newest role run
+// also reaches the request without passing through each level of the SDK's encoding; the
+// request's bytes are the SDK's all the same.
 //
 // # Cache marks
 //
