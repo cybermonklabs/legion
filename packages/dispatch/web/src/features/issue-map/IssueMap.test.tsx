@@ -142,7 +142,7 @@ test("the map draws the seed's lanes in order, with each card in its own column"
 });
 
 test.each([false, true])(
-  "an empty head slot is drawn only when another lane has a head (%s)",
+  "an empty head slot is drawn only when another lane has a head (has head: %j)",
   async (hasHead) => {
     const media = window.matchMedia("(min-width: 64rem)");
     Object.defineProperty(media, "matches", { value: true });
@@ -630,7 +630,7 @@ test("a refused map reports a failed event reread and Retry recovers a valid map
 });
 
 test.each([false, true])(
-  "a failed map read keeps a cached answer or names the failure (cached=%s)",
+  "a failed map read keeps a cached answer or names the failure (cached=%j)",
   async (cached) => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const user = userEvent.setup();
