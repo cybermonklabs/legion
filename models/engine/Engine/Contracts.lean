@@ -905,6 +905,28 @@ whether another reader is already running afterwards. -/
 def ReaderDepartsAt (before after : RuleRunner.State) (key : EscalationKey) (attempt : SessionId) : Prop :=
   (world before).currentArchitect key attempt ∧ ¬ (world after).currentArchitect key attempt
 
+
+/-- The first unanswered registration after a departure may follow a
+wake that clears an earlier answered registration on the same run. -/
+def DeferredDepartureWait {rules : Rules} (r : Runner rules) (b : Boundary) (n departed : Nat)
+    (key : EscalationKey) (duty : DutyId) : Prop :=
+  ∃ accepted > departed, ∃ ask res,
+    Seen r accepted (.base (.engine (.engine (.acceptPersonWait key.issue)))) ∧
+    (world (r.state accepted)).daemon.personWaits key.issue = none ∧
+    RegisteredWait (r.state (accepted + 1)) key ask ∧
+    (world (r.state (accepted + 1))).dispatch.personAnswers ask = none ∧ res.key = key ∧
+    (∀ k, departed ≤ k → k ≤ accepted + 1 → res ∈ (fleet (r.state k)).occupied) ∧
+    (∀ k, departed < k → k ≤ accepted + 1 →
+      (timed (r.state k)).current key ∧ DutyOpen (r.state k) key duty ∧
+      DutyClock (r.state k) duty = DutyClock (r.state n) duty) ∧
+    (∀ k prior, departed < k → k ≤ accepted → RegisteredWait (r.state k) key prior →
+      (world (r.state k)).dispatch.personAnswers prior = some () ∧
+      ∃ cleared, k ≤ cleared ∧ cleared < accepted ∧
+        RegisteredWait (r.state cleared) key prior ∧
+        (world (r.state cleared)).dispatch.personAnswers prior = some () ∧
+        Seen r cleared (.base (.engine (.engine (.wakePersonWait key.issue)))) ∧
+        (world (r.state (cleared + 1))).daemon.personWaits key.issue = none) ∧
+    WaitDeliveryDebt r b (accepted + 1) key duty
 /-- Actual loss of a live reader before its first read of this duty keeps
 the same debt and clock with its replacement or its admitted person wait. -/
 def DepartedDutyAt {rules : Rules} (r : Runner rules) (b : Boundary) (n m : Nat)
@@ -912,10 +934,11 @@ def DepartedDutyAt {rules : Rules} (r : Runner rules) (b : Boundary) (n m : Nat)
   ReaderDepartsAt (r.state m) (r.state (m + 1)) key attempt ∧
     (∀ h, n ≤ h → h ≤ m → ¬ ReadDuty r b h duty key attempt) ∧
     DutyOpen (r.state (m + 1)) key duty ∧ DutyClock (r.state (m + 1)) duty = DutyClock (r.state n) duty ∧
-    (ArchitectOwed (r.state (m + 1)) key ∨
+    ((ArchitectOwed (r.state (m + 1)) key ∨
       (∃ fresh, fresh ≠ attempt ∧ (world (r.state (m + 1))).currentArchitect key fresh) ∨
       ∃ ask, RegisteredWait (r.state (m + 1)) key ask ∧ (world (r.state (m + 1))).dispatch.personAnswers ask = none ∧
-        (fleet (r.state (m + 1))).hasAdmittedSlot key ∧ WaitDeliveryDebt r b (m + 1) key duty)
+        (fleet (r.state (m + 1))).hasAdmittedSlot key ∧ WaitDeliveryDebt r b (m + 1) key duty) ∨
+    DeferredDepartureWait r b n m key duty)
 
 def DepartedDuty {rules : Rules} (r : Runner rules) (b : Boundary) (n : Nat)
     (key : EscalationKey) (duty : DutyId) (attempt : SessionId) : Prop :=
