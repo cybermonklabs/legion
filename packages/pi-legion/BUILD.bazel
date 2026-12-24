@@ -324,7 +324,11 @@ bun_test(
     srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _CONTROLLER_P0_TESTS,
-    data = _GO_DATA + _RIG_BINARIES.values() + _CONTROLLER_PACKS.values(),
+    data = _RIG_DATA + _RIG_BINARIES.values() + _CONTROLLER_PACKS.values() + [
+        "//packages/daemon/internal/api:rig_entrypoints",
+        "//packages/daemon/internal/daemon:rig_entrypoints",
+        "//packages/daemon/internal/workflow:rig_entrypoints",
+    ],
     deadline = 60,
     env = _RIG_ENV | {
         "BUN_RUNNER_RUNFILE_ONLY_" + key: "$(rlocationpath %s)" % label
