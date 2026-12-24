@@ -252,8 +252,7 @@ func scannedRelations(node any, skip map[string]bool, relations map[string]bool)
 			}
 		}
 		if relation, ok := value["Relation Name"].(string); ok {
-			schema, _ := value["Schema"].(string)
-			relations[schema+"."+relation] = true
+			relations[relation] = true
 		}
 		for _, child := range value {
 			scannedRelations(child, skip, relations)
@@ -263,15 +262,48 @@ func scannedRelations(node any, skip map[string]bool, relations map[string]bool)
 
 func explainScans(ctx context.Context, database *store.Store, sql string, args []any, skip map[string]bool) (map[string]bool, error) {
 	var plan []byte
-	if err := database.Pool.QueryRow(ctx, "explain (format json, verbose) "+sql, args...).Scan(&plan); err != nil {
+	if err := database.Pool.QueryRow(ctx, "explain (format json) "+sql, args...).Scan(&plan); err != nil {
 		return nil, err
 	}
 	var decoded any
 	if err := json.Unmarshal(plan, &decoded); err != nil {
 		return nil, fmt.Errorf("decode the plan: %w", err)
 	}
+	names := map[string]bool{}
+	scannedRelations(decoded, skip, names)
+	return qualifiedRelations(ctx, database, names)
+}
+
+func qualifiedRelations(ctx context.Context, database *store.Store, names map[string]bool) (map[string]bool, error) {
+	if len(names) == 0 {
+		return map[string]bool{}, nil
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select c.relname, array_agg(n.nspname::text order by n.nspname)
+		  from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		 where c.relname = any($1) and c.relkind in ('r', 'p', 'm', 'f')
+		 group by c.relname`, slices.Collect(maps.Keys(names)))
+	if err != nil {
+		return nil, fmt.Errorf("read the schemas of the scanned relations: %w", err)
+	}
+	schemas := map[string][]string{}
+	var name string
+	var held []string
+	_, err = pgx.ForEachRow(rows, []any{&name, &held}, func() error {
+		schemas[name] = slices.Clone(held)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the schemas of the scanned relations: %w", err)
+	}
 	relations := map[string]bool{}
-	scannedRelations(decoded, skip, relations)
+	for name := range names {
+		held := schemas[name]
+		if len(held) != 1 {
+			return nil, fmt.Errorf("the plan scans a relation named %s, which %d schemas hold (%s), so the guard cannot tell which it scans", name, len(held), strings.Join(held, ", "))
+		}
+		relations[held[0]+"."+name] = true
+	}
 	return relations, nil
 }
 
@@ -306,11 +338,12 @@ func reportFailures(t *testing.T, failures map[string][]string) {
 //     or a partition that pg_partition_tree gives for a listed table that no shadow reads (the
 //     plan of a read of text_trees scans its partition text_trees_v<N>): decision 2 admits those
 //     tables and no other table with no shadow, and a table is a partition by the catalog, never
-//     by its name. The test plans each such statement with its arguments (EXPLAIN (FORMAT JSON,
-//     VERBOSE)) with each shadow made materialized, so PostgreSQL plans each shadow as a subplan
-//     of its own ("CTE <table>"), and holds each relation that the plan scans outside those
-//     subplans. So a table with no shadow that a statement names with its schema
-//     (public.route_roster) fails too. A shadowed table that a statement names with its schema is
+//     by its name. The test plans each such statement with its arguments (EXPLAIN (FORMAT JSON),
+//     each scanned relation's schema read from the catalog: explainScans) with each shadow made
+//     materialized, so PostgreSQL plans each shadow as a subplan of its own ("CTE <table>"), and
+//     holds each relation that the plan scans outside those subplans. So a table with no shadow
+//     that a statement names with its schema (public.route_roster) fails too. A shadowed table
+//     that a statement names with its schema is
 //     a base table that the shadows read: the reads of the present log that decide what changed
 //     after the cut name public.events (asof.AsksWordingUnknownStatement), and the keyword
 //     relation reads the present deleted_at of a post from public.comments and public.messages
