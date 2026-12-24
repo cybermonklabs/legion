@@ -6,6 +6,7 @@ import (
 )
 
 func TestABotTakesTheDeploymentsPausesForEachIntervalItLeavesZero(t *testing.T) {
+	t.Parallel()
 	deployment := Intervals{Step: StepInterval, Staging: StagingInterval, StagingRunGrace: StagingRunGrace}
 	if got := (&Bot{}).intervals(); got != deployment {
 		t.Fatalf("zero Intervals = %+v, want the deployment's %+v", got, deployment)
@@ -20,6 +21,7 @@ func TestABotTakesTheDeploymentsPausesForEachIntervalItLeavesZero(t *testing.T) 
 }
 
 func TestFastIntervalsKeepTheDeploymentsRatios(t *testing.T) {
+	t.Parallel()
 	fast := FastIntervals()
 	for _, pair := range []struct {
 		name             string

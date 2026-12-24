@@ -8,6 +8,7 @@ import (
 )
 
 func TestMergeBotJournalsEachRefusalsKindAndTimes(t *testing.T) {
+	t.Parallel()
 	t.Run("GitHub refuses the merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.refuse[2] = "Pull Request is not mergeable"

@@ -28,6 +28,7 @@ func (w leaseBoundWrites) SquashMerge(ctx context.Context, repo string, number i
 }
 
 func TestMergeBotJustInTimeCheckLeavesNoSuccessWhenTheLeaseEnds(t *testing.T) {
+	t.Parallel()
 	cutAfterSuccess := func(r *stagingRig, g *landingGitHub) {
 		lease := r.b.WindowLease
 		r.b.WindowLease = func(ctx context.Context, fn func(context.Context) error) (bool, error) {
@@ -118,6 +119,7 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessWhenTheLeaseEnds(t *testing.T) {
 }
 
 func TestMergeBotJustInTimeCheckMintsTheMergeCredentialBeforeItsPost(t *testing.T) {
+	t.Parallel()
 	t.Run("before each unit's post", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		r.step(t)

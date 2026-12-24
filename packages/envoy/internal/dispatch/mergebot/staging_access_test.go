@@ -38,6 +38,7 @@ func (m memberChanges) Changes(_ context.Context, _ string, number int, _ string
 }
 
 func TestMergeBotStagingAccessFollowsTheMembersChangedFiles(t *testing.T) {
+	t.Parallel()
 	members := []Member{{Number: 1, Head: "aaaa"}, {Number: 2, Head: "bbbb"}}
 	for _, row := range []struct {
 		name      string
@@ -75,6 +76,7 @@ func TestMergeBotStagingAccessFollowsTheMembersChangedFiles(t *testing.T) {
 }
 
 func TestMergeBotWorkflowsDecisionIsReadForEachWrite(t *testing.T) {
+	t.Parallel()
 	reads := 0
 	changes := map[int]MemberChange{1: {Files: []string{"README.md"}}}
 	b := &Bot{StagingGitHub: memberChanges{changes: changes, reads: &reads}}
@@ -122,6 +124,7 @@ func (d *refDeletes) DeleteStagingRefs(_ context.Context, req conflicts.DeleteRe
 }
 
 func TestMergeBotRefDeletesTakeThePlainAccess(t *testing.T) {
+	t.Parallel()
 	tokens := &accessRecorder{}
 	reads := 0
 	deletes := &refDeletes{}

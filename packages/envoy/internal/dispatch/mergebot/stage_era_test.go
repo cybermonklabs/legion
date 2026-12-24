@@ -27,6 +27,7 @@ func moveToLandAtSizeTwo(t *testing.T, r *stagingRig, members []mergebot.Member,
 }
 
 func TestMergeBotLandsDirectOnlyAStagingStartedInLandMode(t *testing.T) {
+	t.Parallel()
 	for _, stageSize := range []int{8, 2} {
 		t.Run(fmt.Sprintf("a stage staging of %d", stageSize), func(t *testing.T) {
 			r := newStagingRig(t)

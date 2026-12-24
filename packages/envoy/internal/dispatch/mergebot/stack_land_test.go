@@ -201,6 +201,7 @@ func oneBody(t *testing.T, h *stackGitHub) map[string]any {
 }
 
 func TestMergeBotStackLandsWithNoMergeQueueAction(t *testing.T) {
+	t.Parallel()
 	r, g, h := newStackLandRig(t)
 	landStack(t, r, g)
 	if action, sent := oneBody(t, h)["merge_action"]; sent || !landed(t, r) {
@@ -209,6 +210,7 @@ func TestMergeBotStackLandsWithNoMergeQueueAction(t *testing.T) {
 }
 
 func TestMergeBotStackLandsThroughItsTopLayerAlone(t *testing.T) {
+	t.Parallel()
 	r, g, h := newStackLandRig(t)
 	landStack(t, r, g)
 	writes, _, _ := h.record()
@@ -221,6 +223,7 @@ func TestMergeBotStackLandsThroughItsTopLayerAlone(t *testing.T) {
 }
 
 func TestMergeBotStackLandsSquashed(t *testing.T) {
+	t.Parallel()
 	r, g, h := newStackLandRig(t)
 	landStack(t, r, g)
 	if method := oneBody(t, h)["merge_method"]; method != "squash" || !landed(t, r) {
@@ -229,6 +232,7 @@ func TestMergeBotStackLandsSquashed(t *testing.T) {
 }
 
 func TestMergeBotStackLandsPinnedToTheTopLayersTestedHead(t *testing.T) {
+	t.Parallel()
 	r, g, h := newStackLandRig(t)
 	landStack(t, r, g)
 	if sha := oneBody(t, h)["sha"]; sha != "head-3" || !landed(t, r) {
@@ -237,6 +241,7 @@ func TestMergeBotStackLandsPinnedToTheTopLayersTestedHead(t *testing.T) {
 }
 
 func TestMergeBotStackLandsAfterASuccessOnEveryLayer(t *testing.T) {
+	t.Parallel()
 	r, g, h := newStackLandRig(t)
 	landStack(t, r, g)
 	oneBody(t, h)
@@ -247,6 +252,7 @@ func TestMergeBotStackLandsAfterASuccessOnEveryLayer(t *testing.T) {
 }
 
 func TestMergeBotStackLandsOnlyWhereTheLastMergeLeftMain(t *testing.T) {
+	t.Parallel()
 	r, g, h := newStackLandRig(t)
 	first := true
 	g.onMerge = func() {
@@ -269,6 +275,7 @@ func TestMergeBotStackLandsOnlyWhereTheLastMergeLeftMain(t *testing.T) {
 }
 
 func TestMergeBotStackLandsAsOneJournalEntry(t *testing.T) {
+	t.Parallel()
 	r, g, _ := newStackLandRig(t)
 	landStack(t, r, g)
 	want := []string{

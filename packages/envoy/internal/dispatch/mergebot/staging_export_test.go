@@ -131,6 +131,7 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 }
 
 func TestJudgeRunReadsTheStagingGates(t *testing.T) {
+	t.Parallel()
 	job := func(name, conclusion string) RunJob {
 		return RunJob{Name: name, HeadSHA: "sha", Status: "completed", Conclusion: conclusion}
 	}
@@ -171,6 +172,7 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 }
 
 func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{
 		"Download this run's selection", "Pull the test container images",
 		"Run ./.github/actions/install-tmux", "Run ./.github/actions/install-zsh",

@@ -35,6 +35,7 @@ CODE_RULES = [
     "livecommits",
     "lockwaits",
     "ownerlocks",
+    "paralleltest",
     "projectionwrites",
     "querykeys",
     "regexguard",

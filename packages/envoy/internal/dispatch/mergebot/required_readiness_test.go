@@ -8,6 +8,7 @@ import (
 )
 
 func TestReadyHoldsAStackedLayerToTheRulesetsChecks(t *testing.T) {
+	t.Parallel()
 	bottom := stackBottom(readyPull(1, 1))
 	top := stackedOn(readyPull(2, 1), bottom)
 	bottom.SuccessfulChecks = []string{"ci-ok", "pr-title", "private-names"}
@@ -26,6 +27,7 @@ func TestReadyHoldsAStackedLayerToTheRulesetsChecks(t *testing.T) {
 }
 
 func TestReadyRequiresTheRulesetsChecksAlone(t *testing.T) {
+	t.Parallel()
 	pull := readyPull(1, 1)
 	pull.SuccessfulChecks = []string{"pr-title"}
 	pull.PassedChecks = []string{"pr-title", "legion-verdict"}
@@ -43,6 +45,7 @@ func TestReadyRequiresTheRulesetsChecksAlone(t *testing.T) {
 }
 
 func TestReadyAddsNoRepositoryList(t *testing.T) {
+	t.Parallel()
 	for _, repo := range []string{"cybermonklabs/legion", "example-org/other-repo"} {
 		t.Run(repo, func(t *testing.T) {
 			pull := readyPull(1, 1)

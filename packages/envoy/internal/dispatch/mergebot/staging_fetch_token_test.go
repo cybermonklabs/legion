@@ -20,6 +20,7 @@ import (
 )
 
 func TestMergeBotStagingInitialBuildAuthenticatesItsFetch(t *testing.T) {
+	// Not parallel: t.Setenv("PATH") puts a git wrapper that logs each fetch first on the process's PATH.
 	r := newStagingRig(t)
 	o := mergewindowtest.NewOrigin(t)
 	realGit, err := exec.LookPath("git")

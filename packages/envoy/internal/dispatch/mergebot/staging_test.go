@@ -401,6 +401,7 @@ func (r *stagingRig) first(t *testing.T) mergebot.Staging {
 }
 
 func TestPassedLandStagingRemainsInFlightUntilLandingEnds(t *testing.T) {
+	t.Parallel()
 	r := newStagingRig(t)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	r.step(t)

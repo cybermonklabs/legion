@@ -11,6 +11,7 @@ import (
 )
 
 func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.T) {
+	t.Parallel()
 	t.Run("merged onto another parent", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.lose[1] = true
@@ -52,6 +53,7 @@ func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.
 }
 
 func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []string{"a refused merge another token made", "a merge GitHub applied after the bot read it unmerged"} {
 		t.Run(tc, func(t *testing.T) {
 			r, g := newLandingRig(t)
@@ -93,6 +95,7 @@ func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing
 }
 
 func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	moved := false
 	g.onPost = func(post githubapp.CheckRunPost) {
@@ -117,6 +120,7 @@ func TestMergeBotLandsDirectStoppingWhenItsOwnMergeLandsOnAnotherCommit(t *testi
 }
 
 func TestMergeBotLandsDirectNoStackOfAnUnprovenRepository(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t, 2, 3)
 	r.b.Stacks = nil
 	r.step(t)
@@ -130,6 +134,7 @@ func TestMergeBotLandsDirectNoStackOfAnUnprovenRepository(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectStartsNoStagingFromAnotherModesGroup(t *testing.T) {
+	t.Parallel()
 	r := newStagingRig(t)
 	wireLandingGitHub(r)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
@@ -147,6 +152,7 @@ func TestMergeBotLandsDirectStartsNoStagingFromAnotherModesGroup(t *testing.T) {
 }
 
 func TestMergeBotJustInTimeCheckFailureSaysWhatThePullRequestWaitsFor(t *testing.T) {
+	t.Parallel()
 	const next = "tested again in a later group"
 	t.Run("a refused merge", func(t *testing.T) {
 		r, g := newLandingRig(t)

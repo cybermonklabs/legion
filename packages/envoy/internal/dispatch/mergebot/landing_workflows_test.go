@@ -35,6 +35,7 @@ func restartReading(r *stagingRig, changes landingChanges) {
 }
 
 func TestMergeBotLandMergesAUnitThatChangesAWorkflowWithTheWorkflowsProfile(t *testing.T) {
+	t.Parallel()
 	t.Run("single pull requests", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		restartReading(r, landingChanges{landingGitHub: g, workflow: map[int]bool{2: true}})
@@ -64,6 +65,7 @@ func TestMergeBotLandMergesAUnitThatChangesAWorkflowWithTheWorkflowsProfile(t *t
 }
 
 func TestMergeBotLandMergesAUnitThatChangesNoWorkflowWithThePlainProfile(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	restartReading(r, landingChanges{landingGitHub: g})
 	r.step(t)
@@ -73,6 +75,7 @@ func TestMergeBotLandMergesAUnitThatChangesNoWorkflowWithThePlainProfile(t *test
 }
 
 func TestMergeBotLandRetriesAnUnreadChangeListThroughEveryGuard(t *testing.T) {
+	t.Parallel()
 	journalRows := func(t *testing.T, r *stagingRig) int {
 		t.Helper()
 		var rows int
@@ -147,6 +150,7 @@ func TestMergeBotLandRetriesAnUnreadChangeListThroughEveryGuard(t *testing.T) {
 }
 
 func TestMergeBotLandReadsMainAfterTheChangeLists(t *testing.T) {
+	t.Parallel()
 	r, g := newLandingRig(t)
 	moved := false
 	restartReading(r, landingChanges{landingGitHub: g, read: func() {

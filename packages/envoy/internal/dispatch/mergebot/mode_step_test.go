@@ -79,6 +79,7 @@ func TestMergeBotBuildReadsExclusionsOnlyForStageAndLand(t *testing.T) {
 }
 
 func TestMergeBotBuildWaitsWhenExclusionsAreUnreadable(t *testing.T) {
+	t.Parallel()
 	s := &modeStepStore{exclusionError: errors.New("exclusions unavailable")}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, GroupSizes: mergebot.GroupSizes{botRepo: 4}, Store: s, Stagings: s, Now: func() time.Time { return botPassAt }}
 	in := botInput([]mergewindow.PullRequest{readyPull(1, 1)}, 4)

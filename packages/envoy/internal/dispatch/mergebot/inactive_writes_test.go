@@ -148,6 +148,7 @@ func controlModeRecorder(t *testing.T, g *recordingGitHub) {
 	}
 }
 
+//nolint:paralleltest // controlModeRecorder sends on http.DefaultTransport, whose idle connections another test's httptest.Server.Close closes
 func TestMergeBotOffAndPrintSendNoWrite(t *testing.T) {
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint} {
 		t.Run(mode, func(t *testing.T) {
@@ -176,6 +177,7 @@ func TestMergeBotOffAndPrintSendNoWrite(t *testing.T) {
 }
 
 func TestMergeBotStageReadsTheSeededSentPushsRun(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedModeStagings(t, database.Pool)
 	if _, err := database.Pool.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now() where staging='019404f0-0000-7000-8000-000000000001'`); err != nil {
@@ -196,6 +198,7 @@ func TestMergeBotStageReadsTheSeededSentPushsRun(t *testing.T) {
 }
 
 func TestMergeBotStageWritesOnlyStagingRefs(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedModeStagings(t, database.Pool)
 	g, client := newRecordingGitHub(t)
