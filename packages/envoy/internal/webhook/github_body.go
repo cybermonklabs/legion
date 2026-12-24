@@ -8,26 +8,16 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// WithBodies adds the projected pull request, review and push bodies used by Dispatch's merge
-// window. It does not affect the capped payload or the separate CI copies.
 func WithBodies(on bool) GitHubOption {
 	return func(o *githubOptions) { o.bodies = on }
 }
 
-// deliveryBody keeps the size of the original webhook and uses the same omission marker for all
-// later copies once a projection is too large to publish.
 type deliveryBody struct {
-	input contracts.GithubEnvelopeInput
-	size  int
-	// omitted is why the delivery's envelopes go as markers, if any.
+	input   contracts.GithubEnvelopeInput
+	size    int
 	omitted string
 }
 
-// prepare is item as the route publishes it: as it is where it carries no body, and as its marker
-// where an earlier envelope of the delivery went as one or where its encoding is above the hub's
-// max payload less contracts.GithubBodyHeadroom. The session relay republishes a stored message
-// with headers of its own, so a message within that headroom may not reach a session.
-// Where publisher reads no max payload, only the hub's refusal (omit) makes a marker.
 func (b *deliveryBody) prepare(ctx context.Context, publisher Publisher, item contracts.Envelope) contracts.Envelope {
 	if item.GithubBody == "" {
 		return item
@@ -47,13 +37,11 @@ func (b *deliveryBody) prepare(ctx context.Context, publisher Publisher, item co
 	return contracts.GithubBodyMarker(item, b.input, b.size, b.omitted)
 }
 
-// omit replaces a projection the hub refused with its marker and does the same for later copies.
 func (b *deliveryBody) omit(item contracts.Envelope, why string) contracts.Envelope {
 	b.omitted = why
 	return contracts.GithubBodyMarker(item, b.input, b.size, why)
 }
 
-// fields logs the original webhook body size and, when published, the projected JSON size.
 func (b *deliveryBody) fields(item contracts.Envelope) string {
 	state := "none"
 	switch {

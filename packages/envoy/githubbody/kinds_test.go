@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// recordedBody is octokit's example name (scripts/fixtures/github/recorded) as GitHub sent it, and
-// the same body decoded into a map, the oracle each view is held to.
 func recordedBody(t *testing.T, name string) ([]byte, map[string]any) {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "scripts", "fixtures", "github", "recorded", name))
@@ -28,7 +26,6 @@ func recordedBody(t *testing.T, name string) ([]byte, map[string]any) {
 	return raw, fields
 }
 
-// field is the string or number at path in a decoded body, as its JSON text, "null" for null.
 func field(t *testing.T, fields map[string]any, path ...string) string {
 	t.Helper()
 	var at any = fields
@@ -131,7 +128,6 @@ func TestPullRequestOfReadsEveryFieldDispatchStores(t *testing.T) {
 	}
 }
 
-// nilEmpty is s, or nil where it is empty, as a body that names no such key is read.
 func nilEmpty(s string) any {
 	if s == "" {
 		return nil

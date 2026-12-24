@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 _SRCS = glob(
     [
@@ -54,6 +55,7 @@ _OMP_NATS = [
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
     "extensions/card-subagent-replies-omp.test.ts",
+    "extensions/live-stop-long-session-omp.test.ts",
     "extensions/live-stop-omp.test.ts",
     "extensions/session-surface-context-omp.test.ts",
     "extensions/session-surface-omp.test.ts",
@@ -61,9 +63,39 @@ _OMP_NATS = [
 ]
 
 _OMP_PARTS = {
-    "extensions/session-surface-context-omp.test.ts": ("turn", "a (turn publishes its frame as it starts|replay after the turn carries)"),
-    "extensions/session-surface-omp.test.ts": ("fresh_sessions", "a (switch to a model with no context window |Send reading .GIT_DIR. )"),
+    "extensions/card-answer-lists-omp.test.ts": {
+        "steering": "a person.s Send waits behind an earlier steer",
+        "resume": "after resume a direct Send opens a typed turn",
+        "commands": "a (held `[!/]`|silent `/`) Send",
+        "compatibility": "a host without typed input takes a person.s Send",
+    },
+    "extensions/card-delivery-omp.test.ts": {
+        "subagent": "a task subagent",
+        "interrupts": "an RPC abort",
+        "lifecycle": "a (card that (arrives while the session starts|lands during a run)|card sent while a prompt is set up)",
+    },
+    "extensions/session-surface-context-omp.test.ts": {
+        "turn": "a (turn publishes its frame as it starts|replay after the turn carries)",
+    },
+    "extensions/session-surface-omp.test.ts": {
+        "fresh_sessions": "a (switch to a model with no context window |Send reading .GIT_DIR. )",
+        "home_profile": "a Send of `!pwd -P`",
+        "shell_limits": "a (Send of `!sleep 600`|second `!` sent while one runs|`!sleep` holds none)",
+        "replay": "(the brief a role message brings|after omp (restarts|moves off the session))",
+    },
+    "extensions/stale-asks-lifecycle-omp.test.ts": {
+        "resume": "[(]a[)] ",
+    },
 }
+
+# resources:memory: the long-session case's processes held 1,139 MB at once (run 51343953782's
+# test-x86_64 (2), its leg's `ci-leg: machine` line at 14:26:39Z), with a tenth more.
+_OMP_MEDIUM = ["extensions/live-stop-long-session-omp.test.ts"]
+
+_MEDIUM_TIMEOUT = [
+    "--timeout",
+    "266000",
+]
 
 bun_test(
     name = "bun_test",
@@ -130,9 +162,9 @@ bun_test(
 
 [bun_test(
     name = "bun_test_" + src.removeprefix("extensions/").removesuffix("-omp.test.ts").replace("-", "_") + part + "_omp",
-    size = "small",
+    size = "medium" if src in _OMP_MEDIUM else "small",
     srcs = [src],
-    bun_args = _TIMEOUT + rows,
+    bun_args = (_MEDIUM_TIMEOUT if src in _OMP_MEDIUM else _TIMEOUT) + rows,
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,
@@ -140,24 +172,24 @@ bun_test(
     tags = [
         "cpu:2",
         "x86_64",
-    ],
+    ] + (["resources:memory:1300"] if src in _OMP_MEDIUM else []),
     tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
 ) for src in _OMP for part, rows in ([
     (
-        "_" + _OMP_PARTS[src][0],
+        "_" + name,
         [
             "-t",
-            "'^%s'" % _OMP_PARTS[src][1],
+            "'^%s'" % pattern,
         ],
-    ),
-    (
-        "",
-        [
-            "-t",
-            "'^(?!%s)'" % _OMP_PARTS[src][1],
-        ],
-    ),
-] if src in _OMP_PARTS else [("", [])])]
+    )
+    for name, pattern in _OMP_PARTS[src].items()
+] + [(
+    "",
+    [
+        "-t",
+        "'^(?!%s)'" % "|".join(_OMP_PARTS[src].values()),
+    ],
+)] if src in _OMP_PARTS else [("", [])])]
 
 bun_test(
     name = "bun_test_pack",
@@ -166,14 +198,21 @@ bun_test(
     bun_args = _TIMEOUT,
     data = _TEST_DATA + _PACKS + ["//scripts/e2e/lib:pack-plugin.sh"],
     script = None,
+    tools = ["tar"],
 )
 
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
     ],
+    data = _TEST_DATA + glob(["**/*.test.ts"]),
+    overlay = API_GENERATED,
+    tools = ["node"],
 )
 
 bun_script_test(
@@ -184,6 +223,7 @@ bun_script_test(
         "scripts/pack-check.sh",
     ],
     data = _PACK_DATA + _PACKS,
+    tools = ["tar"],
 )
 
 _STACK_DATA = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"]
@@ -327,6 +367,8 @@ filegroup(
 )
 
 all_files()
+
+workspace_sources(name = "tree")
 
 exports_files(
     ["ARCHITECTURE.md"],

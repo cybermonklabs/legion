@@ -8,13 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// TestTheAPIAdmitsAProofAtAnOriginTheVerifierLists: with the verifier's origins set here as
-// cmd/dispatch's brokerTokenVerifier would list them for a served address, the canonical one's
-// and the served one's, the API admits a broker token whose DPoP proof names either at any Host,
-// its own or another, so an agent that calls the API at a served address is the session its token
-// names, as at the canonical one; a proof naming an origin the verifier does not list is refused
-// 401 BROKER_TOKEN_PROOF_INVALID at any Host. Which origins main lists, and that a former address
-// is none of them, is cmd/dispatch's TestDispatchReadsItsProofOrigins'.
 func TestTheAPIAdmitsAProofAtAnOriginTheVerifierLists(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t, func(o *ciphertoken.Options) { o.Origins = append(o.Origins, readersServed) })

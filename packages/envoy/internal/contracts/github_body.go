@@ -1,13 +1,7 @@
 package contracts
 
-// GithubBodyHeadroom is what the listener leaves free under the hub's max payload on an envelope
-// that carries a GitHub body projection. The session relay adds headers to the stored message,
-// so the listener uses GithubBodyMarker if the envelope is too close to the limit.
 const GithubBodyHeadroom = 8 << 10
 
-// GithubBodyMarker replaces the projection with github_body_omitted when the envelope does not
-// fit. The marker gives the reason, the size of the original webhook body (bodyBytes), and the
-// delivery and its object. It does not change the topic, key, summary or capped payload.
 func GithubBodyMarker(item Envelope, input GithubEnvelopeInput, bodyBytes int, reason string) Envelope {
 	owner, repo := githubRepo(input.Body)
 	marker := githubBodyObject(input.Event, input.Body)
@@ -23,10 +17,8 @@ func GithubBodyMarker(item Envelope, input GithubEnvelopeInput, bodyBytes int, r
 	return item
 }
 
-// githubZeroSHA is the commit GitHub names as a push's after where the push deleted its ref.
 const githubZeroSHA = "0000000000000000000000000000000000000000"
 
-// githubBodyObject identifies a pull request, a review, or a push in an omission marker.
 func githubBodyObject(event string, body map[string]any) EnvelopeGithubBodyOmitted {
 	switch event {
 	case "pull_request":

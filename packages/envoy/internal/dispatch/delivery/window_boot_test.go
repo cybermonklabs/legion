@@ -20,8 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// publishWindowBody publishes, on acme/widgets' subject kind, an envelope that carries body whole
-// as event's body and no payload, waits for the stream to store it and answers its sequence.
 func publishWindowBody(t *testing.T, natsClient *bus.Client, kind, event string, body map[string]any) uint64 {
 	t.Helper()
 	raw, err := json.Marshal(body)
@@ -39,8 +37,6 @@ func publishWindowBody(t *testing.T, natsClient *bus.Client, kind, event string,
 	return stored.Sequence
 }
 
-// windowPositionOf is the stream sequence the window's state of repo is applied through, as the
-// write of its last event recorded it, 0 where none is recorded.
 func windowPositionOf(t *testing.T, ctx context.Context, pool *store.Pool, repo string) uint64 {
 	t.Helper()
 	var seq int64
@@ -50,7 +46,6 @@ func windowPositionOf(t *testing.T, ctx context.Context, pool *store.Pool, repo 
 	return uint64(seq)
 }
 
-// windowGapsRecorded is how many gaps of the window's stream are recorded.
 func windowGapsRecorded(t *testing.T, ctx context.Context, pool *store.Pool) int {
 	t.Helper()
 	var n int
@@ -95,7 +90,7 @@ func TestABootCatchesUpFromTheStoredPosition(t *testing.T) {
 				githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			start := func() func() {
 				in := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-				in.windowRepos, in.windowCI = []string{"acme/widgets"}, &windowTestCI{present: true}
+				in.windowRepos = []string{"acme/widgets"}
 				return runIntake(t, in)
 			}
 			observer := intakeTestClient(t)
@@ -155,7 +150,7 @@ func TestAPurgeOfTheWindowsUndeliveredEventsIsAGap(t *testing.T) {
 	github := newFakeGitHub(t).newTestClient()
 	start := func() func() {
 		in := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-		in.windowRepos, in.windowCI = []string{"acme/widgets"}, &windowTestCI{present: true}
+		in.windowRepos = []string{"acme/widgets"}
 		return runIntake(t, in)
 	}
 	observer := intakeTestClient(t)
@@ -180,8 +175,6 @@ func TestAPurgeOfTheWindowsUndeliveredEventsIsAGap(t *testing.T) {
 	}
 	start()
 	if !windowWaitFor(t, "the durable to hold four deliveries outstanding", func() bool {
-		// The restarted intake binds the durable on its own goroutine: until it has, there is none to
-		// read, which is not yet, rather than a failure.
 		info, err := observer.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && info.NumAckPending == 4
 	}) {
@@ -225,7 +218,7 @@ func TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing(t *testing.T)
 	fake.direct[7] = windowTestPull(7, "main")
 	fake.mu.Unlock()
 	in := newIntake(tuningFor(t), intakeTestClient(t), r.pool, deliveryTestLeases(t, r.pool), r.github, events.NewBroker(), loadedSettingsCache(t, ctx, r.pool), NewAttributor())
-	in.windowRepos, in.windowCI = []string{"acme/widgets"}, &windowTestCI{present: true}
+	in.windowRepos = []string{"acme/widgets"}
 	stop := runIntake(t, in)
 	defer stop()
 	observer := intakeTestClient(t)
@@ -265,9 +258,6 @@ func TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing(t *testing.T)
 	}
 }
 
-// windowWaitFor polls until holds answers true, for at most windowTestWait, so a row that fails
-// fails in seconds rather than at the test binary's deadline: a test that holds a lock of its own
-// cannot wait for the intake's stop, which waits for the handler the lock holds.
 func windowWaitFor(t *testing.T, what string, holds func() bool) bool {
 	t.Helper()
 	deadline := time.Now().Add(windowTestWait)
@@ -281,6 +271,4 @@ func windowWaitFor(t *testing.T, what string, holds func() bool) bool {
 	return true
 }
 
-// windowTestWait bounds windowWaitFor: long enough for a bound durable to hand over four messages
-// on a loaded build machine, short enough to leave the binary's deadline for the rest.
 const windowTestWait = 30 * time.Second

@@ -1,5 +1,3 @@
-// packages/envoy/internal/cipherclient/projects_test.go
-
 package cipherclient
 
 import (
@@ -14,14 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// TestTradeProjectsReadsAgentSecretsProjects: the projects a session names are
-// AGENT_SECRETS_PROJECTS in the grammar the broker reads (oauthwire.ParseProjects): blank is
-// none, and a value that is no list is an error naming the variable rather than a trade that
-// quietly names fewer projects than its session asked for.
 func TestTradeProjectsReadsAgentSecretsProjects(t *testing.T) {
 	t.Parallel()
-	// The spelling a deployment sets, written out rather than read off ProjectsVar, so a renamed
-	// constant fails here instead of reading a variable nobody sets.
 	const variable = "AGENT_SECRETS_PROJECTS"
 	read := func(value string) ([]string, error) {
 		return TradeProjects(func(name string) string {
@@ -44,9 +36,6 @@ func TestTradeProjectsReadsAgentSecretsProjects(t *testing.T) {
 	}
 }
 
-// TestATradeSendsTheProjectsItWasGiven: a client given projects sends them, joined as the broker
-// reads them, and a client given none sends no projects parameter at all, so every trade that
-// names none reads exactly as it did before the parameter existed.
 func TestATradeSendsTheProjectsItWasGiven(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -78,9 +67,6 @@ func TestATradeSendsTheProjectsItWasGiven(t *testing.T) {
 	}
 }
 
-// TestNewRefusesProjectsThatAreNoList: a client is built only with a list the broker would take,
-// so a caller that built one from somewhere other than TradeProjects cannot send it a list it
-// refuses at every trade.
 func TestNewRefusesProjectsThatAreNoList(t *testing.T) {
 	t.Parallel()
 	_, err := New(Config{

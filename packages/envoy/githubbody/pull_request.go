@@ -70,8 +70,6 @@ func PullRequestOf(b Body) (PullRequestEvent, error) {
 	return event, decodeKind(b, "pull_request", &event)
 }
 
-// decodeKind decodes b's whole body into dest where b is a body of event: ErrOmitted for a marker,
-// and an error for a body of another event or one that does not decode.
 func decodeKind(b Body, event string, dest any) error {
 	if b.Event != event {
 		return fmt.Errorf("the body is of %q, not %q", b.Event, event)

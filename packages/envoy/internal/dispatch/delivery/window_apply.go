@@ -1,24 +1,5 @@
 package delivery
 
-// The merge window applies GitHub events here. Its repair pass (WindowReconcile.Repair) reads
-// what the events leave owed and checks for changes the window did not receive.
-//
-// The delivery intake calls applyWindow after any delivery handler returns, even if the handler
-// did not write the head row. The window uses GitHub's body for pull requests, reviews and pushes
-// (githubbody.Of), and the capped payload when there is no supported body.
-//
-// A marker for an oversized pull request body queues a read of the pull request it names.
-// A push marker supplies the before and after commits. It marks CODEOWNERS owed if the push is to
-// the repository's recorded default branch. A merge_conflict from GitHub's Event Streams queues a
-// read of its pull request to get GitHub's mergeability answer.
-//
-// One transaction holds the apply: the (delivery, merge_window) claim in applied_deliveries,
-// the facts, the journal rows, what the event owes and the repository's stream position
-// (merge_window_event_positions). The intake retries a failed write (errWindowNotRecorded) until
-// the head write's cap. At the cap it attempts to park the event and can acknowledge it even if
-// parking fails. A successful park can commit the claim without applying the event's facts.
-// A malformed event is sent straight to parking.
-
 import (
 	"context"
 	"encoding/json"
@@ -41,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowDB is what the window's event writes run on: the pool, or the transaction of one event's
-// apply, in which each write's own transaction is a savepoint.
 type windowDB interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
@@ -50,16 +29,10 @@ type windowDB interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// errWindowNotRecorded is route's error for a window event whose write did not commit: deliver
-// hands the envelope back until the head write's cap, then attempts to park it.
 var errWindowNotRecorded = errors.New("the merge window's write of the event did not commit")
 
-// errWindowMalformed is a window event that names too little for the window to record, which no
-// delivery of it can: it is parked at once as a gap of its repository (parkWindowEvent), which owes
-// that repository a complete read.
 var errWindowMalformed = errors.New("the event names too little for the merge window to record")
 
-// The reasons a pull request owes the repair pass one read (merge_window_repairs).
 const (
 	windowRepairMarker        = "marker"
 	windowRepairMergeConflict = "merge_conflict"
@@ -71,22 +44,15 @@ const (
 
 type streamSeqKey struct{}
 
-// withStreamSeq is ctx carrying the stream sequence of the message whose envelope the intake
-// handles (Intake.deliver), which the window's apply records as its repository's position.
 func withStreamSeq(ctx context.Context, seq uint64) context.Context {
 	return context.WithValue(ctx, streamSeqKey{}, seq)
 }
 
-// streamSeqOf is the stream sequence ctx carries, 0 for none.
 func streamSeqOf(ctx context.Context) uint64 {
 	seq, _ := ctx.Value(streamSeqKey{}).(uint64)
 	return seq
 }
 
-// windowSource is one envelope as the window reads it: the repository as the setting names it ("",
-// for an envelope that is none of the window's), the flat fields its writers read (from the body,
-// windowPullRequestFields and its siblings, or the payload), the payload as decoded (nil from a
-// body), and, for a marker or a merge_conflict, the kind and the pull request it names.
 type windowSource struct {
 	repo   string
 	p      map[string]string
@@ -95,14 +61,6 @@ type windowSource struct {
 	number int
 }
 
-// windowSourceOf is envelope as the window reads it, payload and fields being its decoded payload
-// (nil for one that carries none). A body names its repository, which githubbody.Of holds to the
-// subject's; a body of another repository than its subject's, a renamed repository's former-name
-// copy, is none of the window's, since the original carries the same event. A body of a kind the
-// window has no view of (a merge group's, an authority event's) is read from the payload, as is an
-// envelope with no body. A body that does not decode, whole or in its kind's view, is malformed,
-// and its source names the repository and pull request its subject names, so the park records the
-// gap of that repository (parkWindowSource).
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
 	if repo, number, ok := windowMergeConflictOf(repos, envelope.Topic); ok {
 		return windowSource{repo: repo, owes: windowRepairMergeConflict, number: number}, nil
@@ -165,9 +123,6 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 	return windowSource{repo: repo, p: p}, nil
 }
 
-// windowPayloadSource is a payload's envelope as the window reads it: none where it carries no
-// payload, names a repository outside repos, or is of a kind the window records nothing of
-// (windowKinds).
 func windowPayloadSource(repos []string, payload map[string]string, fields map[string]json.RawMessage) windowSource {
 	if payload == nil || !windowKinds[payload["kind"]] {
 		return windowSource{}
@@ -179,12 +134,8 @@ func windowPayloadSource(repos []string, payload map[string]string, fields map[s
 	return windowSource{repo: repo, p: payload, fields: fields}
 }
 
-// windowKinds are the payload kinds the window records (recordWindowFields).
 var windowKinds = map[string]bool{"pr": true, "review": true, "checks": true, "merge_group": true, "push": true}
 
-// windowSubjectOf is the repository of repos that a subject of GitHub's lane names
-// (notifications.github.<owner>.<repo>...), each name made a subject token as the listener makes
-// it and compared without case, and the pull request it names after pr or stream, 0 for none.
 func windowSubjectOf(repos []string, subject string) (string, int, bool) {
 	tokens := strings.Split(subject, ".")
 	if len(tokens) < 5 || tokens[0]+"."+tokens[1]+"." != contracts.GithubTopicPrefix {
@@ -205,8 +156,6 @@ func windowSubjectOf(repos []string, subject string) (string, int, bool) {
 	return repos[i], number, true
 }
 
-// windowMergeConflictOf is the repository of repos and the pull request a merge_conflict subject of
-// GitHub's Event Streams names (notifications.github.<owner>.<repo>.stream.<number>.merge_conflict).
 func windowMergeConflictOf(repos []string, subject string) (string, int, bool) {
 	tokens := strings.Split(subject, ".")
 	if len(tokens) != 7 || tokens[4] != "stream" || tokens[6] != "merge_conflict" {
@@ -216,7 +165,6 @@ func windowMergeConflictOf(repos []string, subject string) (string, int, bool) {
 	return repo, number, ok && number > 0
 }
 
-// windowTime is t as the payload writes GitHub's times, "" for none.
 func windowTime(t *time.Time) string {
 	if t == nil || t.IsZero() {
 		return ""
@@ -224,9 +172,6 @@ func windowTime(t *time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// windowPullRequestFields is a pull_request body's fields as the window's writers read a payload's
-// (contracts' githubPayload, kind pr), with GitHub's counts of the change beside them, which no
-// payload carries.
 func windowPullRequestFields(event githubbody.PullRequestEvent) map[string]string {
 	pr := event.PullRequest
 	number := pr.Number
@@ -258,8 +203,6 @@ func windowPullRequestFields(event githubbody.PullRequestEvent) map[string]strin
 	return p
 }
 
-// windowReviewFields is a pull_request_review body's fields as the window's writers read a
-// payload's (kind review).
 func windowReviewFields(event githubbody.ReviewEvent) map[string]string {
 	review := event.Review
 	return map[string]string{
@@ -270,10 +213,6 @@ func windowReviewFields(event githubbody.ReviewEvent) map[string]string {
 	}
 }
 
-// windowPushFields is a push body's fields as the window's writers read a payload's (kind push,
-// with its forced flag, contracts.GithubPushForcedField), with whether the push owes the CODEOWNERS
-// file a read (windowPushOwesCodeOwners), "true" or "false": a payload, which names no paths, owes
-// one (recordWindowPush).
 func windowPushFields(event githubbody.PushEvent) map[string]string {
 	return map[string]string{
 		"kind": "push", "repo": event.Repository.FullName, "ref": event.Ref, "before": event.Before, "after": event.After,
@@ -282,8 +221,6 @@ func windowPushFields(event githubbody.PushEvent) map[string]string {
 	}
 }
 
-// windowPushedAt is a push body's repository.pushed_at, a number of seconds, as RFC 3339, or a
-// string as it stands; "" for neither.
 func windowPushedAt(raw json.RawMessage) string {
 	var seconds int64
 	if json.Unmarshal(raw, &seconds) == nil && seconds > 0 {
@@ -296,16 +233,8 @@ func windowPushedAt(raw json.RawMessage) string {
 	return ""
 }
 
-// windowPushCommitsWhole is the most commits a push body lists of which the window takes the list
-// for whole: GitHub cuts a push's commits short past it, so a body that lists this many may list
-// fewer commits than the push made.
 const windowPushCommitsWhole = 20
 
-// windowPushOwesCodeOwners is whether a push owes the CODEOWNERS file a read: one of its commits
-// added, removed or changed a path GitHub reads the file at (windowCodeOwnersPaths), or the body
-// says too little to tell: a forced push, a push that created or deleted the branch, one that lists
-// no commit or as many as GitHub lists at most (windowPushCommitsWhole), and a commit that names
-// none of its paths.
 func windowPushOwesCodeOwners(event githubbody.PushEvent) bool {
 	if event.Forced || event.Created || event.Deleted || len(event.Commits) == 0 || len(event.Commits) >= windowPushCommitsWhole {
 		return true
@@ -326,7 +255,6 @@ func windowPushOwesCodeOwners(event githubbody.PushEvent) bool {
 	return false
 }
 
-// windowCount is a count field of the window's fields, nil where it holds none.
 func windowCount(value string) *int64 {
 	count, err := strconv.ParseInt(value, 10, 64)
 	if err != nil || count < 0 {
@@ -335,11 +263,6 @@ func windowCount(value string) *int64 {
 	return &count
 }
 
-// applyWindow records envelope for the merge window, payload and fields being its decoded payload
-// (nil where it carries none): nothing where the window has no repositories or the envelope is none
-// of theirs. GitHub's time of a queue move is read first, outside the apply's transaction
-// (windowQueueMoveAt). A malformed event is parked at once (parkWindowSource); any other failure is
-// errWindowNotRecorded, which deliver hands back.
 func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) error {
 	if len(in.windowRepos) == 0 {
 		return nil
@@ -351,7 +274,6 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	if source.repo == "" {
 		return nil
 	}
-	// A committed claim means the event was applied or parked. Neither needs another GitHub read.
 	if claimed, err := effectClaimed(ctx, in.pool, effectMergeWindow); err == nil && claimed {
 		return nil
 	}
@@ -363,10 +285,6 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 	return err
 }
 
-// windowQueueMoveAt is GitHub's time of the queue move source's pull request event reports, read
-// from the pull request's timeline (windowQueueEventAt), nil for any other event. A read that fails
-// is logged and answers nil: the journal then holds no row of the move, since no other clock passes
-// as GitHub's, and the window's facts apply as they would.
 func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.Logger, source windowSource) *time.Time {
 	if source.p["kind"] != "pr" || github == nil {
 		return nil
@@ -387,10 +305,6 @@ func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.
 	return &at
 }
 
-// applyWindowSource applies source in one transaction on pool (applyWindowSourceTx). A push whose
-// write did not commit and that moves a branch's base (windowPushMovesBase) answers its branch with
-// the error (windowBaseMoveOwed), so a park past the delivery cap keeps the branch owed its file
-// lists' invalidation (parkWindowSource).
 func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
 	err := applyWindowSourceTx(ctx, pool, ci, check, log, source, queueAt)
 	if branch, moved := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
@@ -399,8 +313,6 @@ func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, chec
 	return err
 }
 
-// windowBaseMoveOwed is a push's apply that did not commit (errWindowNotRecorded), with the branch
-// whose base the push moved.
 type windowBaseMoveOwed struct {
 	ref string
 	err error
@@ -410,10 +322,6 @@ func (e *windowBaseMoveOwed) Error() string { return e.err.Error() }
 
 func (e *windowBaseMoveOwed) Unwrap() error { return e.err }
 
-// applyWindowSourceTx applies source in one transaction on pool: the (delivery, merge_window)
-// claim, then, unless the delivery already holds the claim, its facts and journal rows
-// (writeWindowSource), and the repository's stream position. A malformed event's error is
-// errWindowMalformed, which the caller parks; any other failure is errWindowNotRecorded.
 func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -442,9 +350,6 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, ci CIRecords, ch
 	return nil
 }
 
-// writeWindowSource writes source's effects on tx: what a marker or a merge_conflict owes, or the
-// facts (recordWindowFields), the journal's rows (windowJournal) and what the event shows the
-// window owes beside them (oweWindowOverdue).
 func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check mergewindow.ApprovalCheck, log *slog.Logger, source windowSource, queueAt *time.Time) error {
 	if source.owes != "" {
 		return oweWindowRepair(ctx, tx, source.repo, source.number, source.owes)
@@ -454,7 +359,7 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 	if err != nil {
 		return err
 	}
-	if _, err := recordWindowFields(ctx, tx, repos, check, source.p, source.fields); err != nil {
+	if _, err := recordWindowFields(ctx, tx, repos, source.p, source.fields, check); err != nil {
 		return err
 	}
 	e := windowEnvelope{repo: source.repo, p: source.p, fields: source.fields}
@@ -473,13 +378,6 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, ci CIRecords, check merge
 	return oweWindowOverdue(ctx, tx, e)
 }
 
-// oweWindowMergeable owes a read of the pull request an open pull_request event names, where the
-// window holds no mergeable answer at the head and base branch its facts hold after the event: a
-// push to it (synchronize), its opening, a retarget, or any event of one no read has answered. The
-// merge bot takes a pull request only where GitHub reads it mergeable at its head (mergebot.Ready),
-// and no event carries that answer, so the read comes at the next repair pass, with the other reads
-// owed (windowRepairsDue). A read that answers UNKNOWN, while GitHub computes, ends nothing: the
-// pull request is read again at the next pass (endWindowRepairs).
 func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {
 	if e.p["kind"] != "pr" || e.p["state"] != "open" {
 		return nil
@@ -499,12 +397,6 @@ func oweWindowMergeable(ctx context.Context, tx pgx.Tx, e windowEnvelope) error 
 	return err
 }
 
-// oweWindowOverdue owes a read of the pull request an event shows the window is behind on, by one
-// event it never applied: a review of the pull request at a head its facts do not hold, or a
-// settlement of its checks at a head neither its facts nor its open head row holds, nor the head
-// that row's last push moved from. A settlement of a pull request no facts or head row names at all
-// owes one too: its opened is lost. A settlement of a pull request whose head row is closed owes
-// nothing: a closed pull request's checks go on settling.
 func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {
 	var head string
 	switch e.p["kind"] {
@@ -530,8 +422,6 @@ func oweWindowOverdue(ctx context.Context, tx pgx.Tx, e windowEnvelope) error {
 	return err
 }
 
-// oweWindowRepair records on db that repo's pull request number owes the repair pass one read for
-// reason, unless it owes one already.
 func oweWindowRepair(ctx context.Context, db windowDB, repo string, number int, reason string) error {
 	_, err := db.Exec(ctx, `
 		insert into merge_window_repairs (repo, number, reason, owed_at) values ($1, $2, $3, clock_timestamp())
@@ -539,9 +429,6 @@ func oweWindowRepair(ctx context.Context, db windowDB, repo string, number int, 
 	return err
 }
 
-// recordWindowPosition records on tx the stream sequence ctx carries (streamSeqOf) as the greatest
-// one repo's window state holds; a ctx with none, a caller outside the intake's delivery, records
-// nothing.
 func recordWindowPosition(ctx context.Context, tx pgx.Tx, repo string) error {
 	seq := streamSeqOf(ctx)
 	if seq == 0 {
@@ -554,11 +441,6 @@ func recordWindowPosition(ctx context.Context, tx pgx.Tx, repo string) error {
 	return err
 }
 
-// parkWindowSource records why source could not be applied. Parking can commit the
-// (delivery, merge_window) claim and the repository's position without writing the event's facts.
-// A pull request can owe a repair; a gap instead makes the repository owe a complete read.
-// A park that fails returns errWindowNotRecorded. Below the retry cap the intake hands the
-// envelope back; at the cap it logs the failure and can still acknowledge it (windowNotRecorded).
 func (in *Intake) parkWindowSource(ctx context.Context, source windowSource, reason string, cause error) error {
 	if source.repo == "" {
 		in.windowLog().Error("dispatch delivery: a merge window event names no repository of the window; acknowledged with nothing recorded", "error", cause)
@@ -578,8 +460,6 @@ func (in *Intake) parkWindowSource(ctx context.Context, source windowSource, rea
 	return nil
 }
 
-// windowLog is the logger the window's apply writes to: the intake's tuning's, or the default
-// logger for an intake a caller built with none.
 func (in *Intake) windowLog() *slog.Logger {
 	if in.tuning == nil || in.tuning.log == nil {
 		return slog.Default()
@@ -587,12 +467,6 @@ func (in *Intake) windowLog() *slog.Logger {
 	return in.tuning.log
 }
 
-// parkWindowEvent is parkWindowSource's transaction on pool: the claim and the position, and
-// either a debt of one read of the pull request the event names, for an event that decoded whole
-// whose write did not commit (windowRepairNotApplied), or, for a malformed event and one that names
-// no pull request, a gap of repo, which owes it a cold start: what such an event moved is unknown.
-// A push that moved baseRef's base leaves that branch owed its file lists' invalidation
-// (merge_window_base_moves_owed), which the next repair pass writes (markWindowOwedBaseMoves).
 func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, baseRef string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -623,25 +497,13 @@ func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number 
 	return tx.Commit(ctx)
 }
 
-// recordWindowGap records on db that events of the window's stream may have been lost before the
-// window applied them, for reason: repo, or each repository where repo is "", owes a cold start
-// where its last complete read began before it (WindowReconcile.Repair).
 func recordWindowGap(ctx context.Context, db windowDB, repo, reason string) error {
 	_, err := db.Exec(ctx, `insert into merge_window_event_gaps (repo, reason, recorded_at) values (nullif($1, ''), $2, clock_timestamp())`, repo, reason)
 	return err
 }
 
-// windowParkWait bounds the park of an event past the deliveries allowed (windowNotRecorded), on a
-// context of its own: the message's may have ended with the write that failed.
 const windowParkWait = 5 * time.Second
 
-// windowNotRecorded answers whether deliver hands back msg, whose window write did not commit
-// (errWindowNotRecorded, err): while the deliveries the head write allows remain
-// (headWriteMaxDeliveries), yes; past them, the event is parked (parkWindowSource), its pull request
-// owing one read, on a context of its own bounded by windowParkWait, and acknowledged. A park that
-// fails too is logged at ERROR and the event acknowledged all the same, as the head write's other
-// capped failures are: handed back without end, it would hold one of the durable's few in-flight
-// places for ever, and the slow reconcile (windowColdReadAge) still reads its pull request.
 func (in *Intake) windowNotRecorded(ctx context.Context, msg *natsgo.Msg, err error) bool {
 	delivered, spent := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
 	if !spent {
@@ -653,10 +515,6 @@ func (in *Intake) windowNotRecorded(ctx context.Context, msg *natsgo.Msg, err er
 	return false
 }
 
-// parkPastCap parks the event on subject whose window write failed with cause in every delivery
-// allowed, on a context of its own bounded by windowParkWait: the message's may have ended with
-// the write that failed. A park that fails too is logged at ERROR, and the caller acknowledges the
-// event all the same (windowNotRecorded).
 func (in *Intake) parkPastCap(ctx context.Context, subject string, cause error) {
 	parkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), windowParkWait)
 	defer cancel()
@@ -667,10 +525,6 @@ func (in *Intake) parkPastCap(ctx context.Context, subject string, cause error) 
 	}
 }
 
-// windowUndecodable answers whether deliver hands back a message on subject whose envelope or
-// payload does not decode (cause): where subject names a repository of the window, its gap is
-// recorded, which owes it a cold start, and a failed record hands the message back; any other
-// subject is acknowledged, as before.
 func (in *Intake) windowUndecodable(ctx context.Context, subject string, cause error) bool {
 	repo, _, ok := windowSubjectOf(in.windowRepos, subject)
 	if !ok {

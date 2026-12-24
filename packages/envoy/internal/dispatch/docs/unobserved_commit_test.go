@@ -22,27 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A room's update log can hold a commit ygo called no observer for, OnUpdate included: one whose
-// observer events ygo could not build (crdt.LoggedUpdate.Unobserved). No call of the room's
-// persistence ever takes a class for such a commit, so the room's drain queues none for it and
-// fails the room (classifyDrained, errUnobservedCommit), rather than leave a class that keeps the
-// room from settling or going idle while ygo answers every later frame of the room 0. The
-// failure's eviction ends alice's socket, and no class of the failed room is left for the record
-// that replaces it to wait on. In the room that loads from the store in its place, bob's later
-// edit is stored, the document settles with it, and the service goes idle.
-//
-// ygo makes such a commit only when building its observer events panics, which no caller outside
-// ygo can make it do: ygo's own test reaches that panic through its internal seam package. So the
-// test marks one real commit unobserved where the room's own drain hands it over. It wraps the
-// room's classifier (roomRendering.classify), under the room's deliver, so the drain the room's
-// update observer runs for alice's keystroke hands classifyDrained that keystroke's logged entry
-// with Unobserved set, and every other entry as it is. ygo did call the keystroke's observers, so
-// its persistence still hands the update on; the test asserts nothing of that update's store.
-//
-// Control: classifyDrained without its Unobserved branch queues the keystroke's class, which for a
-// commit ygo really left unobserved no store would ever take. The test then fails as soon as the
-// drain has delivered the keystroke, at the assertion that the room queued no class at the
-// keystroke's position.
 func TestARoomFailsAndRecoversWhenItsLogHoldsAnUnobservedCommit(t *testing.T) {
 	t.Parallel()
 	const unobservedText, laterText = "A paragraph no observer saw.", "A paragraph typed in the reloaded room."
@@ -138,26 +117,6 @@ func TestARoomFailsAndRecoversWhenItsLogHoldsAnUnobservedCommit(t *testing.T) {
 	requireNoClassQueued("once the service is idle")
 }
 
-// A room instance whose drain met a commit ygo logged unobserved holds that commit, which no store
-// will, and every later update of the instance can build on it. The drain marks the instance
-// before it fails the room (classifyDrained, roomCursor.dropRefused), and the gate refuses every
-// run of a marked instance. The failure's eviction hands the classes no persistence call has
-// taken yet to the record registered in its place (handOverFailedRoomLocked), and ygo's stranded
-// persistence can hand one of them on once that record carries no failure. Such a call finds its
-// class there and the instance marked, and stores nothing: the update's text is in no stored row,
-// the store's head stays where it was, the call reports the update not stored, and every record
-// of the room counts nothing left to append.
-//
-// The test hands classifyDrained an unobserved entry, as the room's drain does. While the
-// failure's eviction is held, it queues the class of a later browser update of the same instance,
-// as the rest of that drain does; the later update is made on a peer that holds the unobserved
-// commit, so it builds on that commit. Once the eviction has handed the record over, the test
-// hands the later update to the room's persistence, as ygo's late call does: a call that starts
-// while the room is failed drops the update before the mark is read.
-//
-// Control: classifyDrained without its dropRefused call stores the later update at the head, an
-// update whose predecessor the store never holds. The test then fails at the assertion that no
-// stored row carries the later update's text, and at the head's and the report's after it.
 func TestAStrandedUpdateOfAnInstanceThatLoggedAnUnobservedCommitIsNotStored(t *testing.T) {
 	t.Parallel()
 	const unobservedText, laterText = "A paragraph no observer saw.", "A paragraph typed after it."
@@ -261,24 +220,6 @@ func TestAStrandedUpdateOfAnInstanceThatLoggedAnUnobservedCommitIsNotStored(t *t
 	}
 }
 
-// A version's capture reads the room at an exact commit position and then drains the room's log
-// (captureLiveTextAndAuthors, readPoint). When that drain is the first to meet a commit ygo logged
-// unobserved, it marks the instance and fails the room (classifyDrained) after the state was read,
-// and that state holds the commit, which no store will. The capture then versions the stored
-// document, as it does for an instance marked before its read: the version holds the store's text
-// and not the commit's.
-//
-// The test holds the update observer of a browser's commit before it drains (beforeObserveUpdate),
-// so the commit is in the room's state and still in its log. It wraps the room's classifier, as
-// TestARoomFailsAndRecoversWhenItsLogHoldsAnUnobservedCommit does, so the entry of that commit
-// reaches classifyDrained with Unobserved set, but only from a drain that starts after a read point
-// was read (beforeReadPointDrain): an observer's drain that met the entry first hands it over as it
-// is, and the test fails as testing nothing. It then names a version (NamedVersion), whose capture
-// is that read, and reads the version it wrote.
-//
-// Control: captureLiveTextAndAuthors without its check of the mark after readPoint versions the
-// state the read took. The test then fails at the assertion that the version holds no text of the
-// unobserved commit.
 func TestAVersionWhoseReadFirstDrainsAnUnobservedCommitHoldsTheStoresText(t *testing.T) {
 	t.Parallel()
 	const storedText, unobservedText = "A paragraph the store holds.", "A paragraph no observer saw."

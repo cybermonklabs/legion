@@ -1,7 +1,5 @@
 package webhook
 
-// Body projections and omission markers on the route's published envelopes.
-
 import (
 	"context"
 	"encoding/json"
@@ -18,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// bodyPublisher records each envelope the route publishes, as mockPublisher does, answers
-// MaxPayload with maxPayload (no limit known where it is 0), and, where tooLarge, refuses each
-// envelope that carries a body with bus.ErrTooLarge, counting each refusal.
 type bodyPublisher struct {
 	mockPublisher
 	maxPayload int64
@@ -42,7 +37,6 @@ func (p *bodyPublisher) PublishEachWithin(ctx context.Context, item contracts.En
 	return p.mockPublisher.PublishEachWithin(ctx, item, published)
 }
 
-// bodyLines are the github published lines of logged, each split into its fields.
 func bodyLines(logged string) [][]string {
 	var lines [][]string
 	for _, line := range linesStarting(logged, "github published ") {
@@ -51,8 +45,6 @@ func bodyLines(logged string) [][]string {
 	return lines
 }
 
-// marshalledSize is the size of item as the route weighs it against the hub's max payload: its
-// JSON encoding.
 func marshalledSize(t *testing.T, item contracts.Envelope) int64 {
 	t.Helper()
 	encoded, err := json.Marshal(item)
@@ -62,8 +54,6 @@ func marshalledSize(t *testing.T, item contracts.Envelope) int64 {
 	return int64(len(encoded))
 }
 
-// The listener leaves headroom for the session relay's headers. It publishes a marker when the
-// projected envelope would be 4 KiB under the limit, and the projection at 12 KiB under.
 func TestABodyWithinTheHeadroomGoesAsAMarker(t *testing.T) {
 	logged := captureLog(t)
 	body := githubFixtureBody(t, "recorded/pull_request-opened.json")
@@ -111,8 +101,6 @@ func TestABodyWithinTheHeadroomGoesAsAMarker(t *testing.T) {
 	}
 }
 
-// If the hub refuses the projection, the route publishes a marker and answers 200. A review
-// that mentions the bot still publishes three copies, but the hub refuses the projection once.
 func TestTheRoutePublishesTheMarkerForABodyTooLarge(t *testing.T) {
 	logged := captureLog(t)
 	for _, row := range []struct {
@@ -152,7 +140,6 @@ func TestTheRoutePublishesTheMarkerForABodyTooLarge(t *testing.T) {
 	}
 }
 
-// With bodies off, the route publishes no projection but still logs the original webhook size.
 func TestBodiesOffPublishesTodaysEnvelope(t *testing.T) {
 	logged := captureLog(t)
 	publisher := &bodyPublisher{maxPayload: 1 << 20}

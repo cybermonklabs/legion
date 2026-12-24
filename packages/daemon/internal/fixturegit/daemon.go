@@ -15,20 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 )
 
-// GitDaemon is a `git daemon` of a test's own on 127.0.0.1: it serves every bare repository under
-// Root, receive-pack enabled, at git://127.0.0.1:<port>/<path under Root> (URL), so a push to one
-// is a push to a destination with a host, which no check that clears a push to a path on this
-// machine clears. The port is one the kernel gave a listener of the test's (127.0.0.1:0), so no
-// two tests share one and none waits for a daemon to come up: each connection the listener takes
-// runs `git daemon --inetd` on it, git's own daemon serving that one connection.
-//
-// Each daemon runs the git it was given under fixtureenv.Isolated of a home of its own, so the
-// upload-pack and receive-pack it starts read no configuration but the repository's. Its standard
-// error, git's account of a refused request, goes to git-daemon.log beside Root. It stops when
-// the test ends: the listener closes, and each daemon still running after ten seconds is killed
-// with its process group.
 type GitDaemon struct {
-	// Root is the directory whose bare repositories the daemon serves.
 	Root string
 
 	address string
@@ -40,8 +27,6 @@ type GitDaemon struct {
 	served  sync.WaitGroup
 }
 
-// ServeGitDaemon starts a GitDaemon of git, the real git's path, serving a new directory of the
-// test's own.
 func ServeGitDaemon(tb testing.TB, git string) *GitDaemon {
 	tb.Helper()
 	dir := tb.TempDir()
@@ -101,8 +86,6 @@ func ServeGitDaemon(tb testing.TB, git string) *GitDaemon {
 	return d
 }
 
-// serve runs one `git daemon --inetd` on conn, its standard input and output the connection
-// itself, and closes this process's copies of it once the daemon has started.
 func (d *GitDaemon) serve(tb testing.TB, conn net.Conn, log *os.File) {
 	defer conn.Close()
 	file, err := conn.(*net.TCPConn).File()
@@ -132,13 +115,10 @@ func (d *GitDaemon) serve(tb testing.TB, conn net.Conn, log *os.File) {
 	}()
 }
 
-// URL is the daemon's URL of the repository at path, which is relative to Root.
 func (d *GitDaemon) URL(path string) string {
 	return "git://" + d.address + "/" + strings.TrimPrefix(filepath.ToSlash(path), "/")
 }
 
-// Bare makes an empty bare repository at name under Root, whose HEAD names branch (InitBare), with
-// the fixture's runner, and answers its path and its URL.
 func (d *GitDaemon) Bare(run Runner, name, branch string) (path, url string) {
 	run.TB.Helper()
 	path = filepath.Join(d.Root, name)

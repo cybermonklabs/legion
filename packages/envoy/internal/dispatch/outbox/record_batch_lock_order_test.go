@@ -16,39 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestRecordBatchTakesAPrefixOfTheStoreLockOrder is the outbox half of the check
-// c-lock-order: recordBatch is a store write path that takes fewer steps than the store's lock
-// order lists, a subset of the steps, in the order. The order's invariants are the ones written on
-// api/inbox_read.go's markInboxReadThreads: the owner row first, a node's row before the projection
-// row naming it, the event before the tuples it causes, and several node rows in ascending
-// (kind, id). A writer may skip a step it does not take, and keeps the order of those it does. The
-// record runs on a pooled connection with no transaction of its own, so it takes no owner row,
-// the order's first step, which makes what it takes no prefix of the order; and it writes no
-// projection row and appends no event, so it takes no project row either. What it takes is the
-// node rows and then the tuple append, and it passes. graphstore's
-// TestEveryStoreWriteTakesOneLockOrder cannot run this path, since outbox imports graphstore.
-//
-// The run drives one batch through the publisher's own scan: a message routed to a role whose
-// holder the claim store names, so the record writes the role's node and its page's and appends
-// the role's claims (deliveredGraph). Before the scan it holds, each in a transaction of its own:
-// the issue's row and its project's row `for update`, which conflicts with every lock any writer
-// takes on them; the page's node and the role's node, each written by the store's own writer and
-// not committed, which is what the record's node upsert waits for; and the held_by tuple the
-// record appends, written under the same event and not committed, which is what its repeat key
-// waits for. Then it lets go of each hold the record queues behind, one at a time, and reads the
-// order the record queued in. It has to be the page, the role and then the tuple: the page sorts
-// below the role while deliveredGraph lists the role first, so input order and ascending order
-// disagree, and the tuple append comes after the node rows. The record runs as one statement, so
-// the order of its steps is the order Postgres runs the arms graphstore.WriteArms splices in.
-// The owner and the project are never among them: they are still held when the scan returns with
-// the batch recorded, so the record took no owner row and still passed.
 func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	const (
-		key  = "T-1"
-		role = "lock-order-role"
-		// The session the claim store names is the one recordingPublisher takes a role
-		// forward to, so the forward is acknowledged and the event is published.
+		key    = "T-1"
+		role   = "lock-order-role"
 		holder = roleHolder
 	)
 	database := storetest.Open(t)
@@ -136,22 +108,17 @@ func TestRecordBatchTakesAPrefixOfTheStoreLockOrder(t *testing.T) {
 		t.Fatalf("event %d is not published after the scan, so the record the test followed is not one that committed", event.ID)
 	}
 	requireTuple(t, database, graphstore.KindRole, role, graphstore.TupleHeldBy, graphstore.KindSession, holder, true)
-	// The owner hold is let go only here, after the batch committed: the record took a subset of
-	// the order's steps, in the order, with no owner row among them, and passed.
 	t.Logf("the batch was recorded while %s were still held: recordBatch took %q, a subset of the store's lock order with no owner row, in the order", owner.name, names)
 	owner.release()
 	storetest.RequireNoMarkedCause(t, database, "recordBatch")
 }
 
-// recordHold is one transaction the lock-order test holds rows in, named as a failure names it.
 type recordHold struct {
 	name     string
 	tx       pgx.Tx
 	released bool
 }
 
-// beginRecordHold opens a transaction to hold rows in. Its release is registered as a cleanup
-// too, so a failed assertion never leaves the scan queued on a lock nothing will drop.
 func beginRecordHold(t *testing.T, ctx context.Context, database *store.Store, name string) *recordHold {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -171,18 +138,8 @@ func (h *recordHold) release() {
 	_ = h.tx.Rollback(context.Background())
 }
 
-// recordStatement is a phrase of recordBatch's own statement, which the record's backend is found
-// by, since the record runs on whatever connection the pool hands it. It comes from the head of
-// the statement: pg_stat_activity keeps only the first track_activity_query_size bytes of it, and
-// the arms graphstore.WriteArms splices in come after that. The fallback record
-// (recordFallbackCopies) opens with the same hold, and updates another table.
-const recordStatement = "%with hold as%recorded as (%update events e set%"
+const recordStatement = "%with event_record_hold as (%"
 
-// followTheRecord lets go of each hold the record's backend queues behind, one at a time, until
-// the scan returns, and answers the holds in the order the record queued behind them and how the
-// scan ended. A statement waits on one lock at a time, so a record queued behind two holds at
-// once is a failure of the test's own reading, and a record that queues behind none and does not
-// return is waiting on something the test does not hold.
 func followTheRecord(t *testing.T, ctx context.Context, database *store.Store, holds []*recordHold, scanned <-chan scanEnd) ([]*recordHold, scanEnd) {
 	t.Helper()
 	var queued []*recordHold
@@ -207,8 +164,6 @@ func followTheRecord(t *testing.T, ctx context.Context, database *store.Store, h
 	return queued, end
 }
 
-// holdsTheRecordWaitsOn is every hold still held that the record's backend is queued behind. It
-// reads pg_stat_activity through the pool, a fresh view on each read.
 func holdsTheRecordWaitsOn(t *testing.T, ctx context.Context, database *store.Store, holds []*recordHold) []*recordHold {
 	t.Helper()
 	rows, err := database.Pool.Query(ctx, `

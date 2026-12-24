@@ -18,7 +18,6 @@ func Project(event string, raw []byte) (string, error) {
 	if !ok {
 		return "", nil
 	}
-	// jsontext reads directly from a bytes.Buffer instead of copying the input into its own buffer.
 	dec := jsontext.NewDecoder(bytes.NewBuffer(raw), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	var out strings.Builder
 	if err := shape.write(&out, dec); err != nil {
@@ -35,8 +34,6 @@ var bodyProjections = func() map[string]projection {
 	}
 	identityFields := projectionOf(reflect.TypeFor[identity]()).fields
 	for _, shape := range shapes {
-		// Of also decodes the repository fallback fields before using the event-specific decoder.
-		// Retain the action even for push, whose event-specific decoder has no Action field.
 		shape.fields["action"] = identityFields["action"]
 		repository := shape.fields["repository"]
 		for name, field := range identityFields["repository"].value.fields {
@@ -49,8 +46,7 @@ var bodyProjections = func() map[string]projection {
 type projection struct {
 	fields map[string]projectionField
 	item   *projection
-	// raw keeps a subtree when the decoder reads the whole value, such as push.commits.
-	raw bool
+	raw    bool
 }
 
 type projectionField struct {
@@ -108,7 +104,6 @@ func (p projection) field(name string) (projectionField, bool) {
 		if name[i] < utf8.RuneSelf {
 			continue
 		}
-		// encoding/json folds Unicode case variants, including long s and the Kelvin sign.
 		for key, field := range p.fields {
 			if strings.EqualFold(key, name) {
 				return field, true
@@ -126,7 +121,6 @@ func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
 	array := kind == '[' && p.item != nil
 	if !object && !array {
 		if !p.raw && (kind == '{' || kind == '[') {
-			// Keep the wrong JSON type so the decoder still rejects it, not its unknown fields.
 			if kind == '{' {
 				out.WriteString("{}")
 			} else {

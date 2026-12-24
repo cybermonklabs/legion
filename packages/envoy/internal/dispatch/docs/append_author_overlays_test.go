@@ -34,11 +34,6 @@ func appendCredit(t *testing.T, service *Service, artifactID string, authors []m
 	return credit
 }
 
-// The append of an update whose render first showed an ask block queues that block's author
-// (doc_ask_block_authors) among its own writes. A read of the durable ask authors in the same
-// transaction - the read a settlement makes of them (transactionRecordedAskAuthors) - finds the
-// author the append queued, which the table holds no row of until the write phase has run, and
-// the commit leaves the row.
 func TestAnAppendsAskBlockAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -73,10 +68,6 @@ func TestAnAppendsAskBlockAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 	}
 }
 
-// The append of a credited update queues the edit's pending authors (doc_pending_authors) among
-// its own writes. A read of R in the same transaction - the read a version makes of it after it
-// has stored the room's updates (transactionPendingAuthors) - finds the author the append queued,
-// which the table holds no row of until the write phase has run, and the commit leaves the row.
 func TestAnAppendsPendingAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -115,15 +106,6 @@ func TestAnAppendsPendingAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 	}
 }
 
-// A pending author this transaction has queued reads back in it as the table reads once the
-// write phase has run (transactionPendingAuthors, readPendingAuthors): Proven only when every row
-// of that author is, the rows the table held before and the rows the transaction queued alike.
-// That holds for two rows of one author queued at two updates, in one statement or in two; a row
-// queued at the update a row already queued holds, which the upsert merges
-// (pendingAuthorsStatement); and a queued row beside, or over, a row the table holds, in either
-// order. The read inside the transaction and the read once it has committed must both give the
-// one author, so an overlay that kept the later row's mark as it stood fails where the table does
-// not.
 func TestAQueuedPendingAuthorIsProvenOnlyWhenEveryRowIs(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

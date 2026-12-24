@@ -7,14 +7,11 @@ import (
 	"testing"
 )
 
-// bodyDelivery is one signed delivery's event and its body as GitHub sent it.
 type bodyDelivery struct {
 	name, event string
 	raw         []byte
 }
 
-// changedBody is the fixture of scripts/fixtures/github named name with change applied to its
-// decoded object, encoded again: the bytes of a delivery octokit's examples hold none of.
 func changedBody(t *testing.T, name string, change func(map[string]any)) []byte {
 	t.Helper()
 	_, body := githubFixtureBody(t, name)
@@ -26,16 +23,12 @@ func changedBody(t *testing.T, name string, change func(map[string]any)) []byte 
 	return raw
 }
 
-// fixtureRaw is the fixture of scripts/fixtures/github named name, as the file holds it.
 func fixtureRaw(t *testing.T, name string) []byte {
 	t.Helper()
 	raw, _ := githubFixtureBody(t, name)
 	return raw
 }
 
-// threeCommitPush is the push fixture of a branch with three commits and a head commit whose
-// message runs over several lines, and the repository's pushed_at as GitHub sends a push's, in
-// Unix seconds: a push octokit's recorded example (a tag deleted) does not show.
 func threeCommitPush(t *testing.T) []byte {
 	t.Helper()
 	return changedBody(t, "push.json", func(body map[string]any) {
@@ -53,7 +46,6 @@ func threeCommitPush(t *testing.T) []byte {
 	})
 }
 
-// bodyInput is the normalized input of the delivery under delivery d-body.
 func bodyInput(t *testing.T, row bodyDelivery) GithubEnvelopeInput {
 	t.Helper()
 	body := map[string]any{}
@@ -63,8 +55,6 @@ func bodyInput(t *testing.T, row bodyDelivery) GithubEnvelopeInput {
 	return GithubEnvelopeInput{Event: row.event, Delivery: "d-body", Body: body, EventID: "e-body", TraceID: "t-body"}
 }
 
-// The marker of each kind names the delivery's object (githubBodyObject's table), and keeps the
-// envelope's topic, key and capped payload, without the body.
 func TestTheMarkerNamesTheObject(t *testing.T) {
 	t.Parallel()
 	const headMoved = "9999999999999999999999999999999999999999"
@@ -110,9 +100,6 @@ func TestTheMarkerNamesTheObject(t *testing.T) {
 	}
 }
 
-// A session's wildcard of a repository follows every kind of GitHub's lane but the two a
-// subscriber gets only by naming them: the CI copies and the Event Streams events. The keeper's
-// filters, every kind but the CI copies, still hold the stream kind.
 func TestStreamIsANamedOnlyKind(t *testing.T) {
 	t.Parallel()
 	if !slices.Contains(GithubTopicKinds, "stream") {

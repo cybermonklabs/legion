@@ -54,7 +54,6 @@ func TestTheRouteProjectsRecordedGitHubBodies(t *testing.T) {
 			original.GithubBody = string(raw)
 			want := decode(original)
 
-			// Run the equality check on the same body with a nonzero decoder field removed first.
 			projected := bodyObject(t, []byte(item.GithubBody))
 			object := projected
 			if row.object != "" {
