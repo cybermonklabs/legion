@@ -396,10 +396,9 @@ func (s *stmt) createFunction(i int) error {
 	})
 }
 
-func (s *stmt) functionArgs(from, to int) (string, bool, bool) {
+func (s *stmt) functionArgs(from, to int) (args string, copiesType, underscoreArg bool) {
 	modes := map[string]bool{"in": true, "out": true, "inout": true, "variadic": true}
-	var args []string
-	copies, underscore := false, false
+	var types []string
 	for _, item := range s.items(from, to) {
 		end := item.to
 		for i := item.from; i < item.to; i++ {
@@ -429,11 +428,11 @@ func (s *stmt) functionArgs(from, to int) (string, bool, bool) {
 		if mode == "out" {
 			continue
 		}
-		args = append(args, t.identity())
-		copies = copies || t.pct
-		underscore = underscore || len(t.parts) > 0 && strings.HasPrefix(t.name(), "_")
+		types = append(types, t.identity())
+		copiesType = copiesType || t.pct
+		underscoreArg = underscoreArg || len(t.parts) > 0 && strings.HasPrefix(t.name(), "_")
 	}
-	return strings.Join(args, ", "), copies, underscore
+	return strings.Join(types, ", "), copiesType, underscoreArg
 }
 
 func (f CreateFunction) argTypes() []string {
