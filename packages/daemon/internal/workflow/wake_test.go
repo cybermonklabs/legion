@@ -1473,3 +1473,28 @@ func TestAWakeOfARootsArchitectWhoseStartIsQueuedAtTheTreesRunTakesNothing(t *te
 		})
 	}
 }
+
+func TestProjectRoleWakeRecordsSuspendedControllerWithoutStartingRole(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	rig.engine.cfg.ActorWakes = true
+	project := wakeProjectToken(t)
+	token := claim.ControllerToken(project)
+	ctx := t.Context()
+	if _, err := rig.pool.Exec(ctx, `INSERT INTO claims(token,project,tree,issue,role,generation,session,state)
+		VALUES($1,$2,'','','controller',1,'controller-session','idle')`, string(token), project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.pool.Exec(ctx, `INSERT INTO actor_owner_records(project,owner_kind,owner_key,atespace,actor_name,actor_uid,intended_state,
+		transition_id,phase,recovery_generation,launcher_generation) VALUES($1,'controller',$1,'legion-test','controller-test','uid-test','suspended','suspend-1','suspended',1,1)`, project); err != nil {
+		t.Fatal(err)
+	}
+	rig.apply("controller-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Kept: true, Report: "controller-wake"})
+	var owed bool
+	if err := rig.pool.QueryRow(ctx, `SELECT owed_wake FROM actor_owner_records WHERE project=$1 AND owner_kind='controller' AND owner_key=$1`, project).Scan(&owed); err != nil || !owed {
+		t.Fatalf("controller wake did not commit its owner debt: %t, %v", owed, err)
+	}
+	if got := wakeStarts(t, rig.pool); len(got) != 0 {
+		t.Fatalf("actor controller wake queued a legacy role start: %+v", got)
+	}
+}

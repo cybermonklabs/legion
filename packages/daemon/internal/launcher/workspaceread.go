@@ -62,7 +62,18 @@ func (m *manager) readWorkspace(ctx context.Context, writer *shimwire.Writer, re
 
 func (m *manager) workspaceWork(ctx context.Context, request shimwire.WorkspaceWork) (head string, changed bool, work []string, err error) {
 	if m.cfg.Actor {
-		return "", false, nil, errors.New("workspace-work not yet available in actor mode")
+		if !request.Controller || m.role != "controller" {
+			return "", false, nil, errors.New("this actor launcher cannot read that workspace")
+		}
+		m.mu.Lock()
+		running := m.child != nil
+		m.mu.Unlock()
+		if running {
+			return "", false, nil, errors.New("controller workspace requires its role to be stopped")
+		}
+	}
+	if request.Controller && !m.cfg.Actor {
+		return "", false, nil, errors.New("controller workspace request requires an actor")
 	}
 	dir := m.cfg.Workspace
 	if dir == "" {

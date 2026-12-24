@@ -49,6 +49,18 @@ func (c *suspendClient) ResumeActor(ctx context.Context, req *ateapi.ResumeActor
 	return c.fake.ResumeActor(ctx, req)
 }
 
+func (c *suspendClient) DeleteActor(ctx context.Context, req *ateapi.DeleteActorRequest, _ ...grpc.CallOption) (*ateapi.Actor, error) {
+	return c.fake.DeleteActor(ctx, req)
+}
+
+func (c *suspendClient) RevertActor(ctx context.Context, req *ateapi.RevertActorRequest, _ ...grpc.CallOption) (*ateapi.RevertActorResponse, error) {
+	return c.fake.RevertActor(ctx, req)
+}
+
+func (c *suspendClient) CreateActor(ctx context.Context,req *ateapi.CreateActorRequest,_ ...grpc.CallOption)(*ateapi.Actor,error){
+	return c.fake.CreateActor(ctx,req)
+}
+
 type suspendRig struct {
 	t             *testing.T
 	ctx           context.Context
@@ -177,6 +189,8 @@ func serveSuspendLauncher(peer net.Conn, frames chan<- string, background, parkA
 			response = shimwire.LauncherTransitionResult{TransitionID: f.TransitionID, Command: frame.FrameType()}
 		case shimwire.LauncherThaw:
 			response = shimwire.LauncherTransitionResult{TransitionID: f.TransitionID, Command: frame.FrameType()}
+		case shimwire.WorkspaceWork:
+			response = shimwire.WorkspaceWorkResult{ID: f.ID, OK: true, AllHeads: f.AllHeads, Head: strings.Repeat("c", 40), Count: 1}
 		default:
 			return errors.New("unexpected launcher frame: " + frame.FrameType())
 		}

@@ -4,6 +4,7 @@ go_library(
     name = "store",
     srcs = [
         "actor_bootstrap.go",
+        "actor_controller_rescue.go",
         "actor_launcher_proofs.go",
         "actor_owner.go",
         "actor_role_binding.go",

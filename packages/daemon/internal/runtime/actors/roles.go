@@ -170,6 +170,9 @@ func (r *Runtime) Release(ctx context.Context, known runtime.Known) error {
 	if known.Locator == nil {
 		return nil
 	}
+	if known.Claim == claim.ControllerToken(r.project) && known.Locator.Actor != nil {
+		return r.ReleaseController(ctx, known.Claim, known.Locator.Actor.UID, known.Locator.Actor.RoleGeneration)
+	}
 	return r.Suspend(ctx, *known.Locator)
 }
 

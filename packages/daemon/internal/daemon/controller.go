@@ -41,6 +41,12 @@ type controllerKeeper struct {
 	confirm                func(ctx context.Context, c supervise.Claim) error
 	launchProfile          func(ctx context.Context, token claim.Token, generation uint64) (string, error)
 	sameProfile            uint64
+	actor                  controllerActor
+}
+
+type controllerActor interface {
+	ControllerLifecycleHeld(context.Context) (bool, error)
+	SuspendQuietController(context.Context, supervise.Claim, time.Time) error
 }
 
 func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst, turnBound time.Duration, log *slog.Logger) *controllerKeeper {
@@ -49,6 +55,7 @@ func newControllerKeeper(ctx context.Context, sup *supervisor, project string, r
 }
 
 func (k *controllerKeeper) recordLaunchesIn(rt runtime.Runtime, st *store.Store) {
+	k.actor, _ = rt.(controllerActor)
 	if confirmer, ok := rt.(runtime.LaunchConfirmer); ok {
 		k.confirm = func(ctx context.Context, c supervise.Claim) error {
 			if c.Locator == nil {
@@ -91,6 +98,11 @@ func (k *controllerKeeper) keep() error {
 	}
 	ctx := pg.Worker(k.ctx, pg.ClassSupervise)
 	token := k.token()
+	if k.actor != nil {
+		if held, err := k.actor.ControllerLifecycleHeld(ctx); err != nil || held {
+			return err
+		}
+	}
 	m, release, created, err := k.supervisor.Create(ctx, supervise.Claim{
 		Token: token, Project: k.project, Role: claim.RoleController, State: supervise.StateQueued,
 	}, "")
@@ -133,7 +145,13 @@ func (k *controllerKeeper) keep() error {
 		request = supervise.RequestRetry{Claim: token}
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		k.retryAt, k.backoff = time.Time{}, 0
-		return k.mind(ctx, m)
+		if err := k.mind(ctx, m); err != nil {
+			return err
+		}
+		if k.actor != nil {
+			return k.actor.SuspendQuietController(ctx, m.Claim(), k.now())
+		}
+		return nil
 	default:
 		return nil
 	}

@@ -53,15 +53,16 @@ type Options struct {
 }
 
 type Runtime struct {
-	client            ateapi.ControlClient
-	store             *store.Store
-	log               *slog.Logger
-	project, atespace string
-	opts              Options
-	launchers         launcherRegistry
-	afterActorSuspend func(context.Context, store.ActorOwnerRecord) error
-	restartActorRoles func(context.Context, store.ActorOwnerRecord) error
-	bootstrap         *ActorBootstrap
+	client                 ateapi.ControlClient
+	store                  *store.Store
+	log                    *slog.Logger
+	project, atespace      string
+	opts                   Options
+	launchers              launcherRegistry
+	afterActorSuspend      func(context.Context, store.ActorOwnerRecord) error
+	restartActorRoles      func(context.Context, store.ActorOwnerRecord) error
+	bootstrap              *ActorBootstrap
+	controllerStopEvidence func(context.Context, Execution) (StopConfirmation, error)
 
 	mu       sync.Mutex
 	turns    map[store.ActorOwnerKey]*actorTurn
@@ -143,7 +144,10 @@ func (r *Runtime) issueKey(issue string) store.ActorOwnerKey {
 
 func (r *Runtime) resolveOwnerKey(token claim.Token) (store.ActorOwnerKey, error) {
 	if token.IsController() {
-		return store.ActorOwnerKey{Project: r.project, Kind: "controller", Key: r.project}, nil
+		if token != claim.ControllerToken(r.project) {
+			return store.ActorOwnerKey{}, errors.New("controller claim belongs to another project")
+		}
+		return r.ControllerKey(), nil
 	}
 	issue, _, ok := token.Cut()
 	if !ok {
@@ -329,6 +333,10 @@ func (r *Runtime) ReconcileOnce(ctx context.Context) error {
 func (r *Runtime) reconcileHeld(ctx context.Context, row store.ActorOwnerRecord) error {
 	if row.Phase == phaseDelete {
 		return r.finishDelete(ctx, row)
+	}
+	if row.Key == r.ControllerKey() {
+		_, err := r.reconcileHeldController(ctx, row)
+		return err
 	}
 	if row.ActorUID != "" {
 		actor, err := r.GetActor(ctx, row)

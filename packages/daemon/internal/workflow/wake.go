@@ -208,6 +208,16 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
 	}
+	if e.cfg.ActorWakes && named.Role == claim.RoleController {
+		project, err := claim.ProjectToken(e.cfg.Project)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if named.Token == claim.ControllerToken(project) {
+			_, err = store.RecordActorWake(ctx, tx, store.ActorOwnerKey{Project: project, Kind: "controller", Key: project})
+			return intake.Result{}, err
+		}
+	}
 	if owed, err := e.recordActorIssueWake(ctx, tx, named.Issue); err != nil || owed {
 		return intake.Result{}, err
 	}

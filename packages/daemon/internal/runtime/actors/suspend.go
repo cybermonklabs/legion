@@ -37,6 +37,7 @@ var ErrSuspendHeld = errors.New("actor suspend held")
 type SuspendOptions struct {
 	Maintenance  bool
 	AfterSuspend func(context.Context) error
+	beforeArm    func(context.Context, pgx.Tx, *store.ActorOwnerRecord) error
 	// QueueID confines an outbox retry to the transition armed by its own row.
 	QueueID string
 	// ActivationUID names the running worker that requested a drain save.
@@ -113,9 +114,14 @@ func (r *Runtime) SuspendPlace(ctx context.Context, key store.ActorOwnerKey, opt
 		if opts.QueueID != "" {
 			id = opts.QueueID
 		}
-		armed, err := r.changeSuspend(ctx, rec, func(next *store.ActorOwnerRecord) error {
+		armed, err := r.changeSuspend(ctx, rec, func(ctx context.Context, tx pgx.Tx, next *store.ActorOwnerRecord) error {
 			if (next.OwedWake && !opts.Maintenance) || (next.MaintenanceOperation != nil) != opts.Maintenance {
 				return fmt.Errorf("%w: actor has an owed wake or a different maintenance hold", ErrSuspendHeld)
+			}
+			if opts.beforeArm != nil {
+				if err := opts.beforeArm(ctx, tx, next); err != nil {
+					return err
+				}
 			}
 			next.TransitionID, next.Phase = id, suspendAdmission
 			return nil
@@ -197,7 +203,7 @@ func (r *Runtime) ReconcileSuspend(ctx context.Context, key store.ActorOwnerKey)
 
 // changeSuspend compares the transition, not the wake bit: that bit belongs to
 // the same row and may have changed since the last launcher or Substrate call.
-func (r *Runtime) changeSuspend(ctx context.Context, prior store.ActorOwnerRecord, change func(*store.ActorOwnerRecord) error) (next store.ActorOwnerRecord, err error) {
+func (r *Runtime) changeSuspend(ctx context.Context, prior store.ActorOwnerRecord, change func(context.Context, pgx.Tx, *store.ActorOwnerRecord) error) (next store.ActorOwnerRecord, err error) {
 	err = r.UpdateActorOwner(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		current, err := store.LockActorOwner(ctx, tx, prior.Key)
 		if err != nil {
@@ -207,7 +213,7 @@ func (r *Runtime) changeSuspend(ctx context.Context, prior store.ActorOwnerRecor
 			return store.ErrActorOwnerChanged
 		}
 		next = current
-		if err := change(&next); err != nil {
+		if err := change(ctx, tx, &next); err != nil {
 			return err
 		}
 		return store.UpdateActorOwner(ctx, tx, current, next)
@@ -216,7 +222,7 @@ func (r *Runtime) changeSuspend(ctx context.Context, prior store.ActorOwnerRecor
 }
 
 func (r *Runtime) finishSuspend(ctx context.Context, rec store.ActorOwnerRecord) error {
-	_, err := r.changeSuspend(ctx, rec, func(next *store.ActorOwnerRecord) error {
+	_, err := r.changeSuspend(ctx, rec, func(_ context.Context, _ pgx.Tx, next *store.ActorOwnerRecord) error {
 		if next.Phase == resumeCold && next.MaintenanceOperation != nil {
 			return fmt.Errorf("actor %s is held for maintenance", rec.Key.Key)
 		}
@@ -304,7 +310,7 @@ func observeSuspend(state *ateapi.ActorStatus) suspendObservation {
 
 func (r *Runtime) advanceSuspend(ctx context.Context, rec store.ActorOwnerRecord, after func(context.Context) error) error {
 	setPhase := func(phase string) (err error) {
-		rec, err = r.changeSuspend(ctx, rec, func(next *store.ActorOwnerRecord) error {
+		rec, err = r.changeSuspend(ctx, rec, func(_ context.Context, _ pgx.Tx, next *store.ActorOwnerRecord) error {
 			// This transaction is the last wake check before the freeze or RPC.
 			if (phase == suspendFreeze || phase == suspendCall) && next.OwedWake && next.MaintenanceOperation == nil {
 				if next.Phase == suspendFreeze {

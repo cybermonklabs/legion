@@ -1201,9 +1201,10 @@ type Shutdown struct{}
 // answers WorkspaceWorkResult on its own connection with the same count (internal/launcher's
 // readWorkspace, workspace.ReadWork).
 type WorkspaceWork struct {
-	ID        string `json:"id"`
-	Issue     string `json:"issue"`
-	TimeoutMs int    `json:"timeoutMs"`
+	ID         string `json:"id"`
+	Issue      string `json:"issue"`
+	Controller bool   `json:"controller,omitempty"`
+	TimeoutMs  int    `json:"timeoutMs"`
 	// AllHeads asks for the read of a disk a project's pause holds unused (workspace.ReadAllWork,
 	// which says what it counts) in place of the ordinary one. Only a pod's launcher makes this
 	// read, and its result affirms it (WorkspaceWorkResult.AllHeads).
@@ -1654,7 +1655,9 @@ func (f WorkspaceWork) Validate() error {
 	switch {
 	case f.ID == "":
 		return fmt.Errorf("%w: workspace-work carries no id", ErrMalformedFrame)
-	case !claim.IsIssueKey(f.Issue):
+	case f.Controller && (f.Issue != "" || !f.AllHeads || len(f.MergedHeads) != 0):
+		return fmt.Errorf("%w: controller work read requires all heads and no issue or merged heads", ErrMalformedFrame)
+	case !f.Controller && !claim.IsIssueKey(f.Issue):
 		return fmt.Errorf("%w: workspace-work issue %q is not an issue key", ErrMalformedFrame, f.Issue)
 	case f.TimeoutMs <= 0:
 		return fmt.Errorf("%w: workspace-work timeoutMs is %d", ErrMalformedFrame, f.TimeoutMs)
