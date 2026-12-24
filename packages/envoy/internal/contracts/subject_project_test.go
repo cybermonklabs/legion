@@ -92,22 +92,46 @@ func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
 		t.Fatalf("read the shared cases: %v", err)
 	}
 	for section, count := range map[string][2]int{
-		"builders":       {len(fixture.Builders), 7},
-		"issueProject":   {len(fixture.IssueProject), 8},
-		"roleProject":    {len(fixture.RoleProject), 10},
-		"subjectProject": {len(fixture.SubjectProject), 85},
-		"perSessionForm": {len(fixture.PerSessionForm), 43},
-		"canonicalTopic": {len(fixture.CanonicalTopic), 23},
-		"legacyTwin":     {len(fixture.LegacyTwin), 20},
-		"canonicalRole":  {len(fixture.CanonicalRole), 8},
-		"topicForms":     {len(fixture.TopicForms), 7},
-		"roleClaimKey":   {len(fixture.RoleClaimKey), 9},
-		"issueEventKey":  {len(fixture.IssueEventKey), 13},
-		"claimProject":   {len(fixture.ClaimProject), 12},
+		"builders":            {len(fixture.Builders), 7},
+		"issueProject":        {len(fixture.IssueProject), 8},
+		"roleProject":         {len(fixture.RoleProject), 10},
+		"subjectProject":      {len(fixture.SubjectProject), 85},
+		"perSessionForm":      {len(fixture.PerSessionForm), 43},
+		"perSessionFormBound": {len(fixture.PerSessionFormBound), 4},
+		"canonicalTopic":      {len(fixture.CanonicalTopic), 23},
+		"legacyTwin":          {len(fixture.LegacyTwin), 20},
+		"canonicalRole":       {len(fixture.CanonicalRole), 8},
+		"topicForms":          {len(fixture.TopicForms), 7},
+		"roleClaimKey":        {len(fixture.RoleClaimKey), 9},
+		"issueEventKey":       {len(fixture.IssueEventKey), 13},
+		"claimProject":        {len(fixture.ClaimProject), 12},
 	} {
 		if count[0] < count[1] {
 			t.Fatalf("the shared cases' %s section holds %d rows, want at least %d", section, count[0], count[1])
 		}
+	}
+	forms := map[string]bool{}
+	for _, row := range fixture.PerSessionForm {
+		switch {
+		case row.Kind != "":
+			forms["of the "+string(row.Kind)+" form"] = true
+		case row.Prefix:
+			forms["under a form's prefix that names no session"] = true
+		default:
+			forms["outside every form's prefix"] = true
+		}
+	}
+	for _, want := range []string{"of the dispatch form", "of the merge_state form", "of the broker_wake form", "of the notice form", "under a form's prefix that names no session", "outside every form's prefix"} {
+		if !forms[want] {
+			t.Fatalf("the shared cases' perSessionForm section holds no row %s", want)
+		}
+	}
+	names := map[bool]bool{}
+	for _, row := range fixture.PerSessionFormBound {
+		names[row.Kind != ""] = true
+	}
+	if !names[true] || !names[false] {
+		t.Fatalf("the shared cases' perSessionFormBound section holds a row that names a session: %t, one that names none: %t; want both", names[true], names[false])
 	}
 	return fixture
 }

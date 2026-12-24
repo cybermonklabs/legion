@@ -341,13 +341,20 @@ func TestEachPerSessionSubjectParserAnswersTheSharedParserVectors(t *testing.T) 
 	}
 	readVectors(t, "subjects", &vectors)
 	atLeast(t, "parser rows", len(vectors.Parsers), 48)
+	atLeast(t, "merge-state bound rows", len(vectors.MergeStateBound), 4)
 	parsers := map[string]func(string) ([]string, bool){
 		"parseBrokerWakeSubject":    brokerWake,
 		"parseNoticeSubject":        notice,
 		"parseMergeStateSubject":    mergeState,
 		"parseDispatchAgentSubject": dispatchAgent,
 	}
+	accepted, refused := map[string]bool{}, map[string]bool{}
 	for _, row := range vectors.Parsers {
+		if row.Want != nil {
+			accepted[row.Fn] = true
+		} else {
+			refused[row.Fn] = true
+		}
 		parse, ok := parsers[row.Fn]
 		if !ok {
 			t.Errorf("the shared vectors name a parser, %s, with no Go twin", row.Fn)
@@ -358,7 +365,14 @@ func TestEachPerSessionSubjectParserAnswersTheSharedParserVectors(t *testing.T) 
 			t.Errorf("%s(%q) = %q, %t; want %q, %t", row.Fn, row.Subject, got, ok, row.Want, row.Want != nil)
 		}
 	}
+	for _, fn := range slices.Sorted(maps.Keys(parsers)) {
+		if !accepted[fn] || !refused[fn] {
+			t.Errorf("the shared parser rows of %s hold an accepted row: %t, a refused row: %t; want both", fn, accepted[fn], refused[fn])
+		}
+	}
+	valid := map[bool]bool{}
 	for _, row := range vectors.MergeStateBound {
+		valid[row.Valid] = true
 		repo := strings.Repeat(row.Fill, row.Repeat)
 		subject := "notifications.github._._.merge_state.ses_a.acme." + repo + ".7"
 		if len(subject) != row.Bytes {
@@ -372,6 +386,9 @@ func TestEachPerSessionSubjectParserAnswersTheSharedParserVectors(t *testing.T) 
 		if ok != row.Valid || (ok && !slices.Equal(got, []string{"acme", repo, "7", "ses_a"})) {
 			t.Errorf("ParseMergeStateSubject at %d bytes = %t; want %t with the builder's tokens", row.Bytes, ok, row.Valid)
 		}
+	}
+	if !valid[true] || !valid[false] {
+		t.Errorf("the shared merge_state_bound rows hold a valid row: %t, an invalid row: %t; want both", valid[true], valid[false])
 	}
 }
 

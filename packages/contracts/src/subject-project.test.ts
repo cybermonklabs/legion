@@ -64,6 +64,25 @@ test("each family's message name is read for its project", () => {
 });
 
 test("a per-session form names its session only when it is well formed", () => {
+  const forms = fixture.perSessionForm.map(
+    (row) =>
+      row.kind ??
+      (row.prefix ? "under a form's prefix that names no session" : "outside every form's prefix")
+  );
+  expect([...new Set(forms)]).toEqual(
+    expect.arrayContaining([
+      "dispatch",
+      "merge_state",
+      "broker_wake",
+      "notice",
+      "under a form's prefix that names no session",
+      "outside every form's prefix",
+    ])
+  );
+  expect({
+    named: fixture.perSessionFormBound.some((row) => row.kind !== undefined),
+    unnamed: fixture.perSessionFormBound.some((row) => row.kind === undefined),
+  }).toEqual({ named: true, unnamed: true });
   for (const row of fixture.perSessionForm) {
     expect({ subject: row.subject, prefix: underPerSessionFormPrefix(row.subject) }).toEqual({
       subject: row.subject,

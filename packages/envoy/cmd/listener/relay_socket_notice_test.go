@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -200,4 +202,103 @@ func TestARelaySocketJudgesAClaimedNoticeByTheMessageTheStreamHolds(t *testing.T
 			t.Fatalf("the verified notice logged %v, want one line naming the 2 notices held:\n%s", lines, logs.String())
 		}
 	})
+}
+
+func TestTheFrameAfterALaneRefusedNoticeCarriesTheJoinedGapReason(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	owner, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("connect bus: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	addStreamSubject(t, owner.JS(), native.NoticePrefix+">")
+	streamID, err := owner.StreamID(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	rig := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck})
+	rig.sockets.laneRefused = newLaneRefusedCounter(metrics.New())
+	publisher := testnats.Connect(t, url)
+	type gapMark struct {
+		gap    bool
+		reason bus.RelayGapReason
+	}
+	none, retention, withheld := gapMark{}, gapMark{true, bus.RelayGapRetention}, gapMark{true, bus.RelayGapRepositoryWithheld}
+	for i, row := range []struct {
+		name    string
+		refused []gapMark
+		own     gapMark
+		gap     []string
+		reason  []string
+	}{
+		{"a refused notice that marks no gap leaves none", []gapMark{none}, none, nil, nil},
+		{"a withheld-repository gap alone names its reason", []gapMark{withheld}, none, []string{"true"}, []string{"repository_withheld"}},
+		{"a retention gap left to the frame wins over the frame's own withheld-repository mark", []gapMark{retention}, withheld, []string{"true"}, nil},
+		{"the frame's own retention gap wins over a withheld-repository gap left to it", []gapMark{withheld}, retention, []string{"true"}, nil},
+		{"the frame's own withheld-repository mark joined with one left to it names the reason once", []gapMark{withheld}, withheld, []string{"true"}, []string{"repository_withheld"}},
+		{"an earlier refused notice's retention gap wins over a later one's withheld-repository gap", []gapMark{retention, withheld}, none, []string{"true"}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			session := "ses_socket_gap_reason_" + strconv.Itoa(i)
+			agent := contracts.LegacyAgentSubject(session)
+			lane, err := native.NoticeSubject(relaySocketProject, session)
+			if err != nil {
+				t.Fatalf("name the notice lane of %s: %v", session, err)
+			}
+			client, _ := rig.open(t, session)
+			client.subscribeOwn(session)
+			reply := relayFrameReceipt(session)
+			answers := make(chan *natsgo.Msg, len(row.refused))
+			if _, err := publisher.ChanSubscribe(reply, answers); err != nil {
+				t.Fatalf("watch the frames' receipts: %v", err)
+			}
+			if err := publisher.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatalf("flush the receipts' watch: %v", err)
+			}
+			for _, mark := range row.refused {
+				data := marshalListenerEnvelope(t, listenerTestEnvelope(agent, "socket-gap-lane-"+id.New()))
+				ack, err := owner.JS().Publish(lane, data)
+				if err != nil {
+					t.Fatalf("store a message with no writer's id on %s: %v", lane, err)
+				}
+				notice, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: ack.Sequence, Subject: agent, Data: data}, streamID, 1<<20+1, 1<<20, 1<<20, relayNoticeTestIssuedAt)
+				if err != nil {
+					t.Fatalf("build the notice of the message at %d: %v", ack.Sequence, err)
+				}
+				header := bus.RelayFrameHeader(agent, ack.Sequence, streamID, 1, time.Now(), mark.gap, mark.reason)
+				if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: notice}); err != nil {
+					t.Fatalf("publish the notice of the message at %d: %v", ack.Sequence, err)
+				}
+				select {
+				case answer := <-answers:
+					if string(answer.Data) != bus.RelayReplyDone || answer.Header.Get(relayHeaderAnswerReason) != bus.LaneRefusedMessageID {
+						t.Fatalf("the socket answered the notice of the message at %d %q with reason %q, want done with %s", ack.Sequence, answer.Data, answer.Header.Get(relayHeaderAnswerReason), bus.LaneRefusedMessageID)
+					}
+				case frame := <-client.frames:
+					t.Fatalf("the socket delivered the notice of a lane message the lanes' rule refuses: %s", frame.raw)
+				case <-time.After(listenerWaitBound(t)):
+					t.Fatalf("the socket neither refused the notice of the message at %d nor delivered a frame", ack.Sequence)
+				}
+			}
+			item := listenerTestEnvelope(agent, "socket-gap-next-"+id.New())
+			data := marshalListenerEnvelope(t, item)
+			ack, err := owner.JS().Publish(agent, data)
+			if err != nil {
+				t.Fatalf("store a message on %s: %v", agent, err)
+			}
+			header := bus.RelayFrameHeader(agent, ack.Sequence, streamID, 1, time.Now(), row.own.gap, row.own.reason)
+			if err := publisher.PublishMsg(&natsgo.Msg{Subject: bus.DeliverSubject(session), Reply: reply, Header: header, Data: data}); err != nil {
+				t.Fatalf("publish the frame of the message at %d: %v", ack.Sequence, err)
+			}
+			frame := nextMsgFrame(t, client)
+			if got := envelopeOf(t, frame); got.EventID != item.EventID {
+				t.Fatalf("the host's frame carries %s, want %s", got.EventID, item.EventID)
+			}
+			headers := natsgo.Header(frame.Headers)
+			if gap, reason := headers.Values(bus.RelayHeaderGap), headers.Values(bus.RelayHeaderGapReason); !slices.Equal(gap, row.gap) || !slices.Equal(reason, row.reason) {
+				t.Errorf("the host's frame carries %s %q and %s %q, want %q and %q", bus.RelayHeaderGap, gap, bus.RelayHeaderGapReason, reason, row.gap, row.reason)
+			}
+		})
+	}
 }

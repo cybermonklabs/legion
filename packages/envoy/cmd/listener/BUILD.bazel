@@ -659,6 +659,7 @@ go_test(
         "known_session_handoff_test.go",
         "known_session_hook_test.go",
         "known_session_test.go",
+        "lane_redelivery_test.go",
         "lane_rule_test.go",
         "lastseqfault_kept_cursor_test.go",
         "lastseqfault_rig_test.go",

@@ -175,6 +175,7 @@ test("the shared vectors hold every section", () => {
   expect(subjects.refused.length).toBeGreaterThanOrEqual(81);
   expect(subjects.parsers.length).toBeGreaterThanOrEqual(48);
   expect(subjects.sessionIds.length).toBeGreaterThanOrEqual(29);
+  expect(subjects.merge_state_bound.length).toBeGreaterThanOrEqual(4);
   expect(subjects.session_id_bound.native.length).toBeGreaterThanOrEqual(20);
   expect(subjects.wakes.length).toBeGreaterThanOrEqual(7);
   expect(agentInput.build.length).toBeGreaterThanOrEqual(10);
@@ -719,6 +720,14 @@ test("a project's wake goes through legionProjectToken, and a private one keeps 
 test("parseMergeStateSubject reads back mergeStateSubject's tokens and refuses every other subject", () => {
   const rows = subjects.parsers.filter((row) => row.fn === "parseMergeStateSubject");
   expect(rows.length).toBeGreaterThanOrEqual(17);
+  expect({
+    accepted: rows.some((row) => row.want !== null),
+    refused: rows.some((row) => row.want === null),
+  }).toEqual({ accepted: true, refused: true });
+  expect({
+    valid: subjects.merge_state_bound.some((row) => row.valid),
+    invalid: subjects.merge_state_bound.some((row) => !row.valid),
+  }).toEqual({ valid: true, invalid: true });
   for (const { subject, want } of rows) {
     const [owner, repo, pullRequest, sid] = want ?? [];
     expect({ subject, got: parseMergeStateSubject(subject) }).toEqual({
