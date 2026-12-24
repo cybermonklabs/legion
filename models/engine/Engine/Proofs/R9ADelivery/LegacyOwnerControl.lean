@@ -798,20 +798,57 @@ private structure BoundaryFacts (n : Nat) (p : Part) (event : RuleRunner.Event)
   dispatchRecorded : ∀ e, p = .dispatch → timedEvent event = some e → DispatchCommand e →
     entryFor p event = some (.dispatch e)
 
+private abbrev PrefixBoundary (n : Nat) :=
+  BoundaryFacts n (prefixOwner n) (prefixEvent n) (prefixSenderEvent n)
+
+private theorem bootBoundary (n : Nat) (bound : n < 8) : PrefixBoundary n := by
+  rcases n with _ | _ | _ | _ | _ | _ | _ | _ | n
+  all_goals first | omega | constructor
+  all_goals simp [prefixOwner, prefixEvent, prefixSenderEvent, lateReverseTapeOwner, lateReverseTapeEvent,
+    R9.dutyDepartureEvent, R9.dutyDepartureOwner, RuleRunner.grantLaunchEvent, RuleRunner.grantLaunchOwner,
+    entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet,
+    RuleRunner.EligibilityVerdict.event, DispatchCommand, NativeDuties.Event.timedEvent]
+  all_goals intro i native equal; cases equal; cases native
+
+private theorem askBoundary (n : Nat) (afterBoot : 8 ≤ n) (bound : n < 17) : PrefixBoundary n := by
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le afterBoot
+  rcases offset with _ | _ | _ | _ | _ | _ | _ | _ | _ | offset
+  all_goals first | omega | constructor
+  all_goals simp [prefixOwner, prefixEvent, prefixSenderEvent, lateReverseTapeOwner, lateReverseTapeEvent,
+    R9.dutyDepartureEvent, R9.dutyDepartureOwner, entryFor, nativeInputAt, Input.isNativeIntake,
+    timedEvent, RuleRunner.Event.capturedFleet, DispatchCommand, NativeDuties.Event.timedEvent]
+  all_goals intro i native equal; cases equal; cases native
+
+private theorem nativeFenceBoundary (n : Nat) (afterAsks : 17 ≤ n) (bound : n < 26) : PrefixBoundary n := by
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le afterAsks
+  rcases offset with _ | _ | _ | _ | _ | _ | _ | _ | _ | offset
+  all_goals first | omega | constructor
+  all_goals simp [prefixOwner, prefixEvent, prefixSenderEvent, lateReverseTapeOwner, lateReverseTapeEvent,
+    entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet,
+    DispatchCommand, NativeDuties.Event.timedEvent]
+  all_goals intro i native equal; cases equal; cases native
+
+private theorem reverseBoundary (n : Nat) (afterNativeFence : 26 ≤ n) (bound : n < 34) : PrefixBoundary n := by
+  obtain ⟨offset, rfl⟩ := Nat.exists_eq_add_of_le afterNativeFence
+  rcases offset with _ | _ | _ | _ | _ | _ | _ | _ | offset
+  all_goals first | omega | constructor
+  all_goals simp [prefixOwner, prefixEvent, prefixSenderEvent, lateReverseTapeOwner, lateReverseTapeEvent,
+    entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet,
+    DispatchCommand, NativeDuties.Event.timedEvent]
+  all_goals intro i native equal; cases equal; cases native
+
 private theorem tapeBoundary (merge : OpaqueMerge.State) (n : Nat) :
     BoundaryFacts n ((lateReverseRun merge).owner n) ((lateReverseRun merge).event n) ((lateReverseRun merge).senderEvent n) := by
   by_cases early : n < 34
   · obtain ⟨owner, label, tag⟩ := (joinedBefore merge).2 n early
     rw [owner, label, tag]
-    change BoundaryFacts n (prefixOwner n) (prefixEvent n) (prefixSenderEvent n)
-    rcases n with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ |
-      _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | n
-    all_goals first | omega | constructor
-    all_goals simp [prefixOwner, prefixEvent, prefixSenderEvent, lateReverseTapeOwner, lateReverseTapeEvent,
-      R9.dutyDepartureEvent, R9.dutyDepartureOwner, RuleRunner.grantLaunchEvent, RuleRunner.grantLaunchOwner,
-      entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet,
-      RuleRunner.EligibilityVerdict.event, DispatchCommand, NativeDuties.Event.timedEvent]
-    all_goals intro i native equal; cases equal; cases native
+    by_cases boot : n < 8
+    · exact bootBoundary n boot
+    by_cases asks : n < 17
+    · exact askBoundary n (by omega) asks
+    by_cases native : n < 26
+    · exact nativeFenceBoundary n (by omega) native
+    exact reverseBoundary n (by omega) early
   · obtain ⟨_, owner, label, tag⟩ := joinedAfter merge n (by omega)
     rw [owner, label, tag]
     constructor <;> simp [entryFor, nativeInputAt, Input.isNativeIntake, timedEvent, RuleRunner.Event.capturedFleet, DispatchCommand]
@@ -1025,7 +1062,7 @@ theorem lateReverseRefutesOldLiveDelivery (merge : OpaqueMerge.State) :
 
 theorem oldLiveDeliveryNotCertified : ¬ CertifiedOriginal Temporal LiveDelivery := by
   intro certified
-  let merge : OpaqueMerge.State := {}
+  let merge := OpaqueMerge.initial ⟨⟨0⟩, ⟨0⟩⟩ ⟨⟨0⟩, []⟩
   exact lateReverseRefutesOldLiveDelivery merge (certified (lateReverseRun merge) (lateReverseInputs merge)
     (lateReverseRunBoots merge) (lateReverseRunCausal merge) (lateReverseRunTemporal merge))
 
@@ -1093,7 +1130,7 @@ private theorem reverseOwnerKeepsWorkNine (merge : OpaqueMerge.State) :
   intro k afterEntry beforeAbort
   have cuts : k = 28 ∨ k = 29 ∨ k = 30 ∨ k = 31 := by omega
   rcases cuts with rfl | rfl | rfl | rfl <;>
-    exact ⟨List.mem_cons_self .., ⟨_, rfl, rfl, Or.inl rfl⟩, by intro wrong; cases wrong, rfl⟩
+    exact ⟨List.mem_cons_self .., ⟨_, rfl, rfl, Or.inl rfl⟩, (by intro wrong; cases wrong), rfl⟩
 
 /-- Birth and switch certificates for the same duty used by the old-statement control. -/
 theorem lateReverseLegacyOwnershipEvidence (merge : OpaqueMerge.State) :
