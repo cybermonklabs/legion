@@ -113,7 +113,11 @@ print(env["INPUT"]); print(env["OUTPUT"]); print(env["CONFIG_GENERATION"])' "$fi
   *) exit 1 ;;
 esac
 BASH
-chmod +x "$scratch/bin/gcloud" "$scratch/bin/kubectl"
+cat >"$scratch/bin/bazel" <<'BASH'
+#!/usr/bin/env bash
+case " $* " in *' query '*) ;; *) exit 2 ;; esac
+BASH
+chmod +x "$scratch/bin/gcloud" "$scratch/bin/kubectl" "$scratch/bin/bazel"
 export FAKE_GCS="$scratch/gcs"
 export PATH="$scratch/bin:$PATH"
 echo 0 >"$FAKE_GCS/counter"
@@ -127,9 +131,21 @@ mkdir -p "$repo/scripts/e2e/lib" "$repo/.github/scripts/ci-targets" "$repo/.gith
   "$repo/bazel/postgres" "$repo/packages/envoy/scripts" "$repo/mod"
 cp "$e2e/daemon-go-job.sh" "$e2e/daemon-go-job.yaml" "$repo/scripts/e2e/"
 for tool in daemon-go-job-checkout.sh daemon-go-job-run.sh daemon-go-job-shared.sh daemon-go-job-auth.go daemon-go-nats-image.py report-port.sh \
-  daemon-go-job-fixtures.py daemon_go_job_test_selection.py daemon-go-job-envoy.py; do
+  daemon-go-job-fixtures.py daemon_go_job_test_selection.py daemon-go-job-envoy.py daemon-go-events.jq; do
   : >"$repo/scripts/e2e/lib/$tool"
 done
+cat >"$repo/scripts/e2e/lib/daemon-go-job-bazel.py" <<'PY'
+import json, sys
+mode, root, steps = sys.argv[1:4]
+if mode == "query":
+    with open(sys.argv[4], "w") as resolved:
+        resolved.write(open(steps).read())
+    print("//bazel/postgres:server_pg_stat")
+else:
+    ordinary = sys.argv[5].split()[2::2]
+    print(json.dumps({"steps": json.load(open(steps)), "postgres_settings": ordinary,
+                      "postgres_pg_stat_settings": ordinary + ["shared_preload_libraries=pg_stat_statements"]}))
+PY
 : >"$repo/.github/scripts/go_name_lists.py"
 : >"$repo/.github/scripts/go_build_tags.py"
 : >"$repo/.github/scripts/ci-targets/targets.py"
