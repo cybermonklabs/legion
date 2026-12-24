@@ -303,7 +303,7 @@ func (s *server) goingBodies(requestID string) func(context.Context, []going.Hit
 		if err != nil {
 			return nil, err
 		}
-		if err := s.recordGoingPosts(ctx, requestID, hits, texts); err != nil {
+		if err := s.recordGoingSources(ctx, requestID, hits, texts); err != nil {
 			return nil, err
 		}
 		return texts, nil

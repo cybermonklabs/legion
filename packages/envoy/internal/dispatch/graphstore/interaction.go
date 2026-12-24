@@ -262,7 +262,7 @@ func RunNextSequenceSQL(run string) string {
 
 // RunWithdrawnSQL is true of the run whose uuid is the SQL expression run once a comment or an
 // issue message whose text it gave its model no longer stands: a going_request_posts row of the
-// run (api's recordGoingPosts) that no comments or messages row answers with deleted_at unset,
+// run (api's recordGoingSources) that no comments or messages row answers with deleted_at unset,
 // which is a deleted post and a post whose row is gone alike. It is the one test of a withdrawn
 // run (api's goingWithdrawal): the stream reads it on every poll (api's goingRunStateOf), and the
 // graph read of the run's own address reads it to answer what the stream answers (refs'

@@ -307,9 +307,21 @@ func (s *server) goingWithdrawal(ctx context.Context, requestID string, state go
 	return goingEvent{Sequence: ending, Event: graphstore.RunWithdrawal}, nil
 }
 
-func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
+// recordGoingSources names each item the run gives its model, before the model reads it, so before
+// any frame the item can shape. Every hit goes to going_request_sources, since the model reads
+// each hit's kind, id and title whether or not it has a body (going's writeItem), and the answer
+// can name an item before, or without, citing it: each read of the stream checks that its reader
+// can still read every one (canReplayShortCard). Each comment and issue message whose text the run
+// gives also goes to going_request_posts, which ends the run at its delete
+// (graphstore.RunWithdrawnSQL).
+func (s *server) recordGoingSources(ctx context.Context, requestID string, hits []going.Hit, texts map[string]going.Body) error {
+	if len(hits) == 0 {
+		return nil
+	}
+	kinds, ids := make([]string, 0, len(hits)), make([]string, 0, len(hits))
 	var comments, messages []string
 	for _, hit := range hits {
+		kinds, ids = append(kinds, hit.Kind), append(ids, hit.ID)
 		if _, given := texts[hit.Key()]; !given {
 			continue
 		}
@@ -320,15 +332,17 @@ func (s *server) recordGoingPosts(ctx context.Context, requestID string, hits []
 			messages = append(messages, hit.ID)
 		}
 	}
-	if len(comments) == 0 && len(messages) == 0 {
-		return nil
-	}
 	_, err := s.deps.Store.Pool.Exec(ctx, `
+		with sources as (
+			insert into going_request_sources (request_id, kind, item_id)
+			select $1::uuid, source.kind, source.item_id from unnest($2::text[], $3::text[]) as source(kind, item_id)
+			on conflict do nothing
+		)
 		insert into going_request_posts (request_id, comment_id, message_id)
-		select $1::uuid, post, null::uuid from unnest($2::uuid[]) as post
+		select $1::uuid, post, null::uuid from unnest($4::uuid[]) as post
 		union all
-		select $1::uuid, null::uuid, post from unnest($3::uuid[]) as post
-	`, requestID, comments, messages)
+		select $1::uuid, null::uuid, post from unnest($5::uuid[]) as post
+	`, requestID, kinds, ids, comments, messages)
 	return err
 }
 
