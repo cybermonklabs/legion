@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -20,7 +21,9 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type callerRequest func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt
@@ -37,6 +40,13 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for name, drive := range readRowDrives {
 		add(name, callerGET(drive))
 	}
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		requests["GET "+version+"/request-keys/{key}/received"] = func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+			return w.readsBuild(m, func(t *testing.T) callerSend {
+				return callerSend{method: http.MethodGet, target: version + "/request-keys/" + w.receivingKey(t) + "/received"}
+			})
+		}
+	}
 	for name, drive := range getWriteDrives {
 		add(name, callerGET(drive))
 	}
@@ -47,6 +57,17 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for name, step := range callerTourWrites() {
 		if _, ok := written[name]; !ok {
 			add(name, callerTourWrite(step, name))
+		}
+	}
+	if build, ok := requests["POST /api/v2/issues/{key}/parent-approvals"]; ok {
+		requests["POST /api/v2/issues/{key}/parent-approvals"] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+			made := build(t, w, m)
+			return func(t *testing.T) callerBuilt {
+				built := made(t)
+				child, _, _ := strings.Cut(strings.TrimPrefix(built.send.target, "/api/v2/issues/"), "/")
+				w.holdParentArchitect(t, child, w.session)
+				return built
+			}
 		}
 	}
 	for _, name := range callerIssueCreateMounts {
@@ -93,6 +114,33 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			len(missing), strings.Join(missing, "\n\t"), len(stray), strings.Join(stray, "\n\t"))
 	}
 	return requests
+}
+
+func (w *callerWorld) receivingKey(t *testing.T) string {
+	t.Helper()
+	key := "caller-" + uuid.NewString()
+	body, stop := w.served.receiving.start(model.CanonicalLogin("alice"), key, io.NopCloser(strings.NewReader("arriving")), int64(len("arriving")))
+	testcleanup.Add(t, stop)
+	if _, err := io.CopyN(io.Discard, body, 3); err != nil {
+		t.Fatalf("read the keyed body: %v", err)
+	}
+	return key
+}
+
+func (w *callerWorld) holdParentArchitect(t *testing.T, child, session string) {
+	t.Helper()
+	ctx := context.Background()
+	var parent string
+	if err := w.database.Pool.QueryRow(ctx, `select parent_key from issues where key = $1`, child).Scan(&parent); err != nil {
+		t.Fatalf("read the parent of %s: %v", child, err)
+	}
+	if _, err := w.database.Pool.Exec(ctx, `
+		insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
+		values ($1, 'architect', $2, $3, true, now(), true)
+		on conflict (issue_key, session) do update set role = excluded.role, claim = excluded.claim, works_step = true, daemon_proven = true
+	`, parent, session, claimTokenOf(parent, "architect")); err != nil {
+		t.Fatalf("hold the architect claim of %s for %s: %v", parent, session, err)
+	}
 }
 
 func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) callerSend) func(t *testing.T) callerBuilt {

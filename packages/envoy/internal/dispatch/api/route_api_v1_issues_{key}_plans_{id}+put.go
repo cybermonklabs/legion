@@ -23,7 +23,7 @@ var _ = declareRoute(routeDecl{
 		"A person or a broker session without legion-status cannot write (403 STEP_WRITER). " +
 		planEventText + " Returns the stored plan with 200. " +
 		"Invalid fields, unknown needs or attesters, duplicate attesters and attester places below 1 return 400 PLAN_INPUT. " +
-		"A plan id already used on another issue returns 409 PLAN_OTHER_ISSUE. An unknown issue returns 404 ISSUE_NOT_FOUND.",
+		"A plan id already used on another issue returns 409 PLAN_OTHER_ISSUE. An unknown issue returns 404 ISSUE_NOT_FOUND, once its rule admits the writer.",
 	Handler:    (*server).putIssuePlan,
 	Successor:  successorIs(http.MethodPut, "/issues/{key}/plans/{id}"),
 	WriteClass: scopeProject,

@@ -20,7 +20,8 @@ import (
 )
 
 func init() {
-	callerRuleChecks = &callerRuleCheck{decided: callerDecided, judge: callerJudge, passes: []string{passGate, passMalformed, passRuleTable}}
+	callerRuleChecks = &callerRuleCheck{decided: callerDecided, judge: callerJudge, finish: callerFinish,
+		passes: []string{passGate, passMalformed, passRuleTable}}
 }
 
 const (
@@ -32,8 +33,11 @@ const (
 const (
 	decisionBeforeSight = "decided difference at point 4 of dispatch://INFRA-7328/comment/1ab99368-fa98-42ea-a453-4dfe23f33cbc: " +
 		"the caller gate answers a member before the sight gate"
-	decisionDaemonPerson = "decided difference at dispatch://INFRA-7328/comment/34617589-2345-432c-9cc5-f5ea40a93c36: " +
-		"a Legion daemon's rule refuses a credential that holds person before the project check"
+	decisionDaemonPerson = "decided difference in class 2 of R1 of spec v11 (dispatch://INFRA-7328/spec#b-r-declared), " +
+		"for the reason of dispatch://INFRA-7328/comment/34617589-2345-432c-9cc5-f5ea40a93c36: a Legion daemon's rule refuses " +
+		"a credential that holds person before E1's layers"
+	decisionBeforeActorCheck = "decided difference in class 2 of R1 of spec v11 (dispatch://INFRA-7328/spec#b-r-declared): " +
+		"an early check of the rule refuses before the base's actor check"
 	decisionUnkeyed = "decided difference at dispatch://INFRA-7328/comment/9c6bc8d8-141c-4c4c-98ac-8d83f33fb022: " +
 		"a request with no credential gets the rule's 401 whether or not it carries an Idempotency-Key"
 	decisionKeyUnnamed = "decided difference at dispatch://INFRA-7328/comment/0a781c73-b398-4c8a-aac7-f7e1500fd7e7: " +
@@ -49,9 +53,13 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 		if browser, refused := mount.refusesAlicesBrowser(base); sight && refused {
 			return decisionBeforeSight, want.reply().refusedAs(browser), true
 		}
-	case "personal-person", "personal-person-login", "personal-person-approve":
+	case "personal-person", "personal-person-login", "personal-person-approve", "person-elsewhere":
 		daemon := rule.Kind == callerLegionDaemon || rule.Kind == callerRoleHolderDaemon
-		if browser, refused := mount.refusesAlicesBrowser(base); daemon && want.Status == http.StatusNotFound && refused {
+		invalid := want.Status == http.StatusForbidden && want.Code == mount.codeName(apicode.ActorSessionMismatch)
+		if browser, refused := mount.refusesAlicesBrowser(base); daemon && (want.Status == http.StatusNotFound || invalid) && refused {
+			if invalid {
+				return decisionBeforeActorCheck, want.reply().refusedAs(browser), true
+			}
 			return decisionDaemonPerson, want.reply().refusedAs(browser), true
 		}
 	case "none-unkeyed":
@@ -466,3 +474,38 @@ type callerProbedDocuments struct {
 }
 
 func (d callerProbedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) { d.serve(w, r) }
+
+func callerFinish(run *callerRun) {
+	callerListedChecksReached(run)
+	var daemon []string
+	for _, route := range (&server{}).routes() {
+		if kind := route.Caller.Kind; kind == callerLegionDaemon || kind == callerRoleHolderDaemon {
+			daemon = append(daemon, route.Method+" "+route.Pattern)
+		}
+	}
+	slices.Sort(daemon)
+	if listed := slices.Sorted(slices.Values(callerDaemonMounts)); !slices.Equal(listed, daemon) {
+		run.fail(passRuleTable, "callerDaemonMounts names %v, and the routes whose rule is a Legion daemon's are %v", listed, daemon)
+	}
+}
+
+func callerListedChecksReached(run *callerRun) {
+	reached := func(check string) bool {
+		for label := range run.counts[passGate] {
+			if strings.HasSuffix(label, ", "+check) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, check := range callerValueChecks {
+		if !reached(check.check) {
+			run.fail(passGate, "callerValueChecks lists %s, %s, on %v, and it answered no request of the run", check.code.Name(), check.check, check.mounts)
+		}
+	}
+	for _, check := range callerHandlerChecks {
+		if !reached(check.check) {
+			run.fail(passGate, "callerHandlerChecks lists %s, %s, on %v, and it answered no request of the run", check.code.Name(), check.check, check.mounts)
+		}
+	}
+}

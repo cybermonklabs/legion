@@ -45,7 +45,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"over %d bytes, a session or a claim named twice, a claim that is not of the issue, an empty session "+
 			"and works_step with no claim are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps "+
 			"its role until the daemon's next publication lands, and its process can still run in that window. 404 "+
-			"ISSUE_NOT_FOUND for an issue that does not exist.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
+			"ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
 		Handler:  s.putIssueRoleHolderSessionSet,
 		Resource: "role-holder-session-set", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: issueRoleHolderSetInput{}},

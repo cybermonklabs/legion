@@ -173,6 +173,7 @@ var Exempt = []Entry{
 var RuleDecisions = []Entry{
 	{Function: "listsServiceAccount", CalledBy: []string{"callerKind.facts", "server.holdToSightClass"}, Reason: "callerProjectRepositoryReader, callerAccessAccount and callerSessionMoveConsumer (a service-account token DISPATCH_PROJECT_REPOSITORY_READERS, DISPATCH_ACCESS_ACCOUNTS or DISPATCH_SESSION_MOVE_CONSUMERS lists), and the sight gate's reach of the membership answer for the second"},
 	{Function: "provesBoxSession", CalledBy: []string{"callerKind.facts"}, Reason: "callerBoxSession (a session's own box sign-in token)"},
+	{Function: "server.privacyStoreOf", CalledBy: []string{"callerKind.facts", "server.holdToSightClass", "server.putProjectPrivacyAck"}, Reason: "callerPrivacyStore (a service account DISPATCH_PRIVACY_STORES lists), the sight gate's reach of a privacy store, and the acknowledgement's match of its {store} path value"},
 	{Function: "refusesAllButAnAdmin", CalledBy: []string{"callerKind.facts"}, Reason: "callerAdmin and callerAdminApprove (an administrator on their own sign-in)"},
 }
 

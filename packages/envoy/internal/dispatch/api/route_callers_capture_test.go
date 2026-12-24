@@ -41,6 +41,9 @@ const (
 	callerAccountSession  = "ses_caller_account1"
 	callerCreatorSession  = "ses_caller_creator1"
 	callerPodSession      = "ses_caller_pod0001"
+	callerOutsiderPod     = "ses_caller_podout1"
+	callerElsewherePod    = "ses_caller_podels1"
+	callerElsewhere       = "ses_caller_named01"
 )
 
 const callerResultsRepo = specResultsRepository
@@ -50,6 +53,22 @@ var callerUnkeyedMounts = []string{"POST /api/v1/comments/{id}/reply", "POST /ap
 var callerIssueCreateMounts = []string{"POST /api/v1/issues", "POST /api/v2/issues"}
 
 var callerPersonDecisionMounts = []string{"POST /api/v1/asks/{id}/answer", "POST /api/v1/asks/{id}/decline", "PUT /api/v1/asks/{id}/asked-of"}
+
+var callerDaemonMounts = []string{
+	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+	"PUT /api/v1/issues/{key}/plans/{id}",
+	"PUT /api/v1/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+	"PUT /api/v1/issues/{key}/role-holders",
+	"PUT /api/v1/issues/{key}/steps/{id}/experiment",
+	"PUT /api/v1/issues/{key}/steps/{id}/rating",
+	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+	"PUT /api/v2/issues/{key}/plans/{id}",
+	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
+	"PUT /api/v2/issues/{key}/role-holder-session-set",
+	"PUT /api/v2/issues/{key}/role-holder-set",
+	"PUT /api/v2/issues/{key}/steps/{id}/experiment",
+	"PUT /api/v2/issues/{key}/steps/{id}/rating",
+}
 
 type callerSend struct {
 	method, target string
@@ -254,6 +273,35 @@ var capturedCallers = []capturedCaller{
 				Thumbprint: w.key.jkt,
 			})
 		})},
+	{id: "person-pod-hidden", what: "the broker token of " + callerOutsiderPod + ", the session of " + callerOutsider + "'s pod, in person-pod's " +
+		"shape: the person it acts for does not see the private projects the request's rows are in",
+		only: callerPersonDecisionMounts,
+		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+			return w.says(ciphertoken.Introspection{
+				Active: true, Session: callerOutsiderPod, Person: callerOutsider, ProjectScope: ciphertoken.ProjectScopePerson, Projects: target.projects,
+				Scope: "dispatch.write", PersonPod: true, ExpiresAt: time.Now().Add(pastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID,
+				Thumbprint: w.key.jkt,
+			})
+		})},
+	{id: "person-pod-elsewhere", what: "the broker token of " + callerElsewherePod + ", alice's pod's session, in person-pod's shape " +
+		"but listing " + callerOtherProject + " alone, another project than the request's",
+		only: callerPersonDecisionMounts,
+		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+			return w.says(ciphertoken.Introspection{
+				Active: true, Session: callerElsewherePod, Person: "alice", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{callerOtherProject},
+				Scope: "dispatch.write", PersonPod: true, ExpiresAt: time.Now().Add(pastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID,
+				Thumbprint: w.key.jkt,
+			})
+		})},
+	{id: "person-elsewhere", what: "the broker token of " + callerElsewhere + ", acting for alice under the project scope person and listing " +
+		callerOtherProject + " alone: it holds person and names another project than the request's, sent on the Legion daemons' writes",
+		only: callerDaemonMounts,
+		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+			return w.says(ciphertoken.Introspection{
+				Active: true, Session: callerElsewhere, Person: "alice", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{callerOtherProject},
+				Scope: "dispatch.write", ExpiresAt: time.Now().Add(pastTheRun).Unix(), ClientID: ciphertoken.ExchangeClientID, Thumbprint: w.key.jkt,
+			})
+		})},
 	{id: "daemon", what: "the broker token of the Legion daemon of the request's project: session " + legionDaemonSessionPrefix +
 		"<project>, legion-status, acting for alice, named scope [<project>]",
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
@@ -376,6 +424,7 @@ func callerMounts(t *testing.T) []callerMount {
 type callerRuleCheck struct {
 	decided func(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public func(caller string) (callerAnswer, bool)) (decision string, expected callerReply, ok bool)
 	judge   func(t *testing.T, run *callerRun, w *callerWorld, mount callerMount, kind capturedCaller, built callerBuilt, want callerReply)
+	finish  func(run *callerRun)
 	passes  []string
 }
 
@@ -599,6 +648,9 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		}
 	})
 	worldFailed := t.Failed()
+	if !run.capture && !worldFailed && callerRuleChecks != nil {
+		callerRuleChecks.finish(run)
+	}
 	if run.capture {
 		if worldFailed {
 			return

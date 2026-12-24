@@ -194,6 +194,8 @@ var callerQuiet = slog.New(slog.DiscardHandler)
 
 var callerProjectRepositoryReaders = []ServiceSubject{{Subject: projectRepositoryReader}}
 
+var callerPrivacyStores = PrivacyStores{callerProjectRepositoryReaders[0]: "archive"}
+
 var callerAdmins = []string{"alice"}
 
 const callerRosterService = "roster-reader"
@@ -229,6 +231,7 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		ciStamps:                 stampedCIStamps{},
 		oidc:                     service.verifier(t),
 		projectRepositoryReaders: callerProjectRepositoryReaders,
+		privacyStores:            callerPrivacyStores,
 		accessAccounts:           callerProjectRepositoryReaders,
 		sessionMoveConsumers:     callerProjectRepositoryReaders,
 		admins:                   callerAdmins,
@@ -323,6 +326,8 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		brokerTokens:             stubBrokerTokens(t, brokerTokens),
 		oidc:                     service.verifier(t),
 		projectRepositoryReaders: callerProjectRepositoryReaders,
+		privacyStores:            callerPrivacyStores,
+		pushPublicKey:            pushTestPublicKey,
 		accessAccounts:           callerProjectRepositoryReaders,
 		sessionMoveConsumers:     callerProjectRepositoryReaders,
 		admins:                   callerAdmins,
