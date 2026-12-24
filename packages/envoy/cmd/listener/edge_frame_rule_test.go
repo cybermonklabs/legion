@@ -15,9 +15,9 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -135,8 +135,8 @@ func takeScopeFrames(t *testing.T, client *relaySocketClient, n int, within time
 			}
 			_ = json.Unmarshal(frame.data(t), &read.item)
 			if strings.HasPrefix(frame.Reply, bus.RelayReplyPrefix) {
-				client.pub(frame.Reply, relayReplyReceived)
-				client.pub(frame.Reply, relayReplyDone)
+				client.pub(frame.Reply, bus.RelayReplyReceived)
+				client.pub(frame.Reply, bus.RelayReplyDone)
 			}
 			frames = append(frames, read)
 		case err := <-client.closed:

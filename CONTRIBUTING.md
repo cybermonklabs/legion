@@ -18,7 +18,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - Each push to a pull request that is not a draft, and each label added or removed, runs the cheap checks, and no approval is needed to start them: `gate`, `targets`, `pr-title` (the title check and Biome over the whole tree), `build` of the targets the change reaches, and the reached fast tests, lint targets among them (ShellCheck over every shell file, `//.github/scripts:shellcheck_tree`), in the `test-arm64`, `test-x86_64` and `test-browser` legs.
   `ci-ok` passes only where each of them passed, and `.github/workflows/private-names.yaml` scans the head apart.
   The slow and external tests your change reaches run in the merge group or the train, so a failure of one shows there: run them yourself before you push, with the commands of the jobs that run them; `pr-left-out.json` in a run's `ci-targets` artifact lists them.
-  [The gate's notes](.github/ci-notes/ci-job-targets.md#the-pull-request-gate) give each case and why.
+  The gate's decisions are in `.github/scripts/ci-targets/gate.py`.
 
 - Start no whole `ci.yaml` run by hand to recover work a pull request skips or to test a head again.
   To check a target locally, run `bazel test` on its label with the target's required configuration, within the pod's limits.
@@ -35,15 +35,18 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The checks that ask Bazel about the whole graph are one command that each run invokes once: in the first leg of `build` on a pull request whose gate decided `check`, in the first leg of `test-arm64` on a merge group, train or daily run and a dispatch naming that job, and in the `targets` job on a release or other named dispatch.
   New runnable Bazel tests must be `small` with effective timeout `short`, no deadline above 60 seconds, and at most one shard.
   The graph check compares `bazel/test-size-exceptions.tsv` with the Bazel declarations and the change base.
+  It fails a change for what the change adds: a finding that the change base's rule graph and list already hold for the same target, budget and row is not the change's, and a budget is compared with the one the base's graph declares.
   Remove or lower exceptions when tests get smaller.
   To move or split an exception, name the removed base row in the fifth column, `from`.
-  Each replacement must stay within that row's limits.
-  The graph check also refuses increases in the four CI timeout values in `.bazelrc`.
+  Each replacement must stay within the removed row and within the budget its target had at the change base, and a row whose target was no runnable test at the change base holds no budget for a new test.
+  The graph check also refuses increases in the four CI timeout values in `.bazelrc`, and a larger, new or removed `--test_timeout` value in `.github/scripts/ci-leg.sh`.
+  The `ci-leg.sh` check reads the written words without executing Bash; it does not resolve parameter or brace expansion, ANSI-C quoting, or command substitution.
+  It also runs the change base's checker (`bazel/test-inventory.sh`, `bazel/change-base.sh`, the Python modules under `bazel/` that it can import, and the code under `bazel/casecap/`) on a copy of the tree and on the change base's own tree, each in a worktree of its own that queries its own rule graph, and fails on a finding that checker makes only in the tree when the tree's own inventory does not fail on it.
+  That run judges those checker files alone: `.github/scripts/graph-checks.sh`, `.github/scripts/edited-migrations-base.sh` (which writes the change base), `.github/workflows/ci.yaml` and a checker change already on the change base are not judged by it, and on a pull request into another branch the change base is that branch.
   To check locally, run `LEGION_BASE_SHA=<commit> bazel/test-inventory.sh`.
   Without a base the check still verifies the head, but cannot tell whether an exception grew.
   `pr-title` runs the quality report on a pull request, a draft too, unless the repository variable `QUALITY_REPORT` is `off`, as it is; the report never fails the job, and after the run `.github/workflows/quality-report-post.yaml` posts it as the `quality-report` check on the pull request's head.
   No ruleset requires that check, and a pull request from a fork gets none.
-  [The lint notes](.github/ci-notes/ci-job-lint.md#lint-that-decides) say which lint decides a pull request.
 
 - While `main`'s rules hold a `merge_queue` rule, an approved pull request is enqueued at the back of the merge queue once each required check of its head has passed, whatever its labels, and never with GitHub's jump option (`jump: true` on `enqueuePullRequest`).
   GitHub refuses to enqueue a head whose required check has not passed.

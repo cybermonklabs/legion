@@ -1,0 +1,22 @@
+-- A work item's minimum plugin contract belongs to its delivery ID. An older
+-- daemon can replace the delivery in this row without writing this column.
+-- The read ignores a floor whose delivery ID does not match the row.
+-- A NULL column represents work with no minimum contract. owner_step names,
+-- under the same delivery ID, the run of the acceptance whose owner step the
+-- delivery carries (the boot's start for an architect on an older plugin);
+-- NULL for every other delivery. A supervise outbox row carries the floor and
+-- the owner-step run in its payload (minPluginContract, ownerStep), which the
+-- way back strips, since the release before decodes that payload strictly.
+--
+-- Stop the daemons before running the way back. Do not roll back while a
+-- start or pending delivery requires this release's plugin contract gate.
+--
+-- begin;
+-- alter table pending_task_deliveries drop column if exists plugin_contract_floor;
+-- alter table pending_task_deliveries drop column if exists owner_step;
+-- update outbox set payload = payload - array['minPluginContract', 'ownerStep']
+-- where kind = 'supervise' and payload ?| array['minPluginContract', 'ownerStep'];
+-- delete from schema_version where version=20261223101324;
+-- commit;
+alter table pending_task_deliveries add column plugin_contract_floor jsonb;
+alter table pending_task_deliveries add column owner_step jsonb;

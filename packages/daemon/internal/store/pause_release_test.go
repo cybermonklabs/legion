@@ -1136,11 +1136,11 @@ func TestAHeldReviewerOutboxRowBlocksClaimsOnlySince(t *testing.T) {
 
 	if _, err := st.Pool().Exec(ctx, `insert into outbox
 		(kind, issue, payload, attempts, next_at, last_error, lease_token, held_by_pause)
-		values ('merge_forward', $1, '{"role":"reviewer"}'::jsonb, 0, $2, '', '', $3)`,
+		values ('phase_ended', $1, '{"role":"reviewer","from":"reviewing","to":"awaiting_children","reason":"LEGION-209 is open"}'::jsonb, 0, $2, '', '', $3)`,
 		rootIssue, pausedAt, pause.ID); err != nil {
 		t.Fatal(err)
 	}
-	assertNotClaimsOnly("held merge_forward for reviewer")
+	assertNotClaimsOnly("held phase_ended for reviewer")
 
 	if _, err := st.Pool().Exec(ctx, `delete from outbox where issue = $1 and held_by_pause is not null`, rootIssue); err != nil {
 		t.Fatal(err)

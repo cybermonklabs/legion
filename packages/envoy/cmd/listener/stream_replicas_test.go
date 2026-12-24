@@ -7,11 +7,12 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/config"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -70,7 +71,7 @@ func TestRaisingTheStreamMovesTheListenersDurableToThreeCopies(t *testing.T) {
 	client := startListenerStream(t, first)
 	durable := bus.ListenerDurable(first.MachineID)
 	if _, err := bindListenerDurable(testwait.Context(t), clock.Real(), client, durable, func(*natsgo.Msg) {},
-		listenerRigLogger(t, "durable bind"), 10*time.Millisecond, durableBindDeadline); err != nil {
+		listenerRigLogger(t, "durable bind"), 10*time.Millisecond, durableBindDeadline, nil); err != nil {
 		t.Fatalf("create and bind the listener's durable: %v", err)
 	}
 	if info := testnats.AwaitSettledStream(t, js, bus.Stream); info.Config.Replicas != 1 || testnats.Copies(info.Cluster) != 1 {
@@ -90,7 +91,7 @@ func TestADefaultListenerOnASingleServerCreatesEverythingAtOneCopyAndItsNextStar
 	const machineID = "replicas-default"
 	uri := testnats.URL(t)
 	binary := cmdtest.Build(t, "envoy-listener")
-	provisionListenerServer(t, uri, nil)
+	listenertest.Provision(t, uri, nil)
 	streams := []string{bus.Stream, "KV_" + bus.LegionAgentBucket, "KV_" + bus.MergeStateBucket, "KV_" + bus.DPoPProofBucket}
 
 	bustest.RequireFirstStartAtOneCopyAndNoSecondWrite(t, uri, streams, func() {

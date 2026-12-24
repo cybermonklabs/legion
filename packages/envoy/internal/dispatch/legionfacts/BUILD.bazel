@@ -19,7 +19,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legionfacts",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
@@ -57,6 +57,7 @@ go_test(
         "kept_bounds_test.go",
         "kept_farm_test.go",
         "later_page_loss_test.go",
+        "lock_waits_test.go",
         "main_pass_oracle_test.go",
         "measurement_farm_test.go",
         "narrow_read_test.go",
@@ -102,6 +103,7 @@ go_test(
         "widened_columns_test.go",
         "workflow_feed_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/legionfacts/legionfacts_test.tsv",
     data = [
         "//packages/envoy/internal/dispatch/legion/metrics:files_testdata_main_6fe28d84_any_sql",  # keep
         "//packages/envoy/internal/dispatch/legion/metrics:testdata/golden_issue_parts.json",  # keep
@@ -110,9 +112,9 @@ go_test(
     services = ["postgres"],
     shards = 2,  # keep
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/events",
@@ -130,6 +132,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
