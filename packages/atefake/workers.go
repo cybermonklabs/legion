@@ -181,6 +181,7 @@ func (s *Server) TerminateWorker(name string) (*ateapi.Worker, error) {
 		}
 		markDraining(w)
 		w.terminating = true
+		w.terminated = make(chan struct{})
 		s.drains.Go(func() { s.finishTermination(w) })
 	}
 	return proto.CloneOf(w.record), nil
@@ -189,6 +190,7 @@ func (s *Server) TerminateWorker(name string) (*ateapi.Worker, error) {
 // finishTermination models the kubelet killing the pod at the end of its
 // grace period, which happens whether or not the Worker record still exists.
 func (s *Server) finishTermination(w *worker) {
+	defer close(w.terminated)
 	timer := time.NewTimer(s.cfg.TerminationBudget)
 	defer timer.Stop()
 	select {
