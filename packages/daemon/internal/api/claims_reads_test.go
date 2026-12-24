@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -152,29 +153,48 @@ func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
 
 	checkPages := func(t *testing.T, limit int) {
 		t.Helper()
-		after := ""
-		for offset := 0; offset < len(whole); offset += limit {
-			query := fmt.Sprintf("?limit=%d", limit)
-			if after != "" {
-				query += "&after=" + after
-			}
-			end := min(offset+limit, len(whole))
-			page := listClaims(t, h, query)
-			if got := reads.taken(); len(got) != 1 || !strings.HasPrefix(got[0], "ShownClaimsPage(") {
-				t.Fatalf("limit %d page %d made the claims reads %q, want one ShownClaimsPage", limit, offset/limit+1, got)
-			}
-			if got := operatorTokens(page); !slices.Equal(got, whole[offset:end]) {
-				t.Fatalf("limit %d after %q: got %d claims, want the ordered claims at positions %d through %d",
-					limit, after, len(got), offset, end-1)
-			}
-			next := ""
-			if end < len(whole) {
-				next = string(whole[end-1])
-			}
-			if page.Next != next {
-				t.Fatalf("limit %d after %q: next = %q, want %q", limit, after, page.Next, next)
-			}
-			after = page.Next
+		pages := (len(whole) + limit - 1) / limit
+		afters := make([]claim.Token, pages)
+		for page := 1; page < pages; page++ {
+			afters[page] = whole[page*limit-1]
+		}
+		answered := make([][]claim.Token, pages)
+		var failed atomic.Bool
+		work := make(chan int)
+		var workers sync.WaitGroup
+		for range min(pageWorkers, pages) {
+			workers.Go(func() {
+				for page := range work {
+					if failed.Load() {
+						continue
+					}
+					if err := checkPage(h, limit, afters[page], whole, page, answered); err != nil {
+						failed.Store(true)
+						t.Error(err)
+					}
+				}
+			})
+		}
+		for page := range pages {
+			work <- page
+		}
+		close(work)
+		workers.Wait()
+		if t.Failed() {
+			t.FailNow()
+		}
+		if walked := slices.Concat(answered...); !slices.Equal(walked, whole) {
+			t.Fatalf("limit %d: the pages end to end hold %d claims, want the %d of the unpaged list in its order", limit, len(walked), len(whole))
+		}
+		want := make([]string, pages)
+		for page, after := range afters {
+			want[page] = fmt.Sprintf("ShownClaimsPage(%s, %d)", after, limit)
+		}
+		got := reads.taken()
+		slices.Sort(want)
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("limit %d's %d pages made the claims reads %q, want one ShownClaimsPage at each page's cursor", limit, pages, got)
 		}
 	}
 	t.Run("full traversal at the maximum limit", func(t *testing.T) {
@@ -183,6 +203,41 @@ func TestTheOperatorClaimsRouteAnswersAPage(t *testing.T) {
 	t.Run("one claim per page", func(t *testing.T) {
 		checkPages(t, 1)
 	})
+}
+
+const pageWorkers = 8
+
+// checkPage reads the page at index page through the route, at limit and after the cursor after,
+// and checks that it holds the claims of whole at its positions and names the next page's cursor.
+// It returns its finding rather than failing the test, as it runs beside the walk's other pages.
+func checkPage(h *harness, limit int, after claim.Token, whole []claim.Token, page int, answered [][]claim.Token) error {
+	query := fmt.Sprintf("?limit=%d", limit)
+	if after != "" {
+		query += "&after=" + string(after)
+	}
+	recorder := h.requestUnsettled(http.MethodGet, "/legion/v1/operator/claims"+query, nil, http.Header{"Authorization": {"Bearer " + testOperatorToken}})
+	if recorder.Code != http.StatusOK {
+		return fmt.Errorf("GET the claims%s = %d; body %s", query, recorder.Code, recorder.Body)
+	}
+	var list OperatorClaims
+	if err := json.Unmarshal(recorder.Body.Bytes(), &list); err != nil {
+		return err
+	}
+	offset := page * limit
+	end := min(offset+limit, len(whole))
+	got := operatorTokens(list)
+	if !slices.Equal(got, whole[offset:end]) {
+		return fmt.Errorf("limit %d after %q: got %d claims, want the ordered claims at positions %d through %d", limit, after, len(got), offset, end-1)
+	}
+	next := ""
+	if end < len(whole) {
+		next = string(whole[end-1])
+	}
+	if list.Next != next {
+		return fmt.Errorf("limit %d after %q: next = %q, want %q", limit, after, list.Next, next)
+	}
+	answered[page] = got
+	return nil
 }
 
 func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
