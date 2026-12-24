@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   writeFileSync,
 } from "node:fs"
@@ -45,13 +46,12 @@ const {
   LEGION_TEST_CODEX_SHARED_CASE: activeCase,
   LEGION_TEST_CODEX_SHARED_BINARY: codex,
   LEGION_TEST_CODEX_SHARED_OLD_BINARY: oldCodex,
-  LEGION_TEST_CODEX_SHARED_SOURCE: source,
   LEGION_TEST_CODEX_SHARED_NO_TRUST: noTrust,
   LEGION_TEST_CODEX_SHARED_PLUGIN: prebuiltPlugin,
   DISPATCH_TEST_DATABASE_URL: database,
   PATH = "",
 } = process.env
-const packageRoot = source ?? resolve(import.meta.dir, "..")
+const packageRoot = resolve(import.meta.dir, "..")
 const tmux = hostTool("tmux") ?? "tmux"
 const work = temporaryDirectory("codex-shared")
 const envoyWork = useEnvoyStackDirectory()
@@ -1275,7 +1275,8 @@ async function setup() {
         `LEGION_TEST_CODEX_SHARED_PLUGIN=${JSON.stringify(prebuiltPlugin)} names no directory`,
       )
     }
-    cpSync(prebuiltPlugin, plugin, { recursive: true })
+    // cpSync copies a link as a link, and wrapBundle would then rewrite the build it leads to.
+    cpSync(realpathSync(prebuiltPlugin), plugin, { recursive: true })
   } else {
     const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--codex-out", plugin], {
       cwd: packageRoot,
