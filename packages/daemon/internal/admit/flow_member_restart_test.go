@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"math/big"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -170,6 +171,29 @@ func TestFlowReenteredDeferredMemberStartsItsFirstPhase(t *testing.T) {
 	if got, run := issue(t, db, rmImplementing), openMemberFlowRun(t, db, rmImplementing); run == 0 || got.Phase == phase.Admitted {
 		t.Fatalf("re-entered member after a place opens: got run %d in %s with slot %t, want a new run and its first phase started",
 			run, got.Phase, holdsSlot(t, db, rmImplementing))
+	}
+}
+
+func TestFlowTargetRemovedReturnsADeferredMemberDirectly(t *testing.T) {
+	t.Parallel()
+	control, c, _, _ := flowReadmittedTree(t, rmImplementing, false)
+	c.cap = len(slots(t, control))
+	registerApprovedSpec(t, control, c, "root-gate")
+	want := memberStarts(t, control, rmImplementing)
+	if len(want) == 0 {
+		t.Fatalf("control without a target: got no start of %s, want its direct return", rmImplementing)
+	}
+	db, a, _, _ := flowReadmittedTree(t, rmImplementing, true)
+	registerApprovedSpec(t, db, a, "root-gate")
+	if !outstandingFlowMember(t, db, rmImplementing) || len(memberStarts(t, db, rmImplementing)) != 0 {
+		t.Fatalf("before the target is removed: got obligation %t and starts %v, want a deferred member",
+			outstandingFlowMember(t, db, rmImplementing), memberStarts(t, db, rmImplementing))
+	}
+	rebooted, _ := readmittedAdmission(t, len(slots(t, db)))
+	applyFact(t, db, rebooted, "reboot-without-target", intake.ProjectResumed{})
+	if got := memberStarts(t, db, rmImplementing); !reflect.DeepEqual(got, want) || outstandingFlowMember(t, db, rmImplementing) {
+		t.Fatalf("deferred member after its target is removed with the ceiling full: got starts %+v and obligation %t, want the direct return %+v with no obligation",
+			got, outstandingFlowMember(t, db, rmImplementing), want)
 	}
 }
 
