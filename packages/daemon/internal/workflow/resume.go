@@ -30,9 +30,6 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.stopLostRoles(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.holdSinksAtBoot(ctx, tx); err != nil {
-		return intake.Result{}, err
-	}
 	if err := e.handBackRefusedStarts(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
@@ -67,7 +64,40 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	if err := e.startReleaseStopped(ctx, tx, owners); err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, nil
+	return intake.Result{}, e.recoverLegacyJoinWaits(ctx, tx, owners)
+}
+
+func (e *Engine) recoverLegacyJoinWaits(ctx context.Context, tx pgx.Tx, owners phaseOwners) error {
+	var candidates []string
+	for _, issue := range owners.issues {
+		if issue.Project != e.cfg.Project || !record.InWorkflow(issue) {
+			continue
+		}
+		if _, runs := owners.running[issue.Tree]; runs {
+			candidates = append(candidates, issue.Key)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	waiting, err := e.store.IssuesWithJoinWaiters(ctx, tx, candidates)
+	if err != nil || len(waiting) == 0 {
+		return err
+	}
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return err
+	}
+	written, ended := record.IssuesWritten(ctx), runs.named()
+	for _, key := range waiting {
+		if slices.Contains(written, key) || slices.Contains(ended, key) || runs.handsOff(key) {
+			continue
+		}
+		if err := e.coreEvents.Settle(ctx, tx, key, "settle:"+key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
@@ -77,9 +107,6 @@ func (e *Engine) handBackRefusedStarts(ctx context.Context, tx pgx.Tx) error {
 	}
 	for _, issue := range issues {
 		if issue.Project != e.cfg.Project || issue.Phase == phase.Done || record.OutOfWorkflow(issue.Status) {
-			continue
-		}
-		if record.HeldFor(issue, record.HoldPlanSinks) {
 			continue
 		}
 		if err := pg.Savepoint(ctx, tx, func(ctx context.Context, tx pgx.Tx) error {

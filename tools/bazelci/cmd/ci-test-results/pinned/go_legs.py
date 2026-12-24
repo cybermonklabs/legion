@@ -14,14 +14,12 @@ go test step pipes what this prints to xargs:
 
     python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs go test …
 
-The rules the legs and the groups keep, and what is refused as an error and what passes with a
-warning, are in .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs and
-#why-internaldaemons-tests-run-in-three-legs. In short: every package of the module in exactly one
+The rules the legs and the groups keep: every package of the module in exactly one
 place of the file, every top-level test of a split package in exactly one group, and a leg that
 runs a group runs that package alone. A module's `twice` names, each with why, the packages two
 jobs each run once in a mode of its own, a plain leg and a race leg: such a package is in the legs
 of exactly two jobs, once in each (in one leg, or split by groups across legs of that job), and is
-refused anywhere else (.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs). Every module's
+refused anywhere else. Every module's
 entry has an `unlisted`, naming the job whose last leg runs each package `go list ./...` prints and
 no place of the file names: a new package then runs in exactly one leg, with a warning, before
 anyone lists it, as a test no group names runs in the group `placed` gives it. A problem that would

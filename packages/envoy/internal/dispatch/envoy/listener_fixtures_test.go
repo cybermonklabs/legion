@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -100,6 +101,16 @@ func clientRequests(t *testing.T) map[string]listenerRequest {
 		},
 		"a send for a role": func() error {
 			_, err := client.Send(t.Context(), SendInput{TargetSession: requestTarget, Message: "a send for a role", Payload: frame, IdempotencyKey: "fixture-role-send:steer", Role: requestRole})
+			return err
+		},
+		"a direct Send": func() error {
+			const body = "Take this as my next turn."
+			direct := frameJSON(t, struct {
+				Event    model.Event `json:"event"`
+				Delivery any         `json:"delivery"`
+			}{frameAPIEvent("", "message.created", frameMessagePayload("", body, "session:"+requestTarget)), map[string]any{"attempt": 1, "mode": "steer"}})
+			_, err := client.Send(t.Context(), SendInput{TargetSession: requestTarget, Message: body, Payload: json.RawMessage(direct),
+				IdempotencyKey: frameMessage + ":steer", DirectSend: &listenerwire.DirectSend{MessageID: frameMessage, Attempt: 1}})
 			return err
 		},
 	} {
@@ -226,8 +237,9 @@ func sentFrame(t *testing.T, event model.Event, delivery map[string]any, key, ro
 // edgeVerdictFrames are the frames the listener's edge frame rule and private rule judge
 // (TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject,
 // TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation,
-// TestTheEdgeRequiresBothProjectsOfAChildEvent, edge_withheld_log_test.go,
-// edge_notice_isolation_test.go, private_frames_test.go and private_scope_test.go in cmd/listener),
+// TestTheEdgeRequiresBothProjectsOfAChildEvent, edge_issue_visibility_test.go, edge_withheld_log_test.go,
+// edge_notice_isolation_test.go, delivery_outcomes_test.go, dispatch_resolution_test.go,
+// private_frames_test.go and private_scope_test.go in cmd/listener),
 // each by its row's name: every kind Dispatch sends an issue's or a document's event to a session
 // by, and the outbox's copy of a child's event on its parent's subject, built as Dispatch builds it.
 func edgeVerdictFrames(t *testing.T) map[string]string {
@@ -279,8 +291,10 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 		frameAPIEvent("PRIV-1", "message.created", frameMessagePayload("PRIV-1", "PRIV's message", target)), mention, "m-1:steer", "")
 	frames["control: the token's project's document event on the document's topic"] = routedFrame(t,
 		frameDocumentEvent("PRIV", "artifact.updated", map[string]any{"version": 2}), "notifications.dispatch.document.PRIV.spec.artifact.updated", "", "")
-	frames["owner route: OTHER's issue event"] = routedFrame(t,
-		frameIssueEvent("OTHER", "comment.created", frameCommentPayload("OTHER-1", "OTHER's comment")), own, "", "")
+	for _, p := range []string{"OTHER", "INFRA"} {
+		frames["owner route: "+p+"'s issue event"] = routedFrame(t,
+			frameIssueEvent(p, "comment.created", frameCommentPayload(p+"-1", p+"'s comment")), own, "", "")
+	}
 	frames["role forward: PRIV's issue event on a lane naming no project"] = routedFrame(t,
 		frameIssueEvent("PRIV", "comment.created", frameCommentPayload("PRIV-1", "PRIV's comment")), contracts.RoleTopicPrefix+"lead-reviewer",
 		contracts.RoleForwardDedupeKey(contracts.Envelope{DedupeKey: "dispatch-41"}, frameSession), "")
@@ -301,6 +315,65 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 				frameIssueEvent(c.project, kind, payload), contracts.DispatchIssueSubject(c.project, parent, kind), "", "")
 		}
 	}
+	alpha := func(kind string) string { return contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", kind) }
+	priority := 1
+	frames["issue.updated on ALPHA-1, naming PRIV-2 and ALPHA-2 in its relationships"] = routedFrame(t, frameIssueEvent("ALPHA", "issue.updated", model.IssueEventPayload{
+		Issue: model.Issue{
+			Key: "ALPHA-1", Title: "The reader's issue", Status: "todo",
+			Parent: new("PRIV-2"), BlockedBy: []string{"PRIV-2", "ALPHA-2"}, Needs: []string{"PRIV-2", "ALPHA-2"},
+			PriorityFrom: new("PRIV-2"), ResolvedPriority: &priority,
+		},
+		Ancestors: []string{"PRIV-2", "ALPHA-2"},
+		ReferenceChangesPayload: model.ReferenceChangesPayload{ReferencesChanged: []model.ChangedReference{
+			{Kind: "issue", ID: "PRIV-2"}, {Kind: "issue", ID: "ALPHA-2"},
+		}},
+		Forced: &model.ForcedCreate{Past: []string{"PRIV-2", "ALPHA-2"}},
+		Cause:  &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: "PRIV-2"},
+	}), alpha("issue.updated"), "", "")
+	frames["issue.created on ALPHA-1, naming PRIV's parent, dependency and citation"] = routedFrame(t, frameIssueEvent("ALPHA", "issue.created", model.IssueEventPayload{
+		Issue: model.Issue{
+			Key: "ALPHA-1", Project: "ALPHA", Number: 1, Title: "Visible issue with relationships", Status: "todo",
+			Parent: new("PRIV-1"), BlockedBy: []string{"PRIV-2", "ALPHA-2"}, Needs: []string{"PRIV-2", "ALPHA-2"},
+		},
+		Ancestors: []string{"PRIV-1"},
+		ReferenceChangesPayload: model.ReferenceChangesPayload{ReferencesChanged: []model.ChangedReference{
+			{Kind: "issue", ID: "PRIV-3"}, {Kind: "issue", ID: "ALPHA-2"},
+		}},
+	}), alpha("issue.created"), "", "")
+	statusActor := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
+	for _, author := range []model.Actor{statusActor, framePerson} {
+		event := frameIssueEvent("ALPHA", "comment.created", model.CommentEventPayload{
+			Comment: model.Comment{ID: frameComment, Author: author,
+				Body: "Dispatch changed the issues below.\n\n- PRIV-2 moved from `triage` to `done` (`include_children`)\n- ALPHA-2 moved from `todo` to `done` (`include_children`)"},
+			ReferenceChangesPayload: model.ReferenceChangesPayload{ReferencesChanged: []model.ChangedReference{
+				{Kind: "issue", ID: "PRIV-2"}, {Kind: "issue", ID: "ALPHA-2"},
+			}},
+		})
+		event.Actor = author
+		frames["a comment on ALPHA-1 listing PRIV-2's move, by "+author.Kind] = routedFrame(t, event, alpha("comment.created"), "", "")
+	}
+	frames["a reply on ALPHA-1 quoting a block of PRIV, naming its source project"] = routedFrame(t, frameIssueEvent("ALPHA", "comment.created", map[string]any{
+		"id": frameComment, "author": framePerson, "body": "This reply stays visible.",
+		"reply_block_projects": []string{"PRIV"},
+		"reply_block": model.ReplyBlock{Node: "comment/00000000-0000-4000-8000-000000000001#b2", BlockID: "b2",
+			Text: "PRIV-2 moved from triage to done", Quote: new("triage")},
+	}), alpha("comment.created"), "", "")
+	frames["a reply on ALPHA-1 quoting PRIV-2's move, naming no source project"] = routedFrame(t, frameIssueEvent("ALPHA", "comment.created", model.CommentEventPayload{Comment: model.Comment{
+		ID: frameComment, Author: framePerson, Body: "This reply stays visible.",
+		ReplyBlock: &model.ReplyBlock{
+			Node: "comment/00000000-0000-4000-8000-000000000001#b2", BlockID: "b2",
+			Text: "- PRIV-2 moved from `triage` to `done` (`include_children`)", Quote: new("triage"),
+		},
+	}}), alpha("comment.created"), "", "")
+	const reopenedBody = "Dispatch reopened this issue because PRIV-2 is open."
+	reopened := frameIssueEvent("ALPHA", "comment.created", map[string]any{"id": frameComment, "author": statusActor, "body": reopenedBody})
+	reopened.Actor = statusActor
+	var summarized contracts.Envelope
+	if err := json.Unmarshal([]byte(routedFrame(t, reopened, alpha("comment.created"), "", "")), &summarized); err != nil {
+		t.Fatal(err)
+	}
+	summarized.PayloadSummary = contracts.DispatchPayloadSummary("ALPHA-1", reopened.Type, reopenedBody)
+	frames["the outbox's copy of a status comment on ALPHA-1 naming PRIV-2 in its summary"] = frameJSON(t, summarized)
 
 	conversation := func(change func(*model.MessageEventPayload)) string {
 		payload := frameMessagePayload("", "Look at the build.", target)
@@ -365,8 +438,9 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 
 // listenerEvents are events as Dispatch writes them, which the listener's tests read whole: the
 // payload of an outbox copy (TestADeadLetterNamesADispatchPostAndQuotesNoneOfIt in
-// role_keep_hour_test.go), and the events the edge frame rule's rows edit
-// (TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject).
+// role_keep_hour_test.go), the events the edge frame rule's rows edit
+// (TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject), and the direct message whose ids
+// a stored Send's frame puts its own in place of (session_relay_test.go).
 func listenerEvents(t *testing.T) map[string]string {
 	t.Helper()
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -420,6 +494,8 @@ func listenerEvents(t *testing.T) map[string]string {
 		"edge: PUB's issue comment event":  frameJSON(t, frameIssueEvent("PUB", "comment.created", frameCommentPayload("PUB-1", "PUB's comment"))),
 		"edge: PUB's issue message event, as the API's frame carries it": frameJSON(t,
 			frameAPIEvent("PUB-1", "message.created", frameMessagePayload("PUB-1", "PUB's message", target))),
+		"a person's direct message, as the API's frame carries it": frameJSON(t,
+			frameAPIEvent("", "message.created", frameMessagePayload("", "Take this as my next turn.", target))),
 	}
 }
 

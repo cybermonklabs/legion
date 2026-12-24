@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -616,7 +617,7 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 		}
 	}
 	own := contracts.LegacyAgentSubject(payloadSession)
-	for _, row := range []struct {
+	rows := []struct {
 		name    string
 		subject string
 		data    []byte
@@ -627,7 +628,8 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 		{"an agent-subject frame that is no JSON object", own, []byte(`"for the session"`), withheldFrameUnread},
 		{"a Dispatch event whose project and issue key disagree", own, dispatchFrame(t, "a Dispatch event of PRIV whose issue key is INFRA's"), withheldDispatchProjectUnread},
 		{"a Dispatch event naming neither", own, dispatchFrame(t, "a Dispatch event naming neither a project nor an issue"), withheldDispatchProjectUnread},
-	} {
+	}
+	for _, row := range rows {
 		msg := bus.SessionMessage{Subject: row.subject, Data: row.data}
 		for _, verdict := range []struct {
 			name    string
@@ -645,6 +647,26 @@ func TestAFrameTheReadersCannotPlaceIsWithheldWhileAPrivateProjectIsUnnamed(t *t
 			if got.action != verdict.want || (verdict.want == frameDrop && got.reason != row.reason) {
 				t.Errorf("%s, %s: action %d (%q), want %d (%q)", row.name, verdict.name, got.action, got.reason, verdict.want, row.reason)
 			}
+		}
+	}
+	standIn := startSessionStandIn(t, rig.url, payloadSession, answerDone)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(payloadSession, "INFRA"), payloadSession, infraEvent), http.StatusOK, "the INFRA session's registration")
+	rig.makePrivate(t, "PRIV")
+	refused := outcomeCounts{outcomeSeries(outcomeRefused): float64(len(rows)), refusalSeries(metrics.Other): 0}
+	withheld := map[string]int64{}
+	for _, row := range rows {
+		if _, err := rig.harness.client.JS().Publish(row.subject, row.data); err != nil {
+			t.Fatalf("store %s on %s: %v", row.name, row.subject, err)
+		}
+		refused[refusalSeries(row.reason)]++
+		withheld[row.reason]++
+	}
+	marker, _ := rig.storeEvent(t, infraEvent)
+	standIn.noneBefore(t, marker)
+	requireCounts(t, rig.met, refused)
+	for reason, count := range withheld {
+		if got := rig.withheld(t, reason); got != count {
+			t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want %d", reason, got, count)
 		}
 	}
 }

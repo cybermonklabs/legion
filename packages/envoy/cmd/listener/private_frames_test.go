@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -62,6 +63,7 @@ func TestAStoredWildcardHandsNoFrameOfAProjectMadePrivate(t *testing.T) {
 				if got := rig.withheld(t, withheldPrivateProject); got != 1 {
 					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, got)
 				}
+				requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldPrivateProject): 1, refusalSeries(metrics.Other): 0})
 				return
 			}
 			frames := receiveFrames(t, standIn, 2)
@@ -269,6 +271,89 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 	}
 }
 
+func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
+	t.Parallel()
+	const issue, parent, blocker, cited, public = "ALPHA-1", "PRIV-1", "PRIV-2", "PRIV-3", "ALPHA-2"
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	limited := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	allowed := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	markerSubject := contracts.DispatchIssueSubject("ALPHA", public, "issue.marker")
+	topics := []string{contracts.DispatchIssueSubject("ALPHA", "*", "issue.created"), markerSubject}
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, topics...), http.StatusOK, "one-project subscription")
+	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, topics...), http.StatusOK, "subscription with both projects")
+	frame := dispatchFrame(t, "issue.created on ALPHA-1, naming PRIV's parent, dependency and citation")
+	var created contracts.Envelope
+	if err := json.Unmarshal(frame, &created); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.harness.client.JS().Publish(created.Topic, frame); err != nil {
+		t.Fatalf("store the visible issue's event on %s: %v", created.Topic, err)
+	}
+	type reference struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	}
+	check := func(raw string, authorized bool) bool {
+		t.Helper()
+		var event struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Key               string      `json:"key"`
+				Parent            *string     `json:"parent"`
+				Ancestors         []string    `json:"ancestors"`
+				BlockedBy         []string    `json:"blocked_by"`
+				Needs             []string    `json:"needs"`
+				ReferencesChanged []reference `json:"references_changed"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(raw), &event); err != nil {
+			t.Fatalf("decode issue event: %v", err)
+		}
+		data := event.Payload
+		if event.Type != "issue.created" || data.Key != issue {
+			return false
+		}
+		hasReference := func(key string) bool {
+			return slices.Contains(data.ReferencesChanged, reference{Kind: "issue", ID: key})
+		}
+		for _, row := range []struct {
+			field string
+			found bool
+		}{
+			{"parent", data.Parent != nil && *data.Parent == parent},
+			{"ancestors", slices.Contains(data.Ancestors, parent)},
+			{"blocked_by", slices.Contains(data.BlockedBy, blocker)},
+			{"needs", slices.Contains(data.Needs, blocker)},
+			{"references_changed", hasReference(cited)},
+		} {
+			if row.found != authorized {
+				t.Errorf("%s contains a private issue: %t, want %t", row.field, row.found, authorized)
+			}
+		}
+		if !slices.Contains(data.BlockedBy, public) || !slices.Contains(data.Needs, public) || !hasReference(public) {
+			t.Errorf("public relationships missing: %s", raw)
+		}
+		return true
+	}
+	for delivered := false; !delivered; {
+		frame := testwait.Receive(t, "issue.created delivered to the authorized subscriber", allowed.frames)
+		delivered = check(frame.item.Payload, true)
+	}
+	marker, _ := rig.storeEvent(t, markerSubject)
+	seen := false
+	for {
+		frame := testwait.Receive(t, "one-project frames through the marker", limited.frames)
+		if frame.item.EventID == marker.EventID {
+			break
+		}
+		seen = check(frame.item.Payload, false) || seen
+	}
+	if !seen {
+		t.Fatal("the one-project subscriber did not receive the visible issue's event")
+	}
+}
+
 func consumerInfo(t *testing.T, rig *privateRig, sessionID string) *natsgo.ConsumerInfo {
 	t.Helper()
 	name, ok := bus.SessionConsumerName(sessionID)
@@ -301,6 +386,7 @@ func TestAGivenBackFrameWaitsAndADroppedFrameIsNotDeliveredLater(t *testing.T) {
 	if got := rig.withheld(t, withheldPrivateProject); got != -1 {
 		t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d with a frame given back, want no series", withheldPrivateProject, got)
 	}
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 0})
 	offset.Store(0)
 	if frames := receiveFrames(t, standIn, 1); frames[0].item.EventID != waiting.EventID {
 		t.Errorf("once the list answers, the session received %s, want the frame given back %s", frames[0].item.EventID, waiting.EventID)
@@ -313,6 +399,7 @@ func TestAGivenBackFrameWaitsAndADroppedFrameIsNotDeliveredLater(t *testing.T) {
 	if got := rig.withheld(t, withheldPrivateProject); got != 1 {
 		t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, got)
 	}
+	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldPrivateProject): 1})
 	testwait.Until(t, "the consumer's acknowledgement floor to pass the dropped frame", func() (*natsgo.ConsumerInfo, bool) {
 		info := consumerInfo(t, rig, privIntruder)
 		return info, info.AckFloor.Stream > droppedSeq

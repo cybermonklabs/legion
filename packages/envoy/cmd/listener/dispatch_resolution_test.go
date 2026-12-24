@@ -13,8 +13,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -242,4 +242,43 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 			t.Fatalf("the session %s that came back was handed %q, want the queued copy %s", tc.session, frame, item.EventID)
 		}
 	}
+}
+
+func TestSharedListenerProjectsAnUnprovenLegacyReply(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	limited := startSessionStandIn(t, rig.url, privIntruder, answerDone)
+	allowed := startSessionStandIn(t, rig.url, privOwner, answerDone)
+	subject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "comment.created")
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privIntruder, "ALPHA"), privIntruder, subject), http.StatusOK, "one-project subscription")
+	requireStatus(t, rig.subscribe(t, rig.personToken(privOwner, "ALPHA", "PRIV"), privOwner, subject), http.StatusOK, "subscription with both projects")
+	const commentBody = "This reply stays visible."
+	const oldQuote = "triage"
+	if _, err := rig.harness.client.JS().Publish(subject, dispatchFrame(t, "a reply on ALPHA-1 quoting PRIV-2's move, naming no source project")); err != nil {
+		t.Fatal(err)
+	}
+	check := func(frame relayedFrame, authorized bool) {
+		t.Helper()
+		var read struct {
+			Payload struct {
+				Body       string `json:"body"`
+				ReplyBlock *struct {
+					Text  string  `json:"text"`
+					Quote *string `json:"quote"`
+				} `json:"reply_block"`
+			} `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(frame.item.Payload), &read); err != nil {
+			t.Fatal(err)
+		}
+		got := read.Payload
+		if got.Body != commentBody || got.ReplyBlock == nil ||
+			strings.Contains(got.ReplyBlock.Text, "PRIV-2") != authorized ||
+			(got.ReplyBlock.Quote != nil && *got.ReplyBlock.Quote == oldQuote) != authorized {
+			t.Errorf("both-projects reader %t: %s", authorized, frame.item.Payload)
+		}
+	}
+	check(testwait.Receive(t, "legacy quote for the authorized session", allowed.frames), true)
+	check(testwait.Receive(t, "legacy frame for the one-project session", limited.frames), false)
 }

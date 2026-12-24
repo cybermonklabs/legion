@@ -1,13 +1,4 @@
-/** A priority's description whose list items each hold the empty first paragraph the schema
- *  requires and then a heading that holds a hard break. The live editor's writer puts each such
- *  heading on its item's marker line (`packages/proof-editor/src/empty-list-paragraph.ts`). A
- *  priority's description is the one page that stores the live editor's `getMarkdown()`
- *  (`web/src/features/priorities/PriorityDescription.tsx`, `save`), so both rows write through it.
- *  The description is the corpus file
- *  `pmdoc/testdata/corpus/list-item-headings-with-hard-breaks.md`, and each item is held to the
- *  parse the fixture table stores for it.
- *
- *  @stack real each row writes the description through the page and reads back what the server
+/** @stack real each row writes the description through the page and reads back what the server
  *  stored: the first has the server's own reader render the stored text again
  *  (`POST /api/v1/markdown/round-trip`), and the second has the page draw it again from the
  *  store after a reload

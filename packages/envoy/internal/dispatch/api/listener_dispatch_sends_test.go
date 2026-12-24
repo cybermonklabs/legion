@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -33,16 +33,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // This file is Dispatch's half of the checks that span Dispatch and the listener: Dispatch's API
 // resolves a session by its id, and sends for a route to a role, through the listener's own binary
 // (listenerservertest), over one NATS and one Postgres. The listener's half of each is the test of
-// the same name in cmd/listener (dispatch_resolution_test.go and dispatch_role_route_test.go),
+// the same name in cmd/listener (dispatch_resolution_test.go, dispatch_role_route_test.go,
+// registration_key_test.go and session_relay_test.go),
 // which makes of the listener the requests Dispatch's envoy client makes, for what only the
 // listener's own process shows: a cache that has not refilled, a read that never answers, its
 // relay's clock, its auth's other credentials and its wake reports.
@@ -242,6 +245,15 @@ func (rig *dispatchSendRig) asHuman(t *testing.T, method, target string, body an
 func (rig *dispatchSendRig) asSession(t *testing.T, method, target string, body any) *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.request(t, method, target, body, "Authorization", "Bearer "+rigAgentToken)
+}
+
+func (rig *dispatchSendRig) asSessionKeyed(t *testing.T, method, target, key string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	request := rigRequest(t, method, target, body, "Authorization", "Bearer "+rigAgentToken)
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	recorder := httptest.NewRecorder()
+	rig.dispatch.ServeHTTP(recorder, request)
+	return recorder
 }
 
 func (rig *dispatchSendRig) issueKey(t *testing.T, title string) string {
@@ -1113,4 +1125,182 @@ func TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange(t *testing.
 	reserved := rig.serve(box.presenting(t, http.MethodPost, "/api/v2/session-moves", token,
 		map[string]string{"sandbox_uid": sandbox, "registration_proof": proof}))
 	requireTaken(t, "the source's proof reserves its move", reserved, http.StatusCreated)
+}
+
+func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *testing.T) {
+	t.Parallel()
+	t.Run("direct Send becomes one user turn after a minute", func(t *testing.T) {
+		testDelayedDirectSend(t, false)
+	})
+	t.Run("direct Send can be accepted before the attempt settles", func(t *testing.T) {
+		testDelayedDirectSend(t, true)
+	})
+}
+
+func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
+	t.Helper()
+	const sessionID = "s1"
+	const body = "Take this as my next turn."
+	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	ctx := testwait.Context(t)
+	uri := testnats.URL(t)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	client := bustest.Client(t, uri)
+	streamID, err := client.StreamID(ctx)
+	if err != nil {
+		t.Fatalf("read the stream's id: %v", err)
+	}
+	var enrolled struct {
+		sync.Mutex
+		attempt     bus.DirectSendAttempt
+		publication bus.DirectSendPublication
+	}
+	live := true
+	reads := sessionListenerHandler(t, &live, &[]map[string]any{})
+	publication := make(chan string, 1)
+	settle := make(chan struct{})
+	var settledOnce sync.Once
+	unhold := func() { settledOnce.Do(func() { close(settle) }) }
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+			reads(w, r)
+			return
+		}
+		var send listenerwire.SendRequest
+		if err := json.NewDecoder(r.Body).Decode(&send); err != nil || send.DirectSend == nil || send.TargetSession != sessionID {
+			t.Errorf("Dispatch's Send names no direct Send to %s: %+v (%v)", sessionID, send, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		item := contracts.AgentSendEnvelope(sessionID, send.IdempotencyKey, contracts.Message{Source: send.Source, Text: send.Message, Payload: send.Payload})
+		ack, err := client.PublishEnrolledDirectSend(r.Context(), item, *send.DirectSend, epoch)
+		if err != nil || ack.Duplicate || ack.Sequence == 0 {
+			t.Errorf("store the Send: %+v, %v", ack, err)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		attempt := bus.DirectSendAttempt{Session: sessionID, Message: send.DirectSend.MessageID, Attempt: send.DirectSend.Attempt}
+		stored := bus.DirectSendPublication{StreamID: streamID, Sequence: ack.Sequence, EventID: item.EventID, Epoch: epoch}
+		if err := client.RecordDirectSendOrigin(r.Context(), attempt, stored); err != nil {
+			t.Errorf("record the Send origin: %v", err)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		enrolled.Lock()
+		enrolled.attempt, enrolled.publication = attempt, stored
+		enrolled.Unlock()
+		if holdSettlement {
+			publication <- item.EventID
+			select {
+			case <-settle:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"event_id":%q,"recipient":%q,"state":"connected"}`, item.EventID, sessionID)
+	}))
+	t.Cleanup(listener.Close)
+	t.Cleanup(unhold)
+	dispatch := &dispatchSendRig{url: listener.URL, database: migratedDispatchDatabase(t)}
+	dispatch.dispatch = dispatch.dispatchMux(t, nil, func(input *DepsInput) {
+		input.AgentPublisher, input.EnvoyAccountTokenFile = client, testEnvoyAccountTokenFile(t, listener.URL)
+	})
+	database := dispatch.database
+
+	created := dispatch.asHuman(t, http.MethodPost, "/api/v1/agents/"+sessionID+"/messages", map[string]any{
+		"body": body, "delivery": "steer",
+	})
+	if created.Code != http.StatusCreated {
+		t.Fatalf("direct Send: status=%d body=%s, want 201", created.Code, created.Body.String())
+	}
+	message := decodeRigBody[model.Message](t, created)
+	wantState := "sent"
+	var envelopeID string
+	if holdSettlement {
+		wantState = "pending"
+		envelopeID = testwait.Receive(t, "the listener to store and enroll the Send", publication)
+	} else {
+		try := dispatch.awaitTry(t, "the direct Send to settle", messageTry, settled, message.ID)
+		if try.attempt.State != "sent" || try.attempt.SessionID == nil || *try.attempt.SessionID != sessionID {
+			t.Fatalf("direct Send: %s, want sent to %s", try, sessionID)
+		}
+	}
+
+	var settledEnvelopeID *string
+	if err := database.Pool.QueryRow(t.Context(), `
+		update message_deliveries
+		set created_at = now() - $3::bigint * interval '1 millisecond'
+		where message_id = $1 and attempt = 1 and session_id = $2 and accepted_at is null
+		  and state = $4
+		returning envelope_id
+	`, message.ID, sessionID, (time.Minute + time.Second).Milliseconds(), wantState).Scan(&settledEnvelopeID); err != nil {
+		t.Fatalf("age the pinned Send attempt: %v", err)
+	}
+	if !holdSettlement && settledEnvelopeID != nil {
+		envelopeID = *settledEnvelopeID
+	}
+	if envelopeID == "" || holdSettlement && settledEnvelopeID != nil {
+		t.Fatalf("publication ID = %q, stored settlement ID = %v, attempt state = %s", envelopeID, settledEnvelopeID, wantState)
+	}
+
+	path := "/api/v1/messages/" + message.ID + "/deliveries/1/accept"
+	actor := map[string]any{"actor": map[string]string{"kind": "session", "id": sessionID}}
+	type refusal struct {
+		Code string `json:"code"`
+	}
+	premature := dispatch.asSession(t, http.MethodPost, path, actor)
+	if premature.Code != http.StatusConflict || decodeRigBody[refusal](t, premature).Code != "ACCEPT_STALE" {
+		t.Fatalf("accept before the paused relay reached the session: got %d %s, want 409 ACCEPT_STALE",
+			premature.Code, premature.Body.String())
+	}
+	forged := dispatch.asSessionKeyed(t, http.MethodPost, path, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", map[string]any{
+		"actor": actor["actor"], "first_handling": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+	})
+	if forged.Code != http.StatusConflict || decodeRigBody[refusal](t, forged).Code != "ACCEPT_STALE" {
+		t.Fatalf("forged receipt before the relay reached the session: got %d %s, want 409 ACCEPT_STALE", forged.Code, forged.Body.String())
+	}
+
+	enrolled.Lock()
+	attempt, stored := enrolled.attempt, enrolled.publication
+	enrolled.Unlock()
+	if stored.EventID != envelopeID {
+		t.Fatalf("the listener enrolled the Send as envelope %s, want %s", stored.EventID, envelopeID)
+	}
+	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	const token = "BCDEFGHIJKLMNOPQRSTUVWXYZ2"
+	if err := client.RecordDirectSendHandling(ctx, attempt, stored, key, token, time.Now()); err != nil {
+		t.Fatalf("record the session's first handling of the Send: %v", err)
+	}
+	accepted := dispatch.asSessionKeyed(t, http.MethodPost, path, key, map[string]any{
+		"actor": actor["actor"], "first_handling": token,
+	})
+	if accepted.Code != http.StatusOK {
+		t.Fatalf("accept the delayed Send: got %d %s, want 200 user_turn; body=%s",
+			accepted.Code, decodeRigBody[refusal](t, accepted).Code, accepted.Body.String())
+	}
+	turn := decodeRigBody[struct {
+		model.MessageDelivery
+		Body string `json:"body"`
+	}](t, accepted)
+	if turn.AcceptedAs == nil || *turn.AcceptedAs != "user_turn" || turn.AcceptedAt == nil ||
+		turn.MessageID != message.ID || turn.Attempt != 1 || turn.SessionID != sessionID ||
+		turn.Delivery != "steer" || turn.Body != body || turn.State != wantState {
+		t.Fatalf("accepted Send: %s, want attempt 1 to %s accepted as user_turn with the stored body",
+			accepted.Body.String(), sessionID)
+	}
+	unhold()
+	again := dispatch.asSession(t, http.MethodPost, path, actor)
+	if again.Code != http.StatusConflict || decodeRigBody[refusal](t, again).Code != "ACCEPT_ALREADY_ACCEPTED" {
+		t.Fatalf("accept the same frame again: got %d %s, want 409 ACCEPT_ALREADY_ACCEPTED", again.Code, again.Body.String())
+	}
+	var events int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) from events where type = 'message.accepted' and payload ->> 'message_id' = $1
+	`, message.ID).Scan(&events); err != nil {
+		t.Fatalf("count the Send's acceptance events: %v", err)
+	}
+	if events != 1 {
+		t.Fatalf("message.accepted events for the Send = %d, want one", events)
+	}
 }

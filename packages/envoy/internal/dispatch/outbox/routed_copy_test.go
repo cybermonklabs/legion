@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -44,5 +45,25 @@ func TestTwoSessionsCopiesOfAnEventDifferOnlyInTheirTopic(t *testing.T) {
 	owner.Topic, claimant.Topic = "", ""
 	if !reflect.DeepEqual(owner, claimant) {
 		t.Fatalf("the two sessions' copies differ in more than their topic:\nsession-owner:    %+v\nsession-claimant: %+v", owner, claimant)
+	}
+}
+
+func TestEdgeProjectsStatusSummaryFromOutbox(t *testing.T) {
+	t.Parallel()
+	const hidden = "PRIV-2"
+	body := "Dispatch reopened this issue because " + hidden + " is open."
+	author := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
+	event := model.Event{ID: 41, IssueKey: new("ALPHA-1"), Project: "ALPHA", Seq: 7, Type: "comment.created", Actor: author, Notify: true,
+		Payload: map[string]any{"id": "6f1c2a3b-4d5e-4f60-8a1b-2c3d4e5f6a7b", "author": author, "body": body}}
+	item, _, err := Envelope(event, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(item.PayloadSummary, hidden) {
+		t.Fatalf("outbox did not include the issue in the old summary: %q", item.PayloadSummary)
+	}
+	if want := contracts.DispatchPayloadSummary(*event.IssueKey, event.Type, body); item.PayloadSummary != want {
+		t.Fatalf("the outbox summarized the status comment as %q, and the listener's fixture frame holds %q (internal/dispatch/envoy/listener_fixtures_test.go)",
+			item.PayloadSummary, want)
 	}
 }
