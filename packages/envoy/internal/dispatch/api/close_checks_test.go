@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -82,6 +83,81 @@ func closeCheckStatus(t *testing.T, database *store.Store, issue, wantStatus str
 	}
 }
 
+type checkRunsFake struct {
+	mu    sync.Mutex
+	runs  map[string][]map[string]any
+	fault int
+	asked map[string]int
+}
+
+func newCheckRunsFake() *checkRunsFake {
+	return &checkRunsFake{runs: map[string][]map[string]any{}, asked: map[string]int{}}
+}
+
+func (f *checkRunsFake) set(sha string, runs ...map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.runs[sha] = runs
+}
+
+func (f *checkRunsFake) failWith(status int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fault = status
+}
+
+func (f *checkRunsFake) reads(sha string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.asked[sha]
+}
+
+func (f *checkRunsFake) allReads() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	total := 0
+	for _, asked := range f.asked {
+		total += asked
+	}
+	return total
+}
+
+func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
+	sha := r.PathValue("sha")
+	f.mu.Lock()
+	f.asked[sha]++
+	fault, runs := f.fault, f.runs[sha]
+	f.mu.Unlock()
+	if fault != 0 {
+		w.WriteHeader(fault)
+		fmt.Fprintf(w, `{"message":"Server Error at the check runs of %s"}`, sha)
+		return
+	}
+	body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs})
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(body)
+}
+
+func closeCheckRunsServed(t *testing.T, serve http.HandlerFunc) (http.Handler, *store.Store, *server) {
+	t.Helper()
+	options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" },
+		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", handler: serve})
+	options.stagedCI = true
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	return handler, database, served
+}
+
+func resultsGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *checkRunsFake) {
+	t.Helper()
+	fake := newCheckRunsFake()
+	handler, database, _ := closeCheckRunsServed(t, fake.serve)
+	return handler, database, fake
+}
+
 func TestACloseOfAnIssueWithNoMergedPullRequestIsTakenWhateverItsChecks(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, state string }{
@@ -107,7 +183,7 @@ func TestACloseOfAnIssueWithNoMergedPullRequestIsTakenWhateverItsChecks(t *testi
 func TestAnIssueWithNoMergedPullRequestReadsNoCheck(t *testing.T) {
 	t.Parallel()
 	github := &linkedGitHub{}
-	handler, database := linkedRepositoriesGitHub(t, github)
+	handler, database, _ := linkedRepositoriesGitHubWith(t, github, testServerOptions{stagedCI: true})
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Open pull request with a CI check").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
 	writePullRequestHeads(t, database, pullRequestHead{repo: closeCheckRepo, number: 12, state: "open", issue: issue})
@@ -530,8 +606,7 @@ func TestACloseUsesTheCommonReasonOfACIChecksUnpassedHeads(t *testing.T) {
 			} else {
 				other.set(otherHead, completedRun(14, ciCheckRun, "failure"))
 			}
-			handler, database, _ := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main",
-				func(string, string) (int, string) { return http.StatusOK, "diverged" },
+			handler, database, _ := closeCheckRunsServed(t,
 				func(w http.ResponseWriter, r *http.Request) {
 					switch r.PathValue("sha") {
 					case unreadHead:
@@ -663,7 +738,7 @@ func TestAnUnreadableAfterMergeComparisonHoldsTheClose(t *testing.T) {
 			default:
 				return http.StatusOK, "diverged"
 			}
-		}, nil)
+		})
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "After-merge pass whose ancestry cannot be read").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
 	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
@@ -699,7 +774,7 @@ func TestACloseCanLearnBranchMembershipAndFinish(t *testing.T) {
 				return http.StatusOK, "behind"
 			}
 			return http.StatusOK, "diverged"
-		}, nil)
+		})
 	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "Close can learn that the branch carries a pass").Key
 	closeCheckDocument(t, handler, issue, ciCheckBlock("k9", `when="after_merge"`))
 	writeKnownMergeOnBase(t, database, closeCheckRepo, 12, merge, issue, "main", merge)
@@ -732,7 +807,7 @@ func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 				return http.StatusOK, "behind"
 			}
 			return http.StatusOK, "diverged"
-		}, nil)
+		})
 	settlement := &afterCloseSettlementDocs{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
@@ -770,7 +845,7 @@ func TestACloseRechecksAChangedStoredBranchAnswer(t *testing.T) {
 func TestACloseDoesNotUseAPassSupersededByAConcurrentFail(t *testing.T) {
 	t.Parallel()
 	github := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	settlement := &afterCloseSettlementDocs{}
 	handler, database := newInteractionHandler(t, func(database *store.Store) docs.API {
 		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
@@ -811,8 +886,7 @@ func TestCloseRechecksResultChangedWhileReadingGitHub(t *testing.T) {
 	fake := newCheckRunsFake()
 	entered, release := make(chan struct{}), make(chan struct{})
 	var armed atomic.Bool
-	handler, database, served := resultsGitHubServed(t, map[string]bool{closeCheckRepo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" },
+	handler, database, served := closeCheckRunsServed(t,
 		func(w http.ResponseWriter, r *http.Request) {
 			if armed.CompareAndSwap(true, false) {
 				close(entered)
@@ -948,7 +1022,7 @@ func (d closeCheckBeforeSettlementDocs) SettleIssueDocuments(ctx context.Context
 func TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit(t *testing.T) {
 	t.Parallel()
 	options := resultsGitHubOptions(t, map[string]bool{closeCheckRepo: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.settle, options.browserPeers = time.Hour, true
 	rig := newLegionStatusRigOn(t, options)
 	documents := rig.deps.Docs.(*docs.Service)

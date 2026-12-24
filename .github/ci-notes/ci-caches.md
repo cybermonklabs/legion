@@ -375,7 +375,6 @@ The test legs read this fill's package objects and modules through the targets t
 In test-x86_64 they are, one a line ([test-x86_64](ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon)):
 
 - docs/site's build
-- pack_envoy_binaries
 - smoke_test
 - the builds of the pi-legion suite
 - the two-build wrappers
@@ -387,6 +386,7 @@ A target that runs the declared Go SDK (`tools = ["go"]`, bazel/tools/with-tools
 - the envoy module's gofmt targets
 - the envoy module's tag vets (`go_vet_cipher_no_github` and its siblings, `go_vet_moto_cipher`, `go_vet_modellive_agentloop`)
 - the envoy module's textcheck targets
+- the listener archive's license discovery (`pack_envoy_binaries` uses Bazel-built binaries)
 
 Why the fill stays this broad.
 A fill of only what the readers above are known to read, a `go build -buildvcs=false -o /dev/null` of the 1,364 packages with Go files that `go list -deps -test ./...` names, test variants and test mains left out (290 of the standard library, 1,043 outside it and 31 `main`), then `go test -count=1 -run '^$'` of the five packages the database skip counter's harness ran then (internal/cipher/api, cmd/cipherd, internal/dispatch/api, internal/fold and internal/holdrecord; that harness is gone), was run in a 2-CPU pod from an empty cache as a trial, and is not what the fill runs: the build took 303 s and the five test binaries 147 s, and left 1,793 MiB of build cache, where the fill's own `go list -deps -test ./...` names 1,988 packages (375 test variants and 246 test mains among them).
@@ -900,11 +900,13 @@ The `-` after a base separates architectures, so one platform's run deletes none
 
 ### The downloader config
 
-`.github/actions/setup-bazel/home-rc.sh`, which the action runs, writes `$RUNNER_TEMP/bazel-downloader.cfg` and names it in `~/.bazelrc` by its absolute path, `common --downloader_config=<path>`, beside the repository cache.
-Its two `rewrite` rules match one URL alone, the GitHub release asset that the `rules_jvm_external` 6.3 [registry entry](https://bcr.bazel.build/modules/rules_jvm_external/6.3/source.json) names: the first sends the download to `mirror.bazel.build/` followed by that URL, and the second to the URL itself.
+The workspace `.bazelrc` selects `.github/actions/setup-bazel/downloader.cfg`, so build-cluster jobs use the same public mirrors as GitHub Actions.
+CI's `home-rc.sh` copies that file to `$RUNNER_TEMP/bazel-downloader.cfg` and sets its absolute path in `~/.bazelrc`, so the same rules apply in detached base worktrees.
+The Zig 0.15.2 rule tries two community mirrors before `ziglang.org`. The Zig 0.17.1 archives in `bazel/archives.MODULE.bazel` list community mirrors directly for both Linux architectures. Both versions keep their pinned SHA-256 checksums.
+The `rules_jvm_external` 6.3 rules send the GitHub release asset named by the [registry entry](https://bcr.bazel.build/modules/rules_jvm_external/6.3/source.json) to `mirror.bazel.build/` first and then to the original GitHub URL.
 This note writes no whole release-asset address, because `.github/scripts/check-ci-tools.sh` reads one under `.github/` as an install that no row of `.github/ci-tools.yaml` names.
 Neither replacement names a scheme, so Bazel gives each the URL's own (`UrlRewriter.prefixWithProtocol`): `https` for the registry's URL.
-Bazel's downloader tries the two in that order, the order of Bazel's own [`bazel_downloader.cfg`](https://github.com/bazelbuild/bazel/blob/8.9.0/bazel_downloader.cfg), and every other URL stays as it is.
+Bazel tries the URLs in that order; the rules leave unrelated URLs unchanged.
 The module is in the dependency graph, that registry entry names the GitHub release asset alone, and GitHub's release-asset host can refuse that download (`GET returned 618 jwt:jwt-not-provided`).
 The mirror serves the same bytes, whose SHA-256 is the registry's integrity for 6.3 (`c18a69d784bcd851be95897ca0eca0b57dc86bb02e62402f15736df44160eb02`).
 Bazel holds the bytes of either URL to that integrity, and a download that succeeds logs nothing.
