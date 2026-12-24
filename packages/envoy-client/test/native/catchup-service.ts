@@ -36,11 +36,12 @@ import { registrationMarkerSource } from "./frame-builders";
  * `catchup.New` and `Start`, with catchuptest's two data readers, which a row fills through the
  * program's control routes (`histories`, `chains`).
  *
- * The program renders the plan the cluster is laid out by (`catchuprig -plan`): the service's two
- * store-account users and their grants, its stores, the head source and fan-out's readiness entry,
- * each as the service's own live tests make them, so `nativeCluster` given the service
+ * The program renders the plan the cluster is laid out by (`catchuprig -plan`): the keys of the auth
+ * callout through which the program admits the service's two store-account users, with the grants
+ * and expiries the service's own live tests' callout gives them, its stores, the head source and
+ * fan-out's readiness entry, each as those tests make them, so `nativeCluster` given the service
  * (`NativeClusterOptions.catchup`) makes the same. `clusterHooks` starts the service once the
- * cluster serves and stops it before the cluster stops, whose stop refuses the service's three
+ * cluster serves and stops it before the cluster stops, whose stop refuses the service's
  * connections as clients left open.
  *
  * No fan-out runs on the cluster, so the rig stores each committed registration's marker in its
@@ -54,8 +55,9 @@ import { registrationMarkerSource } from "./frame-builders";
  * packages/envoy.
  */
 
-/** The program's drain limit: the stop waits it and STOP_MARGIN_MS for the program's exit. */
-const DRAIN_LIMIT_MS = 5_000;
+/** The program's drain limit: the least the service takes beside its default request_time of 40 s,
+ *  request_time + 5 s. The stop waits it and STOP_MARGIN_MS for the program's exit. */
+const DRAIN_LIMIT_MS = 45_000;
 const STOP_MARGIN_MS = 5_000;
 
 /** How long the token lives: natscred plans its renewal from the token's `exp`, and a day outlasts
@@ -70,18 +72,19 @@ const SESSION_REQUESTS = `${ENVOY_CATCHUP_PREFIX}*.session.*.*`;
  *  (`catchupImportReplies` in packages/envoy/internal/testnats). */
 const IMPORT_REPLIES = "_R_.>";
 
-/** A grant of the plan, in the form nats-server's configuration takes. */
-export interface CatchupGrant {
-  readonly publish: { readonly allow: readonly string[]; readonly deny?: readonly string[] };
-  readonly subscribe: { readonly allow: readonly string[]; readonly deny?: readonly string[] };
-}
-
 /** A stream of the plan, in the form JetStream's API takes it. */
 export type PlannedStream = Partial<StreamConfig> & { name: string; subjects: string[] };
 
 /** What `catchuprig -plan` prints (its `plan` in plan.go). */
 export interface CatchupPlan {
-  readonly users: readonly { readonly name: string; readonly grant: CatchupGrant }[];
+  /** The auth callout's keys (`calloutKeys` in plan.go): the cluster holds `service` as a static
+   *  user and names `issuer` in its auth_callout, and the program takes both seeds. */
+  readonly callout: {
+    readonly service: string;
+    readonly issuer: string;
+    readonly service_seed: string;
+    readonly issuer_seed: string;
+  };
   readonly stores: readonly {
     readonly stream: PlannedStream;
     readonly consumers: readonly Partial<ConsumerConfig>[];
@@ -106,6 +109,8 @@ export interface CatchupPlan {
     readonly context_cap: string;
     readonly dispatch_health_url: string;
     readonly drain_limit: string;
+    readonly callout_service_seed: string;
+    readonly callout_issuer_seed: string;
   };
   readonly endpoints: readonly string[];
   readonly stored_reads: readonly string[];
@@ -540,6 +545,8 @@ export function catchupService(
           [settings.context_cap]: String(plan.context_cap),
           [settings.dispatch_health_url]: new URL("/healthz", dispatch.url).href,
           [settings.drain_limit]: `${DRAIN_LIMIT_MS}ms`,
+          [settings.callout_service_seed]: plan.callout.service_seed,
+          [settings.callout_issuer_seed]: plan.callout.issuer_seed,
           ...senderRateSettings(options.senderRate),
           // The plan names no landing_wait setting, so this is catchup.LandingWaitSetting's name.
           ...(options.landingWaitMs === undefined

@@ -7,9 +7,11 @@
 // history and catchuptest.Chains as their predecessor chains; with catchuptest's hub gate
 // (catchuptest.HubGate), whose rule checks no service, where cmd/catchup takes the hub's own rule;
 // and with its rate slots on a slot clock of its own (catchup.SetSlotClock), which it steps once
-// the service serves until the replica covers a rate slot (coverSlots), as catchuptest.Cover does.
-// It builds only with the natslive tag, which SetSlotClock needs. The TypeScript rig of
-// packages/envoy-client runs it against a NATS cluster that rig starts.
+// the service serves until the replica covers a rate slot (coverSlots), as catchuptest.Cover does;
+// and it answers the cluster's auth callout for the service's two users (callout.go), as testnats'
+// callout answers it in the service's live tests, since the service takes a sending connection
+// only from a user that expires. It builds only with the natslive tag, which SetSlotClock needs.
+// The TypeScript rig of packages/envoy-client runs it against a NATS cluster that rig starts.
 //
 // With -plan it prints what such a rig needs to lay that cluster out (writePlan) and exits.
 // Otherwise it listens at -listen, a loopback address whose port 0 is the kernel's choice, writes
@@ -95,6 +97,12 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 		logger.Error("catch-up settings refused", "error", err)
 		return 2
 	}
+	admitting, err := startCallout(environ, values.NATSURLs, values.NATSTokenFile)
+	if err != nil {
+		logger.Error("catchuprig callout failed", "error", err)
+		return 1
+	}
+	defer admitting.close()
 	pinned, endProxy := pinnedProxy(values.NATSURLs[0])
 	if pinned == nil {
 		logger.Error("catchuprig pinned proxy failed")
@@ -146,7 +154,7 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 			if err == nil {
 				// Start answers once, and a nil channel is never ready.
 				started = nil
-				go func() { covered <- coverSlots(service, slots) }()
+				go func() { covered <- coverSlots(ctx, service, slots) }()
 				continue
 			}
 			if ctx.Err() == nil {
@@ -224,14 +232,27 @@ func hubGate() bus.HubGateMaker {
 	return maker
 }
 
-// coverSlots steps run, the slot clock of service (catchup.SetSlotClock), a second at a time until
-// the replica covers a rate slot, as its envoy_catchup_slots_held reads, and then leaves it
+// coverSlots waits until service serves its endpoints (catchup.ServingForTest), which its Start
+// answers before, once its first sending connection's witness lands, and no replica that does not
+// serve takes a rate slot; then it steps run, the slot clock of service (catchup.SetSlotClock), a
+// second at a time until the replica covers a rate slot, as its envoy_catchup_slots_held reads, and
+// one second more, which refills its read buckets, empty at the start; and then it leaves the clock
 // standing, as catchuptest.Cover does: the replica writes its share of the slots at once, and on a
 // clock that stands still it keeps covering them. RunClock.Step waits on a testing.TB, which a
 // *testing.B gives it as stepOnHealthz's body is made; testing.Benchmark can call the body again,
 // and a call after the first does nothing.
-func coverSlots(service *catchup.Service, run *catchuptest.RunClock) error {
+func coverSlots(ctx context.Context, service *catchup.Service, run *catchuptest.RunClock) error {
 	const bound = 3 * time.Minute
+	serves := time.NewTicker(100 * time.Millisecond)
+	defer serves.Stop()
+	for !catchup.ServingForTest(service) {
+		select {
+		case <-ctx.Done():
+			// The rig is stopping, which reports itself.
+			return nil
+		case <-serves.C:
+		}
+	}
 	var err error
 	done := false
 	testing.Benchmark(func(b *testing.B) {
@@ -242,8 +263,12 @@ func coverSlots(service *catchup.Service, run *catchuptest.RunClock) error {
 		until := run.Now() + bound
 		for {
 			held, readErr := slotsHeld(service)
-			if readErr != nil || held > 0 {
+			if readErr != nil {
 				err = readErr
+				return
+			}
+			if held > 0 {
+				run.Step(b, time.Second)
 				return
 			}
 			if run.Now() >= until {

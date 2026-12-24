@@ -18,23 +18,22 @@ import (
 	fanoutready "github.com/sjawhar/envoy/internal/fanout/readiness"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
 )
 
 // plan is what a rig in another process needs to run the service on a cluster it starts itself,
-// each part taken from what the service's own live tests make their cluster with: the two
-// store-account users the service connects as, with the grants testnats' callout gives them; the
-// stores catchuptest.CreateStores makes, in its order, each with its consumers; the stream that
-// takes atomic batches and the head source of epoch 1, which catchuptest.Create sets once the
-// context records' stream exists; fan-out's readiness entry, which catchuptest.FanoutOwned stores;
-// Dispatch's /healthz body that reports the native removal step on, which
-// catchuptest.DispatchStepOn serves; the subjects of the work queue, where the service stores each
-// queued request; the catch-up identity, the context cap and the settings catchuptest.Environ
-// writes; the subjects of the service's endpoints; and the subjects it serves the stored reads on
-// once it covers a rate slot (coverSlots).
+// each part taken from what the service's own live tests make their cluster with: the auth
+// callout's keys, through which the service's two store-account users are admitted as testnats'
+// callout admits them (callout.go); the stores catchuptest.CreateStores makes, in its order, each
+// with its consumers; the stream that takes atomic batches and the head source of epoch 1, which
+// catchuptest.Create sets once the context records' stream exists; fan-out's readiness entry,
+// which catchuptest.FanoutOwned stores; Dispatch's /healthz body that reports the native removal
+// step on, which catchuptest.DispatchStepOn serves; the subjects of the work queue, where the
+// service stores each queued request; the catch-up identity, the context cap and the settings
+// catchuptest.Environ writes; the subjects of the service's endpoints; and the subjects it serves
+// the stored reads on once it covers a rate slot (coverSlots).
 type plan struct {
-	Users        []user              `json:"users"`
+	Callout      calloutKeys         `json:"callout"`
 	Stores       []store             `json:"stores"`
 	AtomicStream string              `json:"atomic_stream"`
 	HeadSource   headSource          `json:"head_source"`
@@ -50,11 +49,16 @@ type plan struct {
 	StoredReads     []string        `json:"stored_reads"`
 }
 
-// user is a store-account user the service connects as: natscred's CONNECT user of its kind, whose
-// password is the token, with its grant.
-type user struct {
-	Name  string         `json:"name"`
-	Grant testnats.Grant `json:"grant"`
+// calloutKeys are the auth callout's keys, drawn for one plan: the service user the callout's
+// responders connect as, which the rig's cluster holds as a static nkey user of the store account
+// and lists in the callout's auth_users; the issuer account its auth_callout names, which signs
+// each user the callout admits; and each one's seed, which the rig gives the program in the
+// settings the plan names (calloutServiceSeedSetting, calloutIssuerSeedSetting).
+type calloutKeys struct {
+	Service     string `json:"service"`
+	Issuer      string `json:"issuer"`
+	ServiceSeed string `json:"service_seed"`
+	IssuerSeed  string `json:"issuer_seed"`
 }
 
 type store struct {
@@ -79,6 +83,8 @@ type settings struct {
 	ContextCap        string `json:"context_cap"`
 	DispatchHealthURL string `json:"dispatch_health_url"`
 	DrainLimit        string `json:"drain_limit"`
+	CalloutService    string `json:"callout_service_seed"`
+	CalloutIssuer     string `json:"callout_issuer_seed"`
 }
 
 func writePlan(w io.Writer) error {
@@ -86,10 +92,16 @@ func writePlan(w io.Writer) error {
 	if err != nil {
 		return err
 	}
+	keys, err := testnats.MakeCalloutKeys()
+	if err != nil {
+		return err
+	}
 	p := plan{
-		Users: []user{
-			{Name: natscred.CatchupStoreUser, Grant: testnats.CatchupStorageGrant()},
-			{Name: natscred.CatchupAnswerUser, Grant: testnats.CatchupAnswererGrant()},
+		Callout: calloutKeys{
+			Service:     keys.ServicePublic,
+			Issuer:      keys.IssuerPublic,
+			ServiceSeed: keys.ServiceSeed,
+			IssuerSeed:  keys.IssuerSeed,
 		},
 		AtomicStream:    catchuptest.ContextRecordsStream,
 		HeadSource:      headSourceOf(1, 1),
@@ -106,6 +118,8 @@ func writePlan(w io.Writer) error {
 			ContextCap:        catchup.ContextCapSetting,
 			DispatchHealthURL: catchup.DispatchHealthURLSetting,
 			DrainLimit:        catchup.DrainLimitSetting,
+			CalloutService:    calloutServiceSeedSetting,
+			CalloutIssuer:     calloutIssuerSeedSetting,
 		},
 		Endpoints:   catchuptest.EndpointSubjects(),
 		StoredReads: catchuptest.StoredReadSubjects(),

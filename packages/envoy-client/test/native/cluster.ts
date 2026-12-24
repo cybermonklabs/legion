@@ -670,23 +670,19 @@ interface Credentials {
   readonly pass: string;
 }
 
-/** The accounts block every server of the cluster carries. The catch-up export's response
- *  threshold is the program's setting R at its default. A catch-up service's two users connect
- *  as natscred's CONNECT user of their kind with the token as the password, as the service's own
- *  cluster's auth callout admits them, each with the grant that callout gives it. */
+/** The accounts and authorization blocks every server of the cluster carries. The catch-up
+ *  export's response threshold is the program's setting R at its default. A catch-up service's
+ *  two users connect as natscred's CONNECT user of their kind with the token as the password, and
+ *  the program's own auth callout admits each with the grant and the expiry the service's own
+ *  cluster's callout gives it: the service takes a sending connection only from a user that
+ *  expires, which no static user does. Every static user, the callout's service user among them,
+ *  is in the callout's auth_users, so no server asks the callout about one. */
 function accountsBlock(
   store: ReadonlyMap<StoreUser, Credentials>,
   sessions: ReadonlyMap<string, Credentials & NativeSessionUser>,
   catchup: CatchupLayout | undefined
 ): string {
-  const catchupUsers =
-    catchup === undefined
-      ? []
-      : catchup.plan.users.map(({ name, grant }) => ({
-          user: name,
-          password: catchup.token,
-          permissions: grant,
-        }));
+  const calloutUsers = catchup === undefined ? [] : [{ nkey: catchup.plan.callout.service }];
   const catchupExports = CATCHUP_SESSION_EXPORTS.map((entry) => entry.subject);
   const otherServices = [
     `${ENVOY_ROLE_SERVICE_PREFIX}>`,
@@ -710,7 +706,7 @@ function accountsBlock(
       jetstream: "enabled",
       users: [
         ...[...store.values()].map(({ user, pass }) => ({ user, password: pass })),
-        ...catchupUsers,
+        ...calloutUsers,
       ],
       exports: [
         ...catchupExports.map((subject) => ({
@@ -743,7 +739,26 @@ function accountsBlock(
       ],
     },
   };
-  return `accounts: ${JSON.stringify(accounts, null, 2)}\n`;
+  const authorization =
+    catchup === undefined
+      ? { timeout: NATS_AUTH_TIMEOUT_SECONDS }
+      : {
+          timeout: NATS_AUTH_TIMEOUT_SECONDS,
+          auth_callout: {
+            issuer: catchup.plan.callout.issuer,
+            account: STORE_ACCOUNT,
+            auth_users: [
+              ...[...store.values()].map(({ user }) => user),
+              ...[...sessions.values()].map(({ user }) => user),
+              catchup.plan.callout.service,
+            ],
+          },
+        };
+  return [
+    `accounts: ${JSON.stringify(accounts, null, 2)}`,
+    `authorization: ${JSON.stringify(authorization, null, 2)}`,
+    "",
+  ].join("\n");
 }
 
 /** Where one server listens and keeps its files, and the routes it dials. */
@@ -759,7 +774,8 @@ interface ServerLayout {
   readonly portsDir?: string;
 }
 
-/** One server's configuration file: its own listeners and files, then the cluster's accounts. */
+/** One server's configuration file: its own listeners and files, then the cluster's accounts and
+ *  authorization (`accountsBlock`). */
 function serverConfig(layout: ServerLayout, accounts: string): string {
   const q = JSON.stringify;
   return [
@@ -769,7 +785,6 @@ function serverConfig(layout: ServerLayout, accounts: string): string {
     `log_file: ${q(layout.logFile)}`,
     ...(layout.pidFile === undefined ? [] : [`pid_file: ${q(layout.pidFile)}`]),
     ...(layout.portsDir === undefined ? [] : [`ports_file_dir: ${q(layout.portsDir)}`]),
-    `authorization { timeout: ${NATS_AUTH_TIMEOUT_SECONDS} }`,
     `jetstream { store_dir: ${q(layout.storeDir)}, max_memory_store: 64MB, max_file_store: 512MB }`,
     // no_advertise: a client dials the URLs the cluster gives it and learns no others, since a
     // server inside the container would advertise a port of the container's own.
