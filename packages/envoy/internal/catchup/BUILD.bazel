@@ -101,6 +101,7 @@ go_library(
 
 go_test(
     name = "catchup_test",
+    size = "small",
     srcs = [
         "absence_anchor_live_test.go",
         "absence_collection_scan_live_test.go",
@@ -272,6 +273,7 @@ go_test(
         "served_live_test.go",
         "served_series_test.go",
         "serving_live_test.go",
+        "settings_test.go",
         "slot_batch_live_test.go",
         "slot_keys_test.go",
         "slot_record_live_test.go",
@@ -302,6 +304,7 @@ go_test(
         "visibility_wait_live_test.go",
         "visibility_wait_test.go",
         "witness_live_test.go",
+        "writer_auth_hold_live_test.go",
         "writerhold_live_test.go",
     ],
     data = [
@@ -345,14 +348,32 @@ go_test(
     ],
 )
 
-# The longest scaled collection case alone needs about 1,840 s because its request bounds keep
-# real time.
 # keep
 go_tagged_test(
-    name = "catchup_natslive_test",
+    name = "catchup_natslive_sharded_test",
     of = "catchup_test",
-    deadline = 2400,
-    shard_count = 32,
+    data = [
+        "//packages/envoy/cmd/catchup",
+        "//packages/envoy/cmd/catchup:catchup_natslive",
+    ],
+    deadline = 60,
+    env = {"ENVOY_TEST_BINARIES": json.encode({
+        "command": "envoy-catchup",
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/catchup)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "natslive",
+                ],
+                "path": "$(rlocationpath //packages/envoy/cmd/catchup:catchup_natslive)",
+            },
+        ],
+    })},
+    shards = 200,
     tag = "natslive",
     tags = [
         "no-sandbox",
@@ -361,10 +382,16 @@ go_tagged_test(
 )
 
 # keep
+test_suite(
+    name = "catchup_natslive_test",
+    tests = [":catchup_natslive_sharded_test"] + [":catchup_natslive_sharded_test_shard_%d" % n for n in range(2, 201)],
+)
+
+# keep
 go_tagged_test(
     name = "catchup_hubruletest_test",
     of = "catchup_test",
-    deadline = 180,
+    deadline = 60,
     tag = "hubruletest",
     tags = [
         "no-sandbox",
